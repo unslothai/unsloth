@@ -10,6 +10,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import json
+import math
 import os
 import re
 import stat
@@ -104,6 +105,11 @@ _is_transformers_bin_weight_file = model_common._is_transformers_bin_weight_file
 _prefer_complete_larger = model_common._prefer_complete_larger
 _gguf_variant_state_summary = model_common._gguf_variant_state_summary
 _is_diffusers_pipeline_dir = model_common._is_diffusers_pipeline_dir
+
+
+def _prequant_stands_in(model_id: str) -> bool:
+    from core.inference.diffusion_prequant import cached_prequant_stands_in
+    return cached_prequant_stands_in(model_id)
 
 
 def _account_access():
@@ -650,6 +656,75 @@ def _discover_hf_cache(
     return discovered
 
 
+_HF_METADATA_ONLY_FILENAMES = frozenset(
+    {
+        "README.md",
+        "added_tokens.json",
+        "chat_template.jinja",
+        "chat_template.json",
+        "config.json",
+        "feature_extractor_config.json",
+        "generation_config.json",
+        "merges.txt",
+        "preprocessor_config.json",
+        "processor_config.json",
+        "sentencepiece.bpe.model",
+        "special_tokens_map.json",
+        "spiece.model",
+        "tekken.json",
+        "tokenizer.json",
+        "tokenizer.model",
+        "tokenizer_config.json",
+        "video_preprocessor_config.json",
+        "vocab.json",
+        "vocab.txt",
+    }
+)
+
+
+def _hf_cache_contains_only_metadata(repo_dir: Path) -> bool:
+    """Prove every cached revision and blob holds metadata only. Unknown or unreadable entries stay visible."""
+    if hf_cache_scan._repo_has_a_dangling_ref(repo_dir):
+        return False
+    pending = [repo_dir / "snapshots"]
+    seen = 0
+    linked: set[str] = set()
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > model_common._HF_CACHE_MODEL_FILE_PROBE_LIMIT:
+                        return False
+                    if entry.name in hf_cache_scan._CACHE_ENTRIES_TO_IGNORE or (
+                        is_appledouble_metadata(Path(entry.path))
+                    ):
+                        continue
+                    if entry.is_dir(follow_symlinks = False):
+                        pending.append(Path(entry.path))
+                    elif (
+                        entry.name in _HF_METADATA_ONLY_FILENAMES
+                        and entry.is_file()
+                        and entry.stat().st_size > 0
+                    ):
+                        linked.add(os.path.realpath(entry.path))
+                    else:
+                        return False
+        # A blob no snapshot links to (killed between rename and symlink, or a pruned revision) may be weights.
+        blobs = repo_dir / "blobs"
+        if blobs.is_dir():
+            with os.scandir(blobs) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > model_common._HF_CACHE_MODEL_FILE_PROBE_LIMIT:
+                        return False
+                    if os.path.realpath(entry.path) not in linked:
+                        return False
+    except OSError:
+        return False
+    return bool(linked)
+
+
 def _scan_hf_cache(
     cache_dir: Path,
     *,
@@ -708,7 +783,22 @@ def _scan_hf_cache(
             model_id,
             repo_cache_dir = repo_dir,
         )
-        resolved = hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
+        from hub.utils.mlx_variants import stranded_root_snapshot
+
+        # A precision-folder download moved refs/main off the root checkpoint a bare id still loads.
+        if stranded := stranded_root_snapshot(model_id, repo_dir):
+            snapshot_partial, snapshot_partial_transport, snapshot_partial_resumable = (
+                False,
+                None,
+                False,
+            )
+        newest = hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
+        if stranded:
+            resolved = str(stranded.resolve())
+        elif newest:
+            resolved = str(hf_cache_scan.main_or_newest_checkpoint(repo_dir, Path(newest)))
+        else:
+            resolved = None
         scan_path = Path(resolved) if resolved else repo_dir
         load_path = repo_dir if active_cache else scan_path
         # _apply_format_aware_partial below rewrites per row, so a hybrid repo's gguf row does not taint its safetensors row.
@@ -722,6 +812,17 @@ def _scan_hf_cache(
             partial = False,
             active_cache = active_cache,
         )
+        # External tools cache tokenizers and configs without requesting any weights.
+        # These are neither installed models nor interrupted downloads to continue.
+        if (
+            len(rows) == 1
+            and rows[0].partial
+            and not snapshot_partial
+            and not gguf_partial
+            and not has_gguf_variant_state
+            and _hf_cache_contains_only_metadata(repo_dir)
+        ):
+            continue
         if not rows:
             if has_gguf_variant_state and gguf_partial:
                 rows = [
@@ -781,10 +882,16 @@ def _scan_hf_cache(
             snapshot_partial_transport = snapshot_partial_transport,
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
+        rows = _precision_folder_rows(model_id, repo_dir, rows)
         # Denoiser-less pipeline (a GGUF's borrowed VAE / encoder): partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
         if not snapshot_partial and (
-            hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
+            (
+                hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
+                # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                # outside the active cache the row loads its snapshot path, which /images/load refuses.
+                and not (active_cache and _prequant_stands_in(model_id))
+            )
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk is a torn download, not a prefetch: partial, but not flagged.
@@ -807,6 +914,48 @@ def _scan_hf_cache(
         )
         found.extend(rows)
     return found
+
+
+def _precision_folder_rows(
+    model_id: str, repo_dir: Path, rows: List[LocalModelInfo]
+) -> List[LocalModelInfo]:
+    """MLX precision folders and no root checkpoint: the repo loads through a folder, as a GGUF
+    repo through a quant, so it is complete while a folder loads and has no root to train."""
+    from hub.utils.mlx_variants import folder_only_precision_folders, preferred_precision_folder
+
+    folders = folder_only_precision_folders(model_id, repo_dir)
+    if folders is None:
+        return rows
+    folder = folders.get(preferred_precision_folder(folders))
+    partial = folder is None
+    chat = not partial and model_common._local_transformers_can_chat(folder) is not False
+    return [
+        row
+        if row.model_format == "gguf"
+        else row.model_copy(
+            update = {
+                "model_format": "safetensors",
+                "runtime": model_common._runtime_for_format("safetensors"),
+                "artifact_kind": "transformers_model",
+                "inventory_id": _local_inventory_id(row.source, "safetensors", model_id),
+                "partial": partial,
+                # Another cache's copy loads by path: the folder's, not the snapshot root's.
+                **({"load_id": str(folder)} if folder and row.active_cache is False else {}),
+                "capabilities": _capabilities_for_format(
+                    "safetensors", row.source, partial = partial
+                ).model_copy(
+                    update = {
+                        "can_chat": chat,
+                        "requires_variant": not partial,
+                        "can_train": False,
+                        "supports_lora": False,
+                        "train_block_reason": model_common.PRECISION_FOLDERS_TRAIN_BLOCK_REASON,
+                    }
+                ),
+            }
+        )
+        for row in rows
+    ]
 
 
 def _hosts_artifacts(repo_id: str) -> bool:
@@ -1186,8 +1335,43 @@ def _scan_source(label: str, scanner, path: Path) -> List[LocalModelInfo]:
         return []
 
 
+_CUSTOM_FOLDER_SCAN_TIMEOUT_ENV = "UNSLOTH_STUDIO_CUSTOM_FOLDER_SCAN_TIMEOUT_S"
+_CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S = 10.0
+# Hub aborts /api/hub/local at 30s: all waits in one listing, retries included, share this budget.
+_CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S = 20.0
+_CUSTOM_FOLDER_SCAN_FLOOR_S = 1.0
+_listing_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "custom_folder_listing_deadline", default = None
+)
+
+
+def _custom_folder_scan_timeout_s() -> float:
+    raw = os.environ.get(_CUSTOM_FOLDER_SCAN_TIMEOUT_ENV, "")
+    if not raw.strip():
+        return _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not math.isfinite(value):
+        logger.warning(
+            "Ignoring %s=%r: not a number of seconds", _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV, raw
+        )
+        return _CUSTOM_FOLDER_SCAN_TIMEOUT_DEFAULT_S
+    clamped = min(max(value, 1.0), _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S)
+    if clamped != value:
+        logger.warning(
+            "%s=%s is outside 1-%.0fs; using %.0fs",
+            _CUSTOM_FOLDER_SCAN_TIMEOUT_ENV,
+            raw,
+            _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S,
+            clamped,
+        )
+    return clamped
+
+
 # A thread per scan under a budget: a fixed pool lets a few hung mounts starve every healthy folder.
-_CUSTOM_FOLDER_SCAN_TIMEOUT_S = 10.0
+_CUSTOM_FOLDER_SCAN_TIMEOUT_S = _custom_folder_scan_timeout_s()
 _custom_folder_scans: dict[str, tuple[float, concurrent.futures.Future]] = {}
 _custom_folder_scans_lock = threading.Lock()
 
@@ -1227,26 +1411,41 @@ def _submit_custom_folder_scan(row_path: str, work) -> Optional[concurrent.futur
         return future
 
 
-def _abandon_custom_folder_scan(row_path: str, future: concurrent.futures.Future) -> None:
+def _abandon_custom_folder_scan(
+    row_path: str, future: concurrent.futures.Future, waited: float
+) -> None:
     logger.warning(
         "Scan folder %s took over %.0fs; skipped this listing",
         short_path_for_log(row_path),
-        _CUSTOM_FOLDER_SCAN_TIMEOUT_S,
+        waited,
     )
+    with _custom_folder_scans_lock:
+        # Cut short by the shared deadline: mark it past budget, or the next listing rescans the hung mount.
+        if _custom_folder_scans.get(row_path, (0.0, None))[1] is future:
+            _custom_folder_scans[row_path] = (-math.inf, future)
     record_scan_slow(row_path)
     future.add_done_callback(lambda _f: clear_scan_slow(row_path))
 
 
-def run_custom_folder_bounded_sync(row_path: str, work):
+def run_custom_folder_bounded_sync(
+    row_path: str,
+    work,
+    deadline: Optional[float] = None,
+):
     """``work()`` for one custom folder, or None when it was skipped for being slow. Blocks, so call it off the
     event loop."""
     future = _submit_custom_folder_scan(row_path, work)
     if future is None:
         return None
+    timeout = _CUSTOM_FOLDER_SCAN_TIMEOUT_S
+    if deadline is None:
+        deadline = _listing_deadline.get()
+    if deadline is not None:
+        timeout = min(timeout, max(deadline - time.monotonic(), _CUSTOM_FOLDER_SCAN_FLOOR_S))
     try:
-        return future.result(timeout = _CUSTOM_FOLDER_SCAN_TIMEOUT_S)
+        return future.result(timeout = timeout)
     except concurrent.futures.TimeoutError:
-        _abandon_custom_folder_scan(row_path, future)
+        _abandon_custom_folder_scan(row_path, future, timeout)
         return None
 
 
@@ -1324,12 +1523,17 @@ def _collect_models_from_default_sources(
         state_repositories.extend(
             ("model", model_id, cache_dir) for _repo, model_id, _updated in discovered
         )
+    custom_deadline = (
+        _listing_deadline.get() or time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
+    )
     for folder in custom_folders:
         folder_path = Path(normalize_path(folder["path"])).expanduser()
         # Carry the registered path: the status registry is keyed on the row, not on the normalized Path this scan walks.
         row_path = str(folder["path"])
         hf_caches = run_custom_folder_bounded_sync(
-            row_path, lambda path = folder_path: _discover_custom_folder_hf_caches(path)
+            row_path,
+            lambda path = folder_path: _discover_custom_folder_hf_caches(path),
+            custom_deadline,
         )
         if hf_caches is None:
             continue
@@ -1420,6 +1624,7 @@ def _collect_models_from_default_sources(
                 lambda path = folder_path, caches = hf_caches, rec = recursive: scan_folder(
                     path, caches, rec
                 ),
+                custom_deadline,
             )
             if custom_models is None:
                 continue
@@ -1887,34 +2092,43 @@ async def list_local_models_response(
 
     # Discard obsolete results and retry their waiters against the current cache epoch.
     superseded: Optional[LocalModelListResponse] = None
+    deadline = time.monotonic() + _CUSTOM_FOLDER_SCAN_TIMEOUT_MAX_S
     for _attempt in range(_LOCAL_INVENTORY_MAX_ATTEMPTS):
-        # Epoch first: the sources and folders below are read after it, so any change to them lands in a later epoch and the post-scan check sees it.
-        epoch = hf_cache_scan.hf_cache_scans_epoch()
-        custom_folders = await _load_custom_folders()
-        sources = requested_sources or _local_inventory_sources()
-        key: _LocalInventoryKey = (
-            _inventory_path_identity(models_dir),
-            sources,
-            tuple(
-                (folder.get("_identity") or _inventory_path_identity(str(folder.get("path", ""))))
-                + ("\x00r" if folder.get("recursive") else "")
-                for folder in custom_folders
-            ),
-            epoch,
-            materialize_ollama_links,
-        )
+        deadline_token = _listing_deadline.set(deadline)
         try:
-            response = await hf_cache_scan.shared_scan(
-                _local_inventory_flights,
-                key,
-                lambda expected_epoch = epoch, folders = custom_folders, roots = sources: (
-                    scan_and_classify(expected_epoch, folders, roots)
+            # Epoch first: a change to anything read below lands in a later epoch, which the post-scan check sees.
+            epoch = hf_cache_scan.hf_cache_scans_epoch()
+            custom_folders = await _load_custom_folders()
+            sources = requested_sources or _local_inventory_sources()
+            key: _LocalInventoryKey = (
+                _inventory_path_identity(models_dir),
+                sources,
+                tuple(
+                    (
+                        folder.get("_identity")
+                        or _inventory_path_identity(str(folder.get("path", "")))
+                    )
+                    + ("\x00r" if folder.get("recursive") else "")
+                    for folder in custom_folders
                 ),
+                epoch,
+                materialize_ollama_links,
             )
-            return await _account_local_response(response)
-        except _LocalCacheChanged as changed:
-            superseded = changed.response
-            continue
+            try:
+                response = await hf_cache_scan.shared_scan(
+                    _local_inventory_flights,
+                    key,
+                    lambda expected_epoch = epoch, folders = custom_folders, roots = sources: (
+                        scan_and_classify(expected_epoch, folders, roots)
+                    ),
+                )
+                return await _account_local_response(response)
+            except _LocalCacheChanged as changed:
+                superseded = changed.response
+                continue
+        finally:
+            _listing_deadline.reset(deadline_token)
+
     # Invalidations are outpacing the walk, so answer with the freshest scan instead of rescanning forever.
     logger.warning("Local inventory kept racing cache invalidations; serving the last scan")
     return await _account_local_response(await asyncio.to_thread(classify, superseded))

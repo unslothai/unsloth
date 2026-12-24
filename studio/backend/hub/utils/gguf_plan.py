@@ -284,22 +284,42 @@ def preferred_dflash_sibling(
     siblings: Sequence,
     weight_name: Optional[str] = None,
     other_weight_names: Sequence[str] = (),
+    model_names: Sequence[Optional[str]] = (),
 ) -> Optional[object]:
-    """The DFlash sidecar to fetch alongside ``weight_name``. Root level only, like preferred_mtp_sibling: detect_dflash_file never offers a nested ``quants/dflash-*.gguf``, and a listing cannot read a header, so matching the basename would plan a whole ordinary weight nothing could reject in time. Ordered by dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
-    from utils.models.drafters import dflash_repo_preference_key
+    """The DFlash sidecar to fetch alongside ``weight_name``. Root, or MTP/ for a Qwen4 target (``weight_name`` / ``model_names``), like detect_dflash_file: a nested ``quants/dflash-*.gguf`` is an ordinary weight, and a listing cannot read a header, so matching the basename would plan a whole weight nothing could reject in time. Root first, then dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
+    from utils.gguf_names import is_dflash_sidecar_path
+    from utils.models.drafters.common import is_qwen4_dflash_target
 
+    qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
     candidates = [
         s
         for s in siblings
-        if (name := _gguf_rfilename(s)) and "/" not in name and name.lower().startswith("dflash-")
+        if (name := _gguf_rfilename(s)) and is_dflash_sidecar_path(name, qwen4 = qwen4)
     ]
     if not candidates:
         return None
     return min(
         candidates,
-        key = lambda s: dflash_repo_preference_key(
-            getattr(s, "rfilename"), weight_name, other_weight_names
+        key = lambda s: _dflash_sidecar_rank(
+            getattr(s, "rfilename"), weight_name, other_weight_names, qwen4
         ),
+    )
+
+
+def _dflash_sidecar_rank(
+    name: str,
+    weight_name: Optional[str],
+    other_weight_names: Sequence[str],
+    qwen4: bool = False,
+) -> tuple:
+    """Root before MTP/, then the shared basename ranking."""
+    from utils.gguf_names import dflash_sidecar_depth
+    from utils.models.drafters import dflash_repo_preference_key
+
+    depth = dflash_sidecar_depth(name, qwen4 = qwen4)
+    return (
+        2 if depth is None else depth,
+        *dflash_repo_preference_key(name.rsplit("/", 1)[-1], weight_name, other_weight_names),
     )
 
 
@@ -309,14 +329,18 @@ def dflash_plan_files(
     other_weight_names: Sequence[str] = (),
     *,
     max_bytes: int = 0,
+    model_names: Sequence[Optional[str]] = (),
 ) -> tuple[ExpectedFile, ...]:
-    """Whole DFlash shard family; bounded by max_bytes, and an unknown size stays out."""
-    from utils.models.drafters import dflash_repo_preference_key, split_listing_is_complete
+    """Whole DFlash shard family; bounded by max_bytes, and an unknown size stays out. MTP/ copies only for a Qwen4 target."""
+    from utils.gguf_names import is_dflash_sidecar_path
+    from utils.models.drafters.common import is_qwen4_dflash_target
+    from utils.models.drafters import split_listing_is_complete
 
+    qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
     families: dict[str, list[ExpectedFile]] = {}
     for sibling in siblings:
         name = _gguf_rfilename(sibling)
-        if not name or "/" in name or not name.lower().startswith("dflash-"):
+        if not name or not is_dflash_sidecar_path(name, qwen4 = qwen4):
             continue
         file = expected_file_from_sibling(sibling)
         if file is not None:
@@ -335,8 +359,8 @@ def dflash_plan_files(
         return ()
     best = min(
         eligible,
-        key = lambda family: dflash_repo_preference_key(
-            eligible[family][0].path, weight_name, other_weight_names
+        key = lambda family: _dflash_sidecar_rank(
+            eligible[family][0].path, weight_name, other_weight_names, qwen4
         ),
     )
     return eligible[best]
@@ -451,7 +475,10 @@ def _with_audio_cpp_extras(plan: GgufVariantPlan, siblings: Sequence) -> GgufVar
     )
 
 
-def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
+def build_gguf_variant_plans(
+    siblings: Sequence, repo_id: Optional[str] = None
+) -> dict[str, GgufVariantPlan]:
+    """``repo_id`` joins the weight name in the Qwen4 test for MTP/ DFlash sidecars, as _download_dflash decides."""
     # Family grouping keeps the family holding the lexicographically first name, which is the "._" one, so the plan fetched the sidecar and marked the variant complete, leaving header-based local discovery no main GGUF to load.
     siblings = drop_shadowed_appledouble_siblings(list(siblings))
     package_plans = _audio_cpp_package_plans(siblings)
@@ -508,6 +535,7 @@ def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
             target_weight_name,
             [n for n in all_weight_names if n != target_weight_name],
             max_bytes = sum(max(0, int(file.size or 0)) for file in kept_main),
+            model_names = (repo_id,),
         )
         expected_files = (
             *main_expected,
@@ -573,10 +601,14 @@ def _precision_folder_plan(expected: tuple[ExpectedFile, ...]) -> GgufVariantPla
     )
 
 
-def resolve_variant_plan(siblings: Sequence, variant: str) -> Optional[GgufVariantPlan]:
+def resolve_variant_plan(
+    siblings: Sequence,
+    variant: str,
+    repo_id: Optional[str] = None,
+) -> Optional[GgufVariantPlan]:
     """A GGUF variant's plan, else the MLX precision folder of that name."""
     siblings = list(siblings)
-    plan = plan_for_variant(build_gguf_variant_plans(siblings), variant)
+    plan = plan_for_variant(build_gguf_variant_plans(siblings, repo_id), variant)
     if plan is not None:
         return plan
     return precision_folder_plans(siblings).get((variant or "").strip().lower())

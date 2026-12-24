@@ -17,6 +17,13 @@ test("a held-out sidebar marks itself as covering the native page", async () => 
   assert.match(container, /data-native-cover=\{heldOut \? "" : undefined\}/);
 });
 
+test("the pinned sidebar keeps its resize handle clickable over a native page", async () => {
+  const sidebar = await source("../src/components/ui/sidebar.tsx");
+  const view = await source("../src/features/browser/native-view.ts");
+  assert.match(sidebar, /<div[^>]*data-native-rail=""[^>]*>\s*<PanelResizeHandle\b/);
+  assert.match(view, /const CLICKABLE_SELECTOR =[^;]*\[data-native-rail\] > \*/);
+});
+
 test("native covers hide the page and are tracked while they slide in", async () => {
   const view = await source("../src/features/browser/native-view.ts");
   for (const name of ["OVERLAY_SELECTOR", "BLOCKING_SELECTOR"]) {

@@ -283,6 +283,55 @@ def test_compiled_step_has_no_setdefault_breaks(monkeypatch):
     assert not [k for k in breaks if "setdefault" in k], breaks
 
 
+def test_compiled_step_never_builds_the_reply_queue(monkeypatch):
+    # The overlap queue only serves the row-shard path, which a compiled step skips; Dynamo on torch 2.10 / 2.11
+    # fails fullgraph tracing its empty flush.
+    monkeypatch.delenv("UNSLOTH_MUON_FSDP2_OVERLAP", raising = False)
+
+    class Refused(list):
+        def __init__(self, *args):
+            raise AssertionError("compiled Muon step built the reply queue")
+
+    model = torch.nn.Linear(16, 8, bias = False)
+    opt = M.UnslothMuon(model.parameters(), lr = 0.02)
+    model(torch.ones(4, 16)).square().mean().backward()
+    monkeypatch.setattr(M, "_Deferred", Refused)
+    monkeypatch.setattr(M, "_compiling", lambda: True)
+    opt.step()
+
+
+def test_compiled_step_fullgraph_with_default_overlap(monkeypatch):
+    import sys
+
+    monkeypatch.setitem(sys.modules, M.__name__, M)
+    monkeypatch.delenv("UNSLOTH_MUON_FSDP2_OVERLAP", raising = False)
+    torch._dynamo.reset()
+    torch.manual_seed(554)
+    model = torch.nn.Linear(16, 8, bias = False)
+    opt = M.UnslothMuon(model.parameters(), lr = 0.02, ns_dtype = torch.float32)
+    model(torch.ones(4, 16)).square().mean().backward()
+    opt.step()
+    reference = copy.deepcopy(model)
+    ref_opt = M.UnslothMuon(reference.parameters(), lr = 0.02, ns_dtype = torch.float32)
+    ref_opt.load_state_dict(opt.state_dict())
+    try:
+        step = torch.compile(opt.step, backend = "aot_eager", fullgraph = True)
+        for n in (4, 8):
+            for m, o in ((model, step), (reference, ref_opt.step)):
+                m.zero_grad(set_to_none = True)
+                m(torch.ones(n, 16)).square().mean().backward()
+                o()
+    except torch._dynamo.exc.Unsupported as exc:
+        if "pop from empty list" in str(exc) or "_Deferred" in str(exc):
+            raise
+        pytest.skip(
+            f"fullgraph Muon step unsupported on torch {torch.__version__}: {type(exc).__name__}"
+        )
+    finally:
+        torch._dynamo.reset()
+    torch.testing.assert_close(model.weight, reference.weight)
+
+
 def _arms(shape, **kw):
     g = torch.Generator().manual_seed(173)
     initial = torch.randn(shape, generator = g).to("cuda")

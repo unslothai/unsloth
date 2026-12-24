@@ -168,7 +168,8 @@ def _spy_fit_load_mode(monkeypatch):
     return _spy(
         monkeypatch,
         "_fit_derived_load_mode",
-        lambda _ans, _a, k: k if k.get("announce", True) else None,
+        # announce None: the launch's own pricing, logged once the pin is kept.
+        lambda _ans, _a, k: k if k.get("announce", True) is not False else None,
     )
 
 

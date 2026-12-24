@@ -2,7 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import base64
+import html
 import io
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -45,6 +47,28 @@ def test_renders_text_in_several_scripts_with_title_metadata():
         assert document.metadata["title"] == "My chat"
 
 
+def test_a_reply_quant_is_grey_and_regular_beside_the_bold_model_name():
+    body = (
+        '<section class="message assistant"><h3 class="role model-name">gemma-4-E2B-it '
+        '<span class="quant">UD-Q4_K_XL</span></h3>'
+        "<div class='content'><p>Hi</p></div></section>"
+    )
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Chat", "html": body, "model": "Qwen3-0.6B"}
+    )
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        spans = {
+            span["text"].strip(): span
+            for block in document[0].get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+            for span in line["spans"]
+        }
+    name, quant, header = spans["gemma-4-E2B-it"], spans["UD-Q4_K_XL"], spans["Model: Qwen3-0.6B"]
+    assert "SemiBold" in name["font"] and "SemiBold" not in quant["font"]
+    assert quant["color"] == header["color"] == 0x595C60 != name["color"]
+
+
 @pytest.mark.parametrize("role", ["user", "system"])
 def test_typed_messages_keep_line_breaks_and_indentation(role):
     body = (
@@ -54,6 +78,26 @@ def test_typed_messages_keep_line_breaks_and_indentation(role):
     response = _client().post("/api/chat-export/pdf", json = {"title": "x", "html": body})
     assert response.status_code == 200
     assert "def f():\n    return 1\na,b\n1,2" in _text(response.content)
+
+
+def test_code_and_headings_copy_as_written():
+    code = (
+        "class Foo:\n    def __init__(self, s):\n        return s[::-1]\n"
+        "const f = (x) => x === 1 && x != 2 || x <= 3;\n"
+        "git clone https://github.com/unslothai/unsloth.git"
+    )
+    body = (
+        '<section class="message assistant"><h3 class="role">Assistant</h3><div class="content">'
+        f"<h2>Office flow fine-tuning</h2><pre><code>{html.escape(code)}</code></pre>"
+        "<p>Use <code>x =&gt; y</code> here.</p></div></section>"
+    )
+    response = _client().post(
+        "/api/chat-export/pdf", json = {"title": "Fine-tune office files", "html": body}
+    )
+    assert response.status_code == 200
+    text = _text(response.content)
+    for needle in ("Fine-tune office files", "Office flow fine-tuning", code, "x => y"):
+        assert needle in text
 
 
 def test_long_chats_span_pages():
@@ -194,6 +238,47 @@ def test_only_data_images_embed(tmp_path):
     assert image_count(local.as_uri()) == 0
 
 
+@pytest.mark.parametrize(
+    "mode, options, embedded",
+    [("RGBA", {"lossless": True}, "png"), ("RGB", {"quality": 80}, "jpeg")],
+)
+def test_webp_attachment_embeds_in_pdf(mode, options, embedded):
+    from PIL import Image, ImageCms
+
+    size = (43, 29)
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB", 5000)).tobytes()
+    webp = io.BytesIO()
+    Image.new(mode, size, (50, 100, 200, 180)[: len(mode)]).save(
+        webp, "WEBP", icc_profile = profile, **options
+    )
+    encoded = base64.b64encode(webp.getvalue()).decode("ascii")
+    body = (
+        '<section class="message user"><h3 class="role">User</h3>'
+        f'<div class="content"><p><img src="data:image/webp;base64,{encoded}" alt=""></p>'
+        "Can you read the route map?</div></section>"
+    )
+    response = _client().post("/api/chat-export/pdf", json = {"title": "Route map", "html": body})
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        xrefs = [image[0] for page in document for image in page.get_images()]
+        embedded_images = []
+        for xref in xrefs:
+            image = document.extract_image(xref)
+            kind, space = document.xref_get_key(xref, "ColorSpace")
+            if kind == "xref":
+                space = document.xref_object(int(space.split()[0]))
+            icc = re.search(r"/ICCBased (\d+) 0 R", space)
+            embedded_images.append(
+                (
+                    image["width"],
+                    image["height"],
+                    image["ext"],
+                    icc is not None and document.xref_stream(int(icc[1])) == profile,
+                )
+            )
+        assert (*size, embedded, True) in embedded_images
+
+
 def test_page_cap_returns_413(monkeypatch):
     import core.chat_pdf as chat_pdf
 
@@ -290,3 +375,26 @@ def test_code_background_continues_with_code_across_pages():
                 drawing["fill"] and drawing["rect"].width > 400 and drawing["rect"].height > 20
                 for drawing in page.get_drawings()
             )
+
+
+def test_pdf_fonts_keep_valid_directories_and_shaping_features():
+    import struct
+    from fontTools.ttLib import TTFont
+    from core.chat_pdf import _without_code_ligatures
+
+    fonts = Path(__file__).resolve().parents[1] / "assets/pdf"
+    for path in fonts.glob("*.ttf"):
+        raw = _without_code_ligatures(path.read_bytes())
+        count, search, _, shift = struct.unpack_from(">4H", raw, 4)
+        assert search + shift == 16 * count
+        assert sum(word for (word,) in struct.iter_unpack(">I", raw)) % (1 << 32) == 0xB1B0AFBA
+        with TTFont(path) as old, TTFont(io.BytesIO(raw), checkChecksums = 2) as new:
+            expected = old["GSUB"].table.FeatureList.FeatureRecord
+            actual = new["GSUB"].table.FeatureList.FeatureRecord
+            assert len(expected) == len(actual)
+            for before, after in zip(expected, actual):
+                assert after.FeatureTag == before.FeatureTag
+                if before.FeatureTag in {"calt", "liga", "dlig"}:
+                    assert not after.Feature.LookupListIndex
+                else:
+                    assert after.Feature.LookupListIndex == before.Feature.LookupListIndex

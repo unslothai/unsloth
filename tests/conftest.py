@@ -54,6 +54,7 @@ install_monkeypatch_fix()
 import importlib.util
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -79,6 +80,49 @@ def _tests_package_origin() -> str | None:
 @pytest.hookimpl(tryfirst = True)
 def pytest_runtest_setup(item):
     item.stash[_TESTS_PACKAGE_BEFORE] = (list(sys.path), _tests_package_origin())
+
+
+def _remove_orphaned_global_torch_hooks() -> list[str]:
+    if "torch" not in sys.modules:
+        return []
+    from global_hook_guard import remove_orphan_hooks
+    return remove_orphan_hooks()
+
+
+@pytest.hookimpl(tryfirst = True, specname = "pytest_runtest_setup")
+def pytest_runtest_setup_orphaned_global_torch_hooks(item):
+    earlier = _remove_orphaned_global_torch_hooks()
+    if earlier:
+        import warnings
+        warnings.warn(
+            "global torch hook(s) from a module that cannot be imported were registered before this test "
+            "(at collection, or by a test this guard did not see) and were removed: "
+            + "; ".join(earlier),
+            stacklevel = 2,
+        )
+
+
+@pytest.hookimpl(wrapper = True, specname = "pytest_runtest_teardown")
+def pytest_runtest_teardown_orphaned_global_torch_hooks(item, nextitem):
+    """A test that leaves a global optimizer / nn.Module hook from a module that cannot be imported (a file executed
+    under a private name) errors at its own teardown, and the hook is removed: a later compiled optimizer step in the
+    worker would inline it and fail to import it. After the fixtures, so a monkeypatched sys.modules is restored.
+    See tests/_shared/global_hook_guard.py."""
+    try:
+        result = yield
+    except BaseException:
+        _remove_orphaned_global_torch_hooks()
+        raise
+    leaked = _remove_orphaned_global_torch_hooks()
+    if leaked:
+        pytest.fail(
+            "test left global torch hook(s) whose module cannot be imported (a file executed under a name that "
+            "is not registered, or no longer is): "
+            + "; ".join(leaked)
+            + "; register the module in sys.modules for as long as its hooks live, or do not execute the file",
+            pytrace = False,
+        )
+    return result
 
 
 @pytest.hookimpl(wrapper = True)
@@ -162,6 +206,53 @@ def _no_leftover_torch_function_mode():
         )
 
 
+_MAIN_TORCH_THREADS: list = []  # [count, setter], recorded at the first test that finds torch imported
+
+
+@pytest.fixture(autouse = True)
+def _main_torch_threads_reasserted():
+    """Re-set this worker's torch thread count after every test. torch.set_num_threads on any thread
+    (CpuStepEngine's worker sets its own) also stores ATen's process-wide count, and every Inductor CPU
+    kernel module re-initialises the calling thread from that count on its first call. A flex_attention
+    kernel sizes its per-thread scratch for the count it was compiled with, so a later call that runs
+    wider overruns the heap and aborts the worker (tests/test_gemma3_generate_off_flex.py after
+    tests/test_cpu_optimizer_step_ga_stage_cap.py). Calling it from the main thread rewrites both."""
+    torch = sys.modules.get("torch")
+    if torch is None or not hasattr(torch, "get_num_threads"):
+        yield
+        return
+    if not _MAIN_TORCH_THREADS:
+        # Only OpenMP keeps a per-thread count; the native backend fixes its one count on the first set call.
+        try:
+            openmp = "parallel backend: OpenMP" in torch.__config__.parallel_info()
+        except Exception:
+            openmp = False
+        _MAIN_TORCH_THREADS.extend(
+            (torch.get_num_threads(), torch.set_num_threads if openmp else None)
+        )
+    yield
+    count, set_num_threads = _MAIN_TORCH_THREADS
+    # Only on a leak: set_num_threads also starts ATen's pthreadpool, native threads the gloo tests then fork.
+    if set_num_threads is not None and (
+        torch.get_num_threads() != count or _fresh_thread_torch_threads(torch) != count
+    ):
+        set_num_threads(count)
+
+
+_Thread = (
+    threading.Thread
+)  # bound now: a test's monkeypatched threading.Thread may still be in place at teardown
+
+
+def _fresh_thread_torch_threads(torch) -> int:
+    """The count a newly started thread takes: ATen's process-wide value, which the main thread cannot read."""
+    out = []
+    probe = _Thread(target = lambda: out.append(torch.get_num_threads()))
+    probe.start()
+    probe.join()
+    return out[0] if out else -1
+
+
 @pytest.fixture(autouse = True)
 def _fresh_parallel_layout():
     """unsloth.models.tp_env reads the UNSLOTH_TP_SIZE / UNSLOTH_PARALLEL layout once per process. A test
@@ -180,6 +271,15 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+@pytest.fixture(autouse = True)
+def _fresh_bitsandbytes_overrides():
+    """Reset bitsandbytes' process-wide overrides if it is already loaded; never imports it."""
+    optimizer = sys.modules.get("bitsandbytes.optim.optimizer")
+    manager = getattr(getattr(optimizer, "GlobalOptimManager", None), "_instance", None)
+    if manager is not None:
+        manager.initialize()
+
+
 # The variables that pick unsloth's device route. Every test in a worker, and every interpreter it spawns,
 # inherits them, so a test module that sets one while it is collected decides the route for all of them
 # (tests/test_pp_native_fused_ce.py once left UNSLOTH_FORCE_CPU=1: 14 tests elsewhere in its shard failed).
@@ -189,6 +289,7 @@ _DEVICE_ROUTE_ENV = (
     "UNSLOTH_DISABLE_CPU_FALLBACK",
     "UNSLOTH_FORCE_GPU_PATH",
     "CUDA_VISIBLE_DEVICES",
+    "ZE_AFFINITY_MASK",
 )
 _DEVICE_ROUTE_AT_START = {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
 

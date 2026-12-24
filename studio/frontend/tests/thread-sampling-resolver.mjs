@@ -2,7 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // Re-instantiates SCENARIO_SCOPED modules per ?scenario=N so each ordering gets a fresh store.
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import * as nodeModule from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolve as resolveSettings } from "./store-settings-resolver.mjs";
@@ -44,4 +45,18 @@ export function resolve(specifier, context, next) {
     }
   }
   return resolveSettings(specifier, context, next);
+}
+
+const stripped = new Map();
+
+export function load(url, context, next) {
+  const file = url.split("?")[0];
+  // stripTypeScriptTypes is Node 22.13+.
+  if (!SCENARIO_SCOPED.has(file) || !nodeModule.stripTypeScriptTypes) return next(url, context);
+  let source = stripped.get(file);
+  if (source === undefined) {
+    source = nodeModule.stripTypeScriptTypes(readFileSync(fileURLToPath(file), "utf8"));
+    stripped.set(file, source);
+  }
+  return { format: "module", source, shortCircuit: true };
 }

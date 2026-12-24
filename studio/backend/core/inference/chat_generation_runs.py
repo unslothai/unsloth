@@ -55,10 +55,12 @@ def _background_request(
     *,
     via_api_key: bool | None = None,
     external: bool = False,
+    use_chat_model: bool = False,
 ) -> Request:
     state: dict[str, Any] = {
         "generation_cancel_event": cancel_event,
         "api_monitor_via_api_key": via_api_key,
+        "use_chat_model": use_chat_model and not external and not via_api_key,
     }
     if external:
         # Admission refused keyless creators of connection runs; this request carries no credential to re-check.
@@ -427,26 +429,35 @@ def _renew_interval_seconds() -> float:
     return min(30.0, max(0.25, lease / 4.0))
 
 
-def _embedded_media_slots(request_payload: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
+def _embedded_media_slots(
+    request_payload: dict[str, Any],
+) -> Iterator[tuple[dict[str, Any], str, bool]]:
+    """Yields (slot, key, inline); for video, inline means anything but an http(s) URL."""
     for message in request_payload.get("messages", []):
         content = message.get("content")
         if not isinstance(content, list):
             continue
         for part in content:
-            if part.get("type") == "image_url" and isinstance(part.get("image_url"), dict):
-                url = part["image_url"]
-                if isinstance(url.get("url"), str):
-                    yield url, "url"
+            kind = part.get("type")
+            if kind in ("image_url", "video_url") and isinstance(part.get(kind), dict):
+                url = part[kind].get("url")
+                if isinstance(url, str):
+                    inline = (
+                        not url[:8].lower().startswith(("http://", "https://"))
+                        if kind == "video_url"
+                        else url.startswith("data:")
+                    )
+                    yield part[kind], "url", inline
             elif part.get("type") == "input_audio" and part.get("studio_replay") is True:
-                yield part["input_audio"], "data"
+                yield part["input_audio"], "data", True
 
 
 def detach_embedded_media(request_payload: dict[str, Any]) -> dict[str, str]:
     media: dict[str, str] = {}
-    for slot, key in _embedded_media_slots(request_payload):
-        value = slot[key]
-        if key == "url" and not value.startswith("data:"):
+    for slot, key, inline in _embedded_media_slots(request_payload):
+        if not inline:
             continue
+        value = slot[key]
         digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
         media[digest] = value
         slot[key] = digest
@@ -454,7 +465,7 @@ def detach_embedded_media(request_payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _attach_embedded_media(request_payload: dict[str, Any], media: dict[str, str]) -> None:
-    for slot, key in _embedded_media_slots(request_payload):
+    for slot, key, _inline in _embedded_media_slots(request_payload):
         slot[key] = media.get(slot[key], slot[key])
 
 
@@ -753,8 +764,11 @@ class ChatGenerationSupervisor:
                 from routes.inference import produce_openai_chat_completions
 
                 request_payload = dict(run["requestPayload"])
+                # Recovery-only settings must never enter a model request.
+                request_payload.pop("research_handoff", None)
                 timezone_headers = request_payload.pop(db.TIMEZONE_HEADERS_FIELD, None)
                 via_api_key = request_payload.pop(db.API_MONITOR_ORIGIN_FIELD, None)
+                use_chat_model = request_payload.pop(db.CHAT_MODEL_FIELD, False)
                 _attach_embedded_media(request_payload, self._detached_media.pop(run_id, {}))
                 payload = ChatCompletionRequest.model_validate(request_payload)
                 background = _background_request(
@@ -764,6 +778,7 @@ class ChatGenerationSupervisor:
                     timezone_headers,
                     via_api_key = via_api_key,
                     external = bool(payload.provider_id),
+                    use_chat_model = use_chat_model,
                 )
                 background_scope = background.scope
                 # Prep runs before the first-token budget; one later touch cannot cover prep longer than the lease

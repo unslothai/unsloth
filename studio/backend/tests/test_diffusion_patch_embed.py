@@ -407,3 +407,38 @@ def test_matmul_compiles_without_graph_breaks(monkeypatch, dynamic):
             assert (fn(x) - torch.nn.Conv3d.forward(module.proj, x)).abs().max().item() < 1e-5
     assert counter.frame_count >= 1
     torch._dynamo.reset()
+
+
+def test_h3_image_place_text_encoder_installs_patch_embed_linear_on_rocm(monkeypatch):
+    """H3-Image places its Qwen3-VL encoder outside the pipe load, so _place_text_encoder installs it (ROCm only)."""
+    import types
+    from core.inference import diffusion_minimax_h3_image as h3i
+
+    class Qwen3VLVisionPatchEmbed(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.proj = torch.nn.Conv3d(3, 8, kernel_size = (2, 4, 4), stride = (2, 4, 4))
+
+    class _FakeEncoder(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.visual = torch.nn.Module()
+            self.visual.patch_embed = Qwen3VLVisionPatchEmbed()
+
+        def to(self, *args, **kwargs):
+            return self
+
+    monkeypatch.delenv(pe.PATCH_EMBED_LINEAR_ENV, raising = False)
+    monkeypatch.setattr(pe, "_rocm_build", lambda: True)
+    encoder = _FakeEncoder()
+    plan = types.SimpleNamespace(placement = h3i.PLACE_RESIDENT)
+    h3i._place_text_encoder(types.SimpleNamespace(), encoder, plan, "cuda")
+    assert getattr(encoder.visual.patch_embed.proj, "_unsloth_patch_embed_linear", False) is True
+    assert getattr(encoder.visual.patch_embed.proj, "_unsloth_patch_embed_rocm", False) is True
+
+    monkeypatch.setattr(pe, "_rocm_build", lambda: False)
+    encoder_cuda = _FakeEncoder()
+    h3i._place_text_encoder(types.SimpleNamespace(), encoder_cuda, plan, "cuda")
+    assert (
+        getattr(encoder_cuda.visual.patch_embed.proj, "_unsloth_patch_embed_linear", False) is False
+    )

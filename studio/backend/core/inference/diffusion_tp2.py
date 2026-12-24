@@ -78,6 +78,8 @@ def _streams_denoiser(plan: Any, denoiser_mib: Optional[int] = None) -> bool:
     set counts as resident."""
     if (getattr(plan, "requested_mode", None) or "auto") != "auto":
         return False  # an explicit memory mode is the user's call
+    if (getattr(plan, "estimates", None) or {}).get("fast_fell_back_to_auto"):
+        return False
     if getattr(plan, "layer_split", None) is not None:
         return False
     policy = getattr(plan, "offload_policy", "none")
@@ -161,12 +163,10 @@ def _linear_refusal(
     a plain sliced Linear."""
     import torch
 
-    if _is_native(lin):
+    if _is_native(lin) or (int8w_ok and _is_int8w(lin)):
         g = int(getattr(lin, "rot_group", 0) or 0)
         if path in row and g and (lin.in_features // 2) % g:
             return f"{path}: half of {lin.in_features} input channels is not whole {g}-channel ConvRot groups"
-        return None
-    if int8w_ok and _is_int8w(lin):
         return None
     if type(lin) is not torch.nn.Linear:
         return f"{path} is a {type(lin).__name__} (only nn.Linear and native int8 / fp8 Linears are sharded)"
@@ -175,6 +175,35 @@ def _linear_refusal(
     if type(data) is not torch.Tensor or not data.is_floating_point():
         return f"{path} holds a {type(data).__name__} {getattr(data, 'dtype', '')} weight (plain float expected)"
     return None
+
+
+_CAST_HOOK = "layerwise_casting"
+
+
+def _mapped_cast(sub: Any) -> Optional[tuple]:
+    """``(storage, compute)`` dtypes of the small-host route's per-Linear cast on ``sub``, else None.
+
+    ``diffusion_small_host.prepare_streamed_encoder_`` leaves a dense denoiser's Linears at their stored float dtype
+    (memory-mapped) with one diffusers ``layerwise_casting`` hook each, cast to the compute dtype on every call. A
+    shard owns a fresh copy of its weights on its card, so it takes that cast once there (``_cast_shard_``) and
+    carries no hook. Anything else (an offload hook, another hook, fp8 storage) is not this route."""
+    import torch
+
+    reg = sub.__dict__.get("_diffusers_hook")
+    if reg is None or not sub.__dict__.get("_unsloth_mmap_streamed", False):
+        return None
+    if type(sub) is not torch.nn.Linear:
+        return None
+    hooks = getattr(reg, "hooks", None) or {}
+    if list(hooks) != [_CAST_HOOK]:
+        return None
+    hook = hooks[_CAST_HOOK]
+    floats = (torch.float32, torch.bfloat16, torch.float16)
+    storage = getattr(hook, "storage_dtype", None)
+    compute = getattr(hook, "compute_dtype", None)
+    if storage not in floats or compute not in floats:
+        return None
+    return storage, compute
 
 
 def _flex_name(block: Any) -> Optional[str]:
@@ -235,9 +264,12 @@ def refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
             if why is not None:
                 return why
         for sub_name, sub in blk.named_modules():
+            if _mapped_cast(sub) is not None:
+                # the small-host load's per-Linear cast: each shard casts its own copy once (shard_block)
+                continue
             if getattr(sub, "_diffusers_hook", None) is not None:
-                # block level: offload hooks (TP replaces offload); a leaf: a layerwise compute cast (the small-host
-                # load keeps bf16 storage and casts each Linear to fp16) that a plain shard would not carry
+                # block level: offload hooks (TP replaces offload); a leaf: any other hook or cast that a plain
+                # shard would not carry
                 where = f" on {sub_name}" if sub_name else ""
                 return f"the denoiser carries diffusers hooks{where} (offload or layerwise casting)"
             if getattr(sub, "_unsloth_mmap_streamed", False):
@@ -408,6 +440,7 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
     if _is_int8w(lin):
         # per-output-row scales: a row split keeps the rows' scales whole, a column split slices them with the rows
         q, s = lin.qweight.detach(), lin.scale.detach()
+        g = int(getattr(lin, "rot_group", 0) or 0)
         if dim == 0:
             k = lin.out_features // parts
             sl = slice(index * k, (index + 1) * k)
@@ -415,6 +448,10 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
             bias = lin.bias[sl] if lin.bias is not None else None
         else:
             k = lin.in_features // parts
+            if g and k % g:
+                raise ValueError(
+                    f"row split of {lin.in_features} channels cuts a {g}-channel ConvRot group"
+                )
             qk, sk, ins, outs = q[:, index * k : (index + 1) * k], s, k, lin.out_features
             bias = lin.bias if (lin.bias is not None and index == 0) else None
         new = type(lin)(
@@ -423,6 +460,7 @@ def shard_linear(lin: Any, dim: int, index: int, parts: int, device: Any) -> Any
             None if bias is None else _own(bias.detach(), device),
             ins,
             outs,
+            g,
         )
         new.act_int8 = bool(getattr(lin, "act_int8", False))
         return new
@@ -467,6 +505,17 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
         for key in _FUSED_ATTRS + ("forward",):
             if key in sub.__dict__:
                 stripped.append((sub, key, sub.__dict__.pop(key)))
+    # The small-host route's per-Linear casts: the copy takes no hook (the original keeps its own for uninstall)
+    # and its weights are cast once on the card below, as the dense load would have converted them.
+    casts = []
+    for name, sub in block.named_modules():
+        cast = _mapped_cast(sub)
+        if cast is None:
+            continue
+        casts.append((name, cast))
+        for key in ("forward", "_diffusers_hook", "_unsloth_mmap_streamed"):
+            if key in sub.__dict__:
+                stripped.append((sub, key, sub.__dict__.pop(key)))
     try:
         sb = copy.deepcopy(block, memo)
     finally:
@@ -490,7 +539,28 @@ def shard_block(block: Any, index: int, parts: int, device: Any) -> Any:
     else:
         sb.attn.heads = block.attn.heads // parts
         sb.attn.inner_dim = block.attn.inner_dim // parts
-    return sb.to(device)
+    sb = sb.to(device)
+    if casts:
+        _cast_shard_(sb, casts)
+    return sb
+
+
+def _cast_shard_(sb: Any, casts: list) -> None:
+    """Cast the shard's copies of the small-host route's mapped Linears (``(path, (storage, compute))``) to their
+    compute dtype, on the shard's card: the weights each call saw through the hook, converted once."""
+    import torch
+    with torch.no_grad():
+        for path, (storage, compute) in casts:
+            mod = _get(
+                sb, path
+            )  # a row-parallel path is its RowParallelOut wrapper; its inner shard is cast
+            for sub in mod.modules():
+                for pname, p in list(sub._parameters.items()):
+                    if p is not None and p.dtype == storage:
+                        p.data = p.data.to(compute)
+                for bname, b in list(sub._buffers.items()):
+                    if b is not None and b.dtype == storage:
+                        sub._buffers[bname] = b.to(compute)
 
 
 def _evict(host: Any, tmp: Any, keep: int) -> None:
@@ -523,6 +593,9 @@ class HostSwap:
         self._read_done: list = [None, None]
         # the add that last read tmp[c], recorded on the stream that ran it (the caller's stream can change)
         self._add_done: list = [None, None]
+        from .host_pinning import host_pinning_allowed
+
+        self.pin = all(host_pinning_allowed(d) for d in self.devices)
 
     def _bufs(self, n: int, dtype: Any) -> tuple:
         import torch
@@ -533,8 +606,10 @@ class HostSwap:
             self._tmp.move_to_end(key)
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
-            self._host[key] = [torch.empty(n, dtype = dtype, pin_memory = True) for _ in self.devices]
-            self._tmp[key] = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
+            # publish only after all four allocate: a scratch OOM must not leave a host-only key (KeyError on retry)
+            host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
+            tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
+            self._host[key], self._tmp[key] = host, tmp
         return self._host[key], self._tmp[key]
 
     def __call__(self, xs: list) -> list:
@@ -859,19 +934,26 @@ def _stack_class():
                     mod2s.append(m2)
                     if compact and caches is not None and cache_write_slice is not None:
                         compact(caches[c][i])
+                # otherwise the loop variable `a` keeps the last card's partial alive through the MLP
+                a = None
                 parts = ar(parts)
                 mlps, gates2 = [], []
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         hs[c] = hs[c] + gates[c].tanh() * parts[c].to(hs[c].dtype)
+                        parts[c] = None
                         m, g2 = self._stage_mlp(self._shards[c][i], hs[c], mod2s[c], ttms[c])
                     mlps.append(m)
                     gates2.append(g2)
+                m = parts = None
                 mlps = ar(mlps)
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         x = hs[c] + gates2[c].tanh() * mlps[c].to(hs[c].dtype)
+                        mlps[c] = None
                         hs[c] = x.clip(-65504, 65504) if x.dtype == torch.float16 else x
+                        x = None
+                mlps = None
             self.calls += 1
             out = hs[0]
             return out if out.device == home else out.to(home)
@@ -940,18 +1022,23 @@ def _krea2_stack_class():
                     parts.append(a)
                     gates.append(g1)
                     posts.append(post)
+                a = None
                 parts = ar(parts)
                 mlps, gates2 = [], []
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         hs[c] = hs[c] + gates[c] * parts[c].to(hs[c].dtype)
+                        parts[c] = None
                         m, g2 = _krea2_mlp_half(self._shards[c][i], hs[c], posts[c])
                     mlps.append(m)
                     gates2.append(g2)
+                m = parts = None
                 mlps = ar(mlps)
                 for c, d in enumerate(devs):
                     with _CardContext(d):
                         hs[c] = hs[c] + gates2[c] * mlps[c].to(hs[c].dtype)
+                        mlps[c] = None
+                mlps = None
             if not _thread_compiling():
                 # eager only: a module int mutated under an outer Dynamo trace is a guard that fails every call
                 self.calls += 1
@@ -1420,6 +1507,22 @@ def _storage_mib(tensors: Any) -> int:
     return -(-total // 2**20)
 
 
+def _cast_delta_bytes(blocks: Any) -> int:
+    """Bytes the small-host route's mapped Linears in ``blocks`` gain (or lose) once cast to their compute dtype."""
+    delta = 0
+    for b in blocks:
+        for sub in b.modules():
+            cast = _mapped_cast(sub)
+            if cast is None:
+                continue
+            storage, compute = cast
+            step = compute.itemsize - storage.itemsize
+            for t in (*sub.parameters(recurse = False), *sub.buffers(recurse = False)):
+                if t.dtype == storage:
+                    delta += t.numel() * step
+    return delta
+
+
 def fit_refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
     """Per-card render headroom: each card holds half the blocks plus Studio's denoiser working set (twice on the
     first card, which also runs the embedders, encode and decode) and the reserve a CFG replica keeps; the first card
@@ -1432,6 +1535,8 @@ def fit_refusal(transformer: Any, devices: Sequence[Any]) -> Optional[str]:
     except Exception as exc:  # noqa: BLE001
         return f"denoiser size unreadable ({exc})"
     prologue = max(0, all_mib - block_mib)
+    # the shards hold mapped Linears at their compute dtype (_cast_shard_), not their stored one
+    block_mib = max(0, block_mib + _cast_delta_bytes(blocks) // 2**20)
     shard = -(-block_mib // len(devices))
     try:
         from .diffusion_multigpu import _replica_reserve_mib, replica_working_mib
@@ -1512,6 +1617,9 @@ def engage_for_plan(
         return keep("one card selected")
     if any(w for (_i, w) in _lora_pairs(loras)) and not lora_enabled():
         return keep(f"the load names LoRA adapters ({TP_LORA_ENV}=0)")
+    if getattr(pipe, "_unsloth_loras_baked", False):
+        # merged into the weights the shards would copy, while the request path runs TP adapters as side branches
+        return keep("the load baked its LoRA adapters into the weights")
     if (
         getattr(plan, "secondary_components", None)
         and getattr(plan, "offload_policy", None) == "none"
@@ -1723,7 +1831,9 @@ def _layer_refusal(layer: Any, name: str) -> Optional[str]:
     return None
 
 
-def adapter_file_refusal(path: Any) -> Optional[str]:
+def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str]:
+    """Why the shards cannot run the adapter file at ``path``, from its safetensors header (None when they can).
+    ``unreadable_ok``: a header that does not parse is left to the loader instead of refused."""
     import json
     import struct
 
@@ -1732,7 +1842,7 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
             (n,) = struct.unpack("<Q", f.read(8))
             keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
     except Exception:  # noqa: BLE001
-        return "its file header could not be read"
+        return None if unreadable_ok else "its file header could not be read"
     for key in keys:
         if ".lokr_" in key:
             return "it is a LoKR adapter"
@@ -1744,6 +1854,8 @@ def adapter_file_refusal(path: Any) -> Optional[str]:
 
 
 def check_loras(transformer: Any) -> None:
+    from .diffusion_lora import LoraSelectionError
+
     stack = _tp_stack(transformer) if carries_loras(transformer) else None
     skel = None if stack is None else stack.__dict__.get(_SKEL_ATTR)
     if skel is None:
@@ -1752,7 +1864,7 @@ def check_loras(transformer: Any) -> None:
         for name, m in blk.named_modules():
             if type(m).__name__ == "KronLinear":
                 # sync_loras only slices PEFT LoRA layers: LoKR would silently not run
-                raise ValueError(
+                raise LoraSelectionError(
                     "tensor parallelism cannot run this adapter: "
                     f"transformer_blocks.{i}.{name} is a LoKR adapter (plain LoRA on a Linear only)"
                 )
@@ -1760,7 +1872,7 @@ def check_loras(transformer: Any) -> None:
     for i, name, layer in layers:
         why = _layer_refusal(layer, f"transformer_blocks.{i}.{name}")
         if why is not None:
-            raise ValueError(f"tensor parallelism cannot run this adapter: {why}")
+            raise LoraSelectionError(f"tensor parallelism cannot run this adapter: {why}")
     if layers:
         for card in stack.shards():
             for blk in card:
@@ -1773,7 +1885,7 @@ def check_loras(transformer: Any) -> None:
                         k in sub.__dict__ for k in _FUSED_ATTRS + ("forward",)
                     ):
                         # a fused projection reads the weights itself: the per-Linear side branch would not run
-                        raise ValueError(
+                        raise LoraSelectionError(
                             "tensor parallelism cannot run adapters on fused per-card projections"
                         )
 
@@ -1785,6 +1897,21 @@ def _side_branch(stack: Any, adapters: list) -> Callable:
     def hook(module: Any, args: tuple, kwargs: dict, out: Any) -> Any:
         x = args[0] if args else next(v for v in kwargs.values() if torch.is_tensor(v))
         acc = out
+        if out.dtype == torch.float32 and (
+            x.dtype in (torch.float16, torch.bfloat16) or _autocast_fp16(x)
+        ):
+            # a float32 row-parallel partial (RowParallelOut on fp16): the adapter partial stays float32 too, else
+            # two shard-local +-Inf rank activations reduce to NaN where the unsplit product is finite
+            with torch.autocast(device_type = x.device.type, enabled = False):
+                for a, b, scale in adapters:
+                    xa = x.to(a.dtype)
+                    x2 = xa.reshape(-1, xa.shape[-1])
+                    h = _mm_fp32(x2, a) if xa.dtype != torch.float32 else F.linear(x2, a)
+                    h = F.linear(h, b.float()) * scale
+                    acc = acc + h.reshape(*x.shape[:-1], h.shape[-1])
+            if not _thread_compiling():
+                stack.lora_calls = int(getattr(stack, "lora_calls", 0)) + 1
+            return acc
         for a, b, scale in adapters:
             acc = acc + F.linear(F.linear(x.to(a.dtype), a), b) * scale
         if not _thread_compiling():

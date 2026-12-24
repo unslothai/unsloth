@@ -23,13 +23,15 @@ from _node_harness import (
 PROVIDER = source_path("studio/frontend/src/features/chat/runtime-provider.tsx")
 STORE = source_path("studio/frontend/src/features/chat/stores/chat-runtime-store.ts")
 QUEUE = source_path("studio/frontend/src/features/chat/utils/prompt-queue-boundary.ts")
+DRAFT_PICK = source_path("studio/frontend/src/features/chat/utils/draft-project-pick.ts")
 
 TEMP = WORKDIR / "temp" / "project_chat_view_switch"
 
-SOURCES = (PROVIDER, STORE, QUEUE)
+SOURCES = (PROVIDER, STORE, QUEUE, DRAFT_PICK)
 
 BOUND_NAMES = {
     "aui",
+    "chatActive",
     "checkpoint",
     "loadedContextLength",
     "initialThreadId",
@@ -41,6 +43,7 @@ BOUND_NAMES = {
     "nonce",
     "onSwitchFailed",
     "paused",
+    "projectId",
     "runActive",
     "syncActiveThreadId",
     "threadId",
@@ -113,7 +116,7 @@ def _set_active_thread_id_reducer() -> str:
     """The one store reducer both components write through, verbatim."""
     return slice_between(
         read(STORE),
-        "setActiveThreadId: (activeThreadId) =>",
+        "setActiveThreadId: (activeThreadId",
         "applyThreadScopedSettings:",
     ).strip()
 
@@ -170,10 +173,16 @@ export const world: any = {
   remoteIds: {} as Record<string, string>,
   // Threads the runtime store no longer holds an entry for, so getItemById throws.
   missingThreadIds: {} as Record<string, boolean>,
+  // Threads deleted in this session, as the tombstone storage records them.
+  deletedThreadIds: {} as Record<string, boolean>,
   // Which component's effects are replaying right now, so a module-level call can be
   // attributed to a caller. Set by the emulator, never read by the sliced source.
   component: "none",
 };
+
+function isChatThreadDeleted(threadId: string): boolean {
+  return Boolean(world.deletedThreadIds[threadId]);
+}
 
 const state: any = {
   activeThreadId: null,
@@ -186,6 +195,7 @@ const state: any = {
   runningByThreadId: {},
   chatFullAccessGrants: {},
   chatFullAccessPreviousMode: null,
+  codexFastMode: false,
 };
 
 function set(updater: any): void {
@@ -194,6 +204,15 @@ function set(updater: any): void {
 }
 
 const actions: any = {
+  // Called by the New Chat switch between two drafts. Mirrors the real action's unconditional
+  // reset (clearDraftChatSettings); the real one also flushes thread-scoped settings and
+  // restores the draft's MCP pills, which this harness does not model.
+  resetDraftChatSettings: () =>
+    set((current: any) => ({
+      codexFastMode: false,
+      mcpChatServerIds: undefined,
+      mcpChatEpoch: (current.mcpChatEpoch ?? 0) + 1,
+    })),
   __SET_ACTIVE_THREAD_ID__
 };
 
@@ -364,11 +383,13 @@ const newThreadSwitchStateRef: any = { current: __REF_INITIAL_VALUE__ };
 // `landedAttempt` are deliberately NOT among them: both are bookkeeping for the reattach
 // correction, their values are whatever thread and attempt a given test happens to be on,
 // and folding them into twenty unrelated pins would add churn rather than coverage. Each
-// has its own accessor, and its own tests.
+// has its own accessor, and its own tests. `draftAttempt` is left out too: it only decides whether
+// attached files stay, which test_new_chat_context_recount.py checks.
 export function switchState(): any {
   const {
     nonceThread: _ignored,
     landedAttempt: _alsoIgnored,
+    draftAttempt: _ignoredToo,
     ...pinned
   } = newThreadSwitchStateRef.current;
   return pinned;
@@ -412,10 +433,13 @@ function renderThreadAutoSwitch(props: any): void {
   const syncActiveThreadId = (props.syncActiveThreadId ?? true) && !props.backgrounded;
   const paused = Boolean(props.backgrounded);
   const isLoading = props.isLoading ?? false;
+  // ChatActiveContext: false while the Chat route is hidden or the view is backgrounded.
+  const chatActive = props.chatActive ?? !props.backgrounded;
   // Subscribed through useAuiState, so a render sees whatever assistant-ui holds now.
   const mainThreadId = world.mainThreadId;
   const scope: any = {
     aui,
+    chatActive,
     isLoading,
     mainThreadId,
     newThreadSwitchStateRef,
@@ -432,6 +456,7 @@ __AUTO_SWITCH_EFFECTS__
 
 function renderThreadNewChatSwitch(props: any): void {
   const nonce: string = props.newThreadNonce;
+  const projectId = props.projectId;
   const paused = Boolean(props.backgrounded);
   const isLoading = props.isLoading ?? false;
   // Read through useChatRuntimeStore selectors, so a re-render sees the store as it stands.
@@ -447,6 +472,7 @@ function renderThreadNewChatSwitch(props: any): void {
     mainThreadId,
     newThreadSwitchStateRef,
     nonce,
+    projectId,
     paused,
     checkpoint,
     loadedContextLength,
@@ -551,7 +577,7 @@ def _harness_source() -> str:
             _rendered_effects(_effects(_new_chat_source(), "ThreadNewChatSwitch")),
         )
     )
-    return prelude + _prompt_queue_boundary_body() + render
+    return prelude + _prompt_queue_boundary_body() + read(DRAFT_PICK) + render
 
 
 # A rejected switchToNewThread() is uncaught on the immediate path and would abort node.
@@ -2445,3 +2471,51 @@ def test_back_from_a_nonce_chats_own_row_keeps_that_chat():
         out["mintedOnReturn"] == 0
     ), "the remembered chat was already current, so nothing needed opening at all"
     assert out["unhandled"] == 0
+
+
+LEAVE_AND_RETURN = """
+await renderSettled({ initialThreadId: "t1" });
+const opened = snapshot().activeThreadId;
+// Leaving Chat: __root clears the id while this view stays mounted.
+seed({ activeThreadId: null });
+await renderSettled({ initialThreadId: "t1", chatActive: false });
+const whileAway = snapshot().activeThreadId;
+__BEFORE_RETURN__
+await renderSettled({ initialThreadId: "t1", chatActive: true });
+console.log(JSON.stringify({
+  opened,
+  whileAway,
+  returned: snapshot().activeThreadId,
+  switches: world.switchedToThread.length,
+  unhandled: unhandled.length,
+}));
+"""
+
+
+def test_returning_to_the_same_saved_thread_after_leaving_chat_reattaches_it():
+    """Back on the same ?thread=, none of the switch deps change, so only the resume effect can restore the id."""
+    out = _run(
+        "renderSettled, world, seed, snapshot",
+        LEAVE_AND_RETURN.replace("__BEFORE_RETURN__", ""),
+    )
+    assert out["opened"] == "t1"
+    assert out["whileAway"] is None, "the id must stay cleared while Chat is hidden"
+    assert out["returned"] == "t1", "coming back must reattach the chat on screen"
+    assert out["switches"] == 1, "the thread was already main, so nothing is switched again"
+    assert out["unhandled"] == 0
+
+
+def test_the_return_never_overwrites_a_live_id():
+    out = _run(
+        "renderSettled, world, seed, snapshot",
+        LEAVE_AND_RETURN.replace("__BEFORE_RETURN__", 'seed({ activeThreadId: "other" });'),
+    )
+    assert out["returned"] == "other"
+
+
+def test_a_thread_deleted_while_away_is_not_reattached():
+    out = _run(
+        "renderSettled, world, seed, snapshot",
+        LEAVE_AND_RETURN.replace("__BEFORE_RETURN__", 'world.deletedThreadIds["t1"] = true;'),
+    )
+    assert out["returned"] is None

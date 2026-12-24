@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import sys
 import types
 from pathlib import Path
@@ -247,6 +248,34 @@ def test_local_dataset_scores_multiline_answers(tmp_path, answer, generation, sc
     assert _score_generation(tmp_path, rows, generation) == score
 
 
+@pytest.mark.parametrize(
+    "answer, response, expected_stop",
+    [
+        ("red\r\nblue", "red\nblue", "\n\n"),
+        ("red\nblue", "red\r\nblue", "\n\n"),
+        ("def f():\r\n\r\n    return 1", "def f():\n\n    return 1", "\n\n\n"),
+        ("red\r\nblue", "red\r\nblue", "\r\n\r\n"),
+    ],
+)
+def test_local_dataset_matches_windows_and_unix_line_endings(
+    tmp_path, answer, response, expected_stop
+):
+    data = tmp_path / "qa.jsonl"
+    row = {"question": "Write the answer", "answer": answer}
+    data.write_text(json.dumps(row) + "\n", encoding = "utf-8")
+    out = tmp_path / "tasks"
+    evalmod.make_dataset_task(data, "question", "answer", out, "qa")
+
+    spec = _read_dataset_task(out / "qa.yaml")
+    stops = spec["generation_kwargs"]["until"]
+    scorer = runpy.run_path(str(next(out.glob("_target_*.py"))))
+    assert expected_stop in stops
+    stop = expected_stop
+    generated = (response + stop + "extra text").split(stop, 1)[0]
+    assert scorer["process_results"](row, [generated])["exact_match"] == 1.0
+    assert scorer["doc_to_target"](row) == answer
+
+
 @pytest.mark.parametrize("other", ["4", "red\n\nblue"])
 @pytest.mark.parametrize("generation, score", [("2\nBecause 1+1 is 2.", 1.0), ("\n2", 0.0)])
 def test_single_line_answer_still_ends_at_the_first_newline(tmp_path, other, generation, score):
@@ -267,7 +296,7 @@ def test_fewshot_examples_end_on_the_stop_sequence(tmp_path):
     task = manager.load_task_or_group(names)["qa"]
     task.set_fewshot_seed(0)
     context = task.fewshot_context(task.test_docs()[1], num_fewshot = 1)
-    (stop,) = task.config.generation_kwargs["until"]
+    stop = task.config.generation_kwargs["until"][0]
     assert context == f"First? def f():\n\n    return 1{stop}Second?"
 
 
@@ -979,6 +1008,14 @@ def test_dataset_budget_values(tmp_path, question, answer, seq2seq, expected):
         data, "question", "answer", _tokenizer(), 512, seq2seq = seq2seq
     )
     assert budget == expected
+
+
+def test_dataset_budget_sizes_crlf_answers_as_written(tmp_path):
+    # few-shot shows CRLF golds as written, so a verbatim reply costs the raw answer's tokens
+    data = tmp_path / "qa.jsonl"
+    _write_dataset(data, [{"question": "q", "answer": "{}\r\n" * 300}])
+    tokenizer = SimpleNamespace(encode = lambda text, add_special_tokens = True: list(text))
+    assert evalmod._completion_budget(data, "question", "answer", tokenizer, 4096) == 1214
 
 
 def test_dataset_budget_renders_each_question_through_the_chat_template(tmp_path):

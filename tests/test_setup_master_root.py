@@ -588,7 +588,7 @@ def test_the_windows_uninstaller_only_removes_a_root_that_is_really_empty(tmp_pa
     assert "-Recurse" not in helper, helper
     assert "Get-ChildItem" not in helper, helper
     master_block = _slice(ps, "$masterRoot = $masterRootToStop", "if ($defaultLlamaCpp)")
-    assert master_block.count("_RemoveDirIfEmpty") == 2, master_block
+    assert master_block.count("_RemoveDirIfEmpty") == 3, master_block
     assert "-ErrorAction SilentlyContinue)) {\n            _RemovePath" not in master_block
 
     script = tmp_path / "probe.ps1"

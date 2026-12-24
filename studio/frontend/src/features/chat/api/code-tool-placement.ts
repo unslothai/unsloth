@@ -54,3 +54,20 @@ export function codeToolCanRun(input: {
   if (names.hosted.length > 0) return true;
   return names.local.length > 0 && input.supportsStudioTools;
 }
+
+export function selectedToolsRunInStudio(input: {
+  toolsEnabled: boolean;
+  codeToolsEnabled: boolean;
+  mcpEnabledForChat: boolean;
+  enabledMcpServers: number;
+  deepResearchEnabled: boolean;
+  external: boolean;
+  supportsStudioTools: boolean;
+  hostedCodeExecutionForThisTurn: boolean;
+  providerHostsCodeExecution: boolean;
+}): boolean {
+  if (input.external && !input.supportsStudioTools) return false;
+  const mcpOn = input.mcpEnabledForChat && input.enabledMcpServers > 0;
+  if (mcpOn || input.toolsEnabled || input.deepResearchEnabled) return true;
+  return input.external ? selectCodeToolNames(input).local.length > 0 : input.codeToolsEnabled;
+}

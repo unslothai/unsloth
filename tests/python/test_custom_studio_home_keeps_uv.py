@@ -65,6 +65,7 @@ $studioUsesLegacyLayout = ${str(legacy).lower()}
 function Test-StudioHomeIsCustom {{ return ${str(not profile_default).lower()} }}
 function Write-StudioRootOwnerMarker {{ param($Root) $script:claimedBeforePython = -not (Test-Path (Join-Path $Root "python")) }}
 function Test-UvCandidateVersion {{ param($exe) return ${str(private_ok).lower()} }}
+function Test-UvVersionOk {{ return $true }}
 $script:claimedBeforePython = $null
 {block}
 "claimed=$($script:claimedBeforePython)"
@@ -192,6 +193,7 @@ def _sh(
 set -e
 {is_astral}
 _uv_version_ok() {{ _uv_is_astral "$1" && "$1" --version >/dev/null 2>&1; }}
+_uv_below_cap() {{ return 0; }}
 _STUDIO_HOME_REDIRECT={redirect}
 STUDIO_HOME='{studio_home}'
 {keeps}

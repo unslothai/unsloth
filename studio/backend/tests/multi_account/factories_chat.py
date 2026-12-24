@@ -167,6 +167,31 @@ def seed_chat_fork_tree(account) -> dict[str, str]:
     return {"thread_id": FORK_THREAD_ID, "message_id": FORK_MESSAGE_ID}
 
 
+@seeder("background-task")
+def seed_background_task(account) -> dict[str, str]:
+    # Ended, so a leftover record never counts toward the running-task caps of later tests.
+    import time
+    import uuid
+
+    from core.inference import tool_tasks
+
+    task = tool_tasks.ToolTask(
+        uid = uuid.uuid4().hex,
+        label = "bg-matrix00",
+        kind = "terminal",
+        command = CHAT_SENTINEL,
+        account_id = account.account_id,
+        thread_id = "chat-background-task-thread",
+        session_id = None,
+        state = "finished",
+        ended_at = time.time(),
+    )
+    task.done.set()
+    with tool_tasks._registry_lock:
+        tool_tasks._tasks[task.uid] = task
+    return {"task_id": task.uid}
+
+
 _FORK_COUNT_REASON = (
     "Fork counts aggregate per account: another account counts its own empty database, not alice's."
 )
@@ -213,6 +238,9 @@ FACTORIES = {
         owner = (200,),
         wrong = (200,),
         reason = _FORK_COUNT_REASON,
+    ),
+    "routes.tool_tasks:POST:/{task_id}/stop": Factory(
+        "background-task", fragment = '"stopped":false', absent = CHAT_SENTINEL
     ),
 }
 

@@ -692,25 +692,32 @@ def split_tiled_decode(
     )  # thread-local too: the partner must decode at the caller's precision
 
     def run(module: Any, latents: Any, todo: list) -> None:
-        for i, j in todo:
-            module.clear_cache()
-            time = []
-            for k in range(num_frames):
-                module._conv_idx = [0]
-                tile = latents[
-                    :, :, k : k + 1, i : i + tile_latent_min_height, j : j + tile_latent_min_width
-                ]
-                tile = module.post_quant_conv(tile)
-                time.append(
-                    module.decoder(
-                        tile,
-                        feat_cache = module._feat_map,
-                        feat_idx = module._conv_idx,
-                        first_chunk = (k == 0),
+        try:
+            for i, j in todo:
+                module.clear_cache()
+                time = []
+                for k in range(num_frames):
+                    module._conv_idx = [0]
+                    tile = latents[
+                        :,
+                        :,
+                        k : k + 1,
+                        i : i + tile_latent_min_height,
+                        j : j + tile_latent_min_width,
+                    ]
+                    tile = module.post_quant_conv(tile)
+                    time.append(
+                        module.decoder(
+                            tile,
+                            feat_cache = module._feat_map,
+                            feat_idx = module._conv_idx,
+                            first_chunk = (k == 0),
+                        )
                     )
-                )
-            decoded[(i, j)] = torch.cat(time, dim = 2)
-        module.clear_cache()
+                decoded[(i, j)] = torch.cat(time, dim = 2)
+        finally:
+            # also on an error: the source and a kept replica would hold their causal caches until the next decode
+            module.clear_cache()
 
     home = z.device
     partner = torch.device(partner) if not isinstance(partner, torch.device) else partner
@@ -805,6 +812,20 @@ def split_tiled_decode(
         if failure is not None and (raised is None or sticky_cuda_error(failure)):
             # a sticky (context-lost) cleanup error must not be retried on one card
             raise failure
+    if os.environ.get("UNSLOTH_WAN_SPLIT_CANVAS", "1") != "0" and not grad:
+        from .diffusion_vae_fused import _assemble_tiles
+        dec = _assemble_tiles(
+            rows,
+            blend_height,
+            blend_width,
+            tile_sample_stride_height,
+            tile_sample_stride_width,
+            sample_height,
+            sample_width,
+            vae.config.patch_size,
+            stock_blend = vae,
+        )
+        return dec.clamp_(min = -1.0, max = 1.0)
     result_rows = []
     for i, row in enumerate(rows):
         result_row = []

@@ -1273,3 +1273,61 @@ def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort
     asyncio.run(inference._mlx_count_chat_tokens(payload))
 
     assert (sent["enable_thinking"], sent["reasoning_effort"]) == expected
+
+
+@pytest.mark.parametrize(
+    "model,system,expected",
+    [
+        ("unsloth/Qwen3-4B-Instruct-2507", "", False),
+        ("/models/qwen3-30b-a3b-instruct-2507-Q4_K_M.gguf", "", False),
+        ("Qwen/Qwen3-235B-A22B-Instruct-2507-FP8", "", False),
+        ("Qwen3-4B-Instruct-2507", "", False),
+        (r"C:\models\Qwen3-4B-Instruct-2507", "", False),
+        ("/cache/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/" + "a" * 40, "", False),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            "",
+            False,
+        ),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Thinking-2507-Q4_K_M.gguf",
+            "",
+            True,
+        ),
+        ("/models/Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
+        (r"C:\models\Qwen3-4B-Instruct-2507\Jan-v1-4B", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/Qwen3-4B-Thinking-2507-Q4_K_M.gguf", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/model.gguf", "", True),
+        ("Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
+        ("unsloth/Qwen3-30B-A3B-Thinking-2507", "", True),
+        ("janhq/Jan-v1-4B", "", True),
+        ("org/Qwen3-4B-Instruct-25070", "", True),
+        (None, "", True),
+        # Default system prompt trimmed from open-r1/OpenR1-Distill-7B @ 6104419e.
+        pytest.param(
+            "open-r1/OpenR1-Distill-7B",
+            "<|im_start|>system\nUse the specified format: "
+            "<think> Thought section </think> Solution section.<|im_end|>\n",
+            True,
+            id = "openr1-default-system",
+        ),
+    ],
+)
+def test_qwen3_instruct_2507_history_does_not_force_thinking(model, system, expected):
+    from core.inference.llama_cpp import detect_reasoning_flags
+    from core.inference.mlx_inference import _template_reasons
+
+    # Trimmed from unsloth/Qwen3-4B-Instruct-2507 @ 992063681dc2.
+    template = system + (
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "<think>{{ m.reasoning_content }}</think>{{ m.content }}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    )
+    flags = detect_reasoning_flags(template, model)
+    assert (flags["supports_reasoning"], flags["reasoning_always_on"]) == (expected, expected)
+    tokenizer = SimpleNamespace(chat_template = template)
+    assert _template_reasons(tokenizer, None, template, model) is expected

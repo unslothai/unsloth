@@ -3,6 +3,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 import main
 
 
@@ -718,3 +720,34 @@ def test_a_non_pci_cuda_order_declines_multi_nvidia(monkeypatch):
     gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
 
     assert inference_gpu is gpu
+
+
+@pytest.mark.parametrize(
+    "device, library",
+    [("cpu", "cuda"), ("cpu", "vulkan"), ("cpu", None), ("cuda", "cuda")],
+)
+def test_custom_llama_backend_detection_on_cpu_installs(tmp_path, monkeypatch, device, library):
+    from unittest.mock import Mock
+
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import llama_cpp_freshness
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType(device))
+    monkeypatch.setattr(llama_cpp_freshness, "read_install_marker", lambda binary: None)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    binary = tmp_path / "llama-server"
+    binary.write_text('#!/bin/sh\nexec "$(dirname "$0")/runtime/llama-server" "$@"\n')
+    (runtime / "llama-server").touch()
+    if library:
+        (runtime / f"libggml-{library}.so").touch()
+        (runtime / f"ggml-{library}.dll").touch()
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", lambda: str(binary))
+    scan = Mock(wraps = LlamaCppBackend._installed_ggml_backends)
+    monkeypatch.setattr(LlamaCppBackend, "_installed_ggml_backends", scan)
+    probe = Mock(side_effect = AssertionError("unexpected device probe"))
+    monkeypatch.setattr(LlamaCppBackend, "_enumerated_gpu_devices", probe)
+    expected = "cuda" if (device, library) == ("cpu", "cuda") else None
+    assert hw._installed_llama_backend() == expected
+    assert scan.call_count == (device == "cpu")

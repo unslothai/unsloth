@@ -371,8 +371,25 @@ def refuse_ep_composition(environ = None, source = None):
         )
 
 
+_PROCESS_GROUP_BACKENDS = {"cuda": "nccl", "xpu": "cpu:gloo,xpu:xccl"}
+
+
+def _local_accelerator(torch):
+    if (
+        os.environ.get("UNSLOTH_FORCE_CPU", "0") == "1"
+        and os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1"
+    ):
+        return None
+    if torch.cuda.is_available():
+        return "cuda"
+    xpu = getattr(torch, "xpu", None)
+    if xpu is not None and xpu.is_available():
+        return "xpu"
+    return None
+
+
 def bind_local_cuda_device(environ = None):
-    """Make cuda:LOCAL_RANK current before CUDA use, else each rank opens a context on cuda:0."""
+    """Pin LOCAL_RANK's device; otherwise every rank opens a context on device 0."""
     environ = os.environ if environ is None else environ
     try:
         world = int(environ.get("WORLD_SIZE", "1") or "1")
@@ -383,9 +400,12 @@ def bind_local_cuda_device(environ = None):
         return None
     try:
         import torch
-        if not torch.cuda.is_available() or local >= torch.cuda.device_count():
+
+        accelerator = _local_accelerator(torch)
+        backend = getattr(torch, accelerator) if accelerator is not None else None
+        if backend is None or local >= backend.device_count():
             return None
-        torch.cuda.set_device(local)
+        backend.set_device(local)
     except Exception:
         return None
     return local
@@ -750,13 +770,22 @@ class ParallelLayout:
         return [(name, size) for name, size in dims if size > 1]
 
     def check_backend(self):
-        """RuntimeError when mesh() would need NCCL (CUDA GPUs; RCCL under the same name on ROCm, no process
-        group yet) on a PyTorch build without it (native Windows): before any model loads, instead of failing in
-        init_process_group."""
         import torch
         import torch.distributed as dist
 
-        if not dist.is_available() or dist.is_initialized() or dist.is_nccl_available():
+        if not dist.is_available() or dist.is_initialized():
+            return
+        accelerator = _local_accelerator(torch)
+        if accelerator == "xpu":
+            is_xccl_available = getattr(dist, "is_xccl_available", None)
+            if is_xccl_available is not None and is_xccl_available():
+                return
+            raise RuntimeError(
+                f"Unsloth: {self.env_vars} ({self}) runs its collectives over XCCL on Intel XPU, but this "
+                "PyTorch build has no XCCL backend (torch.distributed.is_xccl_available() is False). Use a "
+                "PyTorch XPU build with XCCL (2.8 or newer), or train on one XPU."
+            )
+        if accelerator != "cuda" or dist.is_nccl_available():
             return
         rocm = getattr(torch.version, "hip", None) is not None
         if (torch.version.cuda is None and not rocm) or not torch.cuda.is_available():
@@ -776,19 +805,19 @@ class ParallelLayout:
         from torch.distributed.device_mesh import init_device_mesh
 
         self.check_backend()
-        cuda = torch.cuda.is_available()
-        if cuda:
-            torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        accelerator = _local_accelerator(torch)
+        if accelerator is not None:
+            getattr(torch, accelerator).set_device(int(os.environ.get("LOCAL_RANK", "0")))
         if not dist.is_initialized():
             # What the Trainer's accelerate state would create; it reuses an existing group.
             from .nccl_env import init_default_process_group
-            init_default_process_group("nccl" if cuda else "gloo")
+            init_default_process_group(_PROCESS_GROUP_BACKENDS.get(accelerator, "gloo"))
         if dist.get_world_size() != self.world:
             raise RuntimeError(
                 f"Unsloth: {self.env_vars} read WORLD_SIZE={self.world}, but the process group has "
                 f"{dist.get_world_size()} ranks."
             )
-        device = "cuda" if cuda else "cpu"
+        device = accelerator or "cpu"
         dims = self.dims or [("tp", self.tp)]
         mesh = init_device_mesh(
             device, tuple(size for _, size in dims), mesh_dim_names = tuple(name for name, _ in dims)

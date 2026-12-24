@@ -10,6 +10,7 @@ import torch
 import triton
 import triton.language as tl
 
+from ..fake_tensors import cpp_is_fake
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 
 from .fp8 import _fp8_triton_device_context, _is_transposed_view, _opaque_under_compile
@@ -807,7 +808,7 @@ def _raw_launch_declined(*tensors):
             _shim_weight_declined,
         )
         _DECLINED = (
-            _dispatch_stack or (lambda: 0),
+            _dispatch_stack,
             _forward_ad_active,
             _function_modes_active,
             _functorch_active,
@@ -821,6 +822,9 @@ def _raw_launch_declined(*tensors):
         if type(t) not in _PLAIN_TYPES:
             plain = False
             break
+    # The first operand answers for all (torch refuses a mix): this runs per linear per token.
+    if plain and cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]):
+        return True
     if plain and not functorch_active():
         return False
     return any(weight_declined(t) for t in tensors)
@@ -836,7 +840,7 @@ def _fake_or_dispatched(*tensors):
     for t in tensors:
         if type(t) not in _PLAIN_TYPES:
             return True
-    return False
+    return bool(cpp_is_fake is not None and tensors and cpp_is_fake(tensors[0]))
 
 
 def _gemv_ok(X, packed, scale, global_scale):
@@ -1116,6 +1120,25 @@ def _flashinfer_operands(packed, scale, global_scale):
     return operands
 
 
+def _capturing_on(X):
+    if not X.is_cuda:
+        return False
+    with torch.cuda.device(X.device):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def _flashinfer_capture_refusal(error, X):
+    # Matches FlashInfer's refusal for a cold shape captured in a CUDA graph; an eager call warms it.
+    if type(error) is not RuntimeError:
+        return False
+    message = str(error)
+    return (
+        message.startswith("Warm ")
+        and message.endswith(("before capture", "before graph capture"))
+        and _capturing_on(X)
+    )
+
+
 def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     global _FLASHINFER
     mm = _FLASHINFER if _FLASHINFER is not None else _flashinfer_mm()
@@ -1139,6 +1162,8 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
         # A fake or traced operand is not a route fault: raise, do not disable the route.
         if _raw_launch_declined(X, packed, sf, alpha):
             raise
+        if _flashinfer_capture_refusal(error, X):
+            return None
         # Refusals raise before any launch, so falling back is safe; any other error disables the route.
         _FLASHINFER = False
         print(f"Unsloth: FlashInfer NVFP4 forward failed ({error!r}); using the Triton kernel.")

@@ -27,6 +27,8 @@ from test_diffusion_cfg_batch import (  # noqa: E402
 )
 
 _NATIVE_SESSION = hasattr(torch.compiler, "_compile_session_context")
+# Later torch keeps the flag per thread and has no process-wide one.
+_PER_THREAD = _NATIVE_SESSION and not hasattr(torch.compiler, "_is_compiling_flag")
 
 
 def _torch_213_session():
@@ -48,13 +50,29 @@ def _reinstall(monkeypatch):
     except ImportError:
         return None
     monkeypatch.setitem(dc._STATE, "installed", False)
+    monkeypatch.setitem(dc._STATE, "per_thread", False)
     dc.install()
     return dc
 
 
-@pytest.fixture
-def parked_compile(monkeypatch):
-    if not _NATIVE_SESSION:
+@pytest.fixture(
+    params = [
+        "process-wide flag",
+        pytest.param(
+            "flag per thread",
+            marks = pytest.mark.skipif(not _PER_THREAD, reason = "this torch has no flag per thread"),
+        ),
+    ]
+)
+def parked_compile(monkeypatch, request):
+    """Another thread is inside a compile session, with the flag as torch 2.13 has it and as this torch has it."""
+    shared = request.param == "process-wide flag"
+    if shared and _PER_THREAD:
+        monkeypatch.setattr(torch.compiler, "_is_compiling_flag", False, raising = False)
+        monkeypatch.setattr(
+            torch.compiler, "is_compiling", lambda: torch.compiler._is_compiling_flag
+        )
+    if shared and (_PER_THREAD or not _NATIVE_SESSION):
         monkeypatch.setattr(
             torch.compiler, "_compile_session_context", _torch_213_session(), raising = False
         )
@@ -76,7 +94,7 @@ def parked_compile(monkeypatch):
     t = threading.Thread(target = run, daemon = True)
     t.start()
     assert inside.wait(30)
-    assert torch.compiler.is_compiling()
+    assert torch.compiler.is_compiling() is shared
     try:
         yield seen
     finally:
@@ -102,12 +120,73 @@ def test_eager_checks_read_false_on_the_render_thread(parked_compile):
     assert dp._is_compiling() is False
 
 
+def test_wan_fused_trace_check_reads_false_on_the_render_thread(parked_compile):
+    from core.inference import video_wan_fused as wf
+    assert wf._traced(torch.zeros(2, 4)) is False
+    assert parked_compile == {"global": True, "thread": True}
+
+
+def test_ltx25_row_index_path_engages_while_another_thread_compiles(monkeypatch, parked_compile):
+    from core.inference import video_ltx25 as lx
+
+    monkeypatch.delenv("UNSLOTH_LTX25_INDEX_ROWS", raising = False)
+    mask = torch.tensor([[1, 1, 0, 1], [0, 1, 1, 0]])
+    rows = torch.arange(15.0).reshape(5, 3)
+    scattered = []
+    orig = torch.Tensor.masked_scatter_
+    monkeypatch.setattr(
+        torch.Tensor, "masked_scatter_", lambda *a, **k: scattered.append(1) or orig(*a, **k)
+    )
+    got = lx.expand_valid_rows(rows, mask, device = "cpu", dtype = torch.float32)
+    ref = torch.zeros(2, 4, 3)
+    ref[mask.bool()] = rows
+    assert torch.equal(got, ref)
+    assert scattered == []
+    assert parked_compile == {"global": True, "thread": True}
+
+
+@torch.no_grad()
+def test_ltx2_deferred_columns_engage_while_another_thread_compiles(monkeypatch, parked_compile):
+    from types import SimpleNamespace
+
+    from core.inference import video_ltx2_vae_tiles as vt
+
+    z = torch.randn(1, 3, 17, 6, 40, generator = torch.Generator().manual_seed(7))
+    vae = SimpleNamespace(
+        decoder = lambda part, temb, causal: (part + part[..., :1]).to(torch.bfloat16),
+        spatial_compression_ratio = 1,
+    )
+    monkeypatch.setenv(vt.DEFER_COLUMNS_ENV, "0")
+    ref = vt._decode_tiles(vae, z, 5, False, 6, 24, True)
+    blended = []
+    orig = vt._blend_columns
+    monkeypatch.setattr(vt, "_blend_columns", lambda *a, **k: blended.append(1) or orig(*a, **k))
+    monkeypatch.setenv(vt.DEFER_COLUMNS_ENV, "1")
+    got = vt._decode_tiles(vae, z, 5, False, 6, 24, True)
+    assert blended == [1]
+    assert torch.equal(got.view(torch.uint8), ref.view(torch.uint8))
+    assert parked_compile == {"global": True, "thread": True}
+
+
 def test_an_uncounted_global_flag_is_still_trusted(monkeypatch):
     from core.inference.diffusion_compiling import is_compiling
 
     monkeypatch.setattr(torch.compiler, "_is_compiling_flag", True, raising = False)
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert is_compiling()
+
+
+@pytest.mark.skipif(not _PER_THREAD, reason = "this torch has no flag per thread")
+def test_a_flag_per_thread_is_trusted_beside_another_threads_compile(monkeypatch, parked_compile):
+    """An export sets the flag of its own thread without a compile session: Studio read False there while another
+    thread compiled, because it still took the flag for the process-wide one."""
+    from core.inference import diffusion_compiling as dc
+
+    if hasattr(torch.compiler, "_is_compiling_flag"):
+        pytest.skip("the process-wide flag cannot say whose session is open")
+    with torch.compiler._session_flags(torch.compiler._IS_COMPILING):
+        assert dc.is_compiling()
+    assert not dc.is_compiling()
 
 
 def test_dynamo_traces_the_check_as_true():
@@ -191,7 +270,7 @@ def test_a_real_compile_parked_in_its_backend(monkeypatch):
     t.start()
     try:
         assert inside.wait(30)
-        assert torch.compiler.is_compiling() and not dc.is_compiling()
+        assert torch.compiler.is_compiling() is not _PER_THREAD and not dc.is_compiling()
     finally:
         release.set()
         t.join(30)
@@ -210,7 +289,7 @@ def test_no_studio_check_reads_the_process_wide_flag():
         for i, line in enumerate(p.read_text(encoding = "utf-8").splitlines(), 1)
         if pat.search(line)
         and "is_dynamo_compiling" not in line
-        and "hasattr(" not in line
+        and ("hasattr(" not in line or ".is_compiling()" in line)
         and "# per-thread below" not in line
     ]
     assert bad == []

@@ -54,6 +54,22 @@ def _shared_setup_5(monkeypatch, tmp_path):
     return venv_dir
 
 
+def _provision_latest(venv_dir, version = "5.13.0"):
+    """A complete, pinned sidecar: a pin with packages missing is broken, and routing reinstalls it with pip."""
+    for spec in tv._venv_t5_latest_packages(version):
+        name, _, pinned = spec.partition("==")
+        name = name.replace("-", "_")
+        info = venv_dir / f"{name}-{pinned}.dist-info"
+        info.mkdir(parents = True)
+        (venv_dir / name).mkdir()
+        (venv_dir / name / "__init__.py").write_text("x = 1\n")
+        (info / "METADATA").write_text(f"Name: {name}\nVersion: {pinned}\n")
+        (info / "RECORD").write_text(
+            f"{name}/__init__.py,,6\n{info.name}/METADATA,,\n{info.name}/RECORD,,\n"
+        )
+    (venv_dir / tv._LATEST_PIN_MARKER).write_text(version)
+
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -160,6 +176,15 @@ def _isolated_caches(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS", raising = False)
     monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
     monkeypatch.delenv("TRANSFORMERS_OFFLINE", raising = False)
+    monkeypatch.setattr(tv, "_latest_repair_failed_at", 0.0)
+    # Product code turns an install error into "sidecar unavailable", so fail here, by name.
+    monkeypatch.setattr(
+        tv,
+        "_install_args_to_dir",
+        lambda uv_args, pip_args, pkg, *a, **k: pytest.fail(
+            f"the test would install {pkg} from PyPI"
+        ),
+    )
     yield
     tl.clear_caches()
 
@@ -626,8 +651,9 @@ class TestLatestTierRouting:
 
     def test_overlay_dir_for_latest(self, tmp_path: Path, monkeypatch):
         venv_dir = tmp_path / ".venv_t5_latest"
-        (venv_dir / "transformers").mkdir(parents = True)
         monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(venv_dir))
+        _provision_latest(venv_dir)
+        (venv_dir / tv._LATEST_PIN_MARKER).unlink()
         assert tv._overlay_transformers_dir("latest") is None
         (venv_dir / tv._LATEST_PIN_MARKER).write_text("5.13.0")
         assert tv._overlay_transformers_dir("latest") == str(venv_dir / "transformers")
@@ -1447,8 +1473,7 @@ def test_kill_switch_removes_provisioned_latest_from_routing(tmp_path, monkeypat
     """UNSLOTH_STUDIO_NO_LATEST_TRANSFORMERS must roll back a provisioned latest
     sidecar: no overlay mapping, no probe participation, no file deletion needed."""
     venv_dir = tmp_path / ".venv_t5_latest"
-    (venv_dir / "transformers").mkdir(parents = True)
-    (venv_dir / tv._LATEST_PIN_MARKER).write_text("5.13.0")
+    _provision_latest(venv_dir)
     monkeypatch.setattr(tv, "_VENV_T5_LATEST_DIR", str(venv_dir))
 
     assert tv._overlay_transformers_dir("latest") == str(venv_dir / "transformers")

@@ -158,6 +158,24 @@ def test_a_picture_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls
     assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 300 * kept
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_page_read_previews_a_reset_that_drops_a_pictured_turn(
+    monkeypatch, archive_calls, marked
+):
+    backend = _backend()
+    backend.models["mlx-test"].update(context_length = 4_000, is_vision = True)
+    backend.count_chat_tokens = _count_pictures
+    preview = _loop_preview(
+        monkeypatch, backend, images = [PICTURE], context_overflow = "truncate_oldest"
+    )
+    prompt = [*_thread(), {"role": "tool", "name": "web_search", "content": ""}]
+    if marked:
+        prompt[2] = _pictured(prompt[2]["content"])
+        assert preview(prompt, [WEB]) < _count_pictures(prompt, images = [PICTURE])[0]
+    else:
+        assert preview(prompt, [WEB]) is None
+
+
 def test_a_picture_without_its_marker_leaves_the_prompt_unfitted():
     messages = _thread()
 
@@ -166,31 +184,36 @@ def test_a_picture_without_its_marker_leaves_the_prompt_unfitted():
     assert result["messages"] == messages and result["events"] == []
 
 
-def test_the_tool_loop_stops_sending_a_picture_once_its_turn_is_dropped(monkeypatch, archive_calls):
+@pytest.mark.parametrize("kind", ["image", "audio"])
+def test_the_tool_loop_stops_sending_media_once_its_turn_is_dropped(
+    monkeypatch, archive_calls, kind
+):
     backend, sent = _backend(), []
     backend.models["mlx-test"]["is_vision"] = True
-    backend.count_chat_tokens = _count_pictures
+    backend.count_chat_tokens = _count_pictures if kind == "image" else _count
 
     def _generate(**call):
-        sent.append((count_image_parts(call["messages"], "image"), call["images"]))
+        sent.append((count_image_parts(call["messages"], kind), call.get(f"{kind}s")))
         yield CALL % len(sent) if len(sent) < 3 else "done"
 
     monkeypatch.setattr(backend, "generate_chat_response", _generate)
     monkeypatch.setattr(tools_mod, "execute_tool", lambda *_a, **_k: "r" * 2400)
+    turn, media = _pictured("o" * 400), {"images": [PICTURE], "caller_image_indexes": (0,)}
+    if kind == "audio":
+        turn["content"][0], media = {"type": "audio"}, {"audios": [[0.0]]}
     events = list(
         backend.generate_chat_completion_with_tools(
-            messages = [_pictured("o" * 400), ANSWERED, QUESTION],
+            messages = [turn, ANSWERED, QUESTION],
             tools = [WEB],
-            images = [PICTURE],
-            caller_image_indexes = (0,),
             max_tokens = 200,
             context_overflow = "truncate_oldest",
             thread_id = "thread-1",
+            **media,
         )
     )
 
     assert any(event.get("dropped_messages") for event in events)
-    assert sent[0] == (1, [PICTURE]) and sent[-1] == (0, None)
+    assert sent[0] == (1, media[f"{kind}s"]) and sent[-1] == (0, None)
 
 
 def test_a_request_resets_only_where_search_can_follow_and_names_only_an_offered_tool(
@@ -236,6 +259,25 @@ def test_a_request_resets_only_where_search_can_follow_and_names_only_an_offered
     whole = retrieval_budget(1200, 200, after)
     assert not truncation.get("checkpoint") and archived["recall_budget_tokens"] == whole
     assert whole > retrieval_budget(1200, 200, after, reply_returns = True)
+
+
+def test_recovering_thought_restates_the_task(archive_calls):
+    task = {"role": "user", "content": "Audit the pending releases. " * 25}
+    result = _fit(
+        _backend(),
+        [
+            task,
+            {"role": "assistant", "content": "", "reasoning_content": "progress " * 700},
+            {"role": "user", "content": "Continue the task."},
+        ],
+        context_policy = "checkpoint",
+        thread_id = "thread-1",
+        tool_loop = True,
+        tools = [WEB, SEARCH],
+        force_reset = True,
+        recovering_thought = True,
+    )
+    assert task in result["messages"]
 
 
 def test_a_checkpoint_reset_restates_the_previous_turn(archive_calls):
@@ -430,3 +472,107 @@ def test_a_threadless_tool_loop_keeps_its_cut_between_rounds(
     heads = [str(prompt[:3]) for prompt in prompts]
     moves = sum(before != after for before, after in zip(heads, heads[1:]))
     assert moves < len(prompts) // 2, moves
+
+
+def _loop_preview(monkeypatch, backend, **kwargs):
+    import core.inference.safetensors_agentic as agentic
+
+    seen = {}
+    monkeypatch.setattr(
+        agentic, "run_safetensors_tool_loop", lambda **kw: seen.update(kw) or iter(())
+    )
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = _thread(), tools = [WEB], thread_id = "thread-1", max_tokens = 200, **kwargs
+        )
+    )
+    return seen["reset_preview"]
+
+
+@pytest.mark.parametrize("policy", ["checkpoint", "rolling", None])
+def test_a_page_read_previews_the_reset_without_archiving_anything(
+    monkeypatch, archive_calls, policy
+):
+    backend = _backend()
+    backend.models["mlx-test"]["context_length"] = 4_000
+    preview = _loop_preview(
+        monkeypatch,
+        backend,
+        context_overflow = "truncate_oldest" if policy else None,
+        context_policy = policy,
+    )
+    if policy is None:
+        assert preview is None
+        return
+    prompt = [*_thread(), {"role": "tool", "name": "web_search", "content": ""}]
+    after = preview(prompt, [WEB])
+    if policy == "rolling":
+        assert after is None
+    else:
+        assert after is not None and after < _count(prompt)[0]
+    assert archive_calls == []
+
+
+_RESUMED = [QUESTION, {"role": "assistant", "content": "The answer is"}]
+
+
+@pytest.mark.parametrize(
+    "prefilled, reply, cut, messages",
+    [
+        (True, "Let me reason", True, [QUESTION]),
+        (True, "plan</think> Done.", False, [QUESTION]),
+        (True, "plan</think>", True, [QUESTION]),
+        (False, "Let me reason", False, [QUESTION]),
+        (True, " that it changed", False, _RESUMED),
+    ],
+)
+def test_a_prefilled_thought_is_read_as_open(monkeypatch, prefilled, reply, cut, messages):
+    backend, holder = _backend(), {}
+
+    def _generate(**call):
+        call["stats_holder"]["stats"] = {"finish_reason": "length"}
+        yield reply
+
+    monkeypatch.setattr(backend, "generate_chat_response", _generate)
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = messages,
+            tools = [WEB],
+            max_tokens = 200,
+            reasoning_prefilled = prefilled,
+            stats_holder = holder,
+            continue_final_message = messages is _RESUMED,
+        )
+    )
+    assert holder["stats"]["thought_cut"] is cut
+
+
+def test_a_clip_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls):
+    def _count_clips(
+        messages,
+        *_args,
+        audios = (),
+        **_kwargs,
+    ):
+        assert len(audios) == count_image_parts(messages, "audio")
+        return _count(messages)[0] + sum(100 * len(clip) for clip in audios), "mlx-test"
+
+    backend, messages = _backend(), _thread()
+    backend.count_chat_tokens = _count_clips
+    for at in (2, -1):
+        messages[at] = {
+            **messages[at],
+            "content": [_text(messages[at]["content"]), {"type": "audio"}],
+        }
+
+    assert _fit(backend, messages, thread_id = "thread-1")["messages"] == messages
+    result = _fit(backend, messages, thread_id = "thread-1", audios = ["old", "newest"])
+
+    [truncation] = result["events"]
+    assert truncation["fits"] and result["dropped_audio"] == [0]
+    assert result["messages"][-1] is messages[-1]
+    assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 600
+
+
+def _text(value):
+    return {"type": "text", "text": value}

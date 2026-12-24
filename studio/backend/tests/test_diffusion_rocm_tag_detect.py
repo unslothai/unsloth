@@ -220,9 +220,21 @@ def test_the_detector_sees_every_spelling_of_a_hip_read(tmp_path):
     assert _raw_hip_reads(src) == [2, 4, 6]
 
 
-def test_fp16_wan_fused_kernels_decline_on_a_tag_only_rocm_wheel(amd_sdk_wheel, monkeypatch):
+@pytest.mark.parametrize("arch, want", [("gfx1100", False), ("gfx1151", True)])
+def test_fp16_wan_fused_kernels_take_the_rocm_gate_on_a_tag_only_rocm_wheel(
+    amd_sdk_wheel, monkeypatch, arch, want
+):
+    # a tag-only wheel is ROCm: only the measured gfx1151 + Triton 3.6 / 3.8+ stack fuses, independent of the host GPU
     from core.inference import video_wan_fused
 
     monkeypatch.setattr(video_wan_fused, "_kernels", lambda: {"stub": True})
     monkeypatch.setattr(video_wan_fused, "disabled", lambda: False)
-    assert video_wan_fused.wanted(torch.float16, "cuda") is False
+    monkeypatch.setattr(video_wan_fused, "_gfx_arch", lambda *_a: arch)
+    monkeypatch.setattr(video_wan_fused, "_device_index", lambda _d: 0)
+    monkeypatch.setattr(video_wan_fused, "_triton_version", lambda: (3, 8))
+    monkeypatch.delenv(video_wan_fused.WAN_FUSED_ROCM_ENV, raising = False)
+    video_wan_fused._rocm_card_ok.cache_clear()
+    try:
+        assert video_wan_fused.wanted(torch.float16, "cuda") is want
+    finally:
+        video_wan_fused._rocm_card_ok.cache_clear()
