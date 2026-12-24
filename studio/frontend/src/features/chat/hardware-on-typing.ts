@@ -14,13 +14,13 @@ const COMPOSER = ".aui-composer-input";
  */
 export function checkHardwareOnTyping(): () => void {
   let asked = false;
+  // A settled check or a replaced backend clears this, so the next deferral is asked about again.
+  const unsubscribe = usePlatformStore.subscribe((state) => {
+    if (!state.detectionDeferred) asked = false;
+  });
   const onIntent = (event: Event) => {
-    if (!usePlatformStore.getState().detectionDeferred) {
-      // A restarted backend defers again and may be asked again.
-      asked = false;
-      return;
-    }
-    if (asked || !(event.target instanceof Element) || !event.target.closest(COMPOSER)) return;
+    if (asked || !usePlatformStore.getState().detectionDeferred) return;
+    if (!(event.target instanceof Element) || !event.target.closest(COMPOSER)) return;
     if (isExternalModelId(useChatRuntimeStore.getState().params.checkpoint)) return;
     asked = true;
     void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
@@ -29,6 +29,7 @@ export function checkHardwareOnTyping(): () => void {
   document.addEventListener("input", onIntent, opts);
   document.addEventListener("pointerdown", onIntent, opts);
   return () => {
+    unsubscribe();
     document.removeEventListener("input", onIntent, opts);
     document.removeEventListener("pointerdown", onIntent, opts);
   };

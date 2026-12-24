@@ -423,10 +423,17 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
 
 export const Route = createRootRoute({
   beforeLoad: async ({ location, preload }) => {
-    await fetchDeviceType({
+    const verdictRead = fetchDeviceType({
       // Hover preloads must leave an idle session cold.
       detectHardware: !preload && routeNeedsHardware(location.pathname),
     });
+    // A cold check takes seconds: these pages open at once and wait for it themselves, not behind an empty screen.
+    const opensCold =
+      !preload &&
+      routeNeedsHardware(location.pathname) &&
+      usePlatformStore.getState().detectionDeferred;
+    if (opensCold) void verdictRead.catch(() => undefined);
+    else await verdictRead;
     const { isChatOnly, isTrainUnavailable, capabilitiesUnknown, detectionDeferred } =
       usePlatformStore.getState();
     const unmeasured = capabilitiesUnknown();

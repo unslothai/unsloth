@@ -169,7 +169,11 @@ test("the real route guard keeps hover preloads cold and starts detection on nav
   replies = [GPU];
   await beforeLoad({ location: { pathname: "/studio" }, preload: false });
   assert.deepEqual(urls, ["/api/health", "/api/health?detect_hardware=true"]);
+  assert.equal(usePlatformStore.getState().capabilitiesUnknown(), true, "a cold page opens before the check answers");
+  await new Promise((resolve) => setTimeout(resolve, 20));
   assert.equal(usePlatformStore.getState().capabilitiesUnknown(), false);
+  await beforeLoad({ location: { pathname: "/studio" }, preload: false });
+  assert.equal(urls.length, 3, "a measured host still settles its verdict before the page");
 });
 
 test("auto-load keeps cached non-GGUF models while detection is deferred", () => {
@@ -225,6 +229,20 @@ test("auto-load keeps cached non-GGUF models while detection is deferred", () =>
   usePlatformStore.setState({ chatOnlyReason: "no_torch" });
   assert.equal(cachedModelRuns(), false);
   assert.equal(runsHere(safetensors), false);
+});
+
+test("auto-load waits for a check that typing started and that still runs", () => {
+  const gate = /if \(\s*(usePlatformStore\.getState\(\)[^&]*?) &&[^{]*\{\s*await awaitMeasuredVerdict\(/.exec(
+    readSrc("features/chat/api/chat-adapter.ts"),
+  );
+  assert.ok(gate, "the auto-load verdict gate moved");
+  const waits = new Function("usePlatformStore", `return ${gate[1]};`).bind(null, usePlatformStore);
+  usePlatformStore.setState({ fetched: false, verdictStale: false, detectionDeferred: true });
+  assert.equal(waits(), true, "deferred");
+  usePlatformStore.setState({ detectionDeferred: false });
+  assert.equal(waits(), true, "still detecting");
+  usePlatformStore.setState({ fetched: true });
+  assert.equal(waits(), false, "measured");
 });
 
 test("a deferred reply names the server platform and is re-read until measured", async () => {

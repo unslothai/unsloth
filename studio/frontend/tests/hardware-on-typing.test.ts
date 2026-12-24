@@ -113,8 +113,12 @@ test("a failed check is not repeated with every key", async () => {
   const stop = checkHardwareOnTyping();
   for (let i = 0; i < 5; i++) await type();
   assert.deepEqual(urls, [ASK]);
-  stop();
   online = true;
+  platform.forgetMeasuredVerdict();
+  deferred();
+  await type();
+  assert.deepEqual(urls, [ASK, ASK], "a replaced backend is asked, with no key in between");
+  stop();
 });
 
 test("the chat page listens while it is open", () => {
