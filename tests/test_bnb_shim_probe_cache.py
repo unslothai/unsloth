@@ -217,31 +217,80 @@ with open(os.environ["FAKE_MARKER"], "a") as f:
     f.write("import\\n")
 
 class _Stub:
-    error_msg = os.environ["FAKE_LOAD_ERROR"]
+    error_msg = os.environ.get("FAKE_LOAD_ERROR")
     def __getattr__(self, name):
         return lambda *a, **k: None
 
 functional = types.ModuleType("bitsandbytes.functional")
 cextension = types.ModuleType("bitsandbytes.cextension")
-functional.lib = cextension.lib = _Stub()
+functional.lib = cextension.lib = _Stub() if _Stub.error_msg else None  # 0.45 leaves None
 sys.modules["bitsandbytes.functional"] = functional
 sys.modules["bitsandbytes.cextension"] = cextension
 """
 
 
-def test_a_smart_app_control_refusal_is_not_remembered(tmp_path):
+REFUSED = "[WinError {}] An Application Control policy has blocked this file"
+
+
+@pytest.mark.parametrize("code", [577, 1260, 4551, 4559, 4581])
+def test_a_smart_app_control_refusal_is_not_remembered(tmp_path, code):
     site = fake_install(tmp_path, STUB)
-    refused = "[WinError 4551] An Application Control policy has blocked this file"
     for count in (1, 2):
-        out = run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = refused)
+        out = run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = REFUSED.format(code))
         # Windows may allow the file next time, so the next process has to look again.
         assert out["active"] is True and out["probe"] != "disk"
         assert imports(tmp_path) == count
         assert cache_files(tmp_path) == []
-    # A library that is not there is still remembered.
+
+
+def test_a_stub_without_its_library_is_still_remembered(tmp_path):
+    site = fake_install(tmp_path, STUB)
     missing = "Could not find module 'libbitsandbytes_rocm715.dll' (or one of its dependencies)"
     assert run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = missing)["probe"] == "import"
     assert run(tmp_path, INSTALL, site, FAKE_LOAD_ERROR = missing)["probe"] == "disk"
+
+
+# Only the shim sees Windows; its error mode calls are recorded.
+AS_WINDOWS = """
+import ctypes
+shim.os = types.SimpleNamespace(**vars(os))
+shim.os.name = os.environ["FAKE_OS"]
+modes = [0x8000]
+ctypes.WinDLL = lambda name: types.SimpleNamespace(
+    GetThreadErrorMode = lambda: modes[-1], SetThreadErrorMode = lambda mode, old: modes.append(mode)
+)
+active = shim.install()
+print("OUT " + json.dumps({"active": active, "modes": modes}))
+"""
+
+
+def test_an_install_that_keeps_no_error_is_only_remembered_off_windows(tmp_path):
+    site = fake_install(tmp_path, STUB)
+    # No box may wait for a click while the probe loads the library, and the mode is put back.
+    windows = {"active": True, "modes": [0x8000, 0x8001, 0x8000]}
+    for count in (1, 2):
+        assert run(tmp_path, AS_WINDOWS, site, FAKE_OS = "nt") == windows
+        assert imports(tmp_path) == count and cache_files(tmp_path) == []
+    for _ in range(2):
+        out = run(tmp_path, AS_WINDOWS, site, FAKE_OS = "posix")
+        assert out == {"active": True, "modes": [0x8000]}
+    assert imports(tmp_path) == 3 and len(cache_files(tmp_path)) == 1
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "opens a Windows error box without the fix")
+def test_a_library_windows_cannot_load_opens_no_box(tmp_path):
+    (tmp_path / "bad.dll").write_bytes(b"MZ" + b"\0" * 4096)
+    body = """
+    import ctypes
+    ctypes.WinDLL("kernel32").SetErrorMode(0)  # some shells already pass the setting on
+    try:
+        with shim._no_loader_box():
+            ctypes.WinDLL(os.environ["BAD_DLL"])
+    except OSError as error:
+        print("OUT " + json.dumps(error.winerror))
+    """
+    # An open box would wait until the timeout.
+    assert run(tmp_path, body, BAD_DLL = str(tmp_path / "bad.dll")) == 193
 
 
 def test_cache_off_and_missing_or_working_installs_write_nothing(tmp_path):

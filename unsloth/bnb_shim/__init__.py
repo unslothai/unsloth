@@ -16,6 +16,7 @@ UNSLOTH_BNB_SHIM_CACHE=0: probe an installed bitsandbytes every run instead of r
 Stdlib only at import: unsloth/__init__.py installs this before transformers is imported.
 """
 
+import contextlib
 import importlib.abc
 import importlib.machinery
 import importlib.metadata
@@ -129,8 +130,12 @@ _TRANSIENT_ERRORS = (
     "resource temporarily",
     "timed out",
     "interrupted",
-    # Windows Smart App Control often refuses an unsigned library once and allows it from then on.
-    "winerror 4551",
+    # Windows policy refusals (winerror.h). Smart App Control often allows the same file from the next load on.
+    "winerror 577]",
+    "winerror 1260]",
+    "winerror 4551]",
+    "winerror 4559]",
+    "winerror 4581]",
 )
 _PROBE_CACHE_FORMAT = 2  # 1 also remembered a Smart App Control refusal
 # Environment that picks which native library bitsandbytes loads.
@@ -311,10 +316,28 @@ def _probe_cache_write(key):
         pass
 
 
+@contextlib.contextmanager
+def _no_loader_box():
+    """A library Windows refuses fails its load instead of opening a box that waits for a click."""
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    before = kernel32.GetThreadErrorMode()
+    kernel32.SetThreadErrorMode(before | 1, None)  # SEM_FAILCRITICALERRORS
+    try:
+        yield
+    finally:
+        kernel32.SetThreadErrorMode(before, None)
+
+
 def _probe_real(device_type):
     """(unusable, deterministic) for the installed bitsandbytes on this GPU."""
     try:
-        import bitsandbytes
+        with _no_loader_box():
+            import bitsandbytes
     except Exception as error:
         return True, not _transient(error)
     try:
@@ -323,8 +346,11 @@ def _probe_real(device_type):
         return False, False
     if native_kernels_ready(bitsandbytes, device_type):
         return False, True
-    # The import does not raise: bitsandbytes keeps the load error in the stub it leaves as `lib`.
+    # The import does not raise: bitsandbytes >= 0.46 keeps the load error in the stub it leaves as `lib`.
     lib = getattr(sys.modules.get(f"{_NAME}.cextension"), "lib", None)
+    if lib is None:
+        # 0.45 only logs it, so on Windows it may have been a refusal.
+        return True, os.name != "nt"
     return True, not _transient(getattr(lib, "error_msg", ""))
 
 
