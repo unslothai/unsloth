@@ -600,3 +600,21 @@ def test_paged_optimizers_still_offload_their_state():
     assert out["PagedAdamW"] == [True, True]
     assert out["AdamW8bit"] == [False, True]
     assert out["real_paged"] is True
+
+
+def test_a_weight_that_requires_grad_quantizes_without_a_graph():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes.functional as F
+        w = torch.nn.Parameter(torch.randn(8, 128))
+        got = {}
+        for nested in (False, True):
+            packed, state = F.quantize_4bit(w, quant_type = "nf4", compress_statistics = nested)
+            back = F.dequantize_4bit(packed, state)
+            got[str(nested)] = [packed.requires_grad, state.absmax.requires_grad, back.requires_grad,
+                                float((back - w).detach().norm() / w.detach().norm()) < 0.15]
+        print("OUT " + json.dumps(got))
+        """
+    )
+    assert out == {"False": [False, False, False, True], "True": [False, False, False, True]}

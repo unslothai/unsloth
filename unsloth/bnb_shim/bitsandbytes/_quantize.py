@@ -152,7 +152,8 @@ def create_dynamic_map(
 
 
 # ---------------------------------------------------------------------------------------------
-# Pure torch (any device). Same algorithm, IEEE reciprocal.
+# Pure torch (any device). Same algorithm, IEEE reciprocal. No gradient, as in bitsandbytes: a weight that still
+# requires one may be quantized.
 # ---------------------------------------------------------------------------------------------
 
 
@@ -203,6 +204,7 @@ def _code_4bit(scaled, quant_type):
 _TORCH_CHUNK = 1 << 24
 
 
+@torch.no_grad()
 def quantize_4bit_torch(
     A,
     blocksize = 64,
@@ -257,6 +259,7 @@ def _dynamic_search(code, x):
     return result.to(torch.uint8)
 
 
+@torch.no_grad()
 def quantize_8bit_torch(
     A,
     code,
@@ -285,6 +288,7 @@ def dequantize_8bit_blockwise(
     return (values * scale).to(dtype).view(A.shape)
 
 
+@torch.no_grad()
 def _dequantize_4bit_pairs(packed, absmax, code, blocksize, n, dtype):
     """Two values per table lookup, in pieces (on a CPU ones that stay in its caches): the same bits as below, 3 to 5x
     as fast on a CPU and with a third of the temporary memory on a GPU without Triton."""
