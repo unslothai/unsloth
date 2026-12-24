@@ -1361,6 +1361,9 @@ def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:
     return str(name or "")
 
 
+_CUT_RESULT = re.compile(
+    r"\n\n\.\.\. \((?:tool result )?(?:truncated|\d+ chars total)|no context room left"
+)
 # A chat with many MCP tools must not pay for all their names.
 _LISTED_TOOL_NAMES = 30
 # Replies in a row that only ask for tools that do not exist before the answer is asked for.
@@ -1507,6 +1510,8 @@ class ToolLoopController:
         self._rerun_grant: dict[str, str] = {}
         self._reran: dict[str, int] = {}
         self._shown_later: set[str] = set()
+        # Address -> key of the read that showed all of the page: other search words show nothing new.
+        self._whole_pages: dict[Any, str] = {}
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
         # A note stays reworded once its result is back: a prompt only grows at its end.
@@ -1776,6 +1781,8 @@ class ToolLoopController:
                 arguments = {**arguments, "pageToken": ref}
                 page_healed = True
         key = canonical_tool_call_key(tool_name, arguments)
+        if own and "start" not in arguments:
+            key = self._whole_pages.get(arguments.get("url"), key)
         mcp = mcp_display_parts(tool_name)
         provenance = tool_event_provenance(
             healed = coerced.healed or name_healed or page_healed,
@@ -1936,6 +1943,9 @@ class ToolLoopController:
         if not failed:
             self._successful_keys.add(decision.key)
             self._results[decision.key] = completion.model_message()
+            address = decision.arguments.get("url") if decision.tool_name == "web_search" else None
+            if address and not _CUT_RESULT.search(result_text):
+                self._whole_pages[address] = decision.key
             if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
                 names = {
                     _tool_name_from_schema(spec)
