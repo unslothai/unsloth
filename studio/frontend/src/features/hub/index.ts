@@ -152,6 +152,7 @@ export {
   isOllamaModelId,
   normalizeGgufVariantIdentity,
   normalizeModelIdentity,
+  pinnedCheckpoint,
   publicModelId,
   residentModelIdMatches,
   servedCheckpoint,

@@ -32,6 +32,7 @@ import {
   useBenchmarkRuntimeStore,
 } from "./stores/benchmark-runtime-store";
 import { useChatRuntimeStore } from "@/features/chat";
+import { pinnedCheckpoint, servedCheckpoint } from "@/features/hub";
 
 /** The Evals tab of the Benchmarks page: lm-eval tasks on the model picked in the header. */
 export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
@@ -168,12 +169,16 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
       resetBenchmarkRun();
     }
     setPanelOpen(true);
-    void runBenchmark(model, selectedTask, {
+    // Several models can be kept loaded: name the picked quant, not just its repo.
+    const { loadedModels } = useChatRuntimeStore.getState();
+    const variant = evals.activeGgufVariant;
+    const served = pinnedCheckpoint(servedCheckpoint(loadedModels, model, variant), variant);
+    void runBenchmark(served, selectedTask, {
       batch_size: batchSize > 0 ? String(batchSize) : "auto",
       num_fewshot: fewshotParam(numFewshot, fewshotSupported),
       max_tokens: maxTokens,
     });
-  }, [evals.selectedModel, selectedTask, runBenchmark, isRunning, resetBenchmarkRun, batchSize, numFewshot, fewshotSupported, maxTokens]);
+  }, [evals.selectedModel, evals.activeGgufVariant, selectedTask, runBenchmark, isRunning, resetBenchmarkRun, batchSize, numFewshot, fewshotSupported, maxTokens]);
 
   const handleClosePanel = useCallback(() => {
     resetBenchmarkRun();

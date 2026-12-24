@@ -439,6 +439,10 @@ async def run_benchmark(
             )
         if not await asyncio.to_thread(_is_registered_task, request.task):
             raise HTTPException(status_code = 400, detail = "Unknown benchmark task.")
+        # With several models kept loaded, every check below reads the one serving this name.
+        from routes.inference import _route_to_extra_slot
+
+        await _route_to_extra_slot(request.checkpoint_path)
         if not _gguf_model_loaded():
             raise HTTPException(
                 status_code = 400,
@@ -492,8 +496,10 @@ async def run_benchmark(
         ts = time.strftime("%Y%m%d_%H%M%S")
         output_path = str(outputs_root() / "evals" / f"benchmark_{request.task}_{ts}")
 
+        # Requests carry the quant too: a bare repo id goes to whichever kept quant was used last.
+        model_label = _run_model_label(request.checkpoint_path)
         lm_eval_kwargs = resolve_model_details(
-            request.checkpoint_path,
+            model_label,
             task = request.task,
             server_url = _studio_base_url(http_request),
             batch_size = request.batch_size,
@@ -520,8 +526,6 @@ async def run_benchmark(
             api_key_id = row["id"]
             lm_eval_kwargs["model_args"]["api_key"] = raw_key
             logger.info("Minted ephemeral API key for benchmark run")
-
-        model_label = _run_model_label(request.checkpoint_path)
 
         backend.clear_logs()
 
@@ -564,9 +568,7 @@ async def run_benchmark(
                 insert_benchmark_run(
                     id = run_summary["id"],
                     task = run_summary["task"],
-                    model = model_label
-                    if run_summary["model"] == request.checkpoint_path
-                    else run_summary["model"],
+                    model = run_summary["model"],
                     metrics = run_summary["metrics"],
                     n_samples = run_summary["n_samples"],
                     output_path = output_path or "",

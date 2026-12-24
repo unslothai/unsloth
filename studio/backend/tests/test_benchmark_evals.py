@@ -1015,8 +1015,8 @@ def _runnable(monkeypatch, task):
     )
     http = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace(server_port = 1)))
 
-    def call(name = "arc_easy"):
-        req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = "m.gguf", task = name)
+    def call(name = "arc_easy", model = "m.gguf"):
+        req = benchmark_routes.BenchmarkRunRequest(checkpoint_path = model, task = name)
         return asyncio.run(benchmark_routes.run_benchmark(req, http, current_subject = "u"))
 
     return backend, call
@@ -1255,3 +1255,54 @@ def test_api_key_callers_get_logs_and_errors_without_host_paths(monkeypatch):
 
     assert all("/home/me" in text for text in asyncio.run(read(False)))
     assert not any("/home/me" in text for text in asyncio.run(read(True)))
+
+
+def test_a_run_scores_and_names_the_kept_quant_it_was_asked_for(monkeypatch):
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+    import routes.inference as inference_routes
+
+    repo = "unsloth/Qwen3-0.6B-GGUF"
+    resident, projector = benchmark_routes._requested_model_resident, []
+
+    def llama(variant, vision):
+        return SimpleNamespace(
+            is_loaded = True,
+            is_active = True,
+            model_identifier = repo,
+            hf_variant = variant,
+            _is_vision = vision,
+        )
+
+    primary = llama("Q8_0", True)
+    kept = model_slots.ExtraSlot(llama("Q4_K_M", False), SimpleNamespace(), "owner")
+    seen = []
+    _backend, call = _runnable(monkeypatch, lambda params: seen.append(params) or {"results": {}})
+    monkeypatch.setattr(benchmark_routes, "_requested_model_resident", resident)
+    monkeypatch.setattr(
+        benchmark_routes,
+        "resolve_model_details",
+        lambda name, **k: projector.append(k["has_projector"])
+        or {"model": "stub", "model_args": {"model": name}, "tasks": ["arc_easy"]},
+    )
+    monkeypatch.setattr(model_slots, "slots", [kept])
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: slot.llama if (slot := routed_slot.get()) else primary,
+    )
+    monkeypatch.setattr(inference_routes, "_resident_npu_model", lambda: None)
+
+    async def reaped():
+        return None
+
+    monkeypatch.setattr(inference_routes, "_reap_exited_workers", reaped)
+    call(model = f"{repo}:Q4_K_M")
+    call(model = f"{repo}:Q8_0")
+    kept.last_used = model_slots.primary_last_used + 1
+    call(model = repo)  # the last one used, and still pinned for the whole run
+    assert [p["model_args"]["model"].rsplit(":")[-1] for p in seen] == ["Q4_K_M", "Q8_0", "Q4_K_M"]
+    assert projector == [False, True, False]
+    with pytest.raises(benchmark_routes.HTTPException) as exc:
+        call(model = f"{repo}:BF16")
+    assert exc.value.status_code == 409
