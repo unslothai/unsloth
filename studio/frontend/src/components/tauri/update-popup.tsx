@@ -14,6 +14,7 @@ import { Progress } from "@/components/ui/progress";
 import type { UpdateStatus } from "@/hooks/use-tauri-update";
 import { useT } from "@/i18n";
 import {
+  type BackendProgress,
   desktopUpdatePercent,
   readableUpdateLog,
 } from "@/lib/desktop-update-progress";
@@ -33,6 +34,7 @@ import {
 interface UpdatePopupProps {
   status: UpdateStatus;
   logs: string[];
+  backendProgress: BackendProgress;
   progress: number;
   withEngines?: boolean;
   error: string | null;
@@ -68,6 +70,7 @@ function LogTail({ text, className }: { text: string; className: string }) {
 export function UpdatePopup({
   status,
   logs,
+  backendProgress,
   progress,
   withEngines = false,
   error,
@@ -91,7 +94,7 @@ export function UpdatePopup({
   }, []);
   const failed = status === "error";
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const percent = desktopUpdatePercent(status, logs, progress);
+  const percent = desktopUpdatePercent(status, backendProgress, progress);
 
   return (
     <AlertDialog open={true}>

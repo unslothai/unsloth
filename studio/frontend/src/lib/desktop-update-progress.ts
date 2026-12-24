@@ -34,30 +34,38 @@ function reachedBy(line: string): number {
   return STAGES.find(([name]) => name === stage)?.[1] ?? 0;
 }
 
-function backendPercent(logs: readonly string[]): number {
-  let reached = BACKEND_START;
-  let shown = BACKEND_START;
-  // Setup can restart itself, so a repeated stage must not move the bar back.
-  for (const line of logs) {
-    reached = Math.max(reached, reachedBy(line));
-    const file = parseBackendDownloadProgress(line)?.percent;
-    const next = STAGES.find(([, end]) => end > reached)?.[1] ?? BACKEND_END;
-    shown = Math.max(
-      shown,
-      file == null ? reached : reached + ((next - reached) * file) / 100,
-    );
-  }
-  return shown;
+export interface BackendProgress {
+  reached: number;
+  shown: number;
+}
+export const BACKEND_NOT_STARTED: BackendProgress = {
+  reached: BACKEND_START,
+  shown: BACKEND_START,
+};
+
+// Not read from the log, which drops old lines. Setup can restart itself, so this only moves forward.
+export function advanceBackend(
+  progress: BackendProgress,
+  line: string,
+): BackendProgress {
+  const reached = Math.max(progress.reached, reachedBy(line));
+  const file = parseBackendDownloadProgress(line)?.percent;
+  const next = STAGES.find(([, end]) => end > reached)?.[1] ?? BACKEND_END;
+  const shown = Math.max(
+    progress.shown,
+    file == null ? reached : reached + ((next - reached) * file) / 100,
+  );
+  return { reached, shown };
 }
 
 export function desktopUpdatePercent(
   status: string,
-  logs: readonly string[],
+  backend: BackendProgress,
   downloaded: number,
 ): number {
   switch (status) {
     case "updating-backend":
-      return Math.round(backendPercent(logs));
+      return Math.round(backend.shown);
     case "downloading":
       return Math.round(
         BACKEND_END + ((DOWNLOAD_END - BACKEND_END) * downloaded) / 100,

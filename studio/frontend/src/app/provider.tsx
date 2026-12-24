@@ -627,6 +627,7 @@ function TauriUpdateLayer({
     <UpdatePopup
       status={update.status}
       logs={update.logs}
+      backendProgress={update.backendProgress}
       progress={update.progress}
       withEngines={update.withEngines}
       error={update.error}
