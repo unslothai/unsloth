@@ -15562,20 +15562,11 @@ def _repacked_weight_bytes(
 
 
 def _metal_reads_faster_unpacked(model_path: str) -> bool:
-    """Whether the weights left on a Mac's CPU are better not repacked, also when the copies fit in RAM.
+    """Whether a Mac's CPU weights are better not repacked even if the copies fit in RAM.
 
-    llama.cpp hands prompt batches to Metal only for weights in host memory, which repacked ones are
-    not. M5 Max, prompt / reply tokens per second, repacked then not: gpt-oss-20b (MXFP4 experts on the
-    CPU) 125 / 39 and 673 / 38, Qwen3.8-27B (33 of 65 layers on the CPU) 47 / 11.3 and 69 / 11.1.
-    Q4_K experts read 2.3 to 3.5 times faster too, but two chats at once wrote slower (81 to 55 with
-    half of Qwen4-35B-A3B on the CPU), so they stay repacked.
-    UNSLOTH_METAL_SPILL_NO_REPACK=0 turns it off."""
-    if str(os.environ.get("UNSLOTH_METAL_SPILL_NO_REPACK", "1")).strip().lower() in (
-        "0",
-        "false",
-        "no",
-        "off",
-    ):
+    llama.cpp hands prompt batches to Metal only for weights in host memory, which repacked ones are not.
+    Q4_K to Q6_K experts read faster too, but two chats at once write slower, so they stay repacked."""
+    if _moe_switch("UNSLOTH_METAL_SPILL_NO_REPACK") == "off":
         return False
     try:
         experts, _other = _gguf_weight_types(model_path)
@@ -43228,7 +43219,6 @@ class LlamaCppBackend:
                 # --fit-target floor from the Metal wired headroom; 0 off Apple Silicon.
                 _metal_fit_target_floor_mib = 0.0
                 _metal_no_repack = False
-                # Part of the model stays on the CPU: repacked weights would keep prompts there too.
                 _metal_spill_no_repack = False
                 _private_host_bytes = 0
                 _metal_too_large_notice: Optional[str] = None
