@@ -1,21 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A thought the context window cut before any answer (llama-server stops with `length`, no EOS).
-
-The reply ends there. The thread's next request (the chat's automatic continuation, or the user's
-next message) does not resume the thought, which cannot fit: the thought, cut back a few tokens, is
-kept in the conversation as a finished thought (the model's own chat template writes its closing
-marker), the request is compacted as /compact does, the thought is archived where
-search_conversation finds it, and the compacted request starts with a note saying the previous
-model stopped thinking and where the transcript is (core.inference.compaction_transcript).
-
-One-shot, held in memory: a restart in between leaves today's behavior.
-"""
+"""Account-scoped recovery for interrupted local reasoning."""
 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import sys
 import threading
 import time
 from typing import Callable, Optional
@@ -28,6 +20,8 @@ BACKTRACK_TOKENS = 8
 
 # Long enough for the automatic continuation or a reply typed straight after; a later turn is a new topic.
 _TTL_S = 3600.0
+_CACHE_BYTES = 32 << 20
+_CACHE_ENTRIES = 256
 _REASONING_PROBE = "\u2063R\u2063"
 _ANSWER_PROBE = "\u2063A\u2063"
 
@@ -35,8 +29,14 @@ _ANSWER_PROBE = "\u2063A\u2063"
 @dataclasses.dataclass(frozen = True)
 class Cut:
     thought: str
-    # The model's own closing marker (e.g. "</think>", "<channel|>"), for the transcript.
     close_marker: str = ""
+    suffix: str = ""
+    signatures: tuple[bytes, ...] = ()
+    original: str = ""
+
+    @property
+    def emitted(self):
+        return self.original or self.thought + self.suffix
 
 
 _lock = threading.Lock()
@@ -54,14 +54,53 @@ def mark(
     thread_id: Optional[str],
     thought: str,
     close_marker: str = "",
+    *,
+    original: Optional[str] = None,
+    continuing: bool = False,
 ) -> bool:
     """Records the cut thought; only for Studio-persisted threads, as recovery reads them back."""
     if not thread_id or not thought.strip() or not _persisted(thread_id):
         return False
+    key = _key(thread_id)
+    thought = thought.strip()
+    emitted = original or thought
+    # Detokenizing a prefix can split a Unicode character or normalize whitespace.
+    exact = emitted.startswith(thought)
+    suffix = emitted[len(thought) :] if exact else ""
+    tail = " ".join(emitted[-1024:].split())[-512:]
+    signature = hashlib.blake2s(tail.encode(), digest_size = 16).digest()
     with _lock:
         _prune()
-        _pending[_key(thread_id)] = (time.monotonic(), Cut(thought.strip(), close_marker))
+        signatures = ()
+        if continuing:
+            previous = _taken.get(key)
+            if previous is None or signature in previous[1].signatures:
+                return False
+            signatures = previous[1].signatures
+        cut = Cut(
+            thought, close_marker, suffix, (*signatures[-2:], signature), "" if exact else emitted
+        )
+        _pending.pop(key, None)
+        size = _size(key, cut)
+        if size > _CACHE_BYTES:
+            return False
+        for cache in (_taken, _pending):
+            size += sum(_size(k, entry) for k, (_, entry) in cache.items())
+        for cache in (_taken, _pending):
+            while cache and (size > _CACHE_BYTES or len(_taken) + len(_pending) >= _CACHE_ENTRIES):
+                oldest = next(iter(cache))
+                size -= _size(oldest, cache.pop(oldest)[1])
+        _pending[key] = (time.monotonic(), cut)
     return True
+
+
+def _size(key, cut):
+    return sum(
+        map(
+            sys.getsizeof,
+            (*key, cut.thought, cut.close_marker, cut.suffix, cut.original, *cut.signatures),
+        )
+    )
 
 
 def _prune() -> None:
@@ -82,6 +121,7 @@ def take(thread_id: Optional[str]) -> Optional[Cut]:
         if entry is None or time.monotonic() - entry[0] > _TTL_S:
             return None
         _prune()
+        _taken.pop(key, None)
         _taken[key] = (time.monotonic(), entry[1])
     return entry[1]
 
@@ -135,17 +175,15 @@ def archive(thread_id: str, thought: str) -> bool:
 
 
 def note(searchable: bool, transcript_path: Optional[str]) -> str:
+    message = "The context filled during reasoning. Continue the task and reason further if needed."
     where = []
-    if searchable:
-        where.append("re-check via search_conversation")
     if transcript_path:
         where.append(f"read the transcript at {transcript_path}")
-    if not where:
-        return (
-            "The previous model stopped thinking before it answered. Continue the work and "
-            "answer the user's request."
-        )
-    return f"The previous model stopped thinking, so {' or '.join(where)} and continue work."
+    if searchable:
+        where.append("use search_conversation")
+    if where:
+        message += f" To check prior work, {' or '.join(where)}."
+    return message
 
 
 def window_budget(

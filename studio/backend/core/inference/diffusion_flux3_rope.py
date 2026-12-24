@@ -108,10 +108,31 @@ def _log_failed(exc: BaseException) -> None:
         pass
 
 
-def _must_propagate(exc: BaseException) -> bool:
+def _is_oom(exc: BaseException) -> bool:
     from .diffusion_batched import is_oom_error
+    from .diffusion_rocm_triton_conv3d import _hip_oom
+
+    # Triton's HIP launcher raises a plain RuntimeError, sometimes only "hipErrorOutOfMemory"
+    return is_oom_error(exc) or _hip_oom(exc)
+
+
+def _must_propagate(exc: BaseException) -> bool:
     from .video_vae_multigpu import sticky_cuda_error
-    return is_oom_error(exc) or sticky_cuda_error(exc)
+    return sticky_cuda_error(exc) or _is_oom(exc)
+
+
+def _recover_from_oom() -> None:
+    """Clear the refusal Triton's launcher left pending and any kernel whose module load it interrupted, so the
+    caller's retry relaunches (and reloads) instead of raising the stale error or launching a null function."""
+    from .host_pinning import consume_cuda_error
+
+    consume_cuda_error()
+    try:
+        from .diffusion_rocm_triton_conv3d import reset_unloaded_kernels
+        from .triton_closure_globals import _kernels_in
+        reset_unloaded_kernels(_kernels_in(_kernel(), set()))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _fused_apply_rotary_emb(
@@ -140,6 +161,8 @@ def _fused_apply_rotary_emb(
         except Exception as exc:  # noqa: BLE001 -- never fail a render over the fast path
             # OOM goes to the caller's memory recovery (stock allocates more), a poisoned context fails stock too.
             if _must_propagate(exc):
+                if _is_oom(exc):
+                    _recover_from_oom()
                 raise
             _FAILED[0] = True
             from .host_pinning import consume_cuda_error

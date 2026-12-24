@@ -25,6 +25,7 @@ CONFIRM_MODEL_SWAP = (FRONTEND / "features/chat/utils/confirm-stop-running-chats
     encoding = "utf-8"
 )
 RUNTIME_PROVIDER = (FRONTEND / "features/chat/runtime-provider.tsx").read_text(encoding = "utf-8")
+SIDE_CHAT = (FRONTEND / "features/chat/components/side-chat.tsx").read_text(encoding = "utf-8")
 CHAT_RUNTIME_STORE = (FRONTEND / "features/chat/stores/chat-runtime-store.ts").read_text(
     encoding = "utf-8"
 )
@@ -239,12 +240,9 @@ def test_composer_only_queues_behind_the_current_chat():
     terminal_failure = append_failure.split(
         "if (item.dispatchRetries > PROMPT_QUEUE_MAX_DISPATCH_RETRIES)", 1
     )[1]
-    assert terminal_failure.index("item.target.cancel();") < terminal_failure.index(
-        "deletePromptQueueRun(run);"
-    )
-    assert terminal_failure.index("deletePromptQueueRun(run);") < terminal_failure.index(
-        "item.target.complete();"
-    )
+    assert "holdPromptQueueRun(run);" in terminal_failure
+    assert "deletePromptQueueRun(" not in append_failure
+    assert "item.target.cancel();" not in append_failure
     assert "releaseCurrentPreStreamRun();" in CHAT_ADAPTER
     assert "releasePreStreamRunReservation(reservationToken)" in CHAT_ADAPTER
     assert "class PreStreamAwareAttachmentAdapter" in RUNTIME_PROVIDER
@@ -542,14 +540,14 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert retained_failure.index("activeItem.target.complete();") < retained_failure.index(
         "run.items.splice(activeIndex, 1);"
     )
-    assert "waitForPromptQueueTargetIdle(run);" in retained_failure
+    assert "holdPromptQueueRun(run);" in retained_failure
     local_queue_stop = _between(
         THREAD,
         "function stopLocalPromptQueueRun(run: PromptQueueRun)",
         "function stopLocalPromptQueueRunsForThreadIds(threadIds: string[])",
     )
     # #10428: a model change holds unsent local prompts for Resume instead of dropping them.
-    assert "item.blockedByModelFailure = true;" in local_queue_stop
+    assert "item.held = true;" in local_queue_stop
     assert "item.target.releaseModel();" in local_queue_stop
     assert "refreshPromptQueueTargetIdleWait(run);" in local_queue_stop
     assert "claimPreStreamRunReservation(reservationToken);" in RUNTIME_PROVIDER
@@ -717,9 +715,8 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
     assert "const trackedRunStartThreadIds = runStartThreadIdsForMessages(" in persisted_adapter
     assert "isPreStreamRunReservationCancelled(reservationToken)" in persisted_adapter
     assert persisted_adapter.count("throwIfReservationCancelled();") == 2
-    assert persisted_adapter.index(
-        "requestPromptQueueStop(persistedRunThreadIds)"
-    ) < persisted_adapter.index("notifyPromptQueueRunFailed(")
+    assert "notifyPromptQueueRunFailed(" in persisted_adapter
+    assert "requestPromptQueueStop(" not in persisted_adapter
     assert "pendingRunStartThreadIdsByMessageId" in RUNTIME_PROVIDER
     assert "localThreadId," in RUNTIME_PROVIDER
     successful_persisted_preflight = _between(
@@ -1071,8 +1068,8 @@ def test_a_backgrounded_pane_autosaves_without_naming_itself_active():
         "backgrounded: boolean;" in autosave
     ), "ThreadBackendAutosave has to be told, like every other sync component here"
     assert (
-        "backgrounded={backgrounded}" in RUNTIME_PROVIDER
-    ), "and the provider has to pass it, or the prop is inert"
+        "backgrounded={backgrounded || detached}" in RUNTIME_PROVIDER
+    ), "and the provider has to pass it, for a side chat too, or the prop is inert"
 
     # Read at publish time: the save may resolve long after Compare hid the pane.
     assert "const backgroundedRef = useRef(backgrounded);" in autosave
@@ -1111,8 +1108,10 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "\n  const dictation = useMemo(() => new StudioDictationAdapter(), []);",
     )
 
+    # Match the call, not its argument list: it may carry options such as draftMaterialized.
+    publish = re.search(r"store\.setActiveThreadId\(\s*remoteId\s*[,)]", append)
     assert (
-        "store.setActiveThreadId(remoteId);" in append
+        publish is not None
     ), "this test is about the history adapter's publication; if it moved, follow it"
     assert (
         "!backgroundedRef?.current &&" in append
@@ -1121,10 +1120,14 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "...and the same stand-down while a New Chat switch this provider started is still "
         "resolving; see the autosave test for why mainThreadId cannot be trusted in that gap"
     )
+    assert (
+        append.index("!backgroundedRef?.current &&") < publish.start()
+        and append.index("!switchInFlight") < publish.start()
+    ), "the guards have to come before the write they guard"
 
     # Read at publish time through a ref, as in the autosave.
-    assert "const backgroundedRef = useRef(backgrounded);" in RUNTIME_PROVIDER
-    assert "backgroundedRef.current = backgrounded;" in RUNTIME_PROVIDER
+    assert "const backgroundedRef = useRef(backgrounded || detached);" in RUNTIME_PROVIDER
+    assert "backgroundedRef.current = backgrounded || detached;" in RUNTIME_PROVIDER
 
     # A ref, not the boolean, so the memoized runtime hook keeps its identity.
     hook_build = _between(
@@ -1133,10 +1136,16 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "  const runtime = useRemoteThreadListRuntime({",
     )
     assert "backgroundedRef," in hook_build, "createRuntimeHook has to be handed the ref"
-    assert "[initialThreadId, modelType, onInitialHistoryReady, pairId]," in hook_build, (
+    deps = "[initialThreadId, modelType, onInitialHistoryReady, pairId, detached, side],"
+    assert deps in hook_build, (
         "and the ref must NOT join the dependency array: a new hook identity rebuilds the "
         "runtime, which is the one thing the shared provider must never do"
     )
+    # `side` is an object, so each caller has to memoize it on callbacks that never change.
+    assert "const side = useMemo(" in SIDE_CHAT and "[readContext, origin]," in SIDE_CHAT
+    for name in ("readContext", "origin"):
+        callback = SIDE_CHAT.split(f"const {name} = useCallback(", 1)[1].split(");\n", 1)[0]
+        assert re.search(r"\[\],?\s*$", callback), f"{name} must not change between renders"
 
     assert "await awaitStoredChatThreadWrites(remoteId);" in append
     assert append.index("await awaitStoredChatThreadWrites(remoteId);") < append.index(

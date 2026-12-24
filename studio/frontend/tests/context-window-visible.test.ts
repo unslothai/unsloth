@@ -134,8 +134,10 @@ test("the header renders the bar for single chats and active project threads", (
   const page = readSrc("features/chat/chat-page.tsx");
   assert.match(
     page,
-    /\{showContextWindowUsage &&\s*\(view\.mode === "single" \|\|\s*\(view\.mode === "project" && activeThreadId != null\)\) &&\s*\(contextUsage \|\| contextWindowKnown\) \? \(/,
+    /const showContextMeter =\s*showContextWindowUsage &&\s*\(view\.mode === "single" \|\|\s*\(view\.mode === "project" && activeThreadId != null\)\) &&\s*Boolean\(contextUsage \|\| contextWindowKnown\);/,
   );
+  assert.equal(page.match(/<div ref=\{setContextMeterHost\}/g)?.length, 2);
+  assert.match(page, /showContextMeter && !activityDocked \? \(/);
   assert.match(
     page,
     /used=\{contextUsage\?\.recountedTokens \?\? contextUsage\?\.contextTokens \?\? contextUsage\?\.totalTokens \?\? null\}/,

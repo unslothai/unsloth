@@ -40,6 +40,9 @@ OPTIM_ARGS = {
     "default": "momentum_8bit=false,ns_dtype=float32",
     "plain": "momentum_8bit=false,ns_dtype=float32,batched=false,nesterov=false",
 }
+# 8-bit needs rows a multiple of 256 wide. One KV head makes qkv_proj 256+64+64 rows; row 192 (rank boundary) cuts q.
+ARCH_8BIT = "phi3_8bit"
+OPTIM_ARGS_8BIT = "momentum_8bit=true,ns_dtype=float32"
 _SMALL = dict(vocab_size = 128, hidden_size = 64, num_attention_heads = 4, num_key_value_heads = 2)
 ARCHS = {
     "qwen3_5_moe": (
@@ -68,6 +71,18 @@ ARCHS = {
             _SMALL,
             intermediate_size = 96,
             num_hidden_layers = 2,
+            tie_word_embeddings = False,
+            pad_token_id = 0,
+        ),
+    ),
+    ARCH_8BIT: (
+        "phi3",
+        dict(
+            _SMALL,
+            hidden_size = 256,
+            num_key_value_heads = 1,
+            intermediate_size = 160,
+            num_hidden_layers = 1,
             tie_word_embeddings = False,
             pad_token_id = 0,
         ),
@@ -244,6 +259,7 @@ def _run_fsdp(M, arch, optim_args):
             sharded_vs_single = (got - single[n].detach()).abs().max().item(),
             oracle = oracle.error(n, got),
             single_oracle = oracle.error(n, single[n].detach()),
+            q8 = "momentum_q" in opt.state[sharded[n]],
         )
     return out
 
@@ -294,6 +310,9 @@ def _worker(rank, port, out, cases):
         WORLD_SIZE = str(WORLD),
         LOCAL_RANK = str(rank),
         UNSLOTH_FSDP2 = "1",
+        # 8-bit momentum on these small weights, rounded to nearest so both runs quantize alike.
+        UNSLOTH_MUON_8BIT_MIN_NUMEL = "0",
+        UNSLOTH_MUON_8BIT_SR = "0",
     )
     torch.set_num_threads(1)
     import torch.distributed as dist
@@ -306,7 +325,8 @@ def _worker(rank, port, out, cases):
         M = _load("unsloth.optimizers.muon")
         for arch, mode, key in cases:
             run = _run_fsdp if mode == "fsdp" else _run_tp
-            result[f"{arch}/{mode}/{key}"] = run(M, arch, OPTIM_ARGS[key])
+            args = OPTIM_ARGS_8BIT if key == "eight" else OPTIM_ARGS[key]
+            result[f"{arch}/{mode}/{key}"] = run(M, arch, args)
         result = {"ok": True, "cases": result}
     except Exception:
         result = {"ok": False, "error": traceback.format_exc()[-4000:]}
@@ -335,17 +355,19 @@ def _spawn(cases):
 
 @pytest.fixture(scope = "module")
 def results():
-    archs = [a for a in ARCHS if _available(a)]
+    archs = [a for a in ARCHS if _available(a) and a != ARCH_8BIT]
     if not archs:
         pytest.skip("transformers has none of qwen3_5_moe / phi3 / gpt_oss")
     cases = [(a, "fsdp", key) for a in archs for key in OPTIM_ARGS]
     cases += [
         (a, "tp", "default") for a in archs if a != "gpt_oss"
     ]  # GPT-OSS sinks: no tensor parallel rule
+    if _available(ARCH_8BIT):
+        cases.append((ARCH_8BIT, "fsdp", "eight"))
     return _spawn(cases)
 
 
-@pytest.mark.parametrize("arch", list(ARCHS))
+@pytest.mark.parametrize("arch", [a for a in ARCHS if a != ARCH_8BIT])
 @pytest.mark.parametrize("key", list(OPTIM_ARGS))
 def test_fsdp2_fused_blocks_match_single_process(results, arch, key):
     case = results.get(f"{arch}/fsdp/{key}")
@@ -360,6 +382,22 @@ def test_fsdp2_fused_blocks_match_single_process(results, arch, key):
         assert r["oracle"] < 1e-4, (n, r)
     for n, r in fused.items():
         assert r["sharded_vs_single"] < 1e-6, (n, r)
+
+
+def test_fsdp2_8bit_momentum_splits_fused_blocks_like_single_process(results):
+    case = results.get(f"{ARCH_8BIT}/fsdp/eight")
+    if case is None:
+        pytest.skip("phi3 not in this transformers")
+    fused = {n: r for n, r in case.items() if r["fused"]}
+    assert {n.rsplit(".", 2)[-2] for n in fused} == {"qkv_proj", "gate_up_proj"}
+    assert all(r["q8"] for r in fused.values()), fused
+    for n, r in case.items():
+        assert r["dtensor"], n
+        # The float oracle is off by 8-bit rounding that Newton-Schulz amplifies, so compare to the one-process run.
+        if r["q8"]:
+            assert r["sharded_vs_single"] < 1e-6, (n, r)
+        else:
+            assert r["oracle"] < 1e-4, (n, r)
 
 
 @pytest.mark.parametrize("arch", ["qwen3_5_moe", "phi3"])

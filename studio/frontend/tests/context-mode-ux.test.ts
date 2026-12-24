@@ -34,7 +34,7 @@ test("the far-right slider position is Auto, a full bar", () => {
   assert.match(panelCode, /customContextLength: v === 0 \? null : v/);
   assert.match(
     panelCode,
-    /displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
+    /displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}\s*formatValue=\{formatCount\}/,
   );
   assert.equal(enText("modelConfigPage.common.auto"), "Auto");
 });
@@ -42,7 +42,7 @@ test("the far-right slider position is Auto, a full bar", () => {
 test("moving left or typing a number creates a custom context", () => {
   assert.match(
     panelCode,
-    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v \}\)\}/,
+    /onChange=\{\(v\) => update\(\{ customContextLength: v === 0 \? null : v, maxSeqLength: null \}\) \}/,
   );
   assert.match(
     panelCode,
@@ -50,7 +50,7 @@ test("moving left or typing a number creates a custom context", () => {
   );
   assert.match(
     panelCode,
-    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? \(autoValue \?\? 0\) : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\} emptyOnFocus=\{isAuto && autoValue == null\} placeholder=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
+    /<NumericValueInput ref=\{inputRef\} value=\{isAuto \? \(autoValue \?\? 0\) : shown\} min=\{min\} max=\{max\} step=\{1\} onChange=\{onChange\} displayValue=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\} formatValue=\{formatCount\} emptyOnFocus=\{isAuto && autoValue == null\} placeholder=\{isAuto \? t\("modelConfigPage\.common\.auto"\) : undefined\}/,
   );
   assert.doesNotMatch(panelCode, /ariaLabel="Context length mode"/);
 });

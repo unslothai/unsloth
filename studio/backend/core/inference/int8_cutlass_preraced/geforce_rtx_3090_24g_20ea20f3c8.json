@@ -23,6 +23,11 @@
    "4608": null,
    "512": 2
   },
+  "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 10,
+   "512": 2
+  },
   "(3072, 12288, 'torch.float32', 'torch.float32', False)": {
    "16384": 12,
    "4096": 1,
@@ -48,6 +53,26 @@
    "4096": 1,
    "4224": 0,
    "512": 8
+  },
+  "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 2,
+   "512": 6
+  },
+  "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
+   "16384": 12,
+   "4096": 6,
+   "512": 6
+  },
+  "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 2,
+   "512": 6
+  },
+  "(7168, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": 8,
+   "4096": 1,
+   "512": 6
   },
   "(9216, 3072, 'torch.float32', 'torch.float32', False)": {
    "16384": "unseen",
@@ -84,6 +109,7 @@
  },
  "source": {
   "extended": "Vast RTX 3090 (350 W, driver 620.85), Studio 1e0539b1e7: the shipped FLUX.3 Klein points carried over unchanged; FLUX.2-klein-4B int8 1024x1024 batch 1 and batch 4 raced at load (full race: DEFER=0, PRICE=0, HUGE_IDLE=0, HUGE_LATER=0), exported with this tree's exporter; new batch-4 rows appended after the shipped ones",
+  "extended_h3_video": "Vast RTX 3090 (350.00 W, 2026-12-17), Studio c71c912fbd + the video seed patch: MiniMax-H3 video Auto defaults 864x480x124 and 960x544x124 raced at load from a fresh race cache, exported with this tree's exporter; H3 video shapes appended after the shipped ones, shipped points unchanged",
   "note": "Vast 3090 (NVIDIA GeForce RTX 3090), Studio 51c371cf34, FLUX.3 Klein + Klein base 1024x1024 int8, two default sessions each"
  }
 }

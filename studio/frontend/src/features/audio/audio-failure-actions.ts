@@ -13,6 +13,7 @@ const AUDIO_FAILURE_CODES = [
   ...RUNTIME_CODES,
   "out_of_memory",
   "gpu_unavailable",
+  "cufft_unsupported",
   "file_incomplete",
 ];
 
@@ -86,7 +87,8 @@ export function audioFailureActions(
       });
   } else if (
     failure?.code === "out_of_memory" ||
-    failure?.code === "gpu_unavailable"
+    failure?.code === "gpu_unavailable" ||
+    failure?.code === "cufft_unsupported"
   ) {
     if (failure.code === "out_of_memory" && smaller)
       actions.push({

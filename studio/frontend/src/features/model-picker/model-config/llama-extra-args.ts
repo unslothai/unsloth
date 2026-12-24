@@ -325,6 +325,68 @@ export function dropManagedExtraArgs(
   return kept;
 }
 
+const CONTEXT_FLAGS = ["--ctx-size", "-c"];
+const SETTING_FLAGS: [(keyof PerModelConfig)[], string[]][] = [
+  [["kvCacheDtype"], ["--cache-type-k", "-ctk", "--cache-type-v", "-ctv"]],
+  [["nBatch"], ["--batch-size", "-b"]],
+  [["nUbatch"], ["--ubatch-size", "-ub"]],
+  [["ctxCheckpoints"], ["--ctx-checkpoints", "-ctxcp", "--swa-checkpoints"]],
+  [["cacheRam"], ["--cache-ram", "-cram"]],
+  [["tensorParallel"], ["--split-mode", "-sm", "--tensor-split", "-ts"]],
+  [["reasoningBudget"], ["--reasoning-budget"]],
+  [["reasoningBudgetMessage"], ["--reasoning-budget-message"]],
+  [
+    ["chatTemplateOverride"],
+    ["--chat-template", "--chat-template-file", "--chat-template-kwargs", "--reasoning", "-rea", "--jinja", "--no-jinja"],
+  ],
+  [
+    ["speculativeType", "specDraftNMax"],
+    [
+      "--spec-default",
+      "--spec-type",
+      "--spec-ngram-size-n",
+      "--spec-ngram-size",
+      "--draft-min",
+      "--draft-max",
+      "--spec-draft-n-max",
+      "--spec-draft-n-min",
+      "--spec-draft-p-min",
+      "--spec-draft-p-split",
+      "--spec-ngram-mod-n-match",
+      "--spec-ngram-mod-n-min",
+      "--spec-ngram-mod-n-max",
+    ],
+  ],
+  [
+    ["specDraftCacheDtype"],
+    ["--cache-type-k-draft", "-ctkd", "--spec-draft-type-k", "--cache-type-v-draft", "-ctvd", "--spec-draft-type-v"],
+  ],
+];
+
+// Unset values that are not null; a flag is then the only way the setting was saved.
+const SETTING_DEFAULTS: Partial<PerModelConfig> = {
+  tensorParallel: false,
+  reasoningBudget: -1,
+  reasoningBudgetMessage: "",
+};
+
+/** Mirrors strip_args_shadowed_by: llama-server is last-wins, so these flags would beat the saved
+ *  setting. A context flag equal to the setting stays: it opts out of the memory fit. */
+export function dropShadowedExtraArgs(
+  tokens: readonly string[],
+  config: PerModelConfig,
+): string[] {
+  const shadowed = SETTING_FLAGS.filter(([fields]) =>
+    fields.some((field) => config[field] != null && config[field] !== SETTING_DEFAULTS[field]),
+  ).flatMap(([, names]) => names);
+  const context = config.customContextLength ?? config.maxSeqLength;
+  const flags = tokens.map((token) => extraArgFlagName(token));
+  const at = Math.max(...CONTEXT_FLAGS.map((flag) => flags.lastIndexOf(flag)));
+  const asked = tokens[at]?.split("=")[1] ?? tokens[at + 1];
+  if (context != null && Number(asked) !== context) shadowed.push(...CONTEXT_FLAGS);
+  return dropManagedExtraArgs(tokens, new Set(shadowed));
+}
+
 /** Newlines separate like spaces, so each flag may sit on its own line. */
 export function parseExtraArgs(input: string): ExtraArgsParse {
   const tokens: string[] = [];
@@ -471,6 +533,7 @@ export function extraArgFlags(tokens: readonly string[]): string[] {
 // Kept here: the node test harness has no bundler, so a tested helper cannot import a sibling.
 
 import type { LlamaFlagCatalog } from "../api/llama-flags";
+import type { PerModelConfig } from "./per-model-config";
 import { currentEnglishMessages } from "../../../i18n/english.ts";
 import type { TranslationKey } from "../../../i18n/messages.ts";
 import type { InterpolationValues } from "../../../i18n/types.ts";

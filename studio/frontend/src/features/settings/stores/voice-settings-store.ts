@@ -23,6 +23,7 @@ import { speechModelKey } from "../api/openai-model-catalog";
 
 export * from "./stt-model-catalog";
 export * from "./stt-context";
+export * from "./stt-vocabulary";
 
 // Adapters read these at call time, so changes apply without reloading the chat runtime.
 

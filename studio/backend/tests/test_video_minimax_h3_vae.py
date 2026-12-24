@@ -122,7 +122,7 @@ def test_apply_is_a_no_op_off_cuda(monkeypatch):
     CUDA or ROCM_GPU, reason = "checks the real gate on a host without an NVIDIA or ROCm GPU"
 )
 @pytest.mark.parametrize("tier", ["eager", "default", "max"])
-def test_without_cuda_the_real_gate_leaves_the_stock_vae_untouched(tier):
+def test_without_cuda_the_real_gate_only_takes_the_canvas(tier):
     vae = _tiny_vae()
     encoder_forward, decoder_forward, decode = (
         vae.encoder.forward,
@@ -131,7 +131,7 @@ def test_without_cuda_the_real_gate_leaves_the_stock_vae_untouched(tier):
     )
     weights = {k: v.clone() for k, v in vae.state_dict().items()}
     assert H.plan_h3_vae_levers(tier, workflow = "fl2va")
-    assert H.apply_h3_vae_speedups(vae, speed_mode = tier, workflow = "fl2va") == ()
+    assert H.apply_h3_vae_speedups(vae, speed_mode = tier, workflow = "fl2va") == (H.LEVER_CANVAS,)
     assert vae.encoder.forward == encoder_forward and vae.decoder.forward == decoder_forward
     assert vae.decode == decode
     for k, v in vae.state_dict().items():

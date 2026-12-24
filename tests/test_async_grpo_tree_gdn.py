@@ -44,6 +44,7 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
 BLOCK_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "_block_compile.py")
 NAMES = (
+    "_tree_global_names",
     "_tree_gdn_callers",
     "_tree_gdn_plan",
     "_patch_tree_gdn_namespace",

@@ -122,7 +122,8 @@ def test_backend_ci_still_runs_the_file_the_ubuntu_leg_used_to() -> None:
         "studio-export-capability-ci.yml was removed because this job runs that file; "
         "restore the leg, or the file stops being checked on Linux entirely."
     )
-    assert "pytest tests/" in text, (
+    shards = yaml.safe_load(text)["jobs"]["pytest"]["strategy"]["matrix"]["include"]
+    assert any(shard.get("selection", "").startswith("tests/ ") for shard in shards), (
         "studio-backend-ci.yml no longer runs the whole tests/ tree, so it can no longer "
         "be relied on to cover tests/test_export_capability.py"
     )

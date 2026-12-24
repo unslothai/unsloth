@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 type Capability = { vision?: boolean; studio_tools?: boolean };
 type Merge = (
@@ -20,7 +21,7 @@ const REGISTRY: Record<string, Capability> = {
 };
 
 before(async () => {
-  vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/sync-external-providers.ts");
   mergeLearnedModelCapabilities = loaded.mergeLearnedModelCapabilities as Merge;
 });

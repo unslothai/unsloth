@@ -37,6 +37,8 @@ class AccountContext:
     ui_chat: bool = field(default = False, compare = False)
     # The api_keys row that admitted the request, if any; not part of identity.
     key_id: Optional[int] = field(default = None, compare = False)
+    # An inference only key opted in to switching between downloaded models; not part of identity.
+    model_switch: bool = field(default = False, compare = False)
 
     @property
     def is_owner(self) -> bool:
@@ -54,6 +56,10 @@ def current_account() -> AccountContext:
 
 def current_account_id() -> str:
     return _current.get().account_id
+
+
+def context_is_bound() -> bool:
+    return _current.get(None) is not None
 
 
 def is_owner_context() -> bool:
