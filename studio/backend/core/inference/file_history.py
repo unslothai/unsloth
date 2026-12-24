@@ -598,9 +598,7 @@ class FileHistory:
             # A file and a folder of one name swapped places: no order of writes is safe for the text.
             goal, back = now, set()
         leaving = {
-            rel.casefold()
-            for rel in target
-            if goal[rel][0] == "absent" and now[rel][0] != "untracked"
+            rel.casefold() for rel in target if goal[rel][0] == "absent" and now[rel][0] == "blob"
         }
         blocked = [rel for rel in target if self._folder_stays(workdir, rel, goal[rel], leaving)]
         goal = {**goal, **{rel: now[rel] for rel in blocked}}
@@ -669,14 +667,17 @@ class FileHistory:
             return False
         try:
             self._get_blob(version[1])
+            # os.walk goes into a Windows junction, which islink does not report.
+            _require_plain_dir(root, f"'{rel}'")
+            for folder, folders, files in os.walk(root):
+                for name in folders:
+                    _require_plain_dir(os.path.join(folder, name), f"'{name}'")
+                for name in files:
+                    inside = os.path.relpath(os.path.join(folder, name), workdir)
+                    if inside.replace(os.sep, "/").casefold() not in leaving:
+                        return True
         except OSError:
             return True
-        for folder, folders, files in os.walk(root):
-            links = [name for name in folders if os.path.islink(os.path.join(folder, name))]
-            for name in files + links:
-                inside = os.path.relpath(os.path.join(folder, name), workdir)
-                if inside.replace(os.sep, "/").casefold() not in leaving:
-                    return True
         return False
 
     def _others_edits(self, chat_id, workdir, first) -> dict:
@@ -1004,8 +1005,8 @@ def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> Non
 def _remove_empty_folder(name: str, dir_fd: Optional[int]) -> None:
     """Fails at the first file or link inside."""
     if dir_fd is None:
+        _require_plain_dir(name, f"'{os.path.basename(name)}'")
         for child in os.listdir(name):
-            _require_plain_dir(os.path.join(name, child), f"'{child}'")
             _remove_empty_folder(os.path.join(name, child), None)
     else:
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd = dir_fd)

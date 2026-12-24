@@ -5,8 +5,11 @@
 /rewind puts back exactly this chat's changes."""
 
 import os
+import stat
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1276,6 +1279,79 @@ def test_a_folder_that_has_to_stay_keeps_all_its_files(chat, damaged):
     report = _rewind(history, ["u1"])
     assert report.conflicts == ["a.md", "config", "config/b.txt"] and report.errors == []
     assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a symlink")
+def test_a_folder_whose_file_became_a_link_keeps_its_other_files(chat, tmp_path):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config');"
+        " open('config/a.txt', 'w').write('one'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("theirs\n", encoding = "utf-8")
+    (workdir / "config" / "b.txt").unlink()
+    (workdir / "config" / "b.txt").symlink_to(outside)
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "a.txt").read_text(encoding = "utf-8") == "one"
+    assert (workdir / "config" / "b.txt").is_symlink()
+    assert outside.read_text(encoding = "utf-8") == "theirs\n"
+
+
+def _junction(monkeypatch, link, target):
+    """A real junction on Windows; elsewhere a link that looks like one to lstat and islink."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)], check = True)
+        return
+    link.symlink_to(target, target_is_directory = True)
+    lstat, islink = os.lstat, os.path.islink
+
+    def fake_lstat(path, **kwargs):
+        if str(path) != str(link):
+            return lstat(path, **kwargs)
+        return SimpleNamespace(st_mode = stat.S_IFDIR | 0o777, st_file_attributes = 0x400)
+
+    monkeypatch.setattr(file_history, "DIR_FD_WALK", False)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os.path, "islink", lambda path: str(path) != str(link) and islink(path))
+
+
+@pytest.mark.parametrize("name", ["config", "config/linked"])
+def test_a_folder_with_a_junction_is_left_alone(chat, monkeypatch, tmp_path, name):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents = True)
+    if name == "config":
+        (workdir / "config" / "b.txt").unlink()
+        (workdir / "config").rmdir()
+    _junction(monkeypatch, workdir / name, outside)
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (outside / "empty").is_dir()
+    if name != "config":
+        assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+def test_removing_an_empty_folder_never_enters_a_junction(monkeypatch, tmp_path):
+    (tmp_path / "outside" / "empty").mkdir(parents = True)
+    _junction(monkeypatch, tmp_path / "config", tmp_path / "outside")
+    with pytest.raises(OSError, match = "no longer a plain folder"):
+        file_history._remove_empty_folder(str(tmp_path / "config"), None)
+    assert (tmp_path / "outside" / "empty").is_dir()
 
 
 def test_an_original_line_moved_out_of_a_skipped_file_is_kept(chat):
