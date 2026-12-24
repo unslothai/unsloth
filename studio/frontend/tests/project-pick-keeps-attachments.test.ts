@@ -6,10 +6,11 @@ import test from "node:test";
 
 import ts from "@typescript/typescript6";
 
+import * as chatUploads from "../src/features/chat/utils/chat-uploads.ts";
 import { isQueryDraftId } from "../src/features/chat/utils/composer-draft.ts";
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
 import { readSrc } from "./helpers/kit.ts";
-import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 const provider = readSrc("features/chat/runtime-provider.tsx");
 const from = provider.indexOf("function ThreadNewChatSwitch({");
@@ -20,7 +21,10 @@ type Search = { new?: string; project?: string; thread?: string };
 function chat(search: Search) {
   let files = 2;
   let hasMessages = false;
+  let savedId: string | null = null;
   let landings = 0;
+  const projects: string[] = [];
+  let chooseFolder: (selection: object) => Promise<void>;
   const run = (effect: () => void) => effect();
   const store = Object.assign(() => undefined, {
     getState: () => ({
@@ -73,39 +77,73 @@ function chat(search: Search) {
   // ProjectLanding mounts on the page's old nonce, then replaces it.
   const open = async (next: Search) => {
     search = next;
+    if (next.thread) return;
     if (next.new) return render(next.new, next.project);
     landings += 1;
     await render(`old-${landings}`, next.project);
     draftPick.settleCarriedDraft(next.project!, `new-${landings}`);
     await render(`new-${landings}`, next.project);
   };
-  const { useStartInProject } = loadWithStubs<{
+  const { useStartInProject, ChooseFolder } = loadWithStubs<{
     useStartInProject: () => (id: string) => Promise<void>;
+    ChooseFolder: (props: { onChosen: () => void }) => unknown;
   }>(new URL("../src/features/chat/components/folder-chooser.tsx", import.meta.url), {
     ...Object.fromEntries(
-      `@/components/ui/button @/i18n @/i18n/en/surfaces @/lib/folder-icons @/lib/navigation-nonce @hugeicons/react
-      ../api/chat-api ../hooks/use-chat-projects ../lib/folder-path ../stores/active-chat-menu-store
-      ./working-folder-picker react/jsx-runtime`.split(/\s+/).map((name) => [name, {}]),
+      `@/components/ui/button @/i18n/en/surfaces @/lib/folder-icons @/lib/toast @hugeicons/react
+      ../api/chat-api ../lib/folder-path`.split(/\s+/).map((name) => [name, {}]),
     ),
-    "./chat-summary": { chatHasMessages: () => hasMessages },
+    "@/i18n": { useT: () => String },
+    "@/lib/navigation-nonce": { createNavigationNonce: () => "minted" },
+    "react/jsx-runtime": stubJsxRuntime(),
+    "../hooks/use-chat-projects": {
+      createChatProject: async () => ({ id: "folder" }),
+      moveChatItemToProject: async ({ id }: { id: string }, to: string) => void projects.push(`${id}>${to}`),
+    },
+    "../stores/active-chat-menu-store": {
+      useActiveChatMenuStore: Object.assign(() => false, { getState: () => ({ menu: null }) }),
+    },
+    "./working-folder-picker": {
+      useCanChooseFolder: () => true,
+      useFolderChoice: ({ onChange }: { onChange: typeof chooseFolder }) => {
+        chooseFolder = onChange;
+        return {};
+      },
+    },
+    "./chat-summary": {
+      chatHasMessages: () => hasMessages,
+      useChatHasMessages: () => hasMessages,
+      savedUnsentChatId: () => (hasMessages ? null : savedId),
+    },
     "../stores/chat-runtime-store": { useChatRuntimeStore: store },
+    "../utils/chat-uploads": chatUploads,
     "../utils/composer-draft": { isQueryDraftId },
     "../utils/draft-project-pick": draftPick,
     "@tanstack/react-router": {
-      useNavigate: () => (to: { search: (from: Search) => Search }) => open(to.search(search)),
+      useNavigate: () => (to: { search: Search | ((from: Search) => Search) }) =>
+        open(typeof to.search === "function" ? to.search(search) : to.search),
     },
   });
   const start = useStartInProject();
+  ChooseFolder({ onChosen() {} });
+  const locate = () => {
+    const query = new URLSearchParams(search as Record<string, string>);
+    Object.assign(globalThis, { window: { location: { search: `?${query}` } } });
+  };
   return {
     pick: async (project: string) => {
-      const query = new URLSearchParams(search as Record<string, string>);
-      Object.assign(globalThis, { window: { location: { search: `?${query}` } } });
+      locate();
       await start(project);
+    },
+    chooseFolder: async () => {
+      locate();
+      await chooseFolder({ token: "lease", displayName: "docs" });
     },
     open,
     files: () => files,
     search: () => search,
     attach: () => void (files = 2),
+    addDocument: () => void (savedId = "saved"),
+    projects,
     send: () => void (hasMessages = true),
   };
 }
@@ -161,4 +199,60 @@ test("a project picked from a chat with messages starts clean", async () => {
   const saved = chat({ thread: "t1" });
   await saved.pick("p1");
   assert.equal(saved.files(), 0);
+});
+
+test("a chat saved for its documents moves to the picked project and stays open", async () => {
+  for (const [unsent, opened] of [
+    [{ new: "draft" }, { new: "draft", project: "p1" }],
+    [{ new: "draft", project: "p0" }, { new: "draft", project: "p1" }],
+    [{ new: "query-1" }, { new: "query-1", project: "p1" }],
+    [{ project: "p0" }, { thread: "saved", project: "p1" }],
+    // The page follows the project of a chat it shows by its id.
+    [{}, {}],
+    [{ thread: "saved" }, { thread: "saved" }],
+  ] satisfies [Search, Search][]) {
+    const c = chat(unsent);
+    c.addDocument();
+    await c.pick("p1");
+    assert.deepEqual(c.search(), opened, JSON.stringify(unsent));
+    assert.deepEqual(c.projects, ["saved>p1"]);
+    assert.equal(c.files(), 2);
+    await c.pick("p2");
+    assert.deepEqual(c.projects, ["saved>p1", "saved>p2"]);
+  }
+});
+
+test("Choose folder in the Files panel moves a chat saved for its documents", async () => {
+  const c = chat({ new: "draft" });
+  c.addDocument();
+  await c.chooseFolder();
+  assert.deepEqual(c.projects, ["saved>folder"]);
+  assert.deepEqual(c.search(), { new: "draft", project: "folder" });
+});
+
+test("a chat with documents and messages is left where it is", async () => {
+  const c = chat({ thread: "saved" });
+  c.addDocument();
+  c.send();
+  await c.pick("p1");
+  assert.deepEqual(c.projects, []);
+  assert.deepEqual(c.search(), { project: "p1" });
+});
+
+test("a pick waits for the files it would drop", async () => {
+  const pick = async (unsent: Search, uploads: "uploading" | "queued") => {
+    const c = chat(unsent);
+    c.addDocument();
+    chatUploads.setChatUploads("saved", uploads);
+    const picked = c.pick("p1");
+    await new Promise((resolve) => setImmediate(resolve));
+    const early = [...c.projects];
+    chatUploads.setChatUploads("saved", null);
+    await picked;
+    assert.deepEqual(c.projects, ["saved>p1"]);
+    return early;
+  };
+  assert.deepEqual(await pick({ new: "draft" }, "uploading"), ["saved>p1"]);
+  assert.deepEqual(await pick({ new: "draft" }, "queued"), []);
+  assert.deepEqual(await pick({ project: "p0" }, "uploading"), []);
 });

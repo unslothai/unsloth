@@ -70,13 +70,23 @@ import { useTaskList } from "./task-list";
 import { openAppsPage } from "@/features/connectors";
 import { useEnabledMcpServersStore } from "../stores/enabled-mcp-servers-store";
 
-const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean }>(() => ({
+const useSummaryStore = create<{
+  sources: SummarySource[];
+  hasMessages: boolean;
+  unsentId: string | null;
+}>(() => ({
   sources: [],
   hasMessages: false,
+  unsentId: null,
 }));
 
 export function chatHasMessages(): boolean {
   return useSummaryStore.getState().hasMessages;
+}
+
+/** The chat on screen when it was saved before its first message, as adding documents does. */
+export function savedUnsentChatId(): string | null {
+  return useSummaryStore.getState().unsentId;
 }
 
 export function useChatHasMessages(): boolean {
@@ -86,13 +96,16 @@ export function useChatHasMessages(): boolean {
 export function SummaryBridge() {
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
+  const unsentId = useAuiState(({ thread, threadListItem }) =>
+    thread.isEmpty && !thread.isLoading ? (threadListItem.remoteId ?? null) : null,
+  );
   const shown = useChatActive();
   const threadId = useAuiState(({ threadListItem }) => threadListItem.id);
   const sourcesOf = useRef<string | null>(null);
   useEffect(() => {
     if (!shown) {
       sourcesOf.current = null;
-      useSummaryStore.setState({ sources: [], hasMessages: false });
+      useSummaryStore.setState({ sources: [], hasMessages: false, unsentId: null });
     } else if (settled) {
       sourcesOf.current = threadId;
       useSummaryStore.setState({ sources: threadSources(settled) });
@@ -102,9 +115,12 @@ export function SummaryBridge() {
     }
   }, [settled, shown, threadId]);
   useEffect(() => {
-    if (shown) useSummaryStore.setState({ hasMessages });
-  }, [hasMessages, shown]);
-  useEffect(() => () => useSummaryStore.setState({ sources: [], hasMessages: false }), []);
+    if (shown) useSummaryStore.setState({ hasMessages, unsentId });
+  }, [hasMessages, unsentId, shown]);
+  useEffect(
+    () => () => useSummaryStore.setState({ sources: [], hasMessages: false, unsentId: null }),
+    [],
+  );
   return null;
 }
 
