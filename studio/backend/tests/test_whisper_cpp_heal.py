@@ -107,9 +107,28 @@ def test_a_failed_model_download_keeps_transformers(host):
 
 
 def test_a_running_update_is_left_alone(host):
+    # The status is polled twice a second meanwhile: no poll may look releases up.
     with upd._operation_lock:
+        assert [host.run() for _ in range(3)] == [False] * 3
+    assert host.steps == []
+    host.run()
+    assert host.steps == ["resolve", "install"]
+
+
+def test_an_update_that_starts_during_the_lookup_is_left_alone(host, monkeypatch):
+    resolve = wupd._resolve_prebuilt_for_host
+
+    def update_starts(**kwargs):
+        assert upd._operation_lock.acquire(blocking = False)
+        return resolve(**kwargs)
+
+    monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", update_starts)
+    try:
         host.run()
+    finally:
+        upd._operation_lock.release()
     assert host.steps == ["resolve"]
+    monkeypatch.setattr(wupd, "_resolve_prebuilt_for_host", resolve)
     host.run()
     assert host.steps[-1] == "install"
 

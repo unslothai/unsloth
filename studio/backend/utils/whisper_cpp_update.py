@@ -539,6 +539,11 @@ def heal_missing_install(model: Optional[str] = None) -> bool:
     try:
         if _find_binary() is not None or time.monotonic() < _heal_not_before:
             return False
+        from utils import llama_cpp_update
+
+        # The status is polled twice a second during an update: do not look releases up on each poll.
+        if llama_cpp_update._operation_lock.locked():
+            return False
         if not _heal_lock.acquire(blocking = False):
             return False
         try:
@@ -659,9 +664,12 @@ def chained_phase_plan(
     pin_release_tag = status.get("latest_tag")
     if marker.get("install_kind") == "slim" and not paired_llama_will_update:
         # A slim install can only be refreshed from a COMPLETED managed llama prebuilt, so ask the installer's read-only resolver: local links, markerless source builds and incomplete managed trees must not produce an Update button that can only fail.
+        repo = marker.get("published_repo")
         resolved = _resolve_prebuilt_for_host(
             force_refresh = force_refresh,
             backend = marker.get("backend") if isinstance(marker.get("backend"), str) else None,
+            # The pin below is a tag of this repo.
+            published_repo = repo if repo != DEFAULT_PUBLISHED_REPO else None,
         )
         fitting = (resolved or {}).get("release_tag")
         # The installer takes the newest release that fits the installed llama.cpp, which can be the one already here.
@@ -670,8 +678,10 @@ def chained_phase_plan(
         ):
             plan["skip_reason"] = "paired_llama_unavailable"
             return plan
-        if isinstance(fitting, str):
+        if isinstance(fitting, str) and fitting != pin_release_tag:
             pin_release_tag = fitting
+            # Show the release that will be installed; the size was the newest one's.
+            plan["status"] = {**status, "latest_tag": fitting, "update_size_bytes": None}
     script = _installer_script()
     if script is None:
         plan["skip_reason"] = "installer_missing"
