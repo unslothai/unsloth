@@ -445,6 +445,17 @@ def test_nan_and_none_scores_become_none(worker_factory):
     assert worker.score(["odd"], [], [[{"content": ""}]] * 3, {})["odd"] == [None, None, 1.0]
 
 
+def test_a_reward_can_use_a_dataclass_with_postponed_annotations(worker_factory):
+    code = (
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\nclass Parsed:\n    value: float\n\n"
+        "def reward(completions, **kw):\n    return [Parsed(0.5).value for _ in completions]\n"
+    )
+    worker = worker_factory([_spec("typed", code)])
+    assert worker.score(["typed"], [], [[{"content": "x"}]], {}) == {"typed": [0.5]}
+
+
 def test_code_that_fails_to_load_stops_the_run_before_training():
     with pytest.raises(PythonRewardError, match = "bad-import: ModuleNotFoundError"):
         RewardWorker(

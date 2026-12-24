@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 
 POLL_SECONDS = 0.002
 IDLE_POLL_SECONDS = 0.05
@@ -102,7 +103,6 @@ def _install_unsloth_helpers(path):
     if not path or "unsloth" in sys.modules:
         return
     import importlib.util
-    import types
 
     spec = importlib.util.spec_from_file_location("unsloth_rl_environments", path)
     helpers = importlib.util.module_from_spec(spec)
@@ -118,11 +118,13 @@ def _load(specs):
     funcs, errors = {}, {}
     for spec in specs:
         name = spec["name"]
-        namespace = {"__name__": "reward_" + name.replace("-", "_"), "__builtins__": __builtins__}
+        module = types.ModuleType("reward_" + name.replace("-", "_"))
+        # Registered first, as an import does: dataclasses looks string annotations up there.
+        sys.modules[module.__name__] = module
         try:
             code = compile(spec["code"], "<reward " + name + ">", "exec")
-            exec(code, namespace)
-            fn = namespace.get(spec["entry"])
+            exec(code, module.__dict__)
+            fn = module.__dict__.get(spec["entry"])
             if not callable(fn):
                 raise NameError(spec["entry"] + " is not defined by the reward code")
             funcs[name] = fn

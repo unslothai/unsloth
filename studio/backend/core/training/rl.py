@@ -1105,6 +1105,21 @@ def with_reward_isolation(metrics: Optional[dict], isolation: Optional[dict]) ->
     return {**metrics, REWARD_ISOLATION_METRIC: 1.0 if isolation.get("os_isolation") else 0.0}
 
 
+def _track_evaluation(trainer, rollout: dict) -> None:
+    """Sets ``rollout["evaluating"]`` while the trainer evaluates. ``model.training`` can't tell:
+    Unsloth puts the model back in training mode before an eval batch is scored."""
+    evaluate = trainer.evaluate
+
+    def tracked(*args, **kwargs):
+        rollout["evaluating"] = True
+        try:
+            return evaluate(*args, **kwargs)
+        finally:
+            rollout["evaluating"] = False
+
+    trainer.evaluate = tracked
+
+
 def build_rl_trainer(
     objective: str,
     *,
@@ -1132,7 +1147,7 @@ def build_rl_trainer(
     beta = settings.get("beta")
     beta = DEFAULT_BETA[objective] if beta is None else float(beta)
     reward_isolation: dict = {}
-    built: dict = {"trainer": None}
+    rollout = {"evaluating": False}
 
     base = {
         k: v
@@ -1346,7 +1361,7 @@ def build_rl_trainer(
                 reward_specs,
                 sample_sink,
                 args.num_generations,
-                active = lambda: built["trainer"] is None or built["trainer"].model.training,
+                active = lambda: not rollout["evaluating"],
             ),
         }
         trainer_cls = trl.GRPOTrainer
@@ -1356,7 +1371,8 @@ def build_rl_trainer(
     if eval_dataset is not None:
         kwargs["eval_dataset"] = eval_dataset
     trainer = trainer_cls(**kwargs)
-    built["trainer"] = trainer
+    if objective == "grpo" and sample_sink is not None:
+        _track_evaluation(trainer, rollout)
     if reward_isolation:
         trainer._unsloth_reward_isolation = reward_isolation
     return trainer

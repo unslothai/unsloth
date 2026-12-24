@@ -102,6 +102,20 @@ class _Tok:
         return {"input_ids": list(text)}
 
 
+class _FakeTrainer:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+        self.model = SimpleNamespace(training = True)
+
+    def score(self):
+        self.reward_funcs[0](prompts = ["p"] * 2, completions = ["a", "b"])
+
+    def evaluate(self):
+        # Unsloth leaves the model in training mode while an eval batch is scored.
+        self.score()
+        return {"eval_loss": 0.0}
+
+
 def _build_rule_only_grpo(monkeypatch, sample_sink):
     from datasets import Dataset
 
@@ -112,9 +126,7 @@ def _build_rule_only_grpo(monkeypatch, sample_sink):
         "trl",
         SimpleNamespace(
             GRPOConfig = _GRPOConfig,
-            GRPOTrainer = lambda **kw: SimpleNamespace(
-                **{**kw, "model": SimpleNamespace(training = True)}
-            ),
+            GRPOTrainer = _FakeTrainer,
         ),
     )
     tool = {"type": "function", "function": {"name": "add", "parameters": {"type": "object"}}}
@@ -271,6 +283,15 @@ def test_eval_batches_are_not_shown_as_training_samples():
     assert out[0] == [0.5, 0.0, 0.5, 0.0] and sent == []
     training["on"] = True
     _run(funcs, trainer_state = SimpleNamespace(global_step = 3))
+    assert len(sent) == 1
+
+
+def test_an_eval_batch_scored_in_training_mode_is_not_shown(monkeypatch):
+    sent = []
+    trainer = _build_rule_only_grpo(monkeypatch, sent.append)
+    assert trainer.evaluate() == {"eval_loss": 0.0}
+    assert sent == []
+    trainer.score()
     assert len(sent) == 1
 
 
