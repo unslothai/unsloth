@@ -127,12 +127,15 @@ def test_checkpoint_keys_with_older_prefixes():
 
 @pytest.mark.parametrize("offloaded", [False, True])
 @pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "MXFP4", "NVFP4"])
-def test_compressed_tensors_export(tmp_path, scheme, offloaded):
+def test_compressed_tensors_export(tmp_path, scheme, offloaded, monkeypatch):
     pytest.importorskip("compressed_tensors")
     from compressed_tensors.quantization import QuantizationScheme, preset_name_to_scheme
     from compressed_tensors.quantization.lifecycle.forward import fake_quantize
 
     child = _load("_compressed_quantize.py")
+    if "FP4" in scheme:
+        from compressed_tensors.quantization.quant_args import FP4_E2M1_DATA
+        monkeypatch.setattr(FP4_E2M1_DATA, "cast_to_fp4", staticmethod(child._cast_to_fp4))
     layout = preset_name_to_scheme(scheme, ["Linear"])
     args = layout.weights
 

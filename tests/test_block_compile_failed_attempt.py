@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A decoder layer that torch.compile cannot build runs again without it. The failed attempt may already have run a part
-of the layer: what it recorded (router logits of the auxiliary loss) and the random numbers it drew must not count."""
-
 import copy
 
 import pytest
@@ -32,14 +29,13 @@ def _model(dropout):
     with torch.no_grad():
         for name, param in model.named_parameters():
             if name.endswith("gate.weight"):
-                param.normal_(
-                    0.0, 0.5
-                )  # uneven routing: one entry too many changes the auxiliary loss
+                # Uneven routing: one entry too many changes the auxiliary loss.
+                param.normal_(0.0, 0.5)
     return model
 
 
 @pytest.mark.parametrize("dropout", [0.0, 0.2])
-@pytest.mark.parametrize("graphs_that_work", [1, 2, 3])
+@pytest.mark.parametrize("graphs_that_work", [1, 2, 3, 4])
 def test_a_failed_attempt_does_not_change_the_loss(graphs_that_work, dropout, monkeypatch):
     from unsloth.models import _block_compile as bc
 
@@ -79,6 +75,6 @@ def test_a_failed_attempt_does_not_change_the_loss(graphs_that_work, dropout, mo
         layer.forward = stock
         torch._dynamo.reset()
     [stats] = bc.get_block_compile_stats().values()
-    assert stats["fallback"] == 3 and ran, stats  # a part of the layer did run before the failure
+    assert stats["fallback"] == 3 and ran, stats
     assert len(got.router_logits) == len(want.router_logits) == 3
     assert float(got.loss) == pytest.approx(float(want.loss), abs = 1e-6)

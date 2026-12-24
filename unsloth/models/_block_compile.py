@@ -1672,7 +1672,6 @@ def _detached(tensor):
 
 
 def _layer_records():
-    """(list, length) of every list a layer call appends to: what it leaves there can be taken back."""
     lists = []
     try:
         from transformers.utils.output_capturing import _active_collector
@@ -1694,11 +1693,32 @@ def _layer_records():
     return [(values, len(values)) for values in lists]
 
 
-class _Attempt:
-    """What a layer call that raises must not leave behind when the layer runs again: records and random numbers."""
+def _is_capture_wrapper(fn):
+    # functools.wraps copies __qualname__, not the code object's.
+    code = getattr(fn, "__code__", None)
+    qual = getattr(code, "co_qualname", None)
+    if qual is None:
+        qual = "make_capture_wrapper" if getattr(code, "co_name", "") == "wrapped_forward" else ""
+    return hasattr(fn, "__wrapped__") and "make_capture_wrapper" in qual
 
-    def __init__(self, hidden_states):
+
+def _wrapper_records(layer):
+    found = {}
+    for module in layer.modules():
+        fn = getattr(module, "forward", None)
+        while _is_capture_wrapper(fn):
+            cells = dict(zip(fn.__code__.co_freevars, fn.__closure__ or ()))
+            cell = cells.get("collected_outputs")
+            if cell is not None and isinstance(cell.cell_contents, dict):
+                found[id(cell.cell_contents)] = cell.cell_contents
+            fn = fn.__wrapped__
+    return [(values, dict(values)) for values in found.values()]
+
+
+class _Attempt:
+    def __init__(self, layer, hidden_states):
         self.records = _layer_records()
+        self.wrapper_records = _wrapper_records(layer)
         self.device = hidden_states.device if hidden_states.is_cuda else None
         self.cpu = torch.get_rng_state()
         self.cuda = None if self.device is None else torch.cuda.get_rng_state(self.device)
@@ -1706,6 +1726,9 @@ class _Attempt:
     def undo(self):
         for values, length in self.records:
             del values[length:]
+        for values, before in self.wrapper_records:
+            values.clear()
+            values.update(before)
         torch.set_rng_state(self.cpu)
         if self.cuda is not None:
             torch.cuda.set_rng_state(self.cuda, self.device)
@@ -1719,14 +1742,7 @@ def _no_output_capture(layer):
         # Through attribute lookup: inside a layer-major window transformers 4.x's capture wrappers are kept per
         # thread by a class-level forward, not in the instance dict.
         fn = getattr(module, "forward", None)
-        # functools.wraps copies __qualname__, not the code object's.
-        code = getattr(fn, "__code__", None)
-        qual = getattr(code, "co_qualname", None)  # Python >= 3.11
-        if qual is None:
-            qual = (
-                "make_capture_wrapper" if getattr(code, "co_name", "") == "wrapped_forward" else ""
-            )
-        if hasattr(fn, "__wrapped__") and "make_capture_wrapper" in qual:
+        if _is_capture_wrapper(fn):
             swapped.append((module, fn))
             module.forward = fn.__wrapped__
     # Live collector, trial entries trimmed after: a hidden (None) one compiled a graph no real call reuses.
@@ -6788,7 +6804,7 @@ def _wrap(
         cpp_checked = self.__dict__.get("_unsloth_block_cpp_checked", 0)
         if checked & bit and cpp_checked & cpp_bit == cpp_bit:
             return run(self, hidden_states, args, kwargs, mode, skip_down, trial)
-        attempt = _Attempt(hidden_states)
+        attempt = _Attempt(self, hidden_states)
         while True:
             try:
                 with _strict_dynamo():
