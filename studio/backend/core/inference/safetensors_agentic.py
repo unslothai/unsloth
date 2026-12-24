@@ -68,15 +68,8 @@ from core.inference.mcp_images import (
     picture_not_shown_text,
     trim_image_turns,
 )
-from core.inference.context_window import (
-    Shortened,
-    _last_index_with_call,
-    _reply_floor,
-    goes_on_from_notes,
-    source_of,
-)
+from core.inference.context_window import _last_index_with_call, _reply_floor, source_of
 from core.inference.cut_replies import CutReplies
-from core.inference.cut_thought import notes_alone
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.turn_record import request_text
@@ -710,16 +703,6 @@ def run_safetensors_tool_loop(
                 _live_branch_ids.add(id(message))
                 _live_branch.append(message)
         return _live_branch
-
-    def _shorten_notes(current: list, tools: list) -> None:
-        """Once a call follows the notes, a full prompt drops the notes' last part first."""
-        at = max((i for i, m in enumerate(current) if goes_on_from_notes(m)), default = 0) - 1
-        if at < 0 or count_prompt is None or not isinstance(current[at].get("content"), str):
-            return
-        short = Shortened(current[at], content = notes_alone(current[at]["content"]))
-        full = prompt_budget(context_length, max_tokens) * 3 // 4
-        if short != current[at] and (count_prompt(current, tools) or 0) > full:
-            current[at] = short
 
     def _least_prompt_tokens(current: list, tools: list, resets: bool) -> Optional[int]:
         """The next prompt once everything that may go is gone; None if it cannot be counted."""
@@ -1877,7 +1860,6 @@ def run_safetensors_tool_loop(
                     continue_final_message = continue_final_message,
                 )
                 assistant_appended = True
-                _shorten_notes(conversation, active_tools)
             else:
                 next_call = decision.as_assistant_tool_call()
                 assistant_msg.setdefault("tool_calls", []).append(next_call)

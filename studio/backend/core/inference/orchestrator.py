@@ -4104,8 +4104,12 @@ class InferenceOrchestrator:
         # Resolved BEFORE the profile: the mapper installs its template during the render.
         _mapped_tpl = mapped_chat_template(_model_info, self.active_model_name)
 
-        from core.inference.context_window import goes_on_from_notes
-        from core.inference.cut_replies import CutReplies
+        from core.inference.context_window import (
+            goes_on_from_notes,
+            local_fit_limits,
+            prompt_budget,
+        )
+        from core.inference.cut_replies import CutReplies, with_short_notes
 
         _fits = context_overflow == "truncate_oldest" and fits_prompts(_model_info, tool_loop = True)
         cut_replies = CutReplies(
@@ -4144,6 +4148,17 @@ class InferenceOrchestrator:
         def _fit_iteration(conversation: list, active_tools: list, live_branch: list) -> dict:
             nonlocal _sticky_boundary_applied, _conversation_recall_done, _loop_cut
             nonlocal _live, _current, _recall_released
+            percent = compaction_percent
+            if cut_replies.text or cut_replies.stopped:
+                percent = cut_replies.room.percent(percent)
+            short = with_short_notes(conversation) if _fits else conversation
+            if short is not conversation:
+                # Only where the fit would compact: until then a prompt grows at its end alone.
+                line = prompt_budget(
+                    *local_fit_limits(_model_info["context_length"], max_new_tokens, percent)
+                )
+                if (_count_prompt(conversation, active_tools) or 0) > line:
+                    conversation = short
             _live, _current = live_branch, conversation
             # Pin the newest tool result and its user turn for this fit only, or results fill the window.
             pinned = _rolling_anchor_ids
@@ -4162,9 +4177,7 @@ class InferenceOrchestrator:
                 context_overflow = context_overflow,
                 context_policy = context_policy,
                 compaction_headroom_ratio = compaction_headroom_ratio,
-                compaction_percent = cut_replies.room.percent(compaction_percent)
-                if cut_replies.text or cut_replies.stopped
-                else compaction_percent,
+                compaction_percent = percent,
                 max_tokens = max_new_tokens,
                 thread_id = thread_id,
                 cancel_event = cancel_event,
@@ -4251,7 +4264,7 @@ class InferenceOrchestrator:
                 or messages_without_unpriced_media(conversation) is not conversation
             ):
                 return None
-            _current = conversation
+            _current = conversation = with_short_notes(conversation)
 
             def _shown(fitted):
                 kept = {id(part) for part in image_marker_parts(fitted)}

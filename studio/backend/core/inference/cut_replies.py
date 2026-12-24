@@ -14,7 +14,7 @@ import re
 from typing import Callable, Container, Iterable, Iterator, Optional
 
 from core.inference.context_refusal import ContextBudgetExceeded
-from core.inference.context_window import _reply_floor
+from core.inference.context_window import Shortened, _reply_floor, goes_on_from_notes
 from core.inference.cut_calls import (
     _CUT_HERE,
     CutTurn,
@@ -27,7 +27,13 @@ from core.inference.cut_calls import (
     cut_turn,
     ended_where_it_began_again,
 )
-from core.inference.cut_thought import CutThought, ReplyRoom, half_the_room, thought_tail
+from core.inference.cut_thought import (
+    CutThought,
+    ReplyRoom,
+    half_the_room,
+    notes_alone,
+    thought_tail,
+)
 from core.inference.repetition_guard import is_repetition_dominated
 from core.inference.tool_call_parser import TOOL_XML_SIGNALS, continue_after_length_message
 
@@ -117,6 +123,15 @@ def _written_once(said: str, call: dict, schema: dict) -> Optional[tuple[str, di
         rest = "" if spelled == text else '"' + (lists[:-1] if whole else lists)
         rest += "\n</parameter>\n" + (f"<parameter={key}>" if key else "</function>")
     return said[:at] + spelled + rest, parsed, whole
+
+
+def with_short_notes(messages: list[dict]) -> list[dict]:
+    """A call that follows the notes of a cut thought has used their last part, which goes first."""
+    at = max((i for i, m in enumerate(messages[:-1]) if goes_on_from_notes(m)), default = 0) - 1
+    if at < 0 or not isinstance(messages[at].get("content"), str):
+        return messages
+    short = Shortened(messages[at], content = notes_alone(messages[at]["content"]))
+    return messages if short == messages[at] else [*messages[:at], short, *messages[at + 1 :]]
 
 
 class CutReplies:

@@ -666,6 +666,10 @@ def test_thoughts_cut_again_and_again_leave_room(monkeypatch):
     ran, shown = writer.run(monkeypatch, question, max_tool_iterations = 8)
     assert ran == [{"content": f"page {n}"} for n in range(4)]
     assert shown[-1] == "Finished." and len(writer.asked) >= 3
+    for before, prompt in zip(writer.prompts, writer.prompts[1:]):
+        # Without a cut or a full window a prompt only grows at its end.
+        cut = _GO_ON in (before[-1]["content"], prompt[-1]["content"])
+        assert cut or prompt[: len(before)] == before or _count(prompt) < _count(before)
     for prompt in writer.prompts:
         assert prompt[0]["content"] == question
         whole = [m for m in prompt if "The last part of my reasoning" in str(m.get("content"))]
