@@ -3126,9 +3126,11 @@ def _get_cached_system_gpu_info(
                 contextlib.nullcontext() if refresh_memory else gpu_query.display_reads(max_stale = 0)
             ):
                 vulkan_info = get_vulkan_inference_gpu_info()
-            cross_vendor_info = (
-                get_cross_vendor_inference_gpu_info() if vulkan_info is None else None
-            )
+            # Without a CUDA torch, the monitor's NVIDIA cards come from this inventory.
+            with gpu_query.process_vram_reads():
+                cross_vendor_info = (
+                    get_cross_vendor_inference_gpu_info() if vulkan_info is None else None
+                )
             if vulkan_info is not None:
                 inference_gpu_info = {
                     **vulkan_info,

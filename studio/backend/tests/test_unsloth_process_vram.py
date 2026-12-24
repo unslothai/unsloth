@@ -222,6 +222,41 @@ def test_system_gpu_devices_carry_the_slice_from_the_monitor_read(monkeypatch):
     assert gpu["devices"][0]["unsloth_used_gb"] == 9.5
 
 
+def test_a_host_without_cuda_torch_measures_its_nvidia_inference_cards(smi, monkeypatch):
+    import main
+    import utils.hardware as hardware
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(main, "_system_gpu_cache", None)
+    monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda: False))
+    monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
+    monkeypatch.setattr(hardware, "get_vulkan_inference_gpu_info", lambda: None)
+    monkeypatch.setattr(hardware, "get_mixed_vulkan_inference_gpu_info", lambda info: None)
+    monkeypatch.setattr(hardware, "get_visible_gpu_utilization", lambda: {"devices": []})
+    monkeypatch.setattr(
+        hardware, "get_backend_visible_gpu_info", lambda: {"available": False, "devices": []}
+    )
+    monkeypatch.setattr(
+        nvidia,
+        "get_physical_gpu_inventory",
+        lambda: {"devices": [{"index": 0, "name": "RTX 3060", "memory_total_gb": 12.0}]},
+    )
+    monkeypatch.setattr(
+        hardware,
+        "get_cross_vendor_inference_gpu_info",
+        lambda: {
+            "available": True,
+            "backend": "cuda",
+            "devices": hardware.hardware._nvidia_inference_devices(),
+        },
+    )
+
+    _, inference = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *a: None))
+
+    assert inference["devices"][0]["unsloth_used_gb"] == round(9000 / 1024, 2)
+
+
 def test_own_process_tree_includes_the_backend():
     import os
 
