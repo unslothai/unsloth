@@ -276,8 +276,16 @@ def read_prequant_header(path: str) -> Optional[dict]:
         from safetensors import safe_open
         with safe_open(path, framework = "pt") as handle:
             raw = handle.metadata() or {}
-    except Exception:  # noqa: BLE001 - unreadable or not safetensors at all
-        return None
+    except Exception as exc:  # noqa: BLE001 - unreadable or not safetensors at all
+        from .diffusion_batched import is_host_memory_error
+        if not is_host_memory_error(exc):
+            return None
+        # ``safe_open`` maps the whole file; a full page file does not make the header unreadable.
+        try:
+            from .diffusion_prequant_cache import read_header_bytes
+            raw = json.loads(read_header_bytes(path)[8:]).get("__metadata__") or {}
+        except Exception:  # noqa: BLE001
+            return None
     fmt = raw.get(UNSLOTH_FORMAT_KEY)
     if not fmt:
         return None

@@ -571,7 +571,7 @@ def verify_entry(
     cancel_check: Optional[Any] = None,
 ) -> bool:
     """Whether the artifact still hashes to its manifest sha256 (skipped when the stat matches the last check); no
-    digest fails. Never raises."""
+    digest fails. Raises only when system memory runs out, which says nothing about the entry."""
     try:
         artifact = Path(os.path.realpath(str(path)))
         kdir = artifact.parent
@@ -606,6 +606,10 @@ def verify_entry(
         _record_verified(kdir, expected)
         return True
     except Exception as exc:  # noqa: BLE001
+        from .diffusion_batched import is_host_memory_error
+
+        if is_host_memory_error(exc):
+            raise
         _log(logger, "warning", f"entry check failed: {type(exc).__name__}: {exc}")
         return False
 

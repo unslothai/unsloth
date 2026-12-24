@@ -57,6 +57,7 @@ class Trainer:
 
 @pytest.fixture
 def run(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)  # CI sets it for the whole run
     real = torch.compile
     monkeypatch.setattr(
         torch,

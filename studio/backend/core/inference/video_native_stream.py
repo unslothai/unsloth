@@ -8,6 +8,7 @@ RAM (Wan2.2-T2V-A14B: two fp32 14B experts, 57 GB at bf16, on a 53 GB host); the
 
 from __future__ import annotations
 
+import functools
 import gc
 import json
 import os
@@ -162,6 +163,7 @@ def build_into_cache(
     if getattr(target, "device", None) != "cuda":
         return {}
     from . import diffusion_native_cache as NC
+    from .diffusion_batched import host_memory_load_error
     from .diffusion_native_quant import quantise_host_linears_on
     from .diffusion_small_host import host_ram_mib, host_reserve_mib
     from .video_denoiser_prequant import denoiser_components
@@ -279,6 +281,7 @@ def build_into_cache(
             config_kwargs = config_kwargs,
             logger = logger,
             cancel_check = cancel_check,
+            on_host_memory_error = functools.partial(host_memory_load_error, fam, "denoiser"),
         )
         if module is None:
             if cancel_check is not None:

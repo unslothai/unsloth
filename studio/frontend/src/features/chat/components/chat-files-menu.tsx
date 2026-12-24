@@ -23,7 +23,9 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { ListScrollbar } from "@/components/assistant-ui/composer-model-picker/list-scrollbar";
+import { looksLikeText } from "@/components/file-viewer";
 import { loadSandboxFile } from "@/components/assistant-ui/link-context-menu";
+import { engineFindsSkippedContent } from "@/components/assistant-ui/math-block-containment";
 import { useSandboxImage } from "@/components/assistant-ui/use-sandbox-image";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Button } from "@/components/ui/button";
@@ -40,8 +42,10 @@ import { Tooltip, TooltipContent } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 
 import {
+  canShowFile,
   filesOpenInPanel,
   openFileInBrowser,
+  rereadFileWith,
   openHtmlInBrowser,
   panelViewsAvailable,
   useBrowserStore,
@@ -53,6 +57,7 @@ import {
   fileKind,
   formatSize,
 } from "@/features/library";
+import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { type TranslationKey, translate, useLocale, useT } from "@/i18n";
 import {
   downloadFile,
@@ -63,7 +68,6 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import {
-  ArrowLeft01Icon,
   Cancel01Icon,
   Download01Icon,
   FilterMailIcon,
@@ -74,6 +78,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import {
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -97,7 +102,7 @@ import {
 import { useChatProjectScope } from "../chat-project-scope";
 import { type EditedFile, unifiedDiff } from "../lib/chat-edits";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
-import { refreshChatProjects } from "../hooks/use-chat-projects";
+import { refreshChatProjects, useChatProjects } from "../hooks/use-chat-projects";
 import {
   type ChatFile,
   type ChatFileSort,
@@ -108,10 +113,16 @@ import {
   settledMessageCount,
 } from "../lib/chat-files";
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
+import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
-import { isAttachmentCopy, summaryOutputs } from "../lib/chat-summary";
+import { summaryOutputs, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
+import {
+  useActivitySidebar,
+  useActivitySidebarFits,
+} from "../stores/activity-sidebar-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useSideChatFileSessions } from "../stores/side-chat-files";
 import { userPromptPreview } from "../utils/rewind";
 import {
   CHAT_FILE_ICON_BUTTON,
@@ -134,11 +145,10 @@ const NO_FOLDERS: ChatFolder[] = [];
 
 
 export function ChatFilesBridge() {
-  // Settled messages only: a streamed token must not re-render this.
   const settled = useAuiState(({ thread }) =>
     thread.isRunning ? null : thread.messages,
   );
-  // Changes when a turn is added, not per token: a chat opened mid-stream still lists its earlier files.
+  // Changes per turn, not per token: a chat opened mid-stream still lists its earlier files.
   const settledCount = useAuiState(({ thread }) => settledMessageCount(thread));
   const aui = useAui();
   const running = useAuiState(({ thread }) => thread.isRunning);
@@ -146,9 +156,16 @@ export function ChatFilesBridge() {
   const activeThreadId = useChatRuntimeStore((state) => state.activeThreadId);
   const projectId = useChatProjectScope();
   const threadId = remoteId ?? activeThreadId ?? undefined;
-  // A chat moved into a project keeps its earlier files in its own thread folder.
+  const { projects } = useChatProjects();
+  const ownFolder = projects.some(
+    ({ id, workingFolder }) => id === projectId && Boolean(workingFolder),
+  );
+  const edits = useChatEdits();
+  const folderSession = sandboxSessionIdFor(threadId, projectId);
+  const [found, setFound] = useState<ChatFile[]>([]);
+  const sideSessions = useSideChatFileSessions();
   const sessionKey = [
-    ...new Set([sandboxSessionIdFor(threadId, projectId), threadId]),
+    ...new Set([folderSession, threadId, ...sideSessions]),
   ]
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
@@ -172,8 +189,8 @@ export function ChatFilesBridge() {
     };
   }, [sessionKey]);
 
-  // Re-read after each run and upload: tools write to the folder without always naming the file.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads only triggers a re-list.
+  // Tools write to the folder without always naming the file.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: uploads and side chat saves only trigger a re-list.
   useEffect(() => {
     if (!sessionKey || (running && listedKey.current === sessionKey)) {
       return;
@@ -195,12 +212,13 @@ export function ChatFilesBridge() {
     return () => {
       live = false;
     };
-  }, [sessionKey, running, uploads]);
+  }, [sessionKey, running, uploads, sideSessions]);
 
   const folders = listed?.key === sessionKey ? listed.folders : NO_FOLDERS;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new chat drops the last one's files at once.
   useEffect(() => {
+    setFound([]);
     useChatFiles.setState({ files: [] });
   }, [sessionKey]);
 
@@ -208,10 +226,20 @@ export function ChatFilesBridge() {
   useEffect(() => {
     const messages =
       settled ?? aui.thread().getState().messages.slice(0, settledCount);
-    return scheduleChatFiles(messages, folders, (files) =>
-      useChatFiles.setState({ files }),
-    );
+    return scheduleChatFiles(messages, folders, setFound);
   }, [aui, sessionKey, settled, settledCount, folders]);
+  useEffect(() => {
+    useChatFiles.setState({
+      files:
+        ownFolder && folderSession
+          ? withoutFolderFiles(
+              found,
+              folderSession,
+              new Set(edits.map(({ path }) => path)),
+            )
+          : found,
+    });
+  }, [found, ownFolder, folderSession, edits]);
   useEffect(() => () => useChatFiles.setState({ files: [] }), []);
 
   return null;
@@ -263,16 +291,15 @@ export function dataUrlBlob(url: string): Blob {
   return new Blob([bytes], { type: head.split(";")[0] });
 }
 
-/** False when files open outside the browser panel. */
 export async function openChatFile(
   file: ChatFile,
   options: {
     view?: "preview" | "changes";
     load?: () => Promise<Blob>;
+    wanted?: () => boolean;
   } = {},
 ): Promise<boolean> {
   if (!filesOpenInPanel()) return false;
-  // Same key as the chat's file cards, so both reuse one tab.
   const key = file.sandbox
     ? `sandbox:${file.sandbox.sessionId}:${file.sandbox.name}`
     : `chat-file:${file.id}`;
@@ -290,20 +317,25 @@ export async function openChatFile(
   } else {
     return false;
   }
+  if (options.wanted?.() === false) return false;
+  if (options.load || file.sandbox) {
+    rereadFileWith(html ? `html:${key}` : key, (wanted) => openChatFile(file, { ...options, wanted }));
+  }
   const diff = file.edits?.length ? file.edits.join("\n") : undefined;
   if (html) {
     openHtmlInBrowser({
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
       key,
       name: file.name,
-      code: await blob.text(),
+      code: decodeHtmlAttachmentBytes(new Uint8Array(await blob.arrayBuffer())),
       diff,
       view: diff ? (options.view ?? "changes") : "preview",
     });
     return true;
   }
-  const contentType =
-    blob.type && blob.type !== "application/octet-stream" ? blob.type : undefined;
+  const opaque = !blob.type || blob.type === "application/octet-stream";
+  const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
+  const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
   openFileInBrowser({ blob, name: file.name, contentType, key, diff });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
@@ -650,16 +682,29 @@ function FileName({ file, query }: { file: ChatFile; query: string }) {
   );
 }
 
+// WebKit before Safari 26 cannot find text in a skipped row.
+const SKIP_FAR_ROWS = engineFindsSkippedContent();
+const ROW_HEIGHT = "round(up, 1lh + 16px * var(--ui-space-scale, 1), 1px)";
+const HEADING_HEIGHT = "(var(--text-xs) * var(--text-xs--line-height) + 16px * var(--ui-space-scale, 1))";
+const LONG_SECTION = 20;
+
+const skipWhenFar = (height: string): CSSProperties | undefined =>
+  SKIP_FAR_ROWS
+    ? { contentVisibility: "auto", containIntrinsicBlockSize: `auto calc(${height})` }
+    : undefined;
+
 function ChatFileRow({
   file,
   query,
   onJump,
   onOpened,
+  style,
 }: {
   file: ChatFile;
   query: string;
   onJump: JumpToMessage;
   onOpened: () => void;
+  style?: CSSProperties;
 }) {
   const t = useT();
   const { save, jump } = useFileActions(file, onJump);
@@ -675,7 +720,10 @@ function ChatFileRow({
       .catch(() => toast.error(t("linkMenu.openFailed", { name: file.name })));
   };
   return (
-    <li className="group/row relative flex items-center rounded-full transition-colors hover:bg-accent">
+    <li
+      style={style}
+      className="group/row relative flex items-center rounded-full transition-colors hover:bg-accent"
+    >
       <button
         type="button"
         data-chat-file={file.id}
@@ -689,7 +737,6 @@ function ChatFileRow({
         className="flex min-h-menu-row min-w-0 flex-1 items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
       >
         {file.kind === "image" && chatFilePreviewSource(file) !== null ? (
-          // A rewrite keeps the id; a new messageId refetches.
           <RowThumb key={file.messageId} file={file} />
         ) : (
           <ChatFileIcon file={file} />
@@ -790,7 +837,6 @@ function ChatFilesContents({
     }
     const items = listItems(list.current);
     const target = event.target as HTMLElement;
-    // A row's download button moves as the row.
     const current = items.indexOf(
       target.closest("li")?.querySelector<HTMLElement>("[data-chat-file]") ??
         target,
@@ -823,10 +869,10 @@ function ChatFilesContents({
           <button
             type="button"
             onClick={onBack}
-            aria-label={t("chatFiles.summary.back")}
+            aria-label={t("browser.siteInfo.back")}
             className={cn(CHAT_FILE_ICON_BUTTON, "-me-1")}
           >
-            <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={1.75} className="size-4" />
+            <HugeiconsIcon icon={ChevronLeftStandardIcon} strokeWidth={1.75} className="size-4" />
           </button>
         ) : null}
         <p className="min-w-0 truncate text-sm font-medium">
@@ -899,7 +945,6 @@ function ChatFilesContents({
         className={cn(
           "chat-files-list panel-scroll-fade-action mt-2 min-h-0 overflow-y-auto overscroll-contain",
           panel ? "flex-1" : "max-h-80",
-          // Pinned headings would fade at the top, so only a flat list fades there.
           flat ? fades.className : fades.className.replace("is-scrolled", ""),
         )}
       >
@@ -925,6 +970,7 @@ function ChatFilesContents({
             promptId === null
               ? t("chatFiles.otherFiles")
               : userPromptPreview(promptText) || t("rewind.attachmentOnly");
+          const long = isFlat || groupFiles.length > LONG_SECTION;
           return (
             <section
               key={
@@ -933,6 +979,11 @@ function ChatFilesContents({
                   : promptId === null
                     ? "other"
                     : `prompt:${promptId}`
+              }
+              style={
+                long
+                  ? undefined
+                  : skipWhenFar(`${HEADING_HEIGHT} + ${groupFiles.length} * ${ROW_HEIGHT}`)
               }
             >
               {!isFlat && (
@@ -964,6 +1015,7 @@ function ChatFilesContents({
                     query={query}
                     onJump={onJump}
                     onOpened={onOpened}
+                    style={long ? skipWhenFar(ROW_HEIGHT) : undefined}
                   />
                 ))}
               </ul>
@@ -1068,7 +1120,7 @@ export function ChatFilesPanel() {
             <div className="p-3">
               <ProjectFilesPanel
                 projectId={projectId}
-                className="mt-0 rounded-none bg-transparent p-0"
+                className="mt-0 rounded-none bg-transparent p-0 dark:bg-transparent"
                 changedByChat={changedByChat(edits)}
                 refreshKey={`${turns}:${edits.reduce((sum, file) => sum + file.edits.length, 0)}`}
                 onOpenChange={(path, status) => {
@@ -1164,9 +1216,9 @@ export async function openProjectChange(
   );
 }
 
-export function openProjectFile(projectId: string, path: string): Promise<boolean> {
+export async function openProjectFile(projectId: string, path: string): Promise<boolean> {
   const sessionId = sandboxSessionIdFor(undefined, projectId) ?? "";
-  return openChatFile({
+  const opened = await openChatFile({
     id: `project:${path}`,
     name: path.split("/").pop() || path,
     kind: "file",
@@ -1174,9 +1226,13 @@ export function openProjectFile(projectId: string, path: string): Promise<boolea
     prompt: null,
     sandbox: { sessionId, name: path },
   }, { load: () => readProjectFile(projectId, path) });
+  const { activeTabId, fileViews, setFileView } = useBrowserStore.getState();
+  if (opened && activeTabId && fileViews[activeTabId]?.mode === "changes")
+    setFileView(activeTabId, { mode: "preview" });
+  return opened;
 }
 
-function rereadProject(): void {
+export function rereadProject(): void {
   useFilesProject.setState((state) => ({ turns: state.turns + 1 }));
   refreshChatProjects();
 }
@@ -1232,17 +1288,18 @@ function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: Ju
 
 function SummaryOutputs({
   files,
+  outputs,
   onJump,
   onOpened,
   onViewAll,
 }: {
   files: ChatFile[];
+  outputs: ChatFile[];
   onJump: JumpToMessage;
   onOpened: () => void;
   onViewAll: () => void;
 }) {
   const t = useT();
-  const outputs = useMemo(() => summaryOutputs(files), [files]);
   return (
     <>
       {outputs.slice(0, SUMMARY_PREVIEW_ROWS).map((file) => (
@@ -1258,32 +1315,103 @@ function SummaryOutputs({
   );
 }
 
-/** The menu clips its rounded corners, so the list scrolls inside it under its own thumb. */
-function SummaryScroll({ children }: { children: ReactNode }) {
+function SummaryScroll({ docked, children }: { docked: boolean; children: ReactNode }) {
   const list = useRef<HTMLDivElement>(null);
   return (
-    <div className="relative flex min-h-0 flex-col">
+    <div className={cn("relative flex min-h-0 flex-col", docked && "size-full")}>
       <div
         ref={list}
         data-summary-scroll=""
-        className="chat-files-list min-h-0 overflow-y-auto overscroll-contain px-[calc(14px*var(--ui-space-scale,1))] py-[calc(16px*var(--ui-space-scale,1))]"
+        className={cn(
+          "chat-files-list min-h-0 overflow-y-auto overscroll-contain px-[calc(14px*var(--ui-space-scale,1))] py-[calc(16px*var(--ui-space-scale,1))]",
+          docked && "flex-1 !px-[calc(8px*var(--ui-space-scale,1))] !pt-[calc(6px*var(--ui-space-scale,1))]",
+        )}
       >
         {children}
       </div>
-      <ListScrollbar target={list} edge={true} inset={20} />
+      <ListScrollbar
+        target={list}
+        edge={true}
+        inset={docked ? 4 : 20}
+        thumbClassName={
+          docked
+            ? "composer-list-thumb w-[calc(6px*var(--ui-space-scale,1))] group-hover/bar:w-[calc(8px*var(--ui-space-scale,1))]"
+            : undefined
+        }
+      />
     </div>
+  );
+}
+
+export function useActivityShown(): boolean {
+  const hasFiles = useChatFiles((state) => state.files.length > 0);
+  return useChatHasMessages() || hasFiles;
+}
+
+export function ActivityPages({
+  page,
+  onPage,
+  onClose,
+  search,
+  docked,
+}: {
+  page: "summary" | "files";
+  onPage: (page: "summary" | "files") => void;
+  onClose: () => void;
+  search: RefObject<HTMLInputElement | null>;
+  docked: boolean;
+}) {
+  const files = useChatFiles((state) => state.files);
+  const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
+  const outputs = useMemo(() => summaryOutputs(files), [files]);
+  const jump: JumpToMessage = (messageId, findTarget) => {
+    onClose();
+    requestJumpToMessage(messageId, findTarget);
+  };
+  if (page === "files" && files.length > 0)
+    return (
+      <ChatFilesContents
+        files={files}
+        onJump={jump}
+        onOpened={onClose}
+        view={view}
+        onViewChange={setView}
+        search={search}
+        onBack={() => onPage("summary")}
+        panel={docked}
+      />
+    );
+  return (
+    <SummaryScroll docked={docked}>
+      <ChatSummaryPage
+        outputs={
+          outputs.length > 0 ? (
+            <SummaryOutputs
+              files={files}
+              outputs={outputs}
+              onJump={jump}
+              onOpened={onClose}
+              onViewAll={() => onPage("files")}
+            />
+          ) : null
+        }
+        onJump={(messageId) => jump(messageId)}
+        onClose={onClose}
+      />
+    </SummaryScroll>
   );
 }
 
 export function ChatFilesMenu() {
   const t = useT();
-  const files = useChatFiles((state) => state.files);
-  const hasMessages = useChatHasMessages();
+  const hasFiles = useChatFiles((state) => state.files.length > 0);
+  const shown = useActivityShown();
+  const fits = useActivitySidebarFits();
+  const docked = useActivitySidebar((state) => state.open) && fits;
   const [open, setOpen] = useState(false);
   // A new key per open resets the search without cutting the close animation.
   const [openCount, setOpenCount] = useState(0);
   const [page, setPage] = useState<"summary" | "files">("summary");
-  const [view, setView] = useState<ChatFilesView>(DEFAULT_VIEW);
   const openedByTouch = useRef(false);
   const search = useRef<HTMLInputElement>(null);
   const changeOpen = (next: boolean, to: "summary" | "files" = "summary") => {
@@ -1297,35 +1425,39 @@ export function ChatFilesMenu() {
     "openChatFiles",
     () => {
       openedByTouch.current = false;
-      changeOpen(!open, "files");
+      if (docked) useActivitySidebar.setState({ page: "files" });
+      else changeOpen(!open, "files");
     },
-    { enabled: files.length > 0 },
+    { enabled: hasFiles },
   );
-  const shown = files.length > 0 || hasMessages;
   if (!shown) {
     if (open) {
       setOpen(false);
     }
     return null;
   }
-  const jump: JumpToMessage = (messageId, findTarget) => {
-    setOpen(false);
-    requestJumpToMessage(messageId, findTarget);
-  };
-  const filesPage = page === "files" && files.length > 0;
+  const filesPage = page === "files" && hasFiles;
   const title = t("chatFiles.summary.title");
   return (
-    <Popover open={open} onOpenChange={(next) => changeOpen(next)}>
+    <Popover open={open && !docked} onOpenChange={(next) => changeOpen(next)}>
       <Tooltip>
         <TooltipPrimitive.Trigger asChild={true}>
           <PopoverTrigger asChild={true}>
             <button
               type="button"
-              className={CHAT_MENU_TRIGGER}
+              className={cn(
+                CHAT_MENU_TRIGGER,
+                "aria-pressed:bg-nav-surface-hover aria-pressed:text-foreground",
+              )}
               aria-label={title}
+              aria-pressed={docked}
               data-chat-summary-trigger=""
               onClick={(event) => {
                 openedByTouch.current = isTouchClick(event);
+                if (!fits) return;
+                event.preventDefault();
+                setOpen(false);
+                useActivitySidebar.setState({ open: !docked, page: "summary" });
               }}
             >
               <HugeiconsIcon
@@ -1352,13 +1484,11 @@ export function ChatFilesMenu() {
         aria-label={filesPage ? t("chatFiles.title") : title}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
-          // On a phone the search field would raise the keyboard over the list.
           if (filesPage && !openedByTouch.current) {
             search.current?.focus();
           }
         }}
         onEscapeKeyDown={(event) => {
-          // Escape ends an IME composition, not the menu.
           if (isImeComposing(event)) event.preventDefault();
         }}
         className={cn(
@@ -1373,34 +1503,13 @@ export function ChatFilesMenu() {
             : { maxHeight: "min(calc(var(--radix-popover-content-available-height) - 8px), calc(640px * var(--ui-space-scale, 1)))" }
         }
       >
-        {filesPage ? (
-          <ChatFilesContents
-            files={files}
-            onJump={jump}
-            onOpened={() => setOpen(false)}
-            view={view}
-            onViewChange={setView}
-            search={search}
-            onBack={() => setPage("summary")}
-          />
-        ) : (
-          <SummaryScroll>
-            <ChatSummaryPage
-              outputs={
-                files.some((file) => !isAttachmentCopy(file)) ? (
-                  <SummaryOutputs
-                    files={files}
-                    onJump={jump}
-                    onOpened={() => setOpen(false)}
-                    onViewAll={() => setPage("files")}
-                  />
-                ) : null
-              }
-              onJump={(messageId) => jump(messageId)}
-              onClose={() => setOpen(false)}
-            />
-          </SummaryScroll>
-        )}
+        <ActivityPages
+          page={page}
+          onPage={setPage}
+          onClose={() => setOpen(false)}
+          search={search}
+          docked={false}
+        />
       </PopoverContent>
     </Popover>
   );

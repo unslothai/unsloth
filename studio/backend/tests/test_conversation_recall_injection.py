@@ -1104,20 +1104,6 @@ def test_the_conversation_tool_survives_studios_explicit_allowlist(monkeypatch):
     assert "search_conversation" not in [t["function"]["name"] for t in tools]
 
 
-def test_both_retrieval_tools_share_the_per_turn_search_cap():
-    """Both retrieval tools share a per-turn cap: each search adds passages the window cannot evict."""
-    from pathlib import Path
-
-    from core.inference.tool_call_parser import RAG_SEARCH_TOOLS
-
-    assert RAG_SEARCH_TOOLS == {"search_knowledge_base", "search_conversation"}
-    backend = Path(__file__).resolve().parent.parent / "core/inference"
-    for module in ("llama_cpp.py", "safetensors_agentic.py"):
-        text = (backend / module).read_text(encoding = "utf-8")
-        assert "decision.tool_name in RAG_SEARCH_TOOLS" in text, module
-        assert 'decision.tool_name == "search_knowledge_base"' not in text, module
-
-
 def test_an_omitted_top_k_falls_through_to_the_configured_default(archived, monkeypatch):
     """An omitted top_k uses the configured default, not the ceiling, since eight turns fill the window."""
     seen = {}

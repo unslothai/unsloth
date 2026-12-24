@@ -325,6 +325,9 @@ def ensure_dynamo_imported(
             import torch._dynamo  # noqa: PLC0415
             import torch._dynamo.utils  # noqa: F401, PLC0415
 
+            from utils.torch_native_fallback import install as _keep_torch_bmm_working  # noqa: PLC0415
+
+            _keep_torch_bmm_working(log)
             # Check the attribute: a cached submodule may be unbound on its parent (the broken state).
             if getattr(torch._dynamo, "utils", None) is None:
                 return False
@@ -872,10 +875,49 @@ def warm_media_imports_on_page_open() -> bool:
     return True
 
 
+_media_files_thread: Optional[threading.Thread] = None
+
+
+def read_last_model_on_page_open(kind: str) -> None:
+    """After the page's imports, read the files of the model ``kind`` ("images", "video") loaded last into the file
+    cache (``page_read_ahead``)."""
+    from core.inference import page_read_ahead  # noqa: PLC0415
+
+    global _media_files_thread
+    if _media_load_started or not page_read_ahead.may_start():
+        return
+    # the page asks for its gallery again and again, and a drive may not answer
+    if _media_files_thread is not None and _media_files_thread.is_alive():
+        return
+    from utils.account_context import current_account_id  # noqa: PLC0415
+
+    imports = _media_page_warm_thread
+    account = str(current_account_id())
+
+    def run() -> None:
+        try:
+            if imports is not None:
+                imports.join(_dynamo_gate_timeout())
+            if not _media_load_started:
+                page_read_ahead.page_opened(kind, logger, account)
+        except Exception as exc:  # noqa: BLE001 - only a hint
+            logger.debug("media page read-ahead skipped: %r", exc)
+
+    _media_files_thread = threading.Thread(target = run, name = "media-page-files", daemon = True)
+    _media_files_thread.start()
+
+
 def hand_media_imports_to_load(reason: str, log = None) -> None:
     """Call before a load imports anything: two threads inside transformers can each get a half-initialized module.
     Waits for the import already running and keeps the page from starting another."""
+    from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
+
     global _media_load_started
+    from core.inference import page_read_ahead  # noqa: PLC0415
+
+    page_read_ahead.load_started("video" if reason.startswith("video") else "images")
+    # Not in gate_torch_stack_import: training and chat workers reach that one too.
+    install_lean_media_imports()
     with _media_page_warm_lock:
         _media_load_started = True
         thread = _media_page_warm_thread
@@ -897,6 +939,7 @@ def _warm_media_page() -> None:
         if not _media_stack_installed():
             return
         from utils.host_memory import usable_host_ram_mib  # noqa: PLC0415
+        from utils.lean_media_imports import install_lean_media_imports  # noqa: PLC0415
 
         free = usable_host_ram_mib()
         if free is not None and free < _MEDIA_PAGE_WARM_MIN_FREE_MIB:
@@ -906,6 +949,7 @@ def _warm_media_page() -> None:
             return
         # Same order as a load: one finished torch._dynamo import before anything that reaches it.
         join_background_warm()
+        install_lean_media_imports()
         if _media_load_started or not gate_torch_stack_import("media page", logger):
             return
         if not _media_load_started:

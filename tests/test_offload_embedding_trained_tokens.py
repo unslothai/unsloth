@@ -76,7 +76,9 @@ def test_reloaded_adapter_with_trained_tokens_brings_the_table_back(tmp_path):
 
     config = LoraConfig(r = 2, target_modules = ["q_proj"], trainable_token_indices = [3, 4])
     get_peft_model(transformers.LlamaForCausalLM(_config()), config).save_pretrained(tmp_path)
-    model = PeftModel.from_pretrained(_offloaded_model(), tmp_path, is_trainable = True)
+    model = PeftModel.from_pretrained(
+        _offloaded_model(), tmp_path, is_trainable = True, torch_device = "cpu"
+    )
     embedding = model.get_input_embeddings()
     assert embedding.token_adapter.base_layer.weight.device.type == "cpu"
     vision.restore_embedding_for_trained_tokens(model)

@@ -8,11 +8,13 @@ from __future__ import annotations
 import fnmatch
 import importlib.util
 import itertools
+import json
 import pathlib
 import re
 import shlex
 import sys
 import time
+import types
 
 import pytest
 
@@ -131,8 +133,8 @@ class TestSelectScanTargets:
             (tmp_path / name).write_bytes(b"x")
         names = [path.name for path in vt.collect_paths([tmp_path])]
         assert names == [
-            "Unsloth-Desktop-0_1_1-Linux.AppImage",
             "Unsloth-Desktop-0_1_1-Windows.exe",
+            "Unsloth-Desktop-0_1_1-Linux.AppImage",
         ]
 
     def test_directories_are_expanded_and_files_passed_through(self, tmp_path):
@@ -211,7 +213,7 @@ class TestHashLookupFirst:
                 ),
             }
         )
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "known to VirusTotal (no upload)"
         assert report.stats.malicious == 1
         assert report.detections == ["AlphaAV (X)"]
@@ -232,7 +234,7 @@ class TestHashLookupFirst:
                 "/files/": (404, b"{}"),
             }
         )
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "uploaded"
         assert report.stats.malicious == 0
 
@@ -242,7 +244,7 @@ class TestFailureDegradation:
         bundle = tmp_path / "a.exe"
         bundle.write_bytes(b"payload")
         client, _transport = _client({"/files/": (500, b"")})
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "unavailable"
         assert report.note
         assert report.stats is None
@@ -377,7 +379,7 @@ class TestDeadlineEnforcement:
             client.request("GET", "https://api.example/x", deadline = 999.0)
         assert calls == []
 
-    def test_wait_for_analysis_stops_at_the_deadline(self):
+    def test_polling_an_analysis_stops_at_the_deadline(self):
         def transport(
             method,
             url,
@@ -397,9 +399,10 @@ class TestDeadlineEnforcement:
         )
         with pytest.raises(TimeoutError):
             now[0] = 100.0
-            client.wait_for_analysis("an-1", deadline = 50.0)
+            client.poll_analysis("an-1", deadline = 50.0)
 
-    def test_scan_file_reports_a_timeout_row_rather_than_raising(self, tmp_path):
+    def test_a_bundle_past_the_deadline_is_skipped_unread(self, tmp_path, monkeypatch):
+        monkeypatch.delattr(vt, "sha256_of")
         bundle = tmp_path / "a.exe"
         bundle.write_bytes(b"payload")
         client = vt.VirusTotalClient(
@@ -409,8 +412,8 @@ class TestDeadlineEnforcement:
             sleep = lambda _s: None,
             clock = lambda: 1000.0,
         )
-        report = vt.scan_file(client, bundle, deadline = 0.0)
-        assert report.source == "timed out"
+        report = next(vt.scan_files(client, [bundle], deadline = 0.0))
+        assert report.source == "skipped"
         assert report.note
 
     def test_summary_is_still_written_when_every_asset_times_out(self, tmp_path, monkeypatch):
@@ -430,6 +433,83 @@ class TestDeadlineEnforcement:
         )
         assert rc == 0
         assert vt.SUMMARY_HEADING in summary.read_text()
+
+
+class TestAWholeReleaseFitsTheBudget:
+    """v0.1.941-beta: six verdicts took all 25 minutes, and the x64 and combined Windows installers
+    got none."""
+
+    # Seconds VirusTotal took in that run. The last two are guesses, as they were never analysed.
+    ANALYSIS_SECONDS = {
+        "Unsloth-Desktop-ARM64.app.tar.gz": 40,
+        "Unsloth-Desktop-Linux.AppImage": 700,
+        "Unsloth-Desktop-MacOS.dmg": 140,
+        "Unsloth-Desktop-Ubuntu-ARM64.deb": 80,
+        "Unsloth-Desktop-Ubuntu.deb": 40,
+        "Unsloth-Desktop-Windows-ARM64.exe": 120,
+        "Unsloth-Desktop-Windows-x64.exe": 120,
+        "Unsloth-Desktop-Windows.exe": 240,
+    }
+
+    def _scanned(self, tmp_path, monkeypatch, capsys, *argv):
+        """Run the script on a fake clock and return the bundles that got a verdict, in order."""
+        now = [0.0]
+        ready = {}
+
+        def transport(
+            method,
+            url,
+            headers,
+            body,
+            timeout = None,
+        ):
+            if url.endswith("/files/upload_url"):
+                return 200, b'{"data": "https://up.example/x"}'
+            if "up.example" in url:
+                name = re.search(rb'filename="([^"]+)"', body).group(1).decode()
+                ready[name] = now[0] + self.ANALYSIS_SECONDS[name]
+                return 200, json.dumps({"data": {"id": name}}).encode()
+            if "/analyses/" in url:
+                done = now[0] >= ready[url.rsplit("/", 1)[1]]
+                attributes = {"status": "completed" if done else "queued", "stats": {}}
+                return 200, json.dumps({"data": {"attributes": attributes}}).encode()
+            return 404, b"{}"
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        real_client = vt.VirusTotalClient
+
+        def client(api_key, request_interval):
+            return real_client(
+                api_key,
+                transport = transport,
+                request_interval = request_interval,
+                sleep = sleep,
+                clock = lambda: now[0],
+            )
+
+        monkeypatch.setattr(vt, "VirusTotalClient", client)
+        monkeypatch.setattr(vt, "time", types.SimpleNamespace(monotonic = lambda: now[0]))
+        monkeypatch.setenv(vt.API_KEY_ENV, "k")
+        for name in self.ANALYSIS_SECONDS:
+            (tmp_path / name).write_bytes(b"x")
+        assert vt.main([str(tmp_path), *argv]) == 0
+        return re.findall(r"asset=(\S+) .*source='uploaded'", capsys.readouterr().out)
+
+    def test_every_bundle_gets_a_verdict(self, tmp_path, monkeypatch, capsys):
+        scanned = self._scanned(tmp_path, monkeypatch, capsys)
+        assert sorted(scanned) == sorted(self.ANALYSIS_SECONDS)
+
+    def test_a_budget_that_runs_out_covers_the_windows_installers(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        scanned = self._scanned(tmp_path, monkeypatch, capsys, "--timeout-seconds", "540")
+        assert scanned == [
+            "Unsloth-Desktop-Windows-ARM64.exe",
+            "Unsloth-Desktop-Windows-x64.exe",
+            "Unsloth-Desktop-Windows.exe",
+        ]
 
 
 class TestRenderMarkdown:
@@ -511,7 +591,7 @@ class TestFailClosedOnMalformedLookup:
                 "/files/": (200, b"<html>proxy error page</html>"),
             }
         )
-        report = vt.scan_file(client, bundle, deadline = float("inf"))
+        report = next(vt.scan_files(client, [bundle], deadline = float("inf")))
         assert report.source == "unavailable"
         assert "malformed" in report.note
         assert not any("up.example" in url for _m, url, _h, _n in transport.calls)

@@ -328,7 +328,13 @@ def _user_pinned(
 
 
 async def idle_unload_step() -> None:
-    """The media half of one idle_unload_loop tick. Inert when the TTL is off."""
+    """The media half of one idle_unload_loop tick. The unload is inert when the TTL is off."""
+    dense = sys.modules.get("core.inference.diffusion_gguf_dense_cache")
+    if dense is not None:
+        try:
+            await asyncio.to_thread(dense.release_if_tight, "free memory is low")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("video dense weight release failed: %s", exc)
     ttl = await asyncio.to_thread(_effective_ttl)
     if ttl <= 0:
         return

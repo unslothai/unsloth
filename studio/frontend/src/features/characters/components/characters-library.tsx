@@ -119,8 +119,8 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
         tab={assistants ? "assistants" : "characters"}
         description={assistants ? t("characters.assistants.description") : t("characters.description")}
         actions={
-          <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap">
-            <div className="relative min-w-0 flex-1 max-sm:order-last max-sm:basis-full sm:max-w-xs">
+          <div className="flex min-w-0 items-center justify-end gap-2 max-sm:contents sm:min-w-96 sm:flex-1">
+            <div className="relative min-w-0 flex-1 max-sm:order-2 max-sm:basis-full lg:max-w-xs">
               <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
                 <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className="size-4" />
               </span>
@@ -133,17 +133,17 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
               />
             </div>
             {assistants ? (
-              <Button variant="outline" onClick={() => setBrowsing(true)}>
+              <Button variant="outline" className="phone-icon-action" onClick={() => setBrowsing(true)}>
                 <HugeiconsIcon icon={DashboardSquare01Icon} strokeWidth={1.75} className="size-icon" />
                 {t("characters.assistants.templates")}
               </Button>
             ) : (
-              <Button variant="outline" onClick={() => pickCardFiles(t)} title={t("characters.importHint")}>
+              <Button variant="outline" className="phone-icon-action" onClick={() => pickCardFiles(t)} title={t("characters.importHint")}>
                 <HugeiconsIcon icon={Upload01Icon} strokeWidth={1.75} className="size-icon" />
                 {t("characters.import")}
               </Button>
             )}
-            <Button variant="dark" onClick={newCharacter}>
+            <Button variant="dark" className="phone-icon-action" onClick={newCharacter}>
               <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
               {assistants ? t("characters.assistants.new") : t("characters.newCharacter")}
             </Button>
@@ -152,10 +152,10 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
       />
 
       {list.length > 0 ? (
-        <div className="mt-6 flex items-center gap-2">
+        <div className="mt-6 flex items-center gap-2 max-sm:mt-4">
           <div
             ref={tagStrip}
-            className="-ml-1 mr-3 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto py-0.5 pl-1 pr-20 [mask-image:linear-gradient(to_right,black_calc(100%-12rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
+            className="-ml-1 mr-3 flex min-w-0 flex-1 select-none items-center gap-2 overflow-x-auto py-0.5 pl-1 pr-20 [mask-image:linear-gradient(to_right,black_calc(100%-12rem),transparent)] max-sm:mr-0 max-sm:pr-6 max-sm:[mask-image:linear-gradient(to_right,black_calc(100%-2.5rem),transparent)] [scrollbar-width:none]! data-[at-end]:[mask-image:none] [&::-webkit-scrollbar]:hidden!"
           >
             <FilterChip
               active={!favoritesOnly && !tag}
@@ -176,7 +176,7 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
               </FilterChip>
             ))}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2 max-sm:gap-1">
             <Button
               variant={selecting ? "muted" : "ghost"}
               size="sm"
@@ -184,7 +184,7 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
               onClick={() => (selecting ? clearSelection() : setSelectMode(true))}
             >
               <HugeiconsIcon icon={UserGroupIcon} strokeWidth={1.75} className="size-icon" />
-              {selecting ? t("common.cancel") : t("characters.select")}
+              {selecting ? t("common.cancel") : <span className="max-sm:sr-only">{t("characters.select")}</span>}
             </Button>
             <DropdownMenu>
               <ToolbarTip label={t("characters.sort.label")}>
@@ -252,6 +252,7 @@ export function CharactersLibrary({ kind }: { kind: "character" | "assistant" })
               selected={selected.includes(character.id)}
               onOpen={() => void navigate({ to: "/characters/$characterId", params: { characterId: character.id } })}
               onChat={() => void startChat([character.id])}
+              onTemporaryChat={() => void startChat([character.id], { temporary: true })}
               onToggleSelect={() =>
                 setPicked((current) =>
                   current.includes(character.id)

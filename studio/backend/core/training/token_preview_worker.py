@@ -30,12 +30,17 @@ _EXAMPLE_CONVERSATION = [
 ]
 
 
-def _load_gguf_tokenizer(gguf_file: str):
+def _load_gguf_tokenizer(gguf_file: str, token = None):
     """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
     from transformers import AutoTokenizer
-    from unsloth._gguf_load import _packed_config_scope, load_gguf_tokenizer_if_missing
+    from unsloth._gguf_load import (
+        _packed_config_scope,
+        cache_original_tokenizer,
+        load_gguf_tokenizer_if_missing,
+    )
 
     folder, name = os.path.split(gguf_file)
+    cache_original_tokenizer(gguf_file, token)
     # The packed loader training uses builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
     with _packed_config_scope() or contextlib.nullcontext():
         tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
@@ -48,7 +53,7 @@ def _load_tokenizer(config: dict):
     from transformers import AutoTokenizer
 
     if config.get("gguf_file"):
-        return _load_gguf_tokenizer(config["gguf_file"])
+        return _load_gguf_tokenizer(config["gguf_file"], config.get("hf_token"))
     source = config.get("tokenizer_source") or config["model_name"]
     token = config.get("hf_token")
     try:

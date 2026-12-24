@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import functools
+import gc
 import io
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -238,3 +239,53 @@ def test_a_large_frame_is_not_kept_alive():
     assert len(video_color._idle_graph) == 1
     sdr_image(Image.new("RGB", (3840, 2160)), _stream(HLG))
     assert not video_color._idle_graph
+
+
+def _live_graphs():
+    return sum(isinstance(o, av.filter.Graph) for o in gc.get_objects())
+
+
+@pytest.fixture
+def _no_collector():
+    video_color._idle_graph.clear()
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+def _hdr(index):
+    sdr_image(Image.new("RGB", ((64, 48), (48, 64))[index % 2]), _stream(HLG))
+
+
+def _h3_padding(index):
+    VM.h3_video_frame_rgb(av.VideoFrame((50, 70)[index % 2], 32, "yuv420p"))
+
+
+@pytest.mark.parametrize("use", [_hdr, _h3_padding])
+def test_frames_of_changing_size_leave_no_filter_graph_behind(_no_collector, use):
+    before = _live_graphs()
+    for index in range(12):
+        use(index)
+    assert _live_graphs() <= before + 1
+
+
+@pytest.mark.parametrize("filters", [["haldclut"], ["no such filter"]])
+def test_a_graph_that_fails_is_not_left_behind(_no_collector, filters):
+    before = _live_graphs()
+    for _ in range(3):
+        with pytest.raises(Exception), video_color.filter_graph() as graph:
+            graph.add_buffer(width = 64, height = 48, format = "rgb24", time_base = 1)
+            for name in filters:
+                graph.add(name)
+        del graph
+    assert _live_graphs() == before
+
+
+def test_a_gif_export_leaves_no_filter_graph_behind(tmp_path, _no_collector):
+    if not video_gallery._gif_palette_supported():
+        pytest.skip("no palette filters")
+    path = _clip(tmp_path / "c.mp4", 1, 1)
+    before = _live_graphs()
+    assert video_gallery._transcode_gif(path).startswith(b"GIF8")
+    assert _live_graphs() == before

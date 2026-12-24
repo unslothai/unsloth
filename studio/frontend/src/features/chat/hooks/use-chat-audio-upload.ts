@@ -10,9 +10,11 @@ import {
   applyDictationDictionary,
   recordRecentDictation,
   requestSttDownload,
+  resolveModelDictationLanguage,
   sttModelVariant,
   useSettingsDialogStore,
   useVoiceSettingsStore,
+  withSttVariant,
 } from "@/features/settings";
 import { useT } from "@/i18n";
 import { accountTransitionPending } from "@/lib/account-transition";
@@ -44,6 +46,11 @@ import {
   chatAudioUploadFileError,
   completeChatAudioUpload,
 } from "../utils/chat-audio-upload";
+import {
+  type RecordingProgress,
+  recordingProgress,
+  transcriptFileName,
+} from "../utils/recording-transcript";
 
 export interface UseChatAudioUploadOptions {
   owner: string;
@@ -52,6 +59,7 @@ export interface UseChatAudioUploadOptions {
   readDraft: () => string;
   writeDraft: (value: string) => void;
   focusDraft?: () => void;
+  attachTranscript?: (file: File) => Promise<unknown>;
 }
 
 export type ChatAudioUploadReadiness =
@@ -90,6 +98,7 @@ export function useChatAudioUpload({
   readDraft,
   writeDraft,
   focusDraft,
+  attachTranscript,
 }: UseChatAudioUploadOptions) {
   const t = useT();
   const model = useVoiceSettingsStore((state) => state.sttModel);
@@ -99,6 +108,11 @@ export function useChatAudioUpload({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [retained, setRetained] = useState<RetainedRecording | null>(null);
+  const [recording, setRecording] = useState<{
+    file: File;
+    error: string | null;
+  } | null>(null);
+  const [progress, setProgress] = useState<RecordingProgress | null>(null);
   const [readiness, setReadiness] = useState<ChatAudioUploadReadiness>({
     state: "idle",
     model,
@@ -113,6 +127,9 @@ export function useChatAudioUpload({
   const readDraftRef = useRef(readDraft);
   const writeDraftRef = useRef(writeDraft);
   const focusDraftRef = useRef(focusDraft);
+  const attachTranscriptRef = useRef(attachTranscript);
+  // A long recording survives `disabled` and a sent message; a dictation does not.
+  const recordingRunRef = useRef(false);
 
   const invalidateRefs = useCallback(() => {
     generationRef.current += 1;
@@ -121,12 +138,15 @@ export function useChatAudioUpload({
     activeFenceRef.current = null;
     controllerRef.current?.abort();
     controllerRef.current = null;
+    recordingRunRef.current = false;
   }, []);
 
   const clearOperation = useCallback(() => {
     invalidateRefs();
     retainedRef.current = null;
     setRetained(null);
+    setRecording(null);
+    setProgress(null);
     setDialogOpen(false);
     setBusy(false);
   }, [invalidateRefs]);
@@ -137,17 +157,22 @@ export function useChatAudioUpload({
     readDraftRef.current = readDraft;
     writeDraftRef.current = writeDraft;
     focusDraftRef.current = focusDraft;
+    attachTranscriptRef.current = attachTranscript;
+    if (ownerChanged && recordingRunRef.current) {
+      toast.info(t("settings.voice.dictation.recordingStopped"));
+    }
     if (ownerChanged) clearOperation();
-  }, [clearOperation, focusDraft, owner, readDraft, writeDraft]);
+  }, [attachTranscript, clearOperation, focusDraft, owner, readDraft, t, writeDraft]);
 
   useLayoutEffect(() => {
-    if (!disabled) return;
+    if (!disabled || recordingRunRef.current) return;
     invalidateRefs();
     const invalidatedGeneration = generationRef.current;
     queueMicrotask(() => {
       if (generationRef.current !== invalidatedGeneration) return;
       retainedRef.current = null;
       setRetained(null);
+      setRecording(null);
       setDialogOpen(false);
       setBusy(false);
     });
@@ -416,6 +441,93 @@ export function useChatAudioUpload({
     [clearOperation, disabled, t],
   );
 
+  const openRecording = useCallback(
+    (file: File) => {
+      if (disabled || busy) return;
+      retainedRef.current = null;
+      setRetained(null);
+      setRecording({ file, error: null });
+      setDialogOpen(true);
+    },
+    [busy, disabled],
+  );
+
+  const startRecording = useCallback(async () => {
+    if (!recording || controllerRef.current) return;
+    const source = snapshotForPicker();
+    pickerSnapshotRef.current = null;
+    if (!source) return;
+    const { file } = recording;
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    recordingRunRef.current = true;
+    setDialogOpen(false);
+    setProgress(null);
+    setBusy(true);
+    const current = () =>
+      controllerRef.current === controller && !controller.signal.aborted;
+    let error: string | null = null;
+    try {
+      const { transcribeRecording } = await import(
+        "@/features/audio/transcribe-recording"
+      );
+      let startedAt: number | null = null;
+      const transcript = applyDictationDictionary(
+        await transcribeRecording(
+          file,
+          {
+            model:
+              source.engine === "audiocpp" && source.ggufVariant
+                ? withSttVariant(source.model, source.ggufVariant)
+                : source.model,
+            engine: source.engine,
+            device: source.device,
+            language: resolveModelDictationLanguage(
+              source.model,
+              source.language,
+            ),
+            signal: controller.signal,
+          },
+          (update) => {
+            if (!current()) return;
+            if (update.processed_seconds !== undefined) startedAt ??= Date.now();
+            setProgress(
+              recordingProgress(update, Date.now() - (startedAt ?? Date.now())),
+            );
+          },
+        ),
+      ).trim();
+      if (!current() || accountTransitionPending()) return;
+      if (transcript) {
+        await attachTranscriptRef.current?.(
+          new File([transcript], transcriptFileName(file.name), {
+            type: "text/plain",
+          }),
+        );
+      } else {
+        error = t("settings.voice.dictation.audioUploadNoSpeech");
+      }
+    } catch (failure) {
+      error =
+        failure instanceof Error && failure.message
+          ? failure.message
+          : t("settings.voice.dictation.audioUploadFailed");
+    } finally {
+      if (current()) {
+        controllerRef.current = null;
+        recordingRunRef.current = false;
+        setBusy(false);
+        setProgress(null);
+        setRecording(error ? { file, error } : null);
+        setDialogOpen(error !== null);
+      }
+    }
+  }, [recording, snapshotForPicker, t]);
+
+  const cancelForSend = useCallback(() => {
+    if (!recordingRunRef.current) clearOperation();
+  }, [clearOperation]);
+
   const selectFile = useCallback(
     async (file: File) => {
       const snapshot = pickerSnapshotRef.current;
@@ -506,10 +618,15 @@ export function useChatAudioUpload({
     language: display.language,
     device: display.device,
     busy,
-    dialogOpen,
+    progress,
+    dialogOpen: dialogOpen && !disabled,
     readiness,
-    failedFileName: retained?.file.name ?? null,
-    failureMessage: retained?.error ?? null,
+    recordingName: recording?.file.name ?? null,
+    failedFileName: retained?.file.name ?? recording?.file.name ?? null,
+    failureMessage: retained?.error ?? recording?.error ?? null,
+    openRecording,
+    startRecording,
+    cancelForSend,
     openDialog,
     closeDialog,
     snapshotForPicker,

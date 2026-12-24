@@ -10,6 +10,7 @@ from .format_detection import (
     detect_multimodal_dataset,
     detect_vlm_dataset_structure,
     detect_custom_format_heuristic,
+    has_message_prompt_completion,
     is_plain_text_dataset,
     detect_video_columns,
     detect_video_structure,
@@ -17,6 +18,7 @@ from .format_detection import (
     _VIDEO_TEXT_KEYWORDS,
 )
 from .format_conversion import (
+    AmbiguousImageNameError,
     standardize_chat_format,
     convert_chatml_to_alpaca,
     convert_alpaca_to_chatml,
@@ -26,7 +28,9 @@ from .format_conversion import (
     convert_video_to_vlm_format,
     own_message_videos,
     require_own_message_images,
+    name_vision_turns,
     normalize_chatml_roles,
+    normalize_pair_roles,
 )
 from .chat_templates import (
     _custom_prompt_template_error,
@@ -413,6 +417,9 @@ def format_dataset(dataset, *args, **kwargs):
         info["dataset"] = normalize_chatml_roles(
             info["dataset"], info["chat_column"], bound.arguments["batch_size"]
         )
+    # SFTTrainer reads these two before the chat column and "text".
+    if has_message_prompt_completion(info["dataset"]):
+        info["dataset"] = normalize_pair_roles(info["dataset"], bound.arguments["batch_size"])
     return info
 
 
@@ -1131,6 +1138,19 @@ def format_and_template_dataset(
                         "warnings": warnings,
                         "errors": [],
                     }
+                except AmbiguousImageNameError as e:
+                    # Auto-detection could train on another column and hide this.
+                    errors.append(str(e))
+                    return {
+                        "dataset": dataset,
+                        "detected_format": "user_mapped",
+                        "final_format": "vlm_conversion_failed",
+                        "is_vlm": True,
+                        "success": False,
+                        "requires_manual_mapping": True,
+                        "warnings": warnings,
+                        "errors": errors,
+                    }
                 except Exception as e:
                     # User mapping failed; fall back to auto-detection (handles stale cached mappings).
                     warnings.append(
@@ -1382,7 +1402,7 @@ def format_and_template_dataset(
             }
 
         return {
-            "dataset": dataset,
+            "dataset": name_vision_turns(dataset),
             "detected_format": vlm_structure["format"],
             "final_format": "vlm_messages",
             "chat_column": "messages",

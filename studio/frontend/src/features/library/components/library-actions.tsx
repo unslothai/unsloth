@@ -97,9 +97,9 @@ export function LibraryActionsMenu({
             variant === "overlay"
               ? cn(
                   OVERLAY_CONTROL,
-                  "size-8 text-muted-foreground opacity-0 hover:text-foreground group-hover/library-card:opacity-100 dark:text-white dark:hover:bg-neutral-600",
+                  "size-8 text-muted-foreground opacity-0 hover:text-foreground group-hover/library-card:opacity-100 pointer-coarse:opacity-100 dark:text-white dark:hover:bg-neutral-600",
                 )
-              : "size-8 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/library-row:opacity-100",
+              : "size-8 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/library-row:opacity-100 pointer-coarse:opacity-100",
             className,
           )}
         >
