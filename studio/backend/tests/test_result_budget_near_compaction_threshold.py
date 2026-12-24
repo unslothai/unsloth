@@ -361,13 +361,19 @@ def test_a_long_loop_compacts_and_never_shows_a_placeholder(
 
 
 @pytest.mark.parametrize("headroom", [None, 0.0])
-@pytest.mark.parametrize("ctx", [8192, 65_536])
-def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(monkeypatch, ctx, headroom):
+@pytest.mark.parametrize(
+    "ctx, call_percent", [(8192, 0), (65_536, 0), (8192, 60), (8192, 75), (65_536, 75)]
+)
+def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(
+    monkeypatch, ctx, headroom, call_percent
+):
     # Half full with a few large results: dropping only one of them leaves less than a page.
+    # The two large calls give up their own text first.
+    code = "x = 1\n" * (ctx * call_percent * 4 // 100 // 6) or "1"
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
-        [[_call(_PYTHON_TOOL, {"code": "1"}, "new"), _done()], [_sse({"content": "ok"}), _done()]],
+        [[_call(_PYTHON_TOOL, {"code": code}, "new"), _done()], [_sse({"content": "ok"}), _done()]],
         payloads,
     )
     backend._effective_context_length = ctx

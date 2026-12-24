@@ -213,3 +213,17 @@ def test_the_image_tip_stays_beside_a_short_web_search():
             tools = fit_tool_descriptions(tools, window), model_name = "qwen3.5-4b"
         )
         assert inference._TOOL_IMAGES_TIP in nudge
+
+
+def test_a_model_that_can_open_addresses_is_told_so():
+    from routes import inference
+
+    def tips(tools, window):
+        return inference._build_tool_action_nudge(
+            tools = fit_tool_descriptions(tools, window), model_name = "qwen3.5-4b"
+        )
+
+    without = [t for t in EVERY_TOOL if t["function"]["name"] != "web_search"]
+    for window in (2048, 131_072):
+        assert tips(EVERY_TOOL, window).endswith(inference._TOOL_ADDRESS_TIP)
+        assert inference._TOOL_ADDRESS_TIP not in tips(without, window)
