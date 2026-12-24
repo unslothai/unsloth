@@ -53,7 +53,7 @@ def is_bad_image_text(error: object) -> bool:
 
 
 def smart_app_control_is_on() -> bool:
-    """Reads one registry value; starts no program."""
+    """Reads one registry value; no program is started for it."""
     if sys.platform != "win32":
         return False
     try:
