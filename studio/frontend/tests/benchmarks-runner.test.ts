@@ -7,6 +7,7 @@ import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
+import { pinnedCheckpoint } from "../src/features/hub/lib/model-identity.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -111,6 +112,7 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/auth": { authFetch },
   "@/features/chat": chat,
+  "@/features/hub": { pinnedCheckpoint },
   "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
   "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
@@ -341,6 +343,15 @@ test("a picked model kept loaded beside the primary is the one measured", async 
   const result = await run({ tuneModel: other, tuneVariant: "Q8_0" });
   assert.equal(result.model, other);
   assert.deepEqual(loads().map((c) => c.body.model_path), [other, other, MODEL]);
+});
+
+test("replies are asked of the benched quant, not of whichever kept quant was used last", async () => {
+  onLoad = async () => ({ model: "unsloth/mine-GGUF" });
+  chatState.params.checkpoint = "unsloth/mine-GGUF";
+  status = { active_model: "unsloth/mine-GGUF", gguf_variant: "Q4_K_M", is_gguf: true };
+  await run();
+  const asked = calls.filter((c) => c.path.endsWith("/chat/completions")).map((c) => c.body.model);
+  assert.deepEqual(asked, ["unsloth/mine-GGUF:Q4_K_M"]);
 });
 
 test("Benchmarks reads chat's own model, not the primary one", async () => {
