@@ -77,6 +77,28 @@ def test_opening_a_media_page_imports_the_stack_off_the_request(warm, page):
     assert warm == ["dynamo", ("diffusers", False, "media-page-warm")]
 
 
+def test_the_page_loads_the_radeon_libraries_after_the_imports(warm, page, monkeypatch):
+    from core.inference import diffusion_rocm_miopen_db as miodb
+
+    monkeypatch.setattr(miodb, "warm_ahead", lambda **_: warm.append("miopen"))
+    _open(*page)
+    assert warm == ["dynamo", ("diffusers", False, "media-page-warm"), "miopen"]
+
+
+def test_a_load_that_took_over_does_its_own_radeon_warm_up(warm, monkeypatch):
+    from core.inference import diffusion_rocm_miopen_db as miodb
+
+    monkeypatch.setattr(miodb, "warm_ahead", lambda **_: warm.append("miopen"))
+
+    def prewarm(*, warm_quantization = True):
+        torch_warmup._media_load_started = True
+
+    monkeypatch.setattr(torch_warmup, "prewarm_diffusers_if_image_models_exist", prewarm)
+    assert torch_warmup.warm_media_imports_on_page_open()
+    _join()
+    assert warm == ["dynamo"]
+
+
 @pytest.mark.parametrize("query", [{"archived": True}, {"offset": 50}])
 def test_archived_rows_and_later_pages_do_not(warm, page, query):
     _open(*page, **query)

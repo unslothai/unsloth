@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import struct
+import sys
 import threading
 import time
 from typing import Any, Iterable, Optional
@@ -124,6 +125,16 @@ def held_bytes() -> int:
     """What is held for the running load: memory readings count it as free, as it is until the upload."""
     room = _room
     return 0 if room is None else len(room.blocks) * _BLOCK_BYTES
+
+
+def settle() -> None:
+    """Wait for the side threads that keep the card busy (this one, MIOpen's warm-up): before a timing that decides."""
+    room = _room
+    if room is not None and room.thread.ident is not None:
+        room.thread.join()
+    miopen = sys.modules.get(f"{__package__}.diffusion_rocm_miopen_db")
+    if miopen is not None:
+        miopen.join_conv_warmup()
 
 
 def hand_over() -> int:

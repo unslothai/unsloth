@@ -14392,6 +14392,14 @@ class DiffusionBackend:
                                     if _te_replaced
                                     else ()
                                 )
+                                # Unset is Auto. Speed off by hand keeps MIOpen's own solver tables: nothing opens
+                                # Studio's before it. Earlier it would hold up the imports instead of the card.
+                                if (
+                                    speed_mode is None
+                                    or normalize_speed_mode(speed_mode) != SPEED_OFF
+                                ):
+                                    from .diffusion_rocm_miopen_db import warm_ahead
+                                    warm_ahead(getattr(target, "device", None), logger)
                                 self._load_prefetch = start_load_prefetch(
                                     fam,
                                     _base_local_dir or fetch_base,
@@ -14542,8 +14550,6 @@ class DiffusionBackend:
                                                 plan = offloaded
                                                 card_oom_retried = True
                                     pipe_kwargs.update(seeded)
-                                    if not seeded:
-                                        card_room_ahead.drop()  # taken for the file that was not read
                                     if seeded:
                                         transformer_quant_engaged = pipeline_seed_scheme
                                         from .diffusion_rocm_hosted_int8 import (
@@ -14564,6 +14570,7 @@ class DiffusionBackend:
                                             seed_source, next(iter(seeded.values()), None)
                                         )
                                     else:
+                                        card_room_ahead.drop()  # taken for the file that was not read
                                         # The plan was priced on the seed landing, so re-plan at bf16 without it.
                                         from utils.native_path_leases import redact_native_paths
 

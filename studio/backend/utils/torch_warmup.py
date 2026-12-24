@@ -954,6 +954,9 @@ def _warm_media_page() -> None:
             return
         if not _media_load_started:
             prewarm_diffusers_if_image_models_exist(warm_quantization = False)
+        if not _media_load_started:
+            from core.inference.diffusion_rocm_miopen_db import warm_ahead  # noqa: PLC0415
+            warm_ahead(logger = logger)  # Windows Radeon only; on its own thread
     except Exception as exc:  # noqa: BLE001 -- the load imports the same modules and reports
         logger.debug("media page warm skipped: %r", exc)
 

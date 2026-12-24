@@ -175,6 +175,95 @@ def test_a_failing_warm_conv_never_raises(monkeypatch):
     _join_warm()
 
 
+@pytest.fixture
+def ahead(monkeypatch, warm):
+    """A Windows gfx1151 process whose stack has a shipped db; what ran, in order."""
+    import core.inference.diffusion_speed as ds
+
+    order: list = []
+    state = {"immediate": True, "db": True}
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(miodb, "is_active", lambda: "db" in order)
+    monkeypatch.setattr(
+        miodb,
+        "seed_process",
+        lambda device = None, logger = None: state["db"] and not order.append("db"),
+    )
+    monkeypatch.setattr(
+        ds,
+        "_enable_miopen_immediate",
+        lambda logger: state["immediate"] and not order.append("immediate"),
+    )
+    monkeypatch.setattr(miodb, "_warm_conv", lambda device: order.append(f"conv {device}"))
+    return types.SimpleNamespace(order = order, state = state)
+
+
+def test_the_early_warm_up_sets_db_and_immediate_mode_before_its_conv(ahead):
+    """On the Find path the conv does not load the library: the first decode took 3 s longer."""
+    assert miodb.warm_ahead("cuda:0") is True
+    _join_warm()
+    assert ahead.order == ["db", "immediate", "conv cuda:0"]
+    assert miodb.warm_ahead("cuda:0") is False
+    assert miodb.start_conv_warmup("cuda:0") is False  # the end of the load finds it done
+    assert ahead.order == ["db", "immediate", "conv cuda:0"]
+
+
+@pytest.mark.parametrize("case", ["linux", "late", "off", "no_db", "find_mode"])
+def test_no_early_warm_up(ahead, monkeypatch, case):
+    if case == "linux":
+        monkeypatch.setattr(sys, "platform", "linux")
+    elif case in ("late", "off"):
+        monkeypatch.setenv(miodb.WARM_ENV, case)
+    elif case == "no_db":
+        ahead.state["db"] = False
+    else:
+        ahead.state["immediate"] = False
+    assert miodb.warm_ahead("cuda:0") is False
+    _join_warm()
+    assert not [step for step in ahead.order if step.startswith("conv")]
+    if case == "late":  # only the early place is off
+        ahead.order.append("db")
+        assert miodb.start_conv_warmup("cuda:0") is True
+        _join_warm()
+
+
+def test_a_load_warms_up_before_it_reads_its_files_unless_speed_is_off_by_hand():
+    from pathlib import Path
+
+    src = (Path(fl.__file__).resolve().parent / "diffusion.py").read_text(encoding = "utf-8")
+    at = src.index("warm_ahead(getattr(target")
+    assert at < src.index("self._load_prefetch = start_load_prefetch(")
+    assert (
+        "if speed_mode is None or normalize_speed_mode(speed_mode) != SPEED_OFF:"
+        in src[at - 300 : at]
+    )
+
+
+def test_a_timed_race_waits_for_the_side_threads(monkeypatch):
+    import core.inference.card_room_ahead as cr
+    import core.inference.diffusion_race_timing as rt
+
+    order: list = []
+    release = threading.Event()
+
+    def busy(name):
+        release.wait(5)
+        order.append(name)
+
+    conv = threading.Thread(target = busy, args = ("conv",))
+    room = threading.Thread(target = busy, args = ("room",))
+    monkeypatch.setattr(miodb, "_WARM", {"started": True, "thread": conv})
+    monkeypatch.setattr(cr, "_room", types.SimpleNamespace(thread = room, blocks = []))
+    conv.start()
+    room.start()
+    monkeypatch.setattr(cr, "settle", (lambda real: lambda: (release.set(), real()))(cr.settle))
+    try:
+        rt.time_arms({"a": lambda: order.append("timed")}, 0.0)
+    except Exception:  # noqa: BLE001 - no card to time on here
+        pass
+    assert sorted(order[:2]) == ["conv", "room"]
+
+
 def test_the_speed_layer_starts_the_warm_up_after_the_db_install():
     from pathlib import Path
 
