@@ -8,7 +8,10 @@ import {
 } from "@/features/chat-background";
 import { ImageViewer } from "@/components/image-viewer";
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { LazyImportFailure } from "@/components/lazy-import-boundary";
+import {
+  LazyImportBoundary,
+  LazyImportFailure,
+} from "@/components/lazy-import-boundary";
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
@@ -909,9 +912,11 @@ function RootLayout() {
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
-        <Suspense fallback={null}>
-          <CreateImageDownloads />
-        </Suspense>
+        <LazyImportBoundary fallback={null}>
+          <Suspense fallback={null}>
+            <CreateImageDownloads />
+          </Suspense>
+        </LazyImportBoundary>
       )}
     </>
   );
