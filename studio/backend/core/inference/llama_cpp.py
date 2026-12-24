@@ -16592,13 +16592,26 @@ class _MeasuredReserve(NamedTuple):
     quant: str
     ctx: tuple
     ubatch: str
-    mtp: bool
+    mtp: bool  # False: no draft model at all
     lends: bool
     fit_target: int
     grow_floor: Optional[int] = None
 
 
 _MEASURED_RESERVES = (
+    # RTX 3060 with 10,900 MiB free: 512 left 117 MiB free, 896 left 195, with a floor of 288 251 and with 312 273. Prompts
+    # are read in larger groups with it: 8K 1.29x, 31K 1.44x.
+    _MeasuredReserve(
+        (10752, 12288),
+        _QWEN4_ARCHS,
+        "35b-a3b-ud-q4_k_xl",
+        (65536, 131072),
+        "1024",
+        False,
+        True,
+        896,
+        312,
+    ),
     # RTX 5060 Ti: 512 left 216 MiB free, 576 with the floor 266. The floor alone slowed 8K prompts by 5%.
     _MeasuredReserve(
         (15872, 16384),
@@ -16634,6 +16647,7 @@ def _measured_reserve(
         return None
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
+    drafts = any(t == "mtp" or t.startswith("draft-") for t in _accumulated_spec_types(cmd, env))
     for row in _MEASURED_RESERVES:
         if (
             arch in row.archs
@@ -16643,6 +16657,7 @@ def _measured_reserve(
             and ubatch == row.ubatch
             and lends == row.lends
             and _extra_args_requests_mtp(cmd, env) == row.mtp
+            and drafts == row.mtp
             and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) == "512"
             and _argv_loads_pinned(cmd, env)
             and _moe_cache_on(cmd, env)

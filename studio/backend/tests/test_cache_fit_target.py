@@ -279,6 +279,45 @@ def test_other_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
     assert L._measured_reserve(cmd, env, arch, card) is None
 
 
+# Qwen4 UD-Q4_K_XL without a drafter on an RTX 2080 Ti, or on a 12 GB card with as little free memory.
+Q11 = "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+LEND = {"LLAMA_KV_LEND": "20480"}
+
+
+def _q11(**kw):
+    return _g16(**{**dict(model = Q11, ctx = "131072", ubatch = "1024", spec = ()), **kw})
+
+
+@pytest.mark.parametrize("card", [11019, 11264, 12288])
+def test_qwen4_on_11gb_gets_the_measured_reserve(linux, card):
+    row = L._measured_reserve(_q11(), LEND, "qwen4exp", (card,))
+    assert (row.fit_target, row.grow_floor) == (896, 312)
+    env = {**LEND, FLOOR: "312"}
+    want = _q11(ft = "896")
+    assert L._measured_reserve_argv(_q11(), env, "qwen4exp", (card,)) == want
+    assert L._measured_reserve_argv(_q11(), LEND, "qwen4exp", (card,)) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env, arch, card",
+    [
+        (_q11(), LEND, "qwen4exp", (10240,)),
+        (_q11(), LEND, "qwen4exp", (16311,)),
+        (_q11(), LEND, "nemochonk", (11264,)),
+        (_q11(), {}, "qwen4exp", (11264,)),
+        (_q11(ctx = "65536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ubatch = "1536"), LEND, "qwen4exp", (11264,)),
+        (_q11(ft = "1024"), LEND, "qwen4exp", (12288,)),
+        (_q11(spec = MTP), LEND, "qwen4exp", (12288,)),
+        (_q11(spec = ("--spec-type", "draft-dflash")), LEND, "qwen4exp", (12288,)),
+        (_q11(load = "mmap"), LEND, "qwen4exp", (11264,)),
+        (_q11(model = Q11.replace("Q4_K_XL", "IQ3_XXS")), LEND, "qwen4exp", (11264,)),
+    ],
+)
+def test_other_qwen4_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
+    assert L._measured_reserve(cmd, env, arch, card) is None
+
+
 @pytest.mark.parametrize("reads, floor", [(True, "288"), (False, None)])
 def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor):
     b = object.__new__(L.LlamaCppBackend)
