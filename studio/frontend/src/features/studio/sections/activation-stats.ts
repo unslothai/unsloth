@@ -3,20 +3,15 @@
 
 import type { ActivationRecord } from "@/features/training";
 
-// ── Thresholds ────────────────────────────────────────────────────────────────
-
 export const DEAD_THRESHOLD = 0.01;
 export const CONSTANT_CV_THRESHOLD = 0.05;
-// Require at least this many steps before labelling a neuron "constant".
-// With only 2–3 samples the CV is trivially low and produces false positives.
+// With fewer samples the CV is trivially low.
 export const MIN_STEPS_FOR_CONSTANT = 5;
 
 // A sample the backend stored as null (it was NaN or inf) is missing, not a measurement.
 function isSample(v: number | null | undefined): v is number {
   return typeof v === "number" && Number.isFinite(v);
 }
-
-// ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface LayerStats {
   layer: string;
@@ -42,9 +37,7 @@ export interface TrendPoint {
   constantPct: number;
 }
 
-// ── computeLayerStats ─────────────────────────────────────────────────────────
-// Returns per-layer dead/constant percentages across the given record slice, which must
-// start at the run's first record. Full-coverage counts are used when the run stored them.
+// `records` must start at the run's first record: coverage counts are cumulative.
 
 export function computeLayerStats(records: ActivationRecord[]): LayerStats[] {
   if (records.length === 0) return [];
@@ -81,8 +74,7 @@ export function computeLayerStats(records: ActivationRecord[]): LayerStats[] {
       });
     }
 
-    // A channel with no valid sample has nothing to judge, so it is not counted at all.
-    const measured = [...channelSeries.values()].filter((vals) => vals.length > 0);
+      const measured = [...channelSeries.values()].filter((vals) => vals.length > 0);
     const totalChannels = measured.length;
     let deadCount = 0;
     let constantCount = 0;
@@ -112,10 +104,6 @@ export function computeLayerStats(records: ActivationRecord[]): LayerStats[] {
     };
   });
 }
-
-// ── computeOverlaySets ────────────────────────────────────────────────────────
-// Returns sets of "layerKey:channelIdx" strings for each overlay type,
-// computed over records[0..stepIndex].
 
 export function computeOverlaySets(
   records: ActivationRecord[],
@@ -163,9 +151,6 @@ export function computeOverlaySets(
   return { dead, constant, onsetDead };
 }
 
-// ── computeTrendData ──────────────────────────────────────────────────────────
-// For each step s, compute cumulative avg dead% and constant% across layers.
-
 export function computeTrendData(records: ActivationRecord[]): TrendPoint[] {
   return records.map((rec, si) => {
     const slice = records.slice(0, si + 1);
@@ -178,9 +163,6 @@ export function computeTrendData(records: ActivationRecord[]): TrendPoint[] {
     return { stepIndex: si, step: rec.step, deadPct: avgDead, constantPct: avgConst };
   });
 }
-
-// ── computeViewValues ─────────────────────────────────────────────────────────
-// Returns per-channel float arrays for each layer, ready for the heatmap canvas.
 
 export type ViewMode = "activations" | "gradients" | "lora_norms" | "delta" | "trend";
 
@@ -234,7 +216,6 @@ export function computeViewValues(
       for (const key of layerKeys) {
         const curr = record.layers[key]?.mean_abs ?? [];
         const p = prev?.layers[key]?.mean_abs ?? [];
-        // Missing on either side stays missing (NaN), which the heatmap draws as such.
         result[key] = curr.map((v, i) => {
           const before = p[i] === undefined ? 0 : p[i];
           return isSample(v) && isSample(before) ? Math.abs(v - before) : Number.NaN;
@@ -258,7 +239,6 @@ export function computeViewValues(
         const numCh = record.layers[key]?.mean_abs.length ?? 0;
         const slopes: number[] = [];
         for (let ci = 0; ci < numCh; ci++) {
-          // Fit over the valid samples only, at their own step positions.
           const pts = slice
             .map((r, i) => [i, r.layers[key]?.mean_abs[ci]] as const)
             .filter(([, v]) => isSample(v));

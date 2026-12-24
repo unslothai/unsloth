@@ -140,11 +140,6 @@ def _text_decoder_layers(model):
     return found[0][1]
 
 
-# ---------------------------------------------------------------------------
-# Configuration
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class ActivationCaptureConfig:
     """Configuration for the activation capture system.
@@ -213,11 +208,6 @@ class ActivationCaptureConfig:
             raise ValueError(f"target_captures must be at least 1, got {self.target_captures}")
 
 
-# ---------------------------------------------------------------------------
-# Core capture logic
-# ---------------------------------------------------------------------------
-
-
 class ActivationCapture:
     """Registers PyTorch forward hooks on transformer decoder layers and
     accumulates lightweight activation statistics during training.
@@ -230,12 +220,10 @@ class ActivationCapture:
 
     def __init__(self, model, config: ActivationCaptureConfig):
         self.config = config
-        self._model = model  # keep reference for LoRA norm computation
+        self._model = model
         self._hooks: List[torch.utils.hooks.RemovableHook] = []
         self._grad_hooks: List[torch.utils.hooks.RemovableHook] = []
-        # { layer_idx -> {"mean_abs": [...], "mean": [...]} }
         self._buffer: Dict[int, Dict[str, List[float]]] = {}
-        # { layer_idx -> gradient_norm }
         self._grad_buffer: Dict[int, float] = {}
         # Per-step sums across gradient-accumulation microbatches; _buffer / _grad_buffer hold their means / norms.
         self._act_sums: Dict = {}
@@ -245,11 +233,9 @@ class ActivationCapture:
         self._should_capture: bool = False
         self._step: int = 0
         self._loss: Optional[float] = None
-        # Cache LoRA modules per layer for fast lookup
         self._lora_modules: Dict[int, List[tuple]] = {}
         self._lora_targets: List[str] = []
 
-        # ---- locate decoder layers (handles PEFT wrapping) ----------------
         # A VLM has a text decoder's `.layers` and its encoders' too, so look at every `layers` list
         # instead of the first one an unwrap reaches, and skip the vision and audio towers.
         layers = _text_decoder_layers(model)
@@ -262,8 +248,6 @@ class ActivationCapture:
             )
         self._layers = layers
 
-        # ---- read config dimensions ---------------------------------------
-        # Walk down from model through common nesting patterns to find the HF config object.
         raw_cfg = None
         cfg_candidates = [model]
         _c = model
@@ -294,7 +278,6 @@ class ActivationCapture:
             self._intermediate_size = getattr(_text_cfg, "intermediate_size", None)
         model_name = getattr(raw_cfg, "_name_or_path", "unknown")
 
-        # ---- sample channels for display ----------------------------------
         n_total = self._hidden_size or config.max_channels
         rng = random.Random(config.seed)
         if n_total > config.max_channels:
@@ -302,11 +285,9 @@ class ActivationCapture:
         else:
             self._sampled_channels = list(range(n_total))
 
-        # ---- discover LoRA modules per layer ----------------------------
         if config.capture_lora_norms:
             self._discover_lora_modules()
 
-        # ---- write metadata once ------------------------------------------
         self._model_name = model_name
         metadata = {
             "model_name": model_name,
@@ -337,10 +318,6 @@ class ActivationCapture:
             config.output_dir,
         )
 
-    # ------------------------------------------------------------------
-    # LoRA module discovery
-    # ------------------------------------------------------------------
-
     def _discover_lora_modules(self):
         """Find LoRA adapters (lora_A, lora_B pairs) for each decoder layer.
 
@@ -352,18 +329,12 @@ class ActivationCapture:
         for idx, layer in enumerate(self._layers):
             layer_loras = []
             for name, module in layer.named_modules():
-                # PEFT LoRA modules have lora_A and lora_B as submodules
                 lora_A = getattr(module, "lora_A", None)
                 lora_B = getattr(module, "lora_B", None)
                 if lora_A is not None and lora_B is not None:
-                    # Extract the target name (last part of the path)
-                    # e.g., "self_attn.q_proj" -> "q_proj"
                     parts = name.split(".")
                     target_name = parts[-1] if parts else name
-                    # lora_A and lora_B might be ModuleDict (multi-adapter)
-                    # or direct Linear layers (single adapter)
                     if hasattr(lora_A, "default"):
-                        # Multi-adapter: lora_A.default, lora_B.default
                         lora_A = lora_A.default
                         lora_B = lora_B.default
                     layer_loras.append((target_name, lora_A, lora_B))
@@ -395,17 +366,11 @@ class ActivationCapture:
             for target_name, lora_A, lora_B in adapters:
                 try:
                     with torch.no_grad():
-                        # lora_A.weight: [r, in_features]
-                        # lora_B.weight: [out_features, r]
-                        # Avoid materialising [out_features, in_features] delta = B @ A.
-                        # Use the cyclic trace identity:
-                        #   ||BA||_F^2 = tr(A^T B^T B A) = tr(B^T B · A A^T)
-                        # Both intermediates are [r, r] — far cheaper than [d_out, d_in].
-                        A = lora_A.weight.float()  # [r, in_features]
-                        B = lora_B.weight.float()  # [out_features, r]
-                        BtB = B.T @ B  # [r, r]
-                        AAt = A @ A.T  # [r, r]
-                        # (BtB * AAt).sum() == tr(BtB @ AAt) because BtB is symmetric
+                        A = lora_A.weight.float()
+                        B = lora_B.weight.float()
+                        BtB = B.T @ B
+                        AAt = A @ A.T
+                        # ||BA||_F^2 = tr(BtB @ AAt), without building [out_features, in_features].
                         norm = (BtB * AAt).sum().clamp(min = 0).sqrt().item()
                         layer_norms[target_name] = norm
                 except Exception as e:
@@ -415,10 +380,6 @@ class ActivationCapture:
             if layer_norms:
                 lora_norms[layer_idx] = layer_norms
         return lora_norms
-
-    # ------------------------------------------------------------------
-    # Hook registration / removal
-    # ------------------------------------------------------------------
 
     def attach(self):
         """Register forward hooks on all decoder layers (and optionally MLPs).
@@ -437,7 +398,6 @@ class ActivationCapture:
                     h2 = mlp.register_forward_hook(self._make_layer_hook(idx, kind = "mlp"))
                     self._hooks.append(h2)
 
-            # Register backward hook for gradient capture
             if self.config.capture_gradients:
                 gh = layer.register_full_backward_hook(self._make_grad_hook(idx))
                 self._grad_hooks.append(gh)
@@ -458,10 +418,6 @@ class ActivationCapture:
         self._grad_hooks.clear()
         logger.debug("ActivationCapture: all hooks removed.")
 
-    # ------------------------------------------------------------------
-    # Hook factory
-    # ------------------------------------------------------------------
-
     def _make_layer_hook(self, layer_idx: int, kind: str):
         """Return a forward hook closure for the given layer index and kind."""
         key = (layer_idx, kind)
@@ -473,8 +429,6 @@ class ActivationCapture:
             if _in_backward() if _CAN_TELL_BACKWARD else key in self._captured_layers:
                 return
 
-            # The standard decoder-layer output is (hidden_states, ...) or
-            # just hidden_states for inference.  MLP output is always a tensor.
             hidden = output[0] if isinstance(output, tuple) else output
             if not isinstance(hidden, torch.Tensor):
                 return
@@ -493,11 +447,7 @@ class ActivationCapture:
                 return
 
             with torch.no_grad():
-                # Index K channels BEFORE casting to fp32 — avoids allocating a
-                # full [B, S, H] fp32 copy; instead only [B, S, K] is cast.
-                # Reduces peak VRAM spike by H/K (e.g. 64x for K=64, d=4096).
-                # flatten(0, -2) merges all leading dims before channels,
-                # making this robust to 2-D, 3-D, and 4-D hidden states.
+                # Index the channels before casting: only [B, S, K] is copied to fp32.
                 # Read at call time: full coverage re-picks the columns at the first flush.
                 flat = hidden.detach().flatten(0, -2)[..., self._sampled_channels].float()  # [*, K]
                 buf_key = layer_idx if kind == "layer" else f"{layer_idx}_mlp"
@@ -528,14 +478,12 @@ class ActivationCapture:
             if not self._should_capture:
                 return
 
-            # grad_output is a tuple; first element is the gradient w.r.t output
             grad = grad_output[0] if isinstance(grad_output, tuple) else grad_output
             if grad is None or not isinstance(grad, torch.Tensor):
                 return
 
             with torch.no_grad():
-                # One backward per microbatch: the step's norm is over all of them. Row chunks keep the fp32
-                # copy small instead of a full [B, S, H] one.
+                # One backward per microbatch: the step's norm is over all of them.
                 rows = grad.detach().flatten(0, -2)
                 part = sum(
                     torch.linalg.vector_norm(c, dtype = torch.float32).square()
@@ -546,10 +494,6 @@ class ActivationCapture:
                 self._grad_buffer[layer_idx] = math.sqrt(sq)
 
         return hook
-
-    # ------------------------------------------------------------------
-    # Capture control
-    # ------------------------------------------------------------------
 
     def set_capture_interval(self, interval: int):
         """Change the capture interval before the first snapshot is written."""
@@ -595,15 +539,12 @@ class ActivationCapture:
         if coverage:
             record["coverage"] = coverage
 
-        # Add gradient norms if captured
         if self._grad_buffer:
             record["grad_norms"] = {str(k): v for k, v in self._grad_buffer.items()}
 
-        # Add LoRA norms if configured
         if self.config.capture_lora_norms and self._lora_modules:
             lora_norms = self._compute_lora_norms()
             if lora_norms:
-                # Flatten to { "layer_idx.target": norm, ... }
                 record["lora_norms"] = {
                     f"{layer_idx}.{target}": norm
                     for layer_idx, targets in lora_norms.items()
@@ -738,11 +679,6 @@ class ActivationCapture:
             )
 
 
-# ---------------------------------------------------------------------------
-# HuggingFace Trainer callback
-# ---------------------------------------------------------------------------
-
-
 class ActivationCaptureCallback(TrainerCallback):
     """Drives an :class:`ActivationCapture` instance from a HuggingFace Trainer.
 
@@ -832,8 +768,6 @@ class ActivationCaptureCallback(TrainerCallback):
     def on_train_end(
         self, args: TrainingArguments, state: TrainerState, control: TrainerControl, **kwargs
     ):
-        # Final flush in case the very last step was on an interval boundary
-        # and the callback had armed capture but training ended atomically.
         self._flush_pending()
         self.capture.flush()
         self.capture.detach()

@@ -31,10 +31,6 @@ import {
 import { ArrowExpandDiagonal01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-// ── Expandable chart wrapper ────────────────────────────────────────────────
-// Shows the chart normally; a hover-reveal button opens it full-width in a
-// Dialog so the user can inspect detail without scrolling or zooming.
-
 function ExpandableChartCard({
   title,
   chart,
@@ -47,7 +43,6 @@ function ExpandableChartCard({
   return (
     <div className="relative h-full">
       {chart()}
-      {/* Expand button — always subtly visible, full opacity on hover */}
       <button
         type="button"
         onClick={() => setOpen(true)}

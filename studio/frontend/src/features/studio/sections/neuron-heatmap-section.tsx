@@ -35,12 +35,7 @@ import {
 } from "./activation-stats";
 import { InterpretabilityInfoDialog } from "./diagnostics-panel";
 
-// ── Overlay key type (exported for diagnostics-panel) ─────────────────────────
 export type OverlayKey = "dead" | "constant" | "onset_dead";
-
-// ── Color palette ─────────────────────────────────────────────────────────────
-// Dark mode:  slate-700 → Unsloth green  |  outliers: red-500
-// Light mode: lime-400  → Unsloth green (mid) → green-900  |  outliers: red-500
 
 const PALETTE_SIZE = 256;
 
@@ -69,7 +64,6 @@ function useIsDark(): boolean {
   );
 }
 
-// ── Grid layout constants ─────────────────────────────────────────────────────
 const LEFT_MARGIN   = 44;
 const BOTTOM_MARGIN = 28;
 const CELL_SIZE = 8;
@@ -125,7 +119,6 @@ const PALETTE_DARK  = buildPalette(GREY_DARK, COLOR_HIGH_DARK);
 const PALETTE_LIGHT = buildPalette3(LIME_LIGHT, COLOR_MID_LIGHT, COLOR_HIGH_LIGHT);
 const TOOLTIP_PALETTE_DARK  = buildPalette([255, 255, 255], COLOR_HIGH_DARK);
 const TOOLTIP_PALETTE_LIGHT = buildPalette3([55, 65, 81], COLOR_MID_LIGHT, COLOR_HIGH_LIGHT);
-// A sample the backend stored as null (it was NaN or inf).
 const MISSING_COLOR = "rgba(128, 128, 128, 0.25)";
 
 function paletteColor(t: number, palette: Uint8ClampedArray): string {
@@ -141,8 +134,6 @@ function niceInterval(minStride: number): number {
   return Math.ceil(minStride / 100) * 100;
 }
 
-// ── Layout type ───────────────────────────────────────────────────────────────
-
 type HeatmapLayout = {
   cellSlot: number;
   leftMargin: number;
@@ -156,15 +147,11 @@ type HeatmapLayout = {
   transposed: boolean;
 };
 
-// ── Overlay canvas colors ─────────────────────────────────────────────────────
-
 const OVERLAY_DEFS: Array<[OverlayKey, string]> = [
   ["dead",       "rgba(96,165,250,0.55)"],
   ["constant",   "rgba(251,146,60,0.5)"],
   ["onset_dead", "rgba(147,51,234,0.65)"],
 ];
-
-// ── Canvas drawing ────────────────────────────────────────────────────────────
 
 type AxisLabels = { layer: string; neuron: string; channelAxis: string; layerAxis: string };
 
@@ -209,7 +196,6 @@ function drawHeatmap(
     canvas.height = newH;
   }
 
-  // Collect all values; normalise by p99
   const allVals: number[] = [];
   for (const key of layerKeys) {
     // A non-finite sample is stored as null; it is drawn as missing, not ranked.
@@ -222,7 +208,6 @@ function drawHeatmap(
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  // ── Draw squircle cells ──
   for (let li = 0; li < numLayers; li++) {
     const layerVals = values[layerKeys[li]] ?? [];
     for (let ci = 0; ci < layerVals.length; ci++) {
@@ -238,7 +223,6 @@ function drawHeatmap(
     }
   }
 
-  // ── Overlay pass ──
   if (activeOverlays.size > 0) {
     const layerIndexMap = new Map<string, number>();
     layerKeys.forEach((k, i) => layerIndexMap.set(k, i));
@@ -266,7 +250,6 @@ function drawHeatmap(
     }
   }
 
-  // ── Pinned-outlier markers above their columns ──
   if (transposed && pinnedChannels.size > 0) {
     ctx.fillStyle = outlierColor;
     capturedChannels.forEach((ch, ci) => {
@@ -284,7 +267,6 @@ function drawHeatmap(
   const LABEL_COLOR = "rgba(160,160,160,0.9)";
   const TITLE_COLOR = "rgba(120,120,120,0.75)";
 
-  // ── Y-axis tick labels ──
   const yCount  = transposed ? numLayers  : numChannels;
   const yStride = niceInterval(Math.max(1, Math.ceil(yCount / 10)));
   ctx.fillStyle     = LABEL_COLOR;
@@ -312,7 +294,6 @@ function drawHeatmap(
   ctx.fillText(transposed ? axisLabels.layer : axisLabels.neuron, 0, 0);
   ctx.restore();
 
-  // ── X-axis tick labels ──
   const xCount  = transposed ? numChannels : numLayers;
   const xStride = niceInterval(Math.max(1, Math.ceil(xCount / 12)));
   ctx.fillStyle     = LABEL_COLOR;
@@ -339,8 +320,6 @@ function drawHeatmap(
   return { cellSlot: cSlot, leftMargin: lMargin, topMargin: tMargin, numLayers, numChannels, layerKeys, capturedChannels, globalMax, clampMax, transposed };
 }
 
-// ── Types ─────────────────────────────────────────────────────────────────────
-
 type SectionProps = {
   isTraining: boolean;
   records: ActivationRecord[];
@@ -361,8 +340,6 @@ type TooltipState = {
   pinned: boolean;
 };
 
-// ── KaTeX helpers ─────────────────────────────────────────────────────────────
-
 function KatexDisplay({ latex }: { latex: string }): ReactElement {
   return (
     <span
@@ -373,8 +350,6 @@ function KatexDisplay({ latex }: { latex: string }): ReactElement {
     />
   );
 }
-
-// ── Mode pill configs ─────────────────────────────────────────────────────────
 
 interface ViewModeConfig {
   key: ViewMode;
@@ -423,8 +398,6 @@ const OVERLAY_CONFIGS: OverlayConfig[] = [
     description: "studio.interpretability.heatmap.onsetDeadDescription",
   },
 ];
-
-// ── ModePill ──────────────────────────────────────────────────────────────────
 
 interface ModePillProps {
   label: string;
@@ -493,8 +466,6 @@ function ModePill({
     </Tooltip>
   );
 }
-
-// ── HeatmapCanvas ─────────────────────────────────────────────────────────────
 
 function HeatmapCanvas({
   values,
@@ -680,8 +651,6 @@ function HeatmapCanvas({
   );
 }
 
-// ── ColorLegend ───────────────────────────────────────────────────────────────
-
 function ColorLegend({
   outlierBlend = false,
   onToggleBlend,
@@ -775,8 +744,6 @@ function ColorLegend({
     </div>
   );
 }
-
-// ── ReplayControls ────────────────────────────────────────────────────────────
 
 const SPEEDS = [0.5, 1, 2, 3, 5, 10] as const;
 type Speed = (typeof SPEEDS)[number];
@@ -898,8 +865,6 @@ export function ReplayControls({
   );
 }
 
-// ── NeuronHeatmapSection ──────────────────────────────────────────────────────
-
 export function NeuronHeatmapSection({
   isTraining,
   records,
@@ -935,23 +900,19 @@ export function NeuronHeatmapSection({
     });
   }, []);
 
-  // Compute heatmap values for the current view mode + step
   const computedValues = useMemo(
     () => (record ? computeViewValues(records, stepIndex, "activations") : null),
     [records, stepIndex, record],
   );
 
-  // Compute overlay cell sets (cumulative up to current step)
   const overlaySets = useMemo(
     () => computeOverlaySets(records, stepIndex),
     [records, stepIndex],
   );
 
-
   return (
     <Card size="sm" className="shadow-border border border-border/60 bg-card/90 backdrop-blur-sm">
       <CardHeader className="pb-2">
-        {/* Row 1: title + meta + controls */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <CardTitle className="text-sm ml-1">{t("studio.interpretability.heatmap.title")}</CardTitle>
@@ -1002,7 +963,6 @@ export function NeuronHeatmapSection({
           </div>
         </div>
 
-        {/* Row 2: View mode pill + overlay pills on one line */}
         <div className="flex flex-wrap items-center gap-1.5 mt-2">
           {VIEW_MODES.map((mode) => (
             <ModePill
@@ -1049,7 +1009,6 @@ export function NeuronHeatmapSection({
         )}
       </CardContent>
 
-      {/* Expanded dialog */}
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent className="w-[90vw] max-w-none sm:max-w-none">
           <DialogHeader>
@@ -1063,7 +1022,6 @@ export function NeuronHeatmapSection({
               )}
             </DialogTitle>
           </DialogHeader>
-          {/* View + overlay pills — same as card header row */}
           <div className="flex flex-wrap items-center gap-1.5 mt-1">
             {VIEW_MODES.map((mode) => (
               <ModePill
@@ -1112,7 +1070,6 @@ export function NeuronHeatmapSection({
         </DialogContent>
       </Dialog>
 
-      {/* Info dialog */}
       <InterpretabilityInfoDialog open={infoOpen} onOpenChange={setInfoOpen} />
     </Card>
   );

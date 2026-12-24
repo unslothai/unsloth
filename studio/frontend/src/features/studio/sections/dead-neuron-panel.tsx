@@ -32,7 +32,6 @@ function NeuronHealthTable({ stats }: NeuronHealthTableProps): ReactElement {
     );
   }
 
-  // Scale bars to the max value in the data so differences are visible
   const maxPct = Math.max(...stats.map((s) => Math.max(s.deadPct, s.constantPct)), 1);
 
   return (
@@ -125,7 +124,6 @@ export function DeadNeuronPanel({ isTraining, records, stepIndex, onStepChange }
   const t = useT();
   const [expanded, setExpanded] = useState(false);
 
-  // Only consider records up to the current step so the table stays in sync with the heatmap
   const visibleRecords = records.slice(0, stepIndex + 1);
   const stats = useMemo(() => computeLayerStats(visibleRecords), [visibleRecords]);
 

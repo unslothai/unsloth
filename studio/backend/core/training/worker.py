@@ -6010,7 +6010,6 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 "resuming this run later will read it as unbounded\n"
             )
 
-        # Wire ActivationCaptureCallback for text/VLM models (audio models skipped, off by default)
         if config.get("enable_activation_capture", False) and (
             trainer.is_audio or trainer.is_audio_vlm
         ):
@@ -6078,11 +6077,9 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                         except Exception as _e:
                             logger.warning("DB activation record write failed: %s", _e)
 
-                # Target ~30 replay frames; fall back to every step when total unknown
                 _cfg_max_steps = config.get("max_steps", 0) or 0
                 _act_interval = max(1, _cfg_max_steps // 30) if _cfg_max_steps > 0 else 20
                 _act_config = ActivationCaptureConfig(
-                    # Unused: the Studio subclass writes to the DB, never to output_dir.
                     output_dir = "",
                     capture_interval = _act_interval,
                     # An epoch-sized run has max_steps 0 here; the callback sizes it at train start.

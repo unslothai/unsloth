@@ -5,29 +5,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchActivations, type ActivationData } from "../api/train-api";
 
 type UseActivationDataOptions = {
-  /** Whether training is currently running — drives polling vs. one-shot. */
   isTraining: boolean;
-  /** Identifies the active training job. State resets when this changes. */
   jobId?: string | null;
-  /** Polling interval in ms while training is running. Default: 10 000 ms. */
   pollIntervalMs?: number;
-  /** Optional output directory override passed to the endpoint. */
   outputDir?: string;
 };
 
 type UseActivationDataResult = ActivationData & {
   loading: boolean;
   error: string | null;
-  /** Re-fetch immediately (e.g. when jobId changes). */
   refresh: () => void;
 };
 
 type FetchActivations = typeof fetchActivations;
 
-/**
- * Accumulates incremental activation responses for one job at a time. A response that
- * arrives after reset() belonged to the previous job and is dropped (fetch resolves null).
- */
+// A response that arrives after reset() belonged to the previous job: fetch resolves null.
 export function createActivationAccumulator(fetchFn: FetchActivations = fetchActivations) {
   let generation = 0;
   let lastStep: number | undefined;
@@ -57,7 +49,6 @@ export function createActivationAccumulator(fetchFn: FetchActivations = fetchAct
           records: [...data.records, ...fresh],
         };
       } else if (lastStep === undefined) {
-        // Training started but no captures yet: surface metadata if available.
         data = { ...data, metadata: result.metadata };
       }
       return data;
@@ -85,7 +76,6 @@ export function useActivationData({
     };
   }, []);
 
-  // Reset accumulated state whenever the active job changes.
   useEffect(() => {
     setData(accumulator.reset());
   }, [jobId, accumulator]);
@@ -110,14 +100,12 @@ export function useActivationData({
     }
   }, [jobId, outputDir, accumulator]);
 
-  // Schedule polling while training is active
   useEffect(() => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
 
-    // Always do an initial fetch
     void doFetch();
 
     if (!isTraining) return;

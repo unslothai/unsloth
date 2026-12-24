@@ -368,9 +368,7 @@ export function trainingGpuIndices(
     .filter((i): i is number => typeof i === "number");
 }
 
-// The worker captures activations only on the HF text/vision trainer; audio, embedding
-// and decision runs return before the capture callback is wired, and the GRPO and DPO / ORPO / KTO
-// trainers never attach it.
+// Only the HF text/vision trainer attaches the capture callback.
 export function activationCaptureApplies(
   config: Pick<
     TrainingConfigState,

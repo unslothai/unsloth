@@ -36,7 +36,6 @@ function InterpretabilitySection({
   const { metadata, records, loading } = useActivationData({ isTraining, jobId });
   const [stepIndex, setStepIndex] = useState<number>(0);
 
-  // Keep step index at the latest record after training finishes
   useEffect(() => {
     if (!isTraining) setStepIndex(Math.max(0, records.length - 1));
   }, [records.length, isTraining]);
@@ -52,13 +51,11 @@ function InterpretabilitySection({
     [records.length],
   );
 
-  // During training always show the latest; after training the slider drives it
   const displayIndex = isTraining ? Math.max(0, records.length - 1) : stepIndex;
   const record = records[displayIndex] ?? null;
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Heatmap — full width, horizontal */}
       <NeuronHeatmapSection
         isTraining={isTraining}
         records={records}
@@ -69,7 +66,6 @@ function InterpretabilitySection({
         onStepChange={handleStepChange}
       />
 
-      {/* Trend chart — full width, compact */}
       <div className="h-[calc(280px*var(--ui-space-scale,1))]">
         <NeuronHealthTrend
           records={records}
@@ -78,7 +74,6 @@ function InterpretabilitySection({
         />
       </div>
 
-      {/* Replay controls */}
       {!isTraining && records.length > 1 && (
         <ReplayControls
           stepIndex={stepIndex}
@@ -88,7 +83,6 @@ function InterpretabilitySection({
         />
       )}
 
-      {/* Diagnostics */}
       {records.length > 0 && (
         <DiagnosticsPanel
           records={records}

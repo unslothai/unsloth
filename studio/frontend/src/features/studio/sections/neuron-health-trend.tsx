@@ -47,8 +47,6 @@ export interface NeuronHealthTrendProps {
 const DEAD_COLOR     = "rgb(96,165,250)";   // blue-400
 const CONSTANT_COLOR = "rgb(251,146,60)";   // orange-400
 
-// ── Shared chart body ─────────────────────────────────────────────────────────
-
 interface TrendChartBodyProps {
   trendData: ReturnType<typeof computeTrendData>;
   currentStep: number;
@@ -114,7 +112,6 @@ function TrendChartBody({
           ]}
           labelFormatter={(label: unknown) => t("studio.interpretability.step", { step: String(label) })}
         />
-        {/* Cursor line at current step */}
         <ReferenceLine
           x={currentStep}
           stroke={isDark ? "rgba(255,255,255,0.25)" : "rgba(0,0,0,0.2)"}
@@ -144,8 +141,6 @@ function TrendChartBody({
   );
 }
 
-// ── Legend row ────────────────────────────────────────────────────────────────
-
 function TrendLegend(): ReactElement {
   const t = useT();
   return (
@@ -161,8 +156,6 @@ function TrendLegend(): ReactElement {
     </span>
   );
 }
-
-// ── NeuronHealthTrend ─────────────────────────────────────────────────────────
 
 export function NeuronHealthTrend({
   records,
@@ -221,7 +214,6 @@ export function NeuronHealthTrend({
         </CardContent>
       </Card>
 
-      {/* Expanded dialog */}
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent className="w-[90vw] max-w-none sm:max-w-none">
           <DialogHeader>

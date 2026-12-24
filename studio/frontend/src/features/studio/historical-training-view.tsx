@@ -157,7 +157,6 @@ function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Heatmap — full width, horizontal */}
       <NeuronHeatmapSection
         isTraining={false}
         records={records}
@@ -168,7 +167,6 @@ function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
         onStepChange={handleStepChange}
       />
 
-      {/* Trend chart — full width, compact */}
       <div className="h-[calc(280px*var(--ui-space-scale,1))]">
         <NeuronHealthTrend
           records={records}
@@ -177,7 +175,6 @@ function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
         />
       </div>
 
-      {/* Replay controls */}
       {records.length > 1 && (
         <ReplayControls
           stepIndex={stepIndex}
@@ -187,7 +184,6 @@ function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
         />
       )}
 
-      {/* Diagnostics */}
       {records.length > 0 && (
         <DiagnosticsPanel
           records={records}

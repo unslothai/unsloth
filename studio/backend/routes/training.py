@@ -4513,7 +4513,6 @@ def get_activations(
     The ``output_dir`` parameter is accepted for API compatibility but ignored
     — all activation data is stored in the DB.
     """
-    # Resolve job_id from the query param or from the active training backend.
     _job_id = job_id
     if not _job_id:
         try:

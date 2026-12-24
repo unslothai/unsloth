@@ -33,8 +33,7 @@ def _normalize_dtype(dtype):
 
 
 def _needs_alpaca_format(column_names):
-    # Alpaca-style rows always get the prompt template and EOS, even when the dataset also ships its own
-    # 'text' (tatsu-lab/alpaca); a dataset with only a ready 'text' column is used as is.
+    # tatsu-lab/alpaca ships its own 'text' too, and still needs the prompt template and EOS.
     columns = set(column_names)
     return {"instruction", "input", "output"} <= columns or "text" not in columns
 
@@ -261,7 +260,6 @@ def run(args):
 
     is_mlx = _is_mlx_backend(unsloth)
 
-    # Activation capture setup (optional)
     capture_callback = None
     if args.capture_activations:
         if is_mlx:
@@ -273,7 +271,6 @@ def run(args):
             capture_interval = args.capture_interval,
             max_channels = args.capture_max_channels,
         )
-        # Capture object is created after the model is loaded (see below)
 
     # MLX routes get_peft_model to FastMLXModel, which ignores use_dora (plain LoRA).
     if args.use_dora and is_mlx:
@@ -361,7 +358,6 @@ def run(args):
                 dataset = dataset.map(formatting_prompts_func, batched = True)
         return dataset
 
-    # Attach activation capture now that model exists
     if args.capture_activations and _writes_activation_capture():
         from unsloth.activation_capture import ActivationCapture, ActivationCaptureCallback
 

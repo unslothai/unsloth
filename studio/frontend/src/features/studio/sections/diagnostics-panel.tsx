@@ -16,8 +16,6 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 import { computeLayerStats, computeOverlaySets, DEAD_THRESHOLD } from "./activation-stats";
 
-// ── KaTeX helpers ─────────────────────────────────────────────────────────────
-
 function KatexInline({ latex }: { latex: string }): ReactElement {
   return (
     <span
@@ -38,8 +36,6 @@ function KatexDisplay({ latex }: { latex: string }): ReactElement {
     />
   );
 }
-
-// ── Info dialog (exported so heatmap can reuse it) ────────────────────────────
 
 interface InfoDialogProps {
   open: boolean;
@@ -78,7 +74,6 @@ export function InterpretabilityInfoDialog({ open, onOpenChange }: InfoDialogPro
 
         <div className="flex flex-col gap-6 text-sm mt-2">
 
-          {/* Heatmap */}
           <section className="flex flex-col gap-2">
             <h3 className="font-semibold text-foreground">{t("studio.interpretability.guide.heatmapTitle")}</h3>
             <p className="text-xs text-muted-foreground leading-relaxed">
@@ -93,7 +88,6 @@ export function InterpretabilityInfoDialog({ open, onOpenChange }: InfoDialogPro
             </div>
           </section>
 
-          {/* Overlays */}
           <section className="flex flex-col gap-3">
             <h3 className="font-semibold text-foreground">{t("studio.interpretability.guide.overlaysTitle")}</h3>
             <p className="text-xs text-muted-foreground">
@@ -113,8 +107,6 @@ export function InterpretabilityInfoDialog({ open, onOpenChange }: InfoDialogPro
     </Dialog>
   );
 }
-
-// ── Finding computation ───────────────────────────────────────────────────────
 
 type Severity = "red" | "orange" | "grey";
 type StudioT = ReturnType<typeof useT>;
@@ -141,9 +133,7 @@ function computeFindings(
   const stats = computeLayerStats(slice);
   const overlays = computeOverlaySets(records, stepIndex);
 
-  // ── Onset-dead neurons ────────────────────────────────────────────────────
   if (overlays.onsetDead.size > 0) {
-    // Count per layer
     const layerCounts = new Map<string, number>();
     for (const id of overlays.onsetDead) {
       const [key] = id.split(":");
@@ -153,7 +143,6 @@ function computeFindings(
     const topLayers = sorted.slice(0, 3).map(([k]) => `L${k}`);
     const total = [...layerCounts.values()].reduce((s, v) => s + v, 0);
 
-    // Find first step where onset-dead appeared
     let firstOnsetStep: number | undefined;
     for (let si = 1; si < slice.length; si++) {
       const prev = computeOverlaySets(records, si - 1);
@@ -179,7 +168,6 @@ function computeFindings(
     });
   }
 
-  // ── Dead % spike ──────────────────────────────────────────────────────────
   if (slice.length >= 2) {
     let spikeStep: number | undefined;
     let spikeLayer: string | undefined;
@@ -213,7 +201,6 @@ function computeFindings(
     }
   }
 
-  // ── High dead rate ────────────────────────────────────────────────────────
   const avgDead = stats.length > 0 ? stats.reduce((s, l) => s + l.deadPct, 0) / stats.length : 0;
   if (avgDead > 20) {
     const badLayers = stats.filter((l) => l.deadPct > 30).map((l) => l.layer);
@@ -226,7 +213,6 @@ function computeFindings(
     });
   }
 
-  // ── High constant rate ────────────────────────────────────────────────────
   const avgConst = stats.length > 0 ? stats.reduce((s, l) => s + l.constantPct, 0) / stats.length : 0;
   if (avgConst > 35) {
     const badLayers = stats.filter((l) => l.constantPct > 50).map((l) => l.layer);
@@ -239,7 +225,6 @@ function computeFindings(
     });
   }
 
-  // ── Outlier channels (full coverage only) ─────────────────────────────────
   const outlierLayers = stats.filter((l) => l.outliers > 0);
   if (outlierLayers.length > 0) {
     const count = outlierLayers.reduce((s, l) => s + l.outliers, 0);
@@ -269,7 +254,6 @@ function computeFindings(
     });
   }
 
-  // ── Born-dead neurons (informational) ─────────────────────────────────────
   const bornDead = [...overlays.dead].filter((id) => !overlays.onsetDead.has(id));
   if (bornDead.length > 0 && !findings.some((f) => f.id === "onset_dead")) {
     const layerCounts = new Map<string, number>();
@@ -295,7 +279,6 @@ function computeFindings(
     });
   }
 
-  // ── Capture settings suggestions ─────────────────────────────────────────
   if (metadata && !metadata.capture_gradients) {
     findings.push({
       id: "no_gradients",
@@ -313,20 +296,15 @@ function computeFindings(
     });
   }
 
-  // Sort: red → orange → grey, cap at 8
   const order: Record<Severity, number> = { red: 0, orange: 1, grey: 2 };
   return findings.sort((a, b) => order[a.severity] - order[b.severity]).slice(0, 8);
 }
-
-// ── Severity styles ───────────────────────────────────────────────────────────
 
 const SEVERITY_STYLES: Record<Severity, { bar: string; dot: string; title: string }> = {
   red:    { bar: "bg-red-500",    dot: "bg-red-500",    title: "text-red-500" },
   orange: { bar: "bg-amber-500",  dot: "bg-amber-500",  title: "text-amber-500" },
   grey:   { bar: "bg-border",     dot: "bg-muted-foreground/40", title: "text-muted-foreground" },
 };
-
-// ── DiagnosticsPanel ──────────────────────────────────────────────────────────
 
 export interface DiagnosticsPanelProps {
   records: ActivationRecord[];
@@ -393,7 +371,6 @@ export function DiagnosticsPanel({
                         : "cursor-default",
                     )}
                   >
-                    {/* Severity bar */}
                     <div className={cn("mt-0.5 h-full w-0.5 rounded-full shrink-0 self-stretch min-h-[calc(1rem*var(--ui-space-scale,1))]", styles.bar)} />
 
                     <div className="flex flex-col gap-0.5 min-w-0 flex-1">

@@ -1972,7 +1972,6 @@ class TrainingBackend:
         self._pump_running = False
 
         config = _build_training_worker_config(kwargs)
-        # Activation capture files its records under the run.
         config["job_id"] = job_id
         if batch_members:
             # The multi-LoRA trainer has no capture hooks.

@@ -416,8 +416,6 @@ export async function streamTrainingProgress(options: {
 
 export { isAbortError };
 
-// ── Activation data ──────────────────────────────────────────────────────────
-
 // Counts over every hidden channel of one layer, cumulative from the run's first capture.
 export type ActivationLayerCoverage = {
   channels: number;
