@@ -34,7 +34,7 @@ test("every surface has one bar height with the same space above and below its c
   for (const [surface, source] of Object.entries(SURFACES)) {
     const header = px(source, "--studio-chat-header-height");
     const control = px(source, "--studio-chat-control-height");
-    assert.equal(header, 48, surface);
+    assert.equal(header, 44, surface);
     assert.equal(control, 30, surface);
     assert.equal(px(source, "--studio-chat-header-padding-top"), (header - control) / 2, surface);
   }

@@ -472,10 +472,10 @@
 	--container-7xl: calc(80rem * var(--ui-space-scale, 1));
 
 	/* The web shell sets no chrome vars; desktop shells override these in app/provider.tsx. */
-	--studio-chat-header-height: calc(48px * var(--ui-space-scale, 1));
+	--studio-chat-header-height: calc(44px * var(--ui-space-scale, 1));
 	--studio-chat-control-height: calc(30px * var(--ui-space-scale, 1));
 	/* (header - control) / 2: the bar has the same space above and below its controls. */
-	--studio-chat-header-padding-top: calc(9px * var(--ui-space-scale, 1));
+	--studio-chat-header-padding-top: calc(7px * var(--ui-space-scale, 1));
 	/* From the window's right edge to the bar's last control, whichever panel is open. */
 	--studio-top-bar-end: calc(10px + 2px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
