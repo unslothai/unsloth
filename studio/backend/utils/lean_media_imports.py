@@ -118,8 +118,9 @@ class _LeanFinder(importlib.abc.MetaPathFinder):
         path: Any = None,
         target: Any = None,
     ) -> Any:
-        if _rules(fullname) is None:
-            return None
+        rules = _rules(fullname)
+        if rules is None or not any(_installed(name.partition(".")[0]) for name in rules):
+            return None  # nothing to defer: unsloth/_windows_without_scipy.py stands in for what is missing
         spec = importlib.machinery.PathFinder.find_spec(fullname, path, target)
         if spec is None or type(spec.loader) is not importlib.machinery.SourceFileLoader:
             return None
