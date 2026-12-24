@@ -144,3 +144,49 @@ def test_every_kind_of_card_is_asked(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", cards.__getitem__)
     off._load_compiler()
     assert asked == [89, 120]
+
+
+@pytest.mark.parametrize(
+    "enforced, version, stays_off",
+    [
+        (True, "3.6.0.post26", True),
+        (True, "3.7.0.post26", False),
+        (True, "3.10.0", False),
+        (True, None, False),
+        (False, "3.6.0.post26", False),
+    ],
+)
+def test_triton_that_compiles_per_kernel_is_off_under_smart_app_control(
+    monkeypatch, enforced, version, stays_off
+):
+    from unsloth import import_fixes
+
+    def installed(name):
+        assert name == "triton-windows"
+        if version is None:
+            raise off.importlib.metadata.PackageNotFoundError(name)
+        return version
+
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: enforced)
+    monkeypatch.setattr(off.importlib.metadata, "version", installed)
+    assert bool(off._too_old_for_smart_app_control()) is stays_off
+
+
+def test_such_a_triton_is_not_loaded_at_all(monkeypatch):
+    said = []
+    monkeypatch.setattr(
+        off, "logger", types.SimpleNamespace(warning = lambda *a: said.append(a[0] % a[1:]))
+    )
+    monkeypatch.setattr(off, "IS_OFF", False)
+    monkeypatch.setitem(off._DRIVER, "ready", True)
+    monkeypatch.setattr(off, "_real_card", lambda: True)
+    monkeypatch.setattr(off, "_too_old_for_smart_app_control", lambda: "Triton 3.6 is too old.")
+    monkeypatch.setattr(
+        off, "_driver_ready", lambda: pytest.fail("that compiles the first library")
+    )
+    monkeypatch.setattr(off, "atexit", types.SimpleNamespace(register = lambda *_: None))
+    monkeypatch.setattr(off, "os", types.SimpleNamespace(environ = {}))
+    modules = {k: v for k, v in sys.modules.items() if k != "torch._dynamo"}
+    monkeypatch.setattr(off, "sys", types.SimpleNamespace(platform = "win32", modules = modules))
+    assert off.switch_off() and modules["triton"] is None and off._DRIVER["ready"] is False
+    assert len(said) == 1 and "Triton 3.6 is too old." in said[0]
