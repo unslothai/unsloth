@@ -24,6 +24,7 @@ import sys
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -366,12 +367,29 @@ def _worker_pids(pid: int, extra = ()) -> list[int]:
 _sandbox_check = None
 
 
-def _seatbelt_members(workdir: Optional[str]) -> list[int]:
+def _with_worker_mark(confinement, workdir: str):
+    """On macOS an account's profile is the same for every tool it runs. Refusing this worker its
+    own heartbeat file is what tells its processes from the account's others."""
+    if confinement.mechanism != "sandbox-exec":
+        return confinement
+    from core.inference.tool_confinement import _sbpl
+
+    *command, profile = confinement.wrapper
+    alive = _sbpl(os.path.join(workdir, "alive"))
+    profile += f"(deny file-write* (literal {alive}))\n"
+    return replace(confinement, wrapper = (*command, profile))
+
+
+def _seatbelt_members(workdir: Optional[str], refused: Optional[str] = None) -> list[int]:
     """Every process in this worker's Seatbelt sandbox, including one a reward moved out of the
     worker's group and tree (setsid, then fork): sandboxed, may write the worker's folder, may
-    not write the temp folder holding it. Seatbelt has no rule that refuses setsid."""
+    not write ``refused`` (the temp folder holding it by default). Seatbelt has no rule that
+    refuses setsid."""
     global _sandbox_check
     if sys.platform != "darwin" or not workdir:
+        return []
+    refused = refused or os.path.dirname(workdir)
+    if not os.path.exists(refused):  # refused to everyone, so it would match other sandboxes
         return []
     try:
         import ctypes
@@ -386,7 +404,7 @@ def _seatbelt_members(workdir: Optional[str]) -> list[int]:
         pids = psutil.pids()
     except Exception:  # noqa: BLE001 - the tracked pids still apply
         return []
-    own, parent = (ctypes.c_char_p(p.encode()) for p in (workdir, os.path.dirname(workdir)))
+    own, denied = (ctypes.c_char_p(p.encode()) for p in (workdir, refused))
 
     def writable(pid, path):
         return _sandbox_check(pid, b"file-write-data", 1, path) == 0
@@ -398,7 +416,7 @@ def _seatbelt_members(workdir: Optional[str]) -> list[int]:
         if p != me
         and _sandbox_check(p, None, 0) == 1
         and writable(p, own)
-        and not writable(p, parent)
+        and not writable(p, denied)
     ]
 
 
@@ -483,7 +501,7 @@ def _confined_workdir_root() -> str:
 
     root = tmp_root()
     ensure_dir(root)
-    return str(root)
+    return os.path.realpath(root)  # Seatbelt matches canonical paths
 
 
 def _sweep_orphan_workdirs(root: Optional[str] = None) -> None:
@@ -638,6 +656,7 @@ class RewardWorker:
                 )
             )
             if confinement is not None:
+                confinement = _with_worker_mark(confinement, self._workdir)
                 self._prepared.argv = tuple(confinement.wrap(list(self._prepared.argv)))
                 self._prepared.backend = confinement.mechanism
             popen_kwargs: dict[str, Any] = {
@@ -715,8 +734,10 @@ class RewardWorker:
             else:
                 self._seen.pop(pid, None)
         prepared = self._prepared
-        if prepared is not None and prepared.backend == "macos-seatbelt":
-            for pid in _seatbelt_members(self._workdir):
+        if prepared is not None and prepared.backend in _worker_io.SEATBELT_BACKENDS:
+            managed = prepared.backend == "sandbox-exec" and self._workdir
+            refused = os.path.join(self._workdir, "alive") if managed else None
+            for pid in _seatbelt_members(self._workdir, refused):
                 try:
                     if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
                         live.append(pid)
@@ -852,7 +873,7 @@ class RewardWorker:
         # The reward can write this file itself: bound the read and keep a bad one its own error.
         try:
             return _worker_io.take(path, limit = _REPLY_LIMIT_BYTES)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             try:
                 os.remove(path)
             except OSError:

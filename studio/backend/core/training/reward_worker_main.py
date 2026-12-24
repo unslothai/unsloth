@@ -343,12 +343,14 @@ def _cap_own_memory(limit_bytes, kernel32 = None):
 
 
 _SANDBOX = None
+# The owner's Seatbelt sandbox, and a managed account's confinement on macOS.
+SEATBELT_BACKENDS = ("macos-seatbelt", "sandbox-exec")
 
 
 def _kill_sandbox_members():
     # Seatbelt lets a sandboxed process signal only its own sandbox and kill(-1) skips the caller,
     # so this reaches exactly the processes a reward moved out of the worker's group.
-    if _SANDBOX != "macos-seatbelt" or sys.platform != "darwin":
+    if _SANDBOX not in SEATBELT_BACKENDS or sys.platform != "darwin":
         return
     try:
         import ctypes
