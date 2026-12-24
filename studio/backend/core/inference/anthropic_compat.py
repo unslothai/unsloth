@@ -5,21 +5,32 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import re
+import sys
+import threading
 import uuid
+from collections import OrderedDict
 from typing import Any, Optional, Union
 
+from core.inference.stray_think_close import StrayThinkClose
+from core.inference.stream_errors import stopping_word_from_chunk
 from core.inference.tool_loop_controller import is_tool_error
 
 
-def openai_finish_to_anthropic_stop(finish_reason, had_tool_calls = False) -> str:
+def openai_finish_to_anthropic_stop(
+    finish_reason,
+    had_tool_calls = False,
+    stop_sequence = None,
+) -> str:
     """Maps finish_reason to stop_reason: length to max_tokens (truncation wins over tool use), tool_calls to tool_use, stop_sequence kept, else end_turn"""
     if finish_reason == "length":
         return "max_tokens"
     if finish_reason == "tool_calls" or had_tool_calls:
         return "tool_use"
-    if finish_reason == "stop_sequence":
+    if finish_reason == "stop_sequence" or stop_sequence:
         return "stop_sequence"
     # "stop", None, and any unknown value collapse to end_turn.
     return "end_turn"
@@ -94,6 +105,72 @@ def _anthropic_block_texts(content: Any) -> list[str]:
     return texts
 
 
+# Keyed by the str's cached salted hash (sha256 when PYTHONHASHSEED pins it) so the base64 is not pinned.
+_PDF_TEXTS: OrderedDict[Any, str] = OrderedDict()
+_PDF_TEXTS_LOCK = threading.Lock()
+_PDF_TEXTS_MAX = 256
+# Pinned on the request's own source dict so eviction between warm-up and conversion can't force an on-loop parse.
+_PDF_TEXT_KEY = "_unsloth_pdf_text"
+
+
+def _pdf_document_text(data: str) -> str:
+    key = (
+        (hash(data), len(data))
+        if sys.flags.hash_randomization
+        else hashlib.sha256(data.encode("ascii", "replace")).digest()
+    )
+    with _PDF_TEXTS_LOCK:
+        if key in _PDF_TEXTS:
+            _PDF_TEXTS.move_to_end(key)
+            return _PDF_TEXTS[key]
+    from core.inference.tools import _extract_pdf_text
+
+    try:
+        text = _extract_pdf_text(base64.b64decode(data))
+    except Exception:
+        text = ""
+    with _PDF_TEXTS_LOCK:
+        _PDF_TEXTS[key] = text
+        while len(_PDF_TEXTS) > _PDF_TEXTS_MAX:
+            _PDF_TEXTS.popitem(last = False)
+    return text
+
+
+def _field(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _is_pdf_document(block: Any) -> bool:
+    source = _field(block, "source")
+    return (
+        _field(block, "type") == "document"
+        and isinstance(source, dict)
+        and source.get("type") == "base64"
+        and source.get("media_type") == "application/pdf"
+        and isinstance(source.get("data"), str)
+    )
+
+
+def warm_anthropic_pdf_documents(messages: list) -> None:
+    """Parse PDF documents ahead of conversion, which runs on the event loop and would wait on MUPDF_LOCK."""
+    for message in messages:
+        content = _field(message, "content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            btype = _field(block, "type")
+            if btype == "tool_result" and isinstance(nested := _field(block, "content"), list):
+                items = nested
+            elif btype == "document":
+                items = (block,)
+            else:
+                continue
+            for item in items:
+                if _is_pdf_document(item):
+                    source = _field(item, "source")
+                    source[_PDF_TEXT_KEY] = _pdf_document_text(source["data"])
+
+
 def anthropic_reference_block_text(block: dict) -> str:
     btype = block.get("type")
     source = block.get("source")
@@ -107,6 +184,11 @@ def anthropic_reference_block_text(block: dict) -> str:
             body = [source["data"]]
         elif stype == "content":
             body = _anthropic_block_texts(source.get("content"))
+        elif _is_pdf_document(block):
+            text = source.get(_PDF_TEXT_KEY)
+            if not isinstance(text, str):
+                text = _pdf_document_text(source["data"])
+            body = [text or DOCUMENT_OMITTED]
         else:
             body = [DOCUMENT_OMITTED]
     else:
@@ -153,6 +235,7 @@ def anthropic_messages_to_openai(
     system: Optional[Union[str, list]] = None,
     preserve_thinking: bool = False,
     tool_result_images: bool = True,
+    tools: Optional[list] = None,
 ) -> list[dict]:
     """Convert Anthropic messages + system to OpenAI-format message dicts.
 
@@ -170,6 +253,7 @@ def anthropic_messages_to_openai(
     carries only ciphertext and is always dropped.
     """
     result: list[dict] = []
+    client_tool_names: Optional[set[str]] = None
 
     if system:
         if isinstance(system, str):
@@ -311,6 +395,20 @@ def anthropic_messages_to_openai(
                                 parts.append({"type": "text", "text": item["text"]})
                             elif reference := anthropic_reference_block_text(item):
                                 parts.append({"type": "text", "text": reference})
+                            elif item.get("type") == "tool_reference" and not b.get("is_error"):
+                                if client_tool_names is None:
+                                    client_tool_names = {
+                                        tool["function"]["name"]
+                                        for tool in anthropic_tools_to_openai(tools or [])
+                                    }
+                                name = item.get("tool_name")
+                                if isinstance(name, str) and name in client_tool_names:
+                                    parts.append(
+                                        {
+                                            "type": "text",
+                                            "text": f"Tool loaded: {name}. Its schema is available in the tools list.",
+                                        }
+                                    )
                             elif item.get("type") == "image":
                                 if not tool_result_images:
                                     parts.append(
@@ -335,8 +433,17 @@ def anthropic_messages_to_openai(
                         }
                     )
 
-            for tr in tool_results:
-                result.append(tr)
+            # Anthropic pairs results by id, ID-less local templates by position: restore call order.
+            if len(tool_results) > 1 and result and result[-1].get("role") == "assistant":
+                calls = result[-1].get("tool_calls") or []
+                by_id = {item["tool_call_id"]: item for item in tool_results}
+                call_ids = [call["id"] for call in calls]
+                if (
+                    len(call_ids) == len(by_id) == len(tool_results)
+                    and set(call_ids) == by_id.keys()
+                ):
+                    tool_results = [by_id[call_id] for call_id in call_ids]
+            result.extend(tool_results)
 
             if has_image:
                 result.append({"role": "user", "content": user_parts})
@@ -653,6 +760,7 @@ class AnthropicStreamEmitter:
         self._active_wrap: Optional[dict] = None
         self._wrap_chars: int = 0
         self._close_skip: int = 0
+        self._stray_close = StrayThinkClose()
         self._usage: dict = {}
 
     def start(
@@ -703,6 +811,10 @@ class AnthropicStreamEmitter:
         elif etype == "status" and not event.get("text"):
             # A new cumulative segment can start without a tool_end (a rejected call).
             self._prev_text = ""
+            if event.get("new_pass"):
+                self._reset_turn()
+                if self._text_block_open or self._thinking_block_open:
+                    return [self._close_block()]
             return []
         return []
 
@@ -719,6 +831,8 @@ class AnthropicStreamEmitter:
                 events.extend(self._emit_thinking_delta(held))
             else:
                 events.extend(self._emit_text_delta(held))
+        if held := self._stray_close.flush():
+            events.extend(self._emit_text_delta(held))
         if (
             self._text_block_open
             or self._thinking_block_open
@@ -735,7 +849,7 @@ class AnthropicStreamEmitter:
                     "type": "message_delta",
                     "delta": {
                         "stop_reason": stop_reason,
-                        "stop_sequence": stop_sequence,
+                        "stop_sequence": stop_sequence if stop_reason == "stop_sequence" else None,
                     },
                     "usage": _message_delta_usage(self._usage),
                 },
@@ -769,7 +883,8 @@ class AnthropicStreamEmitter:
         while data:
             if self._route_mode == "text":
                 if self._think_consumed or self._turn_has_text:
-                    events.extend(self._emit_text_delta(data))
+                    if data := self._stray_close.feed(data):
+                        events.extend(self._emit_text_delta(data))
                     break
                 open_tag = "<think>"
                 i = data.find(open_tag)
@@ -815,6 +930,7 @@ class AnthropicStreamEmitter:
                     if self._close_skip == 0:
                         self._route_mode = "text"
                         self._think_consumed = True
+                        self._stray_close.arm()
                         self._active_wrap = None
                     continue
                 if self._active_wrap is not None:
@@ -842,6 +958,7 @@ class AnthropicStreamEmitter:
                 data = data[i + len(close_tag) :]
                 self._route_mode = "text"
                 self._think_consumed = True
+                self._stray_close.arm()
         return events
 
     def _emit_text_delta(self, text: str) -> list[str]:
@@ -903,6 +1020,8 @@ class AnthropicStreamEmitter:
                 events.extend(self._emit_thinking_delta(held))
             else:
                 events.extend(self._emit_text_delta(held))
+        if held := self._stray_close.flush():
+            events.extend(self._emit_text_delta(held))
         if self._text_block_open or self._thinking_block_open:
             events.append(self._close_block())
         # Defensive: close a stale open tool_use block before starting another.
@@ -999,6 +1118,10 @@ class AnthropicStreamEmitter:
                     },
                 )
             )
+        self._reset_turn()
+        return events
+
+    def _reset_turn(self) -> None:
         # Reset per synthesis turn: a new turn may legitimately open with its own leading <think> block
         self._prev_text = ""
         self._tag_buf = ""
@@ -1009,7 +1132,7 @@ class AnthropicStreamEmitter:
         self._active_wrap = None
         self._wrap_chars = 0
         self._close_skip = 0
-        return events
+        self._stray_close = StrayThinkClose()
 
     def _alloc_block_index(self) -> None:
         if self._block_index_used:
@@ -1070,9 +1193,10 @@ class AnthropicPassthroughEmitter:
         # With thinking off, llama-server can still shunt a literal think tag into reasoning_content; rebuild it as visible text, not a thinking block
         self._reasoning_as_thinking = reasoning_as_thinking
         self._reasoning_text_open = False
+        self._stray_close = StrayThinkClose()
         self.block_index: int = -1
         self._current_block_type: Optional[str] = None
-        self._tool_call_states: dict = {}  # delta index -> {block_index, id, name}
+        self._tool_call_states: dict = {}
         self._usage: dict = {}
         self._stop_reason: str = "end_turn"
         self._stop_sequence: Optional[str] = None
@@ -1133,6 +1257,8 @@ class AnthropicPassthroughEmitter:
         usage = chunk.get("usage")
         if usage:
             self._usage = usage
+        if "__verbose" in chunk:
+            self._stop_sequence = stopping_word_from_chunk(chunk)
 
         choices = chunk.get("choices") or []
         if not choices:
@@ -1150,6 +1276,7 @@ class AnthropicPassthroughEmitter:
                 self._reasoning_text_open = True
                 events.extend(self._emit_text_delta(prefix + reasoning))
             else:
+                events.extend(self._emit_content(self._stray_close.flush()))
                 if self._current_block_type != "thinking":
                     if self._current_block_type is not None:
                         events.append(self._close_current_block())
@@ -1164,6 +1291,7 @@ class AnthropicPassthroughEmitter:
                         },
                     )
                 )
+                self._stray_close.arm()
         # Not elif: one chunk can carry the last reasoning AND content, and the closing tag goes between.
         if self._reasoning_text_open and (
             delta.get("content") or delta.get("tool_calls") or finish_reason
@@ -1171,22 +1299,17 @@ class AnthropicPassthroughEmitter:
             self._reasoning_text_open = False
             events.extend(self._emit_text_delta("</think>"))
 
+        content = self._stray_close.feed(delta.get("content") or "")
+        if delta.get("tool_calls") or finish_reason:
+            content += self._stray_close.flush()
+
         # Structured tool calls win over healing: flush held text that preceded the call, then relay verbatim
         if delta.get("tool_calls") and self._healer is not None and not self._healer.dormant:
             for kind, value in self._healer.structured_tool_call_seen():
                 if kind == "text" and value:
                     events.extend(self._emit_text_delta(value))
 
-        content = delta.get("content")
-        if content and self._healer is not None and not self._healer.dormant:
-            # Healer output: held or promoted spans become synthetic tool_use blocks; the rest streams as text
-            for kind, value in self._healer.feed(content):
-                if kind == "text":
-                    events.extend(self._emit_text_delta(value))
-                else:
-                    events.extend(self._emit_healed_tool_use(value))
-        elif content:
-            events.extend(self._emit_text_delta(content))
+        events.extend(self._emit_content(content))
 
         tool_calls = delta.get("tool_calls") or []
         for tc in tool_calls:
@@ -1208,8 +1331,7 @@ class AnthropicPassthroughEmitter:
                 self._current_block_type = "tool_use"
                 self._tool_call_states[tc_idx] = {
                     "block_index": self.block_index,
-                    "id": tc_id,
-                    "name": tc_name,
+                    "argument_parts": [],
                 }
                 events.append(
                     build_anthropic_sse_event(
@@ -1229,12 +1351,14 @@ class AnthropicPassthroughEmitter:
 
             args_delta = fn.get("arguments", "")
             if args_delta:
+                state = self._tool_call_states[tc_idx]
+                state["argument_parts"].append(args_delta)
                 events.append(
                     build_anthropic_sse_event(
                         "content_block_delta",
                         {
                             "type": "content_block_delta",
-                            "index": self._tool_call_states[tc_idx]["block_index"],
+                            "index": state["block_index"],
                             "delta": {
                                 "type": "input_json_delta",
                                 "partial_json": args_delta,
@@ -1244,15 +1368,30 @@ class AnthropicPassthroughEmitter:
                 )
 
         if finish_reason:
-            self._stop_reason = openai_finish_to_anthropic_stop(finish_reason)
+            had_tool_calls = finish_reason == "stop" and self._has_complete_tool_calls()
+            self._stop_reason = openai_finish_to_anthropic_stop(
+                finish_reason, had_tool_calls, stop_sequence = self._stop_sequence
+            )
 
         return events
+
+    def _has_complete_tool_calls(self) -> bool:
+        if not self._tool_call_states:
+            return False
+        try:
+            return all(
+                isinstance(json.loads("".join(state["argument_parts"])), dict)
+                for state in self._tool_call_states.values()
+            )
+        except (ValueError, RecursionError):
+            return False
 
     def finish(self) -> list[str]:
         events: list[str] = []
         if self._reasoning_text_open:
             self._reasoning_text_open = False
             events.extend(self._emit_text_delta("</think>"))
+        events.extend(self._emit_content(self._stray_close.flush()))
         if self._healer is not None:
             # Last-chance heal of any held residue (e.g. an unclosed tool block).
             for kind, value in self._healer.finalize(promote = self._stop_reason != "max_tokens"):
@@ -1272,7 +1411,9 @@ class AnthropicPassthroughEmitter:
                     "type": "message_delta",
                     "delta": {
                         "stop_reason": self._stop_reason,
-                        "stop_sequence": self._stop_sequence,
+                        "stop_sequence": (
+                            self._stop_sequence if self._stop_reason == "stop_sequence" else None
+                        ),
                     },
                     "usage": _message_delta_usage(self._usage),
                 },
@@ -1284,6 +1425,20 @@ class AnthropicPassthroughEmitter:
                 {"type": "message_stop"},
             )
         )
+        return events
+
+    def _emit_content(self, content: str) -> list[str]:
+        if not content:
+            return []
+        if self._healer is None or self._healer.dormant:
+            return self._emit_text_delta(content)
+        # Healer output: held or promoted spans become synthetic tool_use blocks; the rest streams as text
+        events: list[str] = []
+        for kind, value in self._healer.feed(content):
+            if kind == "text":
+                events.extend(self._emit_text_delta(value))
+            else:
+                events.extend(self._emit_healed_tool_use(value))
         return events
 
     def _emit_text_delta(self, content: str) -> list[str]:

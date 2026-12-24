@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { InfoHint } from "@/components/ui/info-hint";
 import { usePlatformStore } from "@/config/env";
+import { translate, useT } from "@/i18n";
 // eslint-disable-next-line no-restricted-imports -- leaf import; the UI barrels would cycle.
 import { AdvancedGpuSlider } from "@/features/model-picker/components/advanced-gpu-slider";
 // eslint-disable-next-line no-restricted-imports -- Pure conversions; avoid the model-picker UI barrel.
@@ -28,7 +30,9 @@ import {
 export function VramBudgetControl({
   modelLoading = false,
   image = false,
-}: { modelLoading?: boolean; image?: boolean }) {
+  showMoeReserve = false,
+}: { modelLoading?: boolean; image?: boolean; showMoeReserve?: boolean }) {
+  const t = useT();
   // macOS sizes Metal from _APPLE_UNIFIED_MEMORY_FRACTION and ignores this budget.
   const isMac = usePlatformStore((s) => s.deviceType === "mac");
   const [settings, setSettings] = useState<VramBudgetSettings | null>(null);
@@ -102,7 +106,7 @@ export function VramBudgetControl({
       }
       flushVramBudgetSave()?.catch((error: unknown) => {
         toast.error(
-          error instanceof Error ? error.message : "Failed to save VRAM budget",
+          error instanceof Error ? error.message : translate("modelConfigPage.vramBudget.saveFailed"),
         );
       });
     },
@@ -115,6 +119,12 @@ export function VramBudgetControl({
 
   const defaultPercent = vramFractionToPercent(settings.defaultFraction);
   const shownPercent = draftPercent ?? percent;
+  const windowsMoeNote =
+    showMoeReserve && settings.moeReserveMib
+      ? t("modelConfigPage.vramBudget.infoWindowsMoe", {
+          size: Math.round(settings.moeReserveMib / 102.4) / 10,
+        })
+      : null;
   // Stored beats UNSLOTH_VRAM_FRACTION, so once the slider has been touched there is otherwise
   // no way back to inheriting it. Clearing is what the null the API accepts is for.
   const resetBudget = () => {
@@ -133,7 +143,7 @@ export function VramBudgetControl({
         toast.error(
           error instanceof Error
             ? error.message
-            : "Failed to reset VRAM budget",
+            : t("modelConfigPage.vramBudget.resetFailed"),
         );
       });
   };
@@ -154,7 +164,7 @@ export function VramBudgetControl({
           toast.error(
             error instanceof Error
               ? error.message
-              : "Failed to save VRAM budget",
+              : t("modelConfigPage.vramBudget.saveFailed"),
           );
         });
     }, 400);
@@ -163,7 +173,7 @@ export function VramBudgetControl({
   return (
     <div className="space-y-1">
       <AdvancedGpuSlider
-        label="VRAM Budget"
+        label={t("modelConfigPage.vramBudget.label")}
         value={percent}
         min={vramFractionToPercent(settings.minFraction)}
         max={vramFractionToPercent(settings.maxFraction)}
@@ -174,22 +184,15 @@ export function VramBudgetControl({
         disabled={locked || modelLoading}
         info={
           <div className="flex flex-col gap-1.5">
-            <div>
-              Shared across models. Changes apply on the next model load.
-              Default {defaultPercent}%.
-            </div>
-            <div>
-              Sets how much GPU memory Unsloth may use. Each engine also
-              reserves memory for running the model, so 100% does not guarantee
-              full GPU residency.
-            </div>
+            <div>{t("modelConfigPage.vramBudget.infoShared", { percent: defaultPercent })}</div>
+            <div>{t("modelConfigPage.vramBudget.infoGpu")}</div>
+            {windowsMoeNote && <div>{windowsMoeNote}</div>}
           </div>
         }
       />
       {image && (
         <p className="text-ui-11 text-muted-foreground">
-          Shared across models. Applies on the next load or Reapply. Image
-          models keep additional memory headroom.
+          {t("modelConfigPage.vramBudget.imageNote")}
         </p>
       )}
       {shownPercent !== defaultPercent && (
@@ -198,14 +201,17 @@ export function VramBudgetControl({
           className="flex items-center gap-1 text-ui-11 text-muted-foreground"
         >
           {shownPercent > defaultPercent
-            ? "Above default: may run out of memory."
-            : "Below default: may run slower."}
+            ? t("modelConfigPage.vramBudget.above")
+            : t("modelConfigPage.vramBudget.below")}
           <InfoHint>
             {shownPercent > defaultPercent
-              ? "Above the default leaves less headroom and may cause an out-of-memory error."
-              : "Below the default leaves more memory free, but may offload more of the model to CPU and slow generation."}
+              ? t("modelConfigPage.vramBudget.aboveDetail")
+              : t("modelConfigPage.vramBudget.belowDetail")}
           </InfoHint>
         </p>
+      )}
+      {windowsMoeNote && shownPercent > defaultPercent && (
+        <p className="text-ui-11 text-muted-foreground">{windowsMoeNote}</p>
       )}
       {settings.isStored && (
         <button
@@ -214,13 +220,12 @@ export function VramBudgetControl({
           onClick={resetBudget}
           className="text-ui-11 text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
-          Reset to the server default
+          {t("modelConfigPage.vramBudget.resetToServerDefault")}
         </button>
       )}
       {settings.reloadRequired && (
         <p className="text-ui-11 text-muted-foreground">
-          The loaded model was sized with a different budget. Reload it to apply
-          this one.
+          {t("modelConfigPage.vramBudget.reloadRequired")}
         </p>
       )}
     </div>

@@ -32,12 +32,20 @@ function params(overrides: Record<string, unknown>) {
   >[0];
 }
 
-async function ggufRequest(overrides: Record<string, unknown>) {
+type Body = Record<string, unknown>;
+
+async function runRequest(overrides: Record<string, unknown>) {
   stub.resetStub();
   await useExportRuntimeStore.getState().runExport(params(overrides));
-  const call = stub.calls.find((entry) => entry.name === "exportGGUF");
-  assert.ok(call, "no GGUF export request was made");
-  return call.args[0] as Record<string, unknown>;
+  const call = stub.calls.find((entry) => entry.name === "startExportRun");
+  assert.ok(call, "no export run was started");
+  return call.args[0] as { load: Body; gguf: Body | null; lora: Body | null };
+}
+
+async function ggufRequest(overrides: Record<string, unknown>) {
+  const { gguf } = await runRequest(overrides);
+  assert.ok(gguf, "the run carries no GGUF export");
+  return gguf;
 }
 
 test("a local imatrix export falls back to the load token", async () => {
@@ -78,25 +86,25 @@ test("no token anywhere sends null rather than undefined", async () => {
 test("the fallback matches the LoRA request, which already had it", async () => {
   const gguf = await ggufRequest({ useImatrix: true, loadToken: "hf_load", token: undefined });
 
-  stub.resetStub();
-  await useExportRuntimeStore.getState().runExport(
-    params({ exportMethod: "lora", loadToken: "hf_load", token: undefined }),
-  );
-  const lora = stub.calls.find((entry) => entry.name === "exportLoRA");
-  assert.ok(lora, "no LoRA export request was made");
+  const { lora } = await runRequest({
+    exportMethod: "lora",
+    loadToken: "hf_load",
+    token: undefined,
+  });
+  assert.ok(lora, "the run carries no LoRA export");
 
-  assert.equal(gguf.hf_token, (lora.args[0] as Record<string, unknown>).hf_token);
+  assert.equal(gguf.hf_token, lora.hf_token);
 });
 
 test("the load phase keeps using the load token on its own", async () => {
-  stub.resetStub();
-  await useExportRuntimeStore.getState().runExport(
-    params({ useImatrix: true, loadToken: "hf_load", token: "hf_upload", destination: "hub",
-             repoId: "org/model" }),
-  );
-  const load = stub.calls.find((entry) => entry.name === "loadCheckpoint");
-  assert.ok(load, "no load request was made");
-  assert.equal((load.args[0] as Record<string, unknown>).hf_token, "hf_load");
+  const { load } = await runRequest({
+    useImatrix: true,
+    loadToken: "hf_load",
+    token: "hf_upload",
+    destination: "hub",
+    repoId: "org/model",
+  });
+  assert.equal(load.hf_token, "hf_load");
 });
 
 test("a local model forwards its trimmed custom imatrix path", async () => {
@@ -146,19 +154,13 @@ test("disabling imatrix excludes a previously entered path", async () => {
 });
 
 test("a checkpoint load forwards the remote-code approval", async () => {
-  stub.resetStub();
-  await useExportRuntimeStore.getState().runExport(
-    params({
-      sourceMode: "checkpoint",
-      checkpointPath: "/studio/outputs/k2-horizon/checkpoint-60",
-      source: "checkpoint-60",
-      trustRemoteCode: true,
-      approvedRemoteCodeFingerprint: "fp123",
-    }),
-  );
-  const load = stub.calls.find((entry) => entry.name === "loadCheckpoint");
-  assert.ok(load, "no load request was made");
-  const body = load.args[0] as Record<string, unknown>;
+  const { load: body } = await runRequest({
+    sourceMode: "checkpoint",
+    checkpointPath: "/studio/outputs/k2-horizon/checkpoint-60",
+    source: "checkpoint-60",
+    trustRemoteCode: true,
+    approvedRemoteCodeFingerprint: "fp123",
+  });
   assert.equal(body.checkpoint_path, "/studio/outputs/k2-horizon/checkpoint-60");
   assert.equal(body.trust_remote_code, true);
   assert.equal(body.approved_remote_code_fingerprint, "fp123");

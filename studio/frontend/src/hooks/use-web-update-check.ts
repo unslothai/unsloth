@@ -34,6 +34,7 @@ export type WebUpdateInstallSource =
   | "local_path"
   | "vcs"
   | "local_repo"
+  | "docker"
   | "unknown";
 
 export interface WebUpdateStatus {

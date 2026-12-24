@@ -2,8 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth/api";
+import { type TranslationKey, translate } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactHaystackHasTerms,
+} from "@/lib/search-match";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
+import type { NpuCompat } from "./compat";
 import { npuSearchText } from "./display-name";
 
 export const NPU_MODEL_PREFIX = "lemonade:";
@@ -65,6 +72,34 @@ export interface NpuModel {
   memory_needed_gb?: number | null;
   /** false when the model is larger than the NPU memory window; null when unknown. */
   fits_memory?: boolean | null;
+  /** A Q4NX folder converted on the Export page; absent from servers that predate them. */
+  local?: NpuLocalModel | null;
+  /** The Lemonade recipe serving it: "flm" (FastFlowLM) or "ryzenai-llm" (ONNX Runtime GenAI). */
+  recipe?: string | null;
+  /** "hybrid" for an ONNX model that prefills on the NPU and decodes on the iGPU. */
+  execution?: "npu" | "hybrid" | null;
+}
+
+export const NPU_ONNX_RECIPE = "ryzenai-llm";
+
+/** Whether AMD's ONNX Runtime GenAI serves it, so FastFlowLM's settings do not apply. */
+export function isNpuOnnxModel(model: Pick<NpuModel, "recipe">): boolean {
+  return model.recipe === NPU_ONNX_RECIPE;
+}
+
+/** Where the model runs, as rows show it: "NPU", or "NPU + iGPU" for an ONNX hybrid model. */
+export function npuEngineLabel(
+  model: Pick<NpuModel, "recipe" | "execution">,
+): string {
+  if (!isNpuOnnxModel(model)) return "NPU";
+  return model.execution === "hybrid" ? "NPU + iGPU (ONNX)" : "NPU (ONNX)";
+}
+
+export interface NpuLocalModel {
+  folder: string;
+  /** FastFlowLM catalog tag whose NPU kernels run it. */
+  base: string | null;
+  problem: string | null;
 }
 
 export function npuRowsFor(
@@ -77,40 +112,33 @@ export function npuRowsFor(
     query: string;
   },
 ): NpuModel[] {
-  const needle = query.trim().toLowerCase();
+  const terms = compactSearchTerms(query);
   return (models ?? [])
     .filter(
       (model) =>
         (!onDevice || model.downloaded) &&
-        (!needle ||
-          npuSearchText(model).toLowerCase().includes(needle)),
+        (terms.length === 0 ||
+          compactHaystackHasTerms(
+            compactSearchHaystack(npuSearchText(model), model.local?.folder),
+            terms,
+          )),
     )
     .sort((a, b) => npuRank(a.checkpoint) - npuRank(b.checkpoint));
 }
 
-// The AMD NPU launch blog's headline models lead, then the newest ones that fit a Strix laptop
-// NPU, then the backend's order.
-const NPU_RECOMMENDED = [
+// The popular NPU models, pinned first in every NPU list; the backend's order follows.
+const NPU_POPULAR = [
   "qwen3.6-moe:35b-a3b",
   "qwen3.8-mtp:27b",
-  "qwen3.8-dflash2:27b",
+  "gemma4-it:12b",
   "qwen3.5:9b",
-  "qwen3.5:4b",
-  "gemma4-it:e4b",
-  "gpt-oss:20b",
-  "lfm3:1.7b",
-  "nemotron3.5-bolt:e4b",
   "qwen3vl-it:4b",
-  "gemma4-it:e2b",
-  "qwen3.5:2b",
-  "qwen3.5:0.8b",
-  "phi4-mini-it:4b",
-  "llama3.2:3b",
+  "lfm3:1.7b",
 ];
 
 function npuRank(checkpoint: string): number {
-  const rank = NPU_RECOMMENDED.indexOf(checkpoint);
-  return rank === -1 ? NPU_RECOMMENDED.length : rank;
+  const rank = NPU_POPULAR.indexOf(checkpoint);
+  return rank === -1 ? NPU_POPULAR.length : rank;
 }
 
 export interface NpuCapability {
@@ -173,18 +201,69 @@ export function npuResumeLabel(model: NpuModel): string | null {
     : `${model.resume_percent}% downloaded`;
 }
 
+export function npuRowDetails(model: NpuModel): string[] {
+  return [
+    npuEngineLabel(model),
+    model.local ? "Converted" : null,
+    npuSizeLabel(model.size_gb),
+    npuMemoryTag(model),
+    npuResumeLabel(model),
+  ].filter((part): part is string => Boolean(part));
+}
+
+export function npuRowTooltip(model: NpuModel): string | null {
+  if (!model.local) return null;
+  const { folder, problem } = model.local;
+  // A folder saved outside the exports root comes as its full path.
+  const where = /^(\/|[A-Za-z]:\/)/.test(folder) ? folder : `exports/${folder}`;
+  return problem
+    ? translate("composerModelPicker.npu.cantLoad", { folder, problem })
+    : translate("composerModelPicker.npu.convertedFrom", { where });
+}
+
+export function npuDeleteDescription(model: NpuModel): string {
+  return translate(
+    model.local ? "composerModelPicker.npu.deleteConverted" : "composerModelPicker.npu.deleteFiles",
+  );
+}
+
 /** Rehashing kept files before a resume, or Lemonade registering the files after the download. */
 export type NpuDownloadPhase = "verifying" | "finishing";
+
+const NPU_PROGRESS = {
+  reconnecting: {
+    plain: "composerModelPicker.npu.progress.reconnecting",
+    percent: "composerModelPicker.npu.progress.reconnectingPercent",
+  },
+  verifying: {
+    plain: "composerModelPicker.npu.progress.verifying",
+    percent: "composerModelPicker.npu.progress.verifyingPercent",
+  },
+  downloading: {
+    plain: "composerModelPicker.npu.progress.downloading",
+    percent: "composerModelPicker.npu.progress.downloadingPercent",
+  },
+} as const satisfies Record<
+  string,
+  { plain: TranslationKey; percent: TranslationKey }
+>;
 
 export function npuDownloadLabel(
   percent: number | null | undefined,
   reconnecting = false,
   phase?: NpuDownloadPhase,
 ): string {
-  const done = percent == null ? "" : ` ${Math.round(percent)}%`;
-  if (reconnecting) return `Reconnecting${done}`;
-  if (phase === "finishing") return "Finishing";
-  return phase === "verifying" ? `Verifying${done}` : `Downloading${done}`;
+  if (phase === "finishing" && !reconnecting) {
+    return translate("composerModelPicker.npu.progress.finishing");
+  }
+  const state = reconnecting
+    ? "reconnecting"
+    : phase === "verifying"
+      ? "verifying"
+      : "downloading";
+  return percent == null
+    ? translate(NPU_PROGRESS[state].plain)
+    : translate(NPU_PROGRESS[state].percent, { percent: Math.round(percent) });
 }
 
 export interface NpuDownloadEvent {
@@ -206,6 +285,16 @@ export async function getNpuStatus(signal?: AbortSignal): Promise<NpuStatus> {
     );
   }
   return (await response.json()) as NpuStatus;
+}
+
+export async function getNpuCompat(): Promise<NpuCompat> {
+  const response = await authFetch("/api/npu/compat");
+  if (!response.ok) {
+    throw new Error(
+      await readFastApiError(response, "Could not read NPU model support"),
+    );
+  }
+  return (await response.json()) as NpuCompat;
 }
 
 export async function enableNpu(): Promise<NpuStatus> {

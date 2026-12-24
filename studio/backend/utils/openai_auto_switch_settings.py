@@ -13,6 +13,7 @@ import time
 from typing import Any, Mapping, Optional
 
 from picker.schemas import MAX_CHAT_TEMPLATE_BYTES
+from core.inference.engine_specs import is_managed_engine
 from utils.reasoning_budget import validate_reasoning_budget_message
 from utils.account_context import OWNER, AccountContext, current_account, is_owner_context, run_as
 
@@ -448,7 +449,7 @@ def normalize_model_override(
         entry["engine_parallelism"] = payload["engine_parallelism"]
     if payload.get("engine_precision") in ("bf16", "fp16", "int4", "int8", "fp8"):
         entry["engine_precision"] = payload["engine_precision"]
-    if payload.get("engine") in ("vllm", "sglang"):
+    if is_managed_engine(payload.get("engine")):
         entry["engine"] = payload["engine"]
     if payload.get("engine_kv_cache_dtype") == "fp8":
         entry["engine_kv_cache_dtype"] = "fp8"
@@ -462,6 +463,11 @@ def normalize_model_override(
         and 0.05 <= utilization <= 0.99
     ):
         entry["engine_gpu_memory_utilization"] = round(float(utilization), 3)
+    if payload.get("engine_mtp") in ("on", "off"):
+        entry["engine_mtp"] = payload["engine_mtp"]
+    parallel = _bounded_int(payload.get("engine_parallel_requests"), minimum = 1, maximum = 64)
+    if parallel is not None:
+        entry["engine_parallel_requests"] = parallel
 
     extra_args = payload.get("llama_extra_args")
     if isinstance(extra_args, (list, tuple)) and extra_args:
@@ -562,6 +568,9 @@ def normalize_model_override(
 
     if _coerce_bool(payload.get("mlx_fast_verify")):
         entry["mlx_fast_verify"] = True
+
+    if _coerce_bool(payload.get("mlx_preserve_dtype")):
+        entry["mlx_preserve_dtype"] = True
 
     from core.inference.npu_flm_args import NPU_IMG_PRE_RESIZE_MAX, NPU_POWER_MODES
 
@@ -676,16 +685,30 @@ def resolve_fit_max_seq_length(override: dict[str, Any], *, is_gguf: bool) -> Op
     return override.get("max_seq_length") or override.get("custom_context_length")
 
 
+def _engine_loads_gguf(engine: Any) -> bool:
+    from core.inference.engine_specs import server_engine
+    server = server_engine(engine)
+    return server is not None and "gguf" in server.formats
+
+
 def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> dict[str, Any]:
     """Default safetensors loads use automatic placement and must not inherit a remembered GPU pin."""
     if not override:
         return {}
     kwargs: dict[str, Any] = {}
-    if not is_gguf and override.get("engine") in ("vllm", "sglang"):
+    if is_managed_engine(override.get("engine")) and (
+        not is_gguf or _engine_loads_gguf(override["engine"])
+    ):
         kwargs["engine"] = override["engine"]
         kwargs["engine_parallelism"] = override.get("engine_parallelism", "tensor")
         kwargs["engine_precision"] = override.get("engine_precision", "auto")
-        for key in ("engine_kv_cache_dtype", "engine_seed", "engine_gpu_memory_utilization"):
+        for key in (
+            "engine_kv_cache_dtype",
+            "engine_seed",
+            "engine_gpu_memory_utilization",
+            "engine_mtp",
+            "engine_parallel_requests",
+        ):
             if key in override:
                 kwargs[key] = override[key]
         kwargs["load_in_4bit"] = False
@@ -693,6 +716,9 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
             kwargs["gpu_ids"] = override["gpu_ids"]
     elif not is_gguf and override.get("load_in_4bit") is False:
         kwargs["load_in_4bit"] = False
+
+    if not is_gguf and override.get("mlx_preserve_dtype"):
+        kwargs["mlx_preserve_dtype"] = True
 
     max_seq_length = resolve_fit_max_seq_length(override, is_gguf = is_gguf)
     if max_seq_length is not None:
@@ -735,21 +761,23 @@ def model_override_load_kwargs(override: dict[str, Any], *, is_gguf: bool) -> di
     ):
         if override.get(source) is not None and source not in gguf_drops:
             kwargs[target] = override[source]
+    if "engine" in kwargs:
+        kwargs.pop("chat_template_override", None)
 
     mlx_kv_quant = _mlx_kv_quant_of(override)
     if mlx_kv_quant:
         kwargs["mlx_kv_quant"] = mlx_kv_quant
 
+    # MLX reads the micro-batch as its prefill step, the batch as its cap on a batched prefill and
+    # cache_ram as its prompt cache size.
+    for key in ("n_batch", "n_ubatch", "cache_ram"):
+        if override.get(key) is not None:
+            kwargs[key] = override[key]
     if is_gguf:
-        if override.get("n_batch") is not None:
-            kwargs["n_batch"] = override["n_batch"]
-        if override.get("n_ubatch") is not None:
-            kwargs["n_ubatch"] = override["n_ubatch"]
         for key in (
             "load_mode",
             "spec_draft_cache_type",
             "ctx_checkpoints",
-            "cache_ram",
             "engram_precision",
         ):
             if override.get(key) is not None:
@@ -949,15 +977,68 @@ def resolve_override_for_load(
     load_id: str,
     alias_id: Optional[str] = None,
     variant: Optional[str] = None,
+    *,
+    folder_fallback: bool = True,
 ) -> tuple[Optional[str], dict]:
     """``(key, override)`` the load would apply, or ``(None, {})``. Resolution belongs here rather than in a client: the folding rules are Python's (casefold is not toLowerCase), and an ambiguous fold deliberately matches nothing. A managed account without its own row falls back to the owner's (same machine)."""
-    for key in override_lookup_candidates(load_id, alias_id, variant):
+    candidates = override_lookup_candidates(load_id, alias_id, variant)
+    for key in candidates:
         override = get_model_override(key)
         if override:
             return resolve_model_override_key(key) or key, override
+    # Last, on a miss only (it reads the folder); owner-only, so managed accounts never read owner file rows.
+    weights = folder_quant_fallback_key(load_id, variant) if folder_fallback else None
+    if weights and weights not in candidates:
+        override = get_model_override(weights)
+        if override:
+            return resolve_model_override_key(weights) or weights, override
+    stale = other_revision_override_key(load_id, variant)
+    if stale:
+        return stale, get_model_overrides()[stale]
     if not is_owner_context():
-        return run_as(OWNER, resolve_override_for_load, load_id, alias_id, variant)
+        return run_as(
+            OWNER, resolve_override_for_load, load_id, alias_id, variant, folder_fallback = False
+        )
     return None, {}
+
+
+def other_revision_override_key(load_id: str, variant: Optional[str]) -> Optional[str]:
+    """The one stored row naming this cached quant under another spelling, such as an older snapshot path: a new revision must not drop the saved context and load at the native window."""
+    if not variant:
+        return None
+    identity = _cached_repo_override_identity(f"{load_id}:{variant}")
+    if identity is None:
+        return None
+    matches = [
+        key
+        for key, value in get_model_overrides().items()
+        if isinstance(key, str)
+        and isinstance(value, dict)
+        and _cached_repo_override_identity(key) == identity
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def folder_quant_fallback_key(load_id: str, variant: Optional[str]) -> Optional[str]:
+    """The picked .gguf whose saved row a load of this folder's quant falls back to, for the owner."""
+    if (
+        not variant
+        or not is_owner_context()
+        or not _looks_like_filesystem_path(load_id)
+        or not os.path.isdir(load_id)
+    ):
+        return None
+    from utils.models.gguf_lora import resolve_gguf_lora
+    from utils.models.model_config import _find_local_gguf_by_variant
+
+    try:
+        weights = _find_local_gguf_by_variant(load_id, variant)
+        # A GGUF LoRA folder (manifest or an adapter stamped for this file) loads the adapter.
+        if weights and resolve_gguf_lora(load_id, weights) is None:
+            return weights
+    except Exception:
+        pass
+    return None
 
 
 def resolve_model_override_key(model_id: str) -> Optional[str]:

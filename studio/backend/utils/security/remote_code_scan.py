@@ -12,6 +12,7 @@ import io
 import tokenize
 import importlib.util
 import os
+import itertools
 import pathlib
 import re
 import stat
@@ -60,6 +61,31 @@ def remote_code_config_paths(load_subdirs = ()) -> tuple[str, ...]:
     return tuple(paths)
 
 
+def versioned_config_paths(cfg_name: str, cfg) -> tuple[str, ...]:
+    """transformers loads a config.<version>.json named in config.json's configuration_files instead of
+    config.json, so that file's auto_map runs too: its repo path, beside the config.json."""
+    path = pathlib.PurePosixPath(cfg_name)
+    files = cfg.get("configuration_files") if isinstance(cfg, dict) else None
+    if path.name != "config.json" or not isinstance(files, (list, tuple)):
+        return ()
+    out = []
+    for name in files:
+        entry = pathlib.PurePosixPath(str(name))
+        if (
+            not isinstance(name, str)
+            or not name
+            or "\\" in name
+            or entry.is_absolute()
+            or any(
+                part in {"", ".", ".."} or pathlib.PureWindowsPath(part).drive
+                for part in entry.parts
+            )
+        ):
+            continue
+        out.append((path.parent / entry).as_posix())
+    return tuple(dict.fromkeys(out))
+
+
 class RemoteCodeUnscannable(Exception):
     """The repo's executable code could not be fully fetched/listed to scan. Raised (not returned empty) so the gate distinguishes "code PRESENT but unreadable" (offline/gated/transient/404/listing failure), which fails CLOSED, from "repo has NO .py" (empty result), where trust_remote_code is a no-op and the load is allowed. Conflating them would block a code-free repo or fail open on code we could not see."""
 
@@ -71,9 +97,7 @@ _CONFIG_READS: contextvars.ContextVar = contextvars.ContextVar(
 
 @contextlib.contextmanager
 def shared_config_reads():
-    """Within this scope each Hub config is probed and downloaded once per (endpoint, source,
-    cache, repo, file, token); only a downloaded path or a confirmed 404 is kept, never a
-    failure. Per context, so concurrent requests and threads never see each other's reads."""
+    """Per context: each Hub config is read once per scope; failures are never kept, only paths or 404s."""
     if _CONFIG_READS.get() is not None:
         yield
         return
@@ -110,8 +134,7 @@ def _config_read_key(model_name: str, cfg_name: str, hf_token) -> Optional[tuple
 
 
 def hub_config_path(model_name: str, cfg_name: str, hf_token) -> Optional[str]:
-    """Cached path of an optional Hub config, None when absent; any other failure raises.
-    Probes first so a 404 is not cached (utils/hf_probe.py)."""
+    """Hub config path, None when absent, raises on other failures; probes first so 404s aren't cached."""
     from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import LocalEntryNotFoundError
     from huggingface_hub.utils import EntryNotFoundError
@@ -478,6 +501,33 @@ def _is_linked_directory(path: pathlib.Path) -> bool:
     return bool(reparse_point and attributes & reparse_point)
 
 
+def dynamic_module_copies(commit_hash: str) -> dict[str, str]:
+    """Python transformers copied to its module cache for ``commit_hash``; it imports these without re-reading the snapshot."""
+    from huggingface_hub import constants
+
+    modules = os.environ.get("HF_MODULES_CACHE") or os.path.join(constants.HF_HOME, "modules")
+    root = pathlib.Path(modules, "transformers_modules")
+    files: dict[str, str] = {}
+    # A Hub-id load copies into <org>/<name>/<commit>; a snapshot-path load into its sanitized basename.
+    # Fixed depths, not "**": a recursive glob walks every cached module of every repo.
+    try:
+        for commit_dir in itertools.chain(
+            root.glob(f"*/*/{commit_hash}"), root.glob(commit_hash), root.glob(f"_{commit_hash}")
+        ):
+            for p in commit_dir.rglob("*.py") if commit_dir.is_dir() else ():
+                if is_appledouble_metadata(p):
+                    continue
+                body = _read_python_source(p)
+                # transformers writes an empty __init__.py into every module directory.
+                if p.name != "__init__.py" or body.strip():
+                    files.setdefault(p.relative_to(commit_dir).as_posix(), body)
+    except OSError as exc:
+        raise RemoteCodeUnscannable(
+            f"cached module copies for {commit_hash} are unreadable ({exc})"
+        ) from exc
+    return files
+
+
 def remote_code_fingerprint(files: dict[str, str]) -> str:
     """Stable sha256 over the (sorted) file contents, for pinning consent."""
     h = hashlib.sha256()
@@ -487,6 +537,13 @@ def remote_code_fingerprint(files: dict[str, str]) -> str:
         h.update((files[name] or "").encode("utf-8"))
         h.update(b"\0")
     return h.hexdigest()
+
+
+class RemoteCodeFiles(dict):
+    def __init__(self):
+        super().__init__()
+        # key -> (repo, filename there); an own file may be named "a/b--c.py", so the key cannot tell.
+        self.external: dict[str, tuple[str, str]] = {}
 
 
 def repo_remote_code_files(
@@ -499,12 +556,16 @@ def repo_remote_code_files(
     import json
     from pathlib import Path
 
-    files: dict[str, str] = {}
+    files = RemoteCodeFiles()
     try:
         from utils.paths import is_local_path, normalize_path
 
         if is_local_path(model_name):
             root = Path(normalize_path(model_name)).expanduser()
+            # A JSON file path loads as the config itself (AutoConfig reads it): scan beside it, and its auto_map.
+            config_file = root if root.is_file() else None
+            if config_file is not None:
+                root = root.parent
 
             # Walk ALL .py, not just the auto_map entry's static import closure. This is DELIBERATE: the entry can reach a sibling via an absolute import, importlib, or exec, which a relative-import closure misses, so closure-only scanning is a real bypass. A broad scan never under-scans; the cost is that a benign script can over-block, the safe direction for an RCE gate (HIGH stays approvable; only CRITICAL hard-blocks).
             def raise_walk_error(error):
@@ -536,11 +597,23 @@ def repo_remote_code_files(
                     files[str(p.relative_to(root))] = _read_python_source(p)
             # A local config can still point auto_map at an EXTERNAL Hub repo that executes on load, so fetch it; every config that can declare auto_map is checked. The external form is owner/name--module.Class.
             ext_refs = set()
-            for name in remote_code_config_paths(load_subdirs):
+            if config_file is not None:
+                try:
+                    ext_refs |= _auto_map_refs(
+                        json.loads(config_file.read_text(encoding = "utf-8-sig"))
+                    )
+                except Exception:
+                    pass
+            names = list(remote_code_config_paths(load_subdirs))
+            for name in names:
                 p = root.joinpath(*pathlib.PurePosixPath(name).parts)
                 if p.is_file():
                     try:
-                        ext_refs |= _auto_map_refs(json.loads(p.read_text(encoding = "utf-8-sig")))
+                        cfg = json.loads(p.read_text(encoding = "utf-8-sig"))
+                        ext_refs |= _auto_map_refs(cfg)
+                        names.extend(
+                            [n for n in versioned_config_paths(name, cfg) if n not in names]
+                        )
                     except Exception:
                         pass
             if not _add_external_refs(files, ext_refs, hf_token, model_name):
@@ -555,7 +628,8 @@ def repo_remote_code_files(
 
         # Refs from EVERY config that can declare auto_map; an unreadable one could hide one, so fail closed.
         refs = set()
-        for cfg_name in remote_code_config_paths(load_subdirs):
+        cfg_names = list(remote_code_config_paths(load_subdirs))
+        for cfg_name in cfg_names:
             try:
                 cfg_path = hub_config_path(model_name, cfg_name, hf_token)
             except Exception as exc:
@@ -565,7 +639,11 @@ def repo_remote_code_files(
             if cfg_path is None:
                 continue
             try:
-                refs |= _auto_map_refs(json.loads(Path(cfg_path).read_text(encoding = "utf-8-sig")))
+                cfg = json.loads(Path(cfg_path).read_text(encoding = "utf-8-sig"))
+                refs |= _auto_map_refs(cfg)
+                cfg_names.extend(
+                    [n for n in versioned_config_paths(cfg_name, cfg) if n not in cfg_names]
+                )
             except Exception:
                 pass
         own_refs = {fn for repo, fn in refs if repo is None}
@@ -603,8 +681,8 @@ def repo_remote_code_files(
         # Code referenced from another repo executes too: scan it or fail closed.
         if not _add_external_refs(files, refs, hf_token, model_name):
             raise RemoteCodeUnscannable(f"{model_name}: external auto_map code unreachable")
-    except RemoteCodeUnscannable:
-        logger.warning("repo_remote_code_files(%s): unscannable; failing closed", model_name)
+    except RemoteCodeUnscannable as exc:
+        logger.warning("repo_remote_code_files(%s): unscannable: %s", model_name, exc)
         raise
     except Exception as exc:
         # An unexpected error mid-scan means we could not complete it -> unscannable.
@@ -689,18 +767,33 @@ def external_auto_map_repos(
 
         if is_local_path(model_name):
             root = Path(normalize_path(model_name)).expanduser()
-            for cfg_name in remote_code_config_paths(load_subdirs):
-                p = root.joinpath(*pathlib.PurePosixPath(cfg_name).parts)
+            # A JSON file target is read as the config itself; the listed configs sit next to it.
+            direct = root if root.is_file() else None
+            if direct is not None:
+                root = root.parent
+            cfg_names = list(remote_code_config_paths(load_subdirs))
+            for cfg_name in itertools.chain([None] if direct is not None else [], cfg_names):
+                p = (
+                    direct
+                    if cfg_name is None
+                    else root.joinpath(*pathlib.PurePosixPath(cfg_name).parts)
+                )
                 if not p.is_file():
                     continue
                 try:
-                    refs = _auto_map_refs(json.loads(p.read_text(encoding = "utf-8-sig")))
+                    cfg = json.loads(p.read_text(encoding = "utf-8-sig"))
+                    refs = _auto_map_refs(cfg)
+                    if cfg_name is not None:
+                        cfg_names.extend(
+                            [n for n in versioned_config_paths(cfg_name, cfg) if n not in cfg_names]
+                        )
                 except Exception:
                     continue
                 repos.update(repo for repo, _fn in refs if repo)
             return repos
 
-        for cfg_name in remote_code_config_paths(load_subdirs):
+        cfg_names = list(remote_code_config_paths(load_subdirs))
+        for cfg_name in cfg_names:
             try:
                 cfg_path = hub_config_path(model_name, cfg_name, hf_token)
             except Exception:
@@ -708,7 +801,11 @@ def external_auto_map_repos(
             if cfg_path is None:
                 continue
             try:
-                refs = _auto_map_refs(json.loads(Path(cfg_path).read_text(encoding = "utf-8-sig")))
+                cfg = json.loads(Path(cfg_path).read_text(encoding = "utf-8-sig"))
+                refs = _auto_map_refs(cfg)
+                cfg_names.extend(
+                    [n for n in versioned_config_paths(cfg_name, cfg) if n not in cfg_names]
+                )
             except Exception:
                 continue
             repos.update(repo for repo, _fn in refs if repo)
@@ -777,4 +874,6 @@ def _add_external_refs(files: dict, refs, hf_token, model_name: str) -> bool:
                 )
                 return False
             files[f"{repo}--{fn}"] = _read_python_source(Path(fp))
+            if isinstance(files, RemoteCodeFiles):
+                files.external[f"{repo}--{fn}"] = (repo, fn)
     return True

@@ -7,7 +7,6 @@ K] amax pass and a quantise pass. Codes and scales equal the Linear's own ``_rot
 bit for bit (probed per card; a miss keeps the stock maths). The int8 GEMM and its fp32 epilogue stay the Linear's own
 (cuBLAS ``_int_mm``; Inductor fuses the epilogue into the consumer), so only the act quant changes.
 
-Only a compiled (traced) forward takes it: an uncompiled denoiser keeps its compiled ``_w8a8_rows`` function, unchanged.
 Every offloaded int8 video DiT read as native Linears (LTX-2.x, Wan, HunyuanVideo-1.5) and every resident one built
 that way goes through it, streamed or resident. An opaque custom op, so calls on one input can share one quant.
 UNSLOTH_NATIVE_INT8_ROTQ=0 disables (so do the int8 rotation kernels' own switches, UNSLOTH_DIFFUSION_INT8_ROTQUANT=0
@@ -17,7 +16,9 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from typing import Any, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 NATIVE_ROTQ_ENV = "UNSLOTH_NATIVE_INT8_ROTQ"
 # Inductor post-grad pass: Linears reading one input (Q / K / V) share one fused quant. =0 keeps one per Linear.
@@ -41,6 +42,11 @@ _STATE: dict = {
     "gemm_cfg": {},
     "res": {},
     "act": {},
+    # card index -> the TMA tile (sm_120) for M >= _SHAPE_MIN_M once bit-exact, None after a failure; the folds each
+    # take it only once probed equal to the pointer-load kernel there
+    "tma": {},
+    "tma_res": {},
+    "tma_act": {},
     "pro": {},
 }
 # Inductor folds into the fused kernels (post-grad, after the Q / K / V share), each with its own switch: the tanh GELU
@@ -57,6 +63,97 @@ _GEMM_RES_OP = "native_cuda_i8mm_res"
 _GEMM_GELU_OP = "native_cuda_i8mm_gelu"
 # (M, K): ragged rows, the narrow per-K tile (3 / 16 / 8 groups), deep K (64 groups: two rows per tile; 128: one), the
 # arch default (36 groups between the per-K rules), an all-zero row (the 1e-12 floor) and outliers in every shape.
+# Bump when a probe changes in a way the sources' digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = (
+    "diffusion_native_w8a8_cuda.py",
+    "diffusion_int8_gemm.py",
+    "diffusion_convrot_quant.py",
+    "diffusion_convrot.py",
+    "diffusion_triton_prefetch.py",
+    "triton_closure_globals.py",
+)
+_FAULTS: list = [0]
+_SOURCE_DIGEST: list = []
+
+
+def _fault(exc: BaseException) -> None:
+    _FAULTS[0] += 1
+
+
+def _persist_extra(index: int) -> dict:
+    from . import diffusion_int8_gemm as g8
+    return {"version": _PERSIST_VERSION, "toolchain": g8._cfg_extra(index)}
+
+
+def _persist_view(index: int) -> Any:
+    """A fresh view per call: the toolchain key can move before the libdevice pin."""
+    from .diffusion_probe_cache import Namespace, enabled
+
+    if not enabled():
+        return None
+    extra = _persist_extra(index)
+    ns = Namespace("native_w8a8_cuda", PERSIST_SOURCES, extra = lambda: extra)
+    if _SOURCE_DIGEST:
+        ns._digest = _SOURCE_DIGEST[0]
+    else:
+        _SOURCE_DIGEST.append(ns._source_digest())
+    return ns
+
+
+def _persisted(
+    index: int,
+    slot: str,
+    probe: Any,
+    decode: Any = None,
+) -> Any:
+    """Stored verdict for card ``index``/``slot``, else ``probe()``'s; not stored if a fault ran during it."""
+    view = None
+    try:
+        view = _persist_view(index)
+        found = None if view is None else view.get(f"cuda:{int(index)}", slot)
+        if isinstance(found, dict) and "v" in found:
+            value = found["v"]
+            return decode(value) if decode is not None else value
+    except Exception:  # noqa: BLE001
+        view = None
+    from .diffusion_triton_build import stop_point
+
+    stop_point()
+    faults = _FAULTS[0]
+    value = probe()
+    if view is not None and _FAULTS[0] == faults:
+        try:
+            view.put(f"cuda:{int(index)}", slot, {"v": _jsonable(value)})
+        except Exception:  # noqa: BLE001
+            pass
+    return value
+
+
+def _routes(index: int) -> Any:
+    """Every tile ``_gemm_tile`` can pick on card ``index``; a probe's verdict covers only the kernels it launched."""
+    from . import diffusion_int8_gemm as g8
+    return _jsonable(
+        [_STATE["gemm_cfg"].get(index), g8._DEVICE_CFG.get(index), g8._DEVICE_TILES.get(index, ())]
+    )
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, (tuple, list)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v) for k, v in value.items()}
+    return value
+
+
+def _tuples(value: Any) -> Any:
+    return tuple(_tuples(v) for v in value) if isinstance(value, list) else value
+
+
+def _tile_or_none(value: Any) -> Optional[tuple]:
+    return None if value is None else tuple(int(v) for v in value)
+
+
 _PROBE_SHAPES = ((257, 768), (33, 4096), (130, 2048), (17, 16384), (65, 9216), (19, 32768))
 
 
@@ -69,6 +166,245 @@ def disabled() -> bool:
         return rotquant_mode() == "off"
     except Exception:  # noqa: BLE001
         return True
+
+
+NATIVE_EAGER_ENV = "UNSLOTH_NATIVE_INT8_EAGER"
+
+
+def eager_disabled() -> bool:
+    raw = (os.environ.get(NATIVE_EAGER_ENV) or "").strip().lower()
+    return raw in ("0", "off", "false", "no") or disabled()
+
+
+def eager_ready(index: Any) -> bool:
+    """Whether the fused rotation + act quant probed good on card ``index``; never traced."""
+    if index not in _STATE["devices"]:
+        declined = _STATE.setdefault("eager_declined", set())
+        if index is None or index in declined:
+            return False
+        import torch
+
+        if _capturing(index):
+            return False
+        # A first-use probe never runs under inference_mode (its cached Hadamard would be an inference tensor).
+        with torch.inference_mode(False):
+            prepare(torch.device("cuda", index))
+        if index not in _STATE["devices"]:
+            declined.add(
+                index
+            )  # switched off, ROCm or no CUDA: prepare probed nothing, so never ask per call
+            return False
+    return bool(_STATE["on"].get(index)) and index in _STATE["tiles"]
+
+
+def eager_route_ready(ordinal: Optional[int] = None) -> bool:
+    """Card ``ordinal`` (current when None) runs uncompiled native W8A8 Linears on the full eager route: the fused
+    rotation + act quant and the fused-dequant GEMM, both probed bit-exact there (probes now if unseen). AUTO reads it
+    before a Low VRAM load that cannot compile; never raises."""
+    # cached probe verdicts outlive a kill switch set after them: read this load's switches as the layers will
+    if eager_disabled() or not all(load_switches()):
+        return False
+    try:
+        import torch
+
+        if not torch.cuda.is_available():
+            return False
+        index = int(ordinal) if ordinal is not None else int(torch.cuda.current_device())
+        if _capturing(index):
+            return False
+        with torch.inference_mode(False):
+            if not prepare(torch.device("cuda", index)):
+                return False
+            _tma_load_retry(index)
+        return gemm_enabled_for(index) and index in _STATE["tiles"]
+    except Exception:  # noqa: BLE001 - unknown keeps AUTO's bf16
+        return False
+
+
+def eager_gemm_tile(index: int) -> tuple:
+    """(tile, GELU allowed in its epilogue) for an eager caller where the fused GEMM is exact but lost its latency check (RTX 30),
+    else (None, False). That check times cuBLAS without the fp32 epilogue an eager caller pays: its loss does not carry over."""
+    from . import diffusion_int8_gemm as g8
+
+    if eager_disabled() or not all(load_switches()) or not eager_ready(index):
+        return None, False
+    import torch
+
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if not (g8.unlisted_wanted(cap) and g8._UNLISTED_PROBE.get(index)):
+        return None, False
+    tile = g8._unlisted_tile(index)
+    seen = _STATE.setdefault("eager_gemm", {})
+    if (index, tile) not in seen:
+        with torch.inference_mode(False):
+            seen[index, tile] = _persisted(
+                index, f"eager_gemm|{_jsonable(tile)}", lambda: _eager_gemm_probe(index, tile), int
+            )
+    level = seen[index, tile]
+    return (tile, level > 1 and fold_enabled("gelu")) if level else (None, False)
+
+
+def eager_check(index: int, stopped: Any, check: Any) -> Any:
+    """``check()`` raises ``CheckStopped`` once ``stopped()``: what it had stored stays; what it had only begun is forgotten."""
+    from .diffusion_triton_build import CheckStopped, stoppable
+
+    armed = index in _STATE["devices"] and index in _STATE["gemm"]
+    try:
+        with stoppable(stopped) as seen:
+            return check(), seen["longest"]
+    except CheckStopped:
+        if not armed:
+            with _LOCK:
+                for state in _STATE.values():
+                    if isinstance(state, dict):
+                        state.pop(index, None)
+                _STATE.get("gemm_probing", set()).discard(index)
+        raise
+
+
+_WARM: set = set()
+
+
+def first_checks(index: int, stopped: Any) -> bool:
+    """Warms the first exactness checks without the render lock, so a click waits one short step at most.
+    On the stream the locked check uses; decides nothing. False while card ``index`` records a CUDA graph."""
+    if index in _WARM:
+        return True
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_cuda_graph import hold_device_off_capture
+    from .diffusion_triton_build import stop_point, stoppable
+
+    start = time.perf_counter()
+    try:
+        cap = tuple(torch.cuda.get_device_capability(index))
+        with hold_device_off_capture(index) as safe:
+            if not safe:
+                return False
+            with (
+                stoppable(stopped),
+                torch.inference_mode(False),
+                torch.no_grad(),
+                torch.cuda.device(index),
+            ):
+                stop_point()
+                _probe(index, *_rotq_plan(cap))
+                stop_point()
+                tile = g8._FALLBACK_CONFIG if g8.unlisted_arch(cap) else g8.arch_config(cap)
+                ok = tile is None or g8._probe(index, tile)
+        if not ok:
+            raise RuntimeError(f"tile {tile} is not exact or did not run")
+        _log().info(
+            "diffusion.native_rotq: first INT8 checks on cuda:%d ran in %.2f s without the render lock",
+            index,
+            time.perf_counter() - start,
+        )
+    except Exception as exc:  # noqa: BLE001 - the check under the lock decides
+        _log().warning(
+            "diffusion.native_rotq: the first INT8 checks failed on cuda:%d without the render lock, a picture may wait "
+            "for them once (%s: %s)",
+            index,
+            type(exc).__name__,
+            str(exc)[:200],
+        )
+    _WARM.add(index)
+    return True
+
+
+def build_first(
+    index: int,
+    jobs: dict,
+    stopped: Any,
+    threads: Optional[int] = None,
+) -> None:
+    _build(index, jobs, stopped, threads)
+    if not stopped():
+        _BUILT.setdefault(index, set()).update(jobs)
+
+
+def build_eager_tile(
+    index: int,
+    stopped: Any,
+    threads: Optional[int] = None,
+) -> None:
+    try:
+        import torch
+
+        from . import diffusion_int8_gemm as g8
+
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if (
+            g8.unlisted_wanted(cap)
+            and g8._UNLISTED_PROBE.get(index)
+            and not gemm_enabled_for(index)
+        ):
+            jobs = _gemm_build_jobs(index, g8._unlisted_tile(index), None)
+            _build(index, {k: j for k, j in jobs.items() if j[-1] != "res"}, stopped, threads)
+    except Exception:  # noqa: BLE001 - the check builds them
+        pass
+
+
+def _eager_gemm_probe(index: int, tile: tuple) -> int:
+    """0: the native epilogue differs from ``reference_gemm``; 1: equal bit for bit; 2: GELU too (``bf16_close``)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    level = 0
+    for a, w, xs, ws, b, cfg in _gemm_probe_cases(index, tile):
+        want = reference_gemm(a, w, xs, ws, b)
+        if not torch.equal(g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True), want):
+            return 0
+        if level != 1:
+            got = g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True, act = 1)
+            level = 2 if bf16_close(got, gelu_reference(want), 1e-3) else 1
+        a = w = xs = ws = b = want = None
+    return level
+
+
+def eager_shape_warm(key: tuple) -> bool:
+    """Declines a shape first seen inside a CUDA graph capture: a capture never JIT-compiles a kernel."""
+    seen = _STATE.setdefault("eager_seen", set())
+    if key in seen:
+        return True
+    if _capturing(key[0]):
+        return False
+    seen.add(key)
+    return True
+
+
+def _capturing(index: Any) -> bool:
+    """Capture state of the operand card's current stream (the launches run under ``torch.cuda.device(index)``)."""
+    import torch
+
+    if not torch.cuda.is_available() or index == torch.cuda.current_device():
+        return torch.cuda.is_current_stream_capturing()
+    with torch.cuda.device(index):
+        return torch.cuda.is_current_stream_capturing()
+
+
+def eager_traced() -> bool:
+    """jit.trace, make_fx / fake tensors or a function mode: none of them sees a raw kernel launch."""
+    import torch
+
+    from .diffusion_fp8_row_quant import _modes
+
+    return bool(torch.jit.is_tracing()) or _modes()
+
+
+def eager_note(index: Any, gemm_on: bool) -> None:
+    logged = _STATE.setdefault("eager_logged", set())
+    if index in logged:
+        return
+    logged.add(index)
+    _log().info(
+        "diffusion.native_rotq: uncompiled int8 W8A8 Linears on cuda:%s launch the fused rotation + act quant%s "
+        "directly (%s=0 keeps the stock eager maths)",
+        index,
+        " and the fused-dequant GEMM" if gemm_on else " (cuBLAS _int_mm + epilogue)",
+        NATIVE_EAGER_ENV,
+    )
 
 
 def fold_enabled(kind: str) -> bool:
@@ -332,7 +668,8 @@ def _pro_probe(index: int) -> dict:
                     rq, rs = reference(norm_reference(x, sc, sh, t, 1e-6), _GROUP)
                     ok = ok and codes_close(q, s.view(-1), rq, rs.view(-1))
             torch.cuda.synchronize(dev)
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            _fault(exc)
             ok = False
         out[kind] = bool(ok)
     return out
@@ -352,6 +689,7 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
     import torch
 
     from .diffusion_convrot_quant import _probe_input, _rotq_launch, _rotq_rows
+    from .diffusion_triton_build import stop_point
 
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(5)
@@ -362,6 +700,7 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
             if _rotq_rows(k, _GROUP, tile) < 1:
                 continue
             tried = True
+            stop_point()
             x = _probe_input(m, k, g).to(dev)
             q, s = _rotq_launch(x, _GROUP, "native", tile)
             rq, rs = reference(x, _GROUP)
@@ -373,11 +712,300 @@ def _probe(index: int, cfg: tuple, rules: tuple) -> tuple:
         return None, ()
     good = []
     for k_lo, k_hi, tile in rules:
-        shapes = tuple((m, k) for m, k in _PROBE_SHAPES if k_lo <= k <= k_hi) or ((33, k_lo),)
-        if tile == cfg or tile_ok(tile, shapes):
+        if tile == cfg or tile_ok(tile, _rule_shapes((k_lo, k_hi, tile))):
             good.append((k_lo, k_hi, tile))
     torch.cuda.synchronize(dev)
     return cfg, tuple(good)
+
+
+# card index -> (thread building its check kernels ahead of a load, that load's "was stopped" callable, its thread)
+_PREBUILD: dict = {}
+_PREBUILD_LOCK = threading.Lock()
+# card index -> the check kernels built (or tried) in this process
+_BUILT: dict = {}
+
+
+def _rotq_plan(cap: tuple) -> tuple:
+    """(default tile, per-K rules) ``prepare`` checks on this arch."""
+    from . import diffusion_convrot_quant as cq
+    return cq._ROTQ_CONFIG.get(cap, cq._ROTQ_FALLBACK), cq.rotq_k_tiles(cap)
+
+
+def _rotq_slot(cfg: tuple, rules: tuple) -> str:
+    return f"rotq|{_jsonable(cfg)}|{_jsonable(rules)}"
+
+
+def _stored(index: int, slot: str) -> bool:
+    try:
+        view = _persist_view(index)
+        found = None if view is None else view.get(f"cuda:{int(index)}", slot)
+        return isinstance(found, dict) and "v" in found
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rule_shapes(rule: tuple) -> tuple:
+    k_lo, k_hi, _tile_ = rule
+    return tuple((m, k) for m, k in _PROBE_SHAPES if k_lo <= k <= k_hi) or ((33, k_lo),)
+
+
+def _rotq_build_jobs(cap: tuple) -> dict:
+    """{key: (tile, K)}: every rotation + act quant binary ``_probe`` launches, once."""
+    from .diffusion_convrot_quant import _rotq_rows
+
+    cfg, rules = _rotq_plan(cap)
+    jobs: dict = {}
+    for tile, shapes in ((cfg, _PROBE_SHAPES), *((rule[2], _rule_shapes(rule)) for rule in rules)):
+        for _m, k in shapes:
+            if _rotq_rows(k, _GROUP, tile) >= 1:
+                jobs.setdefault(("rotq", tile, k), (tile, k))
+    return jobs
+
+
+def _gemm_build_jobs(index: int, cfg: Optional[tuple], tma: Optional[tuple]) -> dict:
+    """{key: (tile, TMA, K, bias, fold)}: the native-epilogue binaries of ``_gemm_probe`` and the fold probes on tile
+    ``cfg`` (and ``tma``)."""
+    if cfg is None or gemm_disabled():
+        return {}
+    folds = [None] + [
+        fold for fold, kind in (("res", "residual"), ("act", "gelu")) if fold_enabled(kind)
+    ]
+    jobs: dict = {}
+    for tile, on_tma in ((cfg, False), (tma, True)):
+        for fold in folds:
+            for bias in (True, False):
+                if tile is None or (fold == "res" and not bias and tma is None):
+                    continue  # the bias-free residual is only compared with the TMA kernel's
+                jobs[("native", tile, on_tma, bias, fold)] = (tile, on_tma, 512, bias, fold)
+    return jobs
+
+
+def _build_rotq(index: int, tile: tuple, k: int) -> None:
+    import torch
+
+    from . import diffusion_convrot_quant as cq
+    from .diffusion_triton_build import compile_only
+
+    x = torch.empty((2, k), device = torch.device("cuda", index), dtype = torch.bfloat16)
+    compile_only(cq._rotq_launch, cq._kernels())(x, _GROUP, "native", tile)
+
+
+def _build_gemm(
+    index: int,
+    tile: tuple,
+    tma: bool,
+    k: int,
+    bias: bool,
+    fold: Optional[str] = None,
+    native: bool = True,
+    xs_dtype: Any = None,
+    ws_dtype: Any = None,
+) -> None:
+    """One GEMM binary, from operands of 2 rows and 16 columns: Triton's cache key reads none of the probes' sizes
+    beyond what these share (multiples of 16; the row count is not specialised)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_triton_build import compile_only
+
+    dev, n = torch.device("cuda", index), 16
+    a = torch.empty((2, k), device = dev, dtype = torch.int8)
+    w = torch.empty((n, k), device = dev, dtype = torch.int8)
+    xs = torch.empty((2,), device = dev, dtype = xs_dtype or torch.float32)
+    ws = torch.empty((n,), device = dev, dtype = ws_dtype or torch.float32)
+    b = torch.empty((n,), device = dev, dtype = torch.bfloat16) if bias else None
+    kw: dict = {"native": native}
+    if fold == "act":
+        kw["act"] = 1
+    elif fold == "res":
+        kw["residual"] = torch.empty((2, n), device = dev, dtype = torch.bfloat16)
+        kw["gate"] = torch.empty((1, 1, n), device = dev, dtype = torch.bfloat16)
+        kw["tokens"] = 3
+    launch = compile_only(g8._launch_tma if tma else g8._launch, g8._kernels())
+    launch(a, w, xs, ws, b, tile, **kw)
+
+
+def _tile_probe_jobs(index: int) -> dict:
+    """{key: job}: the binaries of the GEMM tile probes ``native_config`` runs first (``g8._probe``)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    if g8.int8_gemm_mode() == "off" or gemm_disabled():
+        return {}
+    bf16, f16, f32 = torch.bfloat16, torch.float16, torch.float32
+    jobs: dict = {}
+    probes = list(g8._gemm_probe_jobs(index))
+    cap = tuple(torch.cuda.get_device_capability(index))
+    if g8.unlisted_arch(cap) and index not in g8._UNLISTED_CARDS:
+        probes = g8._unlisted_probe_jobs(index, cap, settled = False)
+    for probe in probes:
+        tile, tma = probe.args[1], bool(probe.keywords.get("tma"))
+        for _m, _n, k, bias, xs32 in g8._PROBE_SHAPES:
+            dt = f32 if xs32 else bf16
+            jobs[("tile", tile, tma, k, bias, xs32)] = (tile, tma, k, bias, None, False, dt, dt)
+        k = g8._PROBE_SHAPES[0][2]
+        jobs[("tile", tile, tma, k, "f16")] = (tile, tma, k, True, None, False, bf16, f16)
+    return jobs
+
+
+def _build(
+    index: int,
+    jobs: dict,
+    stopped: Any = None,
+    threads: Optional[int] = None,
+) -> None:
+    """Compile ``jobs`` not built yet on several threads, for the checks' launches to find in Triton's cache.
+    A kernel that does not build here is left to its check. Inside a check that gives way to requests it compiles
+    nothing and raises ``KernelsFirst``: that check holds the render lock."""
+    try:
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        import torch
+
+        from .diffusion_convrot_quant import _PREWARM_MAX_WORKERS, probe_prewarm_enabled
+        from .diffusion_triton_build import KernelsFirst, current_stop
+
+        done = _BUILT.setdefault(index, set())
+        todo = [(key, job) for key, job in jobs.items() if key not in done]
+        workers = min(threads or _PREWARM_MAX_WORKERS, os.cpu_count() or 1, len(todo))
+        if not todo or not probe_prewarm_enabled():
+            return
+        if current_stop() is not None:
+            raise KernelsFirst(dict(todo))
+        if workers < 2 and threads is None:
+            return
+        t0 = time.perf_counter()
+
+        def one(item: tuple) -> bool:
+            key, job = item
+            if stopped is not None and stopped():
+                return False
+            try:
+                with torch.cuda.device(index):
+                    (_build_rotq if key[0] == "rotq" else _build_gemm)(index, *job)
+                return True
+            except Exception:  # noqa: BLE001 - the check builds it again and reports it
+                return False
+            finally:
+                done.add(key)
+
+        with ThreadPoolExecutor(workers, thread_name_prefix = "unsloth-native-build") as pool:
+            built = sum(pool.map(one, todo))
+        _log().info(
+            "diffusion.native_rotq: compiled %d of %d INT8 check kernels on cuda:%d in %.1f s on %d threads (first "
+            "start with this card, driver and PyTorch)",
+            built,
+            len(todo),
+            index,
+            time.perf_counter() - t0,
+            workers,
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _prebuild(
+    index: int,
+    stopped: Any = None,
+    threads: Optional[int] = None,
+) -> None:
+    """``_build`` every kernel a first ``prepare`` checks on card ``index``; nothing once its verdicts are stored."""
+    try:
+        import torch
+
+        from . import diffusion_convrot_quant as cq
+        from . import diffusion_int8_gemm as g8
+
+        cap = tuple(torch.cuda.get_device_capability(index))
+        if cap < (8, 0) or not cq._triton_ok() or _stored(index, _rotq_slot(*_rotq_plan(cap))):
+            return
+        if cq._kernels() is None or g8._kernels() is None:
+            return
+        jobs = _rotq_build_jobs(cap)
+        jobs.update(_tile_probe_jobs(index))
+        # An unlisted card's tile is only known after its race: ``_gemm_probe`` builds that one's kernels.
+        cfg = None if g8.unlisted_arch(cap) else g8.arch_config(cap)
+        tma = g8.tma_config(cap) if g8._tensor_descriptor() is not None else None
+        jobs.update(_gemm_build_jobs(index, cfg, tma))
+        _build(index, jobs, stopped, threads)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _stopped(index: int) -> bool:
+    """The calling thread's own load was stopped (another load on the card still checks)."""
+    entry = _PREBUILD.get(index)
+    try:
+        return entry is not None and entry[2] is threading.current_thread() and bool(entry[1]())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def start_prebuild(device: Any, stopped: Any) -> bool:
+    """A load that will build native W8A8 ConvRot Linears on ``device``: on a first start, compile its check kernels
+    beside the load's reads. ``prepare`` waits for them. ``stopped()`` tells whether the load was stopped: what has not
+    started is then skipped. End with ``end_prebuild``. Never raises."""
+    if disabled():
+        return False
+    try:
+        import torch
+
+        from .diffusion_convrot_quant import probe_prewarm_enabled
+        from .rocm_bf16 import is_rocm_torch
+
+        # Here, not first on the thread: the load goes on importing beside it.
+        from . import diffusion_int8_gemm, diffusion_probe_cache  # noqa: F401
+
+        if not probe_prewarm_enabled() or is_rocm_torch(torch) or not torch.cuda.is_available():
+            return False
+        device = torch.device(device)
+        if device.type != "cuda":
+            return False
+        index = int(torch.cuda.current_device() if device.index is None else device.index)
+        if index in _STATE["devices"]:
+            return False
+
+        def run(before: Any) -> None:
+            if before is not None:
+                before[0].join()  # a stopped load's builds end first
+            _prebuild(index, stopped)
+
+        with _PREBUILD_LOCK:
+            thread = threading.Thread(
+                target = run,
+                args = (_PREBUILD.get(index),),
+                name = "unsloth-native-prebuild",
+                daemon = True,
+            )
+            thread.start()
+            _PREBUILD[index] = (thread, stopped, threading.current_thread())
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def join_prebuild(index: Optional[int] = None) -> None:
+    """Wait for card ``index``'s builds (every card's when None), so no timed check runs beside them. Never raises."""
+    if not _PREBUILD or _thread_compiling():
+        return
+    with _PREBUILD_LOCK:
+        threads = [e[0] for i, e in _PREBUILD.items() if index is None or i == index]
+    for thread in threads:
+        if thread is not threading.current_thread():
+            thread.join()
+
+
+def end_prebuild(stopped: Any) -> None:
+    """The load that passed ``stopped`` is over: wait for its builds and forget them."""
+    with _PREBUILD_LOCK:
+        mine = [i for i, e in _PREBUILD.items() if e[1] is stopped]
+    for index in mine:
+        join_prebuild(index)
+        with _PREBUILD_LOCK:
+            if index in _PREBUILD and _PREBUILD[index][1] is stopped:
+                del _PREBUILD[index]
 
 
 def prepare(device: Any = None) -> bool:
@@ -400,13 +1028,17 @@ def prepare(device: Any = None) -> bool:
             index = (
                 int(device.index) if device.index is not None else int(torch.cuda.current_device())
             )
-        if torch.compiler.is_compiling() or torch.cuda.is_current_stream_capturing():
+        if _thread_compiling() or torch.cuda.is_current_stream_capturing():
             return bool(_STATE["on"].get(index, False))
     except Exception:  # noqa: BLE001
         return False
+    if index not in _STATE["devices"]:
+        join_prebuild(index)
     with _LOCK:
         if index in _STATE["devices"]:
             return _STATE["devices"][index] is None
+        if _stopped(index):
+            return False  # nothing decided or stored: the next load checks
         why: Optional[str] = None
         try:
             from . import diffusion_convrot_quant as cq
@@ -420,8 +1052,14 @@ def prepare(device: Any = None) -> bool:
             elif cq.rotquant_mode() == "off":
                 why = "int8 rotation kernels switched off"
             else:
-                cfg = cq._ROTQ_CONFIG.get(cap, cq._ROTQ_FALLBACK)
-                cfg, rules = _probe(index, cfg, cq.rotq_k_tiles(cap))
+                cfg, rules = _rotq_plan(cap)
+                _prebuild(index)
+                cfg, rules = _persisted(
+                    index,
+                    _rotq_slot(cfg, rules),
+                    lambda cfg = cfg, rules = rules: _probe(index, cfg, rules),
+                    _tuples,
+                )
                 if cfg is None:
                     why = "codes differ from the stock rotation + quant"
                 else:
@@ -434,7 +1072,11 @@ def prepare(device: Any = None) -> bool:
             _STATE["op"] = _op()
             _STATE["on"][index] = True
             if _norm_op() is not None:
-                _STATE["pro"][index] = _pro_probe(index)
+                tiles = _jsonable(_STATE["tiles"][index])
+                folds = {k: fold_enabled(k) for k in ("norm",)}
+                _STATE["pro"][index] = _persisted(
+                    index, f"pro|{tiles}|{folds}", lambda: _pro_probe(index), dict
+                )
     if why is None:
         prepare_gemm(index)
         _log().info(
@@ -498,10 +1140,13 @@ def load_switches() -> tuple:
 
 def _set_load_switches(transformer: Any) -> None:
     from .diffusion_native_quant import is_native_linear
+
     rotq_on, gemm_on = load_switches()
+    eager_on = not eager_disabled()
     for m in transformer.modules():
         if is_native_linear(m):
             m._cuda_rotq_load, m._cuda_gemm_load = rotq_on, gemm_on
+            m._cuda_eager_load = eager_on
 
 
 def gemm_shape_ok(in_features: int, out_features: int) -> bool:
@@ -526,7 +1171,7 @@ def _gemm_tile(index: Any, m: int, n: int, k: int) -> Optional[tuple]:
 
     if not _STATE["gemm"].get(index):
         return None
-    if g8._DEVICE_CFG.get(index) is not None:
+    if index not in g8._UNLISTED_CARDS and g8._DEVICE_CFG.get(index) is not None:
         return g8.tile_for(index, m, n, k)
     return _STATE["gemm_cfg"].get(index)
 
@@ -559,6 +1204,8 @@ def _gemm_launch(
     tokens: int = 1,
     act: int = 0,
 ) -> Any:
+    import torch
+
     from . import diffusion_int8_gemm as g8
 
     _STATE["gemm_calls"] = _STATE.get("gemm_calls", 0) + 1
@@ -566,12 +1213,14 @@ def _gemm_launch(
     xs = xs.reshape(-1)
     index = xq.device.index
     res = residual is not None
-    cfg = _gemm_tile(index, xq.shape[0], wq.shape[0], xq.shape[1])
+    m = xq.shape[0]
+    cfg = _gemm_tile(index, m, wq.shape[0], xq.shape[1])
     if (
         cfg is not None
         and wq.stride(-1) == 1
         and g8._aligned(xq, wq)
         and xq.shape[0] >= g8._MIN_ROWS
+        and (bias is None or bias.stride(-1) == 1)  # the kernel reads bias[col] unstrided
         and (not res or _STATE["res"].get(index))
         and (not act or _STATE["act"].get(index))
     ):
@@ -580,21 +1229,29 @@ def _gemm_launch(
                 _STATE["res_calls"] = _STATE.get("res_calls", 0) + 1
                 residual = residual if residual.stride(-1) == 1 else residual.contiguous()
                 gate = gate if gate.stride(-1) == 1 else gate.contiguous()
-                return g8._launch(
-                    xq,
-                    wq,
-                    xs,
-                    ws,
-                    bias,
-                    cfg,
-                    native = True,
-                    residual = residual,
-                    gate = gate,
-                    tokens = tokens,
-                )
-            if act:
-                _STATE["act_calls"] = _STATE.get("act_calls", 0) + 1
-            return g8._launch(xq, wq, xs, ws, bias, cfg, native = True, act = act)
+                kw = dict(native = True, residual = residual, gate = gate, tokens = tokens)
+            else:
+                if act:
+                    _STATE["act_calls"] = _STATE.get("act_calls", 0) + 1
+                kw = dict(native = True, act = act)
+            tma = _tma_tile(index, m, res, act, xq.shape[1])
+            if tma is not None:
+                try:
+                    out = g8._launch_tma(xq, wq, xs, ws, bias, tma, **kw)
+                    _STATE["tma_calls"] = _STATE.get("tma_calls", 0) + 1
+                    return out
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - this card keeps the pointer-load kernel from here on
+                    _STATE["tma"][index] = None
+                    _log().warning(
+                        "diffusion.native_rotq: TMA GEMM failed on cuda:%s (%s); pointer loads",
+                        index,
+                        exc,
+                    )
+            return g8._launch(xq, wq, xs, ws, bias, cfg, **kw)
+        except torch.cuda.OutOfMemoryError:
+            raise  # an unchunked reference retry would need more, and the card's verdict stands
         except Exception as exc:  # noqa: BLE001 - this card keeps cuBLAS from here on
             _STATE["gemm"][index] = False
             _log().warning(
@@ -607,6 +1264,33 @@ def _gemm_launch(
     if act:
         return gelu_reference(reference_gemm(xq, wq, xs, ws, bias))
     return reference_gemm(xq, wq, xs, ws, bias)
+
+
+# Native GEMMs with K above this keep the pointer-load kernel. RTX 5090, M 4096 to 27280: K 3072 / 4096 (QKV, out, FFN
+# in) 1.00x to 1.10x faster on TMA; K 14336 / 16384 (FFN out, its 256x128x128 shape tile) 0.95x to 1.05x.
+_TMA_MAX_K = 6144
+
+
+def _tma_tile(
+    index: Any,
+    m: int,
+    res: bool,
+    act: int,
+    k: int = 0,
+) -> Optional[tuple]:
+    """The probed TMA tile for an ``m`` x ``k`` GEMM with this epilogue on card ``index``, else None (pointer loads)."""
+    from . import diffusion_int8_gemm as g8
+
+    tile = _STATE["tma"].get(index)
+    if tile is None or m < g8._SHAPE_MIN_M or k > _TMA_MAX_K:
+        return None
+    if (res and not _STATE["tma_res"].get(index)) or (act and not _STATE["tma_act"].get(index)):
+        return None
+    return tile
+
+
+def tma_call_count() -> int:
+    return int(_STATE.get("tma_calls", 0))
 
 
 def _gemm_gelu_op() -> Any:
@@ -700,6 +1384,34 @@ def _gemm_res_op() -> Any:
     return getattr(getattr(torch.ops, _NS), _GEMM_RES_OP)
 
 
+def _probe_cutlass_tiles(index: int) -> None:
+    """New-install CUTLASS tile checks, one ``stop_point`` per tile: all at once took 1.4 s on an RTX 3060.
+    ``probed_tiles`` takes over the tiles found here."""
+    import torch
+
+    from . import diffusion_int8_cutlass as cut
+    from . import diffusion_int8_gemm as g8
+    from .diffusion_triton_build import current_stop, stop_point
+
+    if (
+        current_stop() is None
+        or index in cut._PROBED
+        or g8._cutlass_settled(index, probe = False) is None
+    ):
+        return
+    fam = cut.family(tuple(torch.cuda.get_device_capability(index)))
+    if cut._stored_tiles(index, fam) is not None:
+        return
+    if index not in cut._PROBE_PARTIAL:
+        cut._PROBE_PARTIAL[index] = ({}, cut._alloc_failures(index), cut._PROBE_OOMS[0])
+    part, pairs = cut._PROBE_PARTIAL[index][0], cut._scale_dtypes(fam)
+    for t in range(len(cut.tiles(fam))):
+        if t not in part:
+            stop_point()
+            part[t] = cut._probe_tile(index, fam, t, pairs)
+    stop_point()
+
+
 def _gemm_probe(index: int) -> Optional[str]:
     """None when the native-epilogue tiles this card would run equal ``reference_gemm`` bit for bit, else why not. The
     torchao route's tiles when its own probe armed the card; else the arch tile (``arch_config``: off where that route
@@ -712,7 +1424,8 @@ def _gemm_probe(index: int) -> Optional[str]:
     cfg = None
     try:
         if g8._kernels() is not None and g8._triton_version_ok():
-            cfg = g8.device_config(index)
+            _probe_cutlass_tiles(index)
+            cfg = g8.native_config(index)
             if cfg is None:
                 cfg = g8.arch_config(tuple(torch.cuda.get_device_capability(index)))
     except Exception:  # noqa: BLE001
@@ -720,32 +1433,222 @@ def _gemm_probe(index: int) -> Optional[str]:
     if cfg is None:
         return "no fused-dequant GEMM tile on this card (int8 GEMM gate)"
     _STATE["gemm_cfg"][index] = cfg
-    _STATE["gemm"][index] = True  # _gemm_tile reads it; reset by the caller on a miss
-    dev = torch.device("cuda", index)
-    g = torch.Generator(device = "cpu").manual_seed(9)
-    cases = []
-    for m, n, k, bias in _GEMM_PROBE_SHAPES:
-        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8)
-        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8)
-        b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16) if bias else None
-        cases.append((a, w, b))
-    ta, tw = g8.tie_operands(dev)
-    cases.append((ta.cpu(), tw.cpu(), None))
-    for a, w, b in cases:
-        a, w = a.to(dev), w.to(dev)
-        b = b.to(dev) if b is not None else None
-        xs = (torch.rand(a.shape[0], 1, generator = g) * 0.02 + 1e-4).to(dev)
-        ws = (torch.rand(w.shape[0], generator = g) * 0.002 + 1e-5).to(dev)
-        cfg = _gemm_tile(index, a.shape[0], w.shape[0], a.shape[1])
-        if cfg is None or not g8._aligned(a, w):
-            continue
+    # _gemm_tile reads it; reset by the caller on a miss. Uncompiled forwards wait for the verdict (``gemm_probing``).
+    _STATE.setdefault("gemm_probing", set()).add(index)
+    _STATE["gemm"][index] = True
+    slot = f"gemm|{_routes(index)}"
+    if not _stored(index, slot):
+        cap = tuple(torch.cuda.get_device_capability(index))
+        tma = g8.tma_config(cap) if g8._tensor_descriptor() is not None else None
+        _build(index, _gemm_build_jobs(index, cfg, tma))
+    why = _persisted(index, slot, lambda: _gemm_cases_probe(index))
+    if why is not None:
+        return why
+    _tma_verdict(index, "tma", lambda: _stored_tma(index))
+    torch.cuda.synchronize(torch.device("cuda", index))
+    return None
+
+
+def _gemm_cases_probe(index: int) -> Optional[str]:
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    for a, w, xs, ws, b, cfg in _gemm_probe_cases(index):
         if not torch.equal(
             g8._launch(a, w, xs.reshape(-1), ws, b, cfg, native = True),
             reference_gemm(a, w, xs, ws, b),
         ):
             return f"native epilogue differs (tile {cfg}, {tuple(a.shape)} x {tuple(w.shape)})"
-    torch.cuda.synchronize(dev)
+        a = w = xs = ws = b = None  # released before the next case (or the TMA probe) allocates
     return None
+
+
+def _stored_tma(index: int) -> Optional[tuple]:
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    want = g8.tma_config(tuple(torch.cuda.get_device_capability(index)))
+    if want is None:
+        return None
+    slot = f"tma|{_jsonable(want)}|{_routes(index)}"
+    return _persisted(index, slot, lambda: _tma_probe(index), _tile_or_none)
+
+
+def _gemm_probe_cases(index: int, tile: Optional[tuple] = None) -> Any:
+    """``_GEMM_PROBE_SHAPES`` plus the rounding-tie operands, on card ``index`` one case at a time as (a, w, xs, ws,
+    bias, tile): the cases this card's native tile (or ``tile``) covers. Seeded, so every call yields the same operands; nothing
+    stays resident past the case the caller holds."""
+    import torch
+
+    from .diffusion_triton_build import stop_point
+
+    from . import diffusion_int8_gemm as g8
+
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(9)
+    cases = []
+    for m, n, k, bias in _GEMM_PROBE_SHAPES:
+        a, w = g8.random_int8(m, k, g), g8.random_int8(n, k, g)
+        b = (torch.randn(n, generator = g) * 0.1).to(torch.bfloat16) if bias else None
+        cases.append((a, w, b))
+    ta, tw = g8.tie_operands(dev)
+    cases.append((ta.cpu(), tw.cpu(), None))
+    del ta, tw
+    while cases:
+        a, w, b = cases.pop(0)
+        a, w = a.to(dev), w.to(dev)
+        b = b.to(dev) if b is not None else None
+        xs = (torch.rand(a.shape[0], 1, generator = g) * 0.02 + 1e-4).to(dev)
+        ws = (torch.rand(w.shape[0], generator = g) * 0.002 + 1e-5).to(dev)
+        stop_point()
+        cfg = tile or _gemm_tile(index, a.shape[0], w.shape[0], a.shape[1])
+        if cfg is None or not g8._aligned(a, w):
+            continue
+        yield a, w, xs, ws, b, cfg
+        del a, w, b, xs, ws
+
+
+def _tma_probe(index: int) -> Optional[tuple]:
+    """This arch's TMA tile (``g8.tma_config``: sm_120, ``UNSLOTH_DIFFUSION_INT8_GEMM_TMA=0`` off) when the TMA kernel
+    with the native epilogue equals ``reference_gemm`` bit for bit on every ``_gemm_probe`` case, else None. Other
+    archs return before any operand is built. Out of memory raises: no verdict (``_tma_verdict``)."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    try:
+        tile = g8.tma_config(tuple(torch.cuda.get_device_capability(index)))
+        if tile is None or g8._tensor_descriptor() is None:
+            return None
+        tried = False
+        for a, w, xs, ws, b, _cfg in _gemm_probe_cases(index):
+            tried = True
+            out = g8._launch_tma(a, w, xs.reshape(-1), ws, b, tile, native = True)
+            if not torch.equal(out, reference_gemm(a, w, xs, ws, b)):
+                return None
+            a = w = xs = ws = b = out = None
+        return tile if tried else None
+    except Exception as exc:  # noqa: BLE001 - pointer loads stay
+        if g8._is_oom(exc):
+            raise
+        _fault(exc)
+        return None
+
+
+def _tma_verdict(index: int, key: str, probe: Any) -> None:
+    """``_STATE[key][index] = probe()``. Out of memory is no verdict: the entry stays unset (``_tma_tile``: pointer
+    loads) and the card's next load probes it again (``_tma_load_retry``), as the launches re-raise it."""
+    from . import diffusion_int8_gemm as g8
+
+    _STATE[key].pop(index, None)
+    try:
+        _STATE[key][index] = probe()
+    except Exception as exc:  # noqa: BLE001
+        if not g8._is_oom(exc):
+            raise
+        _STATE.setdefault("tma_retry", set()).add(index)
+        _log().info(
+            "diffusion.native_rotq: TMA probe (%s) ran out of memory on cuda:%s; pointer loads until the next load",
+            key,
+            index,
+        )
+
+
+def _tma_folds(index: int) -> None:
+    """The TMA verdicts of the epilogue folds this card armed, once the TMA tile's own verdict is in."""
+    if index not in _STATE["tma"]:
+        return
+    for kind, key in (("res", "tma_res"), ("act", "tma_act")):
+        if _STATE[kind].get(index) and index not in _STATE[key]:
+            _tma_verdict(index, key, lambda kind = kind: _stored_fold(index, kind))
+
+
+def _stored_fold(index: int, kind: str) -> bool:
+    tiles = (_STATE["tma"].get(index), _routes(index))
+    return bool(
+        _persisted(
+            index, f"tma_{kind}|{_jsonable(tiles)}", lambda: _tma_fold_probe(index, kind), bool
+        )
+    )
+
+
+def _tma_load_retry(index: int) -> None:
+    """Once per load (``install``, ``eager_route_ready``), never from ``prepare``: every Linear's constructor calls that,
+    so a card short of memory would re-run the probe per layer."""
+    if gemm_disabled() or index not in _STATE.get("tma_retry", ()):
+        return
+    try:
+        if _thread_compiling() or _capturing(index):
+            return
+        with _LOCK:
+            _tma_retry(index)
+    except Exception:  # noqa: BLE001 - pointer loads stay; the next load retries an OOM again
+        pass
+
+
+def _tma_retry(index: int) -> None:
+    """Caller holds ``_LOCK``: the TMA verdicts an out-of-memory error left unset on card ``index``, probed again."""
+    retry = _STATE.get("tma_retry")
+    if not retry or index not in retry:
+        return
+    retry.discard(index)
+    if not _STATE["gemm"].get(index):
+        return
+    if index not in _STATE["tma"]:
+        _tma_verdict(index, "tma", lambda: _stored_tma(index))
+    _tma_folds(index)
+
+
+def _tma_fold_probe(index: int, kind: str) -> bool:
+    """The TMA kernel's gated-residual (``kind`` "res") or GELU ("act") epilogue equal bit for bit to the pointer-load
+    kernel's (already ``bf16_close`` to the reference): same int32 sums, same epilogue ops. Rows past one TMA tile, a
+    ragged tail, per-batch and per-token gates."""
+    import torch
+
+    from . import diffusion_int8_gemm as g8
+
+    tile = _STATE["tma"].get(index)
+    if tile is None:
+        return False
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(23)
+    try:
+        for b, t, n, k, per_token in ((2, 529, 384, 512, False), (1, 1100, 528, 1024, True)):
+            m = b * t
+            a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
+            w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+            xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(dev)
+            ws = (torch.rand(n, generator = g) * 0.002 + 1e-5).to(dev)
+            bias = (
+                (torch.randn(n, generator = g) * 0.5).to(torch.bfloat16).to(dev)
+                if per_token
+                else None
+            )
+            cfg = _gemm_tile(index, m, n, k)
+            if cfg is None or not g8._aligned(a, w):
+                return False
+            if kind == "res":
+                r = (torch.randn(m, n, generator = g) * 4).to(torch.bfloat16).to(dev)
+                gate = (
+                    torch.randn(b, t if per_token else 1, n, generator = g).to(torch.bfloat16).to(dev)
+                )
+                kw = dict(native = True, residual = r, gate = gate, tokens = t)
+            else:
+                kw = dict(native = True, act = 1)
+            if not torch.equal(
+                g8._launch_tma(a, w, xs, ws, bias, tile, **kw),
+                g8._launch(a, w, xs, ws, bias, cfg, **kw),
+            ):
+                return False
+        torch.cuda.synchronize(dev)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        if g8._is_oom(exc):
+            raise  # no verdict (``_tma_verdict``)
+        _fault(exc)
+        return False
 
 
 def _res_probe(index: int) -> bool:
@@ -780,7 +1683,8 @@ def _res_probe(index: int) -> bool:
                 return False
         torch.cuda.synchronize(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _fault(exc)
         return False
 
 
@@ -807,7 +1711,8 @@ def _act_probe(index: int) -> bool:
                 return False
         torch.cuda.synchronize(dev)
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        _fault(exc)
         return False
 
 
@@ -840,12 +1745,23 @@ def prepare_gemm(index: int) -> bool:
         except Exception as exc:  # noqa: BLE001
             why = f"{type(exc).__name__}: {str(exc)[:200]}"
         _STATE["gemm"][index] = why is None
+        _STATE.get("gemm_probing", set()).discard(index)
         if why is None:
             _STATE["gemm_op"] = _gemm_op()
-            if fold_enabled("residual") and _gemm_res_op() is not None and _res_probe(index):
+            cfg = _routes(index)
+            if (
+                fold_enabled("residual")
+                and _gemm_res_op() is not None
+                and _persisted(index, f"res|{cfg}", lambda: _res_probe(index), bool)
+            ):
                 _STATE["res"][index] = True
-            if fold_enabled("gelu") and _gemm_gelu_op() is not None and _act_probe(index):
+            if (
+                fold_enabled("gelu")
+                and _gemm_gelu_op() is not None
+                and _persisted(index, f"act|{cfg}", lambda: _act_probe(index), bool)
+            ):
                 _STATE["act"][index] = True
+            _tma_folds(index)
     if why is None:
         _log().info(
             "diffusion.native_rotq: int8 W8A8 Linears on cuda:%d run the fused-dequant GEMM when compiled",
@@ -1287,8 +2203,7 @@ else:
 
 
 def _install_share_pass(logger: Any = None) -> bool:
-    """Set the post-grad pass (Q / K / V share + the folds switched on) unless all are off or another pass already
-    holds the slot."""
+    """Set the post-grad Q/K/V share/folds pass unless all off or another pass holds the slot."""
     if ShareRotqPass is None:
         return False
     want = ShareRotqPass()
@@ -1329,6 +2244,7 @@ def install(
         return 0
     try:
         import torch
+
         if device is None:
             for m in transformer.modules():
                 w = getattr(m, "weight_q", None)
@@ -1337,6 +2253,8 @@ def install(
                     break
         if not prepare(device):
             return 0
+        index = torch.device(device).index if device is not None else None
+        _tma_load_retry(int(torch.cuda.current_device()) if index is None else int(index))
     except Exception:  # noqa: BLE001
         return 0
     shared = _install_share_pass(logger)

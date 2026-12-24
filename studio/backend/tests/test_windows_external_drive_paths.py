@@ -340,3 +340,14 @@ def test_is_path_inside_allowlist_windows_drive_root_descendants():
     assert is_inside("d:\\models", ["D:\\"]) is True
     assert is_inside("C:\\Users", ["D:\\"]) is False
     assert is_inside("D:\\models", ["E:\\"]) is False
+
+
+def test_a_bare_drive_opens_its_root_not_the_servers_last_folder_there():
+    import ntpath
+
+    path = SimpleNamespace(**{**vars(ntpath), "expanduser": str})
+    cwd = SimpleNamespace(cwd = lambda: "C:\\Studio")
+    stubs = {"os": SimpleNamespace(path = path, sep = "\\"), "Path": cwd}
+    name = "_normalize_browse_request_path"
+    normalize = _extract_routes_function(name, stubs)[name]
+    assert [normalize(p) for p in ("C:", "models")] == ["C:\\", "C:\\Studio\\models"]

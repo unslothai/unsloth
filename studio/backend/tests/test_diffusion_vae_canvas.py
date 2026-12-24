@@ -194,7 +194,7 @@ def test_unknown_stitch_or_layout_keeps_stock(monkeypatch):
     assert not C.axis_ok(
         [0, 12, 24], [16, 16, 16], [4, 4], 44, 4
     ), "tiles must end at the canvas edge"
-    assert not C.axis_ok([0, 4, 8], [12, 12, 12], [8, 8], 20, 4), "never three tiles over one pixel"
+    assert C.axis_ok([0, 4, 8], [12, 12, 12], [8, 8], 20, 4)
     assert C.axis_ok([0], [24], [], 24, 4)
 
 
@@ -422,6 +422,33 @@ def test_graph_arms_off_cpu_and_by_switch(monkeypatch):
     assert C._graph_arms(vae, cuda) == (3,)
 
 
+def test_windows_rocm_takes_no_tile_graphs_unless_forced(monkeypatch):
+    import sys
+
+    vae = _tiny_image_vae()
+    vae._unsloth_canvas_graphs = True
+    cuda = torch.device("cuda")
+    monkeypatch.setattr(C, "_is_rocm", lambda: True)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert C._graph_arms(vae, cuda) == ()
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    fresh = _tiny_image_vae()
+    assert C.LEVER_TILE_GRAPHS not in C.install(
+        fresh, "cuda"
+    ), "status never reports a lever that cannot engage"
+    C.uninstall(fresh)
+    monkeypatch.setenv(C.TILE_GRAPHS_ENV, "1")
+    assert C._graph_arms(vae, cuda) == (1,), "a forced setting still opts in"
+    monkeypatch.setenv(C.TILE_GRAPHS_ENV, "0")
+    assert C._graph_arms(vae, cuda) == ()
+    monkeypatch.delenv(C.TILE_GRAPHS_ENV)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert C._graph_arms(vae, cuda) == C.GRAPH_REPLICAS_ROCM
+    monkeypatch.setattr(C, "_is_rocm", lambda: False)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert C._graph_arms(vae, cuda) == C.GRAPH_REPLICAS
+
+
 @pytest.mark.parametrize(
     "env, value", [("UNSLOTH_DIFFUSION_CUDA_GRAPHS", "0"), ("UNSLOTH_DISABLE_CUDA_GRAPH", "1")]
 )
@@ -498,6 +525,60 @@ def test_video_clip_canvas(monkeypatch, batch):
     torch.testing.assert_close(got.double(), oracle, rtol = 1e-5, atol = 1e-5)
 
 
+@pytest.mark.parametrize("route", ["cuda", "no_cuda"])
+@pytest.mark.parametrize("shape", [(30, 54), (54, 30), (30, 30)])
+def test_h3_480p_composites_the_intersecting_ramps(monkeypatch, shape, route):
+    from core.inference import video_minimax_h3_vae as H
+
+    vae = _tiny_video_vae()
+    # Same 16 latent cells per tile and 4 minimum overlap as the released 16x VAE.
+    vae.tile_sample_min_height = vae.tile_sample_min_width = 64
+    vae.tile_sample_min_overlap_height = vae.tile_sample_min_overlap_width = 16
+    if route == "cuda":
+        assert H._install_tile_batch(vae)
+        monkeypatch.setenv(H.H3_VAE_TILE_BATCH_ENV, "1")
+    else:
+        monkeypatch.setattr(H, "cuda_fast_path_available", lambda *_a: False)
+        assert H.LEVER_CANVAS in H.apply_h3_vae_speedups(vae, speed_mode = "default")
+    z = torch.randn(1, 8, 3, *shape, generator = torch.Generator().manual_seed(5))
+    ratio = vae.spatial_compression_ratio
+    y, x = (vae._split_tiles(n * ratio, 64, 16) for n in shape)
+    with torch.no_grad():
+        tiles = _raw_tiles(vae, z, (y, x, ratio))
+        got = vae._decode_clip(z)
+        monkeypatch.setenv(C.CANVAS_ENV, "0")
+        stock = vae._decode_clip(z)
+
+    expected = got.new_zeros(got.shape)
+    for i, row in enumerate(tiles):
+        y0 = y[0][i]
+        strip = expected[..., y0 : y0 + y[1][i], :]
+        previous = strip[..., : y[2][i - 1], :].clone() if i else None
+        for j, tile in enumerate(row):
+            x0 = x[0][j]
+            span = slice(x0, x0 + x[1][j])
+            if i:
+                tile = vae._blend(previous[..., span], tile, y[2][i - 1], dim = -2)
+            if j:
+                tile = vae._blend(strip[..., : x0 + x[2][j - 1]], tile, x[2][j - 1], dim = -1)
+            strip[..., span].copy_(tile)
+    torch.testing.assert_close(got, expected, rtol = 0, atol = 0)
+    assert torch.equal(stock, vae._stitch_tiles(tiles, y[2], x[2]))
+    assert not torch.equal(stock, got)
+
+
+@pytest.mark.parametrize("off", ["canvas", "speed"])
+def test_h3_canvas_alone_stays_off_when_asked(monkeypatch, off):
+    from core.inference import video_minimax_h3_vae as H
+
+    vae = _tiny_video_vae()
+    monkeypatch.setattr(H, "cuda_fast_path_available", lambda *_a: False)
+    if off == "canvas":
+        monkeypatch.setenv(C.CANVAS_ENV, "0")
+    got = H.apply_h3_vae_speedups(vae, speed_mode = "off" if off == "speed" else "default")
+    assert H.LEVER_CANVAS not in got and "_decode_clip" not in vae.__dict__
+
+
 def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_referenced():
     """An unload must not leave the tile graphs' private pools reserved because something outside still holds the
     VAE (``release`` empties the weights in place for exactly that case)."""
@@ -532,3 +613,25 @@ def test_pipeline_release_drops_the_tile_graphs_while_the_vae_is_still_reference
     assert dropped == [True], "release() left the tile graphs (and their pools) alive"
     assert "_unsloth_canvas_races" not in outside.__dict__
     assert race.graphs is None and race.reference is None
+
+
+def test_a_failed_tile_graph_capture_settles_its_card_before_the_eager_decode(monkeypatch):
+    if not torch.cuda.is_available():
+        pytest.skip(reason = "needs CUDA: records a real CUDA graph")
+    import core.inference.diffusion_cuda_graph as cg
+
+    calls = []
+    monkeypatch.setattr(cg, "settle_after_failed_capture", lambda device = None: calls.append(device))
+
+    def begin(self, *args, **kwargs):
+        raise RuntimeError("operation failed due to a previous error during capture")
+
+    monkeypatch.setattr(torch.cuda.CUDAGraph, "capture_begin", begin)
+    device = torch.device("cuda", torch.cuda.current_device())
+    sample = torch.randn(1, 4, 8, 8, device = device)
+    tg = C.TileGraphs(lambda t: t * 2, sample.shape, sample.dtype, device)
+    try:
+        assert tg.grow(1, sample, sample * 2) is False
+        assert tg.failed and calls == [device]
+    finally:
+        tg.drop()

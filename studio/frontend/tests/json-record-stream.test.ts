@@ -398,3 +398,137 @@ test("a record after the array's closing bracket is refused, not imported", asyn
     assert.deepEqual(await collect('[{"id":1}]  \n\t\n', size), [{ id: 1 }], `chunk size ${size}`);
   }
 });
+
+async function outcome(chunks: string[]) {
+  const records: unknown[] = [];
+  const malformed: string[] = [];
+  let error = "";
+  async function* feed(): AsyncGenerator<TextChunk> {
+    for (const text of chunks) yield { text, bytes: text.length };
+  }
+  try {
+    for await (const record of streamJsonRecords(feed(), {
+      onMalformed: (text) => malformed.push(text),
+    })) {
+      records.push(record);
+    }
+  } catch (caught) {
+    error = String(caught);
+  }
+  return { records, malformed, error };
+}
+
+test("damaged and multi-line files give the same records, damage and errors at every split", async () => {
+  const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+  const corpus = [
+    `${pretty({ threads: [TRICKY[0]], messages: TRICKY.slice(1) })}\n`,
+    `${pretty(TRICKY[0]).slice(0, -2)}\n${pretty(TRICKY[1])}`,
+    `${pretty(TRICKY[0]).slice(0, -2)}\ngarbage line\n${JSON.stringify(TRICKY[1])}`,
+    `${JSON.stringify(TRICKY[0])}\r\nnot json\r\n${JSON.stringify(TRICKY[1])}\r\n{broken`,
+    '{"a": 1   \n \t\n{"b": 2}\n{"c":\n{"d": 3}}\n{"e": [\n[1]\n]}',
+    '{"a": "x" \n\n  \n[1, 2]\n{"b": "}\\n{"}\n{',
+    `${pretty({ a: 1 }).slice(0, -1)}\n${pretty({ b: 2 }).slice(0, -1)}\n${pretty({ c: 3 })}`,
+    pretty(TRICKY).slice(0, -3),
+  ];
+  for (const text of corpus) {
+    const whole = await outcome([text]);
+    for (let i = 0; i <= text.length; i++) {
+      for (const j of [i + 1, i + 2, i + 5, text.length]) {
+        if (j > text.length) continue;
+        const pieces = [text.slice(0, i), text.slice(i, j), text.slice(j)];
+        assert.deepEqual(await outcome(pieces), whole, JSON.stringify(pieces));
+      }
+    }
+  }
+});
+
+test("a backup that is one multi-line record is searched for damage once, not once per chunk", async () => {
+  const messages = Array.from({ length: 4000 }, (_, i) => ({
+    id: `m${i}`,
+    content: [{ type: "text", text: `message ${i} `.repeat(20) }],
+  }));
+  const text = `${JSON.stringify({ version: 1, threads: [{ id: "t" }] }, null, 2).slice(0, -2)},\n  "messages": [\n    ${messages.map((m) => JSON.stringify(m)).join(",\n    ")}\n  ]\n}`;
+  const exec = RegExp.prototype.exec;
+  let searched = 0;
+  RegExp.prototype.exec = function (this: RegExp, input: string) {
+    if (this.source.includes("\\n[[{]")) searched += input.length;
+    return exec.call(this, input);
+  };
+  try {
+    const records = await collect(text, 4096);
+    assert.equal(records.length, 1);
+    assert.equal((records[0] as { messages: unknown[] }).messages.length, 4000);
+  } finally {
+    RegExp.prototype.exec = exec;
+  }
+  // Re-searching everything read so far each time would be ~n^2 / (2 * 4096), here over 100x n.
+  assert.ok(searched < 2 * text.length, `searched ${searched} chars of a ${text.length}-char file`);
+});
+
+test("a whitespace run longer than a chunk is walked back once, not once per chunk", async () => {
+  const run = "  \n".repeat(40000);
+  const text = `{"a": 1,${run}"b": 2}\n{"c": 3}\n`;
+  const test = RegExp.prototype.test;
+  let walked = 0;
+  RegExp.prototype.test = function (this: RegExp, input: string) {
+    if (this.source === "\\s") walked++;
+    return test.call(this, input);
+  };
+  let records: unknown[];
+  try {
+    records = await collect(text, 4096);
+  } finally {
+    RegExp.prototype.test = test;
+  }
+  assert.deepEqual(records, [{ a: 1, b: 2 }, { c: 3 }]);
+  assert.ok(walked < 2 * text.length, `walked ${walked} chars of a ${text.length}-char file`);
+});
+
+test("a Studio backup parses the same at every chunk size, and a cut one is reported once", async () => {
+  const backup = {
+    exportedAt: "2026-12-07T00:00:00.000Z",
+    version: 1,
+    threadCount: 1,
+    projects: [],
+    threads: [{ id: "t", title: 'a } and ] with "quotes" and \\ slashes' }],
+    messages: TRICKY,
+    attachmentOriginals: { abc: "AAAA", def: "" },
+    extra: { n: -1.5e3, flag: true, nothing: null, list: [] },
+  };
+  const text = JSON.stringify(backup, null, 2);
+  for (const size of [1, 2, 7, 64, text.length]) {
+    assert.deepEqual(await collect(text, size), [backup], `chunk size ${size}`);
+  }
+  assert.deepEqual(await collect(`${text}\n${JSON.stringify(TRICKY[0])}`, 5), [backup, TRICKY[0]]);
+
+  let malformed = 0;
+  const records: unknown[] = [];
+  for await (const record of streamJsonRecords(asChunks(text.slice(0, -40), 9), {
+    onMalformed: () => malformed++,
+  })) records.push(record);
+  assert.deepEqual(records, []);
+  assert.equal(malformed, 1);
+});
+
+test("the file is closed when an import stops early or a backup is damaged", async () => {
+  const backup = JSON.stringify({ exportedAt: "x", version: 1, threads: [] }, null, 2);
+  for (const [text, stopEarly] of [
+    [`${backup}\n{"a":1}\n{"b":2}`, true],
+    [backup.slice(0, -5), false],
+    ['{"a":1}\n{"b":2}', true],
+  ] as const) {
+    let closed = false;
+    async function* source() {
+      try {
+        for (let i = 0; i < text.length; i += 4) yield { text: text.slice(i, i + 4), bytes: 4 };
+      } finally {
+        closed = true;
+      }
+    }
+    for await (const record of streamJsonRecords(source())) {
+      assert.ok(record);
+      if (stopEarly) break;
+    }
+    assert.ok(closed, text);
+  }
+});

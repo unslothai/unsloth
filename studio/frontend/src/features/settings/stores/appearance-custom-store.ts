@@ -97,6 +97,11 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   // Last and under "More", so they join every saved layout without moving anything.
   "tasks",
   "translate",
+  // Same: appended unpinned, so assistant-only users see no change.
+  "characters",
+  "monitor",
+  // Appended unpinned like the rows above, so saved layouts keep their order.
+  "assistants",
 ] as const;
 
 export type SidebarNavItemId = (typeof SIDEBAR_NAV_ITEM_IDS)[number];
@@ -143,6 +148,9 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   api: false,
   tasks: false,
   translate: false,
+  characters: false,
+  monitor: false,
+  assistants: false,
 };
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an
@@ -538,6 +546,7 @@ export function isDefaultCustomization(c: AppearanceCustomization): boolean {
 
 interface AppearanceCustomState {
   customization: AppearanceCustomization;
+  replacedRevision: number;
   setColor: (
     mode: ResolvedTheme,
     key: keyof CustomModeColors,
@@ -547,13 +556,13 @@ interface AppearanceCustomState {
   addImportedFont: (font: ImportedFont) => void;
   removeImportedFont: (name: string) => void;
   replaceAll: (next: AppearanceCustomization) => void;
-  resetAll: () => void;
 }
 
 export const useAppearanceCustomStore = create<AppearanceCustomState>()(
   persist(
     (set) => ({
       customization: DEFAULT_CUSTOMIZATION,
+      replacedRevision: 0,
       setColor: (mode, key, value) =>
         set((state) => ({
           customization: {
@@ -600,13 +609,17 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
             }),
           };
         }),
-      replaceAll: (next) => set({ customization: sanitizeCustomization(next) }),
-      resetAll: () => set({ customization: DEFAULT_CUSTOMIZATION }),
+      replaceAll: (next) =>
+        set((state) => ({
+          customization: sanitizeCustomization(next),
+          replacedRevision: state.replacedRevision + 1,
+        })),
     }),
     {
       name: "unsloth_appearance_customization",
       version: 9,
       storage: createJSONStorage(() => guardedLocalStorage),
+      partialize: (state) => ({ customization: state.customization }),
       migrate: (persisted, version) => {
         const state = (persisted ?? {}) as Partial<AppearanceCustomState>;
         const customization = migrateAppearanceMenuDefault(

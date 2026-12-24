@@ -22,6 +22,7 @@ from utils.account_context import AccountContext, bind_account, reset_account
 _FAKE = textwrap.dedent(
     """
     import contextlib
+    import dataclasses
     import os
     import sys
     import threading
@@ -36,6 +37,13 @@ _FAKE = textwrap.dedent(
             super().__init__(f"{a}/{b}")
 
 
+    @dataclasses.dataclass
+    class Loading:
+        repo_id: str
+        on_load_ready: object = None
+        error: object = None
+
+
     class Fake:
         def __init__(self):
             self._state = threading.Lock()
@@ -43,7 +51,10 @@ _FAKE = textwrap.dedent(
             self._gen_cancel = None
             self.unloads = 0
             self.transition = False
-            self.waiters = set()
+            self.waiters = {}
+            self.riders = {}
+            self._replica_generate_cancels = {}
+            self._loading = None
 
         @property
         def is_loaded(self):
@@ -60,6 +71,11 @@ _FAKE = textwrap.dedent(
 
         def odd(self):
             raise Unpicklable(1, 2)
+
+        def replaced(self):
+            from core.inference.diffusion_families import DiffusionModelReplacedError, load_identity
+
+            raise DiffusionModelReplacedError(load_identity("a", "b", "c"), load_identity("d", "e", "f"))
 
         def crash(self):
             sys.stderr.write("worker fell over\\n")
@@ -97,11 +113,46 @@ _FAKE = textwrap.dedent(
 
         @contextlib.contextmanager
         def generation_waiter(self, cancel):
-            self.waiters.add(cancel)
+            self.waiters[cancel] = current_account_id()
             try:
                 yield
             finally:
-                self.waiters.discard(cancel)
+                self.waiters.pop(cancel)
+
+        @contextlib.contextmanager
+        def generation_rider(self, cancel):
+            self.riders[cancel] = current_account_id()
+            try:
+                yield
+            finally:
+                self.riders.pop(cancel)
+
+        def stop_waiting_work(self, account=None):
+            hit = [c for pool in (self.waiters, self.riders) for c, a in pool.items() if a == account]
+            for cancel in hit:
+                cancel.set()
+            return bool(hit)
+
+        def begin_load(self, repo_id, *, on_load_ready=None):
+            self._loading = Loading(repo_id, on_load_ready)
+            if repo_id == "bad":
+                self._loading.error = "no such repo"
+            elif on_load_ready is not None:
+                on_load_ready("family-of-" + repo_id)
+            return {"loaded": False}
+
+        def queue_for(self, account):
+            self._replica_generate_cancels[threading.Event()] = account
+
+        def scopes(self):
+            from core.inference.diffusion_batched import oom_split_blocked
+            from core.inference.diffusion_cuda_graph import current_batch_rows
+            from core.inference.diffusion_families import _pinned_checkpoint
+
+            return _pinned_checkpoint.get(), oom_split_blocked(), current_batch_rows()
+
+        def reserve_slot_turn(self):
+            return object()
 
         def set_transition(self, value):
             self.transition = value
@@ -200,6 +251,14 @@ def test_backend_errors_keep_their_type(backend):
         backend.odd()
 
 
+def test_a_replaced_model_error_keeps_its_type(backend):
+    from core.inference.diffusion_families import DiffusionModelReplacedError
+
+    # The image routes retry or answer 409 on this class.
+    with pytest.raises(DiffusionModelReplacedError, match = "expected 'a', loaded 'd'"):
+        backend.replaced()
+
+
 def test_live_state_comes_back_as_a_stable_reference(backend):
     first = backend._state
     assert first and backend._state is first
@@ -292,6 +351,62 @@ def test_leaving_a_waiter_unregisters_it_without_signalling(backend):
     backend.set_transition(True)
     assert backend.cancel_generate() is False
     assert not stopped.is_set()
+
+
+def test_a_waiter_and_a_rider_belong_to_the_calling_account(backend):
+    for scope in (backend.generation_waiter, backend.generation_rider):
+        stopped = threading.Event()
+        token = bind_account(AccountContext("acct-7", "seven"))
+        try:
+            with scope(stopped):
+                assert backend.stop_waiting_work("someone-else") is False
+                assert backend.stop_waiting_work("acct-7") is True
+                assert stopped.wait(5)
+        finally:
+            reset_account(token)
+
+
+def test_load_ready_callback_runs_in_the_server(backend):
+    seen, done = [], threading.Event()
+
+    def ready(family):
+        seen.append((family, os.getpid()))
+        done.set()
+
+    assert backend.begin_load("repo", on_load_ready = ready) == {"loaded": False}
+    assert done.wait(5)
+    assert seen == [("family-of-repo", os.getpid())]
+    assert backend._client._session.callbacks == {}
+
+
+def test_a_failed_load_with_a_callback_still_reports_its_error(backend, fake_dir, monkeypatch):
+    monkeypatch.syspath_prepend(str(fake_dir))
+    backend.begin_load("bad", on_load_ready = lambda family: None)
+    assert backend._loading.error == "no such repo"
+
+
+def test_request_scopes_reach_the_worker(backend):
+    from core.inference.diffusion_batched import no_oom_split
+    from core.inference.diffusion_cuda_graph import batch_rows
+    from core.inference.diffusion_families import pin_checkpoint
+
+    with pin_checkpoint("model-Q4.gguf"), no_oom_split(), batch_rows(2):
+        assert backend.scopes() == (("model-Q4.gguf",), True, (2, False))
+    assert backend.scopes() == (None, False, None)
+
+
+def test_account_check_reads_the_worker_queues(backend):
+    from core.inference.diffusion_engine_router import _engine_serves_account
+
+    assert _engine_serves_account(backend, "acct-7") is False
+    backend.queue_for("acct-7")
+    assert _engine_serves_account(backend, "acct-7") is True
+    assert _engine_serves_account(backend, "someone-else") is False
+
+
+def test_live_turn_tokens_are_not_offered(backend):
+    # routes/inference.py then polls generation_holder() instead of reserving a turn.
+    assert getattr(backend, "reserve_slot_turn", None) is None
 
 
 def test_crash_fails_the_call_and_the_next_call_respawns(backend):

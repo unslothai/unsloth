@@ -41,6 +41,7 @@ def invalidate_cache() -> None:
         _cache.clear()
         _host_prep_cache.clear()
         _generation += 1
+    mxc_runtime.forget_verified_runtime()
     # Only when already loaded: the MXC child paths import this module without the tool stack.
     os_sandbox = sys.modules.get(f"{__package__}.os_sandbox")
     if os_sandbox is not None:
@@ -79,8 +80,7 @@ def host_prep_remediation() -> str | None:
         )
         advice = (
             f"MXC reports missing host preparation: {', '.join(steps)}{reboot}. "
-            f"Run {command} and approve the administrator prompt, or use Settings > Sandbox > "
-            "Prepare this PC."
+            f"Run {command} once in an administrator PowerShell."
         )
     with _lock:
         # None = wxc-exec could not tell: asked again next time rather than kept as "nothing missing".
@@ -174,6 +174,7 @@ def _probe(
     selected_executable: str,
     execution_kind: str,
     cancel_event = None,
+    egress_rules: bool = False,
 ) -> tuple[bool, str]:
     if sys.platform != "win32":
         return False, "MXC is enabled only for native Windows Unsloth"
@@ -242,6 +243,8 @@ def _probe(
             timeout_seconds = timeout,
             workdir = str(workdir),
             env = env,
+            egress_proxy = egress_rules,
+            egress_rules_probe = egress_rules,
         )
 
         # Production runs a cmd Terminal from a drive alias of its workdir, so the probe must too.
@@ -256,12 +259,13 @@ def _probe(
         grant_lease = None
         try:
             # The probe reads Python through the same grants, so a revocation waits for it too.
-            grant_lease = mxc_read_grants.hold_if_needed()
+            grant_lease, tried = mxc_read_grants.hold_before_build()
             request = (
                 mxc_policy.build_launch_request(probe_plan, cwd_alias = lease.root)
                 if lease
                 else mxc_policy.build_launch_request(probe_plan)
             )
+            grant_lease = mxc_read_grants.hold_for_request(request, grant_lease, tried = tried)
             proc = mxc_adapter.spawn(
                 request,
                 cancel_event = cancel_event,
@@ -305,9 +309,9 @@ def _probe(
         if (
             proc.returncode != 0
             or result.get("exitCode") != 0
-            or result.get("cleanup") != "complete"
+            or result.get("cleanup") not in {"complete", "deferred"}
         ):
-            if result.get("cleanup") == "complete" and _is_msys_namespace_failure(
+            if result.get("cleanup") in {"complete", "deferred"} and _is_msys_namespace_failure(
                 selected_executable, execution_kind, output
             ):
                 return False, MSYS_NAMESPACE_REASON
@@ -361,6 +365,7 @@ def probe(
     execution_kind: str = "python",
     force: bool = False,
     cancel_event = None,
+    egress_rules: bool = False,
 ) -> tuple[bool, str]:
     try:
         identity = mxc_runtime.installation_identity()
@@ -373,6 +378,7 @@ def probe(
         os.path.abspath(selected_executable),
         _executable_signature(selected_executable),
         mxc_policy.dacl_fallback_enabled(),
+        egress_rules,
     )
     while True:
         with _lock:
@@ -390,7 +396,12 @@ def probe(
                 return False, "MXC capability probe was cancelled"
 
     try:
-        result = _probe(selected_executable, execution_kind, cancel_event)
+        result = _probe(
+            selected_executable,
+            execution_kind,
+            cancel_event,
+            **({"egress_rules": True} if egress_rules else {}),
+        )
         with _lock:
             if generation == _generation and (cancel_event is None or not cancel_event.is_set()):
                 _cache[key] = result

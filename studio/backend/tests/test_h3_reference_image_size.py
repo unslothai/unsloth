@@ -37,8 +37,7 @@ def _spec_size(w: int, h: int, gen_w: int, gen_h: int, policy: str) -> tuple[int
 
 
 def _sd_cpp_size(w: int, h: int, gen_w: int, gen_h: int, policy: str) -> tuple[int, int]:
-    """sd.cpp's minimax_h3_reference_size (src/pipeline/video.cpp), line for line: std::round rounds
-    halves away from zero, unlike Python's round."""
+    """Mirrors sd.cpp's minimax_h3_reference_size; std::round rounds halves away from zero."""
     if policy == H3_REF_SIZE_MAX:
         scale = min(1.0, 2048.0 / min(w, h))
     else:
@@ -219,7 +218,6 @@ def test_vae_and_vision_tower_see_the_fitted_images(policy, monkeypatch):
     assert stock_calls == []
 
     assert [ref.kind for ref in normalized] == ["image"] * len(fitted)
-    # The very images Studio sized, pixel for pixel: no second resample.
     assert all(ref.image is image for ref, image in zip(normalized, fitted))
     assert _vae_input_sizes(pipe, normalized, monkeypatch) == sizes
     tokens, grids = _vision_token_counts(pipe, normalized)
@@ -227,6 +225,62 @@ def test_vae_and_vision_tower_see_the_fitted_images(policy, monkeypatch):
     assert tokens == [(w // 32) * (h // 32) for w, h in sizes]
     # The processor's resize is only shadowed while the setup step runs.
     assert "resize" not in vars(pipe.image_processor)
+
+
+@pytest.mark.parametrize("policy", ["match", "max"])
+def test_ref2va_grid_snap_preserves_valid_boundary_images(monkeypatch, policy):
+    import base64
+    import io
+
+    from core.inference import video
+    from models.inference import VideoGenerateRequest
+
+    pipe = _pipeline()
+    assert keep_h3_reference_image_sizes(pipe) == 1
+    family = video.detect_video_family("", "minimax-h3")
+    gen = (1344, 768)
+
+    def resolve(sources, engine = "diffusers"):
+        images = []
+        for image in sources:
+            buffer = io.BytesIO()
+            image.save(buffer, format = "PNG")
+            images.append("data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode())
+        req = VideoGenerateRequest(
+            prompt = "Animate <Picture 1>", reference_images = images, reference_image_size = policy
+        )
+        return video.VideoBackend._resolve_references(
+            family,
+            "ref2va",
+            engine,
+            req.reference_images,
+            None,
+            None,
+            req.reference_image_size,
+            *gen,
+        ).images
+
+    sources = [_image(1080, 270), _image(270, 1070), _image(640, 360)]
+    monkeypatch.setenv("UNSLOTH_H3_REF_ASPECT_GUARD", "0")
+    old = resolve(sources)
+    with pytest.raises(ValueError, match = "1:4 and 4:1"):
+        _run_setup(pipe, old, gen)
+    monkeypatch.delenv("UNSLOTH_H3_REF_ASPECT_GUARD")
+    normalized = _run_setup(pipe, resolve(sources), gen)
+    sizes = [(1024, 256), (256, 1024), (640, 352)]
+    assert [ref.image.size for ref in normalized] == sizes
+    for source, ref, size in zip(sources, normalized, sizes):
+        assert ref.image.tobytes() == source.resize(size, Image.LANCZOS).tobytes()
+    assert _vae_input_sizes(pipe, normalized, monkeypatch) == sizes
+    with pytest.raises(ValueError, match = "1:4 and 4:1"):
+        _run_setup(pipe, resolve([_image(1120, 256)]), gen)
+    if policy == "match":
+        native = resolve(sources, "sd_cpp")
+        assert [im.tobytes() for im in native] == [im.tobytes() for im in old]
+        # A scaled-down reference can cross the same boundary at the faster preset.
+        gen = (960, 544)
+        (scaled,) = _run_setup(pipe, resolve([_image(2048, 512)]), gen)
+        assert scaled.image.size == (1408, 352)
 
 
 def test_stock_diffusers_rescales_every_image_to_2048(monkeypatch):

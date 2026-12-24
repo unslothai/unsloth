@@ -152,6 +152,11 @@ def _run(
         "utils.datasets.online_tokenization.resolve_worker_count",
         lambda desired = None: 4,
     )
+    monkeypatch.setattr(
+        "utils.datasets.online_tokenization.host_memory_snapshot",
+        lambda: (1 << 30, 64 << 30),
+        raising = False,
+    )
     trainer = _fake_self(**(self_overrides or {}))
     config_args = _config_args(**(config_overrides or {}))
     wrapper = {"dataset": _dataset()} if wrapper is None else wrapper
@@ -285,6 +290,48 @@ def test_an_already_tokenized_split_takes_the_old_path(monkeypatch):
     original = _dataset(columns = {"input_ids": [[1, 2]] * ROWS})
     decision, config_args, wrapper, trainer = _run(monkeypatch, wrapper = {"dataset": original})
     assert not decision.enabled and "input_ids" in decision.reason
+    _assert_untouched(config_args, wrapper, trainer, original)
+
+
+def test_a_block_swap_run_takes_the_old_path(monkeypatch):
+    """The trainer's offload setting reaches the gate: Block Swap runs keep their layers in host RAM."""
+    original = _dataset()
+    decision, config_args, wrapper, trainer = _run(
+        monkeypatch, wrapper = {"dataset": original}, self_overrides = {"_offload_layers": 28}
+    )
+    assert not decision.enabled and "Block Swap" in decision.reason
+    _assert_untouched(config_args, wrapper, trainer, original)
+
+
+def test_an_auto_block_swap_that_offloaded_nothing_still_goes_online(monkeypatch):
+    """Auto offloads no layer when the model fits the card: no swapper, nothing in host RAM to duplicate."""
+    decision, *_ = _run(monkeypatch, self_overrides = {"_offload_layers": "auto"})
+    assert decision.enabled, decision.reason
+
+
+def test_an_auto_block_swap_with_a_swapper_takes_the_old_path(monkeypatch):
+    original = _dataset()
+    decision, config_args, wrapper, trainer = _run(
+        monkeypatch,
+        wrapper = {"dataset": original},
+        self_overrides = {
+            "_offload_layers": "auto",
+            "model": SimpleNamespace(_unsloth_block_swap = object()),
+        },
+    )
+    assert not decision.enabled and "Block Swap" in decision.reason
+    _assert_untouched(config_args, wrapper, trainer, original)
+
+
+def test_the_gate_reuses_the_reading_the_num_proc_veto_took(monkeypatch):
+    """One host memory reading per run: the num_proc site and this gate cannot disagree near the line."""
+    original = _dataset()
+    decision, config_args, wrapper, trainer = _run(
+        monkeypatch,
+        wrapper = {"dataset": original},
+        self_overrides = {"_fork_host_memory": (40 << 30, 8 << 30)},
+    )
+    assert not decision.enabled and "40.0 GiB of host RAM" in decision.reason
     _assert_untouched(config_args, wrapper, trainer, original)
 
 
@@ -574,14 +621,23 @@ def test_the_eager_path_still_pulls_exactly_one_batch():
     assert not getattr(trainer.trainer, "_unsloth_online_memoized", False)
 
 
-def test_the_prewarm_drains_the_requested_depth_and_keeps_the_loader():
+def test_the_online_preflight_pulls_one_batch_and_keeps_the_loader():
     import torch
 
     batch = {"input_ids": torch.ones(1, 4, dtype = torch.long)}
+    pulled: list = []
+
+    class _Counting:
+        def __iter__(self):
+            for _ in range(32):
+                pulled.append(1)
+                yield batch
+
     calls: list = []
-    trainer = _preflight_self(calls, [batch] * 32)
+    trainer = _preflight_self(calls, _Counting())
     trainer._online_prewarm_batches = 16
     assert trainer._preflight_first_batch() is None
+    assert len(pulled) == 1
     # transformers rebuilds the train loader each call; without the memo a second worker set forks.
     assert trainer.trainer._unsloth_online_memoized is True
     assert trainer.trainer.get_train_dataloader() is trainer.trainer.loader

@@ -6,6 +6,11 @@ import {
   classifyGgufFit,
 } from "../../../../lib/gguf-fit.ts";
 import {
+  compactSearchHaystack,
+  compactSearchTerms,
+  compactHaystackHasTerms,
+} from "../../../../lib/search-match.ts";
+import {
   LOADING_OVERHEAD_GB,
   checkVramFit,
   estimateLoadingVram,
@@ -25,7 +30,12 @@ import {
   type curatedArtifactFit,
 } from "./model-catalog.ts";
 
-export { hasMlxCardTag, isMlxId } from "../../../hub/lib/format-filters.ts";
+export {
+  cachedRepoIsMlx,
+  hasMlxCardTag,
+  isMlxId,
+  localRowIsMlx,
+} from "../../../hub/lib/format-filters.ts";
 
 const GGUF_SUFFIX_RE = /-GGUF(?:$|-)/i;
 
@@ -116,33 +126,29 @@ export function coerceFormatFilter(
   return offered.includes(chosen) ? chosen : "all";
 }
 
-const normalizeSearchText = (s: string): string =>
-  s.toLowerCase().replace(/[\s_.-]/g, "");
+const GGUF_SUFFIX = /-gguf$/i;
 
-/** Whether a picker search matches a row on what the row shows. A bundled folder shows only its
- *  folder name, so its package repo id matches nothing, and neither does a query that is just
- *  part of the -GGUF every folder name ends in. */
 export function pickerSearchMatches(
   id: string,
   aliases: readonly string[],
   label: string | null | undefined,
-  query: string,
+  query: string | readonly string[],
 ): boolean {
-  const q = normalizeSearchText(query);
-  if (!q) return true;
+  const terms = typeof query === "string" ? compactSearchTerms(query) : query;
+  if (terms.length === 0) {
+    return true;
+  }
   if (isAudioCppFolderId(id)) {
     const name = audioCppDisplayName(id);
-    return (
-      normalizeSearchText(name.replace(/-gguf$/i, "")).includes(q) ||
-      (!"gguf".includes(q) && normalizeSearchText(name).includes(q)) ||
-      (audioCppModelFor(id)?.keywords ?? []).some((term) =>
-        normalizeSearchText(term).includes(q),
-      )
+    const shown = "gguf".includes(terms.join(""))
+      ? name.replace(GGUF_SUFFIX, "")
+      : name;
+    return compactHaystackHasTerms(
+      compactSearchHaystack(shown, ...(audioCppModelFor(id)?.keywords ?? [])),
+      terms,
     );
   }
-  return (label ? [...aliases, label] : aliases).some((term) =>
-    normalizeSearchText(term).includes(q),
-  );
+  return compactHaystackHasTerms(compactSearchHaystack(...aliases, label), terms);
 }
 
 // First "<n>B" token in a repo id, e.g. "Qwen3-30B-A3B" -> 30. Digits must be
@@ -176,7 +182,7 @@ export function fitsDevice(opts: {
   gpuCount?: number;
   /** Images / Video: diffusion backend placement, so the media rule applies. */
   mediaLoad?: boolean;
-  /** Load device memory is host RAM, so RAM is not a second budget. Media rule only. */
+  /** Host RAM already counted as device memory cannot be a second spill budget. */
   hostPooledMemory?: boolean;
 }): boolean {
   const {
@@ -208,7 +214,7 @@ export function fitsDevice(opts: {
     return (
       classifyGgufFit(sizeBytes, {
         gpuGb,
-        systemRamGb,
+        systemRamGb: hostPooledMemory && (gpuGb ?? 0) > 0 ? 0 : systemRamGb,
         budgetFraction,
         gpuCount,
       }) !== "oom"
@@ -311,7 +317,10 @@ export function hfModelFitsDevice(
     budgetFraction: opts.budgetFraction,
     gpuCount: opts.gpuCount,
     mediaLoad: opts.mediaLoad,
-    hostPooledMemory: opts.hostPooledMemory,
+    // For llama.cpp the hook already removed the GPU-visible pool from free RAM.
+    // The remaining host memory can still accept offloaded layers on an iGPU.
+    hostPooledMemory:
+      isMlxId(model.id) || (opts.hostPooledMemory && (!isGguf || opts.mediaLoad)),
   });
 }
 
@@ -341,6 +350,28 @@ export function loadScopedGpu<
     systemRamAvailableGb: hostPooledLoadDevice(gpu)
       ? gpu.systemRamAvailableGb
       : (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb),
+  };
+}
+
+/** Image and video rows: the load unloads the model in memory first, so its RAM is there for them too. */
+export function withMediaLoadRam<
+  T extends {
+    systemRamAvailableGb: number;
+    systemRamAvailableHostGb?: number;
+    mediaLoadFreesGb?: number;
+    sharedHostPoolGb?: number;
+  },
+>(gpu: T): T {
+  const freed = gpu.mediaLoadFreesGb ?? 0;
+  if (freed <= 0) return gpu;
+  const hostGb = (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb) + freed;
+  return {
+    ...gpu,
+    // From the host reading: with less free than the shared pool takes, the pool-free reading was floored at 0.
+    systemRamAvailableGb: Math.max(0, hostGb - (gpu.sharedHostPoolGb ?? 0)),
+    systemRamAvailableHostGb: hostGb,
+    // Added once, however often a caller asks.
+    mediaLoadFreesGb: 0,
   };
 }
 
@@ -440,6 +471,8 @@ export function orderRecommendedRows<
   /** Pinned family keys whose rows stay together instead of interleaving: all of them come before
    *  the next pinned family's, so a GGUF sits right under its own lead row. */
   pinnedTogether?: readonly string[];
+  /** Outranks every other key: "lead" rows come first in list order, "trail" rows last. Omitted = no tiers. */
+  tierOf?: (row: T) => "lead" | "trail" | undefined;
 }): T[] {
   const {
     seeds,
@@ -450,6 +483,7 @@ export function orderRecommendedRows<
     familyOf,
     pinnedFamilies = [],
     pinnedTogether = [],
+    tierOf,
   } = opts;
   const seedById = new Map(seeds.map((s) => [s.id, s]));
   const rows = results.filter(keep).map((row) => {
@@ -497,7 +531,7 @@ export function orderRecommendedRows<
     slotOf.set(i, slot);
     seenPerFamily.set(key, slot + 1);
   });
-  const sortKey = (r: T, i: number) => {
+  const baseKey = (r: T, i: number) => {
     const key = keyOf(r);
     // Pinned families lead, ahead of first-party rows that trend higher.
     const pin = pinIndex.get(key);
@@ -516,6 +550,14 @@ export function orderRecommendedRows<
       firstSeen.get(key) ?? i,
       i,
     ];
+  };
+  // Lead rows keep the curated (catalog) order whatever the dropdown sort, like pinned families.
+  const sortKey = (r: T, i: number) => {
+    if (!tierOf) return baseKey(r, i);
+    const tier = tierOf(r);
+    return tier === "lead"
+      ? [0, 0, 0, 0, 0, i]
+      : [tier === "trail" ? 2 : 1, ...baseKey(r, i)];
   };
   return ordered
     .map((row, i) => ({ row, key: sortKey(row, i) }))

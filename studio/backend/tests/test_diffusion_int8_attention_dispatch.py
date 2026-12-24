@@ -336,15 +336,32 @@ def test_speed_off_keeps_the_automatic_route_off(card, monkeypatch):
     assert D.install(pipe, _TARGET, speed_active = False) == 4
 
 
+def test_auto_leaves_a_two_expert_wan_alone_and_keeps_a_one_expert_wan(card, monkeypatch):
+    """Wan 2.2 A14B (``transformer`` + ``transformer_2``): the unset switch races neither expert (A100: 10% per step
+    for a visibly different clip); an explicit On or the name still routes both, and Wan 2.2 5B keeps its race."""
+    pipe = _Pipe(_wan_dit())
+    pipe.transformer_2 = _wan_dit()
+    for dit in (pipe.transformer, pipe.transformer_2):
+        dit.set_attention_backend("native")
+    one = _Pipe(_wan_dit())
+    one.transformer.set_attention_backend("native")
+    seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0})
+    assert D.install(pipe, _TARGET) == 0 and not seen
+    assert D.routed_count(pipe) == 0
+    assert D.install(pipe, _TARGET, requested = I.BACKEND) == 8
+    assert D.install(pipe, _TARGET, policy = "on") == 8
+    assert D.install(one, _TARGET) == 4
+    assert "WanTransformer3DModel" in D.AUTO_SINGLE_EXPERT_ONLY
+    assert D.two_expert_pipeline(pipe) and not D.two_expert_pipeline(one)
+
+
 def test_the_unset_speed_rule_leaves_wan_as_on_base(card, monkeypatch):
     """Speed unset with no profile to follow races only SPEED_UNSET_DITS (the image families measured that way): Wan
     keeps base's behaviour there, no race until a speed profile engages; a request by name still routes it."""
     assert (
         D.SPEED_UNSET_DITS
         == {
-            "Flux2Transformer2DModel",
             "Flux3Transformer2DModel",
-            "FluxTransformer2DModel",
             "QwenImage21Transformer2DModel",
             "ZImageTransformer2DModel",
         }
@@ -535,7 +552,7 @@ def test_eager_decisions_are_cached_per_signature(card, monkeypatch):
 def test_long_verdict_thresholds(monkeypatch):
     times = {}
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         return dict(times[current[0]])
 
     current = [None]
@@ -551,7 +568,7 @@ def test_long_verdict_thresholds(monkeypatch):
         current[0] = tokens
         return (None, None, None)
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", probe)
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
@@ -571,8 +588,7 @@ def test_long_verdict_thresholds(monkeypatch):
 
 
 def test_extra_races_time_on_the_probed_card(monkeypatch):
-    """A secondary card's mid / long race must run with that card current: the timing events record on the current
-    device's stream."""
+    """Extra races must run with the probed card current; timing events record on its stream."""
     current = [None]
     seen = []
 
@@ -584,11 +600,11 @@ def test_extra_races_time_on_the_probed_card(monkeypatch):
         finally:
             current[0] = prev
 
-    def median_ms(fns, rounds = 5):
+    def race_ms(fns, burst = True):
         seen.append(current[0])
         return {"incumbent": 10.0, "int8": 5.0}
 
-    monkeypatch.setattr(I, "_median_ms", median_ms)
+    monkeypatch.setattr(I, "_race_ms", race_ms)
     monkeypatch.setattr(I, "probe_inputs", lambda *a, **k: (None, None, None))
     monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
     monkeypatch.setattr(torch.cuda, "device", device_ctx)
@@ -741,12 +757,186 @@ def test_triton_stand_in_races_even_by_name(monkeypatch):
     } == {3072}
 
 
-def test_rocm_auto_stays_off(monkeypatch):
+def _rocm_arch(monkeypatch, arch):
+    from core.inference import rocm_bf16
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: True)
+    monkeypatch.setattr(
+        torch.cuda, "get_device_properties", lambda *a, **k: types.SimpleNamespace(gcnArchName = arch)
+    )
+
+
+def _rocm_table(
+    monkeypatch,
+    *dits,
+    platform = None,
+):
+    import sys
+    monkeypatch.setattr(
+        D, "ROCM_AUTO_DITS", {("gfx1151", platform or sys.platform): frozenset(dits)}
+    )
+
+
+def test_rocm_auto_races_a_listed_dit_on_its_arch_and_os(monkeypatch):
+    """Switch unset: a listed DiT races the Triton kernel (timed, never forced) and keeps the race's floor."""
+    pipe = _Pipe(
+        _wan_dit()
+    )  # built before the card is faked (diffusers' lazy imports probe Triton)
+    seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    monkeypatch.setattr(D, "MIN_TOKENS", 1024)
+    _rocm_arch(monkeypatch, "gfx1151:sramecc-:xnack-")
+    _rocm_table(monkeypatch, "WanTransformer3DModel")
+    assert D.install(pipe, _TARGET) == 4
+    assert seen and all(s["timed"] for s in seen)
+    assert {
+        m.processor._attention_backend.min_tokens for m in D.routable_modules(pipe.transformer)
+    } == {1024}
+
+
+def test_rocm_auto_stays_off_elsewhere(monkeypatch):
+    """Other arch / unreadable arch / other OS / unlisted DiT / lost race keep the incumbent; switch 1 still routes."""
+    pipes = [_Pipe(_wan_dit()) for _ in range(7)]
+    seen = _fake_cuda(monkeypatch, impl = "triton")
+    _rocm_table(monkeypatch, "WanTransformer3DModel")
+    for arch, pipe in zip(("gfx1100", "gfx942:sramecc+:xnack-", ""), pipes):
+        _rocm_arch(monkeypatch, arch)
+        assert D.install(pipe, _TARGET) == 0 and not seen, arch
+    _rocm_arch(monkeypatch, "gfx1151")
+    _rocm_table(monkeypatch, "QwenImage21Transformer2DModel")
+    assert D.install(pipes[3], _TARGET) == 0 and not seen
+    _rocm_table(monkeypatch, "WanTransformer3DModel", platform = "another-os")
+    assert D.install(pipes[4], _TARGET) == 0 and not seen
+    _rocm_table(monkeypatch, "WanTransformer3DModel")
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": None}, impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    monkeypatch.setattr(D, "long_verdict", lambda *a, **k: None)
+    assert D.install(pipes[5], _TARGET) == 0
+    _rocm_arch(monkeypatch, "gfx1100")
+    monkeypatch.setenv(I.INT8_ATTENTION_ENV, "1")
+    assert D.install(pipes[6], _TARGET) == 4
+
+
+def test_rocm_auto_checks_each_card_of_a_mixed_load(monkeypatch):
+    """gfx1151 primary + gfx1201 secondary: Wan is in gfx1151's Auto table only, so the secondary card is neither
+    raced nor routed; a DiT both tables list races on both cards."""
+    import sys
+
+    pipes = [_Pipe(_wan_dit()) for _ in range(2)]
+    _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _selection(monkeypatch, secondaries = (1,))
     from core.inference import rocm_bf16
 
-    seen = _fake_cuda(monkeypatch)
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: True)
-    assert D.install(_Pipe(_wan_dit()), _TARGET) == 0 and not seen
+    archs = {0: "gfx1151", 1: "gfx1201"}
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda index = 0, *a, **k: types.SimpleNamespace(gcnArchName = archs[int(index)]),
+    )
+    devices = []
+
+    def verdict(
+        device,
+        dtype,
+        heads,
+        head_dim,
+        incumbent = None,
+        incumbent_name = "native",
+        timed = True,
+    ):
+        devices.append(str(device))
+        return {"impl": "triton", "ok": True, "min_tokens": 0}
+
+    monkeypatch.setattr(I, "verdict", verdict)
+    wan = frozenset({"WanTransformer3DModel"})
+    monkeypatch.setattr(D, "ROCM_AUTO_DITS", {("gfx1151", sys.platform): wan})
+    assert D.install(pipes[0], _TARGET) == 4
+    assert set(devices) == {"cuda:0"}
+    assert {
+        tuple(m.processor._attention_backend.cards)
+        for m in D.routable_modules(pipes[0].transformer)
+    } == {(0,)}
+    devices.clear()
+    monkeypatch.setattr(
+        D, "ROCM_AUTO_DITS", {("gfx1151", sys.platform): wan, ("gfx1201", sys.platform): wan}
+    )
+    assert D.install(pipes[1], _TARGET) == 4
+    assert set(devices) == {"cuda:0", "cuda:1"}
+
+
+@pytest.mark.parametrize(
+    "name, routes",
+    [
+        ("Flux3Transformer2DModel", True),
+        ("Krea2Transformer2DModel", True),
+        ("ZImageTransformer2DModel", True),
+        ("WanTransformer3DModel", False),
+    ],
+)
+def test_rocm_shipped_table_routes_on_r9700_linux(monkeypatch, name, routes):
+    from diffusers import WanTransformer3DModel
+
+    dits = [_wan_dit(), _wan_dit()]
+    for dit in dits:
+        dit.__class__ = type(name, (WanTransformer3DModel,), {})
+    seen = _fake_cuda(monkeypatch, found = {"ok": True, "min_tokens": 0}, impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1201")
+    monkeypatch.setattr(D.sys, "platform", "linux")
+    assert D.install(_Pipe(dits[0]), _TARGET) == (4 if routes else 0)
+    assert bool(seen) == routes and all(s["timed"] for s in seen)
+    seen.clear()
+    monkeypatch.setattr(D.sys, "platform", "win32")
+    assert D.install(_Pipe(dits[1]), _TARGET) == 0 and not seen
+
+
+def test_a_clear_int8_win_settles_the_load_without_flash(monkeypatch):
+    pipe = _Pipe(_wan_dit())
+
+    def ms(int8):
+        return {"ok": True, "min_tokens": 1024, "ms": {4096: {"incumbent": 20.0, "int8": int8}}}
+
+    seen = _fake_cuda(monkeypatch, found = ms(9.0), impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    _rocm_table(monkeypatch, "WanTransformer3DModel")
+    assert D.settles_without_flash(pipe, _TARGET)
+    settled = {(s["heads"], s["head_dim"], s["name"], s["timed"]) for s in seen}
+    seen.clear()
+    assert D.install(pipe, _TARGET) == 4
+    assert {(s["heads"], s["head_dim"], s["name"], s["timed"]) for s in seen} == settled
+    D.remove(pipe)
+    for off in ({"policy": I.Int8Policy(request = "off")}, {"speed_active": False}):
+        assert not D.settles_without_flash(pipe, _TARGET, **off), off
+    _rocm_arch(monkeypatch, "gfx1201")
+    assert not D.settles_without_flash(pipe, _TARGET)
+    _rocm_arch(monkeypatch, "gfx1151")
+    for found in (ms(12.5), {**ms(9.0), "ok": False}, {"ok": True, "min_tokens": 0}):
+        _fake_cuda(monkeypatch, found = found, impl = "triton")
+        _rocm_arch(monkeypatch, "gfx1151")
+        assert not D.settles_without_flash(pipe, _TARGET), found
+    _fake_cuda(monkeypatch, found = ms(9.0), impl = "triton")
+    _rocm_arch(monkeypatch, "gfx1151")
+    _rocm_table(monkeypatch, "QwenImage21Transformer2DModel")
+    assert not D.settles_without_flash(pipe, _TARGET)
+
+
+def test_rocm_auto_table_is_the_measured_one():
+    """ROCM_AUTO_DITS as measured per (gfx arch, OS)."""
+    assert D.ROCM_AUTO_DITS == {
+        ("gfx1100", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
+        ("gfx1200", "linux"): {"QwenImage21Transformer2DModel", "Flux3Transformer2DModel"},
+        ("gfx1151", "linux"): {
+            "Krea2Transformer2DModel",
+            "MOSSImageTransformer",
+            "QwenImage21Transformer2DModel",
+            "WanTransformer3DModel",
+        },
+        ("gfx1151", "win32"): {"MOSSImageTransformer", "QwenImage21Transformer2DModel"},
+        ("gfx1201", "linux"): {
+            "QwenImage21Transformer2DModel",
+            "Flux3Transformer2DModel",
+            "Krea2Transformer2DModel",
+            "ZImageTransformer2DModel",
+        },
+    }
 
 
 def test_install_never_raises(monkeypatch):
@@ -1022,14 +1212,14 @@ def test_cuda_compiled_and_graphed_dispatch_call(monkeypatch):
 
 
 def test_auto_list_matches_the_measured_families():
-    """Qwen-Image-2.1, Wan 2.2, Z-Image-Turbo, MOSS-Image, FLUX.1, FLUX.2, HunyuanVideo-1.5 and FLUX.3 (strided
-    processors) race by default; LTX-2 (audio output) and Qwen-Image have a per-step error with the kernel above their
-    shipped INT8 weight error, so they route only on request."""
+    """Qwen-Image-2.1, Wan 2.2, Z-Image-Turbo, MOSS-Image, HunyuanVideo-1.5, FLUX.3 (strided processors) and Krea 2
+    (mask-free valid key prefix) race by default; LTX-2 (audio output) and Qwen-Image have a per-step error with the
+    kernel above their shipped INT8 weight error, and FLUX.1 / FLUX.2 LPIPS exceeds the kernel-swap floor, so they
+    route only on request."""
     assert D.AUTO_DITS == {
-        "Flux2Transformer2DModel",
         "Flux3Transformer2DModel",
+        "Krea2Transformer2DModel",
         "MOSSImageTransformer",
-        "FluxTransformer2DModel",
         "HunyuanVideo15Transformer3DModel",
         "QwenImage21Transformer2DModel",
         "WanTransformer3DModel",

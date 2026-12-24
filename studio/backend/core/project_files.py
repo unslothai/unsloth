@@ -7,7 +7,9 @@ import re
 import shutil
 import stat
 import subprocess
+import threading
 import time
+import unicodedata
 from collections import deque
 from typing import Optional
 
@@ -22,12 +24,15 @@ SEARCH_BUDGET_SECONDS = 2.0
 SEARCH_MAX_LIMIT = 200
 CHANGES_MAX = 500
 GIT_TIMEOUT_SECONDS = 5.0
+DIFF_MAX_BYTES = 512 * 1024
+COUNT_MAX_BYTES = 8 * 1024 * 1024
 _MAX_SEGMENT = 255
 _MAX_RELATIVE_PATH = 4096
 _SKIP_DIRS = frozenset({"node_modules", "__pycache__"})
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _DRIVE_RE = re.compile(r"\A[A-Za-z]:")
-_ENV_KEYS = ("PATH", "HOME", "LANG", "SYSTEMROOT")
+# Windows has no HOME: git finds the user's config through the others.
+_ENV_KEYS = ("PATH", "HOME", "LANG", "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH")
 _CREATE_NO_WINDOW = 0x08000000
 
 
@@ -134,6 +139,57 @@ def list_directory(
     return {"path": "/".join(parts), "entries": entries, "truncated": truncated}
 
 
+FILE_MAX_BYTES = 50 * 1024 * 1024
+
+
+def _check_resolved(root: str, real: str, skip_names: frozenset, path: Optional[str]) -> None:
+    resolved = relative_parts(os.path.relpath(real, root))
+    if not resolved or (len(resolved) == 1 and resolved[0] in skip_names):
+        raise ProjectPathError(path)
+
+
+def open_file(
+    root: str,
+    path: Optional[str],
+    skip_names: frozenset = frozenset(),
+) -> tuple[int, int]:
+    parts = relative_parts(path)
+    if not parts or (len(parts) == 1 and parts[0] in skip_names) or not os.path.isdir(root):
+        raise ProjectPathError(path)
+    root = os.path.realpath(root)
+    real = os.path.realpath(os.path.join(root, *parts))
+    if not _within(root, real):
+        raise ProjectPathError(path)
+    # Judge a link by where it resolves.
+    _check_resolved(root, real, skip_names, path)
+    try:
+        # NOFOLLOW: a link swapped in after realpath. NONBLOCK: a pipe would wait forever for a writer.
+        handle = os.open(
+            real,
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0),
+        )
+    except OSError as exc:
+        raise ProjectPathError(path) from exc
+    try:
+        info = os.fstat(handle)
+        # A parent swapped for a link.
+        again = os.path.realpath(os.path.join(root, *parts))
+        checked = os.stat(again)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or not _within(root, again)
+            or (checked.st_dev, checked.st_ino) != (info.st_dev, info.st_ino)
+        ):
+            raise ProjectPathError(path)
+    except BaseException:
+        os.close(handle)
+        raise
+    return handle, info.st_size
+
+
 def _is_subsequence(needle: str, haystack: str) -> bool:
     it = iter(haystack)
     return all(ch in it for ch in needle)
@@ -155,6 +211,29 @@ def match_rank(rel_path: str, query: str) -> Optional[int]:
     return None
 
 
+def fold_search_text(text: str) -> str:
+    if text.isascii():
+        return text.lower()
+    decomposed = unicodedata.normalize("NFKD", text)
+    stripped = "".join(ch for ch in decomposed if not "\u0300" <= ch <= "\u036f")
+    return unicodedata.normalize("NFC", stripped).casefold()
+
+
+def match_terms_rank(rel_path: str, terms: list) -> Optional[int]:
+    if len(terms) == 1:
+        return match_rank(rel_path, terms[0])
+    whole = match_rank(rel_path, " ".join(terms))
+    if whole is not None and whole <= 3:
+        return whole
+    worst = 0
+    for term in terms:
+        rank = match_rank(rel_path, term)
+        if rank is None or rank > 3:
+            return None
+        worst = max(worst, rank)
+    return worst
+
+
 def _skips_dir(base: str, name: str) -> bool:
     return name in _SKIP_DIRS or os.path.isfile(os.path.join(base, name, "pyvenv.cfg"))
 
@@ -164,11 +243,13 @@ def search_files(
     query: str,
     limit: int = 50,
     *,
+    show_hidden: bool = False,
+    skip_names: frozenset = frozenset(),
     clock = time.monotonic,
 ) -> dict:
-    query = (query or "").strip().replace("\\", "/").lower()
+    terms = fold_search_text((query or "").replace("\\", "/")).split()
     limit = max(1, min(int(limit), SEARCH_MAX_LIMIT))
-    if not query or not os.path.isdir(root):
+    if not terms or not os.path.isdir(root):
         return {"results": [], "truncated": False}
     root = os.path.realpath(root)
     deadline = clock() + SEARCH_BUDGET_SECONDS
@@ -177,6 +258,7 @@ def search_files(
     entries_seen = 0
     files_seen = 0
     truncated = False
+    directory_limit_reached = False
     scored = []
     while pending and not truncated:
         if dirs_seen >= SEARCH_MAX_DIRS or clock() > deadline:
@@ -195,7 +277,9 @@ def search_files(
                     truncated = True
                     break
                 name = entry.name
-                if name.startswith(".") or _hidden_name(name):
+                if name == ".git" or _hidden_name(name) or (name[0] == "." and not show_hidden):
+                    continue
+                if not rel_dir and name in skip_names:
                     continue
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 try:
@@ -205,9 +289,11 @@ def search_files(
                         if not _within(root, real) or not os.path.isfile(real):
                             continue
                     elif entry.is_dir(follow_symlinks = False):
+                        if _skips_dir(abs_dir, name):
+                            continue
                         if dirs_seen + len(pending) >= SEARCH_MAX_DIRS:
-                            truncated = True
-                        elif not _skips_dir(abs_dir, name):
+                            directory_limit_reached = True
+                        else:
                             pending.append((rel, entry.path))
                         continue
                     elif not entry.is_file(follow_symlinks = False):
@@ -218,13 +304,13 @@ def search_files(
                 if files_seen > SEARCH_MAX_FILES:
                     truncated = True
                     break
-                rank = match_rank(rel.lower(), query)
+                rank = match_terms_rank(fold_search_text(rel), terms)
                 if rank is not None:
                     scored.append((rank, len(rel), rel.casefold(), rel, name))
     best = heapq.nsmallest(limit, scored)
     return {
         "results": [{"path": rel, "name": name} for _, _, _, rel, name in best],
-        "truncated": truncated,
+        "truncated": truncated or directory_limit_reached,
     }
 
 
@@ -234,6 +320,8 @@ def _git_env(root: str) -> dict:
         {
             "GIT_OPTIONAL_LOCKS": "0",
             "GIT_TERMINAL_PROMPT": "0",
+            # A partial clone fetches what it lacks, and its config names the program that serves it.
+            "GIT_ALLOW_PROTOCOL": "",
             # A broken root/.git must not make git walk up and report an enclosing repository.
             "GIT_CEILING_DIRECTORIES": os.path.dirname(root),
         }
@@ -241,7 +329,54 @@ def _git_env(root: str) -> dict:
     return env
 
 
-def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: float) -> bytes:
+def _account_confinement():
+    """A managed account's tools write this folder, so its git runs under their confinement too;
+    None for the owner (unchanged) and where the account's tools cannot run anyway."""
+    if os.name == "nt":
+        return None
+    try:
+        from core.inference.tool_confinement import account_confinement
+        from core.inference.tools import _SANDBOX_SITE_DIR
+        confinement = account_confinement(_SANDBOX_SITE_DIR)
+    except Exception:
+        return None
+    return confinement if confinement is not None and confinement.confines else None
+
+
+def _read_capped(argv: list[str], options: dict, remaining: float, max_bytes: int) -> bytes:
+    process = subprocess.Popen(argv, **options)
+    timed_out = threading.Event()
+
+    def expire():
+        timed_out.set()
+        process.kill()
+
+    timer = threading.Timer(remaining, expire)
+    timer.start()
+    try:
+        with process.stdout as stream:
+            data = stream.read(max_bytes + 1)
+        cut = len(data) > max_bytes
+        if cut:
+            process.kill()
+        code = process.wait()
+    finally:
+        timer.cancel()
+    if timed_out.is_set():
+        raise subprocess.TimeoutExpired(argv, remaining)
+    if code != 0 and not cut:
+        raise subprocess.CalledProcessError(code, argv)
+    return data
+
+
+def _run_git(
+    git: str,
+    root: str,
+    args: list[str],
+    config: list[str],
+    deadline: float,
+    max_bytes: Optional[int] = None,
+) -> bytes:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(git, 0)
@@ -252,19 +387,36 @@ def _run_git(git: str, root: str, args: list[str], config: list[str], deadline: 
         *config,
     ]:
         flags += ["-c", item]
-    result = subprocess.run(
-        [git, *flags, *args],
-        cwd = root,
-        env = _git_env(root),
-        stdin = subprocess.DEVNULL,
-        stdout = subprocess.PIPE,
-        stderr = subprocess.DEVNULL,
-        timeout = remaining,
-        shell = False,
-        check = False,
+    argv = [git, *flags, *args]
+    env = _git_env(root)
+    confinement = _account_confinement()
+    preexec = None
+    if confinement is not None:
+        argv = confinement.wrap(argv)
+        preexec = confinement.preexec
+        # The confined child cannot read the service user's git config or ignore file; unreadable is fatal.
+        env.update(
+            {
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "HOME": os.devnull,
+                "XDG_CONFIG_HOME": os.devnull,
+            }
+        )
+    options = {
+        "cwd": root,
+        "env": env,
+        "preexec_fn": preexec,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.DEVNULL,
+        "shell": False,
         # Desktop's backend has no console on Windows, so each call would flash a window.
-        creationflags = _CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
+        "creationflags": _CREATE_NO_WINDOW if os.name == "nt" else 0,
+    }
+    if max_bytes is not None:
+        return _read_capped(argv, options, remaining, max_bytes)
+    result = subprocess.run(argv, **options, timeout = remaining, check = False)
     if result.returncode != 0:
         raise subprocess.CalledProcessError(result.returncode, args)
     return result.stdout
@@ -281,7 +433,11 @@ def _disabled_filters(git: str, root: str, deadline: float) -> list[str]:
     for record in out.split(b"\0"):
         key = record.split(b"\n", 1)[0].decode("utf-8", "surrogateescape")
         if key.startswith("filter.") and key.count(".") >= 2:
-            names.add(key[len("filter.") :].rsplit(".", 1)[0])
+            name = key[len("filter.") :].rsplit(".", 1)[0]
+            if "=" in name:
+                # `-c` splits at the first '=', so this driver could not be switched off.
+                raise ValueError(f"unsupported git filter name {name!r}")
+            names.add(name)
     config = []
     for name in sorted(names):
         for var, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")):
@@ -324,7 +480,137 @@ def parse_porcelain(data: bytes) -> list[dict]:
     return changes
 
 
-def git_changes(root: str) -> dict:
+_DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv"]
+_BASE_REFS = ("origin/main", "origin/master", "main", "master")
+
+
+def _worktree_args(root: str) -> list[str]:
+    # The repository's config must not point git outside the folder.
+    return [f"--git-dir={os.path.join(root, '.git')}", f"--work-tree={root}", "--literal-pathspecs"]
+
+
+def _branch_base(git: str, root: str, filters: list[str], deadline: float) -> Optional[tuple]:
+    from utils.paths.folder_info import git_head_branch
+
+    def ask(*args: str) -> str:
+        try:
+            out = _run_git(git, root, [*_worktree_args(root), *args], filters, deadline)
+        except subprocess.CalledProcessError:
+            return ""
+        return out.decode("utf-8", "replace").strip()
+
+    default = ask("symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    branch = git_head_branch(root)
+    for ref in dict.fromkeys([default, *_BASE_REFS]):
+        if not ref:
+            continue
+        kind = "remotes" if ref.startswith("origin/") else "heads"
+        commit = ask("merge-base", "HEAD", f"refs/{kind}/{ref}")
+        if commit:
+            name = ref.removeprefix("origin/")
+            return None if name == branch else (name, commit)
+    return None
+
+
+def _parse_numstat(numstat: bytes) -> tuple[dict, dict]:
+    """Counts by path, and old path by new. A rename is "counts, NUL, old, NUL, new"."""
+    counts, renames = {}, {}
+    records = iter(numstat.split(b"\0"))
+    for record in records:
+        fields = record.split(b"\t", 2)
+        if len(fields) != 3:
+            continue
+        path = fields[2].decode("utf-8", "replace")
+        if not path:
+            old, path = (next(records, b"").decode("utf-8", "replace") for _ in range(2))
+            renames[path] = old
+        if fields[0].isdigit() and fields[1].isdigit():
+            counts[path] = (int(fields[0]), int(fields[1]))
+    return counts, renames
+
+
+def _with_renames(root: str, changes: list[dict], counts: dict, renames: dict) -> list[dict]:
+    for new in [new for new, old in renames.items() if not _shows_rename(root, old)]:
+        counts.pop(new, None)
+        del renames[new]
+    listed = {c["path"] for c in changes}
+    gone = {old for new, old in renames.items() if new in listed}
+    out = []
+    for change in changes:
+        path = change["path"]
+        if path in renames:
+            change = {"path": path, "status": "renamed", "oldPath": renames[path]}
+        elif change["status"] == "renamed":
+            change = {"path": path, "status": "added"}
+        elif path in gone and change["status"] == "deleted":
+            continue
+        out.append(change)
+    return out
+
+
+def _shows_rename(
+    root: str,
+    old: str,
+    skip_names: frozenset = frozenset(),
+) -> bool:
+    """Not for a hidden old name, nor a folder there now, whose files the diff would match."""
+    return not (
+        old in skip_names
+        or any(_hidden_name(part) for part in old.split("/"))
+        or os.path.isdir(os.path.join(root, old))
+    )
+
+
+def _line_counts(root: str, counts: dict, changes: list[dict]) -> None:
+    budget = COUNT_MAX_BYTES
+    for change in changes:
+        if change["path"] in counts:
+            change["added"], change["removed"] = counts[change["path"]]
+        elif change["status"] == "untracked" and budget > 0:
+            try:
+                handle, size = open_file(root, change["path"])
+            except (OSError, ProjectPathError):
+                continue
+            with os.fdopen(handle, "rb") as opened:
+                if size > DIFF_MAX_BYTES:
+                    continue
+                data = opened.read(DIFF_MAX_BYTES)
+            budget -= len(data)
+            if b"\0" not in data[:8000]:
+                lines = data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+                change["added"], change["removed"] = lines, 0
+
+
+def _changes_since(git: str, root: str, commit: str, filters: list[str], deadline: float) -> list:
+    out = _run_git(
+        git,
+        root,
+        [
+            *_worktree_args(root),
+            "diff",
+            *_DIFF_FLAGS,
+            "--no-renames",
+            "--ignore-submodules=dirty",
+            "--name-status",
+            "-z",
+            commit,
+            "--",
+        ],
+        filters,
+        deadline,
+    )
+    fields = out.decode("utf-8", "replace").split("\0")
+    found = {}
+    for letter, path in zip(fields[::2], fields[1::2]):
+        found.setdefault(path, change_status(f"{letter[:1]} ") or "modified")
+    return [{"path": path, "status": status} for path, status in found.items()]
+
+
+def git_changes(
+    root: str,
+    scope: str = "uncommitted",
+    counts: bool = False,
+) -> dict:
     none = {"repo": False, "branch": None, "changes": [], "truncated": False}
     if not os.path.isdir(root):
         return none
@@ -352,17 +638,186 @@ def git_changes(root: str) -> dict:
             filters,
             deadline,
         )
-    except (OSError, subprocess.SubprocessError):
+        found = parse_porcelain(out)
+        base = None
+        if counts or scope == "branch":
+            base = _branch_base(git, root, filters, deadline)
+        if base and scope == "branch":
+            untracked = [c for c in found if c["status"] == "untracked"]
+            found = _changes_since(git, root, base[1], filters, deadline)
+            known = {c["path"] for c in found}
+            found = sorted(
+                [*found, *(c for c in untracked if c["path"] not in known)], key = lambda c: c["path"]
+            )
+    except (OSError, subprocess.SubprocessError, ValueError):
         return none
-    changes = [
-        c
-        for c in parse_porcelain(out)
-        if not any(_hidden_name(part) for part in c["path"].split("/"))
-    ]
+    tallies: dict = {}
+    if counts:
+        since = base[1] if base and scope == "branch" else "HEAD"
+        try:
+            numstat = _run_git(
+                git,
+                root,
+                [
+                    *_worktree_args(root),
+                    "diff",
+                    *_DIFF_FLAGS,
+                    "-M",
+                    "--ignore-submodules=dirty",
+                    "--numstat",
+                    "-z",
+                    since,
+                    "--",
+                ],
+                filters,
+                deadline,
+            )
+            tallies, renames = _parse_numstat(numstat)
+            found = _with_renames(root, found, tallies, renames)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    changes = [c for c in found if not any(_hidden_name(part) for part in c["path"].split("/"))]
     truncated = len(changes) > CHANGES_MAX
+    if counts:
+        _line_counts(root, tallies, changes[:CHANGES_MAX])
     return {
         "repo": True,
         "branch": git_head_branch(root),
+        "base": base[0] if base else None,
         "changes": changes[:CHANGES_MAX],
         "truncated": truncated,
     }
+
+
+def _capped_text(data: bytes) -> tuple[str, bool]:
+    truncated = len(data) > DIFF_MAX_BYTES
+    if truncated:
+        data = data[:DIFF_MAX_BYTES].rpartition(b"\n")[0]
+    return data.decode("utf-8", "replace"), truncated
+
+
+def _added_diff(root: str, path: str) -> dict:
+    handle, _ = open_file(root, path)
+    with os.fdopen(handle, "rb") as opened:
+        data = opened.read(DIFF_MAX_BYTES + 1)
+    if b"\0" in data[:8000]:
+        return {"diff": "", "binary": True, "truncated": False}
+    text, truncated = _capped_text(data)
+    lines = text.replace("\r\n", "\n").removesuffix("\n").split("\n") if text else []
+    body = "".join(f"+{line}\n" for line in lines)
+    return {
+        "diff": f"@@ -0,0 +1,{len(lines)} @@\n{body}" if lines else "",
+        "binary": False,
+        "truncated": truncated,
+    }
+
+
+def _renamed_from(
+    git: str,
+    root: str,
+    rel: str,
+    since: str,
+    skip_names: frozenset,
+    filters: list[str],
+    deadline: float,
+) -> Optional[str]:
+    out = _run_git(
+        git,
+        root,
+        [
+            *_worktree_args(root),
+            "diff",
+            *_DIFF_FLAGS,
+            "-M",
+            "--diff-filter=R",
+            "--ignore-submodules=dirty",
+            "--name-status",
+            "-z",
+            since,
+            "--",
+        ],
+        filters,
+        deadline,
+    )
+    fields = out.decode("utf-8", "replace").split("\0")
+    for old, new in zip(fields[1::3], fields[2::3]):
+        if new == rel:
+            return old if _shows_rename(root, old, skip_names) else None
+    return None
+
+
+def git_file_diff(
+    root: str,
+    path: str,
+    skip_names: frozenset = frozenset(),
+    scope: str = "uncommitted",
+) -> dict:
+    parts = relative_parts(path)
+    root = os.path.realpath(root)
+    git = shutil.which("git")
+    skipped = len(parts) == 1 and parts[0] in skip_names
+    if not parts or skipped or not git or not os.path.lexists(os.path.join(root, ".git")):
+        raise ProjectPathError(path)
+    rel = "/".join(parts)
+    deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
+    here = _worktree_args(root)
+    filters = _disabled_filters(git, root, deadline)
+    base = _branch_base(git, root, filters, deadline) if scope == "branch" else None
+    since = base[1] if base else "HEAD"
+    old = None
+    try:
+        names = _run_git(
+            git,
+            root,
+            [
+                *here,
+                "diff",
+                "--name-status",
+                "--no-renames",
+                "--ignore-submodules=dirty",
+                "-z",
+                since,
+                "--",
+                rel,
+            ],
+            filters,
+            deadline,
+        )
+        # A folder matches every file below it, ones the listing hides included.
+        fields = names.split(b"\0")
+        if any(name != rel.encode() for name in fields[1::2]):
+            raise ProjectPathError(path)
+        if fields[0] == b"A":
+            old = _renamed_from(git, root, rel, since, skip_names, filters, deadline)
+        out = _run_git(
+            git,
+            root,
+            [
+                *here,
+                "diff",
+                *_DIFF_FLAGS,
+                "-M" if old else "--no-renames",
+                "--ignore-submodules=dirty",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                since,
+                "--",
+                *([old] if old else []),
+                rel,
+            ],
+            filters,
+            deadline,
+            max_bytes = DIFF_MAX_BYTES,
+        )
+        known = bool(out) or bool(
+            _run_git(git, root, [*here, "ls-files", "-z", "--", rel], filters, deadline)
+        )
+    except subprocess.CalledProcessError:
+        out, known = b"", False
+    if not known:
+        return _added_diff(root, rel)
+    text, truncated = _capped_text(out)
+    lines = "\n@@ " in text
+    binary = not lines and "\nBinary files " in text
+    plain = binary or (old is not None and not lines)
+    return {"diff": "" if plain else text, "binary": binary, "truncated": truncated}

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useVllmAvailable, useVllmPlatform } from "@/features/model-picker";
+import {
+  isServedByMlx,
+  useVllmAvailable,
+  useVllmPlatform,
+} from "@/features/model-picker";
 import { useHfEndpoint, useHubName } from "@/lib/hf-endpoint";
 import {
   Tooltip,
@@ -9,6 +13,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
+import { useGpuInfo } from "@/hooks/use-gpu-info";
 import {
   type UnslothSupport,
   classifyUnslothSupport,
@@ -37,23 +42,38 @@ import {
   LibrariesIcon,
   LicenseIcon,
   LinkSquare02Icon,
-  PackageIcon,
+  HardDriveIcon,
+  AiImageIcon,
+  AudioWave01Icon,
+  Mic01Icon,
+  ScanImageIcon,
+  TextIcon,
+  TranslateIcon,
+  Video01Icon,
 } from "@hugeicons/core-free-icons";
+import { BulbIcon } from "@/lib/bulb-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { TextToSpeechIcon } from "@/lib/hugeicons-derived";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { memo, useDeferredValue, useMemo } from "react";
 import { selectActiveJob, useDownloadManagerStore } from "../download-manager";
-import { useCopyFeedback } from "../hooks/use-copy-feedback";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useDatasetSize } from "../hooks/use-dataset-size";
+import { useTemplateReasoning } from "../hooks/use-template-reasoning";
 import {
   type HubModelRunSelection,
   hubModelRunsOnAudioPage,
   isEmbeddingOnly,
   isHubModelRunEligible,
 } from "../lib/model-run-selection";
-import { hasMlxCardTag, isMlxId } from "../lib/format-filters";
+import {
+  fp8MayRunDequantized,
+  hasMlxCardTag,
+  isMlxId,
+  namedOrTaggedMlx,
+} from "../lib/format-filters";
+import { useHubPageUrl } from "../lib/hub-page-url";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -82,7 +102,7 @@ export function ViewRepositoryButton({
   const online = useOnlineStatus();
   const hfEndpoint = useHfEndpoint();
   const hubName = useHubName();
-  const url = `${hfEndpoint}/${isDataset ? "datasets/" : ""}${repoId}`;
+  const url = useHubPageUrl(`${hfEndpoint}/${isDataset ? "datasets/" : ""}${repoId}`);
   const baseClass =
     "inline-flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors";
   const icon = (
@@ -273,6 +293,28 @@ export function BaseModelSearchChip({
   );
 }
 
+const TASK_ICONS: Record<string, IconSvgElement> = {
+  "text-generation": TextIcon,
+  "text2text-generation": TextIcon,
+  conversational: TextIcon,
+  "image-text-to-text": ScanImageIcon,
+  "image-to-text": ScanImageIcon,
+  "visual-question-answering": ScanImageIcon,
+  "video-text-to-text": Video01Icon,
+  "text-to-image": AiImageIcon,
+  "image-to-image": AiImageIcon,
+  "text-to-video": Video01Icon,
+  "image-to-video": Video01Icon,
+  "automatic-speech-recognition": Mic01Icon,
+  "text-to-speech": TextToSpeechIcon,
+  "text-to-audio": TextToSpeechIcon,
+  "audio-to-audio": AudioWave01Icon,
+  "audio-text-to-text": AudioWave01Icon,
+  translation: TranslateIcon,
+  "feature-extraction": Database02Icon,
+  "sentence-similarity": Database02Icon,
+};
+
 type VramInfo = { est: number; status: "fits" | "tight" | "exceeds" } | null;
 
 function ModelStatusChips({
@@ -281,12 +323,15 @@ function ModelStatusChips({
   chatOnly,
   unslothSupport,
   vramInfo,
+  fp8DequantOnly = false,
 }: {
   isDataset: boolean;
   isGguf: boolean;
   chatOnly: boolean;
   unslothSupport: UnslothSupport;
   vramInfo: VramInfo;
+  /** An FP8 checkpoint this torch build may run only by dequantizing per-channel FP8 to 16-bit. */
+  fp8DequantOnly?: boolean;
 }) {
   // Images/Video pages run these, so they are not unsupported even though chat cannot.
   const showUnsupported =
@@ -298,7 +343,9 @@ function ModelStatusChips({
   // supported-format model a chat-only host still can't run.
   const showChatOnly = !isDataset && !isGguf && chatOnly && !showUnsupported && !showVllm;
   const showVram = !isDataset && vramInfo && !isGguf;
-  if (!showUnsupported && !showChatOnly && !showVram && !showVllm) return null;
+  const showFp8Dequant = !isDataset && !isGguf && fp8DequantOnly && !showUnsupported;
+  if (!showUnsupported && !showChatOnly && !showVram && !showVllm && !showFp8Dequant)
+    return null;
 
   const vramTone = vramInfo
     ? vramInfo.status === "exceeds"
@@ -391,6 +438,27 @@ function ModelStatusChips({
           </TooltipContent>
         </Tooltip>
       )}
+      {showFp8Dequant && (
+        <Tooltip>
+          <TooltipTrigger asChild={true}>
+            <span tabIndex={0} className="inline-flex outline-none">
+              <StatusChip tone="warning" label="FP8 may run via dequant" />
+            </span>
+          </TooltipTrigger>
+          <TooltipContent
+            side="bottom"
+            sideOffset={6}
+            className="tooltip-compact max-w-xs"
+          >
+            This torch build has no row-wise FP8 GEMM, so a per-channel FP8
+            checkpoint runs via dequant to 16-bit here: it loads, without the
+            FP8 speed or memory saving.
+            <span className="mt-1 block text-ui-10p5 font-normal text-(--tooltip-muted)">
+              Block-scaled FP8 checkpoints keep their own FP8 kernel.
+            </span>
+          </TooltipContent>
+        </Tooltip>
+      )}
       {showVram && vramInfo && (
         <Tooltip>
           <TooltipTrigger asChild={true}>
@@ -436,6 +504,8 @@ export type ModelInspectorActions = {
     selection: HubModelRunSelection,
     mediaPage: ReturnType<typeof studioPageForTask> | "audio",
   ) => void;
+  onConfigure?: (selection: HubModelRunSelection) => void;
+  configureIntent?: number;
   runConfigPending?: boolean;
 };
 
@@ -474,13 +544,18 @@ export const ModelInspector = memo(function ModelInspector({
     onInventoryChange,
     onSearchHub,
     onRun,
+    onConfigure,
+    configureIntent,
     runConfigPending = false,
   } = actions;
   const deviceType = usePlatformStore((s) => s.deviceType);
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
+  const checkpointQuantDequantOnly = useGpuInfo().checkpointQuantDequantOnly;
   const chatOnlyMeasured = usePlatformStore(
     (s) => s.isChatOnly() && !s.capabilitiesUnknown(),
   );
+  const mlxInference = usePlatformStore((s) => s.mlxInference);
+  const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
   const hfToken = useHfTokenStore((s) => s.token);
   const datasetRepoId = isDataset && model?.hubRepoId ? model.hubRepoId : null;
   const datasetSize = useDatasetSize(datasetRepoId, {
@@ -535,6 +610,28 @@ export const ModelInspector = memo(function ModelInspector({
     supportQuantMethod,
     supportTagsKey,
   ]);
+
+  const reasoningProbeId =
+    !model || isDataset
+      ? null
+      : model.isLocal && model.localSource !== "hf_cache"
+        ? model.path
+        : model.hubRepoId;
+  const templateReasoning = useTemplateReasoning(
+    reasoningProbeId,
+    isDataset ? null : (model?.baseModelHubId ?? null),
+  );
+  const capabilities = useMemo(() => {
+    // Kept in the data for Run eligibility; every chat model converses, so it is no pill.
+    const listed = (model?.capabilities ?? []).filter(
+      (capability) => capability.key !== "conversational",
+    );
+    if (templateReasoning === undefined) return listed;
+    const rest = listed.filter((capability) => capability.key !== "reasoning");
+    return templateReasoning
+      ? [...rest, { key: "reasoning" as const, label: "Reasoning" }]
+      : rest;
+  }, [model?.capabilities, templateReasoning]);
 
   const deferredReadmeRepoId = useDeferredValue(readmeRepoId);
   const readmeReady = deferredReadmeRepoId === readmeRepoId;
@@ -593,31 +690,47 @@ export const ModelInspector = memo(function ModelInspector({
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;
+  // A precision folder downloads as it loads, so it need not be on device.
+  const isMlx =
+    !model.isGguf && isMlxId(model.hubRepoId ?? "", hasMlxCardTag(model));
+  // A local folder has no hubRepoId: classify it as its inventory row does (inventoryRowFormat).
+  const runsAsMlx =
+    isMlx ||
+    (!model.isGguf &&
+      model.isLocal &&
+      namedOrTaggedMlx({
+        names: [model.path ?? "", model.title, model.displayId],
+        omlx: model.localSource === "omlx",
+      }));
+  const mlxRunsHere =
+    runsAsMlx &&
+    isServedByMlx(false, deviceType, chatOnlyReason, mlxInference);
   const runEligible = isHubModelRunEligible({
     model,
     isDataset,
     mediaRuntime: runsOnMediaRuntime,
     nonGgufRuntimeAvailable:
-      !chatOnlyMeasured && unslothSupport.status !== "unsupported",
+      (!chatOnlyMeasured || mlxRunsHere) &&
+      unslothSupport.status !== "unsupported",
   });
   const runAction =
     runEligible && onRun
       ? (selection: HubModelRunSelection) =>
           onRun(selection, audioPage ? "audio" : mediaPage)
       : undefined;
-  // A precision folder downloads as it loads, so it need not be on device.
-  const isMlx =
-    !model.isGguf && isMlxId(model.hubRepoId ?? "", hasMlxCardTag(model));
   const precisionRunAction =
     isMlx &&
     onRun &&
     !isDataset &&
     !isEmbeddingOnly(model) &&
     !runsOnMediaRuntime &&
-    !chatOnlyMeasured &&
+    (!chatOnlyMeasured || mlxRunsHere) &&
     unslothSupport.status !== "unsupported"
       ? (selection: HubModelRunSelection) => onRun(selection, mediaPage)
       : undefined;
+  const configureAction =
+    runAction && !runsOnMediaRuntime ? onConfigure : undefined;
+  const precisionConfigureAction = precisionRunAction ? onConfigure : undefined;
 
   const languages = parseLanguageTags(model.tags);
   const datasetSizeBytes =
@@ -668,12 +781,7 @@ export const ModelInspector = memo(function ModelInspector({
           {!isDataset && (
             <span className="inline-flex h-6 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
               <HugeiconsIcon
-                icon={
-                  model.pipelineTag === "text-to-speech" ||
-                  model.pipelineTag === "text-to-audio"
-                    ? TextToSpeechIcon
-                    : CubeIcon
-                }
+                icon={TASK_ICONS[model.pipelineTag ?? ""] ?? CubeIcon}
                 strokeWidth={1.75}
                 className="size-3 text-muted-foreground"
               />
@@ -682,9 +790,15 @@ export const ModelInspector = memo(function ModelInspector({
           )}
           {model.private && <AccessChip label="Private" />}
           {gatedAccess && <AccessChip label="Gated" />}
-          {model.capabilities.map((capability) => (
+          {capabilities.map((capability) => (
             <CapabilityPill key={capability.key} capability={capability} />
           ))}
+          {templateReasoning === false && (
+            <span className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-muted px-2.5 text-ui-11p5 font-medium text-muted-foreground dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
+              <BulbIcon className="size-3 shrink-0 opacity-60" />
+              No reasoning
+            </span>
+          )}
           {!isDataset && model.baseModel && baseModelSearchTerm && (
             <BaseModelSearchChip
               baseModel={model.baseModel}
@@ -725,8 +839,9 @@ export const ModelInspector = memo(function ModelInspector({
               modelId={model.id}
               displayName={model.title}
               repoId={model.hubRepoId}
-              sourceLabel={model.sourceLabel}
+              sourceLabel={model.owner === model.sourceLabel ? "" : model.sourceLabel}
               source={model.localSource ?? "custom"}
+              isStrataPle={model.isStrataPle}
               path={model.path ?? model.displayId}
               isGguf={model.isGguf}
               requiresVariant={model.requiresVariant}
@@ -753,6 +868,8 @@ export const ModelInspector = memo(function ModelInspector({
                   : null
               }
               onRun={runAction}
+              onConfigure={configureAction}
+              configureIntent={configureAction ? configureIntent : undefined}
               runPending={runConfigPending}
               onChange={onInventoryChange}
             />
@@ -781,10 +898,15 @@ export const ModelInspector = memo(function ModelInspector({
               cachePath={model.path}
               knownBytes={model.cachedBytes}
               onRun={runAction}
+              onConfigure={configureAction}
+              configureIntent={configureAction ? configureIntent : undefined}
+              onConfigurePrecision={precisionConfigureAction}
               runPending={runConfigPending}
               onChange={onInventoryChange}
               isMlx={isMlx}
+              foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
+              loadId={model.loadId}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
                 : undefined}
@@ -852,7 +974,7 @@ export const ModelInspector = memo(function ModelInspector({
             <StatRow
               label="Size"
               value={formatBytes(datasetSizeBytes)}
-              icon={PackageIcon}
+              icon={HardDriveIcon}
             />
           )}
           {isDataset &&
@@ -880,9 +1002,20 @@ export const ModelInspector = memo(function ModelInspector({
         <ModelStatusChips
           isDataset={isDataset}
           isGguf={model.isGguf}
-          chatOnly={chatOnly}
+          chatOnly={chatOnly && !mlxRunsHere}
           unslothSupport={unslothSupport}
           vramInfo={vramInfo}
+          fp8DequantOnly={
+            !isDataset &&
+            fp8MayRunDequantized(
+              {
+                id: model.hubRepoId ?? model.id,
+                isGguf: model.isGguf,
+                quantMethod: model.quantMethod,
+              },
+              checkpointQuantDequantOnly,
+            )
+          }
         />
       </div>
 
