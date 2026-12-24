@@ -100,3 +100,26 @@ def test_inkling_2_needs_a_larger_reserve(tmp_path, monkeypatch, arch, left_mib,
     rows = [{"index": 0, "name": NVIDIA, "is_igpu": False}]
 
     assert backend._vulkan_nvidia_card_is_full(cmd, {}, [(0, 31 * 1024)], rows) is full
+
+
+@pytest.mark.parametrize(
+    "flags, full",
+    [
+        ([], True),
+        (["--no-mmproj-offload"], False),
+        (["--no-mmproj-offload", "--mmproj-offload"], True),
+    ],
+)
+def test_the_projector_counts_only_on_the_card(tmp_path, monkeypatch, flags, full):
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = [(0, 31 * 1024, 32 * 1024)])
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_windows_launch_commit_bytes",
+        lambda *_a, **_kw: (0, (31 * 1024 - 5500) * 1024**2),
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_gguf_tensor_scan", lambda *_a: None)
+    monkeypatch.setattr(LlamaCppBackend, "_gguf_read_bytes", lambda *_a, **_kw: GIB)
+    cmd = ["llama-server", "-m", str(gguf), "--mmproj", str(tmp_path / "mmproj.gguf"), *flags]
+    rows = [{"index": 0, "name": NVIDIA, "is_igpu": False}]
+
+    assert backend._vulkan_nvidia_card_is_full(cmd, {}, [(0, 31 * 1024)], rows) is full

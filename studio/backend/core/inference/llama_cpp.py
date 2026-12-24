@@ -13053,9 +13053,8 @@ def _vulkan_qsa_view_off(
         return False
 
 
-# With cooperative matrix 2, NVIDIA's Vulkan driver takes more memory after a few prompts and keeps it; no llama.cpp buffer
-# shows it. RTX 5090: Qwen4 up to 3867 MiB, Inkling 2 4741, Gemma 4 1709, Muse 1201. A full card then moved 3 GB to system
-# RAM and hung. The spare part is what the price leaves out: the drafter's cache and the driver's usual 0.3 to 1.3 GB.
+# Memory NVIDIA's Vulkan driver takes for cooperative matrix 2 after a few prompts, in no llama.cpp buffer (RTX 5090:
+# Qwen4 3867 MiB, Inkling 2 4741). A full card hung. The spare covers the drafter's cache and the driver's usual share.
 _VULKAN_NVIDIA_DRIVER_MIB = 3872
 _VULKAN_NVIDIA_DRIVER_INKLING2_MIB = 4864
 _VULKAN_NVIDIA_SPARE_MIB = 1024
@@ -30441,10 +30440,10 @@ class LlamaCppBackend:
         model = _extra_args_device(argv, self._ARGV_MODEL)
         if model:
             need -= _host_pinned_input_bytes(self._gguf_tensor_scan(model), argv, env)
-        draft = _extra_args_mtp_draft_path(argv, env = env)
-        for path in (draft, _last_flag_value(argv, frozenset({"--mmproj", "-mm"}))):
-            if path and not (path != draft and "--no-mmproj-offload" in argv):
-                need += self._gguf_read_bytes(path, lenient = True) or 0
+        sidecars = [_extra_args_mtp_draft_path(argv, env = env)]
+        if _extra_args_mmproj_offload_value(argv) is not False:
+            sidecars.append(_last_flag_value(argv, frozenset({"--mmproj", "-mm"})))
+        need += sum(self._gguf_read_bytes(path, lenient = True) or 0 for path in sidecars if path)
         left = sum(g[1] for g in cards) - need // (1024 * 1024)
         driver = (
             _VULKAN_NVIDIA_DRIVER_INKLING2_MIB
@@ -58350,7 +58349,6 @@ class LlamaCppBackend:
                     )
 
                 if is_vulkan_backend and self._vulkan_nvidia_card_is_full(
-                    # The probe answers from this load's memo.
                     cmd,
                     env,
                     _reachable_gpus,

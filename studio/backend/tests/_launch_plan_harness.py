@@ -587,6 +587,8 @@ PROFILES["r9700_hip_torch_igpu"] = _TORCH_IGPU
 PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 # The same desktops on a Vulkan build: the CPU graphics is listed before the card or after it (measured rows of an
 # R9700 and an RX 9060 XT host).
+PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
+PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
 # An NVIDIA card run through Vulkan (measured rows of an RTX 5090 PC on Windows).
 PROFILES["vk_nvidia"] = {"card": "NVIDIA GeForce RTX 5090", "free_mib": 31419, "total_mib": 32187}
 PROFILES["vk_nvidia_64k"] = {
@@ -595,8 +597,6 @@ PROFILES["vk_nvidia_64k"] = {
     "n_parallel": 1,
     "disable_vision": True,
 }
-PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
-PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 # The same cards on a build whose libraries read the RDNA4 prompt kernels.
 for _n in (
