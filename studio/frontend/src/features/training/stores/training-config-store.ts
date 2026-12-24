@@ -2231,7 +2231,7 @@ export function clearDeletedDataset(datasetName: string): boolean {
 }
 
 /** Applies a loaded YAML file. Its RL objective falls back to SFT, with the SFT learning rate,
- * on a Mac or when the model can't train it (CPT, embedding, audio). */
+ * on a Mac or when the model can't train it (CPT, embedding, audio, DPO/ORPO on a vision model). */
 export function loadYamlTrainingConfig(
   config: BackendModelConfig,
   { trainingObjective, ...rl }: YamlRlSettings,
@@ -2243,9 +2243,11 @@ export function loadYamlTrainingConfig(
   store.applyConfigPatch(config);
   const dropped =
     trainingObjective !== "sft" &&
-    useTrainingConfigStore.getState().trainingObjective !== trainingObjective;
+    effectiveTrainingObjective(useTrainingConfigStore.getState()) !==
+      trainingObjective;
   if (dropped) {
     useTrainingConfigStore.setState({
+      trainingObjective: "sft",
       learningRate: sftLearningRate(useTrainingConfigStore.getState()),
     });
     return isMac ? "loadedAsSft" : "objectiveDropped";

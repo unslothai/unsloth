@@ -139,6 +139,25 @@ test("a YAML rl section an embedding model cannot train loads as SFT without its
   assert.notEqual(s.learningRate, 5e-6);
 });
 
+test("a preference YAML loads as SFT with a warning while a vision model is selected", () => {
+  const store = useTrainingConfigStore;
+  const load = (trainingObjective: "dpo" | "orpo" | "grpo") => {
+    store.getState().reset();
+    store.setState({ modelType: "vision", isVisionModel: true });
+    return loadYamlTrainingConfig(
+      { training: { learning_rate: 5e-6 } },
+      { trainingObjective },
+      false,
+    );
+  };
+  for (const objective of ["dpo", "orpo"] as const) {
+    assert.equal(load(objective), "objectiveDropped");
+    assert.equal(store.getState().trainingObjective, "sft");
+    assert.notEqual(store.getState().learningRate, 5e-6);
+  }
+  assert.equal(load("grpo"), "loaded");
+});
+
 test("a YAML rl section a text model can train applies its RL settings", () => {
   const store = useTrainingConfigStore;
   store.getState().reset();
