@@ -365,6 +365,38 @@ def test_rdna4_prompt_kernels_keep_the_context(plan):
         assert ("GGML_HIP_FA_512_GROUP" in gemma) == linux and not kernels & gemma
 
 
+def test_strix_halo_prompt_kernels_change_nothing_else(plan):
+    """Qwen4 whole on a Linux gfx1151: the seven switches, same arguments. Windows, a launch llama.cpp fits itself (no
+    ROCm torch), Gemma 4 and the kill switch keep today's launch."""
+    res = plan["results"]
+    kernels = {
+        "GGML_HIP_PROMPT_GFX11",
+        "GGML_HIP_MOE_FFN_WMMA",
+        "GGML_HIP_GDN_CHUNK16",
+        "GGML_HIP_LI_WMMA",
+        "GGML_HIP_MM_F32_WMMA",
+        "GGML_HIP_HC_UPMIX",
+        "GGML_HIP_FA_256_GROUP",
+    }
+
+    def added(cid):
+        return set(res[cid].get("env_added") or {})
+
+    for group in ("rocm-linux", "rocm-win"):
+        cell = f"{group}|qwen4_35b_a3b_q4kxl|v100|g4|r128|"
+        for name in ("gfx1151_hip", "gfx1151_torch"):
+            old, new = cell + name, cell + name + "_pk"
+            on = (group, name) == ("rocm-linux", "gfx1151_torch")
+            assert added(new) - added(old) == (kernels if on else set()), new
+            assert (
+                H.summary(res[new], plan["models_dir"]).split(" env")[0]
+                == (H.summary(res[old], plan["models_dir"]).split(" env")[0])
+            )
+    linux = "rocm-linux|qwen4_35b_a3b_q4kxl|v100|g4|r128|gfx1151_torch"
+    assert added(linux + "_pk_off") - {"UNSLOTH_HIP_PROMPT_KERNELS"} == added(linux)
+    assert not kernels & added("rocm-linux|gemma4_26b_a4b_q4kxl|v100|g4|r128|gfx1151_torch_pk")
+
+
 def test_golden_launch_table(plan):
     if os.environ.get("LAUNCH_PLAN_FILTER") or os.environ.get("LAUNCH_PLAN_FULL") == "1":
         pytest.skip("the golden table covers the whole CI matrix only")
