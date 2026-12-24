@@ -2628,11 +2628,10 @@ _HARNESS_ENV = (
 
 
 def needs_fork():
-    """Skips the calling test on Windows: each cell is planned in a fork of one Studio process. The cuda-win and rocm-win
-    cells are still planned, on Linux with a spoofed platform."""
+    """Skips the calling test on Windows; Linux plans the cuda-win and rocm-win cells with a spoofed platform."""
     if not hasattr(os, "fork"):
         import pytest
-        pytest.skip("the launch-plan harness needs os.fork, which Windows does not have")
+        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
 
 
 def run_plans(
