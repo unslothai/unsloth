@@ -32,7 +32,13 @@ def _kv_bytes(value):
     return struct.pack("<I", 9), sub_type + struct.pack("<Q", len(value)) + body
 
 
-def _write_tokenizer_gguf(path, pre, tokens, merges):
+def _write_tokenizer_gguf(
+    path,
+    pre,
+    tokens,
+    merges,
+    kinds = None,
+):
     kv = {
         "general.architecture": "llama",
         "llama.context_length": 64,
@@ -45,6 +51,7 @@ def _write_tokenizer_gguf(path, pre, tokens, merges):
         "tokenizer.ggml.tokens": tokens,
         "tokenizer.ggml.merges": merges,
         "tokenizer.ggml.eos_token_id": 0,
+        **({"tokenizer.ggml.token_type": kinds} if kinds else {}),
     }
     blob = b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv))
     for key, value in kv.items():

@@ -8198,6 +8198,8 @@ export const ko = {
     edit: "편집",
     editResponse: "응답 편집",
     continueResponse: "응답 이어서 생성",
+    continueBlockedByTools: "도구를 사용한 응답에는 사용할 수 없습니다",
+    continueBlockedBySources: "인용된 출처가 있는 응답에는 사용할 수 없습니다",
     refresh: "새로 고침",
     readAloud: "소리 내어 읽기",
     stopReading: "읽기 중지",

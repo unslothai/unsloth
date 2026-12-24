@@ -8712,6 +8712,8 @@ export const pl = {
     edit: "Edytuj",
     editResponse: "Edytuj odpowiedź",
     continueResponse: "Kontynuuj odpowiedź",
+    continueBlockedByTools: "Niedostępne dla odpowiedzi, w których użyto narzędzi",
+    continueBlockedBySources: "Niedostępne dla odpowiedzi z cytowanymi źródłami",
     refresh: "Odśwież",
     readAloud: "Czytaj na głos",
     stopReading: "Zatrzymaj czytanie",

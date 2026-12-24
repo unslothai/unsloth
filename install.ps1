@@ -7012,6 +7012,11 @@ exit 0
         return $true
     }
 
+    function Test-SmartAppControlOn {
+        $policy = Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy' -ErrorAction SilentlyContinue
+        return ($null -ne $policy -and $policy.VerifiedAndReputablePolicyState -eq 1)
+    }
+
     function Resolve-SignedManagedPython {
         param([string]$Minor, [string]$Patch = "", [string]$Arch = "x86_64", [switch]$CacheOnly)
         $package = Get-SignedPythonPackage -Minor $Minor -Patch $Patch -Arch $Arch
@@ -7046,7 +7051,8 @@ exit 0
             [System.IO.Directory]::CreateDirectory($work) | Out-Null
             # .zip extension is needed by Expand-Archive in Windows PowerShell 5.1.
             $archive = Join-Path $work 'python.zip'
-            substep "Windows blocked uv's Python; downloading signed Python $($package.Version) ($Arch) for Unsloth." "Yellow"
+            $why = if ($script:PythonPolicyBlocked) { "Windows blocked uv's Python" } else { "Smart App Control is on" }
+            substep "$why; downloading signed Python $($package.Version) ($Arch) for Unsloth." "Yellow"
             Invoke-WebRequest -UseBasicParsing -Uri $package.Url -OutFile $archive -TimeoutSec 180 -ErrorAction Stop
             if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $package.Sha256) {
                 throw 'The signed Python package failed checksum verification.'
@@ -7230,7 +7236,14 @@ exit 0
     if ($script:StudioKeepsTools -and [string]::IsNullOrWhiteSpace($env:UV_PYTHON_INSTALL_DIR)) {
         $env:UV_PYTHON_INSTALL_DIR = Join-Path $StudioHome "python"
     }
-    $DetectedPython = Resolve-UvManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch
+    # uv's Python is unsigned: Smart App Control refuses it on many PCs, with a Windows notification each time.
+    $DetectedPython = $null
+    if (Test-SmartAppControlOn) {
+        $DetectedPython = Resolve-SignedManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch
+    }
+    if (-not $DetectedPython) {
+        $DetectedPython = Resolve-UvManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch
+    }
     if (-not $DetectedPython) {
         $DetectedPython = Resolve-SignedManagedPython -Minor $PythonVersion -Patch $PythonPatchRequest -Arch $PythonArch -CacheOnly:(-not $script:PythonPolicyBlocked)
     }

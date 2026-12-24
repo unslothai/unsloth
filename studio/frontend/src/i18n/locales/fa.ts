@@ -8624,6 +8624,8 @@ export const fa = {
     edit: "ویرایش",
     editResponse: "ویرایش پاسخ",
     continueResponse: "ادامهٔ پاسخ",
+    continueBlockedByTools: "برای پاسخ‌هایی که از ابزار استفاده کرده‌اند در دسترس نیست",
+    continueBlockedBySources: "برای پاسخ‌های دارای منابع استنادشده در دسترس نیست",
     refresh: "تازه‌سازی",
     readAloud: "بلندخوانی",
     stopReading: "توقف خواندن",

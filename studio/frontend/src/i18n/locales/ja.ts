@@ -8160,6 +8160,8 @@ export const ja = {
     edit: "編集",
     editResponse: "応答を編集",
     continueResponse: "応答を続ける",
+    continueBlockedByTools: "ツールを使用した応答では利用できません",
+    continueBlockedBySources: "引用元のある応答では利用できません",
     refresh: "更新",
     readAloud: "読み上げ",
     stopReading: "読み上げを停止",

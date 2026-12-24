@@ -8263,6 +8263,8 @@ export const hi = {
     edit: "संपादित करें",
     editResponse: "उत्तर संपादित करें",
     continueResponse: "उत्तर जारी रखें",
+    continueBlockedByTools: "टूल का उपयोग करने वाले उत्तरों के लिए उपलब्ध नहीं",
+    continueBlockedBySources: "उद्धृत स्रोतों वाले उत्तरों के लिए उपलब्ध नहीं",
     refresh: "रीफ़्रेश करें",
     readAloud: "ज़ोर से पढ़ें",
     stopReading: "पढ़ना बंद करें",

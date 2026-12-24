@@ -8654,6 +8654,8 @@ export const vi = {
     edit: "Chỉnh sửa",
     editResponse: "Sửa câu trả lời",
     continueResponse: "Tiếp tục câu trả lời",
+    continueBlockedByTools: "Không khả dụng cho câu trả lời đã dùng công cụ",
+    continueBlockedBySources: "Không khả dụng cho câu trả lời có nguồn trích dẫn",
     refresh: "Làm mới",
     readAloud: "Đọc to",
     stopReading: "Dừng đọc",

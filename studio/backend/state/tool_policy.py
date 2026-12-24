@@ -22,6 +22,12 @@ _direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+# Set with _force_disabled for a key that may still search the web.
+_web_search_kept: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tool_policy_web_search_kept", default = False
+)
+
+
 def require_tool_access(
     permission_mode: Optional[str] = None,
     *,
@@ -283,12 +289,19 @@ def get_tool_policy_default() -> Optional[bool]:
 
 def conversation_recall_allowed() -> bool:
     """Recall reads only this thread's archive: `--disable-tools` keeps it, `tools_force_disabled` does not."""
-    return not _force_disabled.get()
+    return not (_force_disabled.get() or _web_search_kept.get())
 
 
-def force_disable_tools_for_request() -> None:
+def force_disable_tools_for_request(*, keep_web_search: bool = False) -> None:
     """Hard-disable server-side tools for the rest of this request's context, as the account binding lasts."""
     _force_disabled.set(True)
+    _web_search_kept.set(keep_web_search)
+
+
+def allow_web_search_for_request() -> None:
+    """For a request that only searches the web. --disable-tools and the tunnel's pause still apply."""
+    if _web_search_kept.get():
+        _force_disabled.set(False)
 
 
 @contextmanager

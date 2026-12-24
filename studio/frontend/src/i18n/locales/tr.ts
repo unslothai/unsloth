@@ -8652,6 +8652,8 @@ export const tr = {
     edit: "Düzenle",
     editResponse: "Yanıtı düzenle",
     continueResponse: "Yanıtı sürdür",
+    continueBlockedByTools: "Araç kullanan yanıtlar için kullanılamaz",
+    continueBlockedBySources: "Kaynak gösterilen yanıtlar için kullanılamaz",
     refresh: "Yenile",
     readAloud: "Sesli oku",
     stopReading: "Okumayı durdur",

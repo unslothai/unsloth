@@ -493,3 +493,6 @@ def _isolated_kernel_install_locks(monkeypatch, _kernel_lock_dir):
 if os.environ.get("UNSLOTH_TEST_RANK_ZYGOTE") == "1":
     import rank_zygote
     rank_zygote.install()
+else:
+    import spawned_exit
+    spawned_exit.install()
