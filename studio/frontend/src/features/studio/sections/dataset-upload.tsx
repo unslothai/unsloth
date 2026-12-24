@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { PICKER_FOCUS_VISIBLE_CLASS } from "@/components/resource-picker/picker-focus";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { datasetDisplayName } from "@/features/dataset-picker";
 import {
   TRAINING_DATASET_UPLOAD_ACCEPT,
@@ -20,7 +16,6 @@ import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
   FileAttachmentIcon,
-  InformationCircleIcon,
   PlusSignIcon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
@@ -65,22 +60,12 @@ export function DatasetUploadField({ uploads }: { uploads: DatasetUploads }) {
     <div className="flex flex-col gap-2">
       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         {t("studio.wizard.uploadLocalLabel")}
-        <Tooltip>
-          <TooltipTrigger asChild={true}>
-            <button
-              type="button"
-              aria-label={t("studio.dataset.uploadDetails")}
-              className="text-foreground/70 hover:text-foreground"
-            >
-              <HugeiconsIcon icon={InformationCircleIcon} className="size-3" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent className="max-w-xs">
-            {t("studio.dataset.uploadDetailsTooltip", {
-              limit: uploads.uploadLimitLabel,
-            })}
-          </TooltipContent>
-        </Tooltip>
+        <FieldHint
+          text={t("studio.dataset.uploadDetailsTooltip", {
+            limit: uploads.uploadLimitLabel,
+          })}
+          label={t("studio.dataset.uploadDetails")}
+        />
       </span>
       <button
         id={uploads.datasetDropTargetId}

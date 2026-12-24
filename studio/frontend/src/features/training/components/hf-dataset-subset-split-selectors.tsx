@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
@@ -648,17 +649,7 @@ function SelectorDropdown({
     <div className="flex min-w-0 flex-col gap-1.5">
       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
         {label}
-        <Tooltip>
-          <TooltipTrigger asChild={true}>
-            <button
-              type="button"
-              className="text-foreground/70 hover:text-foreground"
-            >
-              <HugeiconsIcon icon={InformationCircleIcon} className="size-3" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>{tooltip}</TooltipContent>
-        </Tooltip>
+        <FieldHint text={tooltip} label={label} />
       </span>
       <Select
         value={selectValue}

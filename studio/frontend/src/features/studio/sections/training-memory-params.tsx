@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -11,11 +12,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { TabsContent } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import {
   isRawTextDatasetFormat,
@@ -32,11 +28,13 @@ import {
   type LoraBasePrecision,
   type QatScheme,
 } from "@/types/training";
-import { InformationCircleIcon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useId, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { ParamsRow, ParamsSliderRow } from "./params-section-controls";
+import {
+  HYPERPARAMETERS_GUIDE_URL,
+  ParamsRow,
+  ParamsSliderRow,
+} from "./params-section-controls";
 import { OffloadLayersParams } from "./training-offload-params";
 import {
   int8FullFinetuningSupported,
@@ -77,19 +75,10 @@ function PackingOption({
         {t("studio.params.enablePacking")}
       </label>
       {isMac && (
-        <Tooltip>
-          <TooltipTrigger asChild={true}>
-            <button
-              type="button"
-              className="text-foreground/70 hover:text-foreground"
-            >
-              <HugeiconsIcon icon={InformationCircleIcon} className="size-3" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>
-            Packing is not supported on Apple Silicon (MLX).
-          </TooltipContent>
-        </Tooltip>
+        <FieldHint
+          text="Packing is not supported on Apple Silicon (MLX)."
+          label={t("studio.params.enablePacking")}
+        />
       )}
     </div>
   );
@@ -233,21 +222,8 @@ export function TrainingMemoryParams(): ReactElement {
       {showVisionImageSize && (
         <ParamsRow
           label="Image Size"
-          tooltip={
-            <>
-              Resize images by maximum side length. Default uses the model image
-              size. Larger images use up more context. Does not upscale or
-              change aspect ratio.{" "}
-              <a
-                href="https://unsloth.ai/docs/basics/vision-fine-tuning"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-primary underline"
-              >
-                Read more
-              </a>
-            </>
-          }
+          tooltip="Resize images by maximum side length. Default uses the model image size. Larger images use up more context. Does not upscale or change aspect ratio."
+          docsHref="https://unsloth.ai/docs/basics/vision-fine-tuning"
         >
           <Select
             value={
@@ -283,19 +259,8 @@ export function TrainingMemoryParams(): ReactElement {
       )}
       <ParamsRow
         label={t("studio.params.gradCheckpoint")}
-        tooltip={
-          <>
-            {t("studio.params.gradCheckpointTooltip")}{" "}
-            <a
-              href="https://unsloth.ai/docs/get-started/fine-tuning-llms-guide/lora-hyperparameters-guide"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary underline"
-            >
-              {t("studio.params.readMore")}
-            </a>
-          </>
-        }
+        tooltip={t("studio.params.gradCheckpointTooltip")}
+        docsHref={HYPERPARAMETERS_GUIDE_URL}
       >
         <Select
           value={store.gradientCheckpointing}

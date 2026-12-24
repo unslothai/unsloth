@@ -3,6 +3,7 @@
 
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { useAppShellReadySignal } from "@/components/app-readiness";
+import { FieldHint } from "@/components/field-hint";
 import { SectionBox } from "@/components/section-box";
 import { SegmentedControl } from "@/components/segmented-control";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -43,11 +44,6 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/components/ui/tabs";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { usePlatformStore } from "@/config/env";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { hfApiToken, useHfTokenStore, useHubModelSearch } from "@/features/hub";
@@ -1395,31 +1391,11 @@ export function ExportPage() {
                             >
                               <label className={FIELD_LABEL}>
                                 Checkpoint
-                                <Tooltip disableHoverableContent={false}>
-                                  <TooltipTrigger asChild={true}>
-                                    <button
-                                      type="button"
-                                      className="text-foreground/70 hover:text-foreground"
-                                    >
-                                      <HugeiconsIcon
-                                        icon={InformationCircleIcon}
-                                        className="size-3"
-                                      />
-                                    </button>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    Choose a saved checkpoint to export. Lower loss
-                                    generally means better quality.{" "}
-                                    <a
-                                      href="https://unsloth.ai/docs/basics/inference-and-deployment"
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-primary underline"
-                                    >
-                                      Read more
-                                    </a>
-                                  </TooltipContent>
-                                </Tooltip>
+                                <FieldHint
+                                  text="Choose a saved checkpoint to export. Lower loss generally means better quality."
+                                  label="Checkpoint"
+                                  docsHref="https://unsloth.ai/docs/basics/inference-and-deployment"
+                                />
                               </label>
                               <Select
                                 value={checkpoint ?? ""}

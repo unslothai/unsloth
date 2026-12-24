@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { Badge } from "@/components/ui/badge";
 import {
   Tooltip,
@@ -8,10 +9,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import {
-  InformationCircleIcon,
-} from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
 import { EXPORT_METHODS, type ExportMethod } from "../constants";
 
 interface MethodPickerProps {
@@ -53,36 +50,22 @@ export function MethodPicker({
               <div className="flex flex-col gap-1">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium">{m.title}</span>
-                  <Tooltip disableHoverableContent={false}>
-                    <TooltipTrigger asChild={true}>
-                      <button
-                        type="button"
-                        className="shrink-0 text-foreground/50 hover:text-foreground cursor-help"
-                        onClick={(e) => e.stopPropagation()}
-                        aria-label={`${m.title} info`}
-                      >
-                        <HugeiconsIcon
-                          icon={InformationCircleIcon}
-                          className="size-3"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent className="max-w-xs">
-                      {m.tooltip}{" "}
-                      <a
-                        href={
-                          m.value === "gguf"
-                            ? "https://unsloth.ai/docs/basics/inference-and-deployment/saving-to-gguf"
-                            : "https://unsloth.ai/docs/basics/inference-and-deployment"
-                        }
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-primary underline"
-                      >
-                        Read more
-                      </a>
-                    </TooltipContent>
-                  </Tooltip>
+                  {/* The link's click bubbles here through the portal; it must not pick the card. */}
+                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: only swallows bubbling clicks */}
+                  <span
+                    className="contents"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <FieldHint
+                      text={m.tooltip}
+                      label={`${m.title} info`}
+                      docsHref={
+                        m.value === "gguf"
+                          ? "https://unsloth.ai/docs/basics/inference-and-deployment/saving-to-gguf"
+                          : "https://unsloth.ai/docs/basics/inference-and-deployment"
+                      }
+                    />
+                  </span>
                   {m.badge && (
                     <Badge
                       variant="secondary"

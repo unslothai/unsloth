@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FieldHint } from "@/components/field-hint";
 import { DatasetSelector } from "@/features/dataset-picker";
 import { useTrainingConfigStore } from "@/features/training";
 import { useT } from "@/i18n";
@@ -10,7 +11,6 @@ import { useShallow } from "zustand/react/shallow";
 import { DatasetAdvancedSettingsSection } from "./dataset-advanced-settings-section";
 import { DatasetSelectionSection } from "./dataset-selection";
 import { DatasetUploadField } from "./dataset-upload";
-import { FieldHint } from "./field-hint";
 import { S3ConfigForm } from "./s3-config-form";
 import { useDatasetUploads } from "./use-dataset-uploads";
 import { useLocalDatasetInventory } from "./use-local-dataset-inventory";
