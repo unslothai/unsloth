@@ -14,6 +14,7 @@ import core.inference.video as v
 import utils.hardware as hardware
 from core.inference import gpu_arbiter, gpu_residency, sd_cpp_backend, sd_cpp_engine
 from core.inference import video_minimax_h3 as h3
+from core.inference.sd_cpp_args import SD_CPP_MMAP_ENV
 from .test_video_backend import _plan_api, _PlanSibling
 from .test_video_routes import (  # noqa: F401 -- fixtures
     _healthy_diffusers,
@@ -43,6 +44,7 @@ FILES = {
 def host(monkeypatch):
     """An 8 GB NVIDIA card in a 32 GB PC with nothing loaded; keyword arguments change it."""
     monkeypatch.delenv(h3.H3_NATIVE_FIT_ENV, raising = False)
+    monkeypatch.setenv(SD_CPP_MMAP_ENV, "0")
     _plan_api(monkeypatch, {REPO: [_PlanSibling(n, s) for n, s in FILES.items()]})
     monkeypatch.setattr(gpu_residency, "_cached_pick", lambda repo, name: None)
     monkeypatch.setattr(sd_cpp_backend, "preferred_accelerator", lambda a, card = None: a)
@@ -87,6 +89,7 @@ def host(monkeypatch):
         monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_probe_output", lambda *a: listing)
         monkeypatch.setattr(host_platform, "system", lambda: platform[0])
         monkeypatch.setattr(host_platform, "machine", lambda: platform[1])
+        monkeypatch.setattr(sd_cpp_backend, "_sd_cpp_host_system", lambda: platform[0])
 
     _set()
     return _set
@@ -229,3 +232,19 @@ def test_the_load_route_refuses_before_the_eviction(host, client, monkeypatch): 
     accepted = client.post("/api/inference/video/load", json = {**body, "gguf_filename": Q2})
     assert accepted.status_code == 200, accepted.text
     assert backend.last_load_kwargs["gguf_filename"] == Q2
+
+
+def test_a_build_that_maps_weights_from_disk_is_not_refused(host, monkeypatch):
+    monkeypatch.delenv(SD_CPP_MMAP_ENV)
+    monkeypatch.setattr("sys.platform", "linux")
+    host(total = 15.5, available = 11.0)
+    plan = _plan()
+    assert "incompatible_reason" not in plan and "12.0 GiB" in plan["memory_notice"]
+    assert v.h3_gguf_host_shortfall(REPO, Q3) is None
+    for room in (dict(cards = (48,)), dict(total = 47.0, available = 40.0)):
+        host(**{"total": 15.5, "available": 11.0, **room})
+        assert "memory_notice" not in _plan()
+    host(total = 15.5, available = 1.5)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
+    host(backend = "rocm", total = 15.5, available = 11.0)
+    assert v.h3_gguf_host_shortfall(REPO, Q3)
