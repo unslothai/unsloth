@@ -1,45 +1,79 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useAuiState } from "@assistant-ui/react";
+import { type ThreadMessage, useAuiState } from "@assistant-ui/react";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerReasoning } from "@/components/assistant-ui/composer-model-picker/use-composer-reasoning";
-import { readReasoningCache } from "../api/chat-api";
-import { isExternalModelId } from "../external-providers";
 import {
-  type ReasoningReplyUsage,
-  reasoningPrefixNotice,
-  stoppedReplyUsage,
+  buildLocalTokenCountExtras,
+  buildLocalTokenCountHistory,
+  buildLocalTokenCountReasoning,
+  hasUncountableChatAudio,
+  hasUncountableChatVideo,
+  messagesContainImage,
+} from "../api/chat-adapter";
+import { countChatInputTokens } from "../api/chat-api";
+import {
+  REASONING_REPROCESS_NOTICE_TOKENS,
+  type ReasoningChoice,
+  reasoningChoice,
 } from "../lib/reasoning-prefix";
 import { messageModelStamp } from "../model-switch";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { modelReadsSamplingSeed } from "../types/runtime";
+import { currentContextUsageReasoningKey } from "../utils/refresh-context-usage";
 
+/** Cached tokens the current settings stop reusing, counted by the server from the real prompt. */
+async function countReprocessedTokens(
+  messages: readonly ThreadMessage[],
+  previous: ReasoningChoice["fields"],
+  signal: AbortSignal,
+): Promise<number> {
+  // The server cannot render these, as for the context meter.
+  if (
+    messagesContainImage(messages) ||
+    hasUncountableChatAudio(messages, false) ||
+    hasUncountableChatVideo(messages)
+  ) {
+    return 0;
+  }
+  const { activeThreadId, params } = useChatRuntimeStore.getState();
+  const threadId = activeThreadId ?? undefined;
+  const reasoning = buildLocalTokenCountReasoning();
+  const { rolling, ...history } = await buildLocalTokenCountHistory(messages, threadId);
+  const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling, messages);
+  if (signal.aborted) return 0;
+  const counted = await countChatInputTokens({
+    model: params.checkpoint,
+    ...history,
+    ...reasoning,
+    ...extras,
+    previous_reasoning: previous,
+  });
+  return counted.model === params.checkpoint ? (counted.reprocess_tokens ?? 0) : 0;
+}
+
+/** Compares with the request behind the last reply: the context meter follows the settings instead. */
 export function useReasoningPrefixNotice() {
   const messages = useAuiState(({ thread }) => thread.messages);
   const last = messages.at(-1);
   const picker = useComposerReasoning();
-  const { model, variant, groups, defaultEffort, useDefault, eligible, meter } =
+  const { model, variant, style, defaultEffort, currentKey, eligible } =
     useChatRuntimeStore(
       useShallow((s) => ({
         model: s.params.checkpoint,
         variant: s.activeGgufVariant,
-        groups: s.reasoningPrefixGroups,
+        style: s.reasoningStyle,
         defaultEffort: s.reasoningEffortDefault,
-        meter:
-          s.contextUsage?.modelId === s.params.checkpoint
-            ? s.contextUsage?.totalTokens
-            : undefined,
-        useDefault:
-          !s.reasoningEnabled && s.reasoningStyle === "reasoning_effort",
-        // Fixed seeds disable first-pass prompt reuse in llama.cpp.
+        currentKey: currentContextUsageReasoningKey(s),
         eligible:
           !s.modelLoading &&
-          s.supportsReasoning &&
-          !isExternalModelId(s.params.checkpoint) &&
+          s.loadedIsGguf === true &&
+          // The server does not count while any chat generates.
+          !Object.values(s.runningByThreadId).some(Boolean) &&
+          // Fixed seeds disable first-pass prompt reuse in llama.cpp.
           !(
-            s.loadedIsGguf &&
             s.params.seed != null &&
             s.params.seed >>> 0 !== 0xffffffff &&
             modelReadsSamplingSeed(
@@ -51,74 +85,57 @@ export function useReasoningPrefixNotice() {
     );
   const stamp = last?.role === "assistant" ? messageModelStamp(last) : null;
   const custom = last?.metadata.custom;
-  const usage =
-    (custom?.contextUsage as ReasoningReplyUsage | undefined) ??
-    stoppedReplyUsage(custom?.reasoningKey, meter);
-  const nextEffort = useDefault ? defaultEffort : picker.value;
-  const change =
+  const usage = custom?.contextUsage as { reasoningKey?: unknown } | undefined;
+  const previousKey = usage?.reasoningKey ?? custom?.reasoningKey;
+  const changed =
     eligible &&
-    model &&
+    currentKey !== undefined &&
+    typeof previousKey === "string" &&
+    previousKey !== currentKey &&
     stamp?.modelId === model &&
     // A stopped reply restored from the server names no variant.
-    (stamp.ggufVariant ?? variant) === variant &&
-    nextEffort
-      ? reasoningPrefixNotice(
-          groups,
-          usage,
-          {
-            enabled: picker.enabled,
-            effort: nextEffort,
-            preserve: picker.preserve,
-          },
-          defaultEffort,
-          messages,
-        )
-      : null;
+    (stamp.ggufVariant ?? variant) === variant;
 
-  const reference = change?.reference;
-  const [snapshot, setSnapshot] = useState<{
-    reference: string;
-    tokens: number | null;
+  const [counted, setCounted] = useState<{
+    messages: readonly ThreadMessage[];
+    from: ReasoningChoice;
+    to: ReasoningChoice;
+    tokens: number;
   } | null>(null);
   useEffect(() => {
-    if (!reference || !model) return;
+    const from = changed && reasoningChoice(previousKey, style, defaultEffort);
+    const to = changed && reasoningChoice(currentKey, style, defaultEffort);
+    if (!from || !to) {
+      setCounted(null);
+      return;
+    }
     const controller = new AbortController();
-    // If the backend is unreachable, still surface the template-based estimate.
-    const deadline = setTimeout(() => {
-      setSnapshot({ reference, tokens: null });
-      controller.abort();
-    }, 900);
-    const publish = (tokens: number | null) => {
-      clearTimeout(deadline);
-      if (!controller.signal.aborted) setSnapshot({ reference, tokens });
-    };
-    // Coalesce slider movement. Do not delay the setting change, focus, or Send.
+    // Coalesce slider movement. The previous answer stays up until this one replaces it.
     const timer = setTimeout(() => {
-      void readReasoningCache(model, reference, controller.signal).then(
-        publish,
-        () => publish(null),
-      );
-    }, 100);
+      void countReprocessedTokens(messages, from.fields, controller.signal)
+        .catch(() => 0)
+        .then((tokens) => {
+          if (!controller.signal.aborted) setCounted({ messages, from, to, tokens });
+        });
+    }, 150);
     return () => {
       controller.abort();
       clearTimeout(timer);
-      clearTimeout(deadline);
-      setSnapshot(null);
     };
-  }, [model, reference]);
+  }, [changed, previousKey, currentKey, style, defaultEffort, messages]);
 
   if (
-    !change ||
-    (reference && (snapshot?.reference !== reference || snapshot.tokens === 0))
-  )
+    !changed ||
+    counted?.messages !== messages ||
+    counted.tokens < REASONING_REPROCESS_NOTICE_TOKENS
+  ) {
     return null;
+  }
+  const { from, to, tokens } = counted;
   return {
-    from: change.from,
-    to: change.to,
-    whole: change.whole,
-    // Counted from the chat. A slot length alone cannot forecast how many
-    // tokens the scheduler will reuse for the new prompt.
-    tokens: change.tokens,
-    restore: () => picker.restore(change.from, change.preserve),
+    from: from.option,
+    to: to.option,
+    tokens,
+    restore: () => picker.restore(from.option, from.preserve),
   };
 }

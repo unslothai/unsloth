@@ -3213,7 +3213,6 @@ type ChatRuntimeStore = {
   reasoningEffort: ReasoningEffort;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
-  reasoningPrefixGroups: Readonly<Record<string, number>> | null;
   reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
@@ -5370,7 +5369,6 @@ function unloadedModelState() {
     reasoningStyle: "enable_thinking",
     supportsReasoningOff: false,
     reasoningEffortLevels: ["low", "medium", "high"],
-    reasoningPrefixGroups: null,
     reasoningEffortDefault: null,
     supportsPreserveThinking: false,
     supportsTools: false,

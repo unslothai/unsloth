@@ -31,26 +31,6 @@ function partChars(part: unknown): number {
   );
 }
 
-/** Characters a local model sees again for this part, imported tool results included. */
-export function replayedPartChars(part: unknown): number {
-  const { type, argsText, result } = part as {
-    type?: unknown;
-    argsText?: unknown;
-    result?: unknown;
-  };
-  if (type !== "tool-call") return partChars(part);
-  const wrapped = (result as { text?: unknown } | null | undefined)?.text;
-  const text =
-    typeof result === "string"
-      ? result
-      : typeof wrapped === "string"
-        ? wrapped
-        : (JSON.stringify(result) ?? "");
-  return (
-    (typeof argsText === "string" ? argsText.length : 0) + modelVisibleLength(text)
-  );
-}
-
 export function estimateMessagesTokenCount(
   records: readonly MessageRecord[] | null | undefined,
 ): number | null {

@@ -342,32 +342,6 @@ def _run_no_tools(backend, **kwargs):
     )
 
 
-def test_the_final_answer_reports_its_own_cache_reference(monkeypatch):
-    verbose = {"id_slot": 0, "tokens_cached": 9000}
-    last = {"choices": [], "usage": {"prompt_tokens": 9000, "completion_tokens": 1}}
-    stream = [
-        _sse({"content": "Done."}),
-        "data: " + json.dumps({**last, "__verbose": verbose}) + "\n",
-        _done(),
-    ]
-    payloads: list[dict] = []
-    backend = _make_backend(monkeypatch, [stream], payloads)
-    process = backend._process
-    monkeypatch.setattr(
-        backend,
-        "_reasoning_cache_reference",
-        lambda subject, served_by, metadata: (
-            "ref" if (subject, served_by, metadata) == ("alice", process, verbose) else None
-        ),
-    )
-
-    events = _run_no_tools(backend, reasoning_cache_subject = "alice")
-
-    assert payloads[0]["response_fields"] == ["id_slot", "tokens_cached"]
-    usage = [event["usage"] for event in events if event.get("type") == "metadata"]
-    assert usage[-1]["reasoning_cache_ref"] == "ref"
-
-
 def test_the_final_answer_is_continued_too(monkeypatch):
     """Final answers run after the loop breaks, so the in-loop continuation never reaches them."""
 

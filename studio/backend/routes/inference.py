@@ -1753,7 +1753,6 @@ def _openai_stream_usage_chunk(
                 _usage.get("completion_tokens_details")
             ),
             context_tokens = _usage.get("context_tokens"),
-            reasoning_cache_ref = _usage.get("reasoning_cache_ref"),
         ),
         timings = stream_timings,
     )
@@ -4028,7 +4027,6 @@ from models.inference import (
     LlamaFlagCatalogResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
-    ReasoningCacheRequest,
     ChatCompletionChunk,
     ChatCompletion,
     ToolApprovalStatusRequest,
@@ -5121,13 +5119,6 @@ def _generation_prompt_opens_think(
     )
     # ``<think>`` is not a substring of ``</think>``, so a later open tag means it stays open.
     return prefix.rfind("<think>") > prefix.rfind("</think>")
-
-
-def _sf_reasoning_prefix_groups(flags: dict, model_info: dict) -> Optional[dict]:
-    # Only MLX keeps the chat's KV between turns; transformers re-reads the whole chat every turn anyway.
-    if not model_info.get("is_mlx") or model_info.get("cache_ram") == 0:
-        return None
-    return flags.get("reasoning_prefix_groups")
 
 
 def _sf_reasoning_prefill_mode(
@@ -23512,7 +23503,6 @@ async def _load_model_impl(
                     supports_reasoning = _sf_supports_reasoning,
                     reasoning_style = _sf_reasoning_style,
                     reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
-                    reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, _model_info),
                     reasoning_always_on = _sf_flags["reasoning_always_on"],
                     supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
                     preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -24425,7 +24415,6 @@ async def _load_model_impl(
             supports_reasoning = _sf_flags["supports_reasoning"],
             reasoning_style = _sf_flags["reasoning_style"],
             reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
-            reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, _model_info),
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -27469,7 +27458,6 @@ async def _slot_status(current_subject: str):
             supports_reasoning = _sf_flags["supports_reasoning"],
             reasoning_style = _sf_flags["reasoning_style"],
             reasoning_effort_levels = _sf_flags.get("reasoning_effort_levels", []),
-            reasoning_prefix_groups = _sf_reasoning_prefix_groups(_sf_flags, model_info),
             reasoning_always_on = _sf_flags["reasoning_always_on"],
             supports_preserve_thinking = _sf_flags["supports_preserve_thinking"],
             preserve_thinking_default = _sf_flags.get("preserve_thinking_default", False),
@@ -40129,16 +40117,6 @@ async def produce_openai_chat_completions(
             live = bool(payload.stream and _ui_events and not _wants_multiple_choices(payload)),
         )
         _gguf_perf_callback = _gguf_prefill_signal if payload.stream else _gguf_monitor_callback
-        # Only the local chat UI needs a cache reference. Keep compatibility clients unchanged.
-        _cache_tracking = {}
-        if (
-            _ui_events
-            and payload.stream
-            and _wants_stream_usage(payload)
-            and not _wants_multiple_choices(payload)
-            and getattr(llama_backend, "reasoning_prefix_groups", None)
-        ):
-            _cache_tracking["reasoning_cache_subject"] = current_subject
 
         def _gguf_chat_delta_line(delta: ChoiceDelta, finish_reason = None) -> str:
             if delta.reasoning_content is not None and delta.content is None:
@@ -40435,7 +40413,6 @@ async def produce_openai_chat_completions(
                     permission_mode = payload.permission_mode,
                     sandbox_level = payload.sandbox_level,
                     perf_callback = _gguf_perf_callback,
-                    **_cache_tracking,
                     on_conversation_grew = _gguf_recost,
                     chat_template_kwargs = _extra_chat_template_kwargs(payload),
                     # Only streams park and reclaim; an MCP image forces the approval wait in any mode.
@@ -41396,7 +41373,6 @@ async def produce_openai_chat_completions(
                 continue_final_message = _continue_final_message(payload, thought = True),
                 seed = _seed,
                 perf_callback = _gguf_perf_callback,
-                **_cache_tracking,
                 context_overflow = _rolling_context_policy(payload),
                 context_policy = _request_context_policy(payload),
                 compaction_headroom_ratio = _request_compaction_headroom_ratio(payload),
@@ -51888,8 +51864,11 @@ def _count_response(
     prompt,
     *,
     passthrough = False,
+    reprocess_tokens = None,
 ):
     content = {"input_tokens": int(total), "model": model}
+    if reprocess_tokens is not None:
+        content["reprocess_tokens"] = reprocess_tokens
     reserve = getattr(payload, "reserve_output_tokens", None)
     if reserve is not None:
         window = _positive_int_or_none(context_length)
@@ -51934,8 +51913,12 @@ def _count_chat_context_tokens(
     memory_text = None,
     skill_sections = (),
     inventory = None,
+    *,
+    next_turn = (),
+    on_prompt = None,
 ):
-    """``(total, parts, prompt)``; parts and the rendered prompt only for a breakdown."""
+    """``(total, parts, prompt)``; parts and the rendered prompt only for a breakdown.
+    ``next_turn`` follows the fitted history; ``on_prompt`` receives the rendered prompt."""
     from core.inference.llama_cpp import (
         _can_reset_epoch,
         _compaction_fit_kwargs,
@@ -52006,9 +51989,11 @@ def _count_chat_context_tokens(
                 replay_only = True,
                 **_compaction_fit_kwargs(policy, ratio),
             )
-            if truncation is not None and not payload.breakdown:
+            if truncation is not None and not payload.breakdown and on_prompt is None:
                 return int(truncation["prompt_tokens_after"]), None, None
             messages = fitted
+    if on_prompt is not None:
+        return count_tokens([*messages, *next_turn], on_prompt = on_prompt), None, None
     if not payload.breakdown:
         return count_tokens(messages), None, None
     # The first render is the full prompt.
@@ -52048,23 +52033,59 @@ def _count_chat_context_tokens(
     return total, parts, rendered.get("prompt")
 
 
-@router.post("/chat/reasoning_cache")
-async def chat_reasoning_cache(
-    payload: ReasoningCacheRequest, current_subject: str = Depends(get_current_subject)
-):
-    """Check an earlier reply without loading a model, submitting a prompt or changing any slot."""
-    if account_access.managed_account() and await asyncio.to_thread(
-        lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
-    ):
-        raise HTTPException(status_code = 404, detail = "Model not found")
-    await _route_to_extra_slot(payload.model, touch = False)
-    llama_backend = get_llama_cpp_backend()
-    if not llama_backend.is_loaded or model_slots.routed_generation_count() > 0:
-        return {"resident_tokens": None}
-    tokens = await asyncio.to_thread(
-        llama_backend.reasoning_cache_tokens, current_subject, payload.reference
+def _count_reasoning_inputs(llama_backend, payload, messages):
+    """``(messages, template_kwargs)`` as generation renders them under ``payload``'s reasoning."""
+    messages = _without_promoted_thought_echo(llama_backend, payload, messages)
+    template_kwargs = llama_backend._request_reasoning_kwargs(
+        payload.enable_thinking,
+        payload.reasoning_effort,
+        _replay_preserve_thinking(llama_backend, payload, messages),
     )
-    return {"resident_tokens": tokens}
+    return messages, _with_extra_chat_template_kwargs(payload, template_kwargs)
+
+
+def _reasoning_reprocess_tokens(llama_backend, payload, messages, tools, nudge) -> int:
+    """Cached tokens the next turn would reuse under ``previous_reasoning`` but not under ``payload``'s."""
+    if llama_backend._prompt_cache_off():
+        return 0
+    controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
+    before = payload.model_copy(
+        update = {name: getattr(payload.previous_reasoning, name) for name in controls}
+    )
+    _normalize_chat_reasoning_controls(before)
+
+    def render(request, next_turn = ()) -> str:
+        prompts: list[str] = []
+        rendered, template_kwargs = _count_reasoning_inputs(llama_backend, request, messages)
+        _count_chat_context_tokens(
+            llama_backend,
+            request,
+            rendered,
+            tools,
+            template_kwargs,
+            nudge,
+            next_turn = next_turn,
+            on_prompt = prompts.append,
+        )
+        return prompts[0]
+
+    # A trailing reply renders as it was generated, so this is what the cache holds.
+    cached = render(before)
+    turn = ({"role": "user", "content": ""},)
+    kept, reused = (
+        len(os.path.commonprefix([cached, render(request, turn)])) for request in (before, payload)
+    )
+    if reused >= kept:
+        return 0
+    tokens = (
+        llama_backend._llama_post_json(
+            "/tokenize", {"content": cached[reused:kept], "add_special": False}
+        )
+        or {}
+    ).get("tokens")
+    if not isinstance(tokens, list):
+        raise RuntimeError("llama-server tokenizer failed")
+    return len(tokens)
 
 
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
@@ -52362,16 +52383,10 @@ async def chat_count_tokens(
     # Omitted keys fall back to load-time --chat-template-kwargs, so omitting prices the LOADED mode.
     _normalize_chat_reasoning_controls(payload)
     # After normalising, so a nested preserve_thinking decides as it does for generation.
-    openai_messages = await asyncio.to_thread(
-        _without_promoted_thought_echo, llama_backend, payload, openai_messages
+    # Off the loop: first use probes the template.
+    _count_input, _template_kwargs = await asyncio.to_thread(
+        _count_reasoning_inputs, llama_backend, payload, openai_messages
     )
-    _template_kwargs = llama_backend._request_reasoning_kwargs(
-        payload.enable_thinking,
-        payload.reasoning_effort,
-        # Off the loop: first use probes the template.
-        await asyncio.to_thread(_replay_preserve_thinking, llama_backend, payload, openai_messages),
-    )
-    _template_kwargs = _with_extra_chat_template_kwargs(payload, _template_kwargs)
 
     # Another tab's load can swap the tokenizer unseen by the caller's guard, so report the id.
     _tokenizer_model = _llama_status_checkpoint_id(llama_backend)
@@ -52390,13 +52405,25 @@ async def chat_count_tokens(
             _count_chat_context_tokens,
             llama_backend,
             payload,
-            openai_messages,
+            _count_input,
             openai_tools,
             _template_kwargs,
             _count_nudge,
             memory_text,
             skill_sections,
             inventory,
+        )
+        reprocess_tokens = (
+            await asyncio.to_thread(
+                _reasoning_reprocess_tokens,
+                llama_backend,
+                payload,
+                openai_messages,
+                openai_tools,
+                _count_nudge,
+            )
+            if payload.previous_reasoning is not None
+            else None
         )
     except CountAborted:
         raise HTTPException(
@@ -52422,6 +52449,7 @@ async def chat_count_tokens(
         getattr(llama_backend, "context_length", None),
         prompt,
         passthrough = _takes_passthrough,
+        reprocess_tokens = reprocess_tokens,
     )
 
 

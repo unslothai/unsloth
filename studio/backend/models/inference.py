@@ -2048,10 +2048,6 @@ class _InferenceRuntimeFields(BaseModel):
         default_factory = list,
         description = "Discrete reasoning_effort levels the template offers when reasoning_style is 'enable_thinking_effort' (e.g. ['high', 'max']); empty otherwise",
     )
-    reasoning_prefix_groups: Optional[Dict[str, int]] = Field(
-        None,
-        description = "Reasoning option ('off' or an effort level) to a group id; switching between groups rewrites the prompt's opening, so the whole chat is prefilled again. 'preserve_off'/'preserve_on' are present when Preserve thinking rewrites past turns instead, and 'preserve_tools_off'/'preserve_tools_on' when it rewrites those with tool calls. None when no switch does either",
-    )
     reasoning_always_on: bool = Field(
         False,
         description = "Whether reasoning is always on (hardcoded <think> tags, not toggleable)",
@@ -4072,11 +4068,6 @@ class ChatCompletionRequest(BaseModel):
         return self
 
 
-class ReasoningCacheRequest(BaseModel):
-    model: str = Field(min_length = 1)
-    reference: str = Field(pattern = r"^[0-9a-f]{64}$")
-
-
 class ChatCountTokensRequest(ReasoningControlsRequest):
     """Count prompt tokens for a local chat without generating."""
 
@@ -4097,6 +4088,12 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
         strict = True,
         description = "Include available_output_tokens and fits_context for this reply budget, "
         "including reasoning. Checks the rendered prompt without generating.",
+    )
+    previous_reasoning: Optional[ReasoningControlsRequest] = Field(
+        None,
+        description = "[x-unsloth] Reasoning controls the last reply ran with. Adds reprocess_tokens "
+        "on llama.cpp models: how much of the cached prompt the next turn stops reusing because of "
+        "the change to this request's controls.",
     )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = None
     context_policy: Optional[Literal["checkpoint", "rolling"]] = None
@@ -4383,7 +4380,6 @@ class CompletionUsage(BaseModel):
     total_tokens: int = 0
     # Studio tool loops: final pass's prompt + completion (total_tokens sums every pass's completion).
     context_tokens: Optional[int] = None
-    reasoning_cache_ref: Optional[str] = None
     prompt_tokens_details: Optional[dict] = Field(
         default_factory = lambda: {"cached_tokens": 0, "audio_tokens": 0}
     )
@@ -4402,8 +4398,6 @@ class CompletionUsage(BaseModel):
         data = handler(self)
         if isinstance(data, dict) and data.get("context_tokens") is None:
             data.pop("context_tokens", None)
-        if isinstance(data, dict) and data.get("reasoning_cache_ref") is None:
-            data.pop("reasoning_cache_ref", None)
         return data
 
 

@@ -42,12 +42,9 @@ export function ReasoningPrefixNotice({
                         })}
               </p>
               <p className="mt-0.5 text-ui-14 leading-[1.4] text-[#79582e] dark:text-amber-100/80">
-                {t(
-                  notice.whole
-                    ? "chatPage.reasoningPrefix.body"
-                    : "chatPage.reasoningPrefix.bodyPartial",
-                  { tokens: formatTokenCount(notice.tokens) },
-                )}
+                {t("chatPage.reasoningPrefix.body", {
+                  tokens: formatTokenCount(notice.tokens),
+                })}
               </p>
             </div>
             <Button
