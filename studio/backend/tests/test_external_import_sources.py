@@ -236,17 +236,47 @@ def test_a_reimport_that_moves_a_chat_brings_its_files(claude_home, monkeypatch)
     assert (Path(tools.get_sandbox_workdir(after)) / "notes.md").read_text() == "kept"
 
 
-def test_project_root_follows_a_linked_worktree(tmp_path, monkeypatch):
+@pytest.mark.parametrize("relative", [False, True])
+def test_project_root_follows_a_linked_worktree(tmp_path, monkeypatch, relative):
     import core.external_import as external_import
 
     # tmp_path is itself a temp folder, which the default pattern treats as scratch.
     monkeypatch.setattr(external_import, "_SCRATCH", re.compile(r"/Documents/Codex/"))
     checkout, linked = tmp_path / "repo", tmp_path / "elsewhere" / "repo-feature"
     linked.mkdir(parents = True)
-    (linked / ".git").write_text(f"gitdir: {checkout}/.git/worktrees/repo-feature\n")
+    gitdir = checkout / ".git" / "worktrees" / "repo-feature"
+    pointer = os.path.relpath(gitdir, linked) if relative else str(gitdir)
+    (linked / ".git").write_text(f"gitdir: {pointer}\n")
     assert project_root(str(linked)) == str(checkout)
     assert project_root(str(tmp_path / "plain")) == str(tmp_path / "plain")
     assert project_root("/Users/me/Documents/Codex/2026-07-01/fix-it") is None
+
+
+def test_codex_groups_relative_worktrees_with_their_own_checkouts(
+    codex_home, tmp_path, monkeypatch
+):
+    import core.external_import as external_import
+
+    monkeypatch.setattr(external_import, "_SCRATCH", re.compile(r"/Documents/Codex/"))
+    for name in ("first", "second"):
+        checkout = tmp_path / name / "repo"
+        linked = tmp_path / name / "elsewhere" / "linked"
+        linked.mkdir(parents = True)
+        gitdir = checkout / ".git" / "worktrees" / "linked"
+        gitdir.mkdir(parents = True)
+        # git worktree add --relative-paths uses the same relative pointer in both clones.
+        (linked / ".git").write_text(f"gitdir: {os.path.relpath(gitdir, linked)}\n")
+        _rollout(codex_home, sid = f"{name}-checkout", cwd = str(checkout))
+        _rollout(codex_home, sid = f"{name}-linked", cwd = str(linked))
+
+    summary = run_import(codex.SOURCE)
+    assert summary.projects == 2
+    assert summary.new_chats == 4
+    for name in ("first", "second"):
+        expected = project_id_for(codex.SOURCE, str(tmp_path / name / "repo"))
+        assert _thread(codex.SOURCE, f"{name}-checkout")["projectId"] == expected
+        assert _thread(codex.SOURCE, f"{name}-linked")["projectId"] == expected
+    assert run_import(codex.SOURCE).new_chats == 0
 
 
 def test_codex_uses_its_own_thread_names_and_files_scratch_chats_together(codex_home):

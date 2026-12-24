@@ -226,7 +226,9 @@ def project_root(cwd: str) -> Optional[str]:
         if dot_git.is_file():
             with dot_git.open(encoding = "utf-8", errors = "replace") as handle:
                 if match := _GITDIR.match(handle.read(4096).strip()):
-                    return match.group(1)
+                    root = match.group(1)
+                    # Git can write the worktree's gitdir relative to the .git file's folder.
+                    return root if os.path.isabs(root) else os.path.abspath(os.path.join(cwd, root))
     except OSError:
         pass
     return cwd
