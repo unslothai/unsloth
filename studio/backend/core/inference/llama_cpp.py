@@ -6782,10 +6782,8 @@ def _spec_disk_spill_drop(
     return host_need > max(0.0, float(host_avail_mib) - headroom_mib) * mib
 
 
-# A MoE whose host-resident experts outgrow usable RAM pages them in from disk. Op offload uploads
-# every host expert tensor to the GPU for each prompt micro-batch, so each one re-reads all of them
-# from disk; the CPU's MUL_MAT_ID reads only the routed experts. 41.5 GB qwen35moe on a 16 GB
-# RX 9060 XT with 15 GB RAM: pp512 never finished in 18 min with it on, 19.6 t/s with it off.
+# Op offload uploads every host expert per prompt micro-batch, re-reading the whole spill from disk
+# each time; the CPU's MUL_MAT_ID reads only the routed experts.
 _DISK_SPILL_OP_OFFLOAD_ENV = "UNSLOTH_DISK_SPILL_OP_OFFLOAD"
 _NO_OP_OFFLOAD_FLAG = "--no-op-offload"
 _OP_OFFLOAD_FLAGS = frozenset({"--op-offload", _NO_OP_OFFLOAD_FLAG})
