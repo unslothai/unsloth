@@ -4041,6 +4041,7 @@ def _with_extra_splits(set_split_regex, splits):
     from .gguf_packed_archs import (
         EXTRA_GGUF_IGNORE_MERGES,
         EXTRA_GGUF_PRE_TOKENIZER_SPLIT_SEQUENCES,
+        EXTRA_GGUF_PREPENDED_BOS,
     )
 
     @functools.wraps(set_split_regex)
@@ -4059,6 +4060,13 @@ def _with_extra_splits(set_split_regex, splits):
             model = tokenizer.backend_tokenizer.model
             if hasattr(model, "ignore_merges"):
                 model.ignore_merges = True
+        bos = EXTRA_GGUF_PREPENDED_BOS.get(pre)
+        bos_id = tokenizer.backend_tokenizer.token_to_id(bos) if bos else None
+        if bos_id is not None:
+            from tokenizers import processors
+            tokenizer.backend_tokenizer.post_processor = processors.TemplateProcessing(
+                single = f"{bos} $A", pair = f"{bos} $A $B", special_tokens = [(bos, bos_id)]
+            )
         return tokenizer
 
     wrapper._unsloth_split_regex = True

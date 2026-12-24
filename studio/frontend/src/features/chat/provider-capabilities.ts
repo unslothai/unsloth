@@ -18,7 +18,7 @@ import {
   sortReasoningEfforts,
 } from "./model-catalog";
 
-import { normalizeCustomReasoningConfig } from "./custom-reasoning";
+import { customSendsEffort, normalizeCustomReasoningConfig } from "./custom-reasoning";
 import { type ServedWindowTarget, servedWindowFor } from "./served-windows";
 
 export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
@@ -1350,6 +1350,7 @@ const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
   vllm: { levels: null, off: "unified" },
   // Fitted to the template llama-server reports at /props (a remote Studio fits its own load).
   llama_cpp: { levels: null, off: "unified" },
+  custom: { levels: null, off: "unified" },
 };
 
 function projectCatalogEntry(
@@ -1436,13 +1437,19 @@ export function getExternalReasoningCapabilities(
           })
         : withEnableThinkingStyle();
     }
-    return config.style === "reasoning_effort" || config.style === "reasoning"
-      ? withReasoningEffortStyle({
-          supportsReasoning: true,
-          supportsReasoningOff: true,
-          reasoningEffortLevels: ["none", "low", "medium", "high"],
-        })
-      : withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
+    if (!customSendsEffort(config)) {
+      return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
+    }
+    const listed = resolveModelCatalogEntry("custom", modelId, options);
+    if (listed) {
+      const caps = projectCatalogEntry(listed, CATALOG_REASONING_WIRE.custom);
+      return { ...caps, fallbackEffort: caps.defaultEffort };
+    }
+    return withReasoningEffortStyle({
+      supportsReasoning: true,
+      supportsReasoningOff: true,
+      reasoningEffortLevels: ["none", "low", "medium", "high"],
+    });
   }
   // The capability map is keyed by the catalog's id, so look it up before case-folding.
   const catalogModel = modelId?.trim() ?? "";
