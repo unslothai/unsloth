@@ -6144,6 +6144,7 @@ export const he = {
     dropFile: "גררו קובץ כדי לתרגם את הטקסט שלו",
     fileNotText: "בקובץ הזה אין טקסט לתרגום.",
     truncated: "נשמרו רק {max} התווים הראשונים.",
+    textReplaced: "הטקסט שלך הוחלף.",
     copy: "העתק תרגום",
     copied: "הועתק",
     useAsSource: "תרגם את הטקסט הזה",

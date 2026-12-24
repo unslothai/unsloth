@@ -6384,6 +6384,7 @@ export const fa = {
     dropFile: "فایلی را رها کنید تا متن آن ترجمه شود",
     fileNotText: "این فایل متنی برای ترجمه ندارد.",
     truncated: "فقط {max} نویسهٔ اول نگه داشته شد.",
+    textReplaced: "متن شما جایگزین شد.",
     copy: "کپی ترجمه",
     copied: "کپی شد",
     useAsSource: "ترجمهٔ این متن",

@@ -6416,6 +6416,7 @@ export const id = {
     dropFile: "Letakkan file untuk menerjemahkan teksnya",
     fileNotText: "File ini tidak berisi teks untuk diterjemahkan.",
     truncated: "Hanya {max} karakter pertama yang disimpan.",
+    textReplaced: "Teks Anda telah diganti.",
     copy: "Salin terjemahan",
     copied: "Disalin",
     useAsSource: "Terjemahkan teks ini",

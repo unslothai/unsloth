@@ -6497,6 +6497,7 @@ export const es419 = {
     dropFile: "Suelta un archivo para traducir su texto",
     fileNotText: "Este archivo no tiene texto para traducir.",
     truncated: "Solo se conservaron los primeros {max} caracteres.",
+    textReplaced: "Tu texto fue reemplazado.",
     copy: "Copiar traducción",
     copied: "Copiado",
     useAsSource: "Traducir este texto",

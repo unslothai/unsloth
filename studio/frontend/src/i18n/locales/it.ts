@@ -6149,6 +6149,7 @@ export const it = {
     dropFile: "Trascina un file per tradurne il testo",
     fileNotText: "Questo file non contiene testo da tradurre.",
     truncated: "Sono stati mantenuti solo i primi {max} caratteri.",
+    textReplaced: "Il tuo testo è stato sostituito.",
     copy: "Copia traduzione",
     copied: "Copiato",
     useAsSource: "Traduci questo testo",

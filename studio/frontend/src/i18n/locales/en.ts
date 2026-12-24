@@ -6099,6 +6099,7 @@ export const en = {
     dropFile: "Drop a file to translate its text",
     fileNotText: "This file has no text to translate.",
     truncated: "Only the first {max} characters were kept.",
+    textReplaced: "Your text was replaced.",
     copy: "Copy translation",
     copied: "Copied",
     // Moves the translation into the text box, to translate it onward into another language.

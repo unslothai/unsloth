@@ -6117,6 +6117,7 @@ export const zhTW = {
     dropFile: "拖入檔案以翻譯其中的文字",
     fileNotText: "此檔案中沒有可翻譯的文字。",
     truncated: "僅保留前 {max} 個字元。",
+    textReplaced: "您的文字已被取代。",
     copy: "複製譯文",
     copied: "已複製",
     useAsSource: "翻譯這段文字",

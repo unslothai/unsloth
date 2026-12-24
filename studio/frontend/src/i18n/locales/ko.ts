@@ -6040,6 +6040,7 @@ export const ko = {
     dropFile: "파일을 끌어다 놓아 텍스트를 번역하세요",
     fileNotText: "이 파일에는 번역할 텍스트가 없습니다.",
     truncated: "처음 {max}자만 유지되었습니다.",
+    textReplaced: "입력한 텍스트가 바뀌었습니다.",
     copy: "번역 복사",
     copied: "복사됨",
     useAsSource: "이 텍스트 번역",

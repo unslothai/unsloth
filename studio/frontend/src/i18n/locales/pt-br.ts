@@ -6109,6 +6109,7 @@ export const ptBR = {
     dropFile: "Solte um arquivo para traduzir o texto dele",
     fileNotText: "Este arquivo não tem texto para traduzir.",
     truncated: "Apenas os primeiros {max} caracteres foram mantidos.",
+    textReplaced: "Seu texto foi substituído.",
     copy: "Copiar tradução",
     copied: "Copiado",
     useAsSource: "Traduzir este texto",

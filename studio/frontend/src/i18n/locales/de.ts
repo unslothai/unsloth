@@ -6158,6 +6158,7 @@ export const de = {
     dropFile: "Datei hier ablegen, um ihren Text zu übersetzen",
     fileNotText: "Diese Datei enthält keinen Text zum Übersetzen.",
     truncated: "Nur die ersten {max} Zeichen wurden übernommen.",
+    textReplaced: "Dein Text wurde ersetzt.",
     copy: "Übersetzung kopieren",
     copied: "Kopiert",
     useAsSource: "Diesen Text übersetzen",

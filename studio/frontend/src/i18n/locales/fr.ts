@@ -6170,6 +6170,7 @@ export const fr = {
     dropFile: "Déposez un fichier pour traduire son texte",
     fileNotText: "Ce fichier ne contient aucun texte à traduire.",
     truncated: "Seuls les {max} premiers caractères ont été conservés.",
+    textReplaced: "Votre texte a été remplacé.",
     copy: "Copier la traduction",
     copied: "Copié",
     useAsSource: "Traduire ce texte",

@@ -177,6 +177,7 @@ import {
   translatePromptKind,
   translatePromptModel,
 } from "./models";
+import { offerUndo } from "./offer-undo";
 import {
   type TranslatePhase,
   sharedCachedModelsListing,
@@ -187,7 +188,9 @@ import {
   TRANSLATE_SOURCE_MAX_CHARS,
   customPromptOf,
   languageTabs,
+  replaceText,
   samplingKey,
+  textWasPutBack,
   translatePromptOptions,
   translatesWithDedicated,
   translationIsStale,
@@ -1329,6 +1332,7 @@ export function TranslatePage() {
   // getState: a hand-picked target sticks until detection changes.
   useEffect(() => {
     if (!prefs.bidirectional || prefs.from !== AUTO_SOURCE) return;
+    if (textWasPutBack()) return;
     const target = bidirectionalTarget(prefs.languagePair, detected, (code) =>
       translatesLanguage(code, dedicatedLanguages),
     );
@@ -1475,8 +1479,16 @@ export function TranslatePage() {
         }),
       );
     }
-    setSource(text, true);
+    const undo = replaceText(() => setSource(text, true));
     setSourceFile(fileName);
+    offerUndo(
+      undo &&
+        (() => {
+          setSourceFile(sourceFile);
+          setImageSource(imageSource);
+          return undo();
+        }),
+    );
   };
 
   const [readingFile, setReadingFile] = useState<string | null>(null);

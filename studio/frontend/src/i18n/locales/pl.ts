@@ -6465,6 +6465,7 @@ export const pl = {
     dropFile: "Upuść plik, aby przetłumaczyć jego tekst",
     fileNotText: "Ten plik nie zawiera tekstu do przetłumaczenia.",
     truncated: "Zachowano tylko pierwsze {max} znaków.",
+    textReplaced: "Twój tekst został zastąpiony.",
     copy: "Kopiuj tłumaczenie",
     copied: "Skopiowano",
     useAsSource: "Przetłumacz ten tekst",

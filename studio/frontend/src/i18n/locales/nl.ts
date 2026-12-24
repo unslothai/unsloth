@@ -6462,6 +6462,7 @@ export const nl = {
     dropFile: "Sleep een bestand hierheen om de tekst te vertalen",
     fileNotText: "Dit bestand bevat geen tekst om te vertalen.",
     truncated: "Alleen de eerste {max} tekens zijn behouden.",
+    textReplaced: "Je tekst is vervangen.",
     copy: "Vertaling kopiëren",
     copied: "Gekopieerd",
     useAsSource: "Deze tekst vertalen",

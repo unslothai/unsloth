@@ -6073,6 +6073,7 @@ export const ar = {
     dropFile: "أسقط ملفًا لترجمة نصه",
     fileNotText: "لا يحتوي هذا الملف على نص للترجمة.",
     truncated: "تم الاحتفاظ بأول {max} حرف فقط.",
+    textReplaced: "تم استبدال نصك.",
     copy: "نسخ الترجمة",
     copied: "تم النسخ",
     useAsSource: "ترجمة هذا النص",
