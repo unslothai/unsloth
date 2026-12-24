@@ -42,7 +42,7 @@ class VarlenLayout:
     rows: int
     L: int
     pad_fraction: float
-    real: int  # tokens without padding
+    real: int
 
 
 def build_varlen_layout(
@@ -165,14 +165,9 @@ def packed_kwargs(kwargs, layout):
     return new_kwargs
 
 
-# Rows run alone: one unpadded forward per row, so a layer's backward holds one row's activations, not the batch's.
-# Only for batches that do not fit together: on an RTX 3070 a step took 4% longer with 2048 token answers, 14 to 21%
-# with 1024 and 3 to 5 times as long with 256. Padding saved does not pay for it: every new row length is compiled.
+# Rows alone save activation memory, so only for batches that do not fit: 3 to 5 times slower at 256 tokens (RTX 3070).
 ALONE_COUNT = 0
-# [rows, L] tensors beside input_ids that are cut with it.
 PER_ROW_KWARGS = ("token_type_ids", "mm_token_type_ids")
-# On the trainer, in tokens. ALONE_FROM: a batch this long ran out of memory with its rows together. TOGETHER: (last,
-# longest with gradients) of this step's forwards that ran so. LONGEST_TOGETHER: the longest one that worked.
 ALONE_FROM = "_unsloth_rows_alone_from"
 TOGETHER, LONGEST_TOGETHER = "_unsloth_rows_together", "_unsloth_rows_longest_together"
 ADDS_TO_GRADS, HELD_GRADS = "_unsloth_step_adds_to_grads", "_unsloth_rows_held_grads"
@@ -180,7 +175,6 @@ HELD_GRADS_MAX_BYTES = 2 << 30
 
 
 def rows_alone_mode() -> str:
-    """UNSLOTH_PREFERENCE_ROWS_ALONE: "auto" once a batch did not fit together, "1" always, "0" never."""
     value = os.environ.get("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto").strip().lower()
     if value in ("0", "false", "no", "off"):
         return "off"
@@ -199,19 +193,18 @@ def together_fits(causal_lm, tokens, device) -> bool:
 
 
 def step_starts(trainer):
-    """The step before this one worked, or its note would be gone: a batch fits only once its backward is done."""
+    """Promotes the last step's longest grad-enabled forward that ran together: it fits only after its backward."""
     _, longest = trainer.__dict__.pop(TOGETHER, (0, 0))
     if longest:
         trainer.__dict__[LONGEST_TOGETHER] = max(longest, trainer.__dict__.get(LONGEST_TOGETHER, 0))
 
 
 def rows_alone_wanted(tokens, trainer = None) -> bool:
-    """`tokens`: what the forward with all rows together would run, padding included if it pads."""
     mode = rows_alone_mode()
     if mode != "auto":
         return mode == "on"
     if not getattr(getattr(trainer, "model", None), "training", True):
-        return False  # evaluation keeps no activations
+        return False
     return tokens >= getattr(trainer, "__dict__", {}).get(ALONE_FROM, math.inf)
 
 
@@ -239,7 +232,6 @@ def _copy_held_grads(trainer):
 
 
 def restore_held_grads(trainer, marks):
-    """The gradients before the failed micro-batch, as planner.grad_marks() describes them; `marks` without a copy."""
     copies = trainer.__dict__.pop(HELD_GRADS, None)
     if copies is None:
         return marks
@@ -254,9 +246,9 @@ def restore_held_grads(trainer, marks):
 
 @dataclass
 class RowsLayout:
-    ids: list  # [1, n] per row
-    ranks: list  # [L] per row: the column of the unpadded row each padded column reads
-    spans: list  # (start, stop) of each row's real tokens
+    ids: list
+    ranks: list
+    spans: list
 
 
 def build_rows_layout(input_ids, attention_mask):

@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Preference trainers run each row of a batch alone and unpadded: same hidden states and gradients as the padded
-batch, one row's activations at a time. Llama packs its rows without this; Qwen3.5 stayed padded."""
-
 import sys
 import types
 from pathlib import Path
@@ -35,7 +32,6 @@ def _llama():
 
 
 def _multimodal():
-    """A wrapper whose decoder sits one level deeper, as in Qwen3.5 and Gemma 4; it wants token types."""
     llama = _llama()
 
     class Wrapper(torch.nn.Module):
@@ -92,9 +88,7 @@ def _run(model, ids, mask, alone, **kwargs):
     finally:
         hook.remove()
     logps = model.lm_head(hidden)[:, :-1].log_softmax(-1).gather(-1, ids[:, 1:, None])[..., 0]
-    logps = (logps * mask[:, 1:] * mask[:, :-1]).sum(
-        -1
-    )  # a row's first token has nothing before it
+    logps = (logps * mask[:, 1:] * mask[:, :-1]).sum(-1)
     chosen, rejected = logps.chunk(2)
     loss = -torch.nn.functional.logsigmoid(chosen - rejected).mean()
     loss.backward()
@@ -127,13 +121,12 @@ def test_auto_keeps_a_batch_that_fits_together(monkeypatch):
     assert _run(model, ids, mask, True)[2] == together
     monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto")
     assert _run(model, ids, mask, True)[2] == together
-    # A batch that fits reads nothing back from the GPU for this.
     monkeypatch.setattr(
         vp, "build_rows_layout", lambda *a: pytest.fail("built for a batch that fits")
     )
     assert _run(model, ids, mask, True)[2] == together
     monkeypatch.undo()
-    mask[0, 3] = 0  # a gap inside a row
+    mask[0, 3] = 0
     assert vp.build_rows_layout(ids, mask) is None
 
 
@@ -185,7 +178,6 @@ def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
         return {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
     want = grads(DPOTrainer.training_step, DPOTrainer())
-    # The first layer fails: gradients of the later layer and the head were already added.
     handle = model.model.layers[0].register_full_backward_hook(out_of_memory)
     trainer = DPOTrainer()
     try:
@@ -197,7 +189,6 @@ def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
         trainer.shapes.clear()
         trainer.state.global_step = 1
         grads(step, trainer)
-        # The long batch is alone at once, the small ones still run together.
         assert trainer.shapes == [(4, 3)] * (micro_batches - 1) + alone
         assert not capsys.readouterr().out
         monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "0")
@@ -210,8 +201,6 @@ def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
 
 
 class _Trainer:
-    """Its step: one forward per (tokens, with gradients) in `forwards`, then `body`."""
-
     def __init__(
         self,
         forwards,
@@ -258,7 +247,6 @@ def _fails(times):
 
 def test_only_batches_as_long_as_the_failed_one_run_alone(retrying):
     _, step = retrying
-    # KTO: a shorter forward without gradients comes last; the policy's is the one that failed.
     trainer = _Trainer([(56, True), (20, False)], _fails(1))
     step(trainer)
     assert trainer.ran == [(56, False), (20, False), (56, True), (20, False)]
@@ -272,7 +260,6 @@ def test_only_batches_as_long_as_the_failed_one_run_alone(retrying):
 
 def test_dropout_is_not_run_again_with_other_masks(retrying):
     _, step = retrying
-    # Fails before or after the first mask is drawn.
     for draws in (False, True):
         model = torch.nn.Sequential(torch.nn.Linear(2, 2), torch.nn.Dropout(0.5))
         fail = _fails(1)

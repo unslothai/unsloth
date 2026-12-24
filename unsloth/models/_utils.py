@@ -15552,9 +15552,7 @@ def _give_back_after_oom(trainer, planner, marks):
 
 
 def _checkpoint_calls_start_over(recount):
-    """The aborted graph is gone: the next checkpointed layer is the first of a new one."""
     import sys
-
     zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
     if zoo_gc is not None:
         zoo_gc.CURRENT_GC_INDEX = 0
@@ -15582,8 +15580,6 @@ def _step_draws_random(trainer, state):
 
 
 def _rows_alone_after_oom(trainer, marks, state):
-    """DPO, ORPO, CPO, KTO: "rows" when the batch that did not fit ran with its rows together (varlen_pack.py). Batches of
-    that size run one row at a time from now on. None (nothing changed) otherwise."""
     import sys
 
     varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
@@ -15594,7 +15590,7 @@ def _rows_alone_after_oom(trainer, marks, state):
     # KTO: the forward that holds the activations, not a shorter one without gradients after it.
     failed = last[1] or last[0]
     if (
-        failed >= held.get(varlen_pack.ALONE_FROM, math.inf)  # its rows cannot run alone
+        failed >= held.get(varlen_pack.ALONE_FROM, math.inf)
         or varlen_pack.rows_alone_mode() != "auto"
         or marks is None
         or _step_runs_once(trainer)
@@ -15648,8 +15644,6 @@ def _before_oom_retry(trainer, state, freed):
 
 
 def _retry_step_on_oom(training_step):
-    """Runs a step that ran out of memory once more, without what Unsloth kept on the GPU only for speed."""
-
     @functools.wraps(training_step)
     def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
         import sys
@@ -15691,7 +15685,7 @@ def _retry_step_on_oom(training_step):
                         raise
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
                 _before_oom_retry(self, state, freed)
-                state = _step_state(self)  # the retry writes into the metrics just restored
+                state = _step_state(self)
         finally:
             if varlen_pack is not None:
                 self.__dict__.pop(varlen_pack.HELD_GRADS, None)

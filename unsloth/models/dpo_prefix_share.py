@@ -377,8 +377,6 @@ def _backbone_of(causal_lm):
 
 
 def _rows_backbone_of(causal_lm):
-    """What the fused head calls: also the multimodal wrapper of a text run (Qwen3.5, Gemma 4), whose decoder layers sit
-    one level deeper."""
     backbone = _backbone_of(causal_lm)
     if backbone is not None:
         return backbone
@@ -723,8 +721,6 @@ def _rows_alone_pre(
     kwargs,
     packed = None,
 ):
-    """Every row but the last runs here, the last one in the hooked forward. Backward then works through the last
-    row's layers before the row before it, so one row's activations are alive at a time."""
     if kwargs.get("output_hidden_states"):
         return None
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
