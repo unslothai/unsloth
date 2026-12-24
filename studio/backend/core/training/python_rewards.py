@@ -522,7 +522,7 @@ def _checked_result(
             or (
                 isinstance(v, (int, float))
                 and not isinstance(v, bool)
-                and math.isfinite(v)
+                # False for NaN and infinity too; isfinite() raises on an int past float range.
                 and abs(v) <= MAX_SCORE
             )
             for v in values
@@ -624,6 +624,7 @@ class RewardWorker:
                     # "full": the account's confinement is the boundary, as for its chat tools.
                     requested_mode = self.mode if confinement is None else "full",
                     execution_kind = "python",
+                    model_cache_read_only = True,
                 )
             )
             if confinement is not None:
