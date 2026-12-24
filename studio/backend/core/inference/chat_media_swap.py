@@ -504,6 +504,7 @@ class StudioChat:
         admit: Optional[Callable[[], None]] = None,
     ) -> None:
         """``admit`` runs under a GGUF reload's gates and raises to refuse it with nothing evicted."""
+        from core.inference import model_slots
         from core.inference.llama_keepwarm import (
             end_in_process_request,
             loaded_identity,
@@ -560,10 +561,12 @@ class StudioChat:
         if admit is not None:
             require_for_model_switch(request.scope, admit)
         answered = False
+        primary_only = model_slots.primary_only.set(True)
         try:
             await _maybe_auto_switch_model(_RELOAD_ONLY_MODEL, request, self.subject)
             answered = True
         finally:
+            model_slots.primary_only.reset(primary_only)
             end_in_process_request(request.scope, answered = answered)
         if loaded_identity() != snap.identity:
             raise RuntimeError(f"reloaded {loaded_identity()!r}, expected {snap.identity!r}")

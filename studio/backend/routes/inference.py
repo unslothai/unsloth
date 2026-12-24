@@ -22554,7 +22554,11 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     await _reap_exited_workers()
     # The NPU backend is one per process and replaces the primary, so it never takes a slot. vLLM
     # and SGLang reserve a fixed share of the GPU up front, so neither shares it with a kept model.
-    if is_npu_model_path(request.model_path) or request.engine != "auto":
+    if (
+        is_npu_model_path(request.model_path)
+        or request.engine != "auto"
+        or model_slots.primary_only.get()
+    ):
         routed_slot.set(None)
         return None
     from utils.multi_model_settings import get_multi_model_enabled

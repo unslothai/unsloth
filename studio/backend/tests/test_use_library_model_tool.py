@@ -2140,10 +2140,12 @@ def test_another_chat_is_seen_after_the_caller_unregisters():
 @pytest.fixture
 def reload(monkeypatch):
     """A put back over the real reload, whose switch runs the request's own check first."""
-    from core.inference import gpu_residency
+    from core.inference import gpu_residency, model_slots
     from routes import video as video_routes
 
-    state = SimpleNamespace(chat = None, busy = set(), policy = "off", loads = 0, refused = 0)
+    state = SimpleNamespace(
+        chat = None, busy = set(), policy = "off", loads = 0, refused = 0, primary_only = []
+    )
 
     async def switch(model, request, subject):
         try:
@@ -2152,6 +2154,7 @@ def reload(monkeypatch):
             state.refused += 1
             raise
         state.loads += 1
+        state.primary_only.append(model_slots.primary_only.get())
         state.chat = CHAT
 
     monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: state.chat)
@@ -2192,6 +2195,17 @@ def test_a_media_job_that_outlasts_the_reload_wait_is_reported(reload, monkeypat
     failure = asyncio.run(tool._restore_chat(reload.swap, "owner"))
     assert failure == "another image or video job is still running"
     assert reload.loads == 0
+
+
+def test_the_chat_reload_loads_into_the_primary(reload):
+    from core.inference import model_slots
+
+    async def restore():
+        assert await tool._restore_chat(reload.swap, "alice") is None
+        return model_slots.primary_only.get()
+
+    assert asyncio.run(restore()) is False
+    assert reload.primary_only == [True]
 
 
 def test_the_chat_reload_does_not_wait_when_it_evicts_nothing(reload):

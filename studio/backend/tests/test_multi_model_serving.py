@@ -246,6 +246,17 @@ def test_a_load_picks_its_slot(backends):
     assert _selected(alongside) is None
 
 
+def test_a_restored_chat_model_loads_into_the_primary_beside_a_kept_copy(backends):
+    primary, _ = backends
+    primary.unload_model()
+    served = LoadRequest(model_path = "org/B-GGUF", gguf_variant = "Q8_0", alongside = True)
+    token = model_slots.primary_only.set(True)
+    try:
+        assert _selected(served) is None
+    finally:
+        model_slots.primary_only.reset(token)
+
+
 def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: False)
