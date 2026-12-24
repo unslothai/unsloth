@@ -155,7 +155,9 @@ from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_limit
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
+from core.inference.nearest_text import nearest_text
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from core.inference.tool_time_zone import time_zone_env
 from integrations.blender import hosted as hosted_blender
 from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -10402,6 +10404,7 @@ def _build_safe_env(
         "HOME": workdir,
         "TMPDIR": temp_dir,
         "LANG": os.environ.get("LANG", "C.UTF-8"),
+        **time_zone_env(),
         "TERM": "dumb",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUNBUFFERED": "1",
@@ -10588,6 +10591,7 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
             env[var] = workdir
     env.setdefault("MPLBACKEND", "Agg")
     env["PYTHONUNBUFFERED"] = "1"
+    env.update(time_zone_env())
     return env
 
 
@@ -13494,10 +13498,14 @@ def _edit_file_resolve(
     candidate = raw
     # An absolute path already inside the workdir is real, not a habit to strip.
     already_inside = os.path.isabs(raw) and not _is_outside_workdir(raw, workdir)
+    mounted = False
     if not disable_sandbox and not already_inside:
         for prefix in _MISSING_PATH_PREFIXES:
             if candidate == prefix or candidate.startswith(prefix + "/"):
-                candidate = candidate[len(prefix) :].lstrip("/")
+                inner = candidate[len(prefix) :].lstrip("/")
+                mounted = os.path.exists(prefix)
+                if not mounted:
+                    candidate = inner
                 break
     if not candidate:
         return None, "Error: 'path' is required."
@@ -13508,10 +13516,15 @@ def _edit_file_resolve(
         return None, f"Error: cannot resolve path '{raw}'."
     # Full access runs python/terminal unsandboxed already; confining this one only pushes models to cat.
     if not disable_sandbox and _is_outside_workdir(target, workdir):
+        advice = f"Use a relative path (for example '{os.path.basename(raw) or 'file.py'}')."
+        if mounted:
+            advice = "To write there, use python or terminal with that same path."
+            local = os.path.join(workdir, inner)
+            if os.path.isfile(local) and not _is_outside_workdir(local, workdir):
+                advice += f" To edit the working directory's own copy, use '{inner}'."
         return None, (
             f"Error: '{raw}' is outside this conversation's working directory, "
-            "which is the only place edit_file can write. Use a relative path "
-            f"(for example '{os.path.basename(raw) or 'file.py'}')."
+            f"which is the only place edit_file can write. {advice}"
         )
     return target, ""
 
@@ -13817,6 +13830,10 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
+# What a failed edit shows of the file, over all edits of the call that had no match.
+_NEAREST_CHARS = 2000
+_NEAREST_SHOWN = 3
+
 # Bounds the matches one replace_all may expand into.
 _MAX_MATCH_SPANS = 10_000
 
@@ -13876,6 +13893,35 @@ def _edit_match_examples(text: str, old: str, start: int) -> str:
     )
 
 
+def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
+    near = nearest_text(before, old, room)
+    if near is None:
+        return ""
+    lines = f"lines {near.first}-{near.last}" if near.last > near.first else f"line {near.first}"
+    return f"\nNearest to edit {number} in the file, {lines}:\n{near.text}"
+
+
+def _edit_not_found(
+    before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
+) -> str:
+    """Names every edit of the call that has no match and shows the text each comes nearest to: one
+    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
+    error = (
+        f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
+        "for byte, including indentation. Nothing was written."
+    )
+    if len(missing) > 1:
+        error += f" Not found either: {', '.join(f'edit {n}' for n in missing[1:])}."
+    shown = missing[:_NEAREST_SHOWN]
+    near = "".join(
+        _edit_nearest(before, edits[n - 1][0], n, _NEAREST_CHARS // len(shown)) for n in shown
+    )
+    if not near:
+        return error + " Read the file and copy the text to replace out of it."
+    return f"{error} Copy the text to replace out of the file.{near}"
+
+
 def _edit_file_apply_all(
     before: str, edits: "list[tuple[str, str, bool]]", name: str
 ) -> "tuple[str, int, str, str, int, str]":
@@ -13897,18 +13943,7 @@ def _edit_file_apply_all(
             )
         start = before.find(old)
         if start < 0:
-            return (
-                "",
-                0,
-                "",
-                "",
-                0,
-                (
-                    f"Error: edit {index}'s 'old_string' was not found in {name}. It must "
-                    "match the file byte for byte, including indentation. Read the file and "
-                    "copy the text to replace out of it."
-                ),
-            )
+            return "", 0, "", "", 0, _edit_not_found(before, edits, index, name)
         # str.count misses overlapping candidates, e.g. two blank lines in a run of three.
         if not replace_all and before.find(old, start + 1) >= 0:
             return (
@@ -14029,12 +14064,6 @@ def _edit_file_apply(
     name = os.path.basename(target)
     # Before the no-op check: both strings empty is how a zero-byte file is created.
     if not edits[0][0]:
-        if len(edits) > 1:
-            return (
-                "Error: an empty 'old_string' creates the file, so it cannot be "
-                f"combined with the other {len(edits) - 1} edit(s). Create the file "
-                "in one call, then edit it in the next."
-            )
         result = _edit_file_create(
             target,
             edits[0][1],
@@ -14045,6 +14074,11 @@ def _edit_file_apply(
         )
         if result.startswith("Created "):
             created.append(target)
+            if others := len(edits) - 1:
+                result += (
+                    f"\nThe other {others} edit(s) of this call were not made. If they are still "
+                    "needed, send them in a call of their own."
+                )
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
@@ -16681,28 +16715,37 @@ def execute_tool(
             SkillError,
             read_skill_resource,
         )
+
+        # A model that spells out every optional argument sends null, not nothing.
+        resource = arguments.get("resource")
+        offset = arguments.get("offset")
+
+        def page_that_fits(page_chars):
+            page = read_skill_resource(
+                arguments.get("name") or "",
+                "SKILL.md" if resource is None else resource,
+                0 if offset is None else offset,
+                page_chars = page_chars,
+            )
+            return page if _fit_result_to_room(page, name) == page else None
+
         try:
-            page_chars = MAX_SKILL_PAGE_CHARS
-            # A model that spells out every optional argument sends null, not nothing.
-            resource = arguments.get("resource")
-            offset = arguments.get("offset")
-            while True:
-                result = read_skill_resource(
-                    arguments.get("name") or "",
-                    "SKILL.md" if resource is None else resource,
-                    0 if offset is None else offset,
-                    page_chars = page_chars,
-                )
-                fitted = _fit_result_to_room(result, name)
-                if fitted == result:
-                    return result
-                # Below this the page is nothing but its own header and footer.
-                if page_chars < MIN_SKILL_PAGE_CHARS:
-                    return (
-                        "Error: Not enough context room to read this skill resource. "
-                        "Reduce the conversation context and retry the same read_skill call."
-                    )
-                page_chars //= 2
+            best = page_that_fits(MAX_SKILL_PAGE_CHARS)
+            if best:
+                return best
+            fits, too_long = 0, MAX_SKILL_PAGE_CHARS
+            # Below the minimum the page is nothing but its own header and footer.
+            while too_long - fits > max(MIN_SKILL_PAGE_CHARS, fits // 8):
+                middle = (fits + too_long) // 2
+                page = page_that_fits(middle)
+                if page:
+                    best, fits = page, middle
+                else:
+                    too_long = middle
+            return best or (
+                "Error: Not enough context room to read this skill resource. "
+                "Reduce the conversation context and retry the same read_skill call."
+            )
         except SkillError as exc:
             error = f"Error: {exc}"
             fitted = _fit_result_to_room(error, name)
@@ -17039,16 +17082,16 @@ def execute_tool(
             from .generate_image_tool import run_generate_image as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
+        from .moved_chats import note_generated
         with _session_in_flight(session_id):
-            return _fit_result_to_room(
-                run_media_tool(
-                    arguments,
-                    workdir = _get_workdir(session_id),
-                    cancel_event = cancel_event,
-                    timeout = effective_timeout,
-                ),
-                name,
+            result = run_media_tool(
+                arguments,
+                workdir = _get_workdir(session_id),
+                cancel_event = cancel_event,
+                timeout = effective_timeout,
             )
+            note_generated(session_id, result)
+            return _fit_result_to_room(result, name)
     return f"Unknown tool: {name}"
 
 
@@ -20031,6 +20074,8 @@ def _exact_prefix_chars(
     if counter is None:
         return chars
     # Returns a measured fit, the estimate, or the floor, never an unmeasured shrink.
+    # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
+    goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
     for _ in range(_EXACT_FIT_PASSES):
         # A count that already fits can skip pricing the baseline. See `_count`.
@@ -20039,13 +20084,13 @@ def _exact_prefix_chars(
             return chars  # nothing to measure with; the estimate stands, as before
         if spent <= token_budget:
             return chars  # measured, not assumed
-        fitted = int(chars * token_budget / spent)
+        fitted = int(chars * goal / spent)
         if previous is not None:
             # Two measurements price the tail that was cut; take the smaller step.
             prior_chars, prior_spent = previous
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
-                fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+                fitted = min(fitted, chars - int((spent - goal) / per_char))
             else:
                 # Removing characters did not save a token. Bisect toward the
                 # floor so a plateau cannot consume every remaining probe.
@@ -20139,6 +20184,23 @@ _STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", 
 _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
+_BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), re.compile(r"\s"))
+
+
+def _between_lines(text: str, cut: int) -> int:
+    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
+    over two reads is whole in neither."""
+    if not 0 < cut < len(text) or text[cut] == "\n":
+        return cut
+    since = cut - min(cut // 8, 400)
+    for ends in _BREAKS:
+        # One further, to see the space after a sentence that ends at the cut.
+        found = [m.end() for m in ends.finditer(text, since, cut + 1) if m.end() <= cut]
+        if found:
+            return found[-1]
+    return cut
+
+
 def _truncate_page_text(
     text: str,
     max_chars: int,
@@ -20152,6 +20214,7 @@ def _truncate_page_text(
     cut = _dense_char_limit(window, max_chars)
     if len(window) <= cut:
         return window
+    cut = _between_lines(window, cut)
     found = "" if start else _page_matches(text, cut, max_chars)
     if found:
         cut = _page_end(text, cut, max_chars, len(found))
@@ -20161,7 +20224,8 @@ def _truncate_page_text(
 def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
     """Where the page ends with ``beside`` characters of matches: they take room the window has
     left, else the page's own."""
-    return min(cut, max(0, _dense_char_limit(text, max_chars + beside) - beside))
+    room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
+    return min(cut, _between_lines(text, room))
 
 
 def _page_matches(text: str, cut: int, max_chars: int) -> str:
@@ -24896,7 +24960,8 @@ def _fit_result_to_room(
         )
         total, next_start = int(read_on.group(1)), int(read_on.group(2))
         if limit:
-            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
+            limit = _between_lines(page, min(limit, len(page)))
+            next_start = max(0, next_start - (len(page) - limit))
             matches = read_on.group("matches") or ""
             return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + matches + suffix
         # No room for the notice: the short form, cut as any other result.
@@ -25347,15 +25412,40 @@ def save_sandbox_upload(
     return {"name": name, "path": os.path.join(workdir, name), "replaced": replaced}
 
 
-def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrite: bool) -> bool:
+def _link_in(source: str, name: str, dir_fd: "int | None") -> None:
+    """Gives the file its name, never over one a tool put there: FileExistsError."""
+    at = {} if dir_fd is None else {"dir_fd": dir_fd}
+    pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
+    try:
+        os.link(source, name, **pair, **_LINK_NOFOLLOW)
+    except (FileExistsError, FileNotFoundError):
+        raise
+    except OSError:
+        # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        os.close(os.open(name, flags, 0o600, **at))
+        os.replace(source, name, **pair)
+    else:
+        _quiet_unlink(source, dir_fd = dir_fd)
+
+
+def _install_upload(
+    workdir: str,
+    name: str,
+    chunks: "Iterable[bytes]",
+    overwrite: bool,
+    keep_as: "str | None" = None,
+) -> bool:
     """Stream into a fresh O_EXCL file, then link it in or, when replacing, rename onto the name. Through a
-    directory descriptor where the platform has one, like the spill writer, so no link is followed."""
-    dir_fd = (
-        os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) if _DIR_FD_WRITES else None
-    )
-    tmp, dest = f".tmp-{uuid.uuid4().hex[:12]}", name
-    if dir_fd is None:
-        tmp, dest = os.path.join(workdir, tmp), os.path.join(workdir, name)
+    directory descriptor where the platform has one, like the spill writer, so no link is followed.
+    The replaced file stays next to it as *keep_as*."""
+    if "/" in name:
+        dir_fd, dest, _path = file_history._open_parent(workdir, name, create_dirs = True)
+    elif _DIR_FD_WRITES:
+        dir_fd, dest = os.open(workdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), name
+    else:
+        dir_fd, dest = None, os.path.join(workdir, name)
+    tmp = os.path.join(os.path.dirname(dest), f".tmp-{uuid.uuid4().hex[:12]}")
     at = {} if dir_fd is None else {"dir_fd": dir_fd}
     pair = {} if dir_fd is None else {"src_dir_fd": dir_fd, "dst_dir_fd": dir_fd}
     flags = (
@@ -25376,22 +25466,18 @@ def _install_upload(workdir: str, name: str, chunks: "Iterable[bytes]", overwrit
             existed = False
         if existed and not overwrite:
             raise SandboxUploadExists(name)
-        if not existed:
-            try:
-                # link, not rename: it fails when a tool took the name since the check.
-                os.link(tmp, dest, **pair, **_LINK_NOFOLLOW)
-                return False
-            except FileExistsError:
-                if not overwrite:
-                    raise SandboxUploadExists(name) from None
-            except OSError:
-                # A volume without hard links: claim the name exclusively, then rename onto the claim.
+        try:
+            if existed and keep_as:
+                # Out of the way first: what takes the name from here on is another file.
+                os.replace(dest, os.path.join(os.path.dirname(dest), keep_as), **pair)
+                overwrite = False
+            if not (existed and overwrite):
                 try:
-                    os.close(os.open(dest, flags, 0o600, **at))
+                    _link_in(tmp, dest, dir_fd)
+                    return existed
                 except FileExistsError:
                     if not overwrite:
                         raise SandboxUploadExists(name) from None
-        try:
             os.replace(tmp, dest, **pair)
         except (IsADirectoryError, NotADirectoryError, PermissionError) as exc:
             # A folder holds the name (Windows reports that as access denied).

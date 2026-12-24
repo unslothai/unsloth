@@ -41,6 +41,7 @@ from core.inference.tool_call_parser import (
     NUDGE_TOOL_CALLS_STATUS,
     StreamingMarkupStripper,
     TOOL_XML_SIGNALS,
+    answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
     parse_tool_calls_from_text,
@@ -872,12 +873,22 @@ def run_safetensors_tool_loop(
             # Safetensors-only Magistral leading-reasoning removal first, then the shared strip.
             return _streaming_stripper.strip(_strip_mistral_reasoning(text))
 
+        _goes_on = bool(continue_final_message and trailing_assistant_resume_kind(conversation))
+
+        def _joined(stripped: str) -> str:
+            if not (_goes_on and stripped):
+                return stripped
+            lead = content_accum[: len(content_accum) - len(content_accum.lstrip())]
+            return lead + stripped.lstrip()
+
         def _cancelled_buffer_text() -> str:
             """Held text a cancel would drop: the streaming tail not yet in last_emitted, and the buffer only while not already folded (BUFFERING misses bare-JSON/Gemma)."""
             held = cumulative_display + ("" if buffer_in_display else content_buffer)
             if not held:
                 return ""
-            cleaned = strip_tool_markup(held, final = True, enabled_tool_names = _enabled_tool_names)
+            cleaned = _joined(
+                strip_tool_markup(held, final = True, enabled_tool_names = _enabled_tool_names)
+            )
             return cleaned if len(cleaned) > len(last_emitted) else ""
 
         detect_state = _state_buffering
@@ -1234,8 +1245,12 @@ def run_safetensors_tool_loop(
                 if content_buffer:
                     cumulative_display += content_buffer
                     buffer_in_display = True
-                    cleaned = strip_tool_markup(
-                        cumulative_display, final = True, enabled_tool_names = _enabled_tool_names
+                    cleaned = _joined(
+                        strip_tool_markup(
+                            cumulative_display,
+                            final = True,
+                            enabled_tool_names = _enabled_tool_names,
+                        )
                     )
                     if len(cleaned) > len(last_emitted):
                         last_emitted = cleaned
@@ -1279,6 +1294,7 @@ def run_safetensors_tool_loop(
                     and (browser_turns or not already_acted)
                     and not is_reprompt_repeat(intent_text, last_reprompt_text)
                     and is_short_intent_without_action(intent_text, shown = bool(visible_intent_text))
+                    and (visible_intent_text or not answered_before_tools(conversation))
                     # Markup stripped first: a call fenced inside <tool_call> is not an answer.
                     and not _has_answer_artifact(
                         strip_tool_markup(
@@ -1309,7 +1325,7 @@ def run_safetensors_tool_loop(
                     # Merge into a resumed partial: a second assistant turn breaks alternation.
                     _append_raw_turn(
                         conversation,
-                        _assistant_turn_msg(replayed, split = split_reasoning_content),
+                        _assistant_turn_msg(_joined(replayed), split = split_reasoning_content),
                         continue_final_message = continue_final_message,
                     )
                     tool_hint = " or ".join(_active_tool_names(active_tools)) or "an available tool"
@@ -1367,7 +1383,7 @@ def run_safetensors_tool_loop(
                     if tool_protocol_active and auto_heal_tool_calls:
                         _drain_text = strip_leading_bare_json_call(_drain_text, _enabled_tool_names)
                     if _drain_text:
-                        yield {"type": "content", "text": _drain_text}
+                        yield {"type": "content", "text": _joined(_drain_text)}
                 if provisional_render_html_started and not provisional_resolved:
                     provisional_resolved = True
                     yield {
@@ -1390,7 +1406,7 @@ def run_safetensors_tool_loop(
         if tool_calls:
             next_call_id += len(tool_calls)
             # Strip a leading bare-JSON call from kept content, since _strip_tool_markup_final only knows XML.
-            content_text = strip_leading_bare_json_call(content_text, _enabled_tool_names)
+            content_text = _joined(strip_leading_bare_json_call(content_text, _enabled_tool_names))
             if split_reasoning_content:
                 # Replay only: left in content, the template renders the call twice.
                 replay_text = _strip_tool_markup_final(
@@ -1403,7 +1419,9 @@ def run_safetensors_tool_loop(
                     tool_protocol_active = True,
                     enabled_tool_names = _enabled_names_gate,
                 )
-                replay_text = strip_leading_bare_json_call(replay_text, _enabled_tool_names)
+                replay_text = _joined(
+                    strip_leading_bare_json_call(replay_text, _enabled_tool_names)
+                )
 
         # Transformers/MLX report the finished turn here; never run a healed, token-cut call.
         turn_stats = (generation_stats_holder or {}).get("stats") or {}

@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 import sys
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -911,6 +912,28 @@ def test_every_hidden_chat_copy_keeps_its_overlay(client, monkeypatch):
     )
     item = _items(client)[0][f"image:{image}"]
     assert (item["favorite"], item["name"]) == (True, "Mine")
+
+
+def test_a_chat_copy_changed_after_it_was_made_is_still_that_image(client, monkeypatch):
+    """Windows keeps a file's creation and last change apart, and tells one for its name, the other once it is open."""
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Changed later")
+    times = os.stat(copy)
+    time.sleep(0.05)
+    os.utime(copy, ns = (times.st_atime_ns, times.st_mtime_ns))
+    with open(copy, "rb") as handle:
+        assert library._file_version(os.fstat(handle.fileno())) == library._file_version(
+            os.lstat(copy)
+        )
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    library_db.update_entry(
+        sandbox, favorite = True, name = "Mine", fingerprint = library.fingerprint(sandbox)
+    )
+    items = _items(client)[0]
+    assert sandbox not in items
+    assert (items[f"image:{image}"]["favorite"], items[f"image:{image}"]["name"]) == (True, "Mine")
+    assert _delete(client, f"image:{image}") == 200
+    assert not os.path.exists(copy)
 
 
 def test_refresh_during_unfavorite_preserves_the_write(client, monkeypatch):

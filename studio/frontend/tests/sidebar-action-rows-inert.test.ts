@@ -61,7 +61,7 @@ test("custom titlebar branding centers on the chat header's model picker", async
 test("the smaller logo and shared-size Search are web Studio only; desktop keeps its header", async () => {
   const header = APP_SIDEBAR.split("<SidebarHeader")[1].split("</SidebarHeader>")[0];
   assert.match(header, /usesDesktopTitlebar\s*\?\s*"h-\[calc\(22px\+0\.5rem\*var\(--ui-font-scale,1\)\)\] w-\[calc\(22px\+0\.5rem\*var\(--ui-font-scale,1\)\)\]"\s*:\s*"h-\[calc\(20\.5px/);
-  assert.match(header, /usesDesktopTitlebar && "relative top-px"/);
+  assert.match(header, /usesNativeMacTitlebar && "relative top-px"/);
   assert.match(header, /className=\{usesDesktopTitlebar \? "size-4" : "size-icon"\}/);
 });
 

@@ -17,11 +17,12 @@ import weakref
 from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from functools import lru_cache
+from functools import lru_cache, wraps
 from typing import Any, Callable
 
 from utils.cpu_threads import fit_threads_to_affinity, runtime_capped_openblas_loaded
 from utils.hardware.hardware import DeviceType, get_device
+from utils.process_lifetime import forks_wait, let_waiting_forks_in
 from utils.transformers_dtype import dtype_kwargs
 from utils.utils import hf_env_offline
 
@@ -622,6 +623,24 @@ def _route_linears_through_onednn(model) -> int:
     return len(linears)
 
 
+def _let_forks_wait(model) -> None:
+    """A fork waits for a layer, not the batch: forward is one product; each layer lets waiting forks in."""
+    forward = getattr(model, "forward", None)
+    if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
+        return
+
+    @wraps(forward)
+    def gated(*args, **kwargs):
+        with forks_wait():
+            return forward(*args, **kwargs)
+
+    model.forward = gated
+    for module in model.modules() if hasattr(model, "modules") else ():
+        if type(module).__name__ == "ModuleList":
+            for layer in module:
+                layer.register_forward_pre_hook(lambda *_: let_waiting_forks_in())
+
+
 def _get(model_name: str | None = None):
     """Cached SentenceTransformer, (re)loading on a name change. Loaded in fp16 on an
     accelerator for a ~1.5x speedup at negligible accuracy loss, fp32 on CPU; see ``_load_dtype``
@@ -718,6 +737,7 @@ def _load(name: str):
                 finally:
                     _emit_load_reports(report)
             _route_linears_through_onednn(_model)
+            _let_forks_wait(_model)
             _name = name
             if download_pending:
                 # Retire only once the model is constructed: retiring earlier let a failed construction fall through

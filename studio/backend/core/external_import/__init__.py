@@ -77,8 +77,10 @@ class Transcript:
     earlier: dict[str, list[int]] = field(default_factory = dict)
     # Monotonic source row ids (Hermes); the mark then holds the highest imported one.
     cursors: tuple[int, ...] = ()
-    # Mutable histories (another Unsloth) lose messages; the mark then holds the newest createdAt.
+    # Mutable histories (another Unsloth, Ollama) lose messages; the mark then holds the newest createdAt.
     by_time: bool = False
+    # The source renumbers its messages; stored ones are recognised by createdAt and role.
+    new_ids: bool = False
     # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
 
@@ -526,7 +528,7 @@ def _pending_messages(
     turns, revision = mark
     if transcript.cursors:
         return _cursor_messages(transcript, turns, revision, stored)
-    if transcript.by_time:
+    if transcript.by_time and revision == transcript.revision:
         pending = [m for m in transcript.messages if m["createdAt"] > turns]
     elif revision == transcript.revision:
         pending = transcript.messages[turns:]
@@ -549,6 +551,12 @@ def _pending_messages(
         reseated.append({**message, "parentId": parent})
         present.add(message["id"])
     return reseated
+
+
+def _with_stored_ids(messages: list[dict], stored: list[dict]) -> list[dict]:
+    rows = {(m["createdAt"], m["role"]): m["id"] for m in stored}
+    ids = {m["id"]: rows.get((m["createdAt"], m["role"]), m["id"]) for m in messages}
+    return [{**m, "id": ids[m["id"]], "parentId": ids.get(m["parentId"])} for m in messages]
 
 
 def _stale_result(part: dict, result: object) -> bool:
@@ -646,22 +654,27 @@ def _import_session(
         summary.skipped += 1
         return False
 
+    from core.inference import moved_chats
+
     existing, stored_row = studio_db.get_chat_thread_with_row(thread_id)
     existing = existing or {}
     thread = _thread_row(transcript, existing, project_id, moved_from)
     # Rewriting an identical row still fires the revision triggers, so every open tab re-reads.
     if not existing or not studio_db.chat_thread_upsert_is_noop(thread, stored_row):
         try:
-            studio_db.upsert_chat_thread(
-                thread,
-                external_import_session = (source.key, session_id) if not existing else None,
-            )
+            with moved_chats.files_follow(thread_id, thread["projectId"]):
+                studio_db.upsert_chat_thread(
+                    thread,
+                    external_import_session = (source.key, session_id) if not existing else None,
+                )
         except studio_db.ChatThreadDeletedError:
             summary.skipped += 1
             return False
     # One read of the thread's rows serves both passes; nothing writes between them.
     stored = studio_db.list_chat_messages(thread_id) if existing else []
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
+    if transcript.new_ids:
+        transcript.messages = _with_stored_ids(transcript.messages, stored)
     pending = _pending_messages(transcript, bool(existing), stored, stored_mark)
     if existing:
         pending = _keep_final_rows(transcript, pending, stored)
