@@ -9,6 +9,7 @@ cached on disk), so the check is work the first kernel does anyway."""
 from __future__ import annotations
 
 import atexit
+import importlib.metadata
 import logging
 import os
 import shutil
@@ -27,6 +28,8 @@ _OFF_REASON: str | None = None
 
 # Memoised answers a load plan may have asked for before the check ran.
 _STALE_CACHE_NAMES = ("kernel", "triton", "toolchain", "torch_compile_runtime")
+# Libraries that also remember whether Triton is there. torchao asks torch, then imports it: no pipeline would load.
+_ALSO_ASKED = ("torch.utils._triton", "transformers.utils.import_utils")
 
 
 def triton_off_reason() -> str | None:
@@ -148,7 +151,7 @@ def _switch_off(reason: str) -> None:
     # Back at exit, or Triton's library prints leak notices.
     atexit.register(sys.modules.update, saved)
     for name, module in list(sys.modules.items()):
-        if module is None or not name.startswith("core."):
+        if module is None or not (name.startswith("core.") or name in _ALSO_ASKED):
             continue
         space = vars(module)
         if held is not None and space.get("triton") is held:
@@ -157,7 +160,9 @@ def _switch_off(reason: str) -> None:
             space["_HAVE_TRITON"] = False
         for key, value in list(space.items()):
             clear = getattr(value, "cache_clear", None)
-            if callable(clear) and any(part in key for part in _STALE_CACHE_NAMES):
+            if callable(clear) and (
+                name == "torch.utils._triton" or any(part in key for part in _STALE_CACHE_NAMES)
+            ):
                 clear()
     # torch 2.12+ runs some operators (torch.bmm) on Triton kernels of its own.
     try:
@@ -179,6 +184,24 @@ def _switch_off(reason: str) -> None:
         logger.debug("torch.compile could not be switched off", exc_info = True)
 
 
+def _too_old_for_smart_app_control() -> str | None:
+    """Same rule as unsloth/_triton_off.py, which this process never imports."""
+    from utils.code_integrity import smart_app_control_is_on  # noqa: PLC0415
+
+    if not smart_app_control_is_on():
+        return None
+    try:
+        version = importlib.metadata.version("triton-windows")
+        if tuple(map(int, version.split(".")[:2])) >= (3, 7):
+            return None
+    except Exception:  # noqa: BLE001
+        return None
+    return (
+        f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "
+        "them (PyTorch 2.12 or newer with triton-windows 3.7 or newer works)"
+    )
+
+
 def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
     """Call before a load uses the GPU. False: Triton cannot start a kernel here and is off until Studio restarts.
 
@@ -197,6 +220,14 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
 
             if not torch.cuda.is_available():
                 return True  # not latched: nothing was checked
+            refused = _too_old_for_smart_app_control()
+            if refused is not None:
+                _switch_off(refused)
+                _CHECKED = True
+                log.warning(
+                    "Triton stays off: %s. Pictures and videos still render, only slower.", refused
+                )
+                return False
             import triton  # noqa: PLC0415
 
             usable = callable(getattr(triton, "jit", None))

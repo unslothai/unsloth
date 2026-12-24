@@ -12683,6 +12683,7 @@ def install_python_stack() -> int:
             "Installing extras (no-deps)",
             "--no-deps",
             "--no-cache-dir",
+            *(_sdist_only_build_args("openai-whisper") if IS_WINDOWS else ()),
             req = REQ_ROOT / "extras-no-deps.txt",
         )
 

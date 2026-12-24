@@ -51,9 +51,15 @@ from core.inference.context_window import (
     prompt_budget,
     truncate_oldest_messages,
 )
-from core.inference.instruction_pin import _FUNCTION_WORDS, _has_non_text_part, is_substantive
+from core.inference.instruction_pin import (
+    _FUNCTION_WORDS,
+    _has_non_text_part,
+    is_substantive,
+    LATIN,
+    UNSPACED,
+)
+from core.inference.instruction_pin import _text_of as _user_text
 from core.inference.mcp_images import is_synthetic_image_turn
-from utils.current_date_prompt_settings import strip_current_date_update_note
 
 if TYPE_CHECKING:
     from core.inference.turn_record import TurnRecord
@@ -92,9 +98,9 @@ _TASK_UPDATE = re.compile(
     r"|\sinstead[.!?]?$",
     re.IGNORECASE,
 )
-_WORD = re.compile(r"[^\W\d_]+")
+_WORD = re.compile(rf"[{UNSPACED}]+|[{LATIN}]+|[^\W\d_{LATIN}{UNSPACED}]+")
 _ASKS = re.compile("[?？؟]")
-_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+_NO_SPACES = re.compile(rf"[{UNSPACED}]")
 _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
@@ -365,7 +371,7 @@ def _select_items(
         head = group[0]
         if not is_substantive(head, min_chars = min_chars):
             return None
-        text = strip_current_date_update_note(_text_of(head))
+        text = _user_text(head)
         attachment = _ATTACHMENT.search(text)
         text = (text[: attachment.start()] if attachment else text).strip()
         if not text:
