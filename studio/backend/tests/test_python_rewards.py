@@ -1217,6 +1217,18 @@ def test_isolation_status_route_reports_what_start_would_say(client, monkeypatch
     assert client.get("/api/rewards/python-isolation?mode=auto").json() == {"refusal": "no (auto)"}
 
 
+def test_a_reward_can_read_its_helpers_source(worker_factory):
+    code = (
+        "import inspect\n\n"
+        "def helper():\n    return 1\n\n"
+        "SOURCE = inspect.getsource(helper)\n\n"
+        "def reward(completions, **kw):\n"
+        "    return [float(SOURCE.startswith('def helper')) for _ in completions]\n"
+    )
+    worker = worker_factory([_spec("source", code)])
+    assert worker.score(["source"], [], [[{"content": "x"}]], {}) == {"source": [1.0]}
+
+
 def test_a_reward_can_use_its_own_helper_in_a_spawned_pool(worker_factory):
     code = (
         "import multiprocessing\n"

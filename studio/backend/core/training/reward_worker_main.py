@@ -128,7 +128,8 @@ def _load(specs, workdir):
             path = os.path.join(workdir, module.__name__ + ".py")
             with open(path, "w", encoding = "utf-8") as f:
                 f.write(spec["code"])
-            code = compile(spec["code"], "<reward " + name + ">", "exec")
+            module.__file__ = path
+            code = compile(spec["code"], path, "exec")
             exec(code, namespace)
             fn = namespace.get(spec["entry"])
             if not callable(fn):
