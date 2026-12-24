@@ -756,16 +756,137 @@ def test_a_stop_during_the_wan_decode_skips_its_remaining_calls(
     assert (again == whole).all()
 
 
-@pytest.mark.parametrize("attr", ["_unsloth_vae_multigpu", "_unsloth_compiled_decode"])
-def test_a_split_or_compiled_wan_decode_gets_no_hook(monkeypatch, attr):
+def test_a_compiled_wan_decode_gets_no_hook(monkeypatch):
     backend = _backend(monkeypatch)
     state = backend._state
     decoder = state.pipe.vae.decoder
     before = len(decoder._forward_pre_hooks)
     for value, added in ((None, 1), (True, 0)):
-        setattr(state.pipe.vae, attr, value)
+        state.pipe.vae._unsloth_compiled_decode = value
         with video_module._video_stop(state.pipe, state.family, lambda: None):
             assert len(decoder._forward_pre_hooks) == before + added
+
+
+def _lend_a_second_card(
+    monkeypatch,
+    pipe,
+    split = True,
+):
+    """Both halves of the split decode run on the CPU, on the two threads they have on two cards."""
+    import torch
+    from core.inference import video_vae_multigpu as vm
+
+    pipe.vae.enable_tiling(
+        tile_sample_min_height = 48,
+        tile_sample_min_width = 48,
+        tile_sample_stride_height = 32,
+        tile_sample_stride_width = 32,
+    )
+    assert vm.install(pipe, 1)
+    if split:
+        cpu = torch.device("cpu")
+        monkeypatch.setattr(
+            vm, "_try_split", lambda vae, z, *_: (vm.split_tiled_decode(vae, z, cpu), "split")
+        )
+    return vm
+
+
+class _TwoCardCalls:
+    """Counts the decoder calls of each card. Both finish one, ``then`` runs on ``where``, and both go on."""
+
+    def __init__(self, monkeypatch, decoder, then, where, cards):
+        self.count = dict.fromkeys(cards, 0)
+        self.together = threading.Barrier(len(cards), timeout = 60)
+        forward = type(decoder).forward
+
+        def counted(module, *args, **kwargs):
+            out = forward(module, *args, **kwargs)
+            card = "partner" if threading.current_thread().name == "unsloth-vae-split" else "load"
+            self.count[card] += 1
+            if self.count[card] == 1:
+                if card == where:
+                    then()
+                self.together.wait()
+            return out
+
+        monkeypatch.setattr(type(decoder), "forward", counted)
+
+
+@pytest.mark.parametrize(
+    "where, split, tiled, all_calls",
+    [
+        ("load", True, True, {"load": 10, "partner": 10}),
+        ("partner", True, True, {"load": 10, "partner": 10}),
+        ("load", False, True, {"load": 20}),
+        ("load", False, False, {"load": 5}),
+    ],
+    ids = ["split-load-card", "split-partner-card", "one-card", "untiled"],
+)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_stop_during_a_wan_decode_with_a_lent_card(
+    monkeypatch, enabled, where, split, tiled, all_calls
+):
+    monkeypatch.setenv("UNSLOTH_VIDEO_STOP", "1" if enabled else "0")
+    backend = _backend(monkeypatch)
+    pipe = backend._state.pipe
+    vae = pipe.vae
+    vm = _lend_a_second_card(monkeypatch, pipe, split)
+    vae.use_tiling = tiled
+    args = dict(_FIVE_LATENT_FRAMES, prompt = "a fox", seed = 17)
+    whole = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    hooks, before = tuple(vae.decoder._forward_pre_hooks), vm.stats(pipe)
+    with monkeypatch.context() as patched:
+        calls = _TwoCardCalls(patched, vae.decoder, backend.cancel_generate, where, all_calls)
+        with pytest.raises(RuntimeError) as error:
+            backend.generate(**args)
+    assert str(error.value) == VIDEO_CANCELLED_MSG
+    assert calls.count == (dict.fromkeys(all_calls, 1) if enabled else all_calls)
+    if split and enabled:
+        assert vm.stats(pipe) == before  # neither a finished split nor a one-card retry
+    # Nothing is left of the stopped decode: no thread, feature cache, hook or cancel check.
+    assert not [t for t in threading.enumerate() if t.name == "unsloth-vae-split"]
+    assert all(value is None for value in vae._feat_map)
+    assert tuple(vae.decoder._forward_pre_hooks) == hooks
+    assert getattr(vae, vm._ATTR).get("check_cancel") is None
+    again = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    assert (again == whole).all()
+
+
+@pytest.mark.parametrize("stopped", [("lead",), ("lead", "ride")])
+def test_a_stop_during_a_batched_split_decode_spares_the_other_clip(monkeypatch, saved, stopped):
+    backend = _backend(monkeypatch)
+    pipe = backend._state.pipe
+    account = video_module.current_account_id()
+    _lend_a_second_card(monkeypatch, pipe)
+
+    def render(then):
+        saved.clear()
+        with monkeypatch.context() as patched:
+            calls = _TwoCardCalls(
+                patched, pipe.vae.decoder, then, "load", {"load": 0, "partner": 0}
+            )
+            for prompt, seed, video_id, extra in (
+                ("a cat", 1, "lead", {"batch_open": True}),
+                ("a dog", 2, "ride", {"join": True}),
+            ):
+                backend.begin_generate(
+                    prompt = prompt, seed = seed, video_id = video_id, **_FIVE_LATENT_FRAMES, **extra
+                )
+            assert backend.seal_batch() == 2
+            _wait_idle(backend)
+        return calls.count
+
+    def stop():
+        for video_id in stopped:
+            assert backend.cancel_generate(expected_video_id = video_id, expected_account = account)
+
+    full = render(lambda: None)
+    whole = {video_id: _frames(saved, video_id) for video_id in saved}
+    assert full["load"] == full["partner"] > 1 and set(whole) == {"lead", "ride"}
+    assert render(stop) == ({"load": 1, "partner": 1} if len(stopped) == 2 else full)
+    assert set(saved) == set(whole) - set(stopped)
+    for video_id in saved:
+        assert (_frames(saved, video_id) == whole[video_id]).all()
 
 
 @pytest.mark.parametrize("stopped", [("lead",), ("ride",), ("lead", "ride")])

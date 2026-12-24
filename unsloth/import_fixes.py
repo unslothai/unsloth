@@ -16042,6 +16042,52 @@ def fix_compressed_tensors_activation_quant_gradient():
     sys.meta_path.insert(0, _CompressedTensorsSTEFinder())
 
 
+def _ct_kv_cache_hook_outside_training(hook):
+    """The hook swaps in a rounding cache in every mode, even in training without a cache."""
+
+    @functools.wraps(hook)
+    def _kv_cache_attention_hook(module, args, kwargs):
+        if module.training and os.environ.get("UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT") != "1":
+            return args, kwargs
+        return hook(module, args, kwargs)
+
+    _kv_cache_attention_hook._unsloth_skips_training = True
+    return _kv_cache_attention_hook
+
+
+def fix_compressed_tensors_kv_cache_in_training():
+    """Train FP8 / NVFP4 checkpoints with a `kv_cache_scheme` without rounding keys and values; inference still
+    rounds. UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the rounding in training."""
+    if importlib.util.find_spec("compressed_tensors") is None:
+        return
+    try:
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return
+    method = CompressedTensorsHfQuantizer.__dict__.get("_process_model_before_weight_loading")
+    if method is None or getattr(method, "_unsloth_kv_cache_in_training", False):
+        return
+
+    @functools.wraps(method)
+    def _process_model_before_weight_loading(self, *args, **kwargs):
+        # Here, because importing compressed_tensors with Unsloth would slow down every start.
+        try:
+            from compressed_tensors.modeling import kvcache
+            hook = kvcache._kv_cache_attention_hook
+            if not getattr(hook, "_unsloth_skips_training", False):
+                kvcache._kv_cache_attention_hook = _ct_kv_cache_hook_outside_training(hook)
+        except (ImportError, AttributeError):
+            pass  # a version without these hooks
+        return method(self, *args, **kwargs)
+
+    _process_model_before_weight_loading._unsloth_kv_cache_in_training = True
+    CompressedTensorsHfQuantizer._process_model_before_weight_loading = (
+        _process_model_before_weight_loading
+    )
+
+
 def fix_transformers_longcat_lsa_config():
     """Answer AutoConfig's "Unrecognized model" on a LongcatCausalLM config (no model_type,
     auto_map or modeling code) with ``models/longcat_lsa.py``; all other loads are untouched."""
