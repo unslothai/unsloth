@@ -172,6 +172,12 @@ def test_numeric_match_grades_the_value_of_a_root_or_pi():
     assert _score(spec, [r"2\sqrt{5} \text{ cm}", "0"], [r"2\sqrt{5}", r"\sqrt{0}"]) == [1, 1]
     assert _score(spec, ["spin 2", "half pi is about 1.57079633"], gold[:2]) == [0, 1]
     assert _score(spec, [r"Try \sqrt{8}. Final answer: 2", "pi"], [gold[0], correct[-1]]) == [0, 1]
+    closing = [
+        "\\[\n\\sqrt{2}\n\\]",
+        "It is $\\frac{\\pi}{2}$.",
+        "Answer: $2\\pi$.\n\nHope this helps!",
+    ]
+    assert _score(spec, closing, gold[:3]) == [1, 1, 1]
     assert _score({**spec, "tolerance": 0}, ["1.414214"], [gold[0]]) == [0]
     assert _score(spec, ["√-1"], ["-1"]) == [0]
     assert _score({"type": "exact_match"}, ["2"], [r"\sqrt{4}"]) == [0]

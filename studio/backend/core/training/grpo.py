@@ -287,8 +287,7 @@ def _trailing_fraction(text: str, number_end: int):
     return False
 
 
-# A standalone multiple of pi or a square root is a number, as is a quotient of
-# these values. Match the whole answer so a subexpression never replaces a sum.
+# Matched against a whole factor, so a subexpression never replaces a sum.
 _DECIMAL = r"(?:\d+(?:\.\d+)?|\.\d+)"
 _ROOT_OR_PI = _re.compile(
     rf"([+-]?)\s*(?:({_DECIMAL})\s*(?:[×*·]|\\times|\\cdot)?\s*)?"
@@ -301,11 +300,13 @@ def _root_or_pi_number(text: str):
     markers = ("sqrt", "√", "pi", "π")
     if not any(mark in text for mark in markers):
         return parse_number(text)
-    answer = text.replace("\N{MINUS SIGN}", "-").strip().rsplit("\n", 1)[-1].rstrip(".,").strip()
+    # Closing prose or a lone "\]" may follow the answer line.
+    lines = reversed(text.replace("\N{MINUS SIGN}", "-").splitlines())
+    answer = next((line for line in lines if _re.search(r"[\dπ]|\bpi\b", line)), "")
+    answer = answer.strip().rstrip(".,").strip()
     if answer.endswith("</answer>"):
         answer = answer[:-9].rpartition("<answer>")[2].strip()
     answer = _re.split(r"[:=]|####|\banswer is\b", answer, flags = _re.I)[-1].strip()
-    # Bound the work for long free-form replies. Only a short scalar is in scope.
     if not any(mark in answer for mark in markers):
         return parse_number(text)
     if len(answer) > 256:
@@ -357,8 +358,7 @@ def _root_or_pi_number(text: str):
 
 
 def _numeric_values(reference: str, text: str):
-    # Compare like with like. If either symbolic answer is outside the grammar
-    # (e.g. a product of two radicals), keep the existing extraction for both.
+    # If either side is unsupported, both keep the last-number extraction so equal answers still match.
     want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
