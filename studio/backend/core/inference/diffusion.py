@@ -16267,6 +16267,7 @@ class DiffusionBackend:
                             is_gguf = gguf_transformer,
                             family = family,
                             speed_mode = effective_speed,
+                            deferred = speed_deferred,
                             cache_active = cache_graph_break or cache_may_toggle,
                             cache_engaged = cache_graph_break,
                             offload_active = speed_offload,
@@ -20552,6 +20553,8 @@ class DiffusionBackend:
         )
         if getattr(getattr(state.pipe, "vae", None), "_unsloth_fp16_decode", False):
             speed_applied["vae_fp16_decode"] = True
+        if "rocm_weight_pitch" in state.speed_optims:
+            speed_applied["rocm_weight_pitch"] = True  # padded since picture 1
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
         object.__setattr__(state, "speed_optims", tuple(k for k, v in speed_applied.items() if v))
         object.__setattr__(state, "speed_auto_compiled", bool(speed_applied.get("compiled")))
