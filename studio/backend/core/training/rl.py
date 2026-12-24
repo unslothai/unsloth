@@ -124,7 +124,7 @@ def rl_log_metrics(logs: dict) -> Optional[dict]:
     logs NaN) stays as None, so its chart series shows the gap instead of disappearing."""
     out = {}
     for key, value in logs.items():
-        if not isinstance(key, str) or not key.startswith(_RL_LOG_PREFIXES):
+        if not isinstance(key, str) or not key.removeprefix("eval_").startswith(_RL_LOG_PREFIXES):
             continue
         if (
             isinstance(value, bool)

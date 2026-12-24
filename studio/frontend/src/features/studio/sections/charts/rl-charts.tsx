@@ -49,6 +49,13 @@ const PREFERENCE_REWARD_KEYS = new Set([
   "rewards/accuracies",
 ]);
 
+// Evaluations are sparse: a dot shows even a single one.
+const evalDot = (i: number) => ({
+  r: 3,
+  strokeWidth: 0,
+  fill: `var(--color-s${i})`,
+});
+
 interface SeriesSpec {
   key: string;
   label: string;
@@ -85,7 +92,13 @@ function buildCards(
       id: "reward",
       titleKey: "rl.charts.reward",
       descriptionKey: "rl.charts.rewardDescription",
-      series: [{ key: "reward", label: t("rl.charts.total") }, ...perReward],
+      series: [
+        { key: "reward", label: t("rl.charts.total") },
+        ...perReward,
+        ...(has("eval_reward")
+          ? [{ key: "eval_reward", label: t("studio.charts.grpoEvalReward") }]
+          : []),
+      ],
     });
   }
   if (has("reward_std")) {
@@ -273,7 +286,7 @@ function RlChartCard({
                 strokeWidth={i === 0 ? 2 : 1.5}
                 strokeOpacity={i === 0 && smoothed ? 0.35 : 1}
                 strokeDasharray={i === 0 ? undefined : "4 3"}
-                dot={showPoint}
+                dot={s.key === "eval_reward" ? evalDot(i) : showPoint}
                 activeDot={{ r: 3, strokeWidth: 0 }}
                 connectNulls={false}
                 strokeLinecap="round"

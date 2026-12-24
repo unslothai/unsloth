@@ -216,6 +216,12 @@ def test_rl_log_metrics_picks_rl_keys_only():
     assert rl_log_metrics({"loss": 1.0}) is None
 
 
+def test_rl_log_metrics_keeps_the_evaluation_rewards_under_their_own_names():
+    kept = {"eval_reward": 1.5, "eval_rewards/exact_answer/mean": 2.0, "eval_kl": 0.01}
+    logs = {**kept, "eval_loss": 0.1, "eval_runtime": 3.0, "epoch": 1.0}
+    assert rl_log_metrics(logs) == kept
+
+
 def test_request_defaults_to_sft_so_saved_configs_load_unchanged():
     assert TrainingStartRequest(**BASE).objective == "sft"
 
