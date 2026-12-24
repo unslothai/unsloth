@@ -10472,11 +10472,8 @@ class TestApiMonitorSafetensorsUsage:
             ):
                 if getattr(func, "__name__", "") == "resolve_local_gguf":
                     return None
-                if func in (
-                    inf_mod.get_inference_backend,
-                    inf_mod._loaded_satisfies,
-                    inf_mod._trained_run_dir,
-                ):
+                # Lookups before the monitor has the request really run; the first call after that is cancelled.
+                if monitor.active_count() == 0:
                     return func(*_args, **_kwargs)
                 raise asyncio.CancelledError()
 

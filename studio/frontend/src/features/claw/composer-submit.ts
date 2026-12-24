@@ -6,6 +6,7 @@ import { useAui } from "@assistant-ui/react";
 import { useCallback } from "react";
 import { toast } from "sonner";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { openAppsPage } from "@/features/connectors";
 import { translate, useT } from "@/i18n";
 import { ClawApiError, sendClawMessage } from "./api";
 import { CLAW_MAX_FILES } from "./claw-attachments";
@@ -48,7 +49,7 @@ export function useClawComposerSubmit(): (() => void) | null {
       return;
     }
     if (command && isSkillsCommand(text)) {
-      useClawStore.setState({ skillsOpen: true });
+      openAppsPage({ tab: "skills" });
       return;
     }
     if (!command) {

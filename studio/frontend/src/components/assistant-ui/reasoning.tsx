@@ -65,7 +65,7 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type VariantProps, cva } from "class-variance-authority";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
@@ -352,13 +352,11 @@ function ReasoningCopyButton({
   startIndex,
   endIndex,
 }: { startIndex: number; endIndex: number }) {
-  const [copied, setCopied] = useState(false);
-  const resetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
   const aui = useAui();
 
   // Read on click: as a selector it joined all the reasoning on every store write.
-  const handleCopy = useCallback(async () => {
+  const handleCopy = useCallback(() => {
     const reasoningText = aui
       .message()
       .getState()
@@ -366,12 +364,8 @@ function ReasoningCopyButton({
       .filter((p) => p.type === "reasoning")
       .map((p) => ("text" in p ? (p as { text: string }).text : ""))
       .join("\n");
-    if (await copyToClipboard(reasoningText)) {
-      setCopied(true);
-      if (resetRef.current) clearTimeout(resetRef.current);
-      resetRef.current = setTimeout(() => setCopied(false), COPY_RESET_MS);
-    }
-  }, [aui, startIndex, endIndex]);
+    void copy(reasoningText);
+  }, [aui, copy, startIndex, endIndex]);
 
   return (
     <IconActionButton

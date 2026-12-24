@@ -26,7 +26,6 @@ export type AgentMenuItemId =
       | "library"
       | "webSearch"
       | "chatWithFiles"
-      | "skills"
       | "browserUse"
       | "mcp"
       | "createImage"
@@ -43,7 +42,6 @@ export const AGENT_MENU_ORDER: Entry[] = [
   "heading:tools",
   "webSearch",
   "chatWithFiles",
-  "skills",
   "browserUse",
   "mcp",
   "createImage",

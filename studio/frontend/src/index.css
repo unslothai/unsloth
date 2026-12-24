@@ -6731,6 +6731,8 @@ html.dark .translate-page .hub-tab-toggle-pill {
 
 /* The scrollbar runs over the corners in Chromium/WebKit and Firefox drops the radius on that
    side; --scroll-radius is the box's own radius, set from its rounded-* class. */
+/* Inherited, so a square box inside a rounded one says so. */
+.scroll-rounded.rounded-none { --scroll-radius: 0px; }
 .scroll-rounded.rounded-sm { --scroll-radius: var(--radius-sm); }
 .scroll-rounded.rounded-md { --scroll-radius: var(--radius-md); }
 .scroll-rounded.rounded-lg { --scroll-radius: var(--radius-lg); }
@@ -7325,8 +7327,23 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	& svg.h-4 { height: var(--ui-icon-size); }
 	& svg.w-5 { width: var(--ui-icon-size); }
 	& svg.h-5 { height: var(--ui-icon-size); }
-	/* Sonner's close button keeps its compact 12px glyph. */
-	& button:not([class*=':size-3'], [data-close-button]) svg:not([class*='size-'], [class*='w-'], [class*='h-'], .unsloth-tick) {
+	/* Sonner's close button keeps its 12px glyph; list every ":size-3" spelling (class-attribute-ancestors.test.ts). */
+	& button:not(
+			.\[\&\:\:-moz-range-thumb\]\:size-3\.5,
+			.\[\&\:\:-webkit-slider-thumb\]\:size-3\.5,
+			.\[\&\>svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3\.5,
+			.\[\&\>svg\]\:size-3,
+			.\[\&\>svg\]\:size-3\!,
+			.\[\&\>svg\]\:size-3\.5,
+			.\[\&_\[data-slot\=dropdown-menu-radio-item-indicator\]_svg\]\:size-3\.5,
+			.\[\&_img\]\:size-3\.5,
+			.\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3,
+			.\[\&_svg\:not\(\[class\*\=\'size-\'\]\)\]\:size-3\.5,
+			.\[\&_svg\]\:size-3,
+			.\[\&_svg\]\:size-3\.5,
+			.group-data-\[size\=lg\]\/avatar\:size-3,
+			[data-close-button]
+		) svg:not([class*='size-'], [class*='w-'], [class*='h-'], .unsloth-tick) {
 		width: var(--ui-icon-size);
 		height: var(--ui-icon-size);
 	}
@@ -8146,6 +8163,43 @@ html .aui-thread-viewport.aui-stream-viewport[data-tool-status-overlay] {
     left var(--thread-composer-left, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
     right var(--thread-composer-right, 0px) bottom calc(var(--thread-composer-clip, 0px) - var(--radius)),
     right bottom;
+}
+/* Over an opaque page colour, a cover paints the mask's complement: the mask is costly under software compositing. */
+.thread-glass-cover { display: none; }
+html[data-glass-plain][data-glass-motion]:not([data-glass="macos"], [data-glass-clear], [data-chat-welcome], [data-chat-compare], [data-palette="evergreen"], [data-palette="candy-cane"], [data-palette="gingerbread"], [data-palette="frost-night"], [data-palette="fireside"]) [data-wallpaper-workspace][data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:not([data-tool-status-overlay], .chat-full-view-dock *, .character-novel-dialogue *, .character-stage-layout *, [data-chat-content-root][data-wallpaper-ready] *) {
+  mask-image: none;
+  isolation: isolate;
+  & ~ .thread-glass-cover {
+    --cover-clip: var(--thread-composer-clip, 0px);
+    --cover-left: var(--thread-composer-left, 0px);
+    --cover-right: var(--thread-composer-right, 0px);
+    --cover-bottom: var(--thread-composer-bottom, 0px);
+    --cover-radius: var(--thread-composer-radius, 0px);
+    --cover-header: calc(var(--thread-header-offset, -1.5rem) + 1.5rem);
+    display: block;
+    background-image:
+      linear-gradient(to bottom, var(--background) var(--thread-header-offset, -1.5rem), transparent),
+      linear-gradient(var(--background), var(--background)),
+      linear-gradient(to bottom, transparent, var(--background) var(--thread-composer-fade, 0px)),
+      radial-gradient(circle at 100% 100%, var(--background) var(--cover-radius), transparent calc(var(--cover-radius) + 1px)),
+      radial-gradient(circle at 0 100%, var(--background) var(--cover-radius), transparent calc(var(--cover-radius) + 1px)),
+      linear-gradient(var(--background), var(--background));
+    background-size:
+      calc(100% - min(var(--thread-scrollbar-gutter, 10px), var(--classic-scrollbar-width, 0px))) var(--cover-header),
+      calc(100% - var(--cover-left) - var(--cover-right)) calc(var(--cover-clip) - var(--cover-radius)),
+      calc(100% - var(--cover-left) - var(--cover-right) - 2 * var(--cover-radius)) var(--cover-radius),
+      var(--cover-radius) var(--cover-radius),
+      var(--cover-radius) var(--cover-radius),
+      calc(100% - min(var(--thread-scrollbar-gutter, 10px), var(--cover-right))) var(--cover-bottom);
+    background-position:
+      0 0,
+      left var(--cover-left) bottom 0,
+      left calc(var(--cover-left) + var(--cover-radius)) bottom calc(var(--cover-clip) - var(--cover-radius)),
+      left var(--cover-left) bottom calc(var(--cover-clip) - var(--cover-radius)),
+      right var(--cover-right) bottom calc(var(--cover-clip) - var(--cover-radius)),
+      0 100%;
+    background-repeat: no-repeat;
+  }
 }
 /* An unscrolled welcome has nothing to fade, and on WebKitGTK the mask costs two window-sized GPU surfaces.
    Not in Compare, where one welcome pane flags the whole page. */
@@ -9359,9 +9413,9 @@ html[data-glass]:not(.dark)[data-chat-wallpaper-workspace-ready] [data-wallpaper
   background-color: var(--glass-control-pill);
   box-shadow: var(--glass-control-rim);
 }
-/* A lit row shell and its button would stack two translucent pills. No :has() over this [class*] subject. */
-html[data-glass] [class*="hover:bg-sidebar-accent"]:is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
-html[data-glass] [class*="hover:bg-sidebar-accent"] [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
+/* A lit row shell and its button would stack two translucent pills. Spell the classes out, not [class*=] (class-attribute-ancestors.test.ts). */
+html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent):is(:hover, .bg-sidebar-accent) [class*="hover:bg-sidebar-accent"],
+html[data-glass] :is(.hover\:bg-sidebar-accent, .hover\:bg-sidebar-accent\/60, .data-open\:hover\:bg-sidebar-accent) [class*="hover:bg-sidebar-accent"]:is(:focus-visible, [data-state="open"]) {
   background-color: transparent;
 }
 

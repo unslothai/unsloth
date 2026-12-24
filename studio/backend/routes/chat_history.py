@@ -30,6 +30,7 @@ from pydantic import (
 from auth.authentication import get_current_subject
 from core import chat_display, chat_originals
 from auth import policy
+from routes.project_git import router as project_git_router
 from routes.sidebar_sections import router as sidebar_sections_router
 from routes.chat_generation_runs import cancel_account_run
 from core.inference.llama_server_args import (
@@ -78,6 +79,7 @@ from storage.studio_db import (
     get_chat_project,
     chat_revision_probe,
     chat_revision_span,
+    chat_settings_in_conn,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -117,6 +119,7 @@ from storage.studio_db import (
 
 router = APIRouter()
 router.include_router(sidebar_sections_router)
+router.include_router(project_git_router)
 
 logger = get_logger(__name__)
 
@@ -309,6 +312,43 @@ def _settings_write_from_patch(patch: dict) -> Optional[dict]:
     }
 
 
+_PERMISSION_RANK = {"ask": 0, "auto": 1, "off": 2}
+
+
+def _permission_rank(settings: dict, inherited: int = _PERMISSION_RANK["auto"]) -> int:
+    mode = settings.get("permissionMode")
+    if mode is None and settings.get("confirmToolCalls") is not None:
+        mode = "ask" if settings["confirmToolCalls"] else "off"
+    return _PERMISSION_RANK.get(mode, inherited)
+
+
+def _refuse_looser_permissions(before: dict, after: dict, **inherited: int) -> None:
+    if (
+        (after.get("fullAccess") is True and before.get("fullAccess") is not True)
+        or (after.get("sandboxLevel") == "low" and before.get("sandboxLevel") != "low")
+        or (after.get("confirmToolCalls") is False and before.get("confirmToolCalls") is not False)
+        or _permission_rank(after, **inherited) > _permission_rank(before, **inherited)
+    ):
+        raise HTTPException(
+            status_code = 403, detail = "Tool permissions can only be loosened from the Unsloth UI."
+        )
+
+
+def _check_api_thread_settings(conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(
+        before, after, inherited = _permission_rank(chat_settings_in_conn(conn))
+    )
+
+
+def _check_api_chat_settings(_conn, before: dict, after: dict) -> None:
+    _refuse_looser_permissions(before, after)
+
+
+def _api_check(check):
+    """``check`` for storage to run inside the write, so a key cannot race the owner's change."""
+    return check if policy.api_full_access_refused() else None
+
+
 class ChatThreadPatch(BaseModel):
     title: Optional[str] = None
     # Apply only while the row still holds this title, so a rename beats a background rewrite.
@@ -354,12 +394,18 @@ class ChatMessage(BaseModel):
 ProjectMemoryMode = Literal["default", "project_only", "off"]
 
 
+_SkillName = Annotated[str, Field(max_length = 64)]
+SkillChoices = Annotated[dict[_SkillName, bool], Field(max_length = 1000)]
+
+
 class ChatProject(BaseModel):
     id: str
     name: str
     instructions: str = ""
     # None inherits account defaults. An empty selection disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
+    skillChoices: SkillChoices = Field(default_factory = dict)
+    folderSkills: bool = False
     rootPath: Optional[str] = None
     sandboxPath: Optional[str] = None
     # Read only: a saved record cannot set the folder.
@@ -465,6 +511,13 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    # Merged into the saved ones; null puts a skill back to its switch in Settings.
+    skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
+        None
+    )
+    folderSkills: Optional[bool] = None
+    # The folder that yes was given for: a yes for any other folder leaves them off.
+    folderSkillsFor: Optional[str] = None
     sandboxWorkingFolder: Optional[bool] = None
     memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
@@ -1000,7 +1053,9 @@ def save_thread(
         raise _missing_project_error(payload.projectId)
     try:
         with chat_revision_probe(payload.id) as probe:
-            saved = upsert_chat_thread(payload.model_dump())
+            saved = upsert_chat_thread(
+                payload.model_dump(), check_settings = _api_check(_check_api_thread_settings)
+            )
         _set_revision_header(response, probe)
         return thread_from_row(saved)
     except ChatThreadDeletedError as exc:
@@ -1068,6 +1123,8 @@ def patch_thread(
     if patch.get("projectId") and get_chat_project(patch["projectId"]) is None:
         raise _missing_project_error(patch["projectId"])
     settings_write = _settings_write_from_patch(patch)
+    if settings_write is not None:
+        settings_write["check_settings"] = _api_check(_check_api_thread_settings)
     try:
         with chat_revision_probe(thread_id) as probe:
             thread = update_chat_thread(
@@ -1589,11 +1646,21 @@ def _project_workspace_unavailable_error(exc: ProjectWorkspaceUnavailableError) 
     )
 
 
+def _require_ui_for_project_skills() -> None:
+    if via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Changing a project's skills requires a UI session."
+        )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
+    # A resave keeps the stored choices, so only a new project can bring its own.
+    if payload.skillChoices and get_chat_project(payload.id) is None:
+        _require_ui_for_project_skills()
     try:
         project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
         if lease is None:
@@ -1687,6 +1754,8 @@ def patch_project(
         "name",
         "archived",
         "sandboxWorkingFolder",
+        "skillChoices",
+        "folderSkills",
         "memoryMode",
         "createdAt",
         "updatedAt",
@@ -1698,6 +1767,8 @@ def patch_project(
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
         )
+    if {"skillChoices", "folderSkills"} & patch.keys():
+        _require_ui_for_project_skills()
     try:
         project = ensure_chat_project_workspace(project_id)
     except ProjectWorkspaceUnavailableError as exc:
@@ -1723,6 +1794,7 @@ def _resolve_project_working_folder(lease: str) -> tuple[str, tuple[int, int]]:
             expected_kind = "document-folder",
             expected_path_type = "directory",
         )
+        _refuse_reserved_project_folder(os.path.realpath(str(grant.canonical_path)))
         path = folder_sync.validate_folder_path(str(grant.canonical_path))
     except (NativePathLeaseError, ValueError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
@@ -1742,6 +1814,7 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
             ),
         )
     target = _resolve_browse_target(server_path, _build_browse_allowlist())
+    _refuse_reserved_project_folder(os.path.realpath(str(target)))
     try:
         path = folder_sync.validate_folder_path(str(target))
     except ValueError as exc:
@@ -1749,7 +1822,7 @@ def _resolve_server_working_folder(server_path: str) -> tuple[str, tuple[int, in
     return _checked_project_folder(path)
 
 
-def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+def _refuse_reserved_project_folder(path: str) -> None:
     """Studio's own roots are reserved: they hold every account's data."""
     from core.inference.tools import shared_sandbox_root
     from utils.project_workspace_settings import (
@@ -1792,6 +1865,10 @@ def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
                 status_code = 400,
                 detail = "Unsloth's own folders cannot be used as a project folder.",
             )
+
+
+def _checked_project_folder(path: str) -> tuple[str, tuple[int, int]]:
+    _refuse_reserved_project_folder(path)
     if not os.access(path, os.W_OK):
         raise HTTPException(status_code = 400, detail = "The folder is not writable.")
     st = os.stat(path)
@@ -1904,13 +1981,23 @@ def search_project_files(
     project_id: str,
     q: str = Query("", max_length = 512),
     limit: int = Query(50),
+    show_hidden: bool = Query(False),
     current_subject: str = Depends(get_current_subject),
 ):
     """Files in the project's folder whose relative path matches q, best match first."""
     from core import project_files
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES
 
-    root, _ = _project_files_root(project_id)
-    return ProjectFileSearch(**project_files.search_files(root, q, limit))
+    root, chosen = _project_files_root(project_id)
+    return ProjectFileSearch(
+        **project_files.search_files(
+            root,
+            q,
+            limit,
+            show_hidden = show_hidden,
+            skip_names = frozenset() if chosen else _INTERNAL_SANDBOX_FILES,
+        )
+    )
 
 
 # Anything but an image is a download, so a file never runs as a page.
@@ -2855,6 +2942,7 @@ def compare_and_set_settings(
             operation_id = parsed.operationId,
             unpinned_chat_ids = parsed.unpinnedChatIds,
             cancelled_operation_ids = parsed.cancelledOperationIds,
+            check_settings = _api_check(_check_api_chat_settings),
         )
         return ConditionalChatSettingsResponse(settings = settings, applied = applied)
     except CorruptSettingsError as exc:
@@ -2877,7 +2965,10 @@ def put_settings(payload: dict[str, Any], current_subject: str = Depends(get_cur
     # Atomic read + deep-merge + write in one BEGIN IMMEDIATE so concurrent updates don't clobber.
     try:
         return ChatSettingsResponse(
-            settings = upsert_chat_settings_merge(parsed.model_dump(exclude_unset = True))
+            settings = upsert_chat_settings_merge(
+                parsed.model_dump(exclude_unset = True),
+                check_settings = _api_check(_check_api_chat_settings),
+            )
         )
     except CorruptSettingsError as exc:
         raise log_and_http_error(

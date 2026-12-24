@@ -794,10 +794,14 @@ test("a frozen stamp does not rearm across SSE reconnects", async () => {
       }
     })();
     const timedOut = Symbol("timed out");
+    let limit: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
       follow.then(() => "settled"),
-      new Promise((r) => setTimeout(() => r(timedOut), 20_000)),
+      new Promise((r) => {
+        limit = setTimeout(() => r(timedOut), 20_000);
+      }),
     ]);
+    clearTimeout(limit);
     assert.notEqual(outcome, timedOut, "reconnects kept the follower alive indefinitely");
     assert.equal(stalled, true, "a frozen stamp must not rearm on reconnect");
     assert.ok(connections > 1, `expected several reconnects, saw ${connections}`);

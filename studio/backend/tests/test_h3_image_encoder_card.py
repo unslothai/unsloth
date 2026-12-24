@@ -368,7 +368,7 @@ def test_the_first_image_does_not_wait_for_the_host_copies(release, monkeypatch)
     pipe, built = _load(release, monkeypatch, card = True, layers = 1)
     began, go = _held_copies(monkeypatch)
     want = _latents(pipe, "a red bicycle")  # returns while the copies are held
-    assert began.is_set() and pipe._unsloth_h3_te_fill._thread.is_alive()
+    assert began.wait(60) and pipe._unsloth_h3_te_fill._thread.is_alive()
     # the next prompt waits for them, and its Stop does not end them
     cancel = threading.Event()
     cancel.set()
@@ -388,7 +388,7 @@ def test_unload_ends_the_host_copies(release, monkeypatch):
     began, _go = _held_copies(monkeypatch)
     _latents(pipe, "a red bicycle")
     thread = pipe._unsloth_h3_te_fill._thread
-    assert began.is_set() and thread.is_alive()
+    assert began.wait(60) and thread.is_alive()
     pipe.release()
     assert not thread.is_alive() and not pipe._unsloth_h3_streamers
     assert all(p.numel() == 0 for p in built[0].parameters())
@@ -406,7 +406,7 @@ def test_stop_of_the_first_image_leaves_nothing_behind(release, monkeypatch):
     with pytest.raises(RuntimeError, match = "stopped"):
         pipe(prompt = "a red bicycle", callback_on_step_end = stop, **args)
     fill = pipe._unsloth_h3_te_fill
-    assert began.is_set() and fill._thread.is_alive()
+    assert began.wait(60) and fill._thread.is_alive()
     go.set()
     # the copies belong to the next prompt: it uses them, and an unload frees them
     _latents(pipe, "two cats")
@@ -465,3 +465,101 @@ def test_the_read_ahead_hint_accepts_any_range():
         block = torch.zeros(5000)
         advise(block.data_ptr() + 3, 5000)
         assert not block.any()
+
+
+def test_the_next_load_counts_the_ram_of_the_parked_encoder(release, monkeypatch):
+    from core.inference import diffusion_attention
+    from core.inference import diffusion_memory as dm
+    from core.inference.diffusion import DiffusionBackend
+
+    rel, te = release
+    te = copy.deepcopy(te)
+    for layer in te.model.language_model.layers:
+        layer.register_buffer("_pad", torch.ones(1 << 20, dtype = torch.uint8))
+    size = len(te.model.language_model.layers) - 2
+    pipe, built = _load((rel, te), monkeypatch, card = True)
+    pipe.release()
+    real_files = h3i._hub_files
+    monkeypatch.setattr(h3i, "_hub_files", lambda _r, p, **kw: real_files(str(rel), p, **kw))
+    monkeypatch.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
+    monkeypatch.setenv(h3i.ALLOW_ANY_DEVICE_ENV, "1")
+    seen = []
+    monkeypatch.setattr(
+        h3i, "planned_dit_scheme", lambda *_a, **kw: seen.append(kw["reclaimable_host_gb"])
+    )
+
+    def budget(backend):
+        backend._h3_image_planned_dit_scheme(backend._state.family, None, None)
+        return round(seen.pop() * 1e9 / 2**20)
+
+    backend = DiffusionBackend()
+    encoding = []
+    real_encode = h3i.qwen3vl_hidden_state
+
+    def encode(*a, **kw):
+        encoding.append(budget(backend))
+        return real_encode(*a, **kw)
+
+    monkeypatch.setattr(h3i, "qwen3vl_hidden_state", encode)
+    try:
+        backend.load_pipeline(
+            "MiniMaxAI/MiniMax-H3-Image", model_kind = "pipeline", local_files_only = True
+        )
+        empty = budget(backend)
+        for prompt in ("a red bicycle", "two cats"):
+            render = dict(width = 256, height = 256, steps = 2, guidance = 1.0, seed = 3)
+            assert backend.generate(prompt = prompt, **render)["images"]
+        pipe = backend._state.pipe
+        assert pipe._unsloth_h3_te_fill.wait() and pipe.text_encoder is None
+        kept = pipe._unsloth_h3_te_kept
+        streamed = kept.model.language_model.layers[2:]
+        own = dm._module_host_mib_on_cpu(streamed)
+        assert own >= size and budget(backend) == empty + own
+        assert encoding == [empty, empty + own]
+    finally:
+        backend.unload()
+    assert dm._module_host_mib_on_cpu(kept) == 0
+
+
+@pytest.mark.parametrize("fit", [0, 3])
+def test_encoder_layers_still_on_the_file_are_not_counted_off_linux(monkeypatch, fit):
+    from core.inference import diffusion_memory as dm
+    from core.inference import video_load_host_ram
+
+    monkeypatch.setattr(video_load_host_ram, "_file_mapped_ranges", lambda: [])
+    monkeypatch.setattr(dm, "_idle_pinned_pool_mib", lambda: 0)
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 0)
+    layers = torch.nn.ModuleList([torch.nn.Linear(512, 512, bias = False) for _ in range(6)])
+    room = [cards.HOST_FLOOR_GB + 1.0] * (fit + 1) + [0.0]
+    monkeypatch.setattr(
+        h3i, "_host_available_gb", lambda: room.pop(0) if len(room) > 1 else room[0]
+    )
+    pipe = types.SimpleNamespace(
+        components = {"text_encoder": layers},
+        _unsloth_h3_streamers = [],
+        _unsloth_h3_te_fill = object(),
+    )
+    assert dm.pipeline_host_mib(pipe) == 0
+    cards.stream_encoder_layers(pipe, layers, layers, "cpu", 1, None)
+    assert dm.pipeline_host_mib(pipe) == fit
+
+
+def test_the_prompt_leaves_the_second_card_outside_its_scope(monkeypatch):
+    inside, moved = [], []
+
+    @contextlib.contextmanager
+    def scope(_card):
+        inside.append(1)
+        yield
+        inside.pop()
+
+    monkeypatch.setattr(torch.cuda, "device", scope)
+    embeds = types.SimpleNamespace(to = lambda d: moved.append((str(d), len(inside))))
+    pipe = types.SimpleNamespace(
+        tokenizer = lambda *_a, **_k: {"input_ids": [1]},
+        _encoder_card = lambda: torch.device("cuda", 1),
+        _device = lambda: CUDA,
+        _run_encoder = lambda *_a: embeds,
+    )
+    h3i.MiniMaxH3ImagePipeline.encode_prompt(pipe, "a red bicycle")
+    assert moved == [(str(CUDA), 0)]

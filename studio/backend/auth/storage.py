@@ -2249,8 +2249,13 @@ def desktop_key_active(key_id: int, created_at: Optional[str]) -> bool:
         conn.close()
 
 
-def revoke_desktop_key(key_id: int, created_at: Optional[str]) -> bool:
-    """For a key Claude Desktop sealed in its profile: the creation time ties the row to this DB."""
+def revoke_desktop_key(
+    key_id: int,
+    created_at: Optional[str],
+    proof: Optional[str] = None,
+) -> bool:
+    """For a key Claude Desktop sealed in its profile: the creation time ties the row to this DB,
+    and its proof does so once a password reset has deleted the row."""
     conn = get_connection()
     try:
         cursor = conn.execute(
@@ -2260,6 +2265,10 @@ def revoke_desktop_key(key_id: int, created_at: Optional[str]) -> bool:
         if cursor.rowcount:
             _revoke_key_copy(conn, key_id)
         conn.commit()
+        if not cursor.rowcount and created_at and isinstance(proof, str):
+            return hmac.compare_digest(
+                proof.encode(), desktop_key_proof(key_id, created_at).encode()
+            )
         return cursor.rowcount > 0
     finally:
         conn.close()

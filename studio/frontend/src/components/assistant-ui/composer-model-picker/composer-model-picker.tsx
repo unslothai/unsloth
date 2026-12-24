@@ -56,6 +56,7 @@ import {
   HubFailureHint,
   TrainIcon,
   TransportConflictDialog,
+  type CachedCopyInfo,
   deleteCachedModel,
   deleteLocalModel,
   detectHubCapabilities,
@@ -67,10 +68,13 @@ import {
   isHiddenModelId,
   jobKeyOf,
   checkCheckpointUpdate,
+  INVENTORY_FRESHNESS_WINDOW_MS,
   listGgufVariants,
+  listLocalGgufVariants,
   matchesRecommendedBrowse,
   resolveOwnerProviderLogo,
   revealLocalModel,
+  useDeviceInventoryStore,
   useDownloadManagerStore,
   useHfTokenStore,
   useHubInfiniteScroll,
@@ -113,7 +117,7 @@ import {
   ModelRowMenu,
   type ModelSelectorChangeMeta,
   type PickerFitStatus,
-  VRAM_VERDICT,
+  fitVerdict,
   artifactForRepoId,
   audioPickIsRoutable,
   audioPipelineTagFor,
@@ -197,6 +201,7 @@ import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { classifyVariantFitOnCard } from "@/lib/gguf-fit";
 import { extractParamLabel } from "@/lib/model-size";
+import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import { RefreshGlyph } from "@/lib/refresh-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
@@ -339,7 +344,7 @@ function cachedMeta(row: Row): ModelSelectorChangeMeta {
 const EXT_PREFIX = "ext:";
 const FP8_NVFP4 = new Set(["fp8", "nvfp4"]);
 const QUANT_READ_WORKERS = 6;
-const QUANT_FLUSH_MS = 100;
+const QUANT_READ_CHUNK = 64;
 const MAKER_PREFIX = "maker:";
 const MAKER_TAB_MIN_MODELS = 3;
 const EXPANDED_KEY = "unsloth_composer_picker_expanded";
@@ -585,17 +590,34 @@ function quantTarget(row: Row): QuantTarget | null {
   return null;
 }
 
-async function rowQuants(
-  target: QuantTarget,
-  signal?: AbortSignal,
-): Promise<{
+interface QuantRead {
+  /** The refresh of the row's list that this read belongs to. */
+  list: unknown;
+  local: boolean;
+  at: number;
+  failed: boolean;
+}
+
+/** A row's key, quants and interrupted downloads; null where the read failed. */
+type DiskQuantsRead = readonly [
+  string,
+  GgufVariantDetail[] | null,
+  GgufVariantDetail[] | null,
+];
+
+interface RowQuants {
   quants: GgufVariantDetail[];
   /** Interrupted downloads: not loadable, but resumable and deletable. */
   partials: GgufVariantDetail[];
   defaultVariant: string | null;
   mlx: boolean;
   hasVision: boolean | undefined;
-}> {
+}
+
+async function rowQuants(
+  target: QuantTarget,
+  signal?: AbortSignal,
+): Promise<RowQuants> {
   // The user's token, as search sends it: a gated or private repo lists nothing anonymously.
   const token = useHfTokenStore.getState().token || undefined;
   const res = await listGgufVariants(target.id, token, {
@@ -605,6 +627,13 @@ async function rowQuants(
     includeCacheLocations: true,
     signal,
   });
+  return parseQuants(target, res);
+}
+
+function parseQuants(
+  target: QuantTarget,
+  res: Awaited<ReturnType<typeof listGgufVariants>>,
+): RowQuants {
   // A partial quant cannot load, but a download offer must keep it so the download resumes.
   const listed = Array.isArray(res?.variants) ? res.variants : [];
   const variants = listed.filter((v) => target.remote || v.partial !== true);
@@ -1148,13 +1177,15 @@ function FitBadge({
   status,
   revealOnHover = false,
   compact = false,
+  unifiedPool = false,
 }: {
   status: PickerFitStatus | null | undefined;
+  unifiedPool?: boolean;
   revealOnHover?: boolean;
   compact?: boolean;
 }) {
   const t = useT();
-  const verdict = status ? VRAM_VERDICT[status] : null;
+  const verdict = status ? fitVerdict(status, unifiedPool) : null;
   if (!verdict) {
     return null;
   }
@@ -2178,7 +2209,23 @@ export function ComposerModelPicker({
     };
   }, [tabStrip]);
 
-  const inventory = useChatPickerInventory({ enabled: open });
+  const [prefetch, setPrefetch] = useState(false);
+  const prefetchable = source !== null && !pane && pageActive;
+  useEffect(() => {
+    if (!prefetchable) {
+      return;
+    }
+    return scheduleIdleTask(() => setPrefetch(true));
+  }, [prefetchable]);
+  const inventory = useChatPickerInventory({ enabled: open || prefetch });
+  const { refreshInventoryIfOlderThan } = inventory;
+  const [everOpened, setEverOpened] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setEverOpened(true);
+      void refreshInventoryIfOlderThan(INVENTORY_FRESHNESS_WINDOW_MS);
+    }
+  }, [open, refreshInventoryIfOlderThan]);
   // An on-device Discover row has no cached row of its own; its checks and updates use that copy.
   const cachedModelById = useMemo(
     () =>
@@ -2262,6 +2309,7 @@ export function ComposerModelPicker({
         inferenceGpu.memoryTotalGb > 0 || inferenceGpu.systemRamAvailableGb > 0,
       budgetKnown: inferenceGpu.budgetKnown,
       cardGb: 0,
+      tablesStream: inferenceGpu.unifiedLoadBudgetGb != null,
     }),
     [fitOf, inferenceGpu],
   );
@@ -2882,10 +2930,10 @@ export function ComposerModelPicker({
     () => ({ open }),
     [open, inventory.cachedGguf, loraModels],
   );
-  const quantsReadAt = useRef(new Map<string, object>());
   // biome-ignore lint/correctness/useExhaustiveDependencies: cache invalidation restarts the scan.
   useEffect(() => {
-    if (!online) {
+    // Asks the Hub about every repo: preloaded rows alone must not spend its rate limit.
+    if (!(online && everOpened)) {
       return;
     }
     const due = rows.filter(
@@ -2928,51 +2976,48 @@ export function ComposerModelPicker({
     return () => {
       live = false;
     };
-  }, [online, rows, scanVersion, cachedModelById]);
-  const quantsEpochRef = useRef(quantsEpoch);
-  quantsEpochRef.current = quantsEpoch;
+  }, [online, everOpened, rows, scanVersion, cachedModelById]);
+  const cachedRefresh = useDeviceInventoryStore((s) => s.cachedGguf.refreshedAt);
+  // One read per row for each refresh of its list; a later read of the row replaces an earlier one.
+  const quantReads = useRef(new Map<string, QuantRead>());
   useEffect(() => {
     if (!open) {
       return;
     }
-    const queue = rows.filter(
-      (row) =>
-        (row.kind === "gguf" || row.kind === "localGguf") &&
-        !row.partial &&
-        quantsReadAt.current.get(row.key) !== quantsEpoch,
-    );
-    if (queue.length === 0) {
+    for (const [key, read] of quantReads.current) {
+      // Not every host refreshes loraModels on open, so local rows also age out.
+      const aged =
+        read.local && Date.now() - read.at >= INVENTORY_FRESHNESS_WINDOW_MS;
+      if (read.failed || aged) {
+        quantReads.current.delete(key);
+      }
+    }
+  }, [open]);
+  useEffect(() => {
+    if (!(open || prefetch)) {
       return;
     }
-    let live = true;
-    const epoch = quantsEpoch;
-    const pending: (readonly [
-      string,
-      GgufVariantDetail[] | null,
-      GgufVariantDetail[] | null,
-    ])[] = [];
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const read = async (row: Row) => {
-      const target = quantTarget(row);
-      if (!target) {
-        return [row.key, [] as GgufVariantDetail[], NO_QUANTS] as const;
+    const queue = rows.flatMap((row) => {
+      const target = row.partial ? null : quantTarget(row);
+      const local = row.kind === "localGguf";
+      if (!target || !(local || row.kind === "gguf")) {
+        return [];
       }
-      try {
-        const { quants: list, partials } = await rowQuants(target);
-        return [row.key, list, partials] as const;
-      } catch {
-        return [row.key, null, null] as const;
+      const list = local ? loraModels : cachedRefresh;
+      const last = quantReads.current.get(row.key);
+      // Null while a rescan is pending: its answer, not this moment, is when to read again.
+      if (last && (last.list === list || list === null)) {
+        return [];
       }
-    };
-    // Reads that finish after a rows change still land: only a new inventory makes them stale.
-    const flush = () => {
-      timer = null;
-      const found = pending.splice(0);
-      if (found.length === 0 || quantsEpochRef.current !== epoch) {
+      const read: QuantRead = { list, local, at: Date.now(), failed: false };
+      quantReads.current.set(row.key, read);
+      return [{ key: row.key, target, read }];
+    });
+    const isCurrent = ({ key, read }: (typeof queue)[number]) =>
+      quantReads.current.get(key) === read;
+    const land = (found: DiskQuantsRead[]) => {
+      if (found.length === 0) {
         return;
-      }
-      for (const [key] of found) {
-        quantsReadAt.current.set(key, epoch);
       }
       setDiskQuants((prev) => {
         const next = new Map(prev);
@@ -2997,26 +3042,44 @@ export function ComposerModelPicker({
         return next;
       });
     };
-    // Bounded, as the header picker's reader is: hundreds of repos at once queue up the backend.
-    void readBounded(
-      queue,
-      QUANT_READ_WORKERS,
-      read,
-      (found) => {
-        pending.push(found);
-        timer ??= setTimeout(flush, QUANT_FLUSH_MS);
-      },
-      () => live,
-    ).then(() => {
-      if (timer) {
-        clearTimeout(timer);
+    void (async () => {
+      const missed: typeof queue = [];
+      for (let at = 0; at < queue.length; at += QUANT_READ_CHUNK) {
+        const wanted = queue.slice(at, at + QUANT_READ_CHUNK).filter(isCurrent);
+        if (wanted.length === 0) {
+          continue;
+        }
+        const listed = await listLocalGgufVariants(
+          wanted.map(({ target }) => target),
+          useHfTokenStore.getState().token || undefined,
+        );
+        const found: DiskQuantsRead[] = [];
+        wanted.forEach((item, i) => {
+          const res = listed[i];
+          if (!res) {
+            missed.push(item);
+          } else if (isCurrent(item)) {
+            const { quants, partials } = parseQuants(item.target, res);
+            found.push([item.key, quants, partials]);
+          }
+        });
+        land(found);
       }
-      flush();
-    });
-    return () => {
-      live = false;
-    };
-  }, [open, rows, quantsEpoch]);
+      await readBounded(
+        missed.filter(isCurrent),
+        QUANT_READ_WORKERS,
+        async (item) => {
+          const listed = await rowQuants(item.target).catch(() => null);
+          if (isCurrent(item)) {
+            item.read.failed = listed === null;
+            land([[item.key, listed?.quants ?? null, listed?.partials ?? null]]);
+          }
+        },
+        () => undefined,
+        () => true,
+      );
+    })();
+  }, [open, prefetch, rows, cachedRefresh, loraModels]);
 
   const isFavorite = useCallback(
     (row: Row) =>
@@ -3501,6 +3564,7 @@ export function ComposerModelPicker({
   ]);
   const customFolders = useCustomFolders({
     enabled: open && viewed === DEVICE_TAB,
+    prefetch,
     onFoldersChange: source?.onFoldersChange,
   });
   const favoriteDragOrder = (connected: boolean) =>
@@ -4821,12 +4885,14 @@ export function ComposerModelPicker({
         model: `${repo.repo_id} ${variant.quant}`,
       }),
       disabled: inMemory || source?.deleteDisabled,
-      onConfirm: async () => {
+      onConfirm: async (together: CachedCopyInfo[]) => {
         await deleteCachedModel(
           repo.repo_id,
           variant.quant,
           useHfTokenStore.getState().token || undefined,
           variant.cache_ref ?? variant.cache_path ?? undefined,
+          false,
+          together,
         );
       },
       onDeleted: () => {
@@ -4956,13 +5022,15 @@ export function ComposerModelPicker({
       ),
       successMessage: t("composerModelPicker.dialogs.deleted", { model: repo.repo_id }),
       disabled: row.loaded || source?.deleteDisabled,
-      onConfirm: async () => {
+      onConfirm: async (together: CachedCopyInfo[]) => {
         const token = useHfTokenStore.getState().token || undefined;
         await deleteCachedModel(
           repo.repo_id,
           undefined,
           token,
           repo.cache_path || undefined,
+          false,
+          together,
         );
         // As the header picker: another remembered folder may still hold a pinned quant.
         if (row.gguf && isChatGgufTask(row.gguf.task)) {
@@ -5222,6 +5290,7 @@ export function ComposerModelPicker({
               <span className="-ml-[calc(2.75px*var(--ui-space-scale,1))] flex shrink-0 items-center gap-[calc(5px*var(--ui-space-scale,1))]">
                 {fit ? (
                   <FitBadge
+                    unifiedPool={inferenceGpu.unifiedLoadBudgetGb != null}
                     status={fit}
                     revealOnHover={!isChosen}
                     compact={true}
@@ -5810,7 +5879,10 @@ export function ComposerModelPicker({
             )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
-            <FitBadge status={fit} />
+            <FitBadge
+              status={fit}
+              unifiedPool={inferenceGpu.unifiedLoadBudgetGb != null}
+            />
             <span className="font-mono text-ui-10 tabular-nums text-muted-foreground">
               {formatBytes(quantBytes(variant))}
             </span>
@@ -7008,6 +7080,11 @@ export function ComposerModelPicker({
                   disabled={reasoning.disabled}
                 />
               </div>
+            ) : null}
+            {ownsReasoning && reasoning.thinksWithTools ? (
+              <p className="px-3 pb-1.5 text-ui-12 text-muted-foreground">
+                {t("composerModelPicker.foot.inklingTools")}
+              </p>
             ) : null}
           </div>
         ) : null}

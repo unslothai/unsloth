@@ -5,8 +5,6 @@ import "@/i18n/en/surfaces";
 import {
   Clock01Icon,
   ImageIcon,
-  McpServerIcon,
-  Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -33,14 +31,14 @@ import {
 } from "@/components/ui/dropdown-menu";
 import {
   type McpServerConfig,
-  SkillsMenuBody,
   generatorRepo,
   listMcpServers,
   readyImageModel,
+  setSkillEnabled,
   useCreateImageStore,
-  useMcpServersDialogStore,
+  useSkillsCatalog,
 } from "@/features/chat";
-import { ConnectorLogo } from "@/features/connectors";
+import { ConnectorLogo, openAppsPage } from "@/features/connectors";
 import { type KnowledgeBase, listKnowledgeBases } from "@/features/rag";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -50,6 +48,7 @@ import { FileSearchIcon } from "@/lib/hugeicons-derived";
 import { InternetGlyph } from "@/lib/internet-icon";
 import { ConnectorPlugIcon } from "@/lib/plug-icon";
 import { MenuTickIcon } from "@/lib/tick-icon";
+import { toast } from "@/lib/toast";
 import { useClawSettings } from "../settings/use-claw-settings";
 import { type AgentMenuItemId, useAgentMenuPrefsStore } from "../menu-prefs-store";
 import { useAgentMenuHeadings } from "../settings/menu-section";
@@ -108,6 +107,29 @@ function PickRow({
       <span className="truncate">{label}</span>
       {on ? <HugeiconsIcon icon={MenuTickIcon} strokeWidth={2} className="ml-auto" /> : null}
     </DropdownMenuItem>
+  );
+}
+
+function SkillRows({ on, onEnable }: { on: boolean; onEnable: () => void }): ReactElement {
+  const t = useT();
+  const skills = useSkillsCatalog().skills.filter((skill) => skill.valid && !skill.shadowed);
+  if (skills.length === 0) {
+    return <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">{t("skills.none")}</DropdownMenuLabel>;
+  }
+  const pick = (name: string, enabled: boolean) =>
+    void setSkillEnabled(name, enabled).then(
+      () => enabled && !on && onEnable(),
+      (error: unknown) => toast.error(t("skills.updateError"), { description: String((error as Error).message) }),
+    );
+  return (
+    <div className="max-h-[calc(220px*var(--ui-space-scale,1))] overflow-y-auto">
+      {skills.map((skill) => {
+        const ticked = on && skill.enabled;
+        return (
+          <PickRow key={`${skill.source}:${skill.name}`} label={skill.name} on={ticked} onPick={() => pick(skill.name, !ticked)} />
+        );
+      })}
+    </div>
   );
 }
 
@@ -211,8 +233,7 @@ export function ClawMenuGroups({
     job: t("claw.menu.scheduleJob"),
     browser: t("settings.chat.menu.browserUse"),
     files: t("claw.settings.studio.knowledge"),
-    skills: t("skills.title"),
-    apps: t("settings.chat.menu.connectedApps"),
+    apps: t("settings.tabs.connectors"),
   };
   const matches = (key: string, words: string) => !searching || matchesPlusQuery(key, query, words);
   const tools = settings ? toolRows(settings) : {};
@@ -286,23 +307,6 @@ export function ClawMenuGroups({
           </PlusSubContent>
         </DropdownMenuSub>
       ) : null,
-      skills: matches("skills", label.skills) ? (
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger className={settings.skills.enabled ? ON : undefined} data-claw-skills="">
-            <Glyph icon={Scroll01Icon} />
-            <PlusItemText label={label.skills} description={PLUS_ITEM_DESCRIPTIONS.skills} />
-          </DropdownMenuSubTrigger>
-          <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
-            <SkillsMenuBody
-              power={{ on: settings.skills.enabled, setOn: (enabled) => void save({ skills: { enabled } }) }}
-              onEnable={() => {
-                if (!settings.skills.enabled) void save({ skills: { enabled: true } });
-              }}
-              onManage={() => afterPlusPanelCloses(() => useClawStore.setState({ skillsOpen: true }))}
-            />
-          </PlusSubContent>
-        </DropdownMenuSub>
-      ) : null,
       browserUse: matches("browserUse", label.browser) ? (
         <ToggleRow
           icon={<Glyph icon={CursorInWindowIcon} />}
@@ -314,10 +318,10 @@ export function ClawMenuGroups({
           onChange={(chat) => void save({ browser: { chat } })}
         />
       ) : null,
-      mcp: matches("mcp", [label.apps, ...servers.map((server) => server.display_name)].join(" ")) ? (
+      mcp: matches("mcp", [label.apps, t("skills.title"), ...servers.map((server) => server.display_name)].join(" ")) ? (
         <DropdownMenuSub>
           <DropdownMenuSubTrigger
-            className={servers.some((server) => settings.mcp.chat.includes(server.id)) ? ON : undefined}
+            className={settings.skills.enabled || servers.some((server) => settings.mcp.chat.includes(server.id)) ? ON : undefined}
             data-claw-apps=""
           >
             <Glyph icon={ConnectorPlugIcon} />
@@ -326,7 +330,7 @@ export function ClawMenuGroups({
           <PlusSubContent collisionPadding={16} className={SUB_WIDTH}>
             {apps.length > 0 ? (
               <>
-                <DropdownMenuLabel>{label.apps}</DropdownMenuLabel>
+                <DropdownMenuLabel>{t("settings.connectors.apps")}</DropdownMenuLabel>
                 {serverRows(apps)}
                 <DropdownMenuSeparator />
               </>
@@ -338,17 +342,14 @@ export function ClawMenuGroups({
                 <DropdownMenuSeparator />
               </>
             ) : null}
+            <DropdownMenuLabel>{t("skills.title")}</DropdownMenuLabel>
+            <SkillRows on={settings.skills.enabled} onEnable={() => void save({ skills: { enabled: true } })} />
+            <DropdownMenuSeparator />
             <DropdownMenuItem
-              onSelect={() => afterPlusPanelCloses(() => useSettingsDialogStore.getState().openDialog("connectors"))}
+              onSelect={() => afterPlusPanelCloses(() => openAppsPage())}
             >
               <Glyph icon={ConnectorPlugIcon} />
               {t("settings.connectors.manageApps")}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => afterPlusPanelCloses(() => useMcpServersDialogStore.getState().setOpen(true))}
-            >
-              <Glyph icon={McpServerIcon} />
-              {t("shell.commandPalette.manageMcpServers")}
             </DropdownMenuItem>
           </PlusSubContent>
         </DropdownMenuSub>

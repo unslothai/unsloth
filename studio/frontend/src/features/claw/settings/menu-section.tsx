@@ -6,7 +6,6 @@ import {
   Clock01Icon,
   ComputerTerminal01Icon,
   ImageIcon,
-  Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -27,9 +26,8 @@ import { CARD_FILL, PlainSectionsContext, SETTINGS_CARD, SettingsSection } from 
 
 const ITEMS: [AgentMenuItemId, TranslationKey, IconSvgElement][] = [
   ["chatWithFiles", "claw.settings.studio.knowledge", FileSearchIcon],
-  ["skills", "skills.title", Scroll01Icon],
   ["browserUse", "settings.chat.menu.browserUse", CursorInWindowIcon],
-  ["mcp", "settings.chat.menu.connectedApps", ConnectorPlugIcon],
+  ["mcp", "settings.tabs.connectors", ConnectorPlugIcon],
   ["createImage", "settings.chat.menu.createImage", ImageIcon],
   ["deepResearch", "settings.chat.menu.deepResearch", Telescope02Icon],
   ["scheduleJob", "claw.menu.scheduleJob", Clock01Icon],

@@ -51,7 +51,6 @@ interface ClawStore extends ClawEventState {
   phonePanelOpen: boolean;
   replyQuote: string | null;
   settingsSection: ClawSettingsSection | null;
-  skillsOpen: boolean;
   introIn: string | null;
   newJobOpen: boolean;
   runSettingsOpen: boolean;
@@ -132,7 +131,6 @@ const INITIAL = {
   phonePanelOpen: false,
   replyQuote: null,
   settingsSection: null,
-  skillsOpen: false,
   introIn: null,
   emptyChat: false,
   leftChat: null,

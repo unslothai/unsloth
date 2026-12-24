@@ -75,7 +75,12 @@ const flats = (xs: number[], ys: number[]) => ys.map((y) => `${xs[0]} ${y} m ${x
 const ruled = (xs: number[], count: number, top = TOP + 11) =>
   `${uprights(xs, edges(count, top))} ${flats(xs, edges(count, top))}`;
 
-const read = async (file: File) => (await readAttachmentText(file, file.name, file.type)).text;
+const read = async (file: File) => {
+  const { text } = await readAttachmentText(file, file.name, file.type);
+  const heading = "## Page 1\n\n";
+  assert.ok(text.startsWith(heading), text);
+  return text.slice(heading.length);
+};
 
 const TITLE: Placed = [90, 330, "Quarterly sales"];
 const RULES = [84, 228, 372, 516];

@@ -209,7 +209,8 @@ import {
   regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
-import { EditProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { ProjectSettingsDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import {
   showForkCreatedToast,
   showForkFailedToast,
@@ -3981,6 +3982,20 @@ export function AppSidebar() {
     closeMobileIfOpen();
   }
 
+  function isFolderEmpty(projectId: string): boolean {
+    const pages = folderPages(projectId);
+    return Boolean(pages?.loaded && !pages.error) && !sortedChatsByProjectId.get(projectId)?.length;
+  }
+
+  // A closed folder's chats load once it opens, so only then is it known to be empty.
+  const [homeIfEmptyId, setHomeIfEmptyId] = useState<string | null>(null);
+  useEffect(() => setHomeIfEmptyId(null), [pathname, search]);
+  useEffect(() => {
+    if (!homeIfEmptyId || !folderPages(homeIfEmptyId)?.loaded) return;
+    setHomeIfEmptyId(null);
+    if (isFolderEmpty(homeIfEmptyId)) openProject(homeIfEmptyId);
+  });
+
   async function handleDeleteThread(
     item: Parameters<typeof deleteChatItem>[0],
     args: { deleteFiles?: boolean } = {},
@@ -4277,9 +4292,6 @@ export function AppSidebar() {
     | { mode: "rename"; section: SidebarCustomSection }
     | null
   >(null);
-  const [editingProject, setEditingProject] = useState<ProjectRecord | null>(
-    null,
-  );
   const [projectCreateMoveTarget, setProjectCreateMoveTarget] =
     useState<SidebarItem | null>(null);
   const renameTrimmed = renameDraft.trim();
@@ -6351,7 +6363,7 @@ export function AppSidebar() {
             <HugeiconsIcon icon={isProjectPinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
             <span>{isProjectPinned ? "Unpin" : "Pin"}</span>
           </P.Item>
-          <P.Item onSelect={() => setEditingProject(project)}>
+          <P.Item onSelect={() => openProjectSettings(project.id)}>
             <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />
             <span>Edit</span>
           </P.Item>
@@ -6459,8 +6471,14 @@ export function AppSidebar() {
             )
               return;
             clearSelection();
-            if (listsChats) toggleProjectCollapsed(project.id);
-            else openProject(project.id);
+            setHomeIfEmptyId(null);
+            const atHome = activeProjectId === project.id && !activeThreadId;
+            if (!listsChats || (expanded && !atHome && isFolderEmpty(project.id))) {
+              openProject(project.id);
+              return;
+            }
+            toggleProjectCollapsed(project.id);
+            if (!expanded && !atHome) setHomeIfEmptyId(project.id);
           }}
             className="sidebar-nav-btn h-[calc(33px*var(--ui-space-scale,1))] rounded-full gap-[calc(8.5px*var(--ui-space-scale,1))] pl-3 pr-2.5 font-medium group-hover/recent-item:pr-16 [&:has(~.sidebar-row-action[data-state=open])]:pr-16 [@media(pointer:coarse)]:pr-16"
           >
@@ -7967,13 +7985,7 @@ export function AppSidebar() {
         );
       }}
     />
-    <EditProjectDialog
-      project={editingProject}
-      onOpenChange={(open) => {
-        if (!open) setEditingProject(null);
-      }}
-      onDelete={(project) => openDeleteDialog({ kind: "project", project })}
-    />
+    <ProjectSettingsDialog onDelete={(project) => openDeleteDialog({ kind: "project", project })} />
     </>
   );
 }

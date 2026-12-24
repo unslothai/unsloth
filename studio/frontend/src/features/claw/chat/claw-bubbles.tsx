@@ -33,6 +33,7 @@ import { CLAW_BUBBLE, CLAW_BUBBLE_MAX, CLAW_FIRST_GAP, CLAW_GAP } from "./bubble
 import { ApprovalIcon } from "./claw-approval-item";
 import { useClawReplyDue } from "./claw-queue";
 import { type JobNotice, isJobNotice, jobNotice, shownBefore } from "./job-notice";
+import { useClawMeta } from "./message-parts";
 import { useClawView } from "./use-claw-view";
 import { madeMedia, replyWork, sameWork, startsNewTime } from "./reply-steps";
 import { StepIcon, stepLabel } from "./step-icon";
@@ -40,11 +41,12 @@ import { StepIcon, stepLabel } from "./step-icon";
 export const CLAW_AGENT_FILL = "bg-[var(--claw-bubble,var(--muted))]";
 
 export function ClawBubbleActions({ side, children }: { side: "start" | "end"; children: ReactNode }): ReactElement {
+  const besideBadge = useClawMeta()?.channel === "telegram";
   return (
     <div
       className={cn(
         "pointer-events-none absolute inset-y-0 z-10 flex w-max flex-col justify-center",
-        side === "start" ? "left-full pl-1.5" : "right-full pr-1.5 @md/bubbles:group-has-data-claw-channel/user-bubble:pr-9",
+        side === "start" ? "left-full pl-1.5" : cn("right-full pr-1.5", besideBadge && "@md/bubbles:pr-9"),
         "@max-md/bubbles:top-full @max-md/bubbles:bottom-auto @max-md/bubbles:px-0",
         side === "start" ? "@max-md/bubbles:left-2" : "@max-md/bubbles:right-2",
       )}

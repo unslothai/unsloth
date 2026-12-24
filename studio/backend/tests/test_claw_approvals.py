@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import contextlib
 import threading
 import time
@@ -124,6 +125,29 @@ def test_the_claw_rule_table(tmp_path, name, arguments, full_access, risky, ever
             mode, full_access, str(tmp_path), trusted_prefixes = ("mcp__trusted__",)
         )
         assert rule(name, dict(arguments)) is want, mode
+
+
+@pytest.mark.parametrize(
+    "choice, trusted, tool, asks",
+    [
+        ("ask", True, "get_issue", True),
+        ("allow", False, "delete_repo", False),
+        (None, False, "send_message", True),
+        (None, False, "get_issue", False),
+        (None, True, "send_message", False),
+    ],
+)
+def test_the_choice_made_for_an_app_counts_for_the_agent(
+    monkeypatch, tmp_path, choice, trusted, tool, asks
+):
+    from storage import mcp_servers_db
+
+    row = {"id": "gh", "url": "https://gh.example/mcp", "builtin_id": None, "connector_id": None}
+    row["tool_permissions_json"] = json.dumps({"*": choice}) if choice else None
+    monkeypatch.setattr(mcp_servers_db, "get_server_for_tool", lambda _id: row)
+    prefixes = ("mcp__gh__",) if trusted else ()
+    rule = approvals.claw_confirmation_rule("risky", False, str(tmp_path), prefixes)
+    assert rule(f"mcp__gh__{tool}", {}) is asks
 
 
 def test_a_too_large_workspace_is_explained_when_nothing_will_ask(monkeypatch, tmp_path):

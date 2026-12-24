@@ -39,7 +39,7 @@ interface ClawMeta {
   job?: string;
 }
 
-function useClawMeta(): ClawMeta | null {
+export function useClawMeta(): ClawMeta | null {
   const inClaw = useInClawThread();
   const meta = useAuiState(({ message }) => {
     const custom = (message.metadata as { custom?: Record<string, unknown> } | undefined)?.custom;

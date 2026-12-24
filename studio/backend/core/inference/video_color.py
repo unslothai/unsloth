@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import gc
 import os
 from typing import Any
 
@@ -80,22 +82,36 @@ def hdr_transfer(stream: Any) -> int:
     return transfer if transfer in (_PQ, _HLG) and primaries in (2, 9) and _can_convert() else 0
 
 
+@contextlib.contextmanager
+def filter_graph() -> Any:
+    """A graph to add filters to, configured on exit. From PyAV 18.1.1 a graph and its filters hold each other, so a dropped
+    one keeps its FFmpeg threads until the garbage collector runs; emptying its own records frees it with its last use."""
+    import av.filter
+
+    graph = av.filter.Graph()
+    try:
+        yield graph
+        graph.configure()
+    finally:
+        for held in gc.get_referents(graph):
+            if isinstance(held, (dict, list)):  # 18.1.1 also lists the input filters
+                held.clear()
+
+
 def _hdr_graph(transfer: int, width: int, height: int) -> tuple:
     """Returns (graph, frame input, output); keep all three referenced."""
     from fractions import Fraction
 
     import av
-    import av.filter
 
-    graph = av.filter.Graph()
-    mapped, sink = graph.add("haldclut", "clut=first"), graph.add("buffersink")
-    mapped.link_to(sink)
     sources = []
-    for index, (w, h, name) in enumerate(((width, height, "rgb24"), (512, 512, "rgb48le"))):
-        source = graph.add_buffer(width = w, height = h, format = name, time_base = Fraction(1, 24))
-        source.link_to(mapped, 0, index)
-        sources.append(source)
-    graph.configure()
+    with filter_graph() as graph:
+        mapped, sink = graph.add("haldclut", "clut=first"), graph.add("buffersink")
+        mapped.link_to(sink)
+        for index, (w, h, name) in enumerate(((width, height, "rgb24"), (512, 512, "rgb48le"))):
+            source = graph.add_buffer(width = w, height = h, format = name, time_base = Fraction(1, 24))
+            source.link_to(mapped, 0, index)
+            sources.append(source)
     table = av.VideoFrame.from_ndarray(_hdr_table(transfer), format = "rgb48le")
     table.pts, table.time_base = 0, Fraction(1, 24)
     sources[1].push(table)

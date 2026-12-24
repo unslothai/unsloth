@@ -4,7 +4,6 @@
 import "@/i18n/en/surfaces";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 import { Spinner } from "@/components/ui/spinner";
-import { ChatSkillsDialog } from "@/features/chat";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import { LibraryFilesLink } from "../memory/made-files";
@@ -13,6 +12,7 @@ import { ClawSettingsSections, SaveBadge } from "./claw-settings-pane";
 import { type LibraryHost, LibraryHostContext } from "./library-host";
 import { LibrarySection } from "./library-section";
 import { PlainSectionsContext } from "./settings-ui";
+import { SkillDialog } from "./skill-dialog";
 import { useClawSettings } from "./use-claw-settings";
 
 export function AgentSettingsTab(): ReactElement {
@@ -23,11 +23,11 @@ export function AgentSettingsTab(): ReactElement {
   const consumeScrollTarget = useSettingsDialogStore((state) => state.consumeScrollTarget);
   const loaded = settings !== null;
   const name = useClawStore((state) => state.status?.name) || t("claw.defaultName");
-  const [skills, setSkills] = useState<{ start: string | null } | null>(null);
+  const [skill, setSkill] = useState<string | null>(null);
   const host = useMemo((): LibraryHost => {
     const section = (id: string) => ref.current?.querySelector(id)?.scrollIntoView({ block: "start" });
     return {
-      openSkills: (skill) => setSkills({ start: skill ?? null }),
+      openSkill: setSkill,
       showTelegram: () => section('[data-claw-settings-section="telegram"]'),
       leave: () => useSettingsDialogStore.getState().closeDialog(),
     };
@@ -71,9 +71,7 @@ export function AgentSettingsTab(): ReactElement {
         )}
       </div>
       <SaveBadge state={saveState} />
-      {skills ? (
-        <ChatSkillsDialog open={true} startSkill={skills.start} onOpenChange={(open) => (open ? undefined : setSkills(null))} />
-      ) : null}
+      <SkillDialog skill={skill} onClose={() => setSkill(null)} />
     </div>
   );
 }

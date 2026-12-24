@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import os
 import threading
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 
+from .diffusion_batched import host_memory_load_error, raise_if_host_memory_error
 from .diffusion_bg_compile import eager_forced as _bg_eager_forced, yield_point as _bg_yield_point
 from .diffusion_compiling import is_compiling as _thread_compiling
 
@@ -499,17 +501,12 @@ def _copy_file_chunks(
 
     import torch
 
+    from .diffusion_fast_load import read_exactly
+
     if torch.device(device).type != "cuda":
         with open(path, "rb", buffering = 0) as handle:
             for offset, size, flat, at in jobs:
-                view = memoryview(flat.numpy())[at : at + size]
-                handle.seek(offset)
-                got = 0
-                while got < size:
-                    read = handle.readinto(view[got:])
-                    if not read:
-                        raise EOFError(f"{path}: short read at {offset + got}")
-                    got += read
+                read_exactly(handle, offset, memoryview(flat.numpy())[at : at + size])
         return
     buffers = max(1, min(buffers, len(jobs)))
     from .host_pinning import host_pinning_allowed
@@ -531,14 +528,7 @@ def _copy_file_chunks(
             handle = open(path, "rb", buffering = 0)
             opened.append(handle)
         try:
-            view = memoryview(staging[slot].numpy())[:size]
-            handle.seek(offset)
-            got = 0
-            while got < size:
-                read = handle.readinto(view[got:])
-                if not read:
-                    raise EOFError(f"{path}: short read at {offset + got}")
-                got += read
+            read_exactly(handle, offset, memoryview(staging[slot].numpy())[:size])
         finally:
             handles.put(handle)
 
@@ -1083,7 +1073,7 @@ def load_ltx23_prequant_transformer(
     logger: Any = None,
 ) -> Optional[tuple[Any, Any]]:
     """``(transformer, source)`` from the hosted pre-quantized 2.3 distilled DiT, or None (the
-    caller keeps the dense DiT). Never raises."""
+    caller keeps the dense DiT). Raises only ``HostMemoryLoadError`` (the dense DiT needs more)."""
     try:
         if not ltx23_source_file_verified(checkpoint_path):
             if logger is not None:
@@ -1110,9 +1100,11 @@ def load_ltx23_prequant_transformer(
             cache_dir = cache_dir,
             local_files_only = local_files_only,
             logger = logger,
+            on_host_memory_error = functools.partial(host_memory_load_error, "LTX-2.3", "denoiser"),
         )
         return None if module is None else (module, source)
     except Exception as exc:  # noqa: BLE001 -- a hosted checkpoint is an optimisation, never a blocker
+        raise_if_host_memory_error(exc, "LTX-2.3", "denoiser")
         if logger is not None:
             logger.warning(
                 "video.ltx23_prequant: %s failed, keeping the dense DiT: %s", scheme, exc
@@ -1470,6 +1462,64 @@ _LTX2_ENCODER_HOME = "_unsloth_encoder_home"
 _LTX2_ENCODE_WRAPPED = "_unsloth_parked_encode"
 # the tiers whose decoders stay resident on the card (not hooked per call)
 _LTX2_PARK_TIERS = ("group", "streaming")
+
+
+def ltx2_decoder_wants_fp16(vae: Any, target: Any) -> bool:
+    """LTX-2.x decoder still fp32 on a card with only fp16 tensor cores. Peak activation near 1,700. Never raises."""
+    if type(vae).__name__ != _LTX2_VAE_CLS:
+        return False
+    try:
+        import torch
+
+        from .diffusion_fp16_cores import card_has_only_fp16_tensor_cores
+        from .diffusion_vae_fused import cast_hook_dtypes
+
+        if getattr(vae.decoder, "time_embedder", None) is not None:
+            return False
+        # a per-layer cast stores bf16 and runs fp32: judge the run dtype, not the stored one
+        runs = {
+            (cast_hook_dtypes(module) or (None, param.dtype))[1]
+            for module in vae.decoder.modules()
+            for param in module.parameters(recurse = False)
+        }
+        return runs == {torch.float32} and card_has_only_fp16_tensor_cores(
+            getattr(target, "torch_device", None) or "cuda"
+        )
+    except Exception:  # noqa: BLE001 - optimisation only
+        return False
+
+
+def prepare_ltx2_fp16_decoder(decoder: Any) -> None:
+    from .diffusion_vae_fused import cast_hook_dtypes
+    for module in decoder.modules():
+        if type(module).__name__ == "PerChannelRMSNorm":
+            module.__class__ = _squares_fp16_in_fp32(type(module))
+        if cast_hook_dtypes(module) is None:
+            continue
+        module._diffusers_hook.remove_hook("layerwise_casting", recurse = False)
+        if getattr(module.__dict__.get("forward"), "__func__", None) is type(module).forward:
+            del module.forward
+
+
+def _squares_fp16_in_fp32(stock: Any) -> Any:
+    """Squares float16 in fp32 (stock overflows past 255). Keeps the name: the fused passes match norms by it."""
+    import torch
+
+    known = _FP16_NORMS.get(stock)
+    if known is not None:
+        return known
+
+    class PerChannelRMSNorm(stock):
+        def forward(self, x: Any, *args: Any, **kwargs: Any) -> Any:
+            if x.dtype is not torch.float16:
+                return super().forward(x, *args, **kwargs)
+            return super().forward(x.float(), *args, **kwargs).to(torch.float16)
+
+    _FP16_NORMS[stock] = _FP16_NORMS[PerChannelRMSNorm] = PerChannelRMSNorm
+    return PerChannelRMSNorm
+
+
+_FP16_NORMS: dict = {}
 
 
 def ltx2_vae_encoder_parks(vae: Any, offload_policy: Any) -> bool:

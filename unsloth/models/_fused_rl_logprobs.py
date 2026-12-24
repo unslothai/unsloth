@@ -683,6 +683,12 @@ def rloo_fused_logps(
     if self.__dict__.get("_unsloth_rloo_fused_off"):
         return None
     vision = {k: v for k, v in kwargs.items() if k in _RLOO_VISION_KEYS and v is not None}
+    if vision:
+        from unsloth.models.rl_replacements import _unsloth_drop_empty_images
+        vision = _unsloth_drop_empty_images(
+            {"input_ids": input_ids, **vision}, vision.get("num_images")
+        )
+        del vision["input_ids"]
     if args:
         reason = "positional extras"
     elif vision and (batch_size or input_ids.size(0)) < input_ids.size(0):

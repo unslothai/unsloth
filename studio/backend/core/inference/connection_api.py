@@ -24,6 +24,15 @@ def is_published_id(model: object) -> bool:
     return isinstance(model, str) and model.startswith(PREFIX)
 
 
+def uses_grant(payload) -> bool:
+    """Whether a chat names an id published here. A connected Unsloth publishes the same kind of id;
+    a chat routed to it names that id as the provider's own model."""
+    routed = payload.provider_id or payload.provider_type
+    return is_published_id(payload.model) and not (
+        routed and payload.external_model == payload.model
+    )
+
+
 def _eligible(row: dict) -> bool:
     kind = row["provider_type"]
     info = get_provider_info(kind)

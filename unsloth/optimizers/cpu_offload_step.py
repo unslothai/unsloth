@@ -366,6 +366,28 @@ def float_moments_of(
     }
 
 
+_BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
+_BNB_MOMENTS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
+
+
+def _from_other_adam(entry):
+    if not isinstance(entry, dict):
+        return entry
+    from ..models.portable_resume import _dense
+
+    if isinstance(entry.get(_BNB_WRAPPED), dict):
+        entry = {**{k: v for k, v in entry.items() if k != _BNB_WRAPPED}, **entry[_BNB_WRAPPED]}
+    if _BNB_MOMENTS.keys() <= entry.keys() and not _is_q8_blockwise_entry(entry):
+        entry = {_BNB_MOMENTS.get(k, k): v for k, v in entry.items()}
+    out = {
+        k: _dense(v) if k in _MOMENTS and type(v) is not torch.Tensor else v
+        for k, v in entry.items()
+    }
+    if isinstance(out.get("step"), int):  # bitsandbytes; torch's foreach step needs a tensor
+        out["step"] = torch.tensor(float(out["step"]), dtype = torch.float32)
+    return out
+
+
 _Q8_BLOCKWISE_KEYS = ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
 
 
@@ -2145,6 +2167,7 @@ class CpuOptimizerStep:
         mine = {ids[k]: k for k in self.owned if k in ids}
         state = dict(state_dict.get("state", {}))
         taken = {i: state.pop(i) for i in list(state) if i in mine}
+        state = {i: _from_other_adam(v) for i, v in state.items()}
         state = float_moments_of(
             self.optimizer,
             state_dict,
@@ -2161,7 +2184,12 @@ class CpuOptimizerStep:
         for saved_id, key in mine.items():
             p = self.owned[key]
             s = self.engine.slot(p)
-            saved = self.engine.detach_state(s, taken[saved_id]) if saved_id in taken else None
+            # Decoded one weight at a time: torchao's moments grow 4x as float32.
+            saved = (
+                self.engine.detach_state(s, _from_other_adam(taken.pop(saved_id)))
+                if saved_id in taken
+                else None
+            )
             self.engine.resync_master(p)
             self.engine.reset_state(s)
             if saved is not None:

@@ -5,7 +5,7 @@ import { createContext, useContext } from "react";
 import { PlainSectionsContext, SETTINGS_CARD } from "./settings-ui";
 
 export interface LibraryHost {
-  openSkills: (skill?: string) => void;
+  openSkill: (key: string) => void;
   showTelegram: () => void;
   leave: () => void;
 }

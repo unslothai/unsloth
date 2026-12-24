@@ -19,6 +19,7 @@ import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import {
+  autoMatchedMcpTools,
   formatMcpToolName,
   mcpServerFromProvenance,
   mcpToolFromProvenance,
@@ -232,12 +233,14 @@ function ToolFallbackTrigger({
   status,
   icon: ToolIcon,
   singleLine = false,
+  autoMatched,
   detail,
   suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
   detail?: string;
+  autoMatched?: string | null;
   /** Muted text after the name, e.g. a background task's state. */
   suffix?: string;
   // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
@@ -256,7 +259,7 @@ function ToolFallbackTrigger({
   const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
   const isCancelled =
     isToolCallCancelled(status) || approvalOutcome === "cancelled";
-  const label = toolFallbackLabel(status, approvalOutcome);
+  const label = autoMatched ? "Unsloth found tools" : toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
     statusType === "complete"
@@ -267,7 +270,7 @@ function ToolFallbackTrigger({
       ? unapprovedName
       : name === COMPUTER_USE_TOOL
         ? `Computer use${detail ? ` · ${detail}` : ""}`
-        : (formatMcpToolName(name, mcpServer, mcpTool) ?? name);
+        : (autoMatched ?? formatMcpToolName(name, mcpServer, mcpTool) ?? name);
 
   return (
     <CollapsibleTrigger
@@ -674,6 +677,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         toolName={toolName}
         mcpServer={mcpServerFromProvenance(provenance)}
         mcpTool={mcpToolFromProvenance(provenance)}
+        autoMatched={autoMatchedMcpTools(provenance, result)}
         status={status}
         detail={
           computerSteps.length > 0

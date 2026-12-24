@@ -558,7 +558,6 @@ interface AppearanceCustomState {
   addImportedFont: (font: ImportedFont) => void;
   removeImportedFont: (name: string) => void;
   replaceAll: (next: AppearanceCustomization) => void;
-  resetAll: () => void;
 }
 
 export const useAppearanceCustomStore = create<AppearanceCustomState>()(
@@ -617,7 +616,6 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
           customization: sanitizeCustomization(next),
           replacedRevision: state.replacedRevision + 1,
         })),
-      resetAll: () => set({ customization: DEFAULT_CUSTOMIZATION }),
     }),
     {
       name: "unsloth_appearance_customization",

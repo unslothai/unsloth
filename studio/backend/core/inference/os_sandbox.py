@@ -739,12 +739,19 @@ def model_library_roots() -> tuple[str, ...]:
 
 
 def trusted_tool_folder_roots() -> tuple[str, ...]:
-    """Filtered as a model folder is, so the gate never silences a folder the jails would refuse to grant."""
+    """Filtered as a model folder is; skills are read and run only."""
+    folders: list[str] = []
     try:
         from utils.trusted_tool_folders_settings import trusted_tool_folders_for_caller
-        return grantable_trusted_roots(trusted_tool_folders_for_caller())
+        folders.extend(trusted_tool_folders_for_caller())
     except Exception:  # noqa: BLE001 - never fail a launch over a stored setting
-        return ()
+        pass
+    try:
+        from core.inference.skills import enabled_skill_folders
+        folders.extend(enabled_skill_folders())
+    except Exception:  # noqa: BLE001
+        pass
+    return grantable_trusted_roots(folders)
 
 
 _TRUSTED_FOLDER_SCAN_LIMIT = 5000

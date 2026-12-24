@@ -14,7 +14,6 @@ import subprocess
 import threading
 import time
 import urllib.request
-import uuid
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,8 +21,6 @@ from typing import Iterator, Optional
 
 from loggers import get_logger
 
-from hub.utils.hf_errors import modelscope_missing
-from hub.utils.hf_tokens import normalize_token
 from utils.process_lifetime import (
     adopt_pid,
     child_popen_kwargs,
@@ -43,17 +40,14 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttUnavailableError,
     SttTranscriptionCancelledError,
-    _SelectedHubFile,
-    _capture_stt_hub_cache,
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
-    _downloaded_file_bytes,
     _fallback_revisions,
     _HF_COMMIT_SHA,
     _prepare_stt_cache_for_http,
     _read_revision_record,
-    _remember_completed_download,
+    _SttDownloadState,
     _TARGET_SAMPLE_RATE,
     _training_active,
     _write_revision_record,
@@ -412,13 +406,15 @@ def _hub_entry_missing(exc: BaseException) -> bool:
     return bool(names & {"EntryNotFoundError", "RemoteEntryNotFoundError", "RevisionNotFoundError"})
 
 
-class _MtmdDownloadState:
+class _MtmdDownloadState(_SttDownloadState):
     """Tracks the two-file download of one mtmd dictation model.
 
     ``specs`` / ``cached_paths`` / ``resolve`` let another llama.cpp sidecar (the FLUX.3 prompt upsampler) reuse the
     same pinned two-file download; None keeps the dictation catalogue, looked up at call time. A spec with a ``files``
     tuple downloads those files instead of its model and projector (the Images text-to-mask segmenter).
     """
+
+    _needs_size = False
 
     def __init__(
         self,
@@ -428,24 +424,13 @@ class _MtmdDownloadState:
         label: str = "mtmd STT",
         describe_error = None,
     ) -> None:
+        super().__init__()
         self._specs = specs
         self._cached_paths_fn = cached_paths
         self._resolve_fn = resolve
         self._label = label
-        # (model_id, exception or worker stderr) -> a message for the UI, or None for the generic one.
+        # (model_id, exception) -> a message for the UI, or None for the generic one.
         self._describe_error_fn = describe_error
-        self._lock = threading.Lock()
-        self._thread: Optional[threading.Thread] = None
-        self._process: Optional[subprocess.Popen] = None
-        self._model_id: Optional[str] = None
-        self._download_id: Optional[str] = None
-        self._completed_download_ids: list[str] = []
-        self._error: Optional[str] = None
-        self._total_bytes: Optional[int] = None
-        self._selected_files: tuple[_SelectedHubFile, ...] = ()
-        self._revision: Optional[str] = None
-        self._hub_cache: Optional[Path] = None
-        self._cancelled = False
 
     def _spec(self, model_id: str):
         return (self._specs if self._specs is not None else MTMD_STT_MODELS)[model_id]
@@ -453,99 +438,15 @@ class _MtmdDownloadState:
     def _resolve(self, model_id: Optional[str]) -> str:
         return (self._resolve_fn or resolve_mtmd_model_id)(model_id)
 
-    def _describe_error(self, model_id: str, error: object) -> Optional[str]:
-        if self._describe_error_fn is None:
-            return None
-        try:
-            return self._describe_error_fn(model_id, error)
-        except Exception:  # noqa: BLE001 -- the generic message still reaches the UI
-            return None
+    def _describe_error(self, name: str, exc: Exception) -> Optional[str]:
+        described = None
+        if self._describe_error_fn is not None:
+            with suppress(Exception):  # the generic message still reaches the UI
+                described = self._describe_error_fn(name, exc)
+        return described or super()._describe_error(name, exc)
 
     def _cached_paths(self, model_id: str, **kwargs):
         return (self._cached_paths_fn or _cached_model_paths)(model_id, **kwargs)
-
-    def status(self) -> dict:
-        with self._lock:
-            downloading = self._thread is not None and self._thread.is_alive()
-            model_id = self._model_id
-            snapshot = {
-                "downloading": downloading,
-                "model": model_id if downloading else None,
-                "download_id": self._download_id,
-                "completed_download_ids": list(self._completed_download_ids),
-                "error": self._error,
-                "cancelled": self._cancelled,
-                # "model" goes None once the worker stops, so record which model a cancel applied to.
-                "cancelled_model": self._model_id if self._cancelled else None,
-                "bytes_total": self._total_bytes if downloading else None,
-            }
-            captured = (
-                model_id,
-                self._hub_cache,
-                self._selected_files,
-                self._revision,
-                self._total_bytes,
-            )
-        # Outside the lock: _downloaded_bytes() stats the cache, and a cancel must not queue.
-        snapshot["bytes_done"] = self._downloaded_bytes(*captured) if downloading else None
-        return snapshot
-
-    def cancel(
-        self,
-        model_id: Optional[str] = None,
-        download_id: Optional[str] = None,
-    ) -> bool:
-        """Stop an in-flight download. False when none was running."""
-        with self._lock:
-            if self._thread is None or not self._thread.is_alive():
-                return False
-            if self._download_id in self._completed_download_ids:
-                return False
-            if download_id is not None:
-                if self._download_id != download_id:
-                    return False
-            elif model_id is not None and self._model_id != model_id:
-                return False
-            self._cancelled = True
-            process = self._process
-        if process is not None and process.poll() is None:
-            from core.inference.stt_download_worker import terminate_download
-            terminate_download(process)
-        return True
-
-    def _downloaded_bytes(
-        self,
-        model_id: Optional[str] = None,
-        hub_cache: Optional[Path] = None,
-        selected_files: Optional[tuple[_SelectedHubFile, ...]] = None,
-        revision: Optional[str] = None,
-        total: Optional[int] = None,
-    ) -> Optional[int]:
-        """Counts the two selected files; values come from status() under the lock so runs cannot
-        mix totals."""
-        try:
-            model_id = model_id or self._model_id
-            hub_cache = hub_cache if hub_cache is not None else self._hub_cache
-            selected_files = selected_files if selected_files is not None else self._selected_files
-            revision = revision if revision is not None else self._revision
-            total = total if total is not None else self._total_bytes
-            if not model_id or hub_cache is None or not selected_files:
-                return None
-            repo = self._spec(model_id).repo
-            done = sum(
-                _downloaded_file_bytes(
-                    hub_cache = hub_cache,
-                    repo = repo,
-                    filename = selected.path,
-                    size = selected.size,
-                    blob_key = selected.blob_key,
-                    revision = revision,
-                )
-                for selected in selected_files
-            )
-            return min(done, total) if total is not None else done
-        except Exception:
-            return None
 
     def start(
         self,
@@ -553,36 +454,7 @@ class _MtmdDownloadState:
         hf_token: Optional[str] = None,
     ) -> str:
         model_id = self._resolve(model_id)
-        hub_cache = _capture_stt_hub_cache()
-        with self._lock:
-            if self._thread is not None and self._thread.is_alive():
-                if self._model_id == model_id:
-                    if not self._cancelled:
-                        return str(self._download_id)
-                    raise SttModelIdError(
-                        f"'{model_id}' is still cancelling; try again in a moment."
-                    )
-                raise SttModelIdError(
-                    f"Another dictation model ('{self._model_id}') is still "
-                    "downloading; wait for it to finish."
-                )
-            self._model_id = model_id
-            self._download_id = uuid.uuid4().hex
-            self._error = None
-            self._total_bytes = None
-            self._selected_files = ()
-            self._revision = None
-            self._hub_cache = hub_cache
-            self._cancelled = False
-            self._process = None
-            thread = threading.Thread(
-                target = self._run,
-                args = (model_id, hf_token),
-                daemon = True,
-            )
-            self._thread = thread
-            thread.start()
-            return str(self._download_id)
+        return self._start(model_id, model_id, hf_token)
 
     def _run(
         self,
@@ -590,137 +462,47 @@ class _MtmdDownloadState:
         hf_token: Optional[str],
         hub_cache: Optional[Path] = None,
     ) -> None:
-        if hub_cache is None:
-            from core.inference.stt_sidecar import _active_hf_hub_cache
-            hub_cache = self._hub_cache or _active_hf_hub_cache()
+        hub_cache = self._cache_root(hub_cache)
         spec = self._spec(model_id)
-        registry = None
-        owner = None
         try:
-            from huggingface_hub import get_hf_file_metadata, hf_hub_url
-
-            selected: list[_SelectedHubFile] = []
             # A spec may pin a commit (the segmenter's variants); none, or a branch such as "main", resolves the newest.
             pinned = getattr(spec, "revision", None)
-            revision: Optional[str] = (
-                pinned if isinstance(pinned, str) and _HF_COMMIT_SHA.fullmatch(pinned) else None
-            )
-            for filename in getattr(spec, "files", None) or (spec.model_file, spec.mmproj_file):
-                try:
-                    meta = get_hf_file_metadata(
-                        hf_hub_url(spec.repo, filename, revision = revision),
-                        token = normalize_token(hf_token),
-                    )
-                except Exception as exc:
-                    fallback = getattr(spec, "fallback", None)
-                    if not fallback or not _hub_entry_missing(exc):
-                        raise
-                    # A spec whose file is not published (yet) at its revision downloads its fallback instead:
-                    # the segmenter's pre-quantized file falls back to the bf16 one.
-                    logger.info(
-                        "%s: %s is not on %s at %s (%s); downloading %s instead",
-                        self._label,
-                        filename,
-                        spec.repo,
-                        revision or "main",
-                        type(exc).__name__,
-                        fallback,
-                    )
-                    with self._lock:
-                        if self._cancelled:
-                            return
-                        self._model_id = fallback
-                    self._run(fallback, hf_token, hub_cache)
-                    return
-                if revision is None:
-                    revision = meta.commit_hash
-                    if not isinstance(revision, str) or not _HF_COMMIT_SHA.fullmatch(revision):
-                        raise RuntimeError("could not resolve an immutable mtmd revision")
-                if meta.commit_hash != revision:
-                    raise RuntimeError("could not pin both mtmd files to one revision")
-                selected.append(
-                    _SelectedHubFile(
-                        path = filename,
-                        size = max(0, int(meta.size or 0)),
-                        blob_key = meta.etag,
-                    )
+            if not isinstance(pinned, str) or not _HF_COMMIT_SHA.fullmatch(pinned):
+                pinned = None
+            filenames = getattr(spec, "files", None) or (spec.model_file, spec.mmproj_file)
+            try:
+                revision, files = self._resolve_files(spec.repo, filenames, hf_token, pinned)
+            except Exception as exc:
+                fallback = getattr(spec, "fallback", None)
+                if not fallback or not _hub_entry_missing(exc):
+                    raise
+                # A spec whose file is not published (yet) at its revision downloads its fallback instead:
+                # the segmenter's pre-quantized file falls back to the bf16 one.
+                logger.info(
+                    "%s: %s lacks a file of %s (%s); downloading %s instead",
+                    self._label,
+                    spec.repo,
+                    model_id,
+                    exc,
+                    fallback,
                 )
-            # A cancel during metadata has no child to stop; mark it so the run does not rewrite the cache.
-            with self._lock:
-                if self._cancelled:
-                    return
-            registry, owner = _claim_stt_repository(spec.repo)
-            with self._lock:
-                if self._cancelled:
-                    return
-            _prepare_stt_cache_for_http(spec.repo, hub_cache)
-            with self._lock:
-                self._total_bytes = sum(item.size for item in selected) or None
-                self._selected_files = tuple(selected)
-                self._revision = revision
-
-            from core.inference.stt_download_worker import (
-                reap_download,
-                spawn_download,
-                terminate_download,
-            )
-
-            args = ["--repo-id", spec.repo, "--revision", revision]
-            for item in selected:
-                args.extend(("--filename", item.path))
-            process = spawn_download(args, hf_token = normalize_token(hf_token), hub_cache = hub_cache)
-            with self._lock:
-                if self._cancelled:
-                    terminate_download(process)
-                self._process = process
-            stderr = reap_download(process)
-            with self._lock:
-                if self._process is process:
-                    self._process = None
-                cancelled = self._cancelled
-            if process.returncode == 0 and not cancelled:
-                if (
-                    self._cached_paths(
-                        model_id,
-                        hub_cache = hub_cache,
-                        revision = revision,
-                    )
-                    is None
-                ):
+                with self._lock:
+                    if self._cancelled:
+                        return
+                    self._model_id = fallback
+                self._run(fallback, hf_token, hub_cache)
+                return
+            with self._reserved(
+                spec.repo, hub_cache, _claim_stt_repository, _prepare_stt_cache_for_http
+            ):
+                self._download_files(spec.repo, revision, files, hf_token, hub_cache)
+                if self._cached_paths(model_id, hub_cache = hub_cache, revision = revision) is None:
                     raise RuntimeError("downloaded mtmd files are missing from the captured cache")
                 _write_revision_record(spec.repo, revision)
-                with self._lock:
-                    _remember_completed_download(
-                        self._completed_download_ids,
-                        self._download_id,
-                        cancelled = self._cancelled,
-                    )
-                return
-            with self._lock:
-                if cancelled or process.returncode < 0:
-                    self._cancelled = True
-                    return
-            detail = stderr.decode("utf-8", "replace").strip()
-            logger.warning("%s download failed for %s: %s", self._label, model_id, detail)
-            with self._lock:
-                self._error = (
-                    self._describe_error(model_id, detail)
-                    or modelscope_missing(detail)
-                    or f"Download failed for '{model_id}'."
-                )
+                self._mark_completed()
         except Exception as exc:
-            with self._lock:
-                if not self._cancelled:
-                    logger.warning("%s download failed for %s: %s", self._label, model_id, exc)
-                    self._error = (
-                        self._describe_error(model_id, exc)
-                        or modelscope_missing(exc)
-                        or f"Download failed for '{model_id}'."
-                    )
+            self._fail(model_id, exc)
         finally:
-            # Release first: it is the half that would wedge the repository.
-            if registry is not None and owner is not None:
-                registry.release_repository_owner(spec.repo, owner)
             # The memo is stale however this ended; dropping it now lets the next poll settle.
             _forget_downloaded_probe(model_id)
 

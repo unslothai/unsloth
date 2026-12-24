@@ -23,8 +23,8 @@ test("the agent's menu is edited apart from Chat's and resets to its own default
 });
 
 test("a saved order drops unknown rows, keeps removed headings out and slots in new rows", () => {
-  const saved = AGENT_MENU_ORDER.filter((id) => id !== "skills" && id !== "heading:add");
-  const order = normalizeAgentMenuOrder(["compareChat", ...saved, "library"]);
+  const saved = AGENT_MENU_ORDER.filter((id) => id !== "mcp" && id !== "heading:add");
+  const order = normalizeAgentMenuOrder(["skills", ...saved, "library"]);
   assert.deepEqual(order, AGENT_MENU_ORDER.filter((id) => id !== "heading:add"));
   assert.deepEqual(normalizeAgentMenuOrder("junk"), AGENT_MENU_ORDER);
 });

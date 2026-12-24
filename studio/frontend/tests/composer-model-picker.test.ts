@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
 
 import {
@@ -31,6 +32,7 @@ import {
   pickerWidth,
   pickerZoomOut,
   quantUpdateCachePath,
+  readBounded,
   repoSection,
   sectionsHaveRows,
   sliderLevels,
@@ -478,15 +480,155 @@ test("composer search keeps Mac-native repos, as the header picker did", () => {
   );
 });
 
-test("on-disk quant lists are re-read when the picker opens or inventory changes", () => {
+test("the list and its quants load before the picker is first opened", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
-  assert.match(picker, /\[open, inventory\.cachedGguf, loraModels\]/);
+  assert.match(picker, /scheduleIdleTask\(\(\) => setPrefetch\(true\)\)/);
   assert.match(
     picker,
-    /quantsReadAt\.current\.get\(row\.key\) !== quantsEpoch/,
+    /useChatPickerInventory\(\{ enabled: open \|\| prefetch \}\)/,
   );
+  // Compare panes mount several pickers: only the page's own reads ahead.
+  assert.match(picker, /const prefetchable = source !== null && !pane && pageActive;/);
+  // Preloaded rows must not start the per-repo Hub update check: that waits for an open.
+  assert.match(
+    picker,
+    /if \(!\(online && everOpened\)\) \{\s+return;\s+\}\s+const due = rows\.filter/,
+  );
+});
+
+test("each open refreshes a stale list", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /if \(open\) \{\s+setEverOpened\(true\);\s+void refreshInventoryIfOlderThan\(INVENTORY_FRESHNESS_WINDOW_MS\);\s+\}\s+\}, \[open, refreshInventoryIfOlderThan\]\);/,
+  );
+});
+
+test("quants are read once per refresh, reread on reopen when stale or failed, and the newest read wins", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const from = picker.indexOf("  const quantReads = useRef");
+  const end = "  }, [open, prefetch, rows, cachedRefresh, loraModels]);";
+  const to = picker.indexOf(end, from);
+  assert.ok(from > 0 && to > from);
+  const render = new Function(
+    "scope",
+    `with (scope) {${stripTypeScriptTypes(picker.slice(from, to + end.length))}}`,
+  );
+
+  const requested: string[][] = [];
+  let shown = new Map<string, string[]>();
+  let answer: string[] | null = ["Q4"];
+  let landStalled = (_quants: string[]) => {};
+  let failStalled = () => {};
+  const refs: { current: unknown }[] = [];
+  const seen: unknown[][] = [];
+  const loraModels: unknown[] = [];
+  const rows = [
+    { key: "export", kind: "localGguf" },
+    { key: "repo", kind: "gguf" },
+  ];
+  let cachedRefresh: number | null = 1;
+  const show = async (open: boolean) => {
+    let ref = 0;
+    let effect = 0;
+    render({
+      open,
+      prefetch: false,
+      rows,
+      cachedRefresh,
+      loraModels,
+      INVENTORY_FRESHNESS_WINDOW_MS: 30_000,
+      QUANT_READ_CHUNK: 64,
+      QUANT_READ_WORKERS: 6,
+      useRef: (initial: unknown) => {
+        refs[ref] ??= { current: initial };
+        return refs[ref++];
+      },
+      useEffect: (run: () => void, deps: unknown[]) => {
+        const at = effect++;
+        if (!seen[at] || deps.some((dep, i) => dep !== seen[at][i])) {
+          seen[at] = deps;
+          run();
+        }
+      },
+      quantTarget: (r: { key: string }) => ({ id: r.key, localPath: null }),
+      listLocalGgufVariants: async (targets: { id: string }[]) => {
+        if (targets.length > 0) {
+          requested.push(targets.map(({ id }) => id));
+        }
+        return targets.map(() => answer);
+      },
+      parseQuants: (_target: unknown, quants: string[]) => ({
+        quants,
+        partials: [],
+      }),
+      rowQuants: () =>
+        new Promise((resolve, reject) => {
+          landStalled = (quants) => resolve({ quants, partials: [] });
+          failStalled = () => reject(new Error("unreadable"));
+        }),
+      readBounded,
+      useHfTokenStore: { getState: () => ({ token: "" }) },
+      setDiskQuants: (
+        update: (prev: Map<string, string[]>) => Map<string, string[]>,
+      ) => {
+        shown = update(shown);
+      },
+      setDevicePartials: () => undefined,
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+
+  await show(true);
+  await show(false);
+  t.mock.timers.tick(10_000);
+  await show(true);
+  await show(false);
+  assert.deepEqual(requested, [["export", "repo"]]);
+  t.mock.timers.tick(30_000);
+  await show(true);
+  assert.deepEqual(requested, [["export", "repo"], ["export"]]);
+
+  // A read still stalled when the next one answers must not land over it.
+  await show(false);
+  t.mock.timers.tick(30_000);
+  answer = null;
+  await show(true);
+  await show(false);
+  t.mock.timers.tick(30_000);
+  answer = ["Q8"];
+  await show(true);
+  assert.deepEqual(shown.get("export"), ["Q8"]);
+  landStalled(["Q4"]);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(shown.get("export"), ["Q8"]);
+
+  // A failed read keeps the quants shown and is due on the next open, however soon.
+  await show(false);
+  t.mock.timers.tick(30_000);
+  answer = null;
+  await show(true);
+  failStalled();
+  await show(false);
+  assert.deepEqual(shown.get("export"), ["Q8"]);
+  answer = ["Q6"];
+  await show(true);
+  assert.deepEqual(shown.get("export"), ["Q6"]);
+
+  // A download or delete clears the refresh time until the rescan lands: one read, not two.
+  requested.length = 0;
+  cachedRefresh = null;
+  await show(true);
+  cachedRefresh = 2;
+  await show(true);
+  assert.deepEqual(requested, [["repo"]]);
 });
 
 test("resident rows key, pick and eject by their serving checkpoint", () => {
@@ -1386,7 +1528,7 @@ test("a resident with no row of its own: a standalone GGUF keys Run settings by 
   assert.match(picker, /isGguf: row\.format !== "mlx" && Boolean\(row\.loadedQuant\)/);
 });
 
-test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", async () => {
+test("an empty Connected tab offers Add provider, ChatGPT and Anthropic", async () => {
   const { newConnectionRequest, newConnectionRequestType } = await import(
     "../src/features/chat/external-providers.ts"
   );
@@ -1419,7 +1561,7 @@ test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", asyn
     picker,
     /label: t\("composerModelPicker\.empty\.addConnection"\),\s*primary: true,\s*row: 0,\s*run: \(\) => connectFrom\(\)/,
   );
-  assert.equal(enText("composerModelPicker.empty.addConnection"), "Add connection");
+  assert.equal(enText("composerModelPicker.empty.addConnection"), "Add provider");
   // Beside it, for owners: the Agents settings that connect coding agents to a local model.
   assert.match(
     picker,

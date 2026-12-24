@@ -26,7 +26,6 @@ import {
   type SkillRecord,
   listMcpServers,
   setSkillEnabled,
-  useMcpServersDialogStore,
   useSkillsCatalog,
 } from "@/features/chat";
 import {
@@ -34,7 +33,7 @@ import {
   ConnectorLogo,
   listConnectorCatalog,
   menuConnectors,
-  useConnectorsDeepLink,
+  openAppsPage,
 } from "@/features/connectors";
 import {
   SettingsSection as StudioSettingsSection,
@@ -59,22 +58,17 @@ const SOURCE_KEYS: Record<SkillRecord["source"], TranslationKey> = {
   agents: "skills.sourceAgents",
   claude: "skills.sourceClaude",
   bundled: "skills.sourceBundled",
+  project: "browser.surfaces.filesProject",
 };
-
-function openApps(serverId?: string): void {
-  if (serverId) useConnectorsDeepLink.setState({ serverId, signIn: false });
-  useSettingsDialogStore.getState().openDialog("connectors");
-}
 
 function useServers() {
   const [servers, setServers] = useState<McpServerConfig[] | null>(null);
   const [catalog, setCatalog] = useState<ConnectorEntry[]>([]);
   const [failed, setFailed] = useState(false);
-  const mcpOpen = useMcpServersDialogStore((state) => state.open);
   const inDialog = useLibraryHost() !== null;
   const settingsOpen = useSettingsDialogStore((state) => state.open) && !inDialog;
   useEffect(() => {
-    if (mcpOpen || settingsOpen) return;
+    if (settingsOpen) return;
     listMcpServers().then(
       (next) => {
         setServers(next);
@@ -82,7 +76,7 @@ function useServers() {
       },
       () => setFailed(true),
     );
-  }, [mcpOpen, settingsOpen]);
+  }, [settingsOpen]);
   useEffect(() => {
     listConnectorCatalog().then(setCatalog, () => setCatalog([]));
   }, []);
@@ -303,8 +297,8 @@ function SkillRow({
         dim={dim}
         onOpen={() => {
           const skillKey = `${skill.source}:${skill.name}`;
-          if (host) host.openSkills(skillKey);
-          else useClawStore.setState({ skillsOpen: true, skillKey });
+          if (host) host.openSkill(skillKey);
+          else useClawStore.setState({ skillKey });
         }}
       >
         <span className="shrink-0 text-xs text-muted-foreground max-sm:hidden">
@@ -364,12 +358,11 @@ export function LibrarySection({
     apps: apps.length,
     mcp: mcp.length,
   };
-  const openMcp = () => (host ? openApps() : useMcpServersDialogStore.getState().setOpen(true));
   const add: Record<ClawLibraryTab, (() => void) | null> = {
     memory: null,
-    skills: () => (host ? host.openSkills() : useClawStore.setState({ skillsOpen: true })),
-    apps: () => openApps(),
-    mcp: openMcp,
+    skills: () => openAppsPage({ tab: "skills" }),
+    apps: () => openAppsPage(),
+    mcp: () => openAppsPage({ tab: "servers" }),
   };
   const has = (...words: string[]) =>
     words.some((word) =>
@@ -418,15 +411,7 @@ export function LibrarySection({
         {...row}
         settings={settings}
         save={save}
-        onManage={
-          tab === "apps" || host
-            ? () => openApps(row.server.id)
-            : () =>
-                useMcpServersDialogStore.setState({
-                  open: true,
-                  editId: row.server.id,
-                })
-        }
+        onManage={() => openAppsPage({ serverId: row.server.id, signIn: false })}
       />
     ));
   }

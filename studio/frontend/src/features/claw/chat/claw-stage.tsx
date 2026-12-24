@@ -16,7 +16,8 @@ import { TraceExpandedContext } from "@/components/assistant-ui/trace-expanded";
 import { Spinner } from "@/components/ui/spinner";
 import { useIsAccountOwner } from "@/features/auth";
 import { useBrowserPanelAvailable } from "@/features/browser";
-import { ChatSkillsDialog, syncShownThreadScroll } from "@/features/chat";
+import { syncShownThreadScroll } from "@/features/chat";
+import { SkillDialog } from "../settings/skill-dialog";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ClawBrowserHost } from "../browser/claw-browser-host";
@@ -51,7 +52,6 @@ export function ClawStage({
   const { pane } = useClawView();
   useSummaryPopup(pane);
   const { shown: summaryShown, popup, toggle: toggleSummary } = useTogglePanel();
-  const skillsOpen = useClawStore((state) => state.skillsOpen);
   const skillKey = useClawStore((state) => state.skillKey);
   const panelAvailable = useBrowserPanelAvailable();
   useEffect(() => (threadId ? showClawThread(threadId) : undefined), [threadId]);
@@ -120,13 +120,7 @@ export function ClawStage({
         </div>
       </div>
       {summaryShown && status !== null ? <ClawSidePanel /> : null}
-      {skillsOpen ? (
-        <ChatSkillsDialog
-          open={true}
-          startSkill={skillKey}
-          onOpenChange={(open) => useClawStore.setState({ skillsOpen: open, skillKey: null })}
-        />
-      ) : null}
+      <SkillDialog skill={skillKey} onClose={() => useClawStore.setState({ skillKey: null })} />
       </div>
     </TraceExpandedContext.Provider>
     </ClawThreadContext.Provider>

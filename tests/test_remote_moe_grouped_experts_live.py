@@ -192,7 +192,8 @@ def test_a_wrapped_or_scripted_expert_keeps_the_loop(monkeypatch):
     assert type(block.experts[1].gate_proj) is nn.Linear
     assert rms._grouped_experts(block) is None
 
-    # A ScriptModule's _modules is not a dict.
-    block = _TinyMoE(num_experts = 4)
-    block.experts[1] = torch.jit.script(nn.Sequential(block.experts[1].gate_proj))
-    assert rms._grouped_experts(block) is None
+    # A ScriptModule's _modules is not a dict. torch 2.16 has none (Unsloth restores only the decorator).
+    if hasattr(torch.jit, "trace"):
+        block = _TinyMoE(num_experts = 4)
+        block.experts[1] = torch.jit.script(nn.Sequential(block.experts[1].gate_proj))
+        assert rms._grouped_experts(block) is None
