@@ -1,14 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Ulysses context parallel on low precision and packed bases, through SFTTrainer on two gloo CPU ranks.
+"""Ulysses context parallel on low precision and packed bases, through SFTTrainer on gloo CPU ranks.
 
-Ulysses moves activations between ranks and leaves every rank its whole Linear layers, so a frozen base in fp8,
-packed MXFP4 / NVFP4 or packed GGUF blocks runs unchanged on each rank's share of the tokens. Formats whose
-activation scale belongs to one token (or that quantize no activation) must match one process; formats with one
-activation scale per tensor (fp8 on GPUs without per-row scales, torchao's float8 training) quantize each rank's
-tokens with their own scale, as DDP does with its rows, so there the distance to the 16-bit run is what must not
-grow."""
+Formats with one activation scale per token (or none) must match one process. Formats with one scale per tensor
+scale each rank's tokens on their own, as DDP does, so there the distance to the 16-bit run must not grow."""
 
 import multiprocessing
 import os
@@ -50,8 +46,7 @@ def convert_base(model, base):
         from test_gguf_packed_lora import _blocks, ref
         from unsloth.models import gguf_packed as gp
 
-        # Scales that give weights of an ordinary size: with larger ones the attention saturates and rounding alone
-        # (1e-7 on every layer's output) moves the first gradients by 0.5%.
+        # Larger scales saturate the attention, and rounding alone then moves the first gradients by 0.5%.
         kind, scale = {"gguf_q4k": ("Q4_K", 1e-5), "gguf_q8": ("Q8_0", 1e-3)}[base]
         gp.patch_peft_for_gguf_packed_linears()
         for i, (parent, name, child) in enumerate(_decoder_linears(model)):
@@ -112,14 +107,19 @@ def _tensor_mm(a, b, scale_a, scale_b, out_dtype, fast_accum):
     return ((a.float() * scale_a) @ (b.float() * scale_b)).to(out_dtype)
 
 
-def _pair(base, **kwargs):
-    kwargs = dict(bs = 2, arch = "llama_wide", base = base, fp32 = True, **kwargs)
-    (one,) = _spawn("train", 1, **kwargs)
+def _pair(
+    base,
+    dp = 1,
+    **kwargs,
+):
+    kwargs = dict(arch = "llama_wide", base = base, fp32 = True, **kwargs)
+    (one,) = _spawn("train", 1, bs = 2 * dp, **kwargs)
     assert "error" not in one, (base, one.get("error"), one.get("trace"))
-    two = _spawn("train", 2, cp = 2, **kwargs)
+    two = _spawn("train", 2 * dp, bs = 2, cp = 2, **kwargs)
     for rank, res in enumerate(two):
         assert "error" not in res, (base, rank, res.get("error"), res.get("trace"))
-        assert res["cp_group"] == [0, 1] and res["seen_lengths"] == [8], (base, rank)
+        group = [rank - rank % 2, rank - rank % 2 + 1]
+        assert res["cp_group"] == group and res["seen_lengths"] == [8], (base, rank)
         assert (
             res["ulysses_calls"] > 0
             and res["base_calls"]["layers"] == one["base_calls"]["layers"] == 14
@@ -142,13 +142,13 @@ def test_packed_bases_match_one_process(base):
         _close(res, one, state_atol = 1e-5, what = (base, rank))
 
 
-def test_fp8_lora_with_per_token_scales_matches_one_process():
-    one, two = _pair("fp8_lora_row", dtype = "bfloat16")
+@pytest.mark.parametrize("dp", [1, 2])
+def test_fp8_lora_with_per_token_scales_matches_one_process(dp):
+    one, two = _pair("fp8_lora_row", dp = dp, dtype = "bfloat16")
     for rank, res in enumerate(two):
         assert res["base_calls"]["fwd"] > 0 and res["base_calls"]["dgrad"] > 0, res["base_calls"]
         assert not res["base_calls"]["fwd_16bit"] and not res["base_calls"]["dgrad_16bit"]
-        # fp8 codes of bfloat16 activations: rounding alone (1e-7 on every layer's output) moves the first
-        # gradients by 2%, and which CPU runs the test decides it. A lost share of the tokens moves them by half.
+        # Rounding alone moves the first gradients by 2%, depending on the CPU; a lost share of tokens, by half.
         assert res["losses"][0] == pytest.approx(one["losses"][0], rel = 1e-5), rank
         assert res["losses"][1] == pytest.approx(one["losses"][1], rel = 5e-3), rank
         assert _distance(res, one) < 5e-2, (rank, _distance(res, one))
