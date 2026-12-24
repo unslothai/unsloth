@@ -4051,7 +4051,11 @@ async def _drain_video_queue() -> None:
 def _ensure_video_drainer() -> None:
     global _video_drainer
     if _video_drainer is None or _video_drainer.done():
-        _video_drainer = asyncio.get_running_loop().create_task(_drain_video_queue())
+        from utils.multi_model_settings import saved_multi_model_mode
+
+        # The task copies this context and then serves every account's clips.
+        with saved_multi_model_mode():
+            _video_drainer = asyncio.get_running_loop().create_task(_drain_video_queue())
 
 
 @openai_router.get("/videos", response_model = VideoJobListResponse)

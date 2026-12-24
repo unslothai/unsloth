@@ -427,18 +427,22 @@ async def _take_chat_seat(swap: _Swap) -> Optional[str]:
 
 async def _leave_chat_seat(name: str) -> None:
     """Unloads ``name`` from the chat seat once no other chat generates on it; a model another request
-    switched in since stays. Not the chat unload, which would wait on this chat's own request."""
+    switched in since stays, as do models loaded beside it. Not the chat unload, which would wait on
+    this chat's own request."""
+    from core.inference import model_slots
     from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
-    from core.scheduled_tasks.scheduler import _model_is_loaded
+    from core.scheduled_tasks.scheduler import _primary_serves
     from state import active_generations
 
     end = time.monotonic() + _RESTORE_WAIT_S
     while time.monotonic() < end:
         async with model_load_gate(), inference_lifecycle_gate():
-            if not _model_is_loaded(name):
+            if not model_slots.in_slot(None, lambda: _primary_serves(name)):
                 return
-            if active_generations.count() <= 1:
-                await asyncio.to_thread(_evict_chat_model)
+            if active_generations.count(None, model_slots.all_generations()) <= 1:
+                await asyncio.to_thread(
+                    _unload_primary_only if model_slots.slots else _evict_chat_model
+                )
                 return
         await asyncio.sleep(_POLL_S)
 
@@ -697,12 +701,15 @@ async def _render_video(arguments, prompt, name, abort, deadline, workdir) -> st
 
 async def _put_back(swap: _Swap, subject: str) -> str:
     from core.inference.llama_keepwarm import loaded_identity
+    from utils.multi_model_settings import saved_multi_model_mode
 
     if swap.loaded_media and not await _release_media(swap, subject):
         if swap.chat_identity in (None, loaded_identity()):
             return ""
         return ERR_RESTORE.format(detail = f"another {swap.kind} job is still running")
-    failure = await _restore_chat(swap, subject)
+    # Under this call's "off" the reload would unload models kept beside chat since.
+    with saved_multi_model_mode():
+        failure = await _restore_chat(swap, subject)
     return ERR_RESTORE.format(detail = failure) if failure else ""
 
 
@@ -855,6 +862,14 @@ def _evict_chat_model() -> None:
 
     gpu_arbiter._evict_chat()
     gpu_arbiter.release(gpu_arbiter.CHAT)
+
+
+def _unload_primary_only() -> None:
+    from core.inference import model_slots
+    from routes.inference import _unload_primary, release_chat_gpu_claim
+
+    model_slots.in_slot(None, _unload_primary)
+    release_chat_gpu_claim()
 
 
 async def _unload_llm(name: str, subject: str) -> None:

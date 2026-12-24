@@ -172,3 +172,26 @@ def test_an_unreadable_setting_keeps_the_last_mode_read(monkeypatch):
     monkeypatch.setattr(mms, "_cache", (-1e9, "always"))
     assert mms.get_multi_model_mode() == "always"
     mms.invalidate_multi_model_cache()
+
+
+def test_the_shared_video_worker_does_not_inherit_a_requests_mode(monkeypatch):
+    import asyncio
+
+    from routes import video as video_routes
+    from utils import multi_model_settings as settings
+
+    seen = []
+
+    async def drain():
+        seen.append(settings._override.get())
+
+    async def scenario():
+        with settings.multi_model_mode_for_request("off"):
+            video_routes._ensure_video_drainer()
+            assert settings._override.get() == "off"
+        await video_routes._video_drainer
+
+    monkeypatch.setattr(video_routes, "_video_drainer", None)
+    monkeypatch.setattr(video_routes, "_drain_video_queue", drain)
+    asyncio.run(scenario())
+    assert seen == [None]

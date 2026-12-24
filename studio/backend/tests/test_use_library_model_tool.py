@@ -745,6 +745,7 @@ def llm(world, monkeypatch):
     monkeypatch.setattr(tool, "_unload_llm", unload)
     monkeypatch.setattr(tool, "_evict_chat_model", evict)
     monkeypatch.setattr(scheduler, "_model_is_loaded", lambda name: name in state.loaded)
+    monkeypatch.setattr(scheduler, "_primary_serves", lambda name: name in state.loaded)
     monkeypatch.setattr(multi_model_settings, "_read_mode", lambda: state.setting)
     multi_model_settings.invalidate_multi_model_cache()
     yield state
@@ -1431,7 +1432,7 @@ def test_a_chat_that_starts_while_the_swap_waits_on_the_gates_is_not_cut_off(
     from state import active_generations
 
     active = {"n": 1}
-    monkeypatch.setattr(active_generations, "count", lambda: active["n"])
+    monkeypatch.setattr(active_generations, "count", lambda *a: active["n"])
     out = {}
     args = {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"}
     with llama_keepwarm._lifecycle_lock:
@@ -1449,7 +1450,7 @@ def test_a_chat_using_the_swapped_in_llm_finishes_before_it_is_unloaded(world, l
     from state import active_generations
 
     active = {"n": 1}
-    monkeypatch.setattr(active_generations, "count", lambda: active["n"])
+    monkeypatch.setattr(active_generations, "count", lambda *a: active["n"])
     complete = tool._complete_llm
 
     async def joined(name, prompt, subject):
@@ -1468,7 +1469,7 @@ def test_an_image_load_checks_again_under_the_switch_gates(world, monkeypatch):
     from state import active_generations
 
     active = {"n": 1}
-    monkeypatch.setattr(active_generations, "count", lambda: active["n"])
+    monkeypatch.setattr(active_generations, "count", lambda *a: active["n"])
     load = tool._load_media
 
     async def chat_started(
@@ -1693,3 +1694,40 @@ def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
     # Each call loads, transcribes and unloads before the next one starts, so neither leaves it resident.
     assert events == ["start", "end", "unload", "start", "end", "unload"]
     assert resident == {}
+
+
+def test_the_put_back_reloads_chat_under_the_saved_multi_model_mode(world, monkeypatch):
+    from utils import multi_model_settings
+
+    seen = []
+
+    async def restore_chat(swap, subject):
+        seen.append(multi_model_settings.get_multi_model_mode())
+
+    monkeypatch.setattr(multi_model_settings, "_read_mode", lambda: "fit")
+    multi_model_settings.invalidate_multi_model_cache()
+    monkeypatch.setattr(tool, "_restore_chat", restore_chat)
+    try:
+        _call(world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"})
+    finally:
+        multi_model_settings.invalidate_multi_model_cache()
+    assert seen == ["fit"]
+
+
+@pytest.mark.parametrize("in_primary", [True, False])
+def test_leaving_the_chat_seat_keeps_models_loaded_beside_it(monkeypatch, in_primary):
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+    from core.scheduled_tasks import scheduler
+
+    calls = []
+    extra = SimpleNamespace(generations = {threading.Event()}, account = "bob", last_used = 0.0)
+    monkeypatch.setattr(model_slots, "slots", [extra])
+    monkeypatch.setattr(
+        scheduler, "_primary_serves", lambda name: in_primary or routed_slot.get() is extra
+    )
+    monkeypatch.setattr(tool, "_evict_chat_model", lambda: calls.append("evict all"))
+    monkeypatch.setattr(inference, "_unload_primary", lambda: calls.append("primary"))
+    monkeypatch.setattr(inference, "release_chat_gpu_claim", lambda: calls.append("claim"))
+    asyncio.run(tool._leave_chat_seat("org/other-llm"))
+    assert calls == (["primary", "claim"] if in_primary else [])

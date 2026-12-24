@@ -89,6 +89,16 @@ def multi_model_mode_for_request(mode: Optional[str]) -> Iterator[None]:
         _override.reset(token)
 
 
+@contextlib.contextmanager
+def saved_multi_model_mode() -> Iterator[None]:
+    """Drops a request's own mode, for work that outlives it or serves other requests."""
+    token = _override.set(None)
+    try:
+        yield
+    finally:
+        _override.reset(token)
+
+
 def get_multi_model_enabled() -> bool:
     return get_multi_model_mode() != "off"
 
