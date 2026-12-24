@@ -144,3 +144,66 @@ def test_every_kind_of_card_is_asked(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", cards.__getitem__)
     off._load_compiler()
     assert asked == [89, 120]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_refused_helper_keeps_triton_for_training(monkeypatch, known):
+    pytest.importorskip("triton")
+    from triton.runtime import build
+
+    from unsloth import _triton_ctypes_helper as helper
+    from unsloth import torch_native_fallback as fallback
+
+    amd = torch.version.cuda is None and getattr(torch.version, "hip", None) is not None
+    driver = importlib.import_module(f"triton.backends.{'amd' if amd else 'nvidia'}.driver")
+    utils = driver.HIPUtils if amd else driver.CudaUtils
+    now, warned = [0.0], []
+
+    def refuse(name, path):
+        error = ImportError(f"DLL load failed while importing {name}: {TEXT}.")
+
+        def again():
+            raise ImportError(str(error))
+
+        refused._try_again(again, error, name, path)
+
+    monkeypatch.setattr(
+        build, "_compile_so", lambda *a, **k: refuse("cuda_utils", __file__), raising = False
+    )
+    if hasattr(driver, "library_dirs"):
+        monkeypatch.setattr(driver, "library_dirs", lambda: [])
+    if amd:
+        monkeypatch.setattr(driver, "_get_path_to_hip_runtime_dylib", lambda: None)
+    for name in ("compile_module_from_file", "compile_module_from_src"):
+        if hasattr(driver, name):  # put back after the test
+            monkeypatch.setattr(driver, name, getattr(driver, name))
+    if not known:
+        monkeypatch.setattr(helper, "install", lambda name: False)
+    runtime = types.ModuleType("triton.runtime")
+
+    class Driver:
+        @property
+        def active(self):
+            return object.__new__(utils).__init__()
+
+    runtime.driver = Driver()
+    monkeypatch.setitem(sys.modules, "triton.runtime", runtime)
+    clock = types.SimpleNamespace(
+        monotonic = lambda: now[0], time = lambda: 0.0, sleep = lambda s: now.__setitem__(0, now[0] + s)
+    )
+    monkeypatch.setattr(refused, "time", clock)
+    monkeypatch.setattr(refused, "_spent", 0.0)
+    monkeypatch.setattr(refused, "_still_refused", [])
+    monkeypatch.setitem(fallback._DRIVER, "ready", None)
+    monkeypatch.setitem(
+        fallback._DRIVER,
+        "log",
+        types.SimpleNamespace(warning = lambda *a: warned.append(a[0] % a[1:])),
+    )
+    monkeypatch.setattr(off, "sys", types.SimpleNamespace(platform = "win32", modules = sys.modules))
+    off._go_around_refused_helper()
+    assert off._driver_ready() is known
+    if known:
+        assert now[0] == 0 and warned == []
+    else:
+        assert len(warned) == 1 and "Smart App Control blocked" in warned[0]

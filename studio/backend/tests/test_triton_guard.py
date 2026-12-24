@@ -378,13 +378,8 @@ unsloth.__spec__ = importlib.util.spec_from_file_location("unsloth", os.path.joi
 sys.modules["unsloth"] = unsloth
 waited = []
 refusals.time = types.SimpleNamespace(time = time.time, monotonic = lambda: sum(waited), sleep = waited.append)
-logging.getLogger("core._triton_guard").setLevel(logging.INFO)
-infos = []
-class KeepInfo(logging.Handler):
-    def emit(self, record):
-        infos.append(record.getMessage())
-logging.getLogger("core._triton_guard").addHandler(KeepInfo())
-guard.logger.setLevel(logging.INFO)
+said = []
+refusals._say = said.append
 def refused():
     error = OSError(22, refusals._REFUSED_ENGLISH)
     error.winerror = 4551
@@ -417,7 +412,7 @@ _REFUSED_END = """
 sys.modules["triton.backends"], sys.modules["triton.backends.nvidia"] = backends, nvidia
 on = guard.ensure_triton_builds()
 guard.ensure_triton_builds()
-out(on = on, builds = len(builds), waited = sum(waited), records = records, infos = infos, asked = asked,
+out(on = on, builds = len(builds), waited = sum(waited), records = records, said = said, asked = asked,
     reason = guard.triton_off_reason(), triton = sys.modules["triton"] is not None)
 """
 
@@ -441,9 +436,7 @@ def test_a_refused_helper_is_replaced_by_python_without_waiting(tmp_path):
         tmp_path,
         """
         installed = []
-        helper = types.ModuleType("_unsloth_triton_ctypes_helper")
-        helper.install = lambda name: installed.append(name) or True
-        sys.modules[helper.__name__] = helper
+        guard._helper().install = lambda name: installed.append(name) or True
         def build():
             if not installed:
                 refused_library("cuda_utils")
@@ -452,16 +445,14 @@ def test_a_refused_helper_is_replaced_by_python_without_waiting(tmp_path):
     )
     assert (got["on"], got["triton"], got["reason"]) == (True, True, None)
     assert got["builds"] == 2 and got["waited"] == 0
-    assert got["records"] == [] and len(got["infos"]) == 1
+    assert got["records"] == [] and len(got["said"]) == 2 and "without that file" in got["said"][1]
 
 
 def test_a_refused_helper_without_a_replacement_waits_once_and_names_the_reason(tmp_path):
     got = _refused(
         tmp_path,
         """
-        helper = types.ModuleType("_unsloth_triton_ctypes_helper")
-        helper.install = lambda name: False
-        sys.modules[helper.__name__] = helper
+        guard._helper().install = lambda name: False
         guard._repaired_on_windows = lambda: out(repaired = True) or sys.exit("built a third time")
         def build():
             refused_library("cuda_utils")

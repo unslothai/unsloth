@@ -135,26 +135,11 @@ def was_refused(exc: BaseException) -> bool:
     return refusals is not None and refusals.came_from_refusal(exc)
 
 
-@contextlib.contextmanager
-def _without_waiting(refusals):
-    """A refused file is asked for once more, but not for up to 30 seconds."""
-    names = ("COMPILED_HERE", "WAIT_FOR")
-    before = {name: getattr(refusals, name) for name in names}
-    vars(refusals).update(dict.fromkeys(names, frozenset()))
-    try:
-        yield
-    finally:
-        vars(refusals).update(before)
-
-
-def _start_from_python() -> bool:
-    """Triton takes its helper from unsloth/_triton_ctypes_helper.py instead of a library Windows has to allow."""
-    import torch  # noqa: PLC0415
-
+def _helper():
+    """unsloth/_triton_ctypes_helper.py, loaded by its path: importing unsloth would load much more. None if absent."""
     name = "_unsloth_triton_ctypes_helper"
-    try:
-        module = sys.modules.get(name)
-        spec = None if module is not None else importlib.util.find_spec("unsloth")
+    if sys.modules.get(name) is None:
+        spec = importlib.util.find_spec("unsloth")
         for folder in list(spec.submodule_search_locations or []) if spec else []:
             path = os.path.join(folder, "_triton_ctypes_helper.py")
             if os.path.isfile(path):
@@ -162,36 +147,17 @@ def _start_from_python() -> bool:
                 module = importlib.util.module_from_spec(file_spec)
                 file_spec.loader.exec_module(module)
                 sys.modules[name] = module
-        if module is None or not module.install(
-            "hip_utils" if getattr(torch.version, "hip", None) else "cuda_utils"
-        ):
-            return False
-        _build_driver()
-        return True
-    except Exception as exc:  # noqa: BLE001 - Triton then goes off, as without this file
-        if _is_out_of_memory(exc):
-            raise
-        logger.debug("Triton's helper could not run from Python", exc_info = True)
-        return False
+                break
+    return sys.modules.get(name)
 
 
-def _build_driver_or_go_around(log: logging.Logger) -> None:
-    """``_build_driver``; when Windows refuses the library it built, the helper that is no library."""
+def _start_driver() -> None:
     refusals = _refusals()
-    if refusals is None:
-        return _build_driver()
-    try:
-        with _without_waiting(refusals):
-            return _build_driver()
-    except Exception as exc:  # noqa: BLE001
-        if not refusals.came_from_refusal(exc):
-            raise
-    if _start_from_python():
-        log.info(
-            "Triton's kernels start without the library Windows refused: same pictures, same kernels."
-        )
-        return None
-    return _build_driver()
+    helper = None if refusals is None else _helper()
+    if helper is None:
+        _build_driver()
+    else:
+        helper.start_driver(refusals, _build_driver)
 
 
 def _load_kernel_compiler() -> None:
@@ -248,7 +214,8 @@ def _kernel_compiler_refused() -> BaseException | None:
             )
 
     try:
-        with _without_waiting(refusals) if known else contextlib.nullcontext():
+        helper = _helper() if known else None
+        with contextlib.nullcontext() if helper is None else helper.without_waiting(refusals):
             load()
     except Exception as exc:  # noqa: BLE001 - any other error is left to the first kernel
         if not refusals.came_from_refusal(exc):
@@ -375,7 +342,7 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             # gcc or clang, else the installer's user-level zig cc: this process never set that one up.
             ensure_linux_c_compiler(log, warn = False)
         try:
-            _build_driver_or_go_around(log)
+            _start_driver()
             refused = _kernel_compiler_refused()
             if refused is not None:
                 _go_without(refused, log)

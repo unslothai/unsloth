@@ -7,6 +7,7 @@ Triton compiles that helper on this PC, so it is a new unsigned library that Sma
 it no kernel starts. Nothing is built here: the card's own driver library, which torch has loaded already, is called.
 Standard library only: Studio loads this file by path."""
 
+import contextlib
 import ctypes
 import importlib
 import os
@@ -694,3 +695,40 @@ def install(name):
         setattr(driver, compiler, compile_or_take)
         installed = True
     return installed
+
+
+@contextlib.contextmanager
+def without_waiting(refusals):
+    """``refusals`` (_windows_refused_libraries.py) asks for a refused file once more, but not for up to 30 seconds."""
+    names = ("COMPILED_HERE", "WAIT_FOR")
+    before = {name: getattr(refusals, name) for name in names}
+    vars(refusals).update(dict.fromkeys(names, frozenset()))
+    try:
+        yield
+    finally:
+        vars(refusals).update(before)
+
+
+def _active_driver():
+    from triton.runtime import driver
+    return driver.active
+
+
+def start_driver(refusals, build = _active_driver):
+    """Create Triton's driver. True: Windows refused the library Triton compiled, and this file does its work.
+
+    Raises what Triton raises. A Triton this file does not know gets the usual waiting time for its library."""
+    try:
+        with without_waiting(refusals):
+            build()
+        return False
+    except Exception as error:
+        if not refusals.came_from_refusal(error):
+            raise
+    import torch
+
+    replaced = install("hip_utils" if getattr(torch.version, "hip", None) else "cuda_utils")
+    build()
+    if replaced:
+        refusals._say("Triton's kernels run without that file, at the same speed.")
+    return replaced

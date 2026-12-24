@@ -16,6 +16,8 @@ import sysconfig
 
 import torch
 
+from . import _windows_refused_libraries
+from ._triton_ctypes_helper import start_driver
 from ._windows_refused_libraries import _try_again, came_from_refusal, is_refusal
 from .torch_native_fallback import _DRIVER, _driver_ready, logger
 
@@ -105,6 +107,15 @@ def _compiler_refused():
     return None
 
 
+def _go_around_refused_helper():
+    """Triton stays on when Windows refuses only the library Triton compiles here."""
+    if sys.platform == "win32" and _DRIVER["ready"] is None:
+        try:
+            start_driver(_windows_refused_libraries)
+        except Exception:
+            pass  # _driver_ready asks again and reports it
+
+
 def _say_refused(error):
     logger.warning(
         "Unsloth: Triton cannot load, so PyTorch's standard kernels are used instead (same maths, slower, also "
@@ -129,6 +140,7 @@ def switch_off():
     else:
         if _libcuda_is_linked_later():
             return False
+        _go_around_refused_helper()
         if _driver_ready():
             error = _compiler_refused()
             if error is None:
