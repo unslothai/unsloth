@@ -9009,7 +9009,7 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
     sent = payloads[-1]["messages"]
     assert str(sent[-1]["content"]).endswith(partial[-200:])
     document = next(m["content"] for m in sent if m.get("name") == "search_knowledge_base")
-    if room in ("whole", "auto_compact", "too_long"):
+    if room in ("whole", "auto_compact"):
         assert lines[0] in document and lines[-1] in document
     else:
         assert document == '<chunk id="3" source="orders.csv">\n' + hit["text"] + "\n</chunk>"
