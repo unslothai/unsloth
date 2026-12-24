@@ -17,8 +17,18 @@ test("the sidebar links to the picker's Run settings instead of embedding them",
   // Same target and reload path the embedded page used, so saved settings keep their keys.
   assert.match(
     page,
-    /handOffRunSettings\(residentRunSettingsTarget, handleReloadActiveModel, \{\s*isDiffusion: activeModelIsDiffusion,/,
+    /handOffRunSettings\(\s*residentRunSettingsTarget,\s*\(config\) => handleReloadActiveModel\(config, resident\),\s*\{ isDiffusion: activeModelIsDiffusion \},/,
   );
+  // The load id and path token are read on open, or a model loaded meanwhile reloads under this one's name.
+  assert.match(
+    page,
+    /const editResidentRunSettings = useCallback\(\(\) => \{\s*if \(residentRunSettingsTarget\) \{\s*const resident = useChatRuntimeStore\.getState\(\);/,
+  );
+  const reload = page.slice(
+    page.indexOf("const handleReloadActiveModel = useCallback("),
+    page.indexOf("const handleLoadFailedModel = useCallback("),
+  );
+  assert.doesNotMatch(reload, /useChatRuntimeStore\.getState\(\)/);
   // A failed load keeps its diffusion flag and the legacy-keyed settings the embedded page seeded.
   assert.match(
     page,

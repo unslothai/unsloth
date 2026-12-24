@@ -5000,13 +5000,20 @@ export function ChatPage({
   }, [active, chatModelRequest, handleCheckpointChange, search.new, settingsHydrated]);
 
   const handleReloadActiveModel = useCallback(
-    (config: PerModelConfig) => {
+    (
+      config: PerModelConfig,
+      // Read when the picker opened: the resident model can change before Reload is clicked.
+      {
+        activeLoadId,
+        activeNativePathToken: nativeToken,
+        activeNativePathExpiresAtMs: nativeExpiry,
+      }: Pick<
+        ReturnType<typeof useChatRuntimeStore.getState>,
+        "activeLoadId" | "activeNativePathToken" | "activeNativePathExpiresAtMs"
+      >,
+    ) => {
       const checkpoint = inferenceCheckpoint;
       if (!checkpoint) return;
-      const runtime = useChatRuntimeStore.getState();
-      const activeLoadId = runtime.activeLoadId;
-      const nativeToken = runtime.activeNativePathToken;
-      const nativeExpiry = runtime.activeNativePathExpiresAtMs;
       // Native path tokens expire on the desktop host; an expired one fails opaquely, so re-select.
       if (nativeToken && nativeExpiry != null && Date.now() >= nativeExpiry) {
         toast.error(translate("chatPage.toast.modelAccessExpired"), {
@@ -5079,7 +5086,6 @@ export function ChatPage({
       failedModelLoad.displayName,
     );
   }, [failedModelLoad]);
-  // The sidebar hands off to the picker's Run settings with the same target and load path it used to embed.
   const handOffRunSettings = useCallback(
     (
       target: ModelPickTarget,
@@ -5104,9 +5110,12 @@ export function ChatPage({
   );
   const editResidentRunSettings = useCallback(() => {
     if (residentRunSettingsTarget) {
-      handOffRunSettings(residentRunSettingsTarget, handleReloadActiveModel, {
-        isDiffusion: activeModelIsDiffusion,
-      });
+      const resident = useChatRuntimeStore.getState();
+      handOffRunSettings(
+        residentRunSettingsTarget,
+        (config) => handleReloadActiveModel(config, resident),
+        { isDiffusion: activeModelIsDiffusion },
+      );
     }
   }, [
     handOffRunSettings,

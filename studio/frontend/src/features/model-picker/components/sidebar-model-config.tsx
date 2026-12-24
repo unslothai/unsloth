@@ -13,7 +13,6 @@ interface SidebarRunSettingsRowProps {
   onEdit: () => void;
 }
 
-// Run settings live in the model picker; the sidebar only points there.
 export const SidebarRunSettingsRow = memo(function SidebarRunSettingsRow({
   displayName,
   failed = false,
