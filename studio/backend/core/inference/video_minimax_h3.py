@@ -2355,6 +2355,7 @@ class H3NativeFit:
 
 
 def h3_mac_speed_notice() -> Optional[str]:
+    """Only the M5 Max is measured; the listed chips are scaled by llama.cpp's published prompt speeds."""
     from .diffusion_probe_cache import _mac_read
     from .sd_cpp_args import _runs_on_apple_metal
 
@@ -2410,7 +2411,7 @@ def h3_native_memory_fit(
     build that keeps Vulkan-offloaded weights in pageable RAM, ``vulkan_pageable_offload``) charges GTT only for what
     the GPU holds at once: on a UMA device the one module running (the denoiser with its activations, else the text
     encoder or VAE when they run on the GPU), on a discrete card only the activation spill; the weights then count against RAM plus swap
-    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal; the flags never change."""
+    and no reserve is taken. ``mappable``: RAM-short weights stay file pages, not a refusal; "metal" maps by itself, so its flags stay."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)

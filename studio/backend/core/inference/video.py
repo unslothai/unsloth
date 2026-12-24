@@ -1859,7 +1859,7 @@ def h3_gguf_host_fit(
         def judge(te_bytes: int, ram_bytes: int) -> Any:
             fit = h3.h3_native_memory_fit(
                 offload,
-                # AMD: RAM + swap only; the pin's size is unknown until installed.
+                # AMD: RAM + swap only; what a build pins is known once installed.
                 accelerator = {"cuda": "cuda", "mps": "metal"}.get(target.backend, "vulkan"),
                 pinned_free_bytes = 1 << 62 if amd else None,
                 pageable_offload = amd,
@@ -3900,6 +3900,7 @@ def _h3_one_shot_with_vram_retry(
                 "encoder on the CPU: %s",
                 str(exc)[:300],
             )
+            # Refuses when RAM cannot hold the encoder, now loaded instead of mapped.
             _h3_launch_flags(runtime, list(render_flags), None)
             return _h3_one_shot_with_vram_retry(runtime, run, render_flags, cancel)
         if _h3_sage_refused(runtime, launch, str(exc)):
