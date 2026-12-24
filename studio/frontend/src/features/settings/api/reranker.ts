@@ -5,7 +5,6 @@ import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
 export type RerankerSettings = {
-  /** The owner's choice; search reranks only once `downloaded` is true too. */
   enabled: boolean;
   downloaded: boolean;
   repo: string;

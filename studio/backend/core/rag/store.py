@@ -1343,7 +1343,6 @@ def opening_chunks(
 
 
 def opening_passages(conn: sqlite3.Connection, scopes: list[str], limit: int) -> list[str]:
-    """The first passage of up to ``limit`` documents, newest first."""
     marks = ",".join("?" * len(scopes))
     rows = conn.execute(
         "SELECT c.text FROM (SELECT id FROM documents "

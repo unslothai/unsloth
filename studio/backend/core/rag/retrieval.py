@@ -201,7 +201,6 @@ def _weighted(
 
 
 def _with_context(conn, scope, lexical: list[Hit], context: Sequence[str], k: int) -> list[Hit]:
-    """The lexical leg with each earlier question's matches added at ``CONTEXT_WORD_WEIGHT``."""
     scores = {h.chunk_id: h.lexical_score or 0.0 for h in lexical}
     for earlier in context:
         for h in retrieve_lexical(

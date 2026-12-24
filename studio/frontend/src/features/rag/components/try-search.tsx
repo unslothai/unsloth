@@ -15,7 +15,6 @@ import { RagDocumentTrigger } from "./rag-document-trigger";
 
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 
-/** One line on what chat would do with the question. */
 export function searchSummary(
   found: TriedSearch,
   cutoff: number,
@@ -109,7 +108,6 @@ function PassageRow({
   );
 }
 
-/** Asks a knowledge base a question the way chat does, and shows which passages chat would read. */
 export function TrySearch({ kbId }: { kbId: string }) {
   const topK = useChatRuntimeStore((s) => s.ragTopK);
   const mode = useChatRuntimeStore((s) => s.ragMode);

@@ -19,7 +19,6 @@ _lock = threading.Lock()
 
 
 def get_reranker_enabled() -> bool:
-    """Whether the owner turned reranking on; off when unset or unreadable."""
     now = time.monotonic()
     with _lock:
         if _cached and now - _cached[0][0] < _CACHE_TTL_S:

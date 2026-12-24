@@ -102,7 +102,6 @@ class _Server:
             {"index": i, "relevance_score": self.score(text)}
             for i, text in enumerate(body["documents"])
         ]
-        # Best first, as llama-server answers.
         results.sort(key = lambda r: r["relevance_score"], reverse = True)
         return httpx.Response(200, json = {"results": results})
 
@@ -236,7 +235,6 @@ def test_a_failed_start_pauses_instead_of_delaying_every_question(monkeypatch, s
     assert reranker.rerank("q", ["a"]) is None
     assert reranker.rerank("q", ["a"]) is None
     assert starts == [1]
-    # Off and on again is a fresh try.
     _put(False)
     _put(True)
     assert reranker.rerank("q", ["a"]) is None

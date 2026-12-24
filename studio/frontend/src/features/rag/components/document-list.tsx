@@ -130,7 +130,7 @@ function DocumentRow({
   );
 }
 
-/** A knowledge base's files: failed ones first, each with why it failed and a way to try again. */
+/** Failed files come first, each with why it failed. */
 export function DocumentList({
   documents,
   dragging,

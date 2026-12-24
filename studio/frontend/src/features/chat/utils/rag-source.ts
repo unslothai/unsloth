@@ -25,7 +25,6 @@ export function ragSourceFor(kbIds: readonly string[]): RagSource {
     : { type: "kb", kbId };
 }
 
-/** The picked knowledge bases as a request's `rag_scope` names them. */
 export function kbRagScope(source: RagSource): {
   kb_id?: string;
   kb_ids?: string[];
@@ -35,7 +34,6 @@ export function kbRagScope(source: RagSource): {
   return ids.length > 1 ? { kb_id: ids[0], kb_ids: ids } : { kb_id: ids[0] };
 }
 
-/** Reads a saved source back; undefined when it is not one. */
 export function parseRagSource(
   value: unknown,
   maxIdLength = Number.POSITIVE_INFINITY,

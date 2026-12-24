@@ -71,8 +71,6 @@ def downloaded() -> bool:
 
 
 class _RerankServer(LlamaServerBackend):
-    """The embedder's process manager, serving a cross-encoder instead."""
-
     def __init__(self) -> None:
         super().__init__()
         self._stopping = False
@@ -203,13 +201,7 @@ class _RerankServer(LlamaServerBackend):
             raise RuntimeError("the reranker returned a score that is not a number")
         return ordered
 
-    def rank(
-        self,
-        query: str,
-        texts: list[str],
-        deadline: float,
-        share: float,
-    ) -> list[float]:
+    def rank(self, query: str, texts: list[str], deadline: float, share: float) -> list[float]:
         with self._operation():
             if not self._serve_lock.acquire(timeout = max(0.0, deadline - time.monotonic())):
                 raise _Busy
@@ -231,11 +223,7 @@ class _RerankServer(LlamaServerBackend):
                 self._serve_lock.release()
 
     def _rank_active(
-        self,
-        query: str,
-        texts: list[str],
-        deadline: float,
-        share: float,
+        self, query: str, texts: list[str], deadline: float, share: float
     ) -> list[float]:
         # A follow-up question comes last in the query.
         query = self._clip(query, _QUERY_TOKENS, deadline, keep_end = True)
@@ -299,7 +287,6 @@ _RECENT = 8
 
 
 def enabled() -> bool:
-    """Whether the owner turned reranking on and its model is on this device."""
     return get_reranker_enabled() and downloaded()
 
 
@@ -350,7 +337,12 @@ def _rank(query: str, texts: list[str], deadline: float, share: float) -> list[f
     return None
 
 
-def rerank(query: str, texts: list[str], *, share: float = 1.0) -> list[float] | None:
+def rerank(
+    query: str,
+    texts: list[str],
+    *,
+    share: float = 1.0,
+) -> list[float] | None:
     """One relevance score per text, in order, or None to keep the search order. Pass texts best first: on
     a slow machine only the first ones are scored and the rest rank below them. ``share`` is this call's part
     of the time one question may take. Never raises."""

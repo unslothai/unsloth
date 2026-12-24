@@ -74,7 +74,6 @@ function KnowledgeBaseMenuRow({
         aria-label={`Also search ${name}`}
         title={picked ? "Stop searching this one" : "Search this one too"}
         onSelect={(event) => {
-          // Stay open: several are picked one after another.
           event.preventDefault();
           onToggle();
         }}

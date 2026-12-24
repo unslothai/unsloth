@@ -47,7 +47,6 @@ export interface DocumentUploadResult {
   filename: string;
 }
 
-/** One passage of a tried search, best first. */
 export interface TriedPassage {
   chunkId: string;
   documentId: string;
@@ -57,7 +56,6 @@ export interface TriedPassage {
   /** Closeness in meaning, 0 to 1; null for a passage only the keywords found. */
   meaning: number | null;
   keywords: boolean;
-  /** Chat would hand it to the model. */
   used: boolean;
 }
 

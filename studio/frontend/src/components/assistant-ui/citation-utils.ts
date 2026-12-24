@@ -163,7 +163,6 @@ type MessageParts = readonly {
 
 const parsedParts = new WeakMap<object, Citation[]>();
 
-/** The numbered passages the document searches of one reply returned. */
 export function numberedCitations(parts: MessageParts): Citation[] {
   return parts.flatMap((part) => {
     if (

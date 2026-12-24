@@ -1233,8 +1233,7 @@ def strip_result_for_model(
 
 
 class RagSearchProgress:
-    """Numbers a chat's document passages on from the ones it already holds, so [3] means one passage, and
-    notices when searches stop finding anything new."""
+    """Numbers passages on across a chat's searches, and notices when searches find nothing new."""
 
     __slots__ = ("_seen", "_stale", "_last_number")
 

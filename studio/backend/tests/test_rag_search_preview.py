@@ -159,7 +159,9 @@ def test_the_reranker_reads_a_follow_up_with_and_without_what_came_before(kb, mo
     assert best("harbor price") == "d.md"
 
     monkeypatch.setattr(
-        reranker, "rerank", lambda q, texts, *, share: [1.0 * ("falcon" in q and "falcon" in t) for t in texts]
+        reranker,
+        "rerank",
+        lambda q, texts, *, share: [1.0 * ("falcon" in q and "falcon" in t) for t in texts],
     )
     assert best("the price?").startswith(("a", "b"))
 

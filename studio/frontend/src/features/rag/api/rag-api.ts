@@ -205,7 +205,6 @@ export function trySearch(
   });
 }
 
-/** Whether files there are in a language the current search model cannot tell apart. */
 export function checkSearchLanguage(
   scope: { kbId: string } | { projectId: string },
 ): Promise<{ needsMultilingualModel: boolean; suggestedModel: string }> {
@@ -216,7 +215,6 @@ export function checkSearchLanguage(
   return ragRequest(`/language-check?${query}`);
 }
 
-/** Indexes a failed or partly read file again from the copy Studio kept. */
 export function retryDocument(
   documentId: string,
   vision: { ocr?: boolean; caption?: boolean },

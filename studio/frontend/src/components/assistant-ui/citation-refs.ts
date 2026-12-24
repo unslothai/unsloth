@@ -6,7 +6,6 @@ import type { Plugin } from "unified";
 
 export const CITATION_REF_TAG = "citation-ref";
 
-/** A passage as the matcher needs it: the number the model was given, and its text. */
 export interface NumberedPassage {
   number: number;
   text: string;
@@ -58,7 +57,6 @@ const BLOCKS = new Set([
   "dt",
 ]);
 
-/** Turns the markers that name one of `numbers` into elements the chat draws as links to the passage. */
 export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
   function rehypeCitationRefs({ numbers }) {
     const known = new Set(numbers);

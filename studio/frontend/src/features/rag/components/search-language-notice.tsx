@@ -21,7 +21,6 @@ export function SearchLanguageNotice({
 }: {
   kbId?: string;
   projectId?: string;
-  /** How many files are ready; a new one is checked too. */
   indexed: number;
   className?: string;
 }) {

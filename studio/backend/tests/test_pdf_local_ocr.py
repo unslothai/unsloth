@@ -195,7 +195,6 @@ def test_a_photo_cover_does_not_cost_the_file(rag_conn, stub_embeddings, monkeyp
     assert json.loads(first["unread_pages"]) == {"pages": [1], "ocr_tried": False}
     assert upload()["id"] == first["id"]
 
-    # Uploading it again once scans can be read replaces the partial copy.
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
     monkeypatch.setattr(captioner, "_ocr_one", lambda *a: "Cover wombat")
     again = upload()

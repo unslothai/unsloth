@@ -60,7 +60,6 @@ export function embeddedSummary(kb: { indexedCount?: number; indexingCount?: num
   return ` · ${kb.indexedCount} of ${total} embedded (${Math.floor((kb.indexedCount * 100) / total)}%)`;
 }
 
-/** Pages left out because they hold only a picture. */
 export function unreadPagesNote(pages: readonly number[]): string {
   if (pages.length === 1) return `Page ${pages[0]} is only a picture and was not read`;
   const which =

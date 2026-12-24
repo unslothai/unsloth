@@ -17,7 +17,6 @@ _HEADER = re.compile(r'^<chunk id="(\d+)" source=', re.MULTILINE)
 
 
 def last_citation(conversation: Sequence[Mapping[str, Any]]) -> int:
-    """The highest passage number among the document searches in ``conversation``, 0 when there are none."""
     highest = 0
     for message in conversation:
         content = message.get("content")

@@ -28,7 +28,6 @@ export function RagDocumentTrigger({
   documentId: string;
   filename: string;
   page?: number;
-  /** Text to mark on that page of a PDF. */
   quote?: string;
   children: ReactElement;
 }) {

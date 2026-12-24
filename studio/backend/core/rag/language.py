@@ -67,7 +67,6 @@ def model_reads_only_english(model: str) -> bool:
 
 
 def needs_multilingual_model(conn: sqlite3.Connection, scopes: list[str]) -> bool:
-    """Whether the embedder in use is English-only while a fair share of ``scopes`` is not in English."""
     if not scopes or not model_reads_only_english(config.effective_embedding_model()):
         return False
     texts = store.opening_passages(conn, scopes, _SAMPLED_PASSAGES)

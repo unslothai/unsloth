@@ -126,7 +126,6 @@ export type OpenFileInput = {
   key?: string;
   /** 1-based PDF page to show; reopening the tab jumps to it. */
   page?: number;
-  /** Text to mark on that page. */
   quote?: string;
   diff?: string;
   pasteTitle?: string;

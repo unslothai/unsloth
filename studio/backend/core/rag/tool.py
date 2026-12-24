@@ -386,14 +386,13 @@ def _reranked(
     hits: list,
     context: Sequence[str] = (),
 ) -> list:
-    """The best hits in the reranker's order when that is on, the rest after them."""
     if len(hits) < 2 or not reranker.enabled():
         return hits
     head, tail = hits[:_RERANKED_PASSAGES], hits[_RERANKED_PASSAGES:]
     rows = store_rows(conn, head)
     texts = [_row_value(rows.get(h.chunk_id), "text") or "" for h in head]
-    # A follow-up alone does not say what it is about, while the earlier questions alone would outvote a
-    # new subject, so it is scored both ways.
+    # Alone, a follow-up does not say what it is about; read after the earlier questions, a new subject loses to
+    # theirs. So it is scored both ways.
     asked = [query, "\n".join([*reversed(context), query])] if context else [query]
     passes = [reranker.rerank(q, texts, share = 1 / len(asked)) for q in asked]
     if None in passes:
@@ -547,8 +546,7 @@ def explain_search(
     scope_thread_id: str | None = None,
     mode: str = "hybrid",
 ) -> dict:
-    """What chat's automatic search does with ``query``: passages best first, their scores, and the ones it
-    would hand to the model."""
+    """What chat's automatic search does with ``query``, and which passages it would hand to the model."""
     from core.inference.instruction_pin import is_thin_query
 
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)

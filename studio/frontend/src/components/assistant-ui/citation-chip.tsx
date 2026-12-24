@@ -88,7 +88,6 @@ export function CitationsProvider({
 
 const CONTEXT_CHARS = 220;
 
-/** The passage around the sentence that backs the claim, that sentence marked. */
 function PassageExcerpt({
   text,
   sentence,
@@ -117,7 +116,6 @@ function PassageExcerpt({
   );
 }
 
-/** Streamdown's component for `<citation-ref>`: a small number that shows its passage and opens the file there. */
 export function CitationRef({
   number,
   claim,
