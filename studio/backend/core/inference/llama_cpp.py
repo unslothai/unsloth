@@ -71348,6 +71348,22 @@ class LlamaCppBackend:
                             or _archive_is_degraded()
                         )
 
+                    def _drop_preview(pending, headroom):
+                        return _fit_without_reset(
+                            pending,
+                            _turn_record.preview(),
+                            source = _request_branch,
+                            context_length = self._effective_context_length,
+                            max_tokens = _iteration_max_tokens,
+                            count_tokens = lambda fitted: _fit_count_tokens(
+                                fitted, safe_tools, _reasoning_kw
+                            ),
+                            protected_message_ids = _rolling_anchor_ids,
+                            estimate_message = self._estimate_countable_message,
+                            headroom_ratio = headroom,
+                            force = True,
+                        )
+
                     def _after_next_fit(
                         probe,
                         any_tool = False,
@@ -71386,20 +71402,7 @@ class LlamaCppBackend:
                                 if shorten_call:
                                     pending = without_own_text(pending, decision.tool_call_id)
                                 if _next_fit_drops():
-                                    fitted = _fit_without_reset(
-                                        pending,
-                                        _turn_record.preview(),
-                                        source = _request_branch,
-                                        context_length = self._effective_context_length,
-                                        max_tokens = _iteration_max_tokens,
-                                        count_tokens = lambda fitted: _fit_count_tokens(
-                                            fitted, safe_tools, _reasoning_kw
-                                        ),
-                                        protected_message_ids = _rolling_anchor_ids,
-                                        estimate_message = self._estimate_countable_message,
-                                        headroom_ratio = compaction_headroom_ratio,
-                                        force = True,
-                                    )
+                                    fitted = _drop_preview(pending, compaction_headroom_ratio)
                                     if fitted is not None:
                                         price = (fitted[1] or {}).get("prompt_tokens_after")
                                     else:
@@ -71441,6 +71444,20 @@ class LlamaCppBackend:
                                 logger.debug("Tool result checkpoint preview failed", exc_info = True)
                         return _reset_price[shorten_call]
 
+                    def _after_larger_fit(probe, shorten_call = False):
+                        """Prompt tokens once the next fit drops more, as it does for a larger result, or None."""
+                        if not _next_fit_drops():
+                            return None
+                        pending = [*conversation, probe]
+                        if shorten_call or _compact_after_execution:
+                            pending = without_own_text(pending, decision.tool_call_id)
+                        try:
+                            fitted = _drop_preview(pending, 0.5)
+                        except Exception:
+                            logger.debug("page preview failed", exc_info = True)
+                            return None
+                        return (fitted[1] or {}).get("prompt_tokens_after") if fitted else None
+
                     def _room_without_own_text(probe, max_result_tokens, pending_tokens):
                         """(tokens for the result, prompt tokens) with this call's text shortened, or None."""
                         pending = [*conversation, probe]
@@ -71457,14 +71474,22 @@ class LlamaCppBackend:
                         reset = _after_next_fit(probe, shorten_call = True)
                         if reset is not None:
                             price = min(price, reset)
-                        return (
-                            tool_result_budget(
+
+                        def _room_past(tokens):
+                            return tool_result_budget(
                                 self._effective_context_length,
                                 max_result_tokens,
-                                price + pending_tokens,
-                            ),
-                            price,
-                        )
+                                tokens + pending_tokens,
+                            )
+
+                        room = _room_past(price)
+                        page = int(self._effective_context_length * _PAGE_CONTEXT_SHARE)
+                        if room < page:
+                            # As beside a whole call: the next fit drops more for a larger result.
+                            larger = _after_larger_fit(probe, shorten_call = True)
+                            if larger is not None:
+                                room = max(room, min(page, _room_past(larger)))
+                        return room, price
 
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
@@ -71888,6 +71913,17 @@ class LlamaCppBackend:
                                             _kept = _room(_iteration_max_tokens, _price)
                                             if _result_budget < _MIN_USEFUL_RESULT_TOKENS:
                                                 _spent = _price  # recall below reads it too
+                                            _page = (
+                                                _share
+                                                if _window_room < _MIN_USEFUL_RESULT_TOKENS
+                                                else min(_window_room, _share)
+                                            )
+                                            if _kept < _page:
+                                                # The next fit drops more for a larger result: half the prompt leaves a page.
+                                                _larger = _after_larger_fit(_size_probe)
+                                                if _larger is not None:
+                                                    _paged = _room(_iteration_max_tokens, _larger)
+                                                    _kept = max(_kept, min(_page, _paged))
                                         _fit_frees_room = _kept >= _MIN_USEFUL_RESULT_TOKENS
                                         _crossing = min(_window_room, max(_kept, _window_room // 2))
                                         if _crossing < _MIN_USEFUL_RESULT_TOKENS:
