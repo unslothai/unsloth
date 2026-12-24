@@ -1046,6 +1046,10 @@ def cells(full = None):
     for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
+        add("rocm-win", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -1075,6 +1079,10 @@ def cells(full = None):
             add(group, model, 4, 3, 64, "cpu_build_64g")
     for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
+    # Unused MTP head in the file: whole model on 24 GB, experts in RAM on 16 GB.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (16, 24):
+            add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
