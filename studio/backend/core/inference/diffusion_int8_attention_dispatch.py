@@ -129,8 +129,13 @@ ROCM_AUTO_DITS: dict = {
 # (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
 FIRST_START_ATTENTION: dict = {
     "Flux3Transformer2DModel": (24, 128),
+    "Krea2Transformer2DModel": (48, 128),
+    "MOSSImageTransformer": (24, 128),
     "QwenImage21Transformer2DModel": (32, 128),
 }
+# Cards where flash attention was timed next to native and never came near this share of native's time
+FLASH_SETTLED_ARCHS = frozenset({"gfx1151"})
+FLASH_SETTLED_RATIO = 0.6
 # processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
 # Blocks kept native under Auto (forced or NATIVE_BLOCKS_ENV=0 routes them): Qwen-Image-2.1 block 0 INT8 rel L2 error
@@ -806,6 +811,68 @@ def _card_floor(
         minimum = mid_verdict(device, dtype, heads, head_dim, run, name)
         found = {**found, "mid_min_tokens": minimum}
     return found, max(minimum, MIN_TOKENS)
+
+
+def settles_without_flash(
+    pipe: Any,
+    target: Any,
+    *,
+    policy: Any = None,
+    speed_active: bool = True,
+    speed_unset_only: bool = False,
+) -> bool:
+    """Whether Auto's INT8-vs-native race settles this load without timing flash; the verdict is cached for install."""
+    try:
+        import torch
+
+        from . import diffusion_int8_attention as I8
+        from .diffusion_fp16_attention import wanted as fp16_attention_wanted
+
+        device = torch.device(_target_device(target))
+        if (
+            not speed_active
+            or not enabled()
+            or I8.mode(policy) != "auto"
+            or device.type != "cuda"
+            or not I8._is_rocm()
+        ):
+            return False
+        index = I8._device_index(device)
+        dtype = getattr(target, "dtype", None)
+        if I8._gfx_arch(index) not in FLASH_SETTLED_ARCHS or str(dtype) != "torch.bfloat16":
+            return False
+        dits, geometries = _dits(pipe), set()
+        for dit in dits:
+            half = fp16_attention_wanted(dit, device)
+            if _auto_skip_reason(dit, pipe, rocm_auto_dits(index), True, half, speed_unset_only):
+                return False
+            for m in routable_modules(dit):
+                head_dim = I8._head_dim(m)
+                if head_dim is None:
+                    return False
+                geometries.add((int(m.heads), int(head_dim)))
+        if not geometries or _secondary_cards(index, dits):
+            return False
+        I8.int8_attention_op()
+        original = original_dispatch()
+
+        def native(q: Any, k: Any, v: Any) -> Any:
+            return original(q, k, v, backend = "native")
+
+        for heads, head_dim in sorted(geometries):
+            if I8.implementation(index, head_dim) is None:
+                return False
+            found = I8.verdict(
+                torch.device("cuda", index), dtype, heads, head_dim, native, _race_name("native")
+            )
+            ms = (found.get("ms") or {}).get(int(I8.RACE_TOKENS[0])) or {}
+            if not found.get("ok") or not ms:
+                return False
+            if float(ms["int8"]) > FLASH_SETTLED_RATIO * float(ms["incumbent"]):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def rocm_consumer_klein_enabled() -> bool:
