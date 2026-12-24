@@ -680,7 +680,6 @@ _2_14 = ("2.14.1+cu130", "13.0", "3.8.0", True)
 
 
 def _key_on(doc, torch_version, cuda, triton_version, fix):
-    """The race cache key of ``doc``'s card on another build."""
     c, f = doc["card"], doc["key"].split("|")
     f[3:6] = [torch_version, cuda, triton_version]
     f = [x.rsplit("+fix=", 1)[0] + f"+fix={fix}" if x.startswith("today=") else x for x in f]
