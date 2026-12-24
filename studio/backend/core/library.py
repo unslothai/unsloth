@@ -1010,7 +1010,12 @@ def chat_copy_name(kind: str, record_id: str) -> str:
 
 
 def _file_version(info: os.stat_result) -> tuple[int, ...]:
-    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    """The same for an open file and for its name. On Windows st_ctime is not: Python 3.12 gives the last
+    change for an open file and the creation for a name, so the creation time is asked for by its own name."""
+    changed = info.st_ctime_ns
+    if os.name == "nt":
+        changed = getattr(info, "st_birthtime_ns", changed)
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, changed)
 
 
 def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:

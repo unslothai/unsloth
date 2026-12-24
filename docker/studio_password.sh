@@ -10,14 +10,19 @@
 #   UNSLOTH_STUDIO_BOOTSTRAP_TIMEOUT Studio's own change-it-or-shut-down window, seconds
 #   UNSLOTH_STUDIO_PASSWORD_WAIT     how long to wait for the file, seconds (default 600)
 #   UNSLOTH_STUDIO_READY_WAIT        how long to wait for both services, seconds (default 900)
-#   JUPYTER_PORT, UNSLOTH_JUPYTER_NOTE  from the launcher, for the summary
+#   JUPYTER_PORT                     from the launcher, for the summary
+#   UNSLOTH_JUPYTER_NOTE_FILE        the launcher's JupyterLab password note (default /run/unsloth/jupyter-note)
 set -euo pipefail
 
-AUTH_DIR="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}/auth"
+STUDIO_HOME="${UNSLOTH_STUDIO_HOME:-/opt/unsloth-studio}"
+AUTH_DIR="${STUDIO_HOME}/auth"
 FILE="${AUTH_DIR}/.bootstrap_password"
 WAIT="${UNSLOTH_STUDIO_PASSWORD_WAIT:-600}"
 READY_WAIT="${UNSLOTH_STUDIO_READY_WAIT:-900}"
 JUPYTER_PORT="${JUPYTER_PORT:-8888}"
+JUPYTER_NOTE_FILE="${UNSLOTH_JUPYTER_NOTE_FILE:-/run/unsloth/jupyter-note}"
+JUPYTER_NOTE="$(cat "$JUPYTER_NOTE_FILE" 2>/dev/null || true)"
+rm -f "$JUPYTER_NOTE_FILE"
 STATE="${UNSLOTH_STUDIO_PASSWORD_STATE:-}"
 [[ -z "$STATE" && -n "${UNSLOTH_STUDIO_PASSWORD:-}" ]] && STATE=initial
 
@@ -96,7 +101,7 @@ fi
 studio_text="not answering"
 [[ -n "$studio_ok" ]] && studio_text="$STUDIO_LINE"
 jupyter_text="not answering"
-[[ -n "$jupyter_ok" ]] && jupyter_text="${UNSLOTH_JUPYTER_NOTE:-password from JUPYTER_PASSWORD env}"
+[[ -n "$jupyter_ok" ]] && jupyter_text="${JUPYTER_NOTE:-password set or printed on the first start}"
 # Colour the summary so it stands out from the startup noise; NO_COLOR turns it off.
 if [[ -n "${NO_COLOR:-}" ]]; then
     _b=""; _g=""; _y=""; _r=""
@@ -109,4 +114,8 @@ printf '  %s\n' "${_g}${title}${_r}"
 printf '  Unsloth     %s   %s\n' "${_b}${STUDIO_SCHEME}://localhost:${UNSLOTH_STUDIO_PORT:-8000}${_r}" "${_y}${studio_text}${_r}"
 printf '  JupyterLab  %s   %s\n' "${_b}http://localhost:${JUPYTER_PORT}${_r}" "${_y}${jupyter_text}${_r}"
 printf '  %s\n' "Ports are the container's: use the host side of your -p flags, or an SSH tunnel to a remote host."
+if python3 -I "${STUDIO_HOME}/src/studio/backend/utils/docker_data.py" "$STUDIO_HOME" 2>/dev/null; then
+    printf '  %s\n' "${_y}WARNING: accounts, chats, projects and trained models are lost when this container is removed.${_r}"
+    printf '  %s\n' "${_y}Settings > About shows how to copy them out. For a new container, add -v unsloth-studio:${STUDIO_HOME}${_r}"
+fi
 printf '%s\n' "${_g}${rule}${_r}"

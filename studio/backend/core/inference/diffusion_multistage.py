@@ -13,8 +13,12 @@ HOLD_MARGIN_BYTES = 2 * 2**30
 
 
 def module_bytes(module: Any) -> int:
+    from .diffusion_memory import CARD_BYTES_ATTR
     try:
-        return sum(p.numel() * p.element_size() for p in module.parameters())
+        return sum(
+            getattr(p, CARD_BYTES_ATTR, 0) or p.numel() * p.element_size()
+            for p in module.parameters()
+        )
     except Exception:  # noqa: BLE001 -- not a module (tests / absent component)
         return 0
 

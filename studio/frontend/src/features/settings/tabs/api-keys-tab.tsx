@@ -106,11 +106,12 @@ export function ApiKeysTab() {
     }
   }, []);
 
-  const changeRevealedAccess = async (access: ApiKeyAccess) => {
-    if (!revealedKey) return;
+  const changeAccess = async (key: ApiKey | null, access: ApiKeyAccess) => {
+    if (!key) return;
     setActionError(null);
     try {
-      setRevealedKey(await updateApiKeyAccess(revealedKey.id, access));
+      const updated = await updateApiKeyAccess(key.id, access);
+      setRevealedKey((shown) => (shown?.id === updated.id ? updated : shown));
       await load();
     } catch (cause) {
       setActionError(
@@ -180,7 +181,7 @@ export function ApiKeysTab() {
 
   return (
     <div className="settings-page">
-      <header className="flex min-w-0 items-center justify-between gap-4 pr-8">
+      <header className="flex min-w-0 items-center justify-between gap-4 pr-8 group-data-stacked/settings:flex-wrap group-data-stacked/settings:gap-3 group-data-stacked/settings:pr-0">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex min-w-0 items-baseline gap-2">
             <h1 className="text-xl font-semibold font-heading">
@@ -233,7 +234,7 @@ export function ApiKeysTab() {
               <KeyRevealCard
                 rawKey={revealed}
                 access={revealedKey?.access ?? "full"}
-                onAccessChange={changeRevealedAccess}
+                onAccessChange={(access) => changeAccess(revealedKey, access)}
                 onDone={() => setRevealed(null)}
               />
             </motion.div>
@@ -288,6 +289,9 @@ export function ApiKeysTab() {
                   <ApiKeyRow
                     key={k.id}
                     apiKey={k}
+                    onAccessChange={(key, access) =>
+                      void changeAccess(key, access)
+                    }
                     onRename={(key) => {
                       setRenameName(key.name);
                       setRenameError(null);

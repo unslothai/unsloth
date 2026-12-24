@@ -30,15 +30,10 @@ import type { ContextView } from "../utils/context-command";
 const RING_RADIUS = 6.25;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 
-// Just past the 2-unit ring on both sides, and inside the 16-unit box.
-const MARK_HALF_LENGTH = 1.6;
-
 export const UsageRing: FC<{
   percent: number | null;
   stroke: string;
-  /** Share of the window where the chat compacts, drawn as a tick across the ring. */
-  mark?: number | null;
-}> = ({ percent, stroke, mark }) => (
+}> = ({ percent, stroke }) => (
   <svg viewBox="0 0 16 16" aria-hidden={true} className="size-icon shrink-0 -rotate-90">
     <circle cx={8} cy={8} r={RING_RADIUS} fill="none" strokeWidth={2} className="stroke-(--track)" />
     {percent ? (
@@ -52,17 +47,6 @@ export const UsageRing: FC<{
         strokeDasharray={RING_LENGTH}
         strokeDashoffset={RING_LENGTH * (1 - percent / 100)}
         className={cn("transition-[stroke-dashoffset]", stroke)}
-      />
-    ) : null}
-    {typeof mark === "number" ? (
-      <line
-        data-slot="compaction-mark"
-        x1={8 + (RING_RADIUS - MARK_HALF_LENGTH) * Math.cos((mark / 100) * 2 * Math.PI)}
-        y1={8 + (RING_RADIUS - MARK_HALF_LENGTH) * Math.sin((mark / 100) * 2 * Math.PI)}
-        x2={8 + (RING_RADIUS + MARK_HALF_LENGTH) * Math.cos((mark / 100) * 2 * Math.PI)}
-        y2={8 + (RING_RADIUS + MARK_HALF_LENGTH) * Math.sin((mark / 100) * 2 * Math.PI)}
-        strokeWidth={1.1}
-        className="stroke-foreground"
       />
     ) : null}
   </svg>
@@ -145,6 +129,42 @@ function useClickPin(enabled: boolean) {
 }
 
 export type RenderContextUsage = (includeTotals?: boolean) => ReactNode;
+
+const BOTTOM_FADE = "[mask-image:linear-gradient(to_bottom,#000_calc(100%-48px),transparent)]";
+
+const FadingScroll: FC<{ children: ReactNode }> = ({ children }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () => setMore(box.scrollTop + box.clientHeight < box.scrollHeight - 1);
+    measure();
+    const resizes = new ResizeObserver(measure);
+    resizes.observe(box);
+    for (const child of box.children) resizes.observe(child);
+    const mutations = new MutationObserver(measure);
+    mutations.observe(box, { childList: true, subtree: true, attributes: true });
+    box.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      resizes.disconnect();
+      mutations.disconnect();
+      box.removeEventListener("scroll", measure);
+    };
+  }, []);
+  return (
+    <div
+      ref={ref}
+      className={cn(
+        // Important: a global rule sets scrollbar-width: thin, which Chromium prefers over ::-webkit-scrollbar.
+        "flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain p-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden",
+        more && BOTTOM_FADE,
+      )}
+    >
+      {children}
+    </div>
+  );
+};
 type RenderPanel = (renderUsage: RenderContextUsage) => ReactNode;
 
 function ContextBreakdownPreview({ breakdown }: { breakdown: ContextView }) {
@@ -235,7 +255,7 @@ export const ContextUsageBar: FC<
   const compactWidth =
     compactFace === null ? "calc(30px * var(--ui-space-scale, 1))" : `calc(${faceWidthCh(compactFace)}ch + ${2 * padX} * var(--spacing))`;
   const padStyle = { paddingInline: `calc(${padX} * var(--spacing))` };
-  const hover = hoverClassName ?? "rounded-[10px] transition-colors group-hover:bg-chat-icon-bg-hover";
+  const hover = hoverClassName ?? "rounded-full transition-colors group-hover:bg-chat-icon-bg-hover";
 
   const detailValueClass = renderPanel ? "font-normal" : "font-mono tabular-nums";
   const withSetting = (key: TranslationKey) => {
@@ -286,7 +306,7 @@ export const ContextUsageBar: FC<
             }
       }
       className={cn(
-        "group grid h-full items-center justify-self-end overflow-hidden rounded-[10px] text-chat-icon-fg tabular-nums whitespace-nowrap hover:text-chat-icon-fg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "group grid h-full items-center justify-self-end overflow-hidden rounded-full text-chat-icon-fg tabular-nums whitespace-nowrap hover:text-chat-icon-fg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         "[--track:rgb(0_0_0_/_calc(0.14*var(--contrast-wash-gain,1)))] dark:[--track:rgb(255_255_255_/_calc(0.2*var(--contrast-wash-gain,1)))]",
       )}
     >
@@ -297,7 +317,7 @@ export const ContextUsageBar: FC<
       >
         {compactFace === null ? (
           <span className={cn("flex size-[calc(30px*var(--ui-space-scale,1))] shrink-0 items-center justify-center", hover)}>
-            <UsageRing percent={percent} stroke={severity.stroke} mark={state.compactMarkPercent} />
+            <UsageRing percent={percent} stroke={severity.stroke} />
           </span>
         ) : (
           <span className={cn("flex h-full shrink-0 items-center", hover)} style={padStyle}><Face face={compactFace} /></span>
@@ -312,9 +332,9 @@ export const ContextUsageBar: FC<
           className={cn("flex h-full items-center", fitContent ? "gap-1.5" : "w-(--full) gap-2", hover)}
           style={padStyle}
         >
-          {showRing && ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} mark={state.compactMarkPercent} /> : null}
+          {showRing && ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} /> : null}
           <Face face={face} />
-          {showRing && !ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} mark={state.compactMarkPercent} /> : null}
+          {showRing && !ringFirst ? <UsageRing percent={percent} stroke={severity.stroke} /> : null}
         </span>
       </span>
     </button>
@@ -363,6 +383,18 @@ export const ContextUsageBar: FC<
           </span>
         </div>
       ) : null}
+      {renderPanel && includeTotals && !input.cloud && percent !== null && (
+        <div
+          aria-hidden="true"
+          data-slot="context-usage-track"
+          className="relative mb-1 flex h-1 overflow-hidden rounded-full bg-muted-foreground/25"
+        >
+          <div className={severity.bar} style={{ flexBasis: `${percent}%` }} />
+          {state.compactMarkPercent !== null && (
+            <div className="absolute inset-y-0 w-px bg-foreground" style={{ insetInlineStart: `${state.compactMarkPercent}%` }} />
+          )}
+        </div>
+      )}
       {promptTokens !== undefined && (
         <div className="flex items-center justify-between gap-4">
           <span className="text-muted-foreground">
@@ -502,7 +534,7 @@ export const ContextUsageBar: FC<
         align="end"
         sideOffset={8}
         aria-label={t("context.title")}
-        className="dropdown-surface w-80 gap-3 rounded-lg px-4"
+        className="dropdown-surface w-80 gap-0 overflow-hidden rounded-lg p-0"
         onPointerEnter={() => clearTimeout(hoverTimer.current)}
         onPointerLeave={() => hoverIntent(false)}
         onOpenAutoFocus={(event) => {
@@ -513,7 +545,7 @@ export const ContextUsageBar: FC<
           restoreTriggerFocus.current = false;
         }}
       >
-        {renderPanel(renderUsage)}
+        <FadingScroll>{renderPanel(renderUsage)}</FadingScroll>
       </PopoverContent>
     </Popover>
   );

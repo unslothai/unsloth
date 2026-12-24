@@ -955,7 +955,9 @@ def test_the_draft_gpu_family(monkeypatch, signal, expected):
     monkeypatch.setattr(
         B,
         "_installed_ggml_backends",
-        staticmethod(lambda b = None: frozenset({"cpu", "hip" if signal == "hip_lib" else "cuda"})),
+        staticmethod(
+            lambda b = None: frozenset({"cpu", "hip" if signal in ("hip_lib", "amd_apu") else "cuda"})
+        ),
     )
     monkeypatch.setattr(B, "_host_torch_is_rocm", staticmethod(lambda: signal == "rocm_torch"))
     assert (

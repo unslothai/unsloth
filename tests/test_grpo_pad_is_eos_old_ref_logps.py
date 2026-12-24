@@ -195,6 +195,7 @@ def _score(
         **load_dispatch_helpers(),
         **_zoo_helpers(old_zoo or stale_cache),
         "self": trainer,
+        "_sampling_support": None,
         "model": model,
         "unwrapped_model": model,
         "lm_head": model.head.weight,

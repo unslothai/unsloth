@@ -37,6 +37,8 @@ REPO = "MiniMaxAI/MiniMax-H3-Image"
 KILL_ENVS = (
     R.H3_IMAGE_RDNA_ENV,
     R.H3_IMAGE_RDNA_AUTO_ENV,
+    R.H3_IMAGE_RDNA_GFX1201_ENV,
+    "UNSLOTH_H3_IMAGE_RDNA_STREAM",
     "UNSLOTH_NATIVE_INT8_ACT",
     rdna.RDNA_TRITON_ENV,
     "UNSLOTH_ROCM_IMAGE_HOSTED_INT8",
@@ -125,10 +127,42 @@ def test_every_kill_switch_drops_the_reason_before_the_probe(monkeypatch, env, v
     assert calls == []
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942", ""])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1200", "gfx942", ""])
 def test_unmeasured_archs_keep_the_old_answer(monkeypatch, arch):
     _fake_rocm(monkeypatch, arch = arch)
     assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+
+
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+def test_gfx1201_reads_the_hosted_dit_on_the_rdna_kernels(monkeypatch, stubbed):
+    # R9700 32 GB: the int8 DiT (21.9 GB) + VAE stay resident; off this route Auto ran torchao's per-Linear _int_mm
+    calls = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    _stub_torchao(monkeypatch, stubbed)
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) == R.RDNA_H3_IMAGE_W8A8_REASON
+    assert calls and torch.device(calls[0]) == torch.device("cuda:0")
+    got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 33.8, hosted_int8 = True)
+    assert (got, why) == ("int8", R.RDNA_H3_IMAGE_AUTO_REASON)
+    assert h3i._rdna_auto_may_apply(None, "cuda") is True
+    # H3 video keeps its gfx1151-only gate
+    assert R.rdna_card_ready("cuda:0", torch.bfloat16, probe = False) is False
+
+
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+def test_the_gfx1201_kill_switch_restores_the_fit_pick(monkeypatch, stubbed):
+    calls = []
+    _fake_rocm(monkeypatch, arch = "gfx1201", calls = calls)
+    _stub_torchao(monkeypatch, stubbed)
+    monkeypatch.setenv(R.H3_IMAGE_RDNA_GFX1201_ENV, "0")
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) is None
+    got, why = h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 33.8, hosted_int8 = True)
+    assert why != R.RDNA_H3_IMAGE_AUTO_REASON
+    assert got == (None if stubbed else "int8")
+    assert h3i._rdna_auto_may_apply(None, "cuda") is False
+    assert calls == []
+    # gfx1151 is unaffected by the switch
+    _fake_rocm(monkeypatch, arch = "gfx1151")
+    assert R.rdna_h3_image_w8a8_reason("cuda:0", torch.bfloat16) == R.RDNA_H3_IMAGE_W8A8_REASON
 
 
 def test_a_failed_kernel_probe_an_fp16_load_or_a_cpu_target_has_no_reason(monkeypatch):
@@ -242,7 +276,7 @@ def test_auto_follows_the_measured_flag(monkeypatch):
     assert h3i.resolve_dit_scheme(None, device = "cuda", vram_gb = 120.0, hosted_int8 = True)[0] is None
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1201", "gfx942", "gfx90a"])
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1200", "gfx942", "gfx90a"])
 @pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
 def test_auto_on_an_unmeasured_rocm_card_keeps_the_fit_pick(monkeypatch, arch, stubbed):
     calls = []
@@ -733,6 +767,7 @@ def test_a_forced_streamed_placement_plans_without_the_native_route(monkeypatch)
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, False)
     monkeypatch.setenv(R.H3_IMAGE_RDNA_AUTO_ENV, "1")
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     seen = []
     monkeypatch.setattr(
         h3i, "resolve_dit_scheme", lambda req, **k: seen.append(k["hosted_int8"]) or ("int8", "x")
@@ -836,10 +871,11 @@ def test_the_torchao_stub_looks_up_the_hosted_int8_file_for_auto(monkeypatch):
 
 @pytest.mark.parametrize("placement", ["stream", "sequential"])
 def test_preflight_refuses_a_forced_streamed_int8_under_the_stub(monkeypatch, placement):
-    """The RDNA route takes resident placements only: under the stub a forced streamed int8 is refused before
-    eviction and the hosted download, not inside the load."""
+    """When UNSLOTH_H3_IMAGE_RDNA_STREAM=0 pins the RDNA route to resident placements, under the stub a forced
+    streamed int8 is refused before eviction and the hosted download, not inside the load."""
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, True)
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     monkeypatch.setenv(h3i.PLACEMENT_ENV, placement)
     why = h3i.explicit_scheme_refusal("int8", "cuda", repo_id = REPO)
     assert why is not None and "resident" in why and placement in why
@@ -852,7 +888,9 @@ def test_preflight_refuses_a_forced_streamed_int8_under_the_stub(monkeypatch, pl
 
 
 def test_a_stub_load_that_streams_names_the_placement(monkeypatch, release, tmp_path):
-    """A streamed placement drops the RDNA route; under the stub the load says that, not an unreadable file."""
+    """With UNSLOTH_H3_IMAGE_RDNA_STREAM=0 a streamed placement drops the RDNA route; under the stub the load says
+    that, not an unreadable file."""
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     monkeypatch.setattr(
         R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
     )
@@ -928,7 +966,15 @@ def test_other_families_keep_their_rocm_auto_tables():
     from core.inference import diffusion_transformer_quant as dtq
     from core.inference.diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
 
-    assert sorted(dtq._FAMILY_RDNA_AUTO_W8A8) == ["flux.3-klein", "qwen-image", "qwen-image-2.1"]
+    assert sorted(dtq._FAMILY_RDNA_AUTO_W8A8) == [
+        "flux.3-klein",
+        "krea-2",
+        "moss-image",
+        "moss-image-base",
+        "qwen-image",
+        "qwen-image-2.1",
+        "z-image",
+    ]
     assert "minimax-h3-image" not in dtq._FAMILY_RDNA_AUTO_W8A8
     assert sorted(dtq._FAMILY_RDNA_EXPLICIT_W8A8) == [
         "flux.3-klein",
@@ -953,6 +999,7 @@ def test_an_auto_fallback_whose_fit_pick_is_int8(monkeypatch, release, tmp_path,
     if site == "read_fails":
         monkeypatch.setattr(R, "load_h3_image_rdna_transformer", lambda *a, **k: None)
     else:
+        monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
         monkeypatch.setattr(
             R, "load_h3_image_rdna_transformer", lambda *a, **k: pytest.fail("RDNA read")
         )
@@ -990,10 +1037,11 @@ def test_an_auto_fallback_whose_fit_pick_is_int8(monkeypatch, release, tmp_path,
 @pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
 @pytest.mark.parametrize("budget", [24.0, 32.0])
 def test_a_small_budget_plans_no_hosted_int8_under_the_stub(monkeypatch, stubbed, budget):
-    """Under the stub a streamed int8 DiT falls back to the bf16 shards, so the plan must not fetch the hosted file;
-    with torchao the fit pick reads that file anyway."""
+    """With UNSLOTH_H3_IMAGE_RDNA_STREAM=0 a streamed int8 DiT under the stub falls back to the bf16 shards, so the
+    plan must not fetch the hosted file; with torchao the fit pick reads that file anyway."""
     _fake_rocm(monkeypatch)
     _stub_torchao(monkeypatch, stubbed)
+    monkeypatch.setenv("UNSLOTH_H3_IMAGE_RDNA_STREAM", "0")
     monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (budget, budget))
     assert h3i.planned_dit_scheme(None, "cuda") == (None if stubbed else "int8")
     monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (120.0, 120.0))

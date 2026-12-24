@@ -522,6 +522,19 @@ def _make_peft_torchao_merge_callback_optional():
     return True
 
 
+def _skip_dispatch_for_lora_bias(dispatch):
+    """TorchaoLoraLinear refuses ``lora_bias`` only because its merge() has none; peft's ordinary layer, next in the
+    dispatch list, runs such an adapter on torchao weights."""
+
+    @functools.wraps(dispatch)
+    def dispatch_torchao(*args, **kwargs):
+        if getattr(kwargs.get("config") or kwargs.get("lora_config"), "lora_bias", False):
+            return None
+        return dispatch(*args, **kwargs)
+
+    return dispatch_torchao
+
+
 def _patch_peft_torchao_dispatchers():
     """Wrap every loaded copy of ``dispatch_torchao``: ``peft.tuners.lora.model`` binds it by value,
     so patching the defining module alone leaves the dispatch list raising. True when anything changed."""
@@ -542,7 +555,7 @@ def _patch_peft_torchao_dispatchers():
                 break
         if replacement is None:
             try:
-                replacement = _guard_peft_torchao_dispatcher(original)
+                replacement = _skip_dispatch_for_lora_bias(_guard_peft_torchao_dispatcher(original))
             except Exception:
                 continue
             wrapped.append((original, replacement))

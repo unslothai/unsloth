@@ -312,6 +312,8 @@ def _run(tmp_path, layout, plan, extra_env):
         TORCHINDUCTOR_AUTOGRAD_CACHE = "0",
         UNSLOTH_COMPILE_LOCATION = str(tmp_path / "compiled"),
         PYTHONPATH = os.pathsep.join([str(_ROOT), env.get("PYTHONPATH", "")]),
+        # A rank that dies on a signal (a rare SIGSEGV on CI) then prints every thread's Python stack.
+        PYTHONFAULTHANDLER = "1",
         **extra_env,
     )
     cmd = [sys.executable, "-m", "torch.distributed.run", "--standalone", "--nproc-per-node=2"]
@@ -321,8 +323,11 @@ def _run(tmp_path, layout, plan, extra_env):
     (tmp_path / "stdout.txt").write_text(proc.stdout)
     (tmp_path / "stderr.txt").write_text(proc.stderr)
     errors = [line for line in proc.stderr.splitlines() if "rank0]" in line or "Error" in line]
+    # The faulthandler dump of a crashed rank sits in the middle of stderr, past the tail kept below.
+    fatal = proc.stderr.find("Fatal Python error")
+    crash = proc.stderr[fatal : fatal + 8000] if fatal >= 0 else ""
     assert proc.returncode == 0 and all(f.is_file() for f in files), (
-        proc.stdout[-3000:] + "\n".join(errors)[-8000:] + proc.stderr[-3000:]
+        proc.stdout[-3000:] + "\n".join(errors)[-8000:] + crash + proc.stderr[-3000:]
     )
     return [json.loads(f.read_text()) for f in files]
 

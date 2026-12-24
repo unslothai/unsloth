@@ -4,6 +4,7 @@
 """Client-side function-calling pass-through for /v1/responses; no running server or GPU is needed."""
 
 import os
+import re
 import sys
 import asyncio
 from types import SimpleNamespace
@@ -272,9 +273,9 @@ class TestResponsesMultiTurnInput:
         assert req.input[2].call_id == "call_abc"
         assert req.input[2].output == '{"temp": 12}'
 
-    def test_function_call_output_missing_call_id_rejected(self):
-        with pytest.raises(ValidationError):
-            ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+    def test_function_call_output_missing_call_id_accepted(self):
+        item = ResponsesFunctionCallOutputInputItem(type = "function_call_output", output = "x")
+        assert item.call_id is None
 
     def test_function_call_output_accepts_content_array(self):
         item = ResponsesFunctionCallOutputInputItem(
@@ -381,20 +382,14 @@ class TestToolsTranslation:
             ]
         )
 
+        description = out[0]["function"].pop("description")
+        assert description.startswith("Edit files by passing one complete patch")
+        assert description.endswith("\n\nThe input must match this Lark grammar:\n" + grammar)
         assert out == [
             {
                 "type": "function",
                 "function": {
                     "name": "apply_patch",
-                    "description": (
-                        "Edit files by passing one complete patch in the input field. "
-                        "Every added content line must start with +. Example:\n"
-                        "*** Begin Patch\n"
-                        "*** Add File: path/to/file.txt\n"
-                        "+first line\n"
-                        "*** End Patch\n\n"
-                        "The input must match this Lark grammar:\n" + grammar
-                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -410,6 +405,27 @@ class TestToolsTranslation:
                 },
             }
         ]
+
+    def test_codex_apply_patch_description_teaches_update_file_hunks(self):
+        out = _translate_responses_tools_to_chat(
+            [
+                {
+                    "type": "custom",
+                    "name": "apply_patch",
+                    "format": {"type": "grammar", "syntax": "lark", "definition": "start: x"},
+                }
+            ]
+        )
+        lines = out[0]["function"]["description"].splitlines()
+        hunk = lines[lines.index("*** Update File: path/to/app.py") + 1]
+        assert hunk.startswith("@@ ") and not re.match(r"@@ -\d", hunk)
+        assert any(line.startswith(" ") for line in lines)
+        assert any(line.startswith("-") for line in lines)
+        assert "Never put line numbers" in out[0]["function"]["description"]
+        assert (
+            "starts with *** Begin Patch and ends with *** End Patch"
+            in out[0]["function"]["description"]
+        )
 
     def test_unrelated_custom_tools_stay_unsupported(self):
         assert (
@@ -696,6 +712,93 @@ class TestNormaliseResponsesInputWithTools:
 
         assert msgs[1].tool_calls[0]["function"]["name"] == "mcp__weather__get_forecast"
         assert msgs[2].tool_call_id == "call_wx"
+
+    def test_codex_goal_context_output_without_call_id_becomes_user_context(self):
+        from .test_chat_template_tool_arguments import _MinistralImageTokenizer
+        for stream in (False, True):
+            payload = ResponsesRequest.model_validate(
+                {
+                    "stream": stream,
+                    "input": [
+                        {"role": "user", "content": "Set a goal."},
+                        {
+                            "type": "function_call",
+                            "call_id": "call_goal",
+                            "namespace": "goals",
+                            "name": "create_goal",
+                            "arguments": '{"objective":"Make the tests pass."}',
+                        },
+                        {"type": "function_call_output", "call_id": "call_goal", "output": "ok"},
+                        {
+                            "type": "function_call_output",
+                            "id": "fco_1",
+                            "name": "goal_objective",
+                            "namespace": "agent",
+                            "output": "Make the tests pass.",
+                        },
+                    ],
+                }
+            )
+
+            msgs = _normalise_responses_input(payload)
+
+            chat_req = _build_chat_request(payload, msgs, stream = stream)
+            messages = _build_openai_passthrough_body(chat_req)["messages"]
+            _MinistralImageTokenizer().apply_chat_template(messages)
+            assert [m["role"] for m in messages] == ["user", "assistant", "tool"]
+            assert messages[0]["content"] == (
+                "Set a goal.\n\n<external_goal_objective>Make the tests pass.</external_goal_objective>"
+            )
+            assert messages[2]["tool_call_id"] == "call_goal"
+            assert messages[2]["content"] == "ok"
+
+    def test_context_after_an_assistant_reply_joins_the_next_user_turn(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": "Hello."},
+                {"type": "function_call_output", "output": "first"},
+                {"type": "function_call_output", "output": "second"},
+                {"role": "user", "content": "Continue."},
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user", "assistant", "user"]
+        assert msgs[0].content == "Hi"
+        assert msgs[2].content == (
+            "<external_context>first</external_context>\n\n"
+            "<external_context>second</external_context>\n\nContinue."
+        )
+
+    def test_context_output_without_call_id_keeps_content_parts(self):
+        payload = ResponsesRequest(
+            input = [
+                {"role": "user", "content": "hi"},
+                {
+                    "type": "function_call_output",
+                    "output": [
+                        {"type": "input_text", "text": "note"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,AAA"},
+                    ],
+                },
+            ],
+        )
+
+        msgs = _normalise_responses_input(payload)
+
+        assert [m.role for m in msgs] == ["user"]
+        assert msgs[0].model_dump(exclude_none = True)["content"] == [
+            {"type": "text", "text": "hi"},
+            {"type": "text", "text": "<external_context>"},
+            {"type": "text", "text": "note"},
+            {
+                "type": "image_url",
+                "image_url": {"url": "data:image/png;base64,AAA", "detail": "auto"},
+            },
+            {"type": "text", "text": "</external_context>"},
+        ]
 
     def test_custom_tool_call_round_trip_maps_to_local_function(self):
         patch = "*** Begin Patch\n*** Add File: café.txt\n+héllo\n*** End Patch"

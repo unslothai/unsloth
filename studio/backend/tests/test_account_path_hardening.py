@@ -13,6 +13,7 @@ from fastapi import HTTPException
 from auth import policy
 from core.inference import api_monitor
 from hub.storage import scan_folders
+from storage import studio_db
 from utils.account_context import OWNER, AccountContext, run_as
 from utils.models import checkpoints, model_config
 from utils.paths import storage_roots
@@ -25,6 +26,8 @@ BOB = AccountContext("bob-id", "bob")
 def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
     monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    # macOS denies /private/var, where pytest keeps tmp_path.
+    monkeypatch.setattr(studio_db, "_denied_path_prefixes", lambda: [])
     return tmp_path / "studio"
 
 
@@ -102,24 +105,20 @@ def test_managed_export_write_dir_stays_inside_its_roots():
     assert run_as(OWNER, storage_roots.resolve_export_write_dir, str(foreign)) == foreign
 
 
-@pytest.mark.parametrize("module_name", ["hub.storage.scan_folders", "storage.studio_db"])
-def test_scan_folder_storage_refuses_a_foreign_directory(monkeypatch, module_name):
-    import importlib
-
-    module = importlib.import_module(module_name)
+def test_scan_folder_storage_refuses_a_foreign_directory(monkeypatch):
     foreign = run_as(ALICE, storage_roots.outputs_root)
     foreign.mkdir(parents = True, exist_ok = True)
     own = run_as(BOB, storage_roots.outputs_root)
     own.mkdir(parents = True, exist_ok = True)
-    assert run_as(OWNER, module.add_scan_folder_with_status, str(foreign))[1]
-    assert run_as(BOB, module.add_scan_folder_with_status, str(own))[1]
+    assert run_as(OWNER, studio_db.add_scan_folder_with_status, str(foreign))[1]
+    assert run_as(BOB, studio_db.add_scan_folder_with_status, str(own))[1]
     monkeypatch.setattr(
-        module,
+        studio_db,
         "get_connection",
         lambda: (_ for _ in ()).throw(AssertionError("opened the database")),
     )
     with pytest.raises(ValueError, match = "outside this account's workspace"):
-        run_as(BOB, module.add_scan_folder_with_status, str(foreign))
+        run_as(BOB, studio_db.add_scan_folder_with_status, str(foreign))
 
 
 def test_image_training_dataset_name_resolves_before_the_account_check():

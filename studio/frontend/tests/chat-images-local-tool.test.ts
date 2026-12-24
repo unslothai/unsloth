@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The Images pill on a local or Unsloth Studio-tools model renders on the image or video
-// model loaded in Unsloth Studio (generate_image / generate_video); a hosted image model
-// keeps the provider's own image_generation.
+// Create image (the one image switch, global like the image model) on a local or Unsloth Studio-tools model
+// renders on the image or video model loaded in Unsloth Studio (generate_image / generate_video);
+// a hosted image model keeps the provider's own image_generation.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -26,20 +26,20 @@ type MediaState = {
   supportsBuiltinImageGeneration: boolean;
   localImageModelReady: boolean;
   localVideoModelReady: boolean;
-  imageToolsEnabled: boolean;
+  createImageEnabled: boolean;
 };
 
 const store = await import("../src/features/chat/stores/chat-runtime-store.ts");
-const { localImageTool, imageToolAvailable, localImagePillCount, localMediaToolsForTurn } =
+const { localImageTool, localMediaToolsForTurn } =
   store as unknown as {
     localImageTool: (s: MediaState) => boolean;
-    imageToolAvailable: (s: MediaState) => boolean;
-    localImagePillCount: (s: MediaState) => number;
     localMediaToolsForTurn: (s: MediaState) => string[];
   };
+const { createImagePillCount, useCreateImageStore } = await import(
+  "../src/features/chat/stores/create-image-store.ts"
+);
 const runtime = store.useChatRuntimeStore as unknown as {
   getState: () => MediaState & {
-    setImageToolsEnabled: (on: boolean) => void;
     setLocalMediaModelsReady: (ready: { image: boolean; video: boolean }) => void;
   };
   setState: (patch: Record<string, unknown>) => void;
@@ -50,7 +50,7 @@ const LOCAL: MediaState = {
   supportsBuiltinImageGeneration: false,
   localImageModelReady: true,
   localVideoModelReady: false,
-  imageToolsEnabled: true,
+  createImageEnabled: true,
 };
 const HOSTED: MediaState = { ...LOCAL, supportsBuiltinImageGeneration: true };
 
@@ -67,7 +67,7 @@ test("a hosted image model keeps its builtin; a local turn sends the loaded medi
     ["generate_video"],
   );
   // Off, no Unsloth Studio tools, or nothing loaded: nothing is sent.
-  assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, imageToolsEnabled: false }), []);
+  assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, createImageEnabled: false }), []);
   assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, supportsTools: false }), []);
   assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, localImageModelReady: false }), []);
   for (const state of [LOCAL, HOSTED, { ...LOCAL, localVideoModelReady: true }]) {
@@ -75,76 +75,54 @@ test("a hosted image model keeps its builtin; a local turn sends the loaded medi
   }
 });
 
-test("the pill shows for a hosted image model or a tools model with a media model loaded", () => {
-  assert.equal(imageToolAvailable(HOSTED), true);
-  assert.equal(imageToolAvailable({ ...HOSTED, supportsTools: false }), true);
-  assert.equal(imageToolAvailable(LOCAL), true);
-  assert.equal(imageToolAvailable({ ...LOCAL, imageToolsEnabled: false }), true);
-  assert.equal(imageToolAvailable({ ...LOCAL, supportsTools: false }), false);
-  assert.equal(imageToolAvailable({ ...LOCAL, localImageModelReady: false }), false);
-  assert.equal(localImageTool(HOSTED), false, "hosted wins over the local tool");
+test("hosted wins over the local tool", () => {
+  assert.equal(localImageTool(HOSTED), false);
+  assert.equal(localImageTool(LOCAL), true);
 });
 
-test("the local pill takes composer room only while on; the hosted pill is counted apart", () => {
-  assert.equal(localImagePillCount({ ...LOCAL, imageToolsEnabled: false }), 0);
-  assert.equal(localImagePillCount(LOCAL), 1);
-  assert.equal(localImagePillCount(HOSTED), 0);
-  // Loading an image model with the pill off keeps the shared composer at 4 pills (labels stay).
-  const sharedComposer = readSrc("features/chat/shared-composer.tsx");
-  assert.match(
-    sharedComposer,
-    /4 \+\s*\(supportsBuiltinImageGeneration \? 1 : 0\) \+\s*localImagePills \+/,
-  );
+test("the Create image pill takes composer room only while on, hosted or local", () => {
+  assert.equal(createImagePillCount({ enabled: false }), 0);
+  assert.equal(createImagePillCount({ enabled: true }), 1);
+  // Loading an image model with Create image off keeps the shared composer at 4 pills (labels stay).
+  assert.match(readSrc("features/chat/shared-composer.tsx"), /4 \+\s*createImagePills \+/);
   const thread = readSrc("components/assistant-ui/thread.tsx");
-  assert.match(thread, /\(supportsBuiltinImageGeneration \? 1 : 0\) \+\s*localImagePills \+/);
-  assert.ok(thread.includes("useChatRuntimeStore(localImagePillCount)"));
+  assert.match(thread, /3 \+\s*\(ragEnabled \? 1 : 0\) \+\s*createImagePills \+/);
+  for (const src of [thread, readSrc("features/chat/shared-composer.tsx")]) {
+    assert.ok(src.includes("useCreateImageStore(createImagePillCount)"));
+  }
 });
 
-test("both composers show the pill through the shared selector", () => {
+test("both composers show one image switch, Create image, and no separate Images pill", () => {
   const sharedComposer = readSrc("features/chat/shared-composer.tsx");
-  assert.ok(
-    sharedComposer.includes(
-      "const showImagePill = supportsBuiltinImageGeneration || localImageToolHere;",
-    ),
-  );
-  assert.match(sharedComposer, /localImageTool\(\{ \.\.\.s, supportsBuiltinImageGeneration \}\)/);
-  assert.ok(!sharedComposer.includes("No local tool runtime fallback"));
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  for (const src of [sharedComposer, thread]) {
+    assert.ok(src.includes("<CreateImagePill />"));
+    assert.ok(!src.includes('data-pill-label="Images"'));
+    assert.ok(!src.includes("showImagePill"));
+  }
+  assert.ok(!thread.includes("ImagesToggle"));
   // Gemini's image mode stays hosted-only.
   assert.match(
     sharedComposer,
-    /imageModeDisablesCode =\s*isExternalGemini &&\s*imageToolsEnabled &&\s*modelLoaded &&\s*supportsBuiltinImageGeneration;/,
+    /imageModeDisablesCode =\s*isExternalGemini &&\s*createImageEnabled &&\s*modelLoaded &&\s*supportsBuiltinImageGeneration;/,
   );
-  const thread = readSrc("components/assistant-ui/thread.tsx");
-  // ImagesToggle and the + menu.
-  assert.equal(thread.split("useChatRuntimeStore(imageToolAvailable)").length - 1, 2);
-  assert.ok(thread.includes("if (!imageToolShown) {"));
-  assert.match(thread, /images: \{\s*on: imageToolShown,/);
 });
 
-test("readiness changes never clear the stored Images preference (D3)", () => {
+test("readiness changes never turn Create image off (D3)", () => {
   const state = () => runtime.getState();
+  const createImage = () => useCreateImageStore.getState().enabled;
   runtime.setState({ supportsTools: true, supportsBuiltinImageGeneration: false });
   state().setLocalMediaModelsReady({ image: true, video: false });
-  state().setImageToolsEnabled(true);
+  useCreateImageStore.getState().setEnabled(true);
   state().setLocalMediaModelsReady({ image: false, video: false });
-  assert.equal(state().imageToolsEnabled, true);
+  assert.equal(createImage(), true);
   assert.equal(state().localImageModelReady, false);
   state().setLocalMediaModelsReady({ image: true, video: true });
-  assert.equal(state().imageToolsEnabled, true);
-  assert.deepEqual(localMediaToolsForTurn(state()), ["generate_image", "generate_video"]);
-
-  // The clamps key on capability (hosted builtin or Unsloth Studio tools), never on readiness.
-  const storeSource = readSrc("features/chat/stores/chat-runtime-store.ts");
-  assert.match(
-    storeSource,
-    /imageToolsEnabled:\s*state\.supportsBuiltinImageGeneration \|\| state\.supportsTools,/,
-  );
-  const chatPage = readSrc("features/chat/chat-page.tsx");
-  const clamps = chatPage.match(
-    /imageToolsEnabled:\s*supportsBuiltinImageGeneration \|\| supportsStudioToolsHere\s*\?/g,
-  );
-  assert.equal(clamps?.length, 2);
-  assert.ok(!/imageToolsEnabled:[^,]*localImageModelReady/.test(storeSource + chatPage));
+  assert.equal(createImage(), true);
+  assert.deepEqual(localMediaToolsForTurn({ ...state(), createImageEnabled: createImage() }), [
+    "generate_image",
+    "generate_video",
+  ]);
 });
 
 test("chat-page refreshes readiness on route activation and media lifecycle events", () => {
@@ -191,15 +169,15 @@ test("an Images tool completion refreshes a composer that returned during a swap
 
   notifyChatImageToolSettled({ type: "tool_start", tool_name: "generate_image" });
   notifyChatImageToolSettled({ type: "tool_end", tool_name: "image_generation" });
-  assert.deepEqual(localMediaToolsForTurn(runtime.getState()), []);
+  assert.deepEqual(localMediaToolsForTurn({ ...runtime.getState(), createImageEnabled: true }), []);
 
   notifyChatImageToolSettled({ type: "tool_end", tool_name: "generate_image" });
-  assert.deepEqual(localMediaToolsForTurn(runtime.getState()), ["generate_image"]);
+  assert.deepEqual(localMediaToolsForTurn({ ...runtime.getState(), createImageEnabled: true }), ["generate_image"]);
 
   unsubscribe();
   runtime.getState().setLocalMediaModelsReady({ image: false, video: false });
   notifyChatImageToolSettled({ type: "tool_end", tool_name: "generate_image" });
-  assert.deepEqual(localMediaToolsForTurn(runtime.getState()), []);
+  assert.deepEqual(localMediaToolsForTurn({ ...runtime.getState(), createImageEnabled: true }), []);
 });
 
 test("every adapter tool gate opens for, and every tool list carries, the local media tools", () => {

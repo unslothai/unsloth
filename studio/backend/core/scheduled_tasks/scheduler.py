@@ -251,7 +251,9 @@ def _run_memory(task: dict) -> Optional[dict]:
         return chat_memory.thread_context(target["id"])
     if not chat_memory.enabled():
         return None
-    return {"projectId": _project_or_none(task.get("projectId"))}
+    project_id = _project_or_none(task.get("projectId"))
+    mode = chat_memory.project_mode(project_id)
+    return None if mode == "off" else {"projectId": project_id, "memoryMode": mode}
 
 
 def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
@@ -480,6 +482,7 @@ def _producer_request(
     tz: str,
     loaded_only: bool = True,
 ) -> Request:
+    from core.inference.tool_time_zone import CHOSEN_ZONE_SCOPE_KEY
     from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
     from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
     from routes.inference import (
@@ -505,6 +508,7 @@ def _producer_request(
         "client": ("127.0.0.1", 0),
         "server": ("127.0.0.1", 0),
         "app": app,
+        CHOSEN_ZONE_SCOPE_KEY: True,
         "state": {
             "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
@@ -717,6 +721,12 @@ def _model_fields(model: Optional[str], may_load: bool) -> tuple[dict, Optional[
         config = providers_db.get_provider(provider_id)
         if config is None or not config["is_enabled"]:
             raise RunFailed("connection_unavailable")
+        if config["provider_type"] == "claude_agent":
+            from core.inference.providers import CLAUDE_AGENT_OFF, claude_agent_enabled
+
+            # Allowed on purpose: the owner's task runs on the owner's own Claude login.
+            if not claude_agent_enabled():
+                raise RunFailed(None, CLAUDE_AGENT_OFF)
         # The proxy relays a stream:false provider body as is, so stream and collect the chunks.
         return (
             {
@@ -918,7 +928,7 @@ def _tool_fields(task: dict, run: dict) -> dict:
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
-        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 50),
+        "max_tool_calls_per_message": int(task.get("maxToolCalls") or 200),
     }
     if task.get("access") == "full" and tools & {"code", "computer"}:
         fields.update({"permission_mode": "full", "bypass_permissions": True})
@@ -1406,12 +1416,13 @@ async def generate_answer(
                     "stream": True,
                     "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
-                    # History is budgeted in characters, so a small window must drop turns, not fail.
+                    # Overflow drops the oldest turns rather than failing the run.
                     **(
-                        {"context_overflow": "truncate_oldest", "context_policy": "rolling"}
-                        if history
+                        {"context_overflow": "truncate_oldest"}
+                        if history or provider is None
                         else {}
                     ),
+                    **({"context_policy": "rolling"} if history else {}),
                     **tool_fields,
                     **model_fields,
                     **(_chat_sampling(chat_settings) if provider is None else {}),

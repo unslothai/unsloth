@@ -564,6 +564,7 @@ def _run_security_gates(
     # Block CRITICAL/HIGH auto_map code unless pinned-approved; adapter + base share one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
+
         _rc = evaluate_remote_code_consent_for_targets(
             scoped_targets,
             hf_token = hf_token,
@@ -581,6 +582,19 @@ def _run_security_gates(
                     "message": _rc.blocked_message(),
                     "error_kind": "remote_code_blocked",
                     "remote_code": _rc.response_payload(),
+                },
+            )
+            return False
+        from core.inference.science_packages import add_what_model_code_imports
+
+        refusal = add_what_model_code_imports(_rc)
+        if refusal:
+            _send_response(
+                resp_queue,
+                {
+                    "type": "loaded",
+                    "success": False,
+                    "message": refusal,
                 },
             )
             return False
@@ -950,6 +964,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "is_audio",
                         "audio_type",
                         "has_audio_input",
+                        "chat_audio",
                         "has_video_input",
                         "speaks",
                         "audio_family",
@@ -957,6 +972,8 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "gguf_variant",
                         "precision_folder",
                         "audio_workflows",
+                        "counts_prompts",
+                        "truncates_past_window",
                         "audio_reference_text",
                         "audio_required_inputs",
                         "audio_clone",
@@ -1197,7 +1214,7 @@ def _abandon_one(cmd: dict, resp_queue: Any) -> None:
     _send_response(
         resp_queue,
         {
-            "type": "gen_done",
+            "type": "audio_error" if cmd.get("type") == "generate_audio" else "gen_done",
             "request_id": cmd.get("request_id", ""),
             "cancelled": True,
             "stats": None,
@@ -1323,6 +1340,10 @@ def _generation_kwargs(backend, cmd: dict, cancel_event) -> dict:
         if not _backend_declares(backend, "videos"):
             raise RuntimeError("The loaded backend does not read video.")
         gen_kwargs["videos"] = cmd["videos_base64"]
+    if cmd.get("audio_clips"):
+        if not _backend_declares(backend, "audios"):
+            raise RuntimeError("The loaded backend does not read audio in chat.")
+        gen_kwargs["audios"] = _audio_clips(cmd)
     # Only a raw completion carries these; its batch rows are planned from them.
     for raw in ("prompt_ids", "penalty_window", "grammar", "n_probs"):
         if raw in cmd:
@@ -1480,6 +1501,13 @@ def _handle_prompt_cache_resume(
     _send_response(resp_queue, reply)
 
 
+def _audio_clips(cmd: dict) -> list:
+    import numpy as np
+
+    # Copy: frombuffer views are read-only.
+    return [np.frombuffer(clip, dtype = np.float32).copy() for clip in cmd["audio_clips"]]
+
+
 def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     """Count prompt tokens for the loaded model and reply with the total."""
     try:
@@ -1493,6 +1521,7 @@ def _handle_count_tokens(backend, cmd: dict, resp_queue: Any) -> None:
             preserve_thinking = cmd.get("preserve_thinking"),
             images = _decoded_images(backend, cmd.get("images_base64"), screenshots),
             **({"computer_use": True} if screenshots else {}),
+            **({"audios": _audio_clips(cmd)} if cmd.get("audio_clips") else {}),
         )
     except Exception as exc:
         _send_response(
@@ -1527,11 +1556,7 @@ def _handle_image_tokens(backend, cmd: dict, resp_queue: Any) -> None:
     _send_response(resp_queue, reply)
 
 
-def _decline_count_tokens(
-    cmd: dict,
-    resp_queue: Any,
-    reason: str = "Counting is not supported on the transformers backend.",
-) -> None:
+def _decline_count_tokens(cmd: dict, resp_queue: Any, reason: str) -> None:
     """Answer a count this backend cannot serve; dropping it costs the caller its timeout."""
     _send_response(
         resp_queue,
@@ -1649,31 +1674,33 @@ def _held_head_leaves_the_hold(batch: "_ResidentBatch", held: list) -> bool:
 
 
 class _MLXIdleWarmth:
+    _PERIOD = 0.5
+
     def __init__(self):
         self.enabled = os.environ.get("UNSLOTH_MLX_GPU_KEEP_WARM", "1").lower() in (
             "1",
             "true",
             "yes",
         )
-        self.deadline = 0.0
+        self.active()
 
     def active(self):
-        self.deadline = time.monotonic() + 60.0
-
-    def clear(self):
-        self.deadline = 0.0
+        self._next_tick = time.monotonic() + self._PERIOD
 
     def timeout(self, loaded):
-        return 0.5 if self.enabled and loaded and time.monotonic() < self.deadline else 1.0
+        if self.enabled and loaded:
+            return min(1.0, max(0.0, self._next_tick - time.monotonic()))
+        return 1.0
 
     def tick(self, loaded):
-        if self.timeout(loaded) != 0.5:
+        if not self.enabled or not loaded or time.monotonic() < self._next_tick:
             return
         try:
             import mlx.core as mx
 
-            # Avoid the first-command stall after the GPU enters its idle power state.
+            # Keep the loaded model resident between GPU submissions.
             mx.eval(mx.zeros((1,), dtype = mx.float32) + 1)
+            self.active()
         except Exception as exc:
             self.enabled = False
             logger.warning("MLX GPU keep-warm disabled after an idle tick failed: %s", exc)
@@ -2121,8 +2148,7 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
 
         # "audio_data" is the older single-clip list form.
         if "audio_clips" in cmd:
-            # Copy: frombuffer views are read-only.
-            clips = [np.frombuffer(clip, dtype = np.float32).copy() for clip in cmd["audio_clips"]]
+            clips = _audio_clips(cmd)
         else:
             clips = [np.array(cmd["audio_data"], dtype = np.float32)]
         audio_array = clips[0]
@@ -2167,6 +2193,19 @@ def _handle_generate_audio_input(backend, cmd: dict, resp_queue: Any, cancel_eve
                 audio_kwargs["speak"] = True
             if cmd.get("tools") is not None:
                 audio_kwargs["tools"] = cmd["tools"]
+            for name in (
+                "enable_thinking",
+                "reasoning_effort",
+                "preserve_thinking",
+                "presence_penalty",
+                "frequency_penalty",
+                "seed",
+                "logit_bias",
+            ):
+                if name in cmd and _backend_declares(
+                    backend, name, "generate_audio_input_response"
+                ):
+                    audio_kwargs[name] = cmd[name]
             generator = backend.generate_audio_input_response(**audio_kwargs, **extra_audio_kwargs)
 
         logger.info("Starting audio input generation for request_id=%s", request_id)
@@ -2433,7 +2472,6 @@ def run_inference_process(
         logger.info("MLX inference subprocess ready, entering command loop")
         batch = _ResidentBatch(backend, resp_queue)
         warmth = _MLXIdleWarmth()
-        warmth.active()
         deferred: list[dict] = []
         stops = _Stops(stop_ledger, resp_queue, batch, deferred)
         waiting = lambda: stops.unread() or not cmd_queue.empty()
@@ -2446,6 +2484,15 @@ def run_inference_process(
                 if batch.rows_in_flight:
                     warmth.active()
                 batch.step(waiting)
+            idle_model = None
+            if (
+                not batch.rows_in_flight
+                and not deferred
+                and not (pending_teardowns is not None and pending_teardowns.any_in_flight())
+                and not (drain_event is not None and drain_event.is_set())
+            ):
+                idle_model = getattr(backend, "active_model_name", None)
+                warmth.tick(idle_model)
             from_deferred = False
             if _held_head_leaves_the_hold(batch, deferred):
                 cmd = deferred.pop(0)
@@ -2455,18 +2502,9 @@ def run_inference_process(
                     cmd = cmd_queue.get(
                         timeout = 0.0
                         if (batch.rows_in_flight or deferred) and not tearing_down
-                        else warmth.timeout(getattr(backend, "active_model_name", None))
+                        else warmth.timeout(idle_model)
                     )
                 except _queue.Empty:
-                    if (
-                        not batch.rows_in_flight
-                        and not deferred
-                        and not (
-                            pending_teardowns is not None and pending_teardowns.any_in_flight()
-                        )
-                        and not (drain_event is not None and drain_event.is_set())
-                    ):
-                        warmth.tick(getattr(backend, "active_model_name", None))
                     continue
                 except (EOFError, OSError):
                     batch.close()
@@ -2474,8 +2512,6 @@ def run_inference_process(
             if cmd is None:
                 continue
             cmd_type = cmd.get("type", "")
-            if cmd_type in ("load", "unload", "reset", "cancel", "shutdown"):
-                warmth.clear()
             if pending_teardowns is not None and cmd_type in _TEARDOWN_COMMANDS:
                 pending_teardowns.taken()
             try:
@@ -2541,13 +2577,27 @@ def run_inference_process(
                         _StopWhileItRuns(cancel_event, stops, cmd.get("request_id", "")),
                     )
                 elif cmd_type == "generate_audio":
-                    # Codec checkpoints still reach this loop; answer or the parent waits 120s.
+                    active = getattr(backend, "active_model_name", None)
+                    entry = backend.models.get(active, {}) if active else {}
+                    if "speak" in (entry.get("audio_workflows") or ()):
+                        if _teardown_skip(cmd, resp_queue, pending_teardowns):
+                            continue
+                        if _drain_skip_generate(cmd, resp_queue, drain_event, audio = True):
+                            continue
+                        if batch.rows_in_flight or (deferred and not from_deferred):
+                            deferred.append(cmd)
+                            continue
+                        batch.close()
+                        if _prepare_generate_audio(cmd, resp_queue, cancel_event, drain_event):
+                            _handle_generate_audio(backend, cmd, resp_queue, cancel_event)
+                        continue
+                    # Other codec checkpoints still reach this loop; answer or the parent waits 120s.
                     _send_response(
                         resp_queue,
                         {
                             "type": "audio_error",
                             "request_id": cmd.get("request_id"),
-                            "error": "Text-to-speech is not supported on the MLX backend yet.",
+                            "error": "Text-to-speech is not supported for this model on the MLX backend.",
                             # Lets the parent raise a typed error, not a generic 500.
                             "code": AUDIO_UNSUPPORTED_CODE,
                             # Only some TTS families ship GGUF, so the non-MLX host is the general fix; GGUF is conditional.
@@ -2654,7 +2704,7 @@ def run_inference_process(
                     _payload["type"] = "error"
                 _send_response(resp_queue, _payload)
             finally:
-                if cmd_type in ("generate", "generate_audio_input"):
+                if cmd_type in ("generate", "generate_audio_input", "generate_audio"):
                     warmth.active()
         return
 
@@ -2663,16 +2713,19 @@ def run_inference_process(
         if sys.platform == "win32":
             from core._msvc_env import gate_torch_compile_on_windows
             gate_torch_compile_on_windows(logger)
+        elif sys.platform.startswith("linux"):
+            from core._linux_cc import ensure_linux_c_compiler
+            ensure_linux_c_compiler(logger)
 
         # Stub torchao on Windows ROCm before ANY transformers import (incl. _resolve_base_model).
         from core._torchao_stub import install_torchao_windows_rocm_stub
 
         install_torchao_windows_rocm_stub()
 
-        # Windows ROCm miscomputes fused SDPA at head dim > 256 (Gemma 4 global layers): pin those calls to math.
-        from core._rocm_windows_sdpa import install_windows_rocm_wide_head_sdpa_guard
+        # Windows ROCm and gfx11 on Linux miscompute fused SDPA at head dim > 256 (Gemma 4 global layers): use math.
+        from core._rocm_wide_head_sdpa import install_rocm_wide_head_sdpa_guard
 
-        install_windows_rocm_wide_head_sdpa_guard(logger)
+        install_rocm_wide_head_sdpa_guard(logger)
 
     # Resolve the base once before activation, gates and install; _lora_base is set only for a genuine adapter, never a full fine-tune's base.
     import json as _json
@@ -2846,7 +2899,7 @@ def run_inference_process(
                 _dispatch_generate(backend, cmd, resp_queue, cancel_event)
 
             elif cmd_type == "count_tokens":
-                _decline_count_tokens(cmd, resp_queue)
+                _handle_count_tokens(backend, cmd, resp_queue)
 
             elif cmd_type == "image_tokens":
                 _handle_image_tokens(backend, cmd, resp_queue)

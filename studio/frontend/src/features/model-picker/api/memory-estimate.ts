@@ -99,6 +99,7 @@ export interface MemoryEstimateRequest {
   selectedGpuIds?: number[] | null;
   tensorSplit?: number[] | null;
   llamaExtraArgs?: string[] | null;
+  loadMode?: string | null;
 }
 
 const UNAVAILABLE: MemoryEstimate = {
@@ -201,6 +202,7 @@ function estimateRequestBody(
     selected_gpu_ids: payload.selectedGpuIds ?? null,
     tensor_split: payload.tensorSplit ?? null,
     llama_extra_args: payload.llamaExtraArgs ?? null,
+    load_mode: payload.loadMode ?? null,
   });
 }
 

@@ -20,15 +20,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_grpo_rollout_worker.py")
 
 
+def _trl_has_split_generate():
+    # The same probe unsloth/context_parallel.py uses to refuse GRPO context parallelism below TRL 0.24.
+    from trl import GRPOTrainer
+    return hasattr(GRPOTrainer, "_generate")
+
+
 def _free_port():
     from tests._rendezvous_port import free_port
     return free_port()
 
 
-@pytest.mark.parametrize("per_device", [2, 4], ids = ["root_generates", "split_generation"])
-def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
-    for name in ("trl", "datasets", "torch"):
-        pytest.importorskip(name, reason = f"real GRPO training needs {name}")
+def _run_worker(
+    tmp_path,
+    per_device,
+    *extra,
+    env_extra = None,
+):
     env = dict(
         os.environ,
         CUDA_VISIBLE_DEVICES = "",
@@ -43,6 +51,7 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
         "UNSLOTH_FSDP2",
         "UNSLOTH_PARALLEL",
         "UNSLOTH_CP_SPLIT_GENERATION",
+        "UNSLOTH_GRPO_OLD_LOGPS_FROM_POLICY",
         "RANK",
         "WORLD_SIZE",
         "LOCAL_RANK",
@@ -50,7 +59,8 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
         "MASTER_PORT",
     ):
         env.pop(key, None)
-    proc = subprocess.run(
+    env.update(env_extra or {})
+    return subprocess.run(
         [
             sys.executable,
             "-m",
@@ -63,6 +73,7 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
             str(tmp_path),
             ROOT,
             str(per_device),
+            *extra,
         ],
         env = env,
         cwd = str(tmp_path),
@@ -70,7 +81,22 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
         text = True,
         timeout = 900,
     )
-    assert proc.returncode == 0, (proc.stdout + proc.stderr)[-6000:]
+
+
+@pytest.mark.parametrize("per_device", [2, 4], ids = ["root_generates", "split_generation"])
+def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
+    for name in ("trl", "datasets", "torch"):
+        pytest.importorskip(name, reason = f"real GRPO training needs {name}")
+    proc = _run_worker(tmp_path, per_device)
+    full_output = proc.stdout + proc.stderr
+    output = full_output[-6000:]
+    if not _trl_has_split_generate():
+        # Below TRL 0.24 (the floor pin is 0.22.2) GRPOTrainer has no `_generate`, so context parallelism
+        # refuses up front instead of training on rollouts it cannot share. Hold it to that refusal.
+        assert proc.returncode != 0, output
+        assert "GRPO context parallelism needs TRL >= 0.24" in full_output, output
+        return
+    assert proc.returncode == 0, output
     a, b = (
         json.loads((tmp_path / f"result_{rank}.json").read_text(encoding = "utf-8"))
         for rank in range(2)
@@ -103,3 +129,35 @@ def test_cp_grpo_peers_share_rollouts_and_count_them_once(tmp_path, per_device):
         if got["total_batch"] != per_device:
             failures.append(("get_total_train_batch_size", peer, got["total_batch"], per_device))
     assert not failures, failures
+
+
+def test_cp_grpo_num_iterations_keeps_the_stored_old_logps(tmp_path):
+    """num_iterations = 2 reuses the first pass's logprobs as pi_old. The peers' batch is the root's broadcast
+    copy, so the stored logprobs (and their EOS layout flags, pad == eos here) must land in TRL's buffered batch,
+    else the second pass finds them gone. Same losses as scoring pi_old separately."""
+    for name in ("trl", "datasets", "torch"):
+        pytest.importorskip(name, reason = f"real GRPO training needs {name}")
+    if not _trl_has_split_generate():
+        pytest.skip("GRPO context parallelism needs TRL >= 0.24")
+    runs = {}
+    for arm, env_extra in (
+        ("stored", {}),
+        ("separate", {"UNSLOTH_GRPO_OLD_LOGPS_FROM_POLICY": "0"}),
+    ):
+        out = tmp_path / arm
+        out.mkdir()
+        proc = _run_worker(out, 2, "2", env_extra = env_extra)
+        assert proc.returncode == 0, (arm, (proc.stdout + proc.stderr)[-6000:])
+        runs[arm] = [
+            json.loads((out / f"result_{rank}.json").read_text(encoding = "utf-8"))
+            for rank in range(2)
+        ]
+    for rank in range(2):
+        stored, separate = runs["stored"][rank], runs["separate"][rank]
+        assert stored["old_logps_stored"] == 1, stored
+        assert [t["had_old"] for t in stored["trained"]] == [False, True], stored["trained"]
+        assert [t["loss"] for t in stored["trained"]] == pytest.approx(
+            [t["loss"] for t in separate["trained"]],
+            rel = 1e-5,
+            abs = 1e-7,
+        ), (stored["trained"], separate["trained"])

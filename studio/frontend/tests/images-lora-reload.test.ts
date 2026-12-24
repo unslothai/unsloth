@@ -10,8 +10,10 @@ import test from "node:test";
 import {
   LORA_RELOAD_REFUSAL,
   bakesLorasAtLoad,
+  isLoraEngineRefusal,
   isLoraReloadRefusal,
   loraReloadReason,
+  waitingLorasNote,
 } from "../src/features/images/lib/lora-reload.ts";
 import { RELOAD_AND_GENERATE_LABEL, generateGate } from "../src/features/images/lib/generate-gate.ts";
 import { readSrc, readText } from "./helpers/kit.ts";
@@ -157,4 +159,20 @@ test("a tensor-parallel load that carries LoRAs on its shards runs a new selecti
   assert.equal(bakesLorasAtLoad(tp), false);
   assert.equal(loraReloadReason(tp, [{ id: "tarot", weight: 1 }]), null);
   assert.equal(bakesLorasAtLoad({ ...int8(), tp_lora: false }), true);
+});
+
+test("a load refused because its engine takes no LoRA is recognised by the backend's own wording", () => {
+  const backend = readText("../../backend/core/inference/diffusion_lora.py");
+  const wording = backend.match(/"(The native sd\.cpp engine cannot apply LoRAs to )\{name\}\."/)?.[1];
+  assert.ok(wording);
+  assert.equal(isLoraEngineRefusal(`${wording}qwen-image.`), true);
+  assert.equal(isLoraEngineRefusal("a/b is a DoRA adapter, which the native sd.cpp engine cannot apply to moss-image."), false);
+});
+
+test("without a loaded model the page names the kept LoRAs and can drop them", () => {
+  assert.equal(waitingLorasNote([]), null);
+  assert.equal(waitingLorasNote([{ id: " ", weight: 1 }, { id: "tarot", weight: 0 }]), null);
+  assert.equal(waitingLorasNote([{ id: "a/b:folder/style.safetensors", weight: 1 }]), "LoRA still selected: style.safetensors");
+  assert.equal(waitingLorasNote([{ id: "a/tarot", weight: 1 }, { id: "ink", weight: 0.5 }]), "LoRAs still selected: tarot, ink");
+  assert.match(readSrc("features/images/images-page.tsx"), /\{loraWaitNote && \([\s\S]{0,500}onClick=\{\(\) => setLoras\(\[\]\)\}/);
 });

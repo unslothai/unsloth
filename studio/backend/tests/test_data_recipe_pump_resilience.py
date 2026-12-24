@@ -263,3 +263,35 @@ def test_worker_error_is_logged_once_with_stack_and_key_is_retired(monkeypatch):
     assert failures == [(("data recipe", err["error"], m._job.job_id), {"stack": "worker trace"})]
     assert retired == [m._job.job_id]
     assert events == [manager.EVENT_JOB_ERROR]
+
+
+def test_terminal_event_does_not_leak_into_successor_job_started_during_key_retire(monkeypatch):
+    from core.data_recipe.jobs import manager
+
+    m = manager.JobManager()
+    job1 = Job(job_id = "job-test", status = "active", internal_api_key_id = 42)
+    m._job = job1
+    job2 = Job(job_id = "job-successor", status = "active")
+
+    # Simulate a successor job starting while job1's _retire_workflow_key performs SQLite I/O.
+    def _start_successor_during_retire(job):
+        assert job is job1
+        with m._lock:
+            m._job = job2
+            m._events.clear()
+            m._seq = 0
+            m._emit({"type": "job.enqueued", "job_id": job2.job_id})
+
+    monkeypatch.setattr(m, "_retire_workflow_key", _start_successor_during_retire)
+
+    m._handle_event(
+        job1,
+        {
+            "type": manager.EVENT_JOB_COMPLETED,
+            "job_id": job1.job_id,
+            "dataset": [{"x": 1}],
+        },
+    )
+
+    assert m._job is job2
+    assert list(m._events) == [{"type": "job.enqueued", "job_id": job2.job_id, "seq": 1}]

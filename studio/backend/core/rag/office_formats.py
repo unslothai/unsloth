@@ -882,7 +882,11 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             body = child.find(_q("text", "note-body"))
             if body is not None:
                 parts.append(" [" + " ".join(_odf_blocks(body, budget)) + "]")
-        elif tag in (_q("office", "annotation"), _q("text", "ruby-text")):
+        elif tag in (
+            _q("office", "annotation"),
+            _q("office", "binary-data"),
+            _q("text", "ruby-text"),
+        ):
             pass
         else:
             parts.append(_odf_inline(child, budget))
@@ -1358,8 +1362,9 @@ def _rtf_text(data: str) -> str:
     flush()
     # \uN gives astral characters as two surrogates; pair them, and replace any left alone.
     text = "".join(out).encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-    text = re.sub(r"( \| )+\n", "\n", text)
-    return re.sub(r"[ \t]+\n", "\n", text).strip()
+    # A run is tried from its first character only: one long run would take quadratic time.
+    text = re.sub(r"(?<! \| )(?: \| )+\n", "\n", text)
+    return re.sub(r"(?<![ \t])[ \t]+\n", "\n", text).strip()
 
 
 def _compound(path: str) -> CompoundFile:

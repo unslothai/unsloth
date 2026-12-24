@@ -26,6 +26,7 @@ import {
   VolumeMute01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { DisclosureSummary } from "@/components/context-summary";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useOpenCharacterChat } from "../actions";
@@ -36,6 +37,8 @@ import { Portrait } from "../components/portrait";
 import { useAccountName } from "../persona";
 import { useCharacterPreferences } from "../preferences-store";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
+import { clipWords } from "../prompt/display";
+import { applyNameMacros } from "../prompt/macros";
 import { useCharactersStore } from "../store";
 import type { Character, ReplyOrder } from "../types";
 import { CharacterPickerDialog } from "./character-picker";
@@ -44,6 +47,23 @@ import { useBridgedAsk } from "./ask-bridge";
 import { useThreadScene, type ThreadScene } from "./use-thread-scene";
 
 const PROFILE_PERSONA = "__profile__";
+
+const SCENARIO_PREVIEW_CHARS = 140;
+
+function cardScenario(thread: ThreadScene): string {
+  const scenarios = thread.cast
+    // Card text, so <CHAR>, <BOT> and <USER> in any case are names, as the prompt reads them.
+    .map((member) =>
+      applyNameMacros(
+        member.scenario.replace(/<(?:BOT|CHAR)>/gi, "{{char}}").replace(/<USER>/gi, "{{user}}"),
+        member.name,
+        thread.persona.name,
+      ).trim(),
+    )
+    .filter((value, index, all) => value && all.indexOf(value) === index);
+  const max = Math.max(60, Math.floor(SCENARIO_PREVIEW_CHARS / Math.max(1, scenarios.length)));
+  return scenarios.map((text) => clipWords(text, max)).join("\n\n");
+}
 
 export function CharacterChatPanel({ threadId }: { threadId: string }) {
   const t = useT();
@@ -61,6 +81,7 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
   if (!thread) return null;
   const { scene, cast, isGroup } = thread;
   const settings = scene.settings;
+  const inherited = cardScenario(thread);
 
   async function patch(update: ScenePatch) {
     const store = useCharactersStore.getState();
@@ -192,8 +213,8 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
       {thread.soloAssistant ? null : (
         <SavedTextarea
           label={t("characters.panel.scene")}
-          hint={t("characters.panel.sceneHint")}
-          placeholder={t("characters.panel.scenePlaceholder")}
+          hint={inherited ? t("characters.panel.sceneHint") : t("characters.panel.sceneHintNone")}
+          placeholder={inherited || t("characters.panel.scenePlaceholder")}
           value={settings.scenario ?? ""}
           onSave={(scenario) => setSettings({ scenario: scenario || null })}
         />
@@ -203,7 +224,6 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
         <SavedTextarea
           label={t("characters.panel.authorsNote")}
           hint={t("characters.panel.authorsNoteHint")}
-          placeholder={t("characters.panel.authorsNotePlaceholder")}
           value={settings.authorsNote?.text ?? ""}
           onSave={(text) => setSettings({ authorsNote: text ? { text } : null })}
         />
@@ -226,7 +246,9 @@ export function CharacterChatPanel({ threadId }: { threadId: string }) {
         variant="outline"
         size="sm"
         disabled={starting}
-        onClick={() => void openChat(cast.map((c) => c.id))}
+        onClick={() =>
+          void openChat(cast.map((c) => c.id), { temporary: useChatRuntimeStore.getState().incognito })
+        }
       >
         {t("characters.chat.newChatSameCast")}
       </Button>
@@ -373,15 +395,17 @@ function QuickEdit({ thread }: { thread: ThreadScene }) {
 
   return (
     <details className="group/quick rounded-xl bg-muted/50 px-3 py-2 dark:bg-card">
-      <summary className="flex cursor-pointer list-none items-center justify-between text-ui-13 font-medium text-nav-fg">
-        {t("characters.panel.quickEdit")}
-        {saved ? <span className="text-ui-12 text-primary">{t("characters.panel.saved")}</span> : null}
-      </summary>
+      <DisclosureSummary
+        className="text-ui-13 font-medium text-nav-fg"
+        value={saved ? <span className="text-ui-12 text-primary">{t("characters.panel.saved")}</span> : null}
+      >
+        {t("characters.panel.quickEdit", { name: target.name })}
+      </DisclosureSummary>
       <div className="mt-2 flex flex-col gap-3">
-        <p className="text-ui-12 leading-snug text-nav-fg-muted">{t("characters.panel.quickEditHint")}</p>
+        <p className="text-ui-12 leading-snug text-nav-fg-muted">{t("characters.panel.quickEditHint", { name: target.name })}</p>
         {thread.isGroup ? (
           <Select value={target.id} onValueChange={setTargetId}>
-            <SelectTrigger size="sm" className="w-full" aria-label={t("characters.panel.quickEdit")}>
+            <SelectTrigger size="sm" className="w-full" aria-label={t("characters.panel.quickEditPick")}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

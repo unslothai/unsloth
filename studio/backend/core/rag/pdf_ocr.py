@@ -12,6 +12,7 @@ from . import config
 from .parsers import mupdf_serialized
 
 logger = logging.getLogger(__name__)
+_UNREADABLE_PAGES = "Could not read scanned PDF pages: "
 
 
 class PDFOCRError(ValueError):
@@ -24,11 +25,24 @@ def unreadable_pages_error(page_numbers) -> PDFOCRError:
     if len(numbers) > 20:
         label += f" (and {len(numbers) - 20} more)"
     return PDFOCRError(
-        f"Could not read scanned PDF pages: {label}. "
+        f"{_UNREADABLE_PAGES}{label}. "
         "Enable OCR and configure Tesseract language data (TESSDATA_PREFIX), "
         "or upload a PDF with a searchable text layer. "
         f"OCR is limited to {config.OCR_MAX_PAGES} scanned pages per upload."
     )
+
+
+def is_unreadable_pages_error(error: object) -> bool:
+    return isinstance(error, str) and error.startswith(_UNREADABLE_PAGES)
+
+
+def local_ocr_configured() -> bool:
+    """Check the language-data directory using PyMuPDF's own OCR discovery."""
+    try:
+        import pymupdf
+        return os.path.isdir(pymupdf.get_tessdata())
+    except (ImportError, OSError, RuntimeError):
+        return False
 
 
 def _ocr_textpage(page):

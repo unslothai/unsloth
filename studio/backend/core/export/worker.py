@@ -313,6 +313,7 @@ def _run_export_security_gates(
     # a LoRA's base code is gated too, scanned as one unit by one fingerprint.
     if trust_remote_code:
         from utils.security import evaluate_remote_code_consent_for_targets
+
         _rc = evaluate_remote_code_consent_for_targets(
             security_targets,
             hf_token = hf_token,
@@ -330,6 +331,20 @@ def _run_export_security_gates(
                     "message": _rc.blocked_message("Checkpoint"),
                     "error_kind": "remote_code_blocked",
                     "remote_code": _rc.response_payload(),
+                    "ts": time.time(),
+                },
+            )
+            return False
+        from core.inference.science_packages import add_what_model_code_imports
+
+        refusal = add_what_model_code_imports(_rc)
+        if refusal:
+            _send_response(
+                resp_queue,
+                {
+                    "type": "loaded",
+                    "success": False,
+                    "message": refusal,
                     "ts": time.time(),
                 },
             )
@@ -460,6 +475,15 @@ def _handle_load(backend, cmd: dict, resp_queue: Any) -> None:
             logger.info(
                 "Latest-transformers sidecar active for %s - forcing a 16-bit "
                 "export load (4-bit is disabled for brand-new architectures)",
+                checkpoint_path,
+            )
+    if load_in_4bit:
+        from core.export.export import adapter_rewrites_base
+        if adapter_rewrites_base(checkpoint_path, fetch = True, hf_token = hf_token):
+            load_in_4bit = False
+            logger.info(
+                "%s was trained with a residual LoRA init (PiSSA, ...) that is rebuilt from the base "
+                "weights on load - loading the base in 16-bit",
                 checkpoint_path,
             )
     trust_remote_code = cmd.get("trust_remote_code", False)
@@ -822,6 +846,9 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
     if sys.platform == "win32":
         from core._msvc_env import gate_torch_compile_on_windows
         gate_torch_compile_on_windows(logger)
+    elif sys.platform.startswith("linux"):
+        from core._linux_cc import ensure_linux_c_compiler
+        ensure_linux_c_compiler(logger)
 
     # Before transformers / unsloth_zoo: real torchao via unsloth's shim on Windows ROCm, else the stub.
     from core._torchao_stub import install_torchao_windows_rocm_real_or_stub

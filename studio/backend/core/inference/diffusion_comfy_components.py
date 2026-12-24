@@ -415,7 +415,9 @@ def quant_layers(path: str) -> dict[str, Any]:
     """``{layer name (file naming, no .weight): ComfyQuantLayer}``; raises for a format Studio cannot run."""
     from .diffusion_comfy_quant import scan_comfy_quant
 
-    scan = scan_comfy_quant(path)
+    scan = scan_comfy_quant(
+        path, resolved_component = os.environ.get("UNSLOTH_COMFY_COMPONENT_BLOBS", "1") != "0"
+    )
     if scan is None:
         return {}
     if scan.problems:
@@ -443,6 +445,9 @@ _HEADER_DTYPE_BYTES = {
     "U16": 2,
     "F8_E4M3": 1,
     "F8_E5M2": 1,
+    "F8_E4M3FNUZ": 1,
+    "F8_E5M2FNUZ": 1,
+    "F8_E8M0": 1,
     "I8": 1,
     "U8": 1,
     "BOOL": 1,

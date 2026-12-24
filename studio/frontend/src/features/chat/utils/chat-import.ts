@@ -4,6 +4,7 @@
 /** JSON records stream individually so large exports never become one JS string. */
 
 import {
+  ChatThreadDeletedError,
   ChatThreadWriteError,
   listChatProjects,
   notifyChatHistoryUpdated,
@@ -13,10 +14,13 @@ import { restoreAttachmentOriginals } from "../attachment-originals";
 import type { MessageRecord, ParsedConversation, ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
+  getStoredChatThread,
+  listStoredChatMessages,
   saveStoredChatThread,
   syncStoredChatMessages,
 } from "./chat-history-storage";
-import { writeBranchHead } from "./branch-head";
+import { readBranchHead, writeBranchHead } from "./branch-head";
+import { isChatThreadDeleted } from "./chat-thread-tombstones";
 import { COMBINED_CSV_HEADER } from "./csv-export";
 import { parseCsv } from "./csv-parse";
 import {
@@ -43,7 +47,18 @@ import {
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
 import { isChatImportName } from "./chat-import-names";
-import { SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
+import {
+  importedThreadId,
+  newImportedMessages,
+  withFinishedToolCalls,
+  withImportedIds,
+} from "./import-identity";
+import {
+  isLlamaCppChat,
+  llamaCppReader,
+  llamaCppToConversation,
+} from "./llamacpp-import";
+import { SOURCE_ID, SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -70,6 +85,8 @@ export interface ImportOptions {
 export interface ImportResult {
   imported: number;
   failed: number;
+  updated?: number;
+  unchanged?: number;
 }
 
 export { fileImportSource, type ImportSource };
@@ -158,6 +175,7 @@ function oaiMessagesToRecords(
   oaiMsgs: unknown[],
   threadId: string,
   baseTs: number,
+  sourceIds?: Map<string, string>,
 ): MessageRecord[] {
   // Waiting results under id:, name:, bare: (named, no id) and anon keys; cursors keep lookups linear.
   type Stashed = { result: unknown; used?: boolean };
@@ -208,6 +226,7 @@ function oaiMessagesToRecords(
   let idx = 0;
   // Stored messages sort by createdAt, so timestamps must strictly increase.
   let previousTs = 0;
+  const sourceParts = new Map<string, number>();
 
   for (const m of oaiMsgs) {
     if (m === null || typeof m !== "object") continue;
@@ -331,6 +350,12 @@ function oaiMessagesToRecords(
       createdAt: ts,
       ...(ts !== sourceTs && { metadata: { createdAtEstimated: true } }),
     });
+    const sourceId = (msg as { [SOURCE_ID]?: string })[SOURCE_ID];
+    if (sourceId) {
+      const part = sourceParts.get(sourceId) ?? 0;
+      sourceParts.set(sourceId, part + 1);
+      sourceIds?.set(id, part ? `${sourceId}-${part}` : sourceId);
+    }
     prevId = id;
     idx++;
   }
@@ -354,6 +379,19 @@ const SHAREGPT_ROLES = new Map<string, MessageRecord["role"]>([
   ["developer", "system"],
   ["system", "system"],
 ]);
+
+// ShareGPT's own speaker names; an OpenAI message never uses them.
+const SHAREGPT_ONLY_ROLES = new Set(["human", "gpt", "input", "output"]);
+
+function isShareGptTurn(turn: unknown): boolean {
+  if (typeof turn !== "object" || turn === null) {
+    return false;
+  }
+  const { role, from } = turn as Record<string, unknown>;
+  return typeof role === "string" && role.trim()
+    ? SHAREGPT_ONLY_ROLES.has(role.trim().toLowerCase())
+    : typeof from === "string";
+}
 
 function sharegptToRecords(
   conversations: unknown[],
@@ -396,6 +434,39 @@ function sharegptToRecords(
     idx++;
   }
   return records;
+}
+
+/** Renames a ShareGPT turn's speaker and from/value keys to OpenAI ones; per turn, so rich turns in the same list keep the OpenAI reader. */
+function sharegptTurnToOpenAI(turn: unknown): unknown {
+  if (!isShareGptTurn(turn)) return turn;
+  const msg = turn as Record<string, unknown>;
+  const speaker =
+    typeof msg.role === "string" && msg.role.trim() ? msg.role : (msg.from as string);
+  // Same field order as sharegptToRecords: non-empty content beats value.
+  const content =
+    (typeof msg.content === "string" && msg.content.trim()) ||
+    (Array.isArray(msg.content) && msg.content.length > 0)
+      ? msg.content
+      : msg.value;
+  return {
+    ...msg,
+    role: SHAREGPT_ROLES.get(speaker.trim().toLowerCase()) ?? "assistant",
+    content,
+  };
+}
+
+function messagesListToRecords(
+  list: unknown[],
+  threadId: string,
+  baseTs: number,
+  sourceIds?: Map<string, string>,
+): MessageRecord[] {
+  return oaiMessagesToRecords(
+    list.map(sharegptTurnToOpenAI),
+    threadId,
+    baseTs,
+    sourceIds,
+  );
 }
 
 function markdownToRecords(
@@ -684,6 +755,19 @@ export function recordToConversation(
   input: unknown,
   fallbackTitle: string,
 ): ParsedConversation | null {
+  const conversation = isLlamaCppChat(input)
+    ? llamaCppToConversation(input, fallbackTitle)
+    : parsedRecord(input, fallbackTitle);
+  const importId = importedThreadId(input);
+  return conversation && importId
+    ? { ...conversation, importId }
+    : conversation;
+}
+
+function parsedRecord(
+  input: unknown,
+  fallbackTitle: string,
+): ParsedConversation | null {
   const record = serviceExportToRecord(input) ?? input;
   if (isOpenWebUIRecord(record)) {
     return openWebUIRecordToConversation(record, fallbackTitle);
@@ -699,13 +783,17 @@ export function recordToConversation(
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;
   const baseTs = Number.isNaN(createdAt)
     ? Date.now()
-    : createdAt < 1e12
-      ? createdAt * 1000
-      : createdAt;
+    : Math.round(createdAt < 1e12 ? createdAt * 1000 : createdAt);
 
+  const sourceIds = new Map<string, string>();
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
-    messages = oaiMessagesToRecords(obj.messages, threadId, baseTs);
+    messages = messagesListToRecords(
+      obj.messages,
+      threadId,
+      baseTs,
+      sourceIds,
+    );
   }
   if (
     messages.length === 0 &&
@@ -723,11 +811,18 @@ export function recordToConversation(
 
   if (messages.length === 0) return null;
   return {
+    sourceIds,
     title,
     threadId,
     messages,
     ...(!Number.isNaN(createdAt) && { thread: { createdAt: baseTs } }),
   };
+}
+
+// Qwen Chat's account export wraps its chats: `{success, data: [chats]}`.
+function wrappedChats(record: unknown): unknown[] {
+  const chats = (record as { data?: unknown } | null)?.data;
+  return Array.isArray(chats) && chats.some(isOpenWebUIRecord) ? chats : [record];
 }
 
 export function parseImportText(
@@ -751,6 +846,7 @@ export function parseImportText(
 
   const results: ParsedConversation[] = [];
   const messageRecords: Record<string, unknown>[] = [];
+  const llamaCpp = llamaCppReader();
   let index = 0;
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -769,10 +865,15 @@ export function parseImportText(
       messageRecords.push(record);
       continue;
     }
-    const parsed = recordToConversation(record, `${basename} ${index}`);
-    if (parsed) results.push(parsed);
+    const llamaCppChat = llamaCpp.read(record);
+    if (llamaCppChat === null) continue;
+    for (const chat of wrappedChats(llamaCppChat ?? record)) {
+      const parsed = recordToConversation(chat, `${basename} ${index}`);
+      if (parsed) results.push(parsed);
+    }
   }
-  const messageConversation = messageJsonlConversationRecord(messageRecords);
+  const messageConversation =
+    messageJsonlConversationRecord(messageRecords) ?? llamaCpp.end();
   if (messageConversation) {
     const parsed = recordToConversation(messageConversation, basename);
     if (parsed) results.push(parsed);
@@ -819,6 +920,50 @@ async function writeConversation(
   if (conversation.branchHeadId) writeBranchHead(threadId, conversation.branchHeadId);
 }
 
+type Outcome = { kind: "imported" | "updated" | "unchanged"; threadId: string };
+
+async function importConversation(
+  conversation: ParsedConversation,
+  projectId: string | null | undefined,
+): Promise<Outcome> {
+  if (!conversation.importId) {
+    await writeConversation(conversation, projectId);
+    return { kind: "imported", threadId: conversation.threadId };
+  }
+  for (let copy = 0; ; copy++) {
+    const threadId = `${conversation.importId}${copy ? `-${copy}` : ""}`;
+    if (isChatThreadDeleted(threadId)) continue;
+    const known = withImportedIds(conversation, threadId);
+    if (await getStoredChatThread(threadId)) {
+      const stored = await listStoredChatMessages(threadId);
+      const fresh = newImportedMessages(
+        known.messages,
+        new Set(stored.map(({ id }) => id)),
+      );
+      if (fresh === null) continue;
+      const changes = [
+        ...withFinishedToolCalls(known.messages, stored),
+        ...fresh,
+      ];
+      if (changes.length === 0) return { kind: "unchanged", threadId };
+      await syncStoredChatMessages(threadId, changes, { pruneMissing: false });
+      // Never opened here: without a head, a new side branch would open as the newest message.
+      const open = known.messages.at(-1)?.id;
+      const present = [...stored, ...fresh].some(({ id }) => id === open);
+      if (open && present && !readBranchHead(threadId)) {
+        writeBranchHead(threadId, open);
+      }
+      return { kind: "updated", threadId };
+    }
+    try {
+      await writeConversation(known, projectId);
+      return { kind: "imported", threadId };
+    } catch (error) {
+      if (!(error instanceof ChatThreadDeletedError)) throw error;
+    }
+  }
+}
+
 async function restoreBackupProjects(
   backup: Record<string, unknown>,
 ): Promise<Set<string>> {
@@ -839,6 +984,29 @@ async function restoreBackupProjects(
   return known;
 }
 
+async function ensureProject({
+  id,
+  name,
+}: { id: string; name: string }): Promise<string | undefined> {
+  try {
+    const known = await listChatProjects({ includeArchived: true });
+    if (!known.some((project) => project.id === id)) {
+      const now = Date.now();
+      await saveChatProject({
+        id,
+        name,
+        instructions: "",
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    return id;
+  } catch {
+    return undefined; // Its chats still import, ungrouped.
+  }
+}
+
 export async function importConversationsFromSource(
   source: ImportSource,
   projectId?: string | null,
@@ -850,6 +1018,32 @@ export async function importConversationsFromSource(
     failed: 0,
     bytesRead: 0,
     totalBytes: source.size,
+  };
+  const known = { updated: 0, unchanged: 0 };
+  const result = (): ImportResult => ({
+    imported: progress.imported,
+    failed: progress.failed,
+    ...(known.updated > 0 && { updated: known.updated }),
+    ...(known.unchanged > 0 && { unchanged: known.unchanged }),
+  });
+  const projects = new Map<string, Promise<string | undefined>>();
+  const projectOf = ({ project }: ParsedConversation) => {
+    if (!project || projectId !== undefined) return projectId;
+    const made = projects.get(project.id) ?? ensureProject(project);
+    projects.set(project.id, made);
+    return made;
+  };
+  const write = async (conversation: ParsedConversation) => {
+    const { kind, threadId } = await importConversation(
+      conversation,
+      await projectOf(conversation),
+    );
+    if (kind !== "imported") {
+      known[kind]++;
+      return;
+    }
+    progress.imported++;
+    saved({ threadId, thread: conversation.thread });
   };
   const report = () => options.onProgress?.({ ...progress });
   const saved = (conversation: { threadId: string; thread?: { pairId?: string } }) =>
@@ -865,7 +1059,7 @@ export async function importConversationsFromSource(
       (name) => isChatImportName(name) && !/\.zip$/i.test(name),
     )) {
       found = true;
-      const result = await importConversationsFromSource(
+      const part = await importConversationsFromSource(
         { name: entry.name, chunks: () => decodeTextChunks(entry.data) },
         projectId,
         {
@@ -874,8 +1068,10 @@ export async function importConversationsFromSource(
             options.onProgress?.({ ...progress, imported: progress.imported + imported, failed: progress.failed + failed }),
         },
       );
-      progress.imported += result.imported;
-      progress.failed += result.failed;
+      progress.imported += part.imported;
+      progress.failed += part.failed;
+      known.updated += part.updated ?? 0;
+      known.unchanged += part.unchanged ?? 0;
     }
     if (!found) {
       throw new Error(
@@ -883,7 +1079,7 @@ export async function importConversationsFromSource(
       );
     }
     report();
-    return { imported: progress.imported, failed: progress.failed };
+    return result();
   }
 
   if (/\.(?:csv|md|markdown)$/i.test(source.name)) {
@@ -905,6 +1101,7 @@ export async function importConversationsFromSource(
 
   const inFlight = new Set<Promise<void>>();
   const messageRecords: Record<string, unknown>[] = [];
+  const llamaCpp = llamaCppReader();
   let index = 0;
   let failure: unknown;
   let reportedBytes = 0;
@@ -927,6 +1124,8 @@ export async function importConversationsFromSource(
         messageRecords.push(record);
         continue;
       }
+      const chat = llamaCpp.read(record);
+      if (chat === null) continue;
       if (isStudioChatBackup(record)) await restoreAttachmentOriginals(record);
       const conversations = isStudioChatBackup(record)
         ? studioBackupToConversations(
@@ -936,15 +1135,13 @@ export async function importConversationsFromSource(
               ? await restoreBackupProjects(record).catch(() => new Set<string>())
               : undefined,
           )
-        : [recordToConversation(record, `${basename} ${index}`)];
+        : wrappedChats(chat ?? record).map((wrapped) =>
+            recordToConversation(wrapped, `${basename} ${index}`),
+          );
 
       for (const conversation of conversations) {
         if (!conversation) continue;
-        const task = writeConversation(conversation, projectId)
-          .then(() => {
-            progress.imported++;
-            saved(conversation);
-          })
+        const task = write(conversation)
           .catch(() => {
             progress.failed++;
           })
@@ -961,15 +1158,14 @@ export async function importConversationsFromSource(
   }
 
   if (failure === undefined) {
-    const messageConversation = messageJsonlConversationRecord(messageRecords);
+    const messageConversation =
+      messageJsonlConversationRecord(messageRecords) ?? llamaCpp.end();
     const conversation = messageConversation
       ? recordToConversation(messageConversation, basename)
       : null;
     if (conversation) {
       try {
-        await writeConversation(conversation, projectId);
-        progress.imported++;
-        saved(conversation);
+        await write(conversation);
       } catch {
         progress.failed++;
       }
@@ -978,7 +1174,7 @@ export async function importConversationsFromSource(
 
   await Promise.allSettled(inFlight);
   // Notify even on failure, or saved chats stay hidden and a retry duplicates them.
-  if (progress.imported > 0) notifyChatHistoryUpdated();
+  if (progress.imported + known.updated > 0) notifyChatHistoryUpdated();
   report();
 
   if (failure !== undefined) {
@@ -989,7 +1185,7 @@ export async function importConversationsFromSource(
         : reason,
     );
   }
-  return { imported: progress.imported, failed: progress.failed };
+  return result();
 }
 
 export async function importConversationsFromFile(

@@ -23,6 +23,8 @@ MCP_TOOL_PREFIX = "mcp__"
 IMAGE_TURN_TEXT = "Images returned by the tool call above:"
 # Turn cannot sit beside its result locally: passthrough flattens parts, so "above" may misname.
 DETACHED_IMAGE_TURN_TEXT = "Images returned by earlier tool calls in this conversation:"
+_IMAGE_FILE_TEXT = "\nImage file "
+MAX_IMAGE_NAME_CHARS = 200
 
 MAX_MODEL_IMAGES = 4
 MAX_TOTAL_MODEL_IMAGES = 8
@@ -58,10 +60,14 @@ def stepped_keep(
 
 
 def is_image_tool(name: str) -> bool:
-    # "Read": Claude Code's file reader, whose images the frontend replays only for imported chats.
-    return name in ("view_image", "browser_screenshot", "computer", "Read") or name.startswith(
-        MCP_TOOL_PREFIX
-    )
+    # Claude Code's "Read" and Pi's "read": file readers the frontend replays only for imported chats.
+    return name in (
+        "view_image",
+        "browser_screenshot",
+        "computer",
+        "Read",
+        "read",
+    ) or name.startswith(MCP_TOOL_PREFIX)
 
 
 # The tool loop's own notes, which results saved before #11367 carry after the array (#11358).
@@ -100,7 +106,7 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
         return result, []
     if not all(_is_image(image) for image in images):
         return result, []
-    # Only Studio marks an image as taken, and only where it knows the tool (mark_as_taken).
+    # Only Studio marks an image as taken or names it, and only where it knows the tool (mark_as_taken).
     return head.rstrip(), [
         {k: v for k, v in image.items() if k != _AS_TAKEN} if _AS_TAKEN in image else image
         for image in images
@@ -108,6 +114,9 @@ def _split_images(result: str) -> tuple[str, list[dict]]:
 
 
 def mark_as_taken(images: list[dict], tool_name: Any) -> list[dict]:
+    if tool_name != "view_image":
+        # The name is shown in a user turn, so a server or the page it read must not write it.
+        images = [{k: v for k, v in image.items() if k != "name"} for image in images]
     if tool_name not in AS_TAKEN_TOOLS:
         return images
     return [{**image, _AS_TAKEN: True} for image in images]
@@ -185,12 +194,38 @@ def mentions_images(result: str) -> bool:
     return ("\n" + SENTINEL) in result
 
 
-def _decoded_urls(
+def image_file_name(path: str) -> str:
+    return " ".join(path.split())[-MAX_IMAGE_NAME_CHARS:]
+
+
+def _file_label(image: dict) -> list[dict]:
+    name = image.get("name")
+    name = image_file_name(name) if isinstance(name, str) else ""
+    return [{"type": "text", "text": f"{_IMAGE_FILE_TEXT}{name}:\n"}] if name else []
+
+
+def picture_not_shown_text(image: dict) -> str:
+    name = image_file_name(str(image.get("name") or "the picture"))
+    return (
+        f"{name} is not shown: this model sees one picture per reply, the last one opened. "
+        "To see this one, open it again in a reply of its own."
+    )
+
+
+def is_file_label(part: Any) -> bool:
+    return (
+        isinstance(part, dict)
+        and part.get("type") == "text"
+        and str(part.get("text") or "").startswith(_IMAGE_FILE_TEXT)
+    )
+
+
+def _decoded(
     images: Sequence[dict],
     limit: int = MAX_MODEL_IMAGES,
     attempts: "list | None" = None,
     cache: "dict | None" = None,
-) -> list[str]:
+) -> list[tuple[str, dict]]:
     """Successful decodes are capped, but attempts are capped too and shared across a parallel batch."""
     urls = []
     own = [limit + DECODE_FAILURE_ALLOWANCE] if attempts is None else attempts
@@ -211,20 +246,20 @@ def _decoded_urls(
             if cache is not None:
                 cache[key] = url
         if url:
-            urls.append(url)
+            urls.append((url, image))
     return urls
 
 
-def _decoded_urls_per_result(results: Sequence[Sequence[dict]]) -> list[str]:
+def _decoded_per_result(results: Sequence[Sequence[dict]]) -> list[tuple[str, dict]]:
     """Quota per result, not per concatenated batch, so one call cannot take it all; newest filled first."""
-    chosen: list[list[str]] = []
+    chosen: list[list[tuple[str, dict]]] = []
     room = MAX_TOTAL_MODEL_IMAGES
     # One attempt budget per batch, so failing decodes cannot multiply the allowance.
     attempts = [MAX_TOTAL_MODEL_IMAGES + DECODE_FAILURE_ALLOWANCE]
     for images in reversed(results):
         if room <= 0 or attempts[0] <= 0:
             break
-        urls = _decoded_urls(images, min(MAX_MODEL_IMAGES, room), attempts = attempts)
+        urls = _decoded(images, min(MAX_MODEL_IMAGES, room), attempts = attempts)
         room -= len(urls)
         chosen.append(urls)
     # Restore document order: parts are positional, and a batch's results must read in call order.
@@ -333,36 +368,53 @@ def replay_image_total(messages: Sequence[dict], parsed: "dict | None" = None) -
     return total + min(batch, MAX_TOTAL_MODEL_IMAGES)
 
 
+def _image_url_parts(decoded: Sequence[tuple[str, dict]]) -> list[dict]:
+    return [
+        part
+        for url, image in decoded
+        for part in (*_file_label(image), {"type": "image_url", "image_url": {"url": url}})
+    ]
+
+
+def _pictures(parts: Sequence[dict]) -> list[dict]:
+    return [part for part in parts if part.get("type") == "image_url"]
+
+
 def content_parts(images: Sequence[dict]) -> list[dict]:
-    return [{"type": "image_url", "image_url": {"url": url}} for url in _decoded_urls(images)]
+    return _image_url_parts(_decoded(images))
 
 
 def content_parts_per_result(results: Sequence[Sequence[dict]]) -> list[dict]:
     """content_parts for a batch, keeping each result's own quota."""
-    return [
-        {"type": "image_url", "image_url": {"url": url}}
-        for url in _decoded_urls_per_result(results)
-    ]
+    return _image_url_parts(_decoded_per_result(results))
+
+
+def newest_picture(
+    results: Sequence[Sequence[dict]], cache: "dict | None" = None
+) -> tuple[list[str], list[dict], int]:
+    attempts = [LOCAL_MAX_IMAGES_PER_TURN + DECODE_FAILURE_ALLOWANCE]
+    for index in range(len(results) - 1, -1, -1):
+        if attempts[0] <= 0:
+            break
+        decoded = _decoded(
+            results[index], LOCAL_MAX_IMAGES_PER_TURN, attempts = attempts, cache = cache
+        )
+        if decoded:
+            return (
+                [url.split(",", 1)[1] for url, _image in decoded],
+                [part for _url, image in decoded for part in _file_label(image)],
+                index,
+            )
+    return [], [], -1
 
 
 def png_payloads_per_result(
     results: Sequence[Sequence[dict]], cache: "dict | None" = None
 ) -> list[str]:
-    """Newest decoding result only; one attempt budget across the batch, not per result, bounds decodes"""
-    attempts = [LOCAL_MAX_IMAGES_PER_TURN + DECODE_FAILURE_ALLOWANCE]
-    for images in reversed(list(results)):
-        if attempts[0] <= 0:
-            break
-        urls = _decoded_urls(images, LOCAL_MAX_IMAGES_PER_TURN, attempts = attempts, cache = cache)
-        if urls:
-            return [url.split(",", 1)[1] for url in urls]
-    return []
+    return newest_picture(results, cache)[0]
 
 
-def flattened_rgb(image, background = None):
-    """Composites alpha onto white (black for light ink), since convert('RGB') keeps the colour under it."""
-    from PIL import Image, ImageChops, ImageStat
-
+def _alpha_source(image):
     # Scale I;16 to 8-bit before RGB, which clips; I;16B/I;16L go via I since point() rejects them.
     if image.mode.startswith("I;16"):
         if image.mode != "I;16":
@@ -371,21 +423,46 @@ def flattened_rgb(image, background = None):
         # A 16-bit tRNS key would match the wrong 8-bit samples; drop it, as convert("RGB") did.
         image.info.pop("transparency", None)
     # "transparency" also keys a colour out of L / RGB PNGs (tRNS), not just P.
-    has_alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
-    if not has_alpha:
-        return image.convert("RGB")
+    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
+        return image, None
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     alpha = rgba.getchannel("A")
     # Browser canvas exports are RGBA even when opaque; skip the composite (same pixels).
     if alpha.getextrema()[0] == 255:
+        return rgba, None
+    return rgba, alpha
+
+
+def _ink_background(rgba, alpha):
+    from PIL import ImageChops, ImageStat
+
+    ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
+    light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
+    return (0, 0, 0) if light else (255, 255, 255)
+
+
+def flatten_background(image):
+    """flattened_rgb's backdrop for *image*: None when opaque, False when nothing is visible."""
+    rgba, alpha = _alpha_source(image)
+    if alpha is None:
+        return None
+    return _ink_background(rgba, alpha) if alpha.getextrema()[1] else False
+
+
+def flattened_rgb(image, background = None):
+    """Composites alpha onto the backdrop, since convert('RGB') keeps the colour under transparent pixels."""
+    from PIL import Image
+
+    rgba, alpha = _alpha_source(image)
+    if alpha is None:
         return rgba.convert("RGB")
     if background is None:
-        # Alpha-weighted: light ink (dark-mode logos, white text) goes onto black, not white.
-        ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
-        light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
-        background = (0, 0, 0) if light else (255, 255, 255)
+        background = _ink_background(rgba, alpha)
     canvas = Image.new("RGB", rgba.size, background)
     canvas.paste(rgba, mask = alpha)
+    # Keep the profile, as the opaque paths do: LTX-2.5 converts tagged Start frames to sRGB.
+    if rgba.info.get("icc_profile"):
+        canvas.info["icc_profile"] = rgba.info["icc_profile"]
     return canvas
 
 
@@ -454,7 +531,7 @@ def _normalized_png_data_url(data: str, as_taken: bool = False) -> str | None:
 
 def png_payloads(images: Sequence[dict]) -> list[str]:
     """Normalized PNG base64 for backends taking image objects, not data URLs in the prompt."""
-    return [url.split(",", 1)[1] for url in _decoded_urls(images)]
+    return [url.split(",", 1)[1] for url, _image in _decoded(images)]
 
 
 def _turn_text(
@@ -473,12 +550,14 @@ def placeholder_turn(
     count: int,
     total: "int | None" = None,
     lead: str = IMAGE_TURN_TEXT,
+    label: Sequence[dict] = (),
 ) -> dict:
     """The user turn a local processor renders: ``{"type": "image"}`` markers the
     template turns into image tokens, with the pixels passed alongside."""
     return {
         "role": "user",
         "content": [
+            *label,
             *({"type": "image"} for _ in range(count)),
             {
                 "type": "text",
@@ -508,6 +587,7 @@ def _relabelled(
             isinstance(part, dict)
             and part.get("type") == "text"
             and _is_image_turn_note(part.get("text"))
+            and not is_file_label(part)
         ):
             lead = (
                 DETACHED_IMAGE_TURN_TEXT
@@ -530,9 +610,30 @@ def _note_total(text, original: int) -> int:
 
 
 def _is_image_turn_note(text) -> bool:
-    """Matches either placeholder lead, so a turn that lost its last picture counts as empty."""
-    value = str(text or "")
-    return value.startswith(IMAGE_TURN_TEXT) or value.startswith(DETACHED_IMAGE_TURN_TEXT)
+    return str(text or "").startswith((IMAGE_TURN_TEXT, DETACHED_IMAGE_TURN_TEXT, _IMAGE_FILE_TEXT))
+
+
+def without_image_notes(message: dict) -> dict:
+    """A user turn without Studio's lines beside a tool's pictures: they hold file names, which must
+    not read as the user's words where the conversation is told as text."""
+    content = message.get("content")
+    if message.get("role") != "user" or not isinstance(content, list):
+        return message
+    own = [p for p in content if not (isinstance(p, dict) and _is_image_turn_note(p.get("text")))]
+    return message if len(own) == len(content) else {**message, "content": own}
+
+
+_LEAD = (
+    rf"(?:{re.escape(IMAGE_TURN_TEXT)}|{re.escape(DETACHED_IMAGE_TURN_TEXT)})(?: \(\d+ of \d+\))?"
+)
+_FILE_LINE = rf"{_IMAGE_FILE_TEXT.strip()} [^\n]{{1,{MAX_IMAGE_NAME_CHARS}}}:"
+_NAMES_BEFORE = re.compile(rf"^(user: )?(?:{_FILE_LINE}\n\s*)+(?={_LEAD})", re.MULTILINE)
+_NAMES_AFTER = re.compile(rf"({_LEAD})(?:\s*\n{_FILE_LINE}$)+", re.MULTILINE)
+
+
+def without_image_names(text: str) -> str:
+    """The same for a turn that is stored as text: only the names beside the lead line go."""
+    return _NAMES_AFTER.sub(r"\1", _NAMES_BEFORE.sub(r"\1", text))
 
 
 def _image_parts(conversation: Sequence[dict], part_type: str):
@@ -598,6 +699,8 @@ def _drop_image_parts_at(
                 ordinal = seen
                 seen += 1
                 if ordinal in ordinals:
+                    if kept and is_file_label(kept[-1]):
+                        kept.pop()
                     continue
             kept.append(part)
         if len(kept) == len(content):
@@ -687,6 +790,7 @@ def append_image_turn(
     parts = content_parts_per_result(images) if per_result else content_parts(images)
     if not parts:
         return
+    pictures = _pictures(parts)
     # Count what the TOOL returned, not the admission-sliced candidates.
     total = (
         returned
@@ -695,15 +799,15 @@ def append_image_turn(
     )
     if owned is not None:
         # Everything this loop appended; the cap counts tool images, never the caller's own attachments.
-        owned.extend(parts)
+        owned.extend(pictures)
     # The note must ride the merge too, or pictures merged bare read as attachments, not tool output.
-    note = {"type": "text", "text": _turn_text(len(parts), total, lead)}
+    note = {"type": "text", "text": _turn_text(len(pictures), total, lead)}
     if not _merge_into_trailing_user_turn(conversation, [*parts, note]):
         conversation.append(
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": _turn_text(len(parts), total, lead)},
+                    note,
                     *parts,
                 ],
             }
@@ -732,14 +836,15 @@ def append_placeholder_turn(
     count: int,
     total: "int | None" = None,
     lead: str = IMAGE_TURN_TEXT,
+    label: Sequence[dict] = (),
 ) -> None:
     """The note rides on the merge, so markers are not misattributed to a nudge or the user's question."""
     markers = [{"type": "image"} for _ in range(count)]
     if not markers:
         return
     note = {"type": "text", "text": _turn_text(count, count if total is None else total, lead)}
-    if not _merge_into_trailing_user_turn(conversation, [*markers, note]):
-        conversation.append(placeholder_turn(count, total, lead))
+    if not _merge_into_trailing_user_turn(conversation, [*label, *markers, note]):
+        conversation.append(placeholder_turn(count, total, lead, label))
 
 
 def _without_replay_parts(content: list) -> list:
@@ -1044,7 +1149,7 @@ def _promote(
                 pending.clear()
                 returned_totals.clear()
                 return into
-            encoded = png_payloads_per_result(pending, cache = decode_cache)
+            encoded, label, _index = newest_picture(pending, decode_cache)
             pending.clear()
             returned_totals.clear()
             if not encoded:
@@ -1052,11 +1157,11 @@ def _promote(
             payloads.extend(encoded)
             markers = [{"type": "image"} for _ in encoded]
             if into is None:
-                out.append(placeholder_turn(len(encoded), returned, lead))
+                out.append(placeholder_turn(len(encoded), returned, lead, label))
                 return None
             # The note must ride the merge: merged bare, the markers read as user attachments, not tool output.
             note = {"type": "text", "text": _turn_text(len(encoded), returned, lead)}
-            return _with_parts(into, [*markers, note])
+            return _with_parts(into, [*label, *markers, note])
         results = list(pending)
         pending.clear()
         returned_totals.clear()
@@ -1068,10 +1173,11 @@ def _promote(
             promoted.extend(part for part in _all_image_url_parts(out) if id(part) not in before)
             return None
         parts = content_parts_per_result(results)
-        promoted.extend(parts)
+        pictures = _pictures(parts)
+        promoted.extend(pictures)
         if not parts:
             return into
-        note = {"type": "text", "text": _turn_text(len(parts), returned, lead)}
+        note = {"type": "text", "text": _turn_text(len(pictures), returned, lead)}
         return _with_parts(into, [*parts, note])
 
     for position, message in enumerate(messages):

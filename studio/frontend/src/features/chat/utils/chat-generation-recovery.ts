@@ -255,6 +255,10 @@ export function recoveredGenerationFinalMetadata(options: {
   if (next.serverTimings === undefined && timings !== undefined) {
     next.serverTimings = timings;
   }
+  // Failed runs share the same incomplete stamp, even for ordinary provider errors.
+  if (run.finishReason === "interrupted") {
+    next.generationInterrupted = true;
+  }
   // Only the stream's own vocabulary: "cancelled" / "interrupted" are run states the reply already shows.
   if (next.stopReason === undefined && RECOVERED_STOP_REASONS.has(run.finishReason ?? "")) {
     next.stopReason = run.finishReason;

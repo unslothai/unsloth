@@ -12,7 +12,7 @@ import { getInferenceStatus, streamChatCompletions } from "./api/chat-api";
 import { isExternalModelId } from "./external-providers";
 import { enhanceMaxTokens } from "./utils/enhance-max-tokens";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
-import { buildTitleRequest } from "./utils/chat-title";
+import { buildShortRequest } from "./utils/chat-title";
 
 export type PromptEnhanceOption = {
   id: string;
@@ -183,14 +183,15 @@ export function visibleRewrite(raw: string): string {
   return close < 0 ? "" : text.slice(close + "</think>".length).trimStart();
 }
 
-export async function enhancePrompt(
-  draft: string,
-  instruction: string,
+export async function askChatModel(
+  system: string,
+  prompt: string,
+  length: number,
   signal: AbortSignal,
   onText: (text: string) => void,
 ): Promise<string> {
   const { model, windowSized } = await enhanceModel(signal);
-  const base = await buildTitleRequest(model, "", SYSTEM_PROMPT);
+  const base = await buildShortRequest(model, "", system);
   if (!base)
     throw new PromptEnhanceError("This model is not available right now.");
   let raw = "";
@@ -198,13 +199,10 @@ export async function enhancePrompt(
   const stream = streamChatCompletions(
     {
       ...base,
-      max_tokens: enhanceMaxTokens(windowSized, base.max_tokens, draft.length),
+      max_tokens: enhanceMaxTokens(windowSized, base.max_tokens, length),
       messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        {
-          role: "user",
-          content: `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
-        },
+        { role: "system", content: system },
+        { role: "user", content: prompt },
       ],
     },
     signal,
@@ -224,6 +222,21 @@ export async function enhancePrompt(
     throw new PromptEnhanceError("The rewrite was cut off before it finished.");
   }
   return result;
+}
+
+export function enhancePrompt(
+  draft: string,
+  instruction: string,
+  signal: AbortSignal,
+  onText: (text: string) => void,
+): Promise<string> {
+  return askChatModel(
+    SYSTEM_PROMPT,
+    `Instruction: ${instruction}\n\n<draft>\n${draft}\n</draft>`,
+    draft.length,
+    signal,
+    onText,
+  );
 }
 
 /** Small models sometimes echo the <draft> wrapper back. */

@@ -842,7 +842,7 @@ def test_pin_log_line_reports_verify6():
     assert _pin(QWEN38_MTP2_CMD, dict(inherited), qwen38_gqa6 = True) is None
 
 
-POOL = {"LLAMA_MOE_CPU_POOL": "1"}
+POOL = {"LLAMA_MOE_CPU_POOL": "1", "GGML_CPU_EXPERT_PIN": "0"}
 SHARE_CMD = [*QWEN4_CMD, "--moe-cache-cpu-share", "0.75"]
 
 
@@ -892,6 +892,19 @@ def test_inherited_cpu_pool_value_wins(value):
     assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": value}, cpu_share = True) is None
 
 
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_expert_pin_wins(value):
+    env = {"GGML_CPU_EXPERT_PIN": value}
+    assert _pin(SHARE_CMD, env, cpu_share = True) == {"LLAMA_MOE_CPU_POOL": "1", **env}
+    assert env == {"GGML_CPU_EXPERT_PIN": value}
+
+
+def test_expert_pin_only_with_our_pool():
+    # No pool from Studio, no pin setting: the user's own pool and launches without a share stay as they are.
+    assert _pin(SHARE_CMD, {"LLAMA_MOE_CPU_POOL": "1"}, cpu_share = True) is None
+    assert "GGML_CPU_EXPERT_PIN" not in (_pin(QWEN4_CMD, qwen4 = True) or {})
+
+
 @pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
 def test_cpu_pool_needs_plain_cuda(backend):
     assert _pin(SHARE_CMD, cpu_share = True, backend = backend) is None
@@ -901,49 +914,515 @@ def test_cpu_pool_needs_one_device():
     assert _pin(SHARE_CMD, cpu_share = True, single = False) is None
 
 
-def _lib(tmp_path, name, payload):
-    d = tmp_path / name
-    d.mkdir()
-    (d / "llama-server").write_bytes(b"\x7fELF server")
-    (d / "libllama.so.1.1.1").write_bytes(b"\x00junk" + payload + b"junk")
-    return str(d / "llama-server")
+@pytest.mark.parametrize(
+    "platform, expected",
+    [("linux", POOL), ("win32", None), ("cygwin", None), ("darwin", None)],
+)
+def test_cpu_pool_is_linux_only(monkeypatch, platform, expected):
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    assert _pin(SHARE_CMD, cpu_share = True) == expected
+    assert _pin(SHARE_CMD, qwen4 = True, cpu_share = True) == ({**QWEN4, **POOL} if expected else QWEN4)
 
 
-def test_thin_share_pays_with_the_pool_or_without_the_in_graph_lookup(tmp_path):
-    pays = lc._llama_lib_thin_share_pays
-    # The pool computes the share beside the in-graph lookup.
-    assert pays(
-        _lib(tmp_path, "pool", b"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00LLAMA_MOE_CPU_POOL\x00")
+@pytest.mark.parametrize("platform", ["linux", "win32", "darwin"])
+@pytest.mark.parametrize("value", ["0", "1", ""])
+def test_user_cpu_pool_passes_through_on_every_os(monkeypatch, platform, value):
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    env = {"LLAMA_MOE_CPU_POOL": value}
+    assert _pin(SHARE_CMD, env, cpu_share = True) is None
+    assert env == {"LLAMA_MOE_CPU_POOL": value}
+
+
+# Windows multi-GPU: prebuilts from b13171 run the CUDA keep-alive by default there and halve decode (#23585).
+KA_OFF = {"GGML_CUDA_KEEPALIVE": "0"}
+
+
+def _ka(
+    env = None,
+    *,
+    n = 2,
+    backend = "cuda",
+    switch = None,
+):
+    return lc._cuda_keepalive_off_env(
+        {} if env is None else env,
+        gpu_backend = backend,
+        n_devices = n,
+        switch_env = {} if switch is None else switch,
     )
-    # The in-graph lookup without the pool: the split path of the share loses to it.
-    assert not pays(
-        _lib(
-            tmp_path, "ingraph", b"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00LLAMA_MOE_CPU_POOL_STATS\x00"
-        )
-    )
-    # Older builds keep today's rule, and so does a binary that cannot be read.
-    assert pays(_lib(tmp_path, "old", b"LLAMA_MOE_CACHE_PROMPT_REUSE\x00"))
-    assert pays(None)
-    assert pays(str(tmp_path / "missing" / "llama-server"))
+
+
+def test_keepalive_off_on_windows_multi_gpu(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka() == KA_OFF
+    assert _ka(n = 4) == KA_OFF
+    assert _ka(env = {"CUDA_VISIBLE_DEVICES": "0,1"}) == {"CUDA_VISIBLE_DEVICES": "0,1", **KA_OFF}
+
+
+def test_keepalive_untouched_on_windows_single_gpu(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(n = 1) is None
+    assert _ka(n = 0) is None
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin", "cygwin"])
+def test_keepalive_untouched_off_windows(monkeypatch, platform):
+    # Studio treats only win32 as Windows for llama-server; there is no cygwin CUDA llama-server.
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    assert _ka() is None
+    assert _ka(n = 8) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_keepalive_needs_cuda(monkeypatch, backend):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(backend = backend) is None
+
+
+@pytest.mark.parametrize("key", ["GGML_CUDA_KEEPALIVE", "ggml_cuda_keepalive"])
+@pytest.mark.parametrize("value", ["0", "1", ""])
+def test_user_keepalive_value_untouched(monkeypatch, key, value):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    env = {key: value}
+    assert _ka(env = env) is None
+    assert env == {key: value}
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false"])
+def test_keepalive_kill_switch(monkeypatch, value):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(switch = {"UNSLOTH_CUDA_KEEPALIVE_OFF": value}) is None
+
+
+@pytest.mark.parametrize("value", ["1", "auto", ""])
+def test_keepalive_switch_other_values_keep_mitigation(monkeypatch, value):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _ka(switch = {"UNSLOTH_CUDA_KEEPALIVE_OFF": value}) == KA_OFF
+
+
+def test_keepalive_kill_switch_reads_process_env(monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setenv("UNSLOTH_CUDA_KEEPALIVE_OFF", "0")
+    assert lc._cuda_keepalive_off_env({}, gpu_backend = "cuda", n_devices = 2) is None
 
 
 @pytest.mark.parametrize(
-    "env, pays",
+    "visible, n, expected",
     [
-        ({}, True),
-        ({"UNSLOTH_MOE_CPU_POOL": "0"}, False),
-        ({"UNSLOTH_MOE_CPU_POOL": "off"}, False),
-        ({"LLAMA_MOE_CPU_POOL": "0"}, False),
-        ({"LLAMA_MOE_CPU_POOL": ""}, False),
-        ({"LLAMA_MOE_CPU_POOL": "1"}, True),
-        ({"LLAMA_MOE_CPU_POOL": "1", "UNSLOTH_MOE_CPU_POOL": "0"}, True),
+        ("0,1", 1, KA_OFF),
+        ("GPU-aaaa,GPU-bbbb", 1, KA_OFF),
+        ("1", 2, None),
+        ("", 2, None),
+        ("-1", 2, None),
     ],
 )
-def test_thin_share_needs_the_pool_switched_on(tmp_path, monkeypatch, env, pays):
-    # A pool that will not run leaves the share on the split path, which loses to the in-graph lookup.
-    monkeypatch.delenv("UNSLOTH_MOE_CPU_POOL", raising = False)
-    monkeypatch.delenv("LLAMA_MOE_CPU_POOL", raising = False)
-    for k, v in env.items():
-        monkeypatch.setenv(k, v)
-    binary = _lib(tmp_path, "pool", b"LLAMA_MOE_CACHE_PREFER_IN_GRAPH\x00LLAMA_MOE_CPU_POOL\x00")
-    assert lc._llama_lib_thin_share_pays(binary) is pays
+def test_keepalive_reads_child_visibility(monkeypatch, visible, n, expected):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    env = {"CUDA_VISIBLE_DEVICES": visible}
+    out = _ka(env = env, n = n)
+    assert out == (None if expected is None else {**env, **KA_OFF})
+
+
+@pytest.mark.parametrize(
+    "platform, gpu_ids, expected",
+    [
+        ("win32", None, "0"),
+        ("win32", [0, 1], "0"),
+        ("win32", [0], None),
+        ("linux", None, None),
+        ("linux", [0, 1], None),
+    ],
+)
+def test_keepalive_wired_into_spawn_env(tmp_path, monkeypatch, platform, gpu_ids, expected):
+    """A 30 GB model across two 24 GB CUDA cards: only the Windows multi-GPU spawn gets the variable."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from test_llama_cpp_placement import _backend, _launch
+
+    monkeypatch.delenv("GGML_CUDA_KEEPALIVE", raising = False)
+    monkeypatch.delenv("UNSLOTH_CUDA_KEEPALIVE_OFF", raising = False)
+    backend, gguf = _backend(tmp_path, vulkan = False, memory = [(0, 24000, 24000), (1, 24000, 24000)])
+    backend._mtp_draft_gpu_backend = lambda _binary = None: "cuda"
+    backend._get_gguf_size_bytes = lambda _path: 30000 << 20
+    kw = {} if gpu_ids is None else {"gpu_ids": gpu_ids}
+    monkeypatch.setattr(lc.sys, "platform", platform)
+    launched = _launch(backend, gguf, speculative_type = "off", n_ctx = 0, n_parallel = 1, **kw)
+    assert launched["env"].get("GGML_CUDA_KEEPALIVE") == expected
+
+
+KV_ROWS_OFF = {"LLAMA_KV_ROWS_DISABLE": "1"}
+QWEN38_NEAR = {**VERIFY6, **KV_ROWS_OFF}
+
+
+def _near_cmd(slots = "2", kv = "q8_0"):
+    cmd = list(QWEN38_MTP2_CMD)
+    cmd[cmd.index("--parallel") + 1] = slots
+    cmd += ["--kv-unified"]
+    if kv is None:
+        i = cmd.index("--cache-type-k")
+        del cmd[i : i + 4]
+    else:
+        cmd[cmd.index("--cache-type-k") + 1] = kv
+        cmd[cmd.index("--cache-type-v") + 1] = kv
+    return cmd
+
+
+def _near_pin(
+    cmd,
+    env = None,
+    *,
+    slots = 2,
+    qwen38_gqa6 = True,
+    switch = None,
+    backend = "cuda",
+):
+    return lc._cuda_pin_env(
+        cmd,
+        {} if env is None else env,
+        gpu_backend = backend,
+        single_gpu = True,
+        gemma4 = False,
+        qwen4 = False,
+        qwen38_gqa6 = qwen38_gqa6,
+        qwen38_slot_near_slots = slots,
+        gpu_total_mib = 24564,
+        switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
+    )
+
+
+@pytest.mark.parametrize("slots", ["2", "3"])
+def test_qwen38_near_slot_q8_plan_gets_dense_mask_and_verify6(slots):
+    assert _near_pin(_near_cmd(slots), slots = int(slots)) == QWEN38_NEAR
+
+
+def test_qwen38_near_slot_f16_plan_gets_no_pins():
+    assert _near_pin(_near_cmd(kv = None)) is None
+    assert _near_pin(_near_cmd(kv = "f16")) is None
+
+
+def test_qwen38_near_slot_pins_need_the_rule_to_have_decided():
+    assert _near_pin(_near_cmd(), slots = None) is None
+    assert _near_pin(_near_cmd("4"), slots = 2) is None
+    assert _near_pin(_near_cmd("1"), slots = 1) == VERIFY6
+
+
+def test_qwen38_near_slot_pins_skip_other_models_and_backends():
+    assert _near_pin(_near_cmd(), qwen38_gqa6 = False) is None
+    assert _near_pin(_near_cmd(), backend = "rocm") is None
+
+
+@pytest.mark.parametrize(
+    "switch",
+    [
+        {"UNSLOTH_MTP_SLOT_NEAR": "0"},
+        {"UNSLOTH_MTP_SLOT_NEAR": "off"},
+        {"UNSLOTH_QWEN38_VERIFY6": "0"},
+    ],
+)
+def test_qwen38_near_slot_pin_kill_switches(switch):
+    assert _near_pin(_near_cmd(), switch = switch) is None
+
+
+@pytest.mark.parametrize(
+    "inherited",
+    [VERIFY6, {"GGML_CUDA_FA_Q8_VERIFY6": "0"}, KV_ROWS_OFF, {"LLAMA_KV_ROWS_DISABLE": "0"}],
+)
+def test_qwen38_near_slot_pin_leaves_user_values_alone(inherited):
+    assert _near_pin(_near_cmd(), inherited) is None
+
+
+def test_qwen38_near_slot_pin_names_exist_in_the_shipped_libraries():
+    assert lc._KV_ROWS_DISABLE_ENV == "LLAMA_KV_ROWS_DISABLE"
+    assert lc._CUDA_FA_Q8_VERIFY6_ENV == "GGML_CUDA_FA_Q8_VERIFY6"
+
+
+INLINE = {"GGML_CUDA_FA_Q8_INLINE": "1"}
+
+
+@pytest.fixture
+def inline_lib(tmp_path):
+    (tmp_path / "libggml-cuda.so").write_bytes(b"x\0GGML_CUDA_FA_Q8_INLINE\0")
+    return tmp_path
+
+
+def _inline(
+    cmd,
+    env = None,
+    *,
+    lib_dir,
+    backend = "cuda",
+    single = True,
+    gemma4 = True,
+    qwen4 = False,
+    switch = None,
+):
+    return lc._cuda_pin_env(
+        cmd,
+        {} if env is None else env,
+        gpu_backend = backend,
+        single_gpu = single,
+        gemma4 = gemma4,
+        qwen4 = qwen4,
+        switch_env = {**NO_COMPACT, **({} if switch is None else switch)},
+        lib_dir = lib_dir,
+    )
+
+
+def test_gemma_q8_mtp_single_slot_gets_fa_q8_inline(inline_lib):
+    env = {"A": "1"}
+    assert _inline(GEMMA_CMD, env, lib_dir = inline_lib) == {"A": "1", **GEMMA, **INLINE}
+    assert env == {"A": "1"}
+
+
+def test_fa_q8_inline_needs_the_lib_to_read_it(tmp_path):
+    (tmp_path / "libggml-cuda.so").write_bytes(b"x\0GGML_CUDA_FA_Q8_SPLIT_D\0")
+    assert _inline(GEMMA_CMD, lib_dir = tmp_path) == GEMMA
+    assert _inline(GEMMA_CMD, lib_dir = None) == GEMMA
+
+
+@pytest.mark.parametrize("value", ["0", "off"])
+def test_fa_q8_inline_kill_switch(inline_lib, value):
+    switch = {"UNSLOTH_GEMMA_FA_Q8_INLINE": value}
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = switch) == GEMMA
+    split_off = {"UNSLOTH_GEMMA_Q8_SPLIT_D": value}
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, switch = split_off) == {**MASK, **INLINE}
+
+
+def test_fa_q8_inline_kill_switch_read_from_process_env(inline_lib, monkeypatch):
+    def run():
+        return lc._cuda_pin_env(
+            GEMMA_CMD,
+            {},
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = True,
+            qwen4 = False,
+            lib_dir = inline_lib,
+        )
+
+    monkeypatch.delenv("UNSLOTH_GEMMA_FA_Q8_INLINE", raising = False)
+    assert run() == {**GEMMA, **INLINE}
+    monkeypatch.setenv("UNSLOTH_GEMMA_FA_Q8_INLINE", "0")
+    assert run() == GEMMA
+
+
+@pytest.mark.parametrize("value", ["0", "", "1"])
+def test_inherited_fa_q8_inline_value_wins(inline_lib, value):
+    env = {"GGML_CUDA_FA_Q8_INLINE": value}
+    assert _inline(GEMMA_CMD, dict(env), lib_dir = inline_lib) == {**env, **GEMMA}
+
+
+def test_fa_q8_inline_decided_apart_from_user_split_d(inline_lib):
+    env = {"GGML_CUDA_FA_Q8_SPLIT_D": "0"}
+    assert _inline(GEMMA_CMD, dict(env), lib_dir = inline_lib) == {**env, **MASK, **INLINE}
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [
+        lambda c: [a if a != "q8_0" else "f16" for a in c],  # F16 K/V
+        lambda c: c[: c.index("--cache-type-v")],  # V stays F16
+        lambda c: [a if a != "mtp" else "none" for a in c],  # no MTP
+        lambda c: [*c, "--parallel", "2"],  # two slots
+    ],
+)
+def test_fa_q8_inline_needs_q8_kv_mtp_and_one_slot(inline_lib, edit):
+    assert _inline(edit(list(GEMMA_CMD)), lib_dir = inline_lib) is None
+
+
+@pytest.mark.parametrize("backend", ["rocm", "vulkan", "metal", "sycl", "unified"])
+def test_fa_q8_inline_needs_plain_cuda(inline_lib, backend):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, backend = backend) is None
+
+
+def test_fa_q8_inline_needs_one_device(inline_lib):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, single = False) is None
+
+
+def test_fa_q8_inline_skips_other_models(inline_lib):
+    assert _inline(GEMMA_CMD, lib_dir = inline_lib, gemma4 = False) is None
+    assert _inline(QWEN4_CMD, lib_dir = inline_lib, gemma4 = False, qwen4 = True) == QWEN4
+
+
+MISS = "LLAMA_MOE_CPU_MISS"
+PROMOTE = "LLAMA_MOE_CPU_POOL_PROMOTE"
+PCIE3_X16 = 0.985 * 16
+PCIE4_X16 = 1.969 * 16
+
+
+@pytest.mark.parametrize(
+    "link, cores, platform, want",
+    [
+        (PCIE3_X16, 8, "linux", True),
+        (1.969 * 8, 16, "linux", True),
+        (0.985 * 8, 12, "linux", True),
+        (16.0, 8, "linux", True),
+        (16.01, 8, "linux", False),
+        (PCIE4_X16, 16, "linux", False),
+        (3.938 * 8, 16, "linux", False),
+        (PCIE3_X16, 7, "linux", False),
+        (PCIE3_X16, None, "linux", False),
+        (None, 16, "linux", False),
+        (0, 16, "linux", False),
+        (PCIE3_X16, 16, "win32", False),
+        (PCIE3_X16, 16, "darwin", False),
+    ],
+)
+def test_cpu_miss_host_rule(link, cores, platform, want):
+    assert lc._moe_cpu_miss_host_wins(link, cores, 12288, platform) is want
+
+
+@pytest.mark.parametrize(
+    "vram, want",
+    [
+        (12282, True),
+        (16311, True),
+        (11 * 1024, True),
+        (17 * 1024, True),
+        (11 * 1024 - 1, False),
+        (17 * 1024 + 1, False),
+        (8188, False),
+        (24564, False),
+        (None, False),
+        (0, False),
+    ],
+)
+def test_cpu_miss_host_rule_vram_bounds(vram, want):
+    assert lc._moe_cpu_miss_host_wins(PCIE3_X16, 8, vram, "linux") is want
+
+
+def test_cpu_miss_link_of_the_launch_gpu(monkeypatch):
+    links = {0: 0.985 * 8, 1: PCIE4_X16}
+    monkeypatch.setattr(lc.LlamaCppBackend, "_nvidia_host_links", staticmethod(lambda: links))
+    assert lc._moe_cpu_miss_link_gbps(0, True) == pytest.approx(0.985 * 8)
+    assert lc._moe_cpu_miss_link_gbps(1, True) == pytest.approx(PCIE4_X16)
+    assert lc._moe_cpu_miss_link_gbps(2, True) is None
+    assert lc._moe_cpu_miss_link_gbps(0, None) is None  # ordinals and the cards disagree
+    links.pop(1)
+    assert lc._moe_cpu_miss_link_gbps(None, None) == pytest.approx(0.985 * 8)
+    links.clear()
+    assert lc._moe_cpu_miss_link_gbps(0, True) is None
+
+
+@pytest.fixture
+def miss_lib_default(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    (tmp_path / "libllama.so").write_bytes(b"\0LLAMA_MOE_CPU_MISS\0")
+    return tmp_path
+
+
+@pytest.fixture
+def miss_lib(miss_lib_default, monkeypatch):
+    monkeypatch.setattr(lc, "_MOE_CPU_MISS_AUTO", True)
+    return miss_lib_default
+
+
+def _miss(
+    lib,
+    switch = None,
+    env = None,
+    cmd = QWEN4_CMD,
+    qwen4 = True,
+    link = PCIE3_X16,
+    cores = 16,
+    vram = 12282,
+    cpu_share = False,
+):
+    return (
+        lc._cuda_pin_env(
+            cmd,
+            {} if env is None else env,
+            gpu_backend = "cuda",
+            single_gpu = True,
+            gemma4 = not qwen4,
+            qwen4 = qwen4,
+            switch_env = {**NO_COMPACT, **(switch or {})},
+            lib_dir = lib,
+            gpu_total_mib = vram,
+            host_link_gbps = lambda: link,
+            physical_cores = lambda: cores,
+            cpu_share = cpu_share,
+        )
+        or {}
+    )
+
+
+@pytest.mark.parametrize("value", [None, "", "auto", "0", "off"])
+def test_cpu_miss_is_off_by_default(miss_lib_default, value):
+    switch = {} if value is None else {"UNSLOTH_MOE_CPU_MISS": value}
+    out = _miss(miss_lib_default, switch)
+    assert MISS not in out and PROMOTE not in out
+    assert _miss(miss_lib_default, switch, env = {MISS: "1"}).get(MISS, "1") == "1"
+
+
+@pytest.mark.parametrize("value", ["1", "on"])
+def test_cpu_miss_switch_works_with_the_rule_off(miss_lib_default, value):
+    out = _miss(miss_lib_default, {"UNSLOTH_MOE_CPU_MISS": value})
+    assert out[MISS] == "1" and out[PROMOTE] == "4"
+
+
+def test_cpu_miss_auto_uses_launch_gpu_total(miss_lib):
+    assert _miss(miss_lib, vram = 16311)[MISS] == "1"
+    assert MISS not in _miss(miss_lib, vram = 8188)
+    assert MISS not in _miss(miss_lib, vram = 24564)
+    assert MISS not in _miss(miss_lib, vram = None)
+    assert MISS not in _miss(miss_lib, vram = 0)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, vram = 24564)[MISS] == "1"
+
+
+def test_cpu_miss_auto_follows_host_rule(miss_lib):
+    for switch in ({}, {"UNSLOTH_MOE_CPU_MISS": "auto"}, {"UNSLOTH_MOE_CPU_MISS": ""}):
+        out = _miss(miss_lib, switch)
+        assert out[MISS] == "1" and out[PROMOTE] == "4"
+        assert MISS not in _miss(miss_lib, switch, link = PCIE4_X16)
+        assert MISS not in _miss(miss_lib, switch, cores = 6)
+        assert MISS not in _miss(miss_lib, switch, link = None)
+
+
+def test_cpu_miss_override_values(miss_lib):
+    for value in ("1", "on"):
+        out = _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value}, link = PCIE4_X16, cores = 4)
+        assert out[MISS] == "1" and out[PROMOTE] == "4"
+    for value in ("0", "off"):
+        assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": value})
+
+
+def test_cpu_miss_keeps_user_env(miss_lib):
+    assert _miss(miss_lib, env = {MISS: "0"}).get(MISS) == "0"
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, env = {MISS: "0"}).get(MISS) == "0"
+    out = _miss(miss_lib, env = {PROMOTE: "2"})
+    assert out[MISS] == "1" and out[PROMOTE] == "2"
+
+
+def test_cpu_miss_dormant_without_lib_marker(miss_lib):
+    on = {"UNSLOTH_MOE_CPU_MISS": "1"}
+    assert MISS not in _miss(None, on)
+    (miss_lib / "libllama.so").write_bytes(b"\0nothing\0")
+    assert MISS not in _miss(miss_lib)
+    assert MISS not in _miss(miss_lib, on)
+
+
+def test_cpu_miss_other_models_need_force(miss_lib):
+    gemma_cache = [*GEMMA_CMD, "--moe-cache-mib", "auto"]
+    assert MISS not in _miss(miss_lib, cmd = gemma_cache, qwen4 = False)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = gemma_cache, qwen4 = False)[MISS] == "1"
+    no_cache = [a for a in QWEN4_CMD if a != "--moe-cache-mib"]
+    if "--moe-cache-mib" in QWEN4_CMD:
+        i = QWEN4_CMD.index("--moe-cache-mib")
+        no_cache = QWEN4_CMD[:i] + QWEN4_CMD[i + 2 :]
+    assert MISS not in _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"}, cmd = no_cache)
+
+
+def test_cpu_miss_non_linux_default_off(miss_lib, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert MISS not in _miss(miss_lib)
+    assert _miss(miss_lib, {"UNSLOTH_MOE_CPU_MISS": "1"})[MISS] == "1"
+
+
+def test_cpu_miss_keeps_workers_pinned(miss_lib):
+    pin = "GGML_CPU_EXPERT_PIN"
+    share = {"cmd": SHARE_CMD, "cpu_share": True}
+    out = _miss(miss_lib, **share)
+    assert out[MISS] == out["LLAMA_MOE_CPU_POOL"] == "1" and pin not in out
+    assert pin not in _miss(None, env = {MISS: "1"}, **share)
+    assert _miss(miss_lib, link = PCIE4_X16, **share)[pin] == "0"
+    assert _miss(miss_lib, env = {MISS: "0"}, **share)[pin] == "0"

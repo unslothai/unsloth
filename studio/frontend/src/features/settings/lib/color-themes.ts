@@ -32,9 +32,20 @@ export const FLAVOR_THEME_IDS = [
   "pina-paraiso",
 ] as const;
 
+export const HOLIDAY_THEME_IDS = [
+  "evergreen",
+  "candy-cane",
+  "gingerbread",
+  "frost-night",
+  "fireside",
+] as const;
+
+export type HolidayThemeId = (typeof HOLIDAY_THEME_IDS)[number];
+
 export const COLOR_THEME_IDS = [
   ...UNSLOTH_THEME_IDS,
   ...FLAVOR_THEME_IDS,
+  ...HOLIDAY_THEME_IDS,
 ] as const;
 
 export type ColorThemeId = (typeof COLOR_THEME_IDS)[number];
@@ -402,9 +413,92 @@ export const COLOR_THEMES: Record<ColorThemeId, ColorThemeMeta> = {
       surface: "#251135",
     },
   },
+  evergreen: {
+    name: "Christmas",
+    light: {
+      accent: "#b3121f",
+      background: "#fbf7ef",
+      foreground: "#17301f",
+      surface: "#e4ede0",
+    },
+    dark: {
+      accent: "#e0313f",
+      background: "#0c1a12",
+      foreground: "#f5efe2",
+      surface: "#12291b",
+    },
+  },
+
+  "candy-cane": {
+    name: "Candy Cane",
+    light: {
+      accent: "#d3182f",
+      background: "#fffbfb",
+      foreground: "#3a0610",
+      surface: "#fdeef0",
+    },
+    dark: {
+      accent: "#ec3048",
+      background: "#1d0b0e",
+      foreground: "#fff0f2",
+      surface: "#2a1116",
+    },
+  },
+  gingerbread: {
+    name: "Gingerbread",
+    light: {
+      accent: "#8f4f1e",
+      background: "#fdf6ee",
+      foreground: "#2e1808",
+      surface: "#f5e7d6",
+    },
+    dark: {
+      accent: "#e3a271",
+      background: "#1b120b",
+      foreground: "#fbeee2",
+      surface: "#281a10",
+    },
+  },
+  fireside: {
+    name: "Fireside",
+    light: {
+      accent: "#a8420b",
+      background: "#fff7f0",
+      foreground: "#2e1406",
+      surface: "#ffe9d8",
+    },
+    dark: {
+      accent: "#ff8a3d",
+      background: "#1a0f09",
+      foreground: "#fff1e6",
+      surface: "#26170e",
+    },
+  },
+  // Shown as "Snowfall"; the id stays frost-night so saved palettes keep working.
+  "frost-night": {
+    name: "Snowfall",
+    light: {
+      accent: "#2a47a6",
+      background: "#f3f6ff",
+      foreground: "#0b1433",
+      surface: "#e4e9ff",
+    },
+    dark: {
+      accent: "#86a2ff",
+      background: "#090e1f",
+      foreground: "#e8edff",
+      surface: "#11192e",
+    },
+  },
 };
 
 const COLOR_THEME_ID_SET: ReadonlySet<string> = new Set(COLOR_THEME_IDS);
+
+const HOLIDAY_THEME_ID_SET: ReadonlySet<string> = new Set(HOLIDAY_THEME_IDS);
+
+export function isHolidayThemeId(value: unknown): value is HolidayThemeId {
+  return typeof value === "string" && HOLIDAY_THEME_ID_SET.has(value);
+}
 
 export function isColorThemeId(value: unknown): value is ColorThemeId {
   return typeof value === "string" && COLOR_THEME_ID_SET.has(value);

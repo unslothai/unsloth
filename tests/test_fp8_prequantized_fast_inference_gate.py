@@ -79,6 +79,16 @@ def test_prequantized_fp8_checkpoint_detection(tmp_path, quant, expected):
     assert loader_utils._fp8_checkpoint_is_prequantized(repo) is expected
 
 
+@pytest.mark.parametrize("algo, expected", [("FP8", True), ("NVFP4", False)])
+def test_format_declared_only_in_hf_quant_config(tmp_path, algo, expected):
+    repo = _repo(tmp_path, "repo", None)
+    block = {"quant_algo": algo, "kv_cache_quant_algo": "FP8", "exclude_modules": ["lm_head"]}
+    (tmp_path / "repo" / "hf_quant_config.json").write_text(
+        json.dumps({"producer": {"name": "modelopt", "version": "0.27.0"}, "quantization": block})
+    )
+    assert loader_utils._fp8_checkpoint_is_prequantized(repo) is expected
+
+
 def test_unreadable_config_is_not_prequantized(tmp_path):
     assert loader_utils._fp8_checkpoint_is_prequantized(str(tmp_path / "missing")) is False
 
@@ -90,7 +100,7 @@ def _gate_ifs(tree):
 
 
 def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
-    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text()
+    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     gates = list(_gate_ifs(tree))
     assert len(gates) == 2
@@ -111,7 +121,7 @@ def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
 
 
 def test_fastmodel_delegation_keeps_the_fp8_request():
-    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text()
+    source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     flm = next(
         n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "FastLanguageModel"

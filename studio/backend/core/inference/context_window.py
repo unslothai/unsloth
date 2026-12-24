@@ -23,14 +23,14 @@ _COMPACTION_HEADROOM_RATIO = max(
 )
 
 
-def _message_without_unpriced_media(message: dict) -> dict:
+def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset()) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
     countable = [
         part
         for part in content
-        if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES)
+        if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES - priced)
     ]
     if len(countable) == len(content):
         return message
@@ -230,10 +230,26 @@ def group_turns(messages: list[dict]) -> list[list[dict]]:
     return groups
 
 
+class Shortened(dict):
+    """A message shown shorter than the model wrote it. ``source`` is that message: what tracks
+    messages by identity must not take it for dropped."""
+
+    def __init__(self, message: dict, **shown):
+        super().__init__(message, **shown)
+        self.source = source_of(message)
+
+    def __reduce__(self):
+        return dict, (dict(self),)
+
+
+def source_of(message: dict) -> dict:
+    return message.source if isinstance(message, Shortened) else message
+
+
 def evicted_messages(before: list[dict], after: list[dict]) -> list[dict]:
     """Messages in ``before`` but not ``after``, by identity: two turns can be byte-identical."""
-    kept = {id(message) for message in after}
-    return [message for message in before if id(message) not in kept]
+    kept = {id(source_of(message)) for message in after}
+    return [message for message in before if id(source_of(message)) not in kept]
 
 
 def truncate_oldest_messages(
@@ -319,10 +335,12 @@ def truncate_oldest_messages(
     return kept, dropped
 
 
-def messages_without_unpriced_media(messages: list[dict]) -> list[dict]:
+def messages_without_unpriced_media(
+    messages: list[dict], priced: frozenset = frozenset()
+) -> list[dict]:
     """Text-only lower bound: ``/apply-template`` misses tokens the multimodal processor adds later.
-    The request still sends every media part."""
-    stripped = [_message_without_unpriced_media(message) for message in messages]
+    The request still sends every media part. ``priced`` part types are kept: the caller counts them."""
+    stripped = [_message_without_unpriced_media(message, priced) for message in messages]
     return (
         messages if all(before is after for before, after in zip(messages, stripped)) else stripped
     )
@@ -344,6 +362,40 @@ def prompt_budget(context_length: int, max_tokens: Optional[int]) -> int:
         return context_length
     requested = max_tokens if max_tokens is not None and max_tokens > 0 else context_length
     return context_length - min(requested, max(1, context_length // 4))
+
+
+# "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
+MAX_PROMPT_SHARE_PERCENT = 90
+
+
+def prompt_trigger(window: int, percent: int) -> int:
+    return max(1, window * min(int(percent), MAX_PROMPT_SHARE_PERCENT) // 100)
+
+
+def context_length_for_prompt_budget(target: int, max_tokens: Optional[int]) -> int:
+    target = max(1, int(target))
+    if max_tokens is not None and 0 < max_tokens and 3 * max_tokens <= target:
+        length = target + max_tokens
+    else:
+        length = target * 4 // 3
+    while prompt_budget(length + 1, max_tokens) <= target:
+        length += 1
+    while length > 1 and prompt_budget(length, max_tokens) > target:
+        length -= 1
+    return length
+
+
+def local_fit_limits(
+    window: int, max_tokens: Optional[int], percent: Optional[int]
+) -> tuple[int, Optional[int]]:
+    """Keeps the real window as context_length when the reply reserve alone moves the trigger (refusal wording reads it)."""
+    if not percent or window <= 1:
+        return window, max_tokens
+    target = prompt_trigger(window, percent)
+    reserve = window - target
+    if reserve <= max(1, window // 4):
+        return window, reserve
+    return context_length_for_prompt_budget(target, None), None
 
 
 _RETRIEVAL_BUDGET_SHARE = 0.5
@@ -564,7 +616,12 @@ def compaction_receipt_field(
 _FAILED_REPLY_MARKERS = ("error", "failed", "not found", "no such file", "traceback")
 
 # `_fit_result_to_room` swaps even an `Error: ...` for a stub without the markers above.
-_INCONCLUSIVE_REPLY_MARKERS = ("no context room left", "chars for the model;")
+_INCONCLUSIVE_REPLY_MARKERS = (
+    "no context room left",
+    "chars for the model;",
+    # A creation whose other edits were left out.
+    "edit(s) of this call were not made",
+)
 
 
 def _reply_proves_a_write(name: str, content: object) -> bool:
@@ -587,6 +644,24 @@ def _completed_phrase_for(name: str, reply: object = None) -> str:
 def compact_executed_call_arguments(messages: list[dict], call_id: str) -> list[dict]:
     """Compacts arguments of one just-run call even if protected; None, not the receipt: it is per tool."""
     return _compact_one_call(messages, call_id, None)
+
+
+_THOUGHT_END_CHARS = 600
+
+
+def without_own_text(messages: list[dict], call_id: str) -> list[dict]:
+    """One just-run call with its arguments compacted, and of a long thought before it only the end:
+    both give way to its result, which is what the model asked for."""
+    shortened = compact_executed_call_arguments(messages, call_id)
+    at = _last_index_with_call(shortened, call_id) if call_id else -1
+    thought = shortened[at].get("reasoning_content") if at >= 0 else None
+    if not isinstance(thought, str) or len(thought) <= 2 * _THOUGHT_END_CHARS:
+        return shortened
+    end = thought[-_THOUGHT_END_CHARS:]
+    end = end.partition(" ")[2] or end
+    # Its own list of calls: later calls of the batch join the copy and its source.
+    cut = Shortened(shortened[at], reasoning_content = end, tool_calls = [*shortened[at]["tool_calls"]])
+    return [*shortened[:at], cut, *shortened[at + 1 :]]
 
 
 def compact_refused_tool_arguments(messages: list[dict], call_id: str) -> list[dict]:
@@ -652,7 +727,7 @@ def _compact_one_call(
                 continue
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
             changed = True
-        out.append({**message, "tool_calls": new_calls} if changed else message)
+        out.append(Shortened(message, tool_calls = new_calls) if changed else message)
     return out
 
 
@@ -755,7 +830,7 @@ def _with_receipts(
                 continue
             function = call["function"]
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
-        out.append({**message, "tool_calls": new_calls})
+        out.append(Shortened(message, tool_calls = new_calls))
     return out, len(replacements)
 
 

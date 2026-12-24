@@ -270,6 +270,60 @@ def test_qwen4_host_ngram_table_replays(host, model, monkeypatch, bsz, pads):
 
 
 @host_only
+@pytest.mark.parametrize("on_card", [False, True])
+@pytest.mark.parametrize("bsz,pads", [(1, ()), (3, (3, 0, 5))])
+def test_qwen4_frozen_ngram_table_replays(host, model, bsz, pads, on_card):
+    # GGUF and large checkpoints load the table as unsloth_zoo's parameter-free class, whose host read cannot be
+    # recorded either: its rows are looked up before the replay too. A table on the card is read inside the graph.
+    frozen = pytest.importorskip("unsloth_zoo.frozen_table_store")
+    (module,) = [m for m in model.modules() if hasattr(m, "ngram_embedding")]
+    real = module.ngram_embedding
+
+    class Store:
+        num_rows = real.num_embeddings
+
+        def resident_on(self, device):
+            return on_card
+
+        def gather(
+            self,
+            ids,
+            dtype = None,
+            host_ids = None,
+        ):
+            if host.recording and not on_card:
+                raise RuntimeError("a host read cannot be recorded")
+            return torch.nn.functional.embedding(ids, real.weight).to(dtype)
+
+    table = frozen.UnslothFrozenTableEmbedding(
+        real.num_embeddings, real.embedding_dim, dtype = real.weight.dtype
+    )
+    table.frozen_table_store = Store()
+    ids, mask = _ids(bsz, pads = pads)
+    new = 24
+    eager = _generate(model, ids, mask, False, new, [])
+    for name in (GG._ATTR, GG._NGRAM_MODULES):
+        model.__dict__.pop(name, None)
+    module.ngram_embedding = table
+    try:
+        graphed = _generate(model, ids, mask, True, new, [])
+        s = GG.stats(model)
+        outside = GG._host_ngram_modules(model)
+        first = GG._fingerprint(model)
+        table.frozen_table_store = Store()
+        other = GG._fingerprint(model)
+    finally:
+        module.ngram_embedding = real
+        for name in (GG._ATTR, GG._NGRAM_MODULES):
+            model.__dict__.pop(name, None)
+    assert torch.equal(eager, graphed), s
+    assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 2, s
+    assert s["refusals"] == {} and s["check"]["mismatches"] == 0, s
+    assert outside == ([] if on_card else [module])
+    assert first is not None and other != first  # another table re-captures
+
+
+@host_only
 def test_qwen4_host_ngram_rows_are_validated(host, model, monkeypatch):
     # Rows that differ from the forward's own lookup fail validation: the key stays eager, tokens unchanged.
     model.__dict__.pop(GG._ATTR, None)
@@ -337,3 +391,49 @@ def test_real_capture_matches_eager_qwen4(monkeypatch):
     assert torch.equal(eager, graphed), s
     assert s["captures"] == 1 and s["replays"] == 46 and not s["refusals"], s
     assert s["check"]["mismatches"] == 0, s
+
+
+class _HostEmbedding(torch.nn.Module):
+    """Offloaded input embedding: meta weight, rows on the decoder's device; lookups raise while recording."""
+
+    def __init__(self, real, host):
+        super().__init__()
+        self.weight = torch.nn.Parameter(
+            torch.empty_like(real.weight, device = "meta"), requires_grad = False
+        )
+        self.table = real.weight.detach().clone()
+        self.host = host
+        self.calls = 0
+        self._unsloth_offload_hooks_installed = True
+
+    def forward(self, ids):
+        if self.host.recording:
+            raise RuntimeError("Cannot copy between CPU and CUDA tensors during CUDA graph capture")
+        self.calls += 1
+        return torch.nn.functional.embedding(ids, self.table)
+
+
+@host_only
+@pytest.mark.parametrize("ngram", [False, True])
+@pytest.mark.parametrize("bsz,pads", [(1, ()), (3, (3, 0, 5))])
+def test_qwen4_offloaded_input_embedding_replays(host, model, monkeypatch, bsz, pads, ngram):
+    real = model.get_input_embeddings()
+    model.__dict__.pop(GG._ATTR, None)
+    ids, mask = _ids(bsz, pads = pads)
+    new = 24
+    eager = _generate(model, ids, mask, False, new, [])
+    if ngram:
+        _host_table(model, host, monkeypatch)
+    embedding = _HostEmbedding(real, host)
+    model.set_input_embeddings(embedding)
+    monkeypatch.setattr(type(model), "device", property(lambda self: torch.device("cpu")))
+    try:
+        graphed = _generate(model, ids, mask, True, new, [])
+        s = GG.stats(model)
+    finally:
+        model.set_input_embeddings(real)
+        model.__dict__.pop(GG._ATTR, None)
+    assert torch.equal(eager, graphed), s
+    assert s["captures"] == 1 and s["validations"] == 1 and s["replays"] == new - 2, s
+    assert s["refusals"] == {} and s["check"]["mismatches"] == 0, s
+    assert "forward" not in embedding.__dict__ and embedding.calls > 0
