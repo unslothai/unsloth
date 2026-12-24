@@ -24,7 +24,9 @@
   copies of the other stages plus their trained weights, broadcast from the stage that trained them), then runs
   the one-GPU path; the next training step splits it again. Exports run on rank 0 only; the other ranks wait
   on the rendezvous store (no collective timeout). An adapter save_pretrained gathers the LoRA weights only.
-- GRPO / DPO / other RL trainers, vLLM and full finetuning are refused (v1).
+- DPO, KTO, ORPO, GRPO and every trainer or argument with a loss of its own: the last stage runs the trainer's
+  unchanged step and the other stages serve its model calls, rollouts included (models/pp_driver.py). vLLM and
+  full finetuning are refused.
 """
 
 from __future__ import annotations

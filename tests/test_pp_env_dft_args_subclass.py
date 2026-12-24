@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Pipeline parallel refuses a non-NLL loss_type for every SFTConfig subclass; the schedule never calls
-SFTTrainer.compute_loss, where TRL >= 1.x applies DFT."""
+"""Pipeline parallel sees a non-NLL loss_type of every SFTConfig subclass; the schedule never calls
+SFTTrainer.compute_loss, where TRL >= 1.x applies DFT: such a run takes the trainer's own step instead."""
 
 import dataclasses
 import types
@@ -33,27 +33,23 @@ def _config_classes():
     return [SFTConfig, RunConfig, UnslothTrainingArguments]
 
 
-def _refusal(cls, loss_type, tmp_path):
+def _reason(cls, loss_type, tmp_path):
     args = cls(output_dir = str(tmp_path), loss_type = loss_type, report_to = "none", use_cpu = True)
-    try:
-        pp_env.pp_trainer_refusals(SFTTrainer, args, _LAYOUT)
-    except NotImplementedError as error:
-        return str(error)
-    return None
+    pp_env.pp_trainer_refusals(SFTTrainer, args, _LAYOUT)
+    return pp_env.driver_reason(SFTTrainer, args)
 
 
 @pytest.mark.parametrize("cls", _config_classes(), ids = lambda c: c.__name__)
-def test_pp_refuses_dft_for_sftconfig_subclasses(cls, tmp_path):
-    message = _refusal(cls, "dft", tmp_path)
-    assert (
-        message is not None
-    ), f"{cls.__name__}(loss_type = 'dft') was accepted under pipeline parallel"
-    assert 'loss_type = "dft"' in message and '"nll"' in message
+def test_dft_runs_in_the_trainers_own_step_for_sftconfig_subclasses(cls, tmp_path):
+    # The pipeline schedule computes the plain causal LM loss and would silently train with NLL.
+    reason = _reason(cls, "dft", tmp_path)
+    assert reason is not None, f"{cls.__name__}(loss_type = 'dft') would run through the schedule"
+    assert 'loss_type = "dft"' in reason
 
 
 @pytest.mark.parametrize("cls", _config_classes(), ids = lambda c: c.__name__)
 def test_pp_keeps_nll_for_sftconfig_subclasses(cls, tmp_path):
-    assert _refusal(cls, "nll", tmp_path) is None
+    assert _reason(cls, "nll", tmp_path) is None
 
 
 def test_unsloth_training_arguments_is_an_sftconfig():
