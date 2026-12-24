@@ -213,6 +213,55 @@ def test_dense_base_refuses_tables_that_together_overfill_the_disk(tmp_path, mon
             gp._check_disk_room([800, 800, 800])
 
 
+@pytest.mark.parametrize("little_ram", [False, True])
+def test_dense_base_frees_each_table_file_before_the_next(tmp_path, monkeypatch, little_ram):
+    import weakref
+
+    import torch.nn as nn
+    from safetensors.torch import save_file
+    from transformers import LlamaConfig
+
+    from unsloth.models import gguf_packed as gp
+    from unsloth_zoo import frozen_table_store as fts
+
+    if not hasattr(fts, "decoded_table_buffer"):
+        pytest.skip(reason = "needs an unsloth_zoo with decoded_table_buffer")
+    base = nn.Module()
+    base.config = LlamaConfig()
+    base.tables = nn.ModuleList()
+    rows = [torch.randn(19, 16).to(torch.bfloat16) for _ in range(3)]
+    for i, table in enumerate(rows):
+        path = str(tmp_path / f"table{i}.safetensors")
+        save_file({"emb.weight": table}, path)
+        module = fts.UnslothFrozenTableEmbedding(19, 16, dtype = torch.bfloat16, table_name = "emb")
+        module.frozen_table_store = fts.FrozenTableStore.from_checkpoint(
+            path, {"weight": ["emb.weight"]}, mode = "disk"
+        )
+        module.export_decoded = "weight"
+        base.tables.append(module)
+    monkeypatch.setattr(fts, "_available_host_bytes", lambda: 500 if little_ram else 1 << 40)
+    monkeypatch.setattr(fts, "_SMALL_TABLE_BYTES", 0)
+    alive, others, buffer = [], [], gp._decoded_table_buffer
+
+    def counted(shape, dtype):
+        others.append(sum(ref() is not None for ref in alive))
+        value = buffer(shape, dtype)
+        alive.append(weakref.ref(value))
+        return value
+
+    monkeypatch.setattr(gp, "_decoded_table_buffer", counted)
+    out = str(tmp_path / "dense_base")
+    gp.write_gguf_dense_base(base, out, dtype = torch.bfloat16)
+    if little_ram:
+        assert others == [0, 0, 0]
+    files = [f for f in os.listdir(out) if f.endswith(".safetensors")]
+    assert len(files) == (3 if little_ram else 1)
+    saved = _saved(out)
+    for i, table in enumerate(rows):
+        assert torch.equal(saved[f"tables.{i}.weight"], table)
+        base.tables[i].frozen_table_store.close()
+
+
 def test_dense_base_decodes_a_frozen_table_in_byte_bounded_tiles(tmp_path, monkeypatch):
     import torch.nn as nn
     from safetensors.torch import save_file

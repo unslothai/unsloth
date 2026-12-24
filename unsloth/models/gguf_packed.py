@@ -7101,7 +7101,10 @@ def _base_state_items_of(base, dtype, resident):
             value[lo : lo + ids.numel()] = module.frozen_table_store.gather(
                 ids, dtype = out_dtype
             ).cpu()
+        # A tensor over a mapped file cannot be resized, one in RAM can.
+        value._unsloth_in_file = not value.untyped_storage().resizable()
         yield name, value
+        del value
 
 
 def _frozen_tables(base, dtype):
@@ -7335,6 +7338,7 @@ def _write_gguf_dense_base(
             continue
         if release_dtypes and value.is_floating_point():
             value = value.to(inkling2_release_dtype(name, dtype))
+        in_file = getattr(value, "_unsloth_in_file", False)
         nbytes = value.numel() * value.element_size()
         if size and size + nbytes > max_shard_bytes:
             # Before the host copy: a decoded weight still on the GPU never sits in host RAM beside a full shard.
@@ -7350,6 +7354,9 @@ def _write_gguf_dense_base(
             size += nbytes
             total += nbytes
         del value
+        if in_file:
+            # `_check_disk_room` counts one temporary file: free it before the next table is decoded.
+            flush()
         if piece != name:
             ngram_written = written
     flush()
