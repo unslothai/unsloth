@@ -556,6 +556,11 @@ def _keep_cpu_dense(key, ref, made_from, packed, W):
     return True
 
 
+def _own_copy(W):
+    """The caller may write into what it gets. Copied only then, where this torch can do that."""
+    return (getattr(torch, "_lazy_clone", None) or torch.clone)(W)
+
+
 def _same_bytes(entry, packed):
     return torch.equal(entry[2], packed.detach().reshape(-1))
 
@@ -606,7 +611,7 @@ def _decoded_part(A, quant_state):
             and _same_scales(entry[1][1], scales)
             and _same_bytes(entry, A)
         ):
-            return entry[3].clone()
+            return _own_copy(entry[3])
         _forget_cpu_dense(key)
     if _CPU_DECODED_ONCE.get(key) != made_from:
         if len(_CPU_DECODED_ONCE) > 100_000:
@@ -619,7 +624,7 @@ def _decoded_part(A, quant_state):
         if _forget_freed_weights not in gc.callbacks:
             gc.callbacks.append(_forget_freed_weights)
         kept = _keep_cpu_dense(key, StorageWeakRef(storage), (made_from, scales), A, W)
-    return W.clone() if kept else W
+    return _own_copy(W) if kept else W
 
 
 def _dequantize_4bit_impl(
