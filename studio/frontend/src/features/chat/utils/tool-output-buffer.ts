@@ -9,10 +9,7 @@ export type ToolOutputBuffer = {
   flush(): void;
 };
 
-/**
- * One store write per frame for a tool's live output. The write runs before that frame paints, so the
- * pane shows the same text it would with a write per event.
- */
+/** One store write per frame, made just before that frame paints. */
 export function createToolOutputBuffer(store: {
   has(key: string): boolean;
   append(key: string, text: string): void;
