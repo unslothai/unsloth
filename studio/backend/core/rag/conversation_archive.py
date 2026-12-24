@@ -1007,7 +1007,7 @@ def _archive_groups(
     seat_memo, live_memo = {}, {}
     written = 0
     # Only an embedder failure falls back to keyword copies; a failing store would refuse those too.
-    dense_failed = False
+    dense_failed = capped = False
     embedded = False
     embed_error = None
     conn = None
@@ -1101,6 +1101,7 @@ def _archive_groups(
                 kept.append(entry)
                 used += need
             deferred = len(pending) - len(kept) + skipped
+            capped = deferred > 0
             logger.info(
                 "conversation_archive.embed_capped thread_id=%s groups=%s chunks=%s "
                 "cap=%s deferred_groups=%s",
@@ -1291,7 +1292,8 @@ def _archive_groups(
             except Exception:
                 pass
 
-    if dense_failed and not (cancel_check is not None and cancel_check()):
+    if (dense_failed or capped) and not (cancel_check is not None and cancel_check()):
+        # Turns past the cap are found by their words now; a later request embeds them in place.
         # Without any copy there is no archive, so search_conversation is never offered (#16706).
         # degraded() stays set: dense recall is still down.
         written += _archive_turns_lexically(

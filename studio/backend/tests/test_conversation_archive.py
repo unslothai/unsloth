@@ -1774,16 +1774,22 @@ def test_archive_embed_caps_chunks_per_call(conn, monkeypatch):
         evicted.append({"role": "user", "content": f"cap question {index} unique token {index}"})
         evicted.append({"role": "assistant", "content": f"cap answer {index} unique token {index}"})
 
-    first = conversation_archive.archive_turns(thread_id, evicted)
-    assert 0 < first < 10
-    assert calls and calls[0] <= 4
-    total = first
-    for _ in range(10):
-        written = conversation_archive.archive_turns(thread_id, evicted)
-        if not written:
-            break
-        total += written
-    assert total == 10
+    def found_only_by_words():
+        rows = conn.execute("SELECT embedding_model FROM documents").fetchall()
+        assert len(rows) == 10
+        return sum(row[0] == conversation_archive.LEXICAL_ONLY_IDENTITY for row in rows)
+
+    # Nothing waits for its vectors to be found: the last turn is there in this very request.
+    assert conversation_archive.archive_turns(thread_id, evicted) == 10
+    assert len(calls) == 1 and 0 < calls[0] <= 4
+    waiting = found_only_by_words()
+    assert 0 < waiting < 10
+    found = conversation_archive.recall(thread_id, "cap question 9 unique token 9", branch_messages = evicted)
+    assert "cap answer 9" in found[0]
+    while waiting:
+        conversation_archive.archive_turns(thread_id, evicted)
+        assert found_only_by_words() < waiting
+        waiting = found_only_by_words()
     assert all(n <= 4 for n in calls)
     assert conversation_archive.archive_turns(thread_id, evicted) == 0
 
@@ -1810,20 +1816,21 @@ def test_chunking_stops_once_the_cap_is_reached(conn, monkeypatch):
     thread_id = "cap-chunk-thread"
     _save_thread(thread_id, _turn("hello", "hi"), append = True)
     monkeypatch.setenv("RAG_ARCHIVE_EMBED_MAX_CHUNKS", "3")
-    real = conversation_archive.chunk_pages
-    chunked = []
+    real = conversation_archive._turn_chunks
+    tokenized = []
 
-    def counted(*args, **kwargs):
-        chunked.append(1)
-        return real(*args, **kwargs)
+    def counted(text, limit, count):
+        if count is not conversation_archive._rough_token_count:
+            tokenized.append(1)
+        return real(text, limit, count)
 
-    monkeypatch.setattr(conversation_archive, "chunk_pages", counted)
+    monkeypatch.setattr(conversation_archive, "_turn_chunks", counted)
     evicted = []
     for index in range(20):
         evicted += _turn(f"chunk question {index} unique {index}", f"chunk answer {index}")
 
-    assert conversation_archive.archive_turns(thread_id, evicted) == 3
-    assert len(chunked) == 3
+    assert conversation_archive.archive_turns(thread_id, evicted) == 20
+    assert len(tokenized) == 3
 
 
 def test_archive_embed_restarts_in_the_new_space_after_a_backend_swap(conn, monkeypatch):
@@ -2616,7 +2623,8 @@ def test_an_oversized_turn_after_a_cached_one_waits_for_the_next_compaction(conn
     _run_gap()
 
     calls = _counting_encoder(monkeypatch)
-    assert conversation_archive.archive_turns(thread_id, cached + huge) == 1
+    # The huge turn waits for its vectors, not to be found.
+    assert conversation_archive.archive_turns(thread_id, cached + huge) == 2
     assert calls == []
 
 
