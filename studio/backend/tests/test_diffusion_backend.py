@@ -8299,8 +8299,6 @@ class _OomOncePipe(_CountingPipe):
 
 
 class _OffloadedPipe(_CountingPipe):
-    """Whole-module offload as diffusers does it: a call ends by sending the last module back to RAM."""
-
     on_card = False
     error = None
 

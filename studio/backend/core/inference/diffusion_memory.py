@@ -156,8 +156,7 @@ def offload_after_failed_render(
     offload_policy: Any,
     logger: Any = None,
 ) -> None:
-    """Whole-module offload sends the last module back to RAM at the end of the pipeline call, which an exception skips:
-    the denoiser would stay on the card beside the next render's text encoder, and that render fails too."""
+    """An exception skips the end-of-call offload, leaving the last module on the card for the next render."""
     free = getattr(pipe, "maybe_free_model_hooks", None)
     if offload_policy != OFFLOAD_MODEL or not callable(free):
         return
