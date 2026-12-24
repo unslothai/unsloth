@@ -1303,6 +1303,8 @@ def test_the_prompt_keeps_the_whitespace_the_partial_ends_in(tokenizer, ending):
         ("numbers ", [" ", " if", " if x"], ["", "if", "if x"]),
         ("numbers ", ["if"], ["if"]),
         ("for:\n    ", ["    return"], ["    return"]),
+        ("for:\n   ", [" return"], [" return"]),
+        ("for:\n ", [" return"], [" return"]),
         ("for:\n", ["\n    x", " y"], ["\n    x", " y"]),
         ("numbers", [" if"], [" if"]),
     ],

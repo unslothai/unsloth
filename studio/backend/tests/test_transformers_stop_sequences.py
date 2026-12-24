@@ -65,6 +65,7 @@ class _Tokenizer:
         return _Batch({"input_ids": torch.zeros((1, 1), dtype = torch.long)})
 
     def decode(self, ids, **kwargs):
+        ids = [ids] if isinstance(ids, int) else ids  # transformers >= 5.24 passes a bare id
         return "".join(self.pieces.get(int(i), "") for i in ids)
 
 
