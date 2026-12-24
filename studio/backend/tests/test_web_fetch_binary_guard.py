@@ -287,7 +287,6 @@ def _count_pdf_parses(monkeypatch) -> list[bytes]:
 
 
 def _serve(monkeypatch, body: bytes) -> list[str]:
-    """Serve *body* as a PDF; returns the list of requests made."""
     requests: list[str] = []
 
     class Opener:

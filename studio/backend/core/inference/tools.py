@@ -18182,15 +18182,13 @@ def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     return text
 
 
-# A long PDF is read in parts, each with its own download, so keep the last few texts. The key hashes the bytes
-# this caller just downloaded, so nobody gets the text of a file they could not fetch themselves.
+# Keyed by a hash of the bytes this caller just downloaded, so nobody gets the text of a file they could not fetch.
 _WEB_PDF_TEXTS: OrderedDict[tuple, str] = OrderedDict()
 _WEB_PDF_TEXTS_LOCK = threading.Lock()
-_WEB_PDF_TEXTS_MAX = 8  # each at most _MAX_FETCH_BYTES characters
+_WEB_PDF_TEXTS_MAX = 8
 
 
 def _kept_web_pdf_text(key: tuple, text: str | None = None) -> str | None:
-    """The text kept for *key*, or None; a given *text* is kept first."""
     with _WEB_PDF_TEXTS_LOCK:
         if text is None:
             text = _WEB_PDF_TEXTS.pop(key, None)
@@ -19426,10 +19424,8 @@ def _fetch_url_raw(
                     if cancel_event is not None and cancel_event.is_set():
                         return "Failed to fetch URL: cancelled.", "", content_type
                 try:
-                    # Time queued behind another PDF is not spent on this read.
                     if deadline is not None:
                         deadline += time.monotonic() - queued_at
-                    # The PDF ahead in the queue may have been this one.
                     pdf_text = _kept_web_pdf_text(text_key)
                     if pdf_text is None:
                         pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
