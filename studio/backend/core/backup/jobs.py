@@ -58,19 +58,24 @@ def _set_progress(fraction: float) -> None:
     _state["progress"] = fraction
 
 
+def _acquire_file_lock():
+    from filelock import FileLock, Timeout
+
+    # Two Unsloth servers can share one studio root. Released from another thread than this one.
+    lock = FileLock(str(studio_root() / _LOCK_NAME), timeout = 0, thread_local = False)
+    try:
+        lock.acquire()
+    except Timeout:
+        raise BackupBusy(_BUSY) from None
+    return lock
+
+
 def _claim(state: str) -> None:
     global _file_lock
-    from filelock import FileLock, Timeout
     with _lock:
         if not _idle.is_set():
             raise BackupBusy(_BUSY)
-        # Two Unsloth servers can share one studio root. Released from another thread than this one.
-        lock = FileLock(str(studio_root() / _LOCK_NAME), timeout = 0, thread_local = False)
-        try:
-            lock.acquire()
-        except Timeout:
-            raise BackupBusy(_BUSY) from None
-        _file_lock = lock
+        _file_lock = _acquire_file_lock()
         _idle.clear()
         _cancelled.clear()
         restore.startup_error = None
@@ -285,9 +290,16 @@ def stage_restore(name: str) -> None:
 
 
 def cancel_restore() -> bool:
-    if status()["state"] == "checking":
-        raise BackupBusy("A restore is being prepared. Try again when it is done.")
-    return restore.cancel_pending_restore()
+    with _lock:
+        if _state["state"] == "checking":
+            raise BackupBusy("A restore is being prepared. Try again when it is done.")
+        # A backup of this server already holds the file lock.
+        lock = _acquire_file_lock() if _idle.is_set() else None
+        try:
+            return restore.cancel_pending_restore()
+        finally:
+            if lock is not None:
+                lock.release()
 
 
 def stop(timeout: float = 5.0) -> None:

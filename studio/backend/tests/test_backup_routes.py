@@ -177,6 +177,20 @@ def test_one_job_at_a_time(client, root, monkeypatch):
     assert _wait(client)["state"] == "idle"
 
 
+def test_a_restore_is_not_cancelled_while_another_server_prepares_one(client, root):
+    from filelock import FileLock
+
+    client.post("/api/backup")
+    _wait(client)
+    name = client.get("/api/backup").json()["backups"][0]["name"]
+    assert client.post(f"/api/backup/{name}/restore").status_code == 200
+    with FileLock(str(root / jobs._LOCK_NAME)):
+        assert client.delete("/api/backup/pending-restore").status_code == 409
+        assert restore.pending_restore() == name
+    assert client.delete("/api/backup/pending-restore").status_code == 204
+    assert restore.pending_restore() is None
+
+
 def test_settings(client, root, tmp_path):
     url = "/api/backup/settings"
     saved = client.put(url, json = {"enabled": True, "interval_hours": 72}).json()
