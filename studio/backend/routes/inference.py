@@ -38145,10 +38145,40 @@ class _DroppedFrameKeepalive:
         return True
 
 
+class _LinkedRun(linked_instances.LinkedRun):
+    def __init__(self) -> None:
+        super().__init__()
+        self._trackers: list[_TrackedCancel] = []
+
+    def track(self, *keys) -> None:
+        keys = [key for key in keys if isinstance(key, str)]
+        tracker = _TrackedCancel(self.cancelled, *keys, track_run = False)
+        tracker.__enter__()
+        self._trackers.append(tracker)
+
+    def close(self) -> None:
+        while self._trackers:
+            self._trackers.pop().__exit__(None, None, None)
+
+
 async def _forward_linked(request: Request, path: str, linked: tuple, subject: str):
-    return await linked_instances.forward(
-        request, path, linked, subject = subject, via_api_key = _request_used_api_key(request)
-    )
+    run = _LinkedRun()
+    streaming = False
+    try:
+        response = await linked_instances.forward(
+            request,
+            path,
+            linked,
+            subject = subject,
+            via_api_key = _request_used_api_key(request),
+            run = run,
+        )
+        streaming = isinstance(response, StreamingResponse)
+        return response
+    finally:
+        # A stream closes its own run once it is over.
+        if not streaming:
+            run.close()
 
 
 def _chat_image_preflight(payload: ChatCompletionRequest, parsed_image_b64) -> dict:

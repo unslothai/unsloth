@@ -7,6 +7,7 @@ import asyncio
 import ipaddress
 import json
 import socket
+import threading
 import time
 from typing import Optional
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from core.inference import remote_unsloth
 from core.inference.api_monitor import api_monitor
+from core.inference.sse_control_frames import UI_EVENTS_HEADER
 from loggers import get_logger
 from hub.dependencies import HUB_HF_TOKEN_HEADER
 from storage import linked_instances_db
@@ -353,16 +355,55 @@ class _CallerGone(Exception):
     pass
 
 
-async def _while_connected(request: Request, waiting):
+async def _while_connected(request: Request, cancelled: threading.Event, waiting):
     """The remote may take minutes to load a model, and nothing cancels a handler whose caller left."""
     task = asyncio.ensure_future(waiting)
     try:
         while not (await asyncio.wait({task}, timeout = 0.5))[0]:
-            if await request.is_disconnected():
+            if cancelled.is_set() or await request.is_disconnected():
                 raise _CallerGone
         return task.result()
     finally:
         task.cancel()
+
+
+async def _until_cancelled(chunks, cancelled: threading.Event):
+    """Ends on a cancel even while the remote is silent, as it is during a long prompt or tool call."""
+    step = None
+    try:
+        while not cancelled.is_set():
+            step = asyncio.ensure_future(anext(chunks, None))
+            while not (await asyncio.wait({step}, timeout = 0.25))[0]:
+                if cancelled.is_set():
+                    return
+            if (chunk := step.result()) is None:
+                return
+            yield chunk
+    finally:
+        if step is not None and not step.done():
+            step.cancel()
+            await asyncio.wait({step})
+
+
+def _reply_id(event: Optional[dict]) -> Optional[str]:
+    """The id a caller may cancel by: a completion's, a message's or a response's."""
+    event = event or {}
+    reply = event.get("message") or event.get("response") or event
+    value = reply.get("id") if isinstance(reply, dict) else None
+    return value if isinstance(value, str) else None
+
+
+class LinkedRun:
+    """What `/cancel` reaches a forwarded request by. The route supplies the real registry."""
+
+    def __init__(self) -> None:
+        self.cancelled = threading.Event()
+
+    def track(self, *keys) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
 
 
 def _is_usage_only(event: Optional[dict]) -> bool:
@@ -377,7 +418,9 @@ async def forward(
     subject: Optional[str] = None,
     via_api_key: bool = False,
     body_overrides: Optional[dict] = None,
+    run: Optional[LinkedRun] = None,
 ) -> Response:
+    run = run or LinkedRun()
     instance, remote_model = target
     from core.inference.llama_keepwarm import (
         untrack_current_media_request,
@@ -387,6 +430,7 @@ async def forward(
     untrack_current_request(request.scope)
     untrack_current_media_request(request.scope)
     body = await request.json()
+    run.track(body.get("cancel_id"), body.get("session_id"))
     entry_id = api_monitor.start(
         endpoint = request.url.path,
         method = "POST",
@@ -415,12 +459,29 @@ async def forward(
     except httpx.HTTPError as exc:
         api_monitor.fail(entry_id, str(exc))
         raise HTTPException(status_code = 502, detail = str(exc)) from exc
+    account_id = current_account_id()
     session_id = body.get("session_id")
     if instance.get("allow_tools") and session_id and isinstance(session_id, str):
         # Files its tools write exist only there; the sandbox routes fetch them from this address.
-        remote_unsloth.remember_session(
-            session_id, current_account_id(), instance["base_url"], headers
-        )
+        remote_unsloth.remember_session(session_id, account_id, instance["base_url"], headers)
+    remote_auth = dict(headers)
+    approvals: list[str] = []
+    cancel_id = body.get("cancel_id")
+
+    def remember_approval(approval_id: str) -> None:
+        approvals.append(approval_id)
+        remote_unsloth.remember_approval(approval_id, account_id, instance["base_url"], remote_auth)
+
+    def stop_remote() -> None:
+        # Closing the connection is not enough for a remote that is inside a tool call.
+        if cancel_id and isinstance(cancel_id, str):
+            remote_unsloth.cancel_remote_run_soon(
+                _client(), instance["base_url"], remote_auth, cancel_id
+            )
+
+    if instance.get("allow_tools") and (value := request.headers.get(UI_EVENTS_HEADER)):
+        # Without it the remote refuses to ask before a tool call.
+        headers[UI_EVENTS_HEADER] = value
     for name in _FORWARDED_HEADERS:
         if value := request.headers.get(name):
             headers[name] = value
@@ -434,8 +495,11 @@ async def forward(
         timeout = httpx.Timeout(None if stream else 900.0, connect = 10.0),
     )
     try:
-        upstream = await _while_connected(request, client.send(upstream_request, stream = True))
+        upstream = await _while_connected(
+            request, run.cancelled, client.send(upstream_request, stream = True)
+        )
     except _CallerGone:
+        stop_remote()
         api_monitor.finish(entry_id, "cancelled")
         return Response(status_code = 499)
     except httpx.HTTPError as exc:
@@ -446,8 +510,9 @@ async def forward(
     media_type = upstream.headers.get("content-type", "application/json")
     if not stream or upstream.status_code >= 400:
         try:
-            content = await _while_connected(request, upstream.aread())
+            content = await _while_connected(request, run.cancelled, upstream.aread())
         except _CallerGone:
+            stop_remote()
             api_monitor.finish(entry_id, "cancelled")
             return Response(status_code = 499)
         except httpx.HTTPError as exc:
@@ -488,17 +553,26 @@ async def forward(
             headers = retry,
         )
 
+    ended = path not in ("chat/completions", "completions", "responses", "messages")
+
     async def relay():
+        nonlocal ended
         pending = b""
         error = None
-        ended = path not in ("chat/completions", "completions", "responses", "messages")
+        tracked = False
         try:
-            async for chunk in upstream.aiter_bytes():
+            async for chunk in _until_cancelled(upstream.aiter_bytes(), run.cancelled):
                 *lines, pending = (pending + chunk).split(b"\n")
                 out = []
                 for line in lines:
                     text = line.decode("utf-8", errors = "replace").strip()
+                    shown = remote_unsloth.relay_sse_line(text, remember_approval)
+                    if shown != text:
+                        line = shown.encode()
                     event = _record_sse_line(entry_id, text)
+                    if not tracked and (reply_id := _reply_id(event)):
+                        tracked = True
+                        run.track(reply_id)
                     ended = ended or _ends_reply(text, event)
                     error = error or _stream_error(event)
                     if not (strip_usage and _is_usage_only(event)):
@@ -511,6 +585,10 @@ async def forward(
                 ended = ended or _ends_reply(text, event)
                 error = error or _stream_error(event)
                 yield pending
+            if not ended and run.cancelled.is_set():
+                if path in ("chat/completions", "completions"):
+                    yield b"\n\ndata: [DONE]\n\n"
+                return
             if not ended:
                 error = _CUT_SHORT
                 yield _cut_short_frame(path)
@@ -527,6 +605,11 @@ async def forward(
     async def release():
         # No effect on a row the relay already closed.
         api_monitor.finish(entry_id, "cancelled")
+        run.close()
+        for approval_id in approvals:
+            remote_unsloth.forget_approval(approval_id)
+        if not ended:
+            stop_remote()
         await upstream.aclose()
 
     return _RelayResponse(

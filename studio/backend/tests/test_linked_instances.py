@@ -1345,3 +1345,137 @@ def test_files_a_linked_tool_wrote_are_fetched_from_that_instance(monkeypatch, a
         )
 
     assert asyncio.run(run()) == (b"png" if allow_tools else None)
+
+
+def _linked_chat(
+    monkeypatch,
+    handler,
+    body,
+    headers = None,
+    on_line = None,
+):
+    """Runs one linked chat request through the route's own forwarder, reading it to the end."""
+    import routes.inference as ri
+
+    row = linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    linked_instances_db.update_instance(row["id"], allow_tools = True)
+    _remote(handler, monkeypatch)
+    body = {"model": "@wsl/x", "messages": [], **body}
+
+    async def run():
+        request = _request(body, headers)
+        gone = asyncio.Event()
+
+        async def receive():
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        await request.json()
+        request._receive = receive
+        target = await linked_instances.resolve(request, body["model"])
+        if on_line is None:
+            return await ri._forward_linked(request, "chat/completions", target, "owner")
+        sent = []
+
+        async def send(message):
+            if chunk := message.get("body"):
+                sent.append(chunk)
+                await on_line(chunk)
+
+        response = await ri._forward_linked(request, "chat/completions", target, "owner")
+        scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+        await asyncio.wait_for(response(scope, receive, send), 10)
+        await asyncio.gather(*linked_instances.remote_unsloth._cancel_tasks)
+        return b"".join(sent)
+
+    return asyncio.run(run())
+
+
+def test_a_linked_tool_call_can_be_approved_from_here(monkeypatch):
+    from core.inference import remote_unsloth
+    from core.inference.sse_control_frames import UI_EVENTS_HEADER
+    from utils.account_context import current_account_id
+
+    answered = []
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/api/inference/tool-confirm":
+            answered.append((json.loads(request.content), request.headers["authorization"]))
+            return httpx.Response(200, json = {"resolved": True})
+        assert request.headers[UI_EVENTS_HEADER] == "1"
+        events = (
+            {"type": "tool_start", "approval_id": "appr-1", "tool_name": "python"},
+            {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        )
+        return httpx.Response(
+            200,
+            text = "".join(f"data: {json.dumps(e)}\n\n" for e in events),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    async def approve(chunk):
+        if b"appr-1" in chunk:
+            assert await remote_unsloth.forward_approval_call(
+                linked_instances._client(),
+                "appr-1",
+                current_account_id(),
+                "/api/inference/tool-confirm",
+                {"decision": "allow"},
+            ) == (200, {"resolved": True})
+
+    sent = _linked_chat(
+        monkeypatch,
+        handler,
+        {"stream": True, "confirm_tool_calls": True},
+        {UI_EVENTS_HEADER: "1"},
+        approve,
+    )
+    assert b"appr-1" in sent
+    assert answered == [({"decision": "allow"}, f"Bearer {REMOTE_KEY}")]
+    assert "appr-1" not in remote_unsloth._pending_approvals
+
+
+@pytest.mark.parametrize("key", ["cancel_id", "session_id", "completion_id"])
+def test_cancel_stops_a_silent_linked_stream(monkeypatch, key):
+    import routes.inference as ri
+
+    ids = {"cancel_id": "linked-run-1", "session_id": "linked-chat-1"}
+    closed, cancels = [], []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"id": "chatcmpl-9", "choices": [{"delta": {"content": "a"}}]}\n\n'
+            await asyncio.sleep(60)
+
+        async def aclose(self):
+            closed.append(True)
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/api/inference/cancel":
+            cancels.append(json.loads(request.content))
+            return httpx.Response(200, json = {"cancelled": 1})
+        return httpx.Response(200, stream = Body(), headers = {"content-type": "text/event-stream"})
+
+    async def cancel(chunk):
+        if b"chatcmpl-9" in chunk:
+            request = _request({key: ids.get(key, "chatcmpl-9")})
+            assert await ri.cancel_inference(request, "owner") == {"cancelled": 1}
+
+    sent = _linked_chat(monkeypatch, handler, {"stream": True, **ids}, None, cancel)
+    assert sent.endswith(b"data: [DONE]\n\n") and b"error" not in sent
+    assert closed and cancels == [{"cancel_id": "linked-run-1"}]
+    assert not any(k in ri._CANCEL_REGISTRY for k in (*ids.values(), "chatcmpl-9"))
+
+
+def test_cancel_stops_a_linked_request_that_is_not_streamed(monkeypatch):
+    import routes.inference as ri
+
+    async def handler(request: httpx.Request):
+        if request.url.path == "/api/inference/cancel":
+            return httpx.Response(200, json = {"cancelled": 1})
+        assert ri._cancel_by_cancel_id_or_stash("linked-run-2") == 1
+        await asyncio.sleep(60)
+
+    response = _linked_chat(monkeypatch, handler, {"cancel_id": "linked-run-2"})
+    assert response.status_code == 499
+    assert "linked-run-2" not in ri._CANCEL_REGISTRY
