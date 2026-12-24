@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -191,26 +192,46 @@ def is_downloaded(entry: ControlNetCatalogEntry) -> bool:
 
 
 def weights_mib(resolved: ResolvedControlNet, hf_token: Optional[str] = None) -> Optional[int]:
-    """Size of the weights a load reads, asked before any download; None when it cannot be told."""
-    size = resolved.size_bytes
+    """Size of the weights at 16 bits, asked before any download; None when it cannot be told."""
+    if resolved.size_bytes:
+        return resolved.size_bytes >> 20
+    from . import diffusion_component_sizes as sizes
+
     try:
-        if size is None and resolved.is_local:
-            size = sum(
-                f.stat().st_size
-                for f in Path(resolved.path).iterdir()
-                if _WEIGHT_FILE.fullmatch(f.name)
-            )
-        elif size is None:
+        root = Path(resolved.path) if resolved.is_local else sizes.local_snapshot_dir(resolved.path)
+        here = [f.name for f in root.iterdir()] if root else []
+        names = sizes._pick_files(here, lambda n: (root / n).read_text(encoding = "utf-8"))
+        if names:
+            headers = [(n, sizes.read_safetensors_header(root / n)) for n in names]
+        elif resolved.is_local:
+            pickles = [root / n for n in here if _WEIGHT_FILE.fullmatch(n)]
+            return sum(f.stat().st_size for f in pickles) >> 20 or None
+        elif sizes.hub_disabled():
+            return None
+        else:
             from huggingface_hub import HfApi
-            info = HfApi(token = hf_token).model_info(resolved.path, files_metadata = True, timeout = 10)
-            size = sum(
-                s.size or 0
+
+            from . import hub_reachability
+
+            info = hub_reachability.model_info(
+                HfApi(token = hf_token), resolved.path, files_metadata = True
+            )
+            deadline = time.monotonic() + hub_reachability.METADATA_TIMEOUT_SECONDS
+            headers = [
+                (
+                    s.rfilename,
+                    sizes._hub_header(
+                        resolved.path, s.rfilename, info.sha, hf_token, s.size, deadline
+                    ),
+                )
                 for s in info.siblings or ()
                 if _WEIGHT_FILE.fullmatch(s.rfilename) and s.rfilename.endswith(".safetensors")
-            )
+            ]
+        # many are stored at 32 bits and load at 16
+        size = sizes._accumulate("controlnet", headers)
+        return size.resident_bytes() >> 20 or None if size else None
     except Exception:  # noqa: BLE001 - an unknown size plans as before
         return None
-    return size // (1024 * 1024) or None
 
 
 # Union ControlNet mode indices: a union model selects its head via an integer ``control_mode``.
@@ -264,6 +285,10 @@ def preprocess_control(image: Any, control_type: str) -> Any:
     return Image.fromarray(edges).convert("RGB")
 
 
+def is_quantized_load(model_kind: Optional[str], transformer_quant: Optional[str]) -> bool:
+    return model_kind == "gguf" or str(transformer_quant or "").strip().lower() in ("int8", "fp8")
+
+
 def supports_controlnet(
     *,
     engine: str,
@@ -277,10 +302,9 @@ def supports_controlnet(
         return False
     if engine != "diffusers":
         return False
-    quant = str(transformer_quant or "").strip().lower()
-    if quant in _DIFFUSERS_BLOCKED_QUANT:
+    if str(transformer_quant or "").strip().lower() in _DIFFUSERS_BLOCKED_QUANT:
         return False
-    if model_kind == "gguf" or quant in ("int8", "fp8"):
+    if is_quantized_load(model_kind, transformer_quant):
         return (
             family.strip().lower() in _QUANTIZED_FAMILIES
             and (os.environ.get(QUANTIZED_ENV) or "").strip() != "0"

@@ -588,6 +588,7 @@ def test_a_controlnet_the_ram_cannot_hold_is_refused_before_the_download(monkeyp
     import threading
 
     b, st, streamed, _ = _cn_backend(monkeypatch, free_mib = 3000, ram_mib = 4000)
+    st.kind = "gguf"
     cn = dc.resolve_controlnet("flux-union-pro", family = "flux.1")
     monkeypatch.setattr(
         _FakeCNModel, "from_pretrained", lambda *a, **k: pytest.fail("loaded anyway"), raising = True
@@ -599,13 +600,91 @@ def test_a_controlnet_the_ram_cannot_hold_is_refused_before_the_download(monkeyp
     assert streamed == [] and b._cn_models == {}
 
 
+def test_a_16_bit_load_is_never_refused_for_system_memory(monkeypatch):
+    """main serves these: resident where the card holds the weights, else streamed."""
+    import threading
+
+    cn = dc.resolve_controlnet("flux-union-pro", family = "flux.1")
+    for free, streams in ((8000, 0), (3000, 1)):
+        b, st, streamed, card = _cn_backend(monkeypatch, free_mib = free, ram_mib = 4000)
+        first = b._controlnet_pipe(st, cn, threading.Event(), (1024, 1024, 1))
+        assert len(streamed) == streams
+        card["free"] = 100
+        assert b._controlnet_pipe(st, cn, threading.Event(), (2048, 2048, 1)) is first
+    b, st, streamed, _ = _cn_backend(monkeypatch, free_mib = 8000, ram_mib = 32000)
+    st.variant_hint = "sdxl"
+    b._controlnet_pipe(st, cn, threading.Event(), (1024, 1024, 1))
+    assert streamed == []
+
+
+def test_memory_held_by_step_graphs_counts_as_room(monkeypatch):
+    import threading
+
+    from core.inference import diffusion_memory as dm
+
+    b, st, streamed, card = _cn_backend(monkeypatch, free_mib = 16000, ram_mib = 32000)
+    cn = dc.resolve_controlnet("flux-union-pro", family = "flux.1")
+    first = b._controlnet_pipe(st, cn, threading.Event(), (1024, 1024, 1))
+    card["free"] = 3000
+    monkeypatch.setattr(dm, "cuda_graph_held_bytes", lambda device = None: 6000 << 20)
+    assert b._controlnet_pipe(st, cn, threading.Event(), (1024, 1024, 1)) is first
+    assert streamed == []
+
+
+def test_the_old_controlnet_is_gone_before_memory_is_read_and_the_next_is_built(monkeypatch):
+    import threading
+    import weakref
+
+    from core.inference import diffusion as d
+
+    b, st, streamed, card = _cn_backend(monkeypatch, free_mib = 16000, ram_mib = 32000)
+    held = []
+    build = _FakeCNModel.from_pretrained.__func__
+
+    def from_pretrained(cls, *a, **k):
+        assert all(ref() is None for ref in held)
+        model = build(cls, *a, **k)
+        held.append(weakref.ref(model))
+        return model
+
+    monkeypatch.setattr(_FakeCNModel, "from_pretrained", classmethod(from_pretrained))
+    fits = d._controlnet_fits_beside
+
+    def reading(state, target, size_mib, request):
+        assert not size_mib or all(ref() is None for ref in held)
+        return fits(state, target, size_mib, request)
+
+    monkeypatch.setattr(d, "_controlnet_fits_beside", reading)
+    go = lambda cn: b._controlnet_pipe(st, cn, threading.Event(), (1024, 1024, 1))  # noqa: E731
+    known = dc.resolve_controlnet("flux-union-pro", family = "flux.1")
+    go(known)
+    go(dc.ResolvedControlNet("other", "a/b", is_local = False, size_bytes = 5 << 30))
+    go(known)
+    card["free"] = 1500
+    go(known)
+    assert len(held) == 4 and len(streamed) == 1
+
+
+def test_a_32_bit_controlnet_counts_at_the_16_bits_it_loads_at(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    save_file = pytest.importorskip("safetensors.torch").save_file
+    from core.inference import diffusion_component_sizes as sizes
+
+    save_file({"a": torch.zeros(1 << 20)}, str(tmp_path / "diffusion_pytorch_model.safetensors"))
+    assert dc.weights_mib(dc.ResolvedControlNet("mine", str(tmp_path), is_local = True)) == 2
+    monkeypatch.setattr(sizes, "local_snapshot_dir", lambda repo: tmp_path)
+    monkeypatch.setattr(
+        sizes, "hub_disabled", lambda: pytest.fail("asked the Hub for a cached file")
+    )
+    assert dc.weights_mib(dc.ResolvedControlNet("a/b", "a/b", is_local = False)) == 2
+
+
 def test_the_size_of_a_controlnet_is_known_before_the_download(tmp_path, monkeypatch):
     for spec, gb in (("flux-union-pro", 6.6), ("qwen-union", 3.5)):
         cn = dc.resolve_controlnet(spec)
         assert abs(cn.size_bytes / 1e9 - gb) < 0.05
         assert dc.weights_mib(cn) == cn.size_bytes >> 20
-    (tmp_path / "diffusion_pytorch_model.safetensors").write_bytes(b"x" * (3 << 20))
-    (tmp_path / "diffusion_pytorch_model.fp16.safetensors").write_bytes(b"x" * (2 << 20))
+    (tmp_path / "diffusion_pytorch_model.bin").write_bytes(b"x" * (3 << 20))
     assert dc.weights_mib(dc.ResolvedControlNet("mine", str(tmp_path), is_local = True)) == 3
     import huggingface_hub
 
