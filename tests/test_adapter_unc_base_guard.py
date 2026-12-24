@@ -100,10 +100,16 @@ def test_both_loaders_check_before_the_base_is_used():
     uses = [
         i
         for i in range(len(source))
-        if source.startswith("_model_type_config = peft_config if peft_config is not None", i)
+        if source.startswith("model_type_config = peft_config if peft_config is not None", i)
     ]
-    assert len(calls) == 2 and len(uses) == 2
-    assert all(c < u for c, u in zip(calls, uses))
+    assert len(calls) == 1 and len(uses) == 1 and calls[0] < uses[0]
+    probe = source.index("def _probe_checkpoint_configs(")
+    assert probe < calls[0] < source.index("\ndef ", probe)
+    # Both loaders reach the adapter's base only through that probe.
+    for cls in ("class FastLanguageModel(", "class FastModel("):
+        body = source[source.index(cls) :]
+        probed = body.index("_probe_checkpoint_configs(")
+        assert probed < body.index("peft_config.base_model_name_or_path")
 
 
 @pytest.mark.parametrize("peft_type", ["LORA", "NOT_A_PEFT_TYPE"])
@@ -136,7 +142,7 @@ def test_routes_that_hand_a_hub_id_to_transformers_check_the_raw_config():
         if source.startswith("_refuse_network_share_raw_adapter_base(\n", i)
         and not source.startswith("def ", i - 4)
     ]
-    assert len(calls) == 2
+    assert len(calls) == 1
     for c in calls:
         assert "revision = _resolved_revision(model_name, base_revision," in source[c : c + 300]
     st = LOADER.with_name("sentence_transformer.py").read_text(encoding = "utf-8")
@@ -215,8 +221,7 @@ def test_modelscope_routes_check_the_download_before_loading():
     # The legacy diffusion_gemma fallback dispatches before the FastModel check runs.
     assert "_refuse_network_share_raw_adapter_base(modelscope_repo_id, modelscope_dir)" in body
     assert (
-        source.count(
-            "modelscope_repo_id or model_name,\n                local_dir = modelscope_dir,"
-        )
-        == 2
+        source.count("modelscope_repo_id or model_name,\n            local_dir = modelscope_dir,")
+        == 1
     )
+    assert source.count(" modelscope_dir = modelscope_dir,") == 2

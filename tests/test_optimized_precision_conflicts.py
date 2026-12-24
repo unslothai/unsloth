@@ -3,6 +3,7 @@
 
 import __future__
 import ast
+import functools
 import importlib.util
 import inspect
 import fnmatch
@@ -46,17 +47,17 @@ _LIFTED_MODULES = ("loader_utils", "mapper")
 def _loader_utils_functions(
     tree,
     path,
-    method,
+    callers,
     module = "loader_utils",
 ):
-    """Real definitions of the .<module> functions loader.py imports and `method` calls."""
+    """Real definitions of the .<module> functions loader.py imports and `callers` call."""
     imported = {
         alias.asname or alias.name: alias.name
         for node in tree.body
         if isinstance(node, ast.ImportFrom) and node.module == module
         for alias in node.names
     }
-    used = {n.id for n in ast.walk(method) if isinstance(n, ast.Name)}
+    used = {n.id for caller in callers for n in ast.walk(caller) if isinstance(n, ast.Name)}
     source = ast.parse((path.parent / f"{module}.py").read_text(encoding = "utf-8"))
     defs = {n.name: n for n in source.body if isinstance(n, ast.FunctionDef)}
     return [
@@ -261,6 +262,7 @@ def loader():
 
     env = dict(
         os = os,
+        functools = functools,
         DEFAULT_DEVICE_MAP = "sequential",
         OFFLOAD_EMBEDDING_AUTO = "auto",
         torch = SimpleNamespace(
@@ -338,14 +340,15 @@ def loader():
     env.setdefault("inspect", inspect)
     flags = __future__.annotations.compiler_flag  # annotations such as Union stay unevaluated
     # .mapper too: from_pretrained calls mapper.bf16_repo_loads_16bit since #18061.
-    for module in _LIFTED_MODULES:
-        real = [n for n in _loader_utils_functions(tree, path, method, module) if n.name not in env]
-        source = str(path.parent / f"{module}.py")
-        exec(compile(ast.Module(body = real, type_ignores = []), source, "exec", flags = flags), env)
     # Every loader.py helper from_pretrained reaches and no stub above replaces, new ones included
     # (a fixed list missed _agree_fast_inference_across_ranks from #15390).
     defined = {name: node for name, node in _module_definitions(tree).items() if name not in env}
     helpers = _closure([method], defined)
+    for module in _LIFTED_MODULES:
+        lifted = _loader_utils_functions(tree, path, [method, *helpers], module)
+        real = [n for n in lifted if n.name not in env]
+        source = str(path.parent / f"{module}.py")
+        exec(compile(ast.Module(body = real, type_ignores = []), source, "exec", flags = flags), env)
     for node in helpers:
         if isinstance(node, ast.FunctionDef):
             node.decorator_list = []

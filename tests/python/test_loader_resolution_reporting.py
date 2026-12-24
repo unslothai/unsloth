@@ -3,6 +3,7 @@
 """Exercise the loader's actual resolution blocks without loading GPU weights."""
 
 import ast
+import functools
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,11 +28,16 @@ def _mapper_function(name):
 bf16_repo_loads_16bit = _mapper_function("bf16_repo_loads_16bit")
 
 
-def _is_bf16_check(test):
-    text = ast.unparse(test)
-    return text.startswith("bf16_repo_loads_16bit(") or text.startswith(
-        "model_name.lower().endswith"
-    )
+def _run(body, scope):
+    """Run statements of a from_pretrained with loader.py's own name-resolution helpers in scope."""
+    helpers = ("_config_get", "_config_wants_bitsandbytes", "_precision_flags_conflict")
+    helpers += ("_settle_repo", "_resolve_adapter_base")
+    tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+    functions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in helpers]
+    for node in functions:
+        node.decorator_list = []
+    module = ast.Module(body = [*functions, *body], type_ignores = [])
+    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
 
 
 def _loader(cls):
@@ -86,8 +92,7 @@ def test_reports_actual_repo_after_mapping_and_capability_normalization(cls, exa
         revision = None,
         quantization_config = None,
     )
-    module = ast.Module(body = function.body[start:end], type_ignores = [])
-    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
+    _run(function.body[start:end], scope)
     expected = (
         "org/requested"
         if exact
@@ -108,27 +113,39 @@ def test_adapter_base_resolution_updates_report_before_base_config_load(cls):
     block = next(
         n for n in function.body if isinstance(n, ast.If) and ast.unparse(n.test) == "is_peft"
     )
-    end = next(
-        i for i, n in enumerate(block.body) if isinstance(n, ast.If) and _is_bf16_check(n.test)
-    )
     reports = []
+
+    class Probed(Exception):
+        pass
+
+    def base_config(name, *args):
+        assert reports == [name]
+        raise Probed
+
     scope = dict(
         fast_inference = False,
         peft_config = SimpleNamespace(base_model_name_or_path = "org/base"),
         use_exact_model_name = False,
         load_in_4bit = True,
+        load_in_8bit = False,
+        load_in_16bit = False,
         load_in_fp8 = False,
         token = None,
         trust_remote_code = False,
+        user_config = None,
         ALLOW_PREQUANTIZED_MODELS = True,
+        USE_MODELSCOPE = False,
         get_model_name = lambda *a, **k: "org/base-unsloth-bnb-4bit",
-        _prefer_legacy_lowercase_cache = lambda name, *a: name,
+        _adapter_base_is_mistral_format = lambda *a: False,
+        _adapter_base_config = base_config,
         on_model_resolved = reports.append,
         bf16_repo_loads_16bit = bf16_repo_loads_16bit,
+        functools = functools,
+        os = os,
         kwargs = {},
     )
-    module = ast.Module(body = block.body[:end], type_ignores = [])
-    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
+    with pytest.raises(Probed):
+        _run(block.body, scope)
     assert reports == ["org/base-unsloth-bnb-4bit"]
 
 
@@ -206,6 +223,5 @@ def test_stripped_prequant_base_can_use_the_legacy_lowercase_cache(cls):
         revision = None,
         quantization_config = None,
     )
-    module = ast.Module(body = function.body[start:end], type_ignores = [])
-    exec(compile(ast.fix_missing_locations(module), str(LOADER), "exec"), scope)
+    _run(function.body[start:end], scope)
     assert reports == ["org/resolved"]

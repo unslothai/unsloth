@@ -16,8 +16,8 @@ SRC = LOADER.read_text(encoding = "utf-8")
 TREE = ast.parse(SRC)
 
 
-def _bf16_notice_guards():
-    """Every `if` whose body is only the '-bf16' notice `print`."""
+def _bf16_notice_guard():
+    """The one `if` whose body is only the '-bf16' notice `print`."""
     guards = []
     for node in ast.walk(TREE):
         if not isinstance(node, ast.If) or len(node.body) != 1:
@@ -31,19 +31,25 @@ def _bf16_notice_guards():
         text = ast.get_source_segment(SRC, stmt) or ""
         if "load in 16bit" in text and "-bf16" in text:
             guards.append(node)
-    return guards
+    assert len(guards) == 1, "the notice moved; update this test"
+    return guards[0]
 
 
-def test_all_four_bf16_branches_carry_the_notice():
-    """Two in FastLanguageModel.from_pretrained, two in FastModel.from_pretrained."""
-    assert len(_bf16_notice_guards()) == 4
+def test_every_resolved_name_goes_through_the_one_bf16_rule():
+    """The requested name in both loaders, and an adapter's base."""
+    callers = [
+        f.name
+        for f in ast.walk(TREE)
+        if isinstance(f, ast.FunctionDef)
+        for n in ast.walk(f)
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "_settle_repo"
+    ]
+    assert sorted(callers) == ["_resolve_adapter_base", "from_pretrained", "from_pretrained"]
 
 
-@pytest.mark.parametrize("index", [0, 1, 2, 3])
-def test_the_notice_is_gated_on_no_user_quantization_config(index):
-    guards = _bf16_notice_guards()
-    assert len(guards) == 4, "the notice moved; update this test"
-    test_src = ast.get_source_segment(SRC, guards[index].test) or ""
+def test_the_notice_is_gated_on_no_user_quantization_config():
+    guard = _bf16_notice_guard()
+    test_src = ast.get_source_segment(SRC, guard.test) or ""
     assert "quantization_config" in test_src, (
         "the '-bf16' notice claims a 16bit load, but a user-supplied "
         "quantization_config is still forwarded to Transformers and still "
@@ -55,31 +61,48 @@ def test_the_notice_is_gated_on_no_user_quantization_config(index):
     )
 
 
-def test_the_flags_are_still_cleared():
+def test_the_flags_are_still_cleared(capsys):
     """The notice is a message; it must not change what the branch does."""
-    assert SRC.count("load_in_16bit = True") >= 4
+    mapper = ast.parse((ROOT / "unsloth" / "models" / "mapper.py").read_text(encoding = "utf-8"))
+    functions = [
+        n
+        for n in mapper.body + TREE.body
+        if isinstance(n, ast.FunctionDef) and n.name in ("bf16_repo_loads_16bit", "_settle_repo")
+    ]
+    scope = {"os": os, "ALLOW_PREQUANTIZED_MODELS": True}
+    exec(compile(ast.Module(body = functions, type_ignores = []), str(LOADER), "exec"), scope)
+    settle = scope["_settle_repo"]
+    name, reports = "org/model-bf16", []
+    for kwargs in ({}, {"quantization_config": {"load_in_4bit": True}}):
+        assert settle(name, True, False, False, False, kwargs, reports.append) == (
+            name,
+            False,
+            False,
+            True,
+            False,
+        )
+        assert bool(capsys.readouterr().out) is not bool(kwargs)
+    assert reports == [name, name]
+    kept = ("org/model", True, False, False, False)
+    assert settle(*kept, {}, None) == kept
 
 
-@pytest.mark.parametrize("index", [0, 1, 2, 3])
-def test_the_notice_never_calls_the_load_requested(index):
+def test_the_notice_never_calls_the_load_requested():
     """`load_in_4bit` defaults to True, so a bare `from_pretrained("org/model-bf16")`
     reaches this branch with the flag set without the caller requesting anything."""
-    guards = _bf16_notice_guards()
-    assert len(guards) == 4, "the notice moved; update this test"
-    text = ast.get_source_segment(SRC, guards[index].body[0]) or ""
+    guard = _bf16_notice_guard()
+    text = ast.get_source_segment(SRC, guard.body[0]) or ""
     assert "request" not in text.lower(), (
         "the '-bf16' notice must describe what happens, not claim the caller "
         f"asked for it: load_in_4bit defaults to True. Got: {text}"
     )
 
 
-@pytest.mark.parametrize("index", [0, 1, 2, 3])
-def test_an_explicit_16bit_request_is_not_told_its_quant_was_dropped(index):
+def test_an_explicit_16bit_request_is_not_told_its_quant_was_dropped():
     """`load_in_16bit` defaults to False and nothing sets it True before this
     branch, so True here is the caller's own word: they asked for this load."""
-    guards = _bf16_notice_guards()
-    assert len(guards) == 4, "the notice moved; update this test"
-    test_src = ast.get_source_segment(SRC, guards[index].test) or ""
+    guard = _bf16_notice_guard()
+    test_src = ast.get_source_segment(SRC, guard.test) or ""
     assert "load_in_16bit" in test_src, (
         "gate the notice on `not load_in_16bit`: with `load_in_16bit = True` the "
         "caller explicitly asked for the 16bit load this branch performs"
@@ -154,12 +177,10 @@ def test_the_notice_on_a_real_bare_call():
     assert "PROBE_OK" in proc.stdout, proc.stderr[-3000:]
 
 
-@pytest.mark.parametrize("index", [0, 1, 2, 3])
-def test_the_notice_names_a_route_to_4bit_that_exists(index):
+def test_the_notice_names_a_route_to_4bit_that_exists():
     # Some -bf16 repos have no 4bit sibling; the 4bit LoRA kernels need a matching compute dtype.
-    guards = _bf16_notice_guards()
-    assert len(guards) == 4, "the notice moved; update this test"
-    text = ast.get_source_segment(SRC, guards[index].body[0]) or ""
+    guard = _bf16_notice_guard()
+    text = ast.get_source_segment(SRC, guard.body[0]) or ""
     for needed in (
         "quantization_config",
         "BitsAndBytesConfig",

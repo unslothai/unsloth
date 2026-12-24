@@ -102,7 +102,12 @@ def _gate_ifs(tree):
 def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
     source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
-    gates = list(_gate_ifs(tree))
+    gates = [
+        gate
+        for cls in tree.body
+        if isinstance(cls, ast.ClassDef) and cls.name in ("FastLanguageModel", "FastModel")
+        for gate in _gate_ifs(cls)
+    ]
     assert len(gates) == 2
     for gate in gates:
         assert "fast_inference" in ast.unparse(gate.test)
@@ -120,14 +125,28 @@ def test_both_loaders_drop_load_in_fp8_before_the_online_fp8_check():
         assert check_lines and all(gate.lineno < line for line in check_lines)
 
 
-def test_fastmodel_delegation_keeps_the_fp8_request():
+@pytest.mark.parametrize(
+    "prequantized, left, requested, flags, expected",
+    [
+        (True, False, True, (False, False, False), True),  # the caller named an FP8 repo
+        (False, False, True, (False, False, False), True),  # the mapper moved the name to one
+        (False, False, "block", (False, False, False), "block"),
+        (False, True, True, (False, False, False), True),  # still to be quantized on the fly
+        (False, False, True, (False, False, True), False),  # a -bf16 adapter base loads in 16bit
+        (False, False, True, (True, False, False), False),  # 4bit left on, as by default
+        (False, False, False, (True, False, False), False),
+    ],
+)
+def test_fastmodel_delegation_repeats_the_fp8_request(
+    prequantized, left, requested, flags, expected
+):
+    """FastModel maps the caller's name again: without the request it lands on the 16-bit copy."""
     source = (REPO_ROOT / "unsloth" / "models" / "loader.py").read_text(encoding = "utf-8")
     tree = ast.parse(source)
     flm = next(
         n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "FastLanguageModel"
     )
     gate = next(_gate_ifs(flm))
-    assert "fp8_prequantized_request = load_in_fp8" in ast.unparse(gate)
     delegations = [
         n
         for n in ast.walk(flm)
@@ -135,10 +154,17 @@ def test_fastmodel_delegation_keeps_the_fp8_request():
         and ast.unparse(n.func) == "FastModel.from_pretrained"
         and n.lineno > gate.lineno
     ]
-    assert delegations
-    for call in delegations:
-        kw = {k.arg: ast.unparse(k.value) for k in call.keywords if k.arg}
-        assert kw["load_in_fp8"] == "fp8_prequantized_request or load_in_fp8"
+    assert len(delegations) == 1
+    value = next(k.value for k in delegations[0].keywords if k.arg == "load_in_fp8")
+    conflict = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_precision_flags_conflict"
+    )
+    scope = dict(fp8_prequantized_request = prequantized, load_in_fp8 = left, requested_fp8 = requested)
+    scope.update(zip(("load_in_4bit", "load_in_8bit", "load_in_16bit"), flags))
+    exec(compile(ast.Module(body = [conflict], type_ignores = []), "loader.py", "exec"), scope)
+    assert eval(compile(ast.Expression(value), "loader.py", "eval"), scope) == expected
 
 
 def test_mapper_sends_an_fp8_name_without_the_flag_to_16bit():

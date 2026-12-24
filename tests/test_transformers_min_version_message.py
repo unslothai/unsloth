@@ -180,19 +180,28 @@ def test_registry_probe_reads_transformers():
 
 def test_both_loaders_call_helper_before_generic_error():
     tree = ast.parse(LOADER.read_text(encoding = "utf-8"))
+
+    def calls(function, name):
+        return [
+            n
+            for n in ast.walk(function)
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name
+        ]
+
     for cls in ("FastLanguageModel", "FastModel"):
         node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == cls)
         method = next(
             n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == "from_pretrained"
         )
-        calls = [
-            n
-            for n in ast.walk(method)
-            if isinstance(n, ast.Call)
-            and isinstance(n.func, ast.Name)
-            and n.func.id == "_raise_if_transformers_too_old"
-        ]
-        assert len(calls) == 1, cls
+        assert len(calls(method, "_probe_checkpoint_configs")) == 1, cls
+    probe = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_probe_checkpoint_configs"
+    )
+    named = calls(probe, "_raise_if_transformers_too_old")
+    generic = calls(probe, "_unsupported_architecture_message")
+    assert len(named) == 1 and named[0].lineno < min(n.lineno for n in generic)
 
 
 _CPU_PROBE = r"""

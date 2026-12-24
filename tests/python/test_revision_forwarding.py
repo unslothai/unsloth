@@ -289,26 +289,23 @@ def test_both_loader_paths_gate_before_and_after_resolution():
         assert len(gates) == 2, f"{class_name} needs an early and a late gate, found {len(gates)}"
         early, late = sorted(gates, key = lambda c: c.lineno)
 
-        probes = [
-            c
-            for c in _calls(function, "from_pretrained")
-            if ast.unparse(c.func).split(".")[0] in ("AutoConfig", "PeftConfig")
-        ]
-        assert probes, f"{class_name} has no config probe"
-        gated = 0
-        for probe in probes:
-            assert probe.lineno > early.lineno, "the gate must precede the config probes"
-            keyword = _revision_kwarg(probe)
-            if keyword is None:
-                continue
-            assert getattr(keyword.value, "id", None) in (
-                "base_revision",
-                "adapter_revision",
-            ), f"probe at line {probe.lineno} uses the ungated revision"
-            gated += 1
-        assert gated >= 2, f"{class_name} must gate its AutoConfig and PeftConfig probes"
+        probes = _calls(function, "_probe_checkpoint_configs")
+        assert len(probes) == 1, f"{class_name} has no config probe"
+        assert probes[0].lineno > early.lineno, "the gate must precede the config probes"
+        assert [getattr(a, "id", None) for a in probes[0].args[1:3]] == [
+            "base_revision",
+            "adapter_revision",
+        ], f"{class_name} probes the ungated revision"
 
         assert getattr(late.args[0], "id", None) == "base_revision"
+
+    probe = _function(tree, "_probe_checkpoint_configs")
+    assert _params(probe)[1:3] == ["base_revision", "adapter_revision"]
+    pins = {
+        ast.unparse(c.func).split(".")[0]: getattr(_revision_kwarg(c).value, "id", None)
+        for c in _calls(probe, "from_pretrained")
+    }
+    assert pins == {"AutoConfig": "base_revision", "PeftConfig": "adapter_revision"}
 
 
 def test_the_late_gate_is_skipped_for_peft():
