@@ -564,7 +564,6 @@ PROFILES["gfx1151_torch"] = {
     "rocm_torch": "gfx1151",
     "apu_pool_mib": (100418, 100575),
 }
-# Both on a build whose ROCm library reads the RDNA3 prompt kernels.
 for _n in ("gfx1151_hip", "gfx1151_torch"):
     PROFILES[_n + "_pk"] = {**PROFILES[_n], "prompt_kernel_lib": True}
 PROFILES["gfx1151_torch_pk_off"] = {

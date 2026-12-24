@@ -113,7 +113,6 @@ def test_kill_switches_of_the_rx_9060_xt(tmp_path, monkeypatch):
 GFX11 = {"GGML_HIP_PROMPT_GFX11": "1"}
 STRIX_ALL = {**GFX11, **KERNELS, **UPMIX, "GGML_HIP_FA_256_GROUP": "1"}
 STRIX_HIP = (*HIP, *GFX11)
-# Studio's own launch on a Ryzen AI MAX+ 395 with 128 GB
 STRIX = [
     *("--parallel", "4", "--flash-attn", "on", "-c", "1048576", "--ubatch-size", "1024"),
     *("-ngl", "-1", "--fit", "off", "--kv-unified", "--spec-type", "draft-mtp"),
@@ -137,7 +136,6 @@ def test_strix_halo(tmp_path, backend, n_gpus):
     binary = _build(tmp_path, hip = STRIX_HIP)
     assert _strix(binary, backend = backend, n_gpus = n_gpus) == STRIX_ALL
     assert _strix(binary, gfx = "GFX1151:xnack-") == STRIX_ALL
-    # no micro-batch or slot condition, and never the one-bit mask of the R9700
     assert _strix(binary, RESIDENT) == STRIX_ALL
 
 

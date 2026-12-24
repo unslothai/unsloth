@@ -16058,9 +16058,7 @@ _HIP_QWEN4_CACHED_PROMPT_KERNELS = (
 _QSA_BIT_MASK_ENV = "LLAMA_QSA_BIT_MASK"
 _QSA_BIT_MASK_SWITCH = "UNSLOTH_QSA_BIT_MASK"
 _HIP_FA_256_GROUP_ENV = "GGML_HIP_FA_256_GROUP"
-# The same kernels on Strix Halo (gfx1151) need this switch first. Qwen4-35B-A3B UD-Q4_K_XL, 4 slots, micro-batch 1024:
-# 8K / 32K prompts 1,495 / 1,385 -> 1,754 / 1,642 tok/s at the same memory, decode within 1% (medians). Measured without the
-# one-bit mask and the 2048 micro-batch of the R9700, so gfx1151 stays out of _HIP_PROMPT_KERNELS_ARCHS.
+# Not in _HIP_PROMPT_KERNELS_ARCHS: gfx1151's 8K 1,495 -> 1,754 tok/s ran without the R9700's mask and 2048 ubatch.
 _HIP_PROMPT_GFX11_ENV = "GGML_HIP_PROMPT_GFX11"
 _HIP_PROMPT_GFX11_ARCHS = frozenset({"gfx1151"})
 _HIP_PROMPT_GFX11_BACKENDS = frozenset({"rocm", "unified"})
@@ -16618,7 +16616,6 @@ _PIN_OPT_INS = (
         when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         hip_archs = frozenset({"gfx1151"}),
     ),
-    # Before the kernels: the gfx1151 rows below require it.
     _PinOptIn(
         _HIP_PROMPT_GFX11_ENV,
         "UNSLOTH_HIP_PROMPT_GFX11",

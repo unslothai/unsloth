@@ -366,8 +366,6 @@ def test_rdna4_prompt_kernels_keep_the_context(plan):
 
 
 def test_strix_halo_prompt_kernels_change_nothing_else(plan):
-    """Qwen4 whole on a Linux gfx1151: the seven switches, same arguments. Windows, a launch llama.cpp fits itself (no
-    ROCm torch), Gemma 4 and the kill switch keep today's launch."""
     res = plan["results"]
     kernels = {
         "GGML_HIP_PROMPT_GFX11",
