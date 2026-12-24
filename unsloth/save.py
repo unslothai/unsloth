@@ -1750,8 +1750,6 @@ def _weight_files(directory):
 
 
 def _adapter_returns_if_no_weights_were_saved(function):
-    """A merged save that stops before it wrote weights puts the adapter it moved aside back where it was."""
-
     @functools.wraps(function)
     def wrapper(*args, **kwargs):
         calls = []

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""A merged save that is refused leaves the output folder as it was and creates no Hub repository."""
 
 import json
 import os
@@ -144,7 +143,6 @@ def test_a_refused_quantized_push_creates_no_repository(tmp_path, monkeypatch, r
     model = _model(tmp_path, {"quant_method": "gptq"})
     for module in (huggingface_hub, unsloth_save):
         monkeypatch.setattr(module, "HfApi", lambda *a, **k: pytest.fail("the Hub was called"))
-    # Skips the llm-compressor install and version checks.
     monkeypatch.setattr(unsloth_save, "_compressed_quantize_pythonpath", lambda: "shadow")
     if route == "compressed":
         args = (unsloth_save._unsloth_save_compressed_tensors, "FP8_DYNAMIC", False, "fp8")

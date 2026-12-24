@@ -1330,7 +1330,7 @@ def test_fsdp1_non_main_rank_leaves_the_adapter_in_place(tmp_path, monkeypatch):
             model, str(tmp_path), tokenizer = object(), is_main_process = True
         )
     assert in_place == [True, False]
-    assert (tmp_path / "adapter_config.json").is_file()  # back, since nothing was saved
+    assert (tmp_path / "adapter_config.json").is_file()
 
 
 def test_merged_export_moves_an_earlier_adapter_aside(tmp_path):
