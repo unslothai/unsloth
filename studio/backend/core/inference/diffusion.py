@@ -13417,7 +13417,7 @@ class DiffusionBackend:
                             )
 
                         # Defined outside the check: the retry rebinds candidate and calls this, so nesting raises UnboundLocalError under the load lock.
-                        def _replan_candidate():
+                        def _replan_candidate(transformer_mib = None):
                             return self._plan_memory(
                                 target,
                                 single_file_path,
@@ -13429,7 +13429,7 @@ class DiffusionBackend:
                                 repo_id = repo_id,
                                 fetch_base = fetch_base,
                                 transformer_resident_override_mib = (
-                                    candidate.transient_transformer_mib
+                                    transformer_mib or candidate.transient_transformer_mib
                                 ),
                                 # Companions skip prefetched shards (no double count); encoder share keeps streamed tiers priceable.
                                 **self._candidate_companion_overrides(
@@ -13455,6 +13455,14 @@ class DiffusionBackend:
                             ):
                                 # Fits total capacity but not live free memory: re-snapshot and replan once.
                                 replanned = _replan_candidate()
+                            if not candidate.prequant and replanned.offload_policy != OFFLOAD_NONE:
+                                replanned = (
+                                    self._plan_after_quantise(
+                                        replanned,
+                                        lambda: _replan_candidate(candidate.steady_transformer_mib),
+                                    )
+                                    or replanned
+                                )
                             if not plan_keeps_transformer_resident(replanned):
                                 logger.info(
                                     "diffusion.transformer_quant_declined: required=%s MiB "
@@ -13608,6 +13616,36 @@ class DiffusionBackend:
                                     f"fit this device's unified memory ({dense_mib} MiB)"
                                 )
                             elif dense_plan.offload_policy != OFFLOAD_NONE:
+                                built = (
+                                    estimate_dense_quant(fam, scheme, base_repo = base)
+                                    if prequant is None and scheme is not None
+                                    else None
+                                )
+                                if built is not None:
+                                    quant_plan = self._plan_after_quantise(
+                                        dense_plan,
+                                        lambda: self._plan_memory(
+                                            target,
+                                            single_file_path,
+                                            base,
+                                            fam,
+                                            memory_mode,
+                                            cpu_offload,
+                                            kind = kind,
+                                            repo_id = repo_id,
+                                            fetch_base = fetch_base,
+                                            transformer_resident_override_mib = (
+                                                built.steady_transformer_mib
+                                            ),
+                                            base_local_dir = _base_local_dir,
+                                            text_encoder_quant = text_encoder_quant,
+                                        ),
+                                    )
+                            if (
+                                unified_shortfall is None
+                                and dense_plan.offload_policy != OFFLOAD_NONE
+                                and quant_plan is None
+                            ):
                                 dense_possible = False
                                 dense_fallback_allowed = False
                                 dense_decline_reason = (
@@ -18379,6 +18417,29 @@ class DiffusionBackend:
             return False
         except Exception:  # noqa: BLE001 -- unreadable cache: treat the shards as missing
             return False
+
+    @staticmethod
+    def _plan_after_quantise(load_plan: Any, run_plan: Callable[[], Any]) -> Any:
+        """The plan of a transformer quantised on the card if all of it stays there, else None. ``load_plan`` is priced
+        at 16-bit: that size only has to fit beside the companions while it is converted, before any image needs memory.
+        The images run at the quantised size (``run_plan``)."""
+        estimates = getattr(load_plan, "estimates", None) or {}
+        weights = estimates.get("model_dense_mib")
+        budget = estimates.get("safe_device_budget_mib")
+        if weights is None or budget is None:
+            return None
+        if int(weights) + int(estimates.get("base_overhead_mib") or 0) > int(budget):
+            return None
+        plan = run_plan()
+        if plan.offload_policy != OFFLOAD_NONE:
+            return None
+        logger.info(
+            "diffusion.transformer_quant: the 16-bit transformer fits while it is converted (%s MiB of %s MiB) and "
+            "the quantised one fits to run",
+            weights,
+            budget,
+        )
+        return plan
 
     def _fp16_hosted_int8_plan(
         self,
