@@ -30675,6 +30675,7 @@ async def stt_status(
     transformers_downloaded, mtmd_downloaded, gguf_downloaded = await asyncio.to_thread(
         downloaded_ids
     )
+    whisper_cpp_problem = _whisper_cpp_problem()
     response = JSONResponse(
         content = {
             "available": transformers_available,
@@ -30710,8 +30711,8 @@ async def stt_status(
             },
             # whisper.cpp (GGUF) engine.
             "gguf": {
-                "available": stt_ggml_sidecar.is_available(),
-                "unavailable_reason": _whisper_cpp_problem(),
+                "available": whisper_cpp_problem is None,
+                "unavailable_reason": whisper_cpp_problem,
                 "loaded_model": ggml.loaded_model,
                 "loading": ggml.is_loading(),
                 "device": ggml.device,
