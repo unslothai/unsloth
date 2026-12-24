@@ -1110,6 +1110,25 @@ def is_text_chat(value, part_types = ("text",)) -> bool:
     return True
 
 
+def _image_column(row, columns):
+    """The first one, or the one with the pictures themselves where the first only has addresses."""
+    cells = {
+        col: [
+            value
+            for value in (row[col] if isinstance(row[col], list) else [row[col]])
+            if value is not None
+        ]
+        for col in columns
+    }
+    count = len(cells[columns[0]])
+    for col, images in cells.items():
+        if len(images) == count and all(
+            _is_image_value(value) and not isinstance(value, str) for value in images
+        ):
+            return col
+    return columns[0]
+
+
 def _find_image_chat(dataset):
     def _is_picture(value, named):
         if named and isinstance(value, str) and value.startswith(("http://", "https://")):
@@ -1128,11 +1147,14 @@ def _find_image_chat(dataset):
             for col in row
             if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img"))
         ]
+        found = []
         for col in named + [col for col in row if col not in named]:
             cell = row[col] if isinstance(row[col], list) else [row[col]]
             images = [value for value in cell if value is not None]
             if images and all(_is_picture(value, col in named) for value in images):
-                return col, chat_col
+                found.append(col)
+        if found:
+            return _image_column(row, found), chat_col
     return None
 
 
@@ -1220,19 +1242,18 @@ def detect_vlm_dataset_structure(dataset):
         )
         if not has_image_placeholder:
             continue
-        image_col = None
         # Row order, not set order, so the pick is hash-seed independent; the word-boundary match misses plural `images`.
-        for col in sample:
-            if col == chat_col:
-                continue
-            if any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img")):
-                image_col = col
-                break
-        if image_col:
+        image_cols = [
+            col
+            for col in sample
+            if col != chat_col
+            and any(_keyword_in_column(keyword, col) for keyword in ("image", "images", "img"))
+        ]
+        if image_cols:
             return {
                 "format": "sharegpt_with_images",
                 "needs_conversion": True,
-                "image_column": image_col,
+                "image_column": _image_column(sample, image_cols),
                 "text_column": None,
                 "messages_column": chat_col,
             }

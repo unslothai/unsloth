@@ -13,6 +13,7 @@ from PIL import Image
 
 from hub.utils.dataset_format import check_dataset_format
 from utils.datasets import format_and_template_dataset, format_conversion, llm_assist
+from utils.datasets.format_detection import detect_vlm_dataset_structure
 
 from ._chat_template_fixtures import byte_level_tokenizer, family_tokenizer
 
@@ -391,6 +392,26 @@ def test_rows_without_a_picture_are_left_out():
     ]
 
     assert _format(Dataset.from_list(rows)) == [CHAT]
+
+
+@pytest.mark.parametrize("marker", ["", "<image>\n"])
+@pytest.mark.parametrize("address", ["images", "image_url"])
+def test_the_picture_itself_is_used_before_its_address(address, marker):
+    url = "https://example.invalid/a.png"
+    row = {
+        address: [url] if address == "images" else url,
+        "image": _image(),
+        "messages": _messages(f"{marker}What is wrong?"),
+    }
+
+    assert _format(Dataset.from_list([row] * 2)) == [CHAT] * 2
+
+
+def test_two_addresses_are_not_replaced_by_one_picture():
+    urls = ["https://example.invalid/a.png", "https://example.invalid/b.png"]
+    rows = [{"images": urls, "image": _image(), "messages": _messages("<image> or <image>?")}]
+
+    assert detect_vlm_dataset_structure(rows)["image_column"] == "images"
 
 
 def test_text_chat_with_an_empty_image_column_is_not_an_image_chat():
