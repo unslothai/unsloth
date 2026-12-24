@@ -2178,7 +2178,6 @@ def test_a_full_install_still_uses_cached_non_gguf_rows():
 
 
 def test_a_provisional_platform_does_not_hide_cached_non_gguf_rows():
-    """Before the probe lands the chatOnly flag is a browser guess: autoload measures the host first."""
     out = _run(
         "scenario({ chatOnly: true, detectedChatOnly: false, platformFetched: false,"
         " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
@@ -2190,7 +2189,6 @@ def test_a_provisional_platform_does_not_hide_cached_non_gguf_rows():
 
 
 def test_a_provisional_platform_that_measures_chat_only_loads_the_default_gguf():
-    """The guess can be right: a cached non-GGUF repo the host cannot load is not tried at all."""
     out = _run(
         "scenario({ chatOnly: true, detectedChatOnly: true, platformFetched: false,"
         " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
