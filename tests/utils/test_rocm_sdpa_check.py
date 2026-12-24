@@ -664,3 +664,36 @@ def test_refused_rocm_sdpa_chunk_replay_stays_on_math(rocm, monkeypatch, entry):
     out.sum().backward()
     assert len(seen) == 4, seen
     assert set(seen) == {(False, False, True)}, seen
+
+
+@pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])
+def test_math_only_policy_on_refused_arch_is_chunked(rocm, monkeypatch, entry):
+    # fix_rocm_windows_fused_sdpa turns flash and efficient off before the guard sees the call.
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    call = ad if entry == "unsloth" else F
+    if entry == "hugging_face":
+        ad._install_rocm_sdpa_guard()
+    Q, _, _ = _qkv()
+    with torch.nn.attention.sdpa_kernel([torch.nn.attention.SDPBackend.MATH]):
+        call.scaled_dot_product_attention(Q, Q, Q, is_causal = True)
+    assert seen == [(False, False, True)] * 4, seen
+
+
+def test_chunk_recompute_bypasses_replaced_checkpoint(rocm, monkeypatch):
+    # Unsloth's replacements offload to the CPU, which would copy the whole Q / K / V once per chunk.
+    import torch.utils.checkpoint as torch_checkpoint
+
+    verdict, seen = rocm
+    verdict.update(flash = False, efficient = False, source = "arch")
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+
+    def replaced(*args, **kwargs):
+        raise AssertionError("chunk went through the replaced checkpoint")
+
+    monkeypatch.setattr(torch_checkpoint, "checkpoint", replaced)
+    Q, _, _ = _qkv()
+    Q.requires_grad_(True)
+    ad.scaled_dot_product_attention(Q, Q, Q, is_causal = True)
+    assert len(seen) == 4, seen

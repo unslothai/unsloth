@@ -27,6 +27,9 @@ from typing import Any, Optional, Tuple
 import torch
 import torch.utils.checkpoint
 from torch import Tensor
+
+# Unsloth later replaces the module attribute with versions that can offload all of Q / K / V per chunk.
+from torch.utils.checkpoint import checkpoint as _torch_checkpoint
 import torch.nn.functional as F
 from packaging.version import Version
 
@@ -193,9 +196,7 @@ def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
             call,
         )
         if recompute:
-            outs.append(
-                torch.utils.checkpoint.checkpoint(_math_sdpa_rows, *part, use_reentrant = False)
-            )
+            outs.append(_torch_checkpoint(_math_sdpa_rows, *part, use_reentrant = False))
         else:
             outs.append(_sdpa_rows(*part))
     return torch.cat(outs, dim = -2)
@@ -1186,7 +1187,7 @@ _cudnn_free_index = _constant_probe(_cudnn_free_index)
 
 def _rocm_sdpa_index_now(device_index) -> int:
     """_CUDNN_FREE_BACKENDS index of the enabled SDPA backends minus AOTriton kernels that failed
-    rocm_sdpa_check on this device; 0 when nothing is refused or only refused ones are enabled."""
+    rocm_sdpa_check on this device; 0 leaves the caller's choice as it is."""
     if not _ROCM_SDPA_GUARD:
         return 0
     from .rocm_sdpa_check import rocm_sdpa_verdict
@@ -1201,8 +1202,9 @@ def _rocm_sdpa_index_now(device_index) -> int:
         | (4 if cuda.math_sdp_enabled() else 0)
     )
     allowed = enabled & ~((0 if verdict["flash"] else 1) | (0 if verdict["efficient"] else 2))
-    # A caller that enabled only refused kernels (sdpa_kernel([FLASH])) keeps its own policy.
-    return 0 if allowed in (0, enabled) else allowed
+    # A caller that enabled only refused kernels (sdpa_kernel([FLASH])) keeps its own policy; one that
+    # left math alone (fix_rocm_windows_fused_sdpa) gets 4, so its calls run in row chunks.
+    return 0 if allowed == 0 or allowed == enabled != 4 else allowed
 
 
 _rocm_sdpa_index = _constant_probe(_rocm_sdpa_index_now)
