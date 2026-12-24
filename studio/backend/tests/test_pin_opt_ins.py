@@ -92,6 +92,7 @@ ALL = (
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_MM_F32_WMMA",
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
+    "LLAMA_SWA_KV_MAX",
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -346,6 +347,7 @@ def _sized_gguf(
     width: int,
     mtp_layers: int = 1,
 ) -> str:
+    """A GGUF header with an architecture, an embedding length and MTP layers only."""
     name = arch.encode()
     out = b"GGUF" + struct.pack("<IQQ", 3, 0, 3)
     out += struct.pack("<Q", 20) + b"general.architecture" + struct.pack("<IQ", 8, len(name)) + name
@@ -1278,6 +1280,60 @@ def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
         monkeypatch.delenv(switch)
     monkeypatch.setattr(lc.sys, "platform", "win32")
     assert _run(binary, [*whole, "-m", moe], **g4) == off
+
+
+SWA_MAX = "LLAMA_SWA_KV_MAX"
+
+
+def test_swa_kv_max_two_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libllama.so": (SWA_MAX,), "libggml-hip.so": ()})
+    on, off = ([SWA_MAX], {SWA_MAX: "1"}), ([], {})
+    fa = ["--flash-attn", "on", "-ngl", "-1", "--fit", "off"]
+    (tmp_path / "broken.gguf").write_bytes(b"GGUF")
+    unread = [["-m", str(tmp_path / name)] for name in ("broken.gguf", "none.gguf")]
+    # Gemma-4-12B has the width of Gemma-3-12B, and it was not measured.
+    for arch, width, others in (
+        ("gemma3", 3840, (2560, 5376)),
+        ("gemma4", 2816, (3840, 1536, 5376)),
+    ):
+        rocm = {"arch": arch, "backend": "rocm", "hip_arch": "gfx1201"}
+        model = ["-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, width)]
+        for args in (fa, [*fa, *MTP], [*fa, "--parallel", "4", "--kv-unified"]):
+            assert _run(binary, [*args, *model], **rocm) == on
+        for other in others:
+            sized = ["-m", _sized_gguf(tmp_path / f"{arch}_{other}.gguf", arch, other)]
+            assert _run(binary, [*fa, *sized], **rocm) == off
+        for bad in unread:
+            assert _run(binary, [*fa, *bad], **rocm) == off
+        for gfx in ("gfx1200", "gfx1100", "gfx1151", "gfx1030", "", None):
+            assert _run(binary, [*fa, *model], **{**rocm, "hip_arch": gfx}) == off
+        spilled = (["--fit", "on"], CACHE, ["-ngl", "20"], ["-ngl", "0"])
+        for extra in (*spilled, ["--flash-attn", "off"], ["--cache-type-k", "q8_0"]):
+            assert _run(binary, [*fa, *extra, *model], **rocm) == off
+        for change in ({"backend": b} for b in ("cuda", "vulkan", "unified", "cpu", "unknown")):
+            assert _run(binary, [*fa, *model], **{**rocm, **change}) == off
+        assert _run(binary, [*fa, *model], n_gpus = 2, **rocm) == off
+        for value in ("0", "2"):
+            got = _run(binary, [*fa, *model], env = {SWA_MAX: value}, **rocm)
+            assert got == ([], {SWA_MAX: value})
+    for arch in ("gemma2", "gemma3n", "muse-glimmer", "inkling2", "qwen4exp"):
+        sized = ["-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, 2816)]
+        got = _run(binary, [*fa, *sized], arch = arch, backend = "rocm", hip_arch = "gfx1201")
+        assert got == off
+    monkeypatch.setenv("UNSLOTH_SWA_KV_MAX", "0")
+    assert _run(binary, [*fa, *model], **rocm) == off
+    monkeypatch.delenv("UNSLOTH_SWA_KV_MAX")
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [*fa, *model], **rocm) == off
+
+
+def test_swa_kv_max_needs_a_llama_library_that_reads_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libllama.so": (), "libggml-hip.so": (SWA_MAX,)})
+    model = _sized_gguf(tmp_path / "m.gguf", "gemma4", 2816)
+    args = ["--flash-attn", "on", "-ngl", "-1", "--fit", "off", "-m", model]
+    assert _run(binary, args, arch = "gemma4", backend = "rocm", hip_arch = "gfx1201") == ([], {})
 
 
 def test_rx_9060_xt_is_known_without_rocm_torch():
