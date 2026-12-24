@@ -9404,7 +9404,7 @@ function Repair-SidecarTiktoken {
     Invoke-MirrorFallback
     # Cleared first, or a stale nonzero would retire the sidecar.
     $global:LASTEXITCODE = 0
-    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken 2>&1 | Out-String
+    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken --only-binary tiktoken 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         if (Remove-SidecarTiktoken -TargetDir $TargetDir) {
             substep "Could not install tiktoken into $DirName/ -- Qwen tokenizers may fail" "Yellow"
@@ -9489,12 +9489,13 @@ function Install-T5Sidecar {
             Exit-SetupFailure "Could not install $pkg into $DirName"
         }
     }
+    # Wheel only, so setup never compiles it: PyPI has none for Windows on ARM.
     if ($script:UnslothVerbose) {
-        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken
+        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken
         $tiktokenInstallExit = $LASTEXITCODE
         $output = ""
     } else {
-        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken | Out-String
+        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken | Out-String
         $tiktokenInstallExit = $LASTEXITCODE
     }
     if ($tiktokenInstallExit -ne 0) {

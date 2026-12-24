@@ -152,6 +152,22 @@ def keep_cpu_weights_on_offload(pipe: Any, logger: Any = None) -> int:
     return _wrap_cpu_offload_hooks(pipe, CpuOffload, logger)
 
 
+def offload_after_failed_render(
+    pipe: Any,
+    offload_policy: Any,
+    logger: Any = None,
+) -> None:
+    """An exception skips the end-of-call offload, leaving the last module on the card for the next render."""
+    free = getattr(pipe, "maybe_free_model_hooks", None)
+    if offload_policy != OFFLOAD_MODEL or not callable(free):
+        return
+    try:
+        free()
+    except Exception as exc:  # noqa: BLE001 - the render's own error is the one to report
+        if logger is not None:
+            logger.warning("diffusion.memory: offloading after a failed render failed (%s)", exc)
+
+
 def _offload_through_kept_hooks(
     pipe: Any,
     hook_cls: type,

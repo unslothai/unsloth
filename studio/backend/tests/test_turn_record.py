@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
 from core.inference import checkpoint, turn_record
 from core.inference.checkpoint import fit_checkpoint_context
-from core.inference.tools import _PAGE_READ_ON_NOTICE
+from core.inference.tools import _PAGE_MATCHES, _PAGE_READ_ON_NOTICE
 from core.inference.turn_record import TurnRecord
 
 URL = "https://example.org/page"
@@ -272,8 +273,10 @@ def test_two_sources_that_disagree_are_both_quoted():
     record, prompts, _ = loop("What is the ferry fare?", [a, b, *reads(8)])
 
     text = left(record, prompts[-1])
-    assert "[1, character 0] Ferry fare: 88 euros" in text
-    assert "[2, character 0] Ferry fare: 94 euros" in text
+    # Each right below its call: a model need not match a number to find where it was said.
+    for index, site, fare in ((1, "a", 88), (2, "b", 94)):
+        below = text.partition(f"\n{index}. web_search https://{site}.example")[2].split("\n")[1]
+        assert below == f"Quote at character 0: Ferry fare: {fare} euros"
 
 
 @pytest.mark.parametrize("gap", ["\n\n", "\n"], ids = ["short blocks", "one long block"])
@@ -284,7 +287,7 @@ def test_a_heading_goes_with_the_passage_below_it_and_a_hashtag_does_not(gap):
     record, prompts, _ = loop("What is the ferry fare?", [page(100, 0, body), *reads(8)])
 
     text = left(record, prompts[-1]).partition("Other exact passages")[0]
-    assert "] ## Prices\nFerry fare: 88 euros" in text and "#Barbie" not in text
+    assert " ## Prices\nFerry fare: 88 euros" in text and "#Barbie" not in text
 
 
 def test_a_table_row_keeps_its_header():
@@ -304,12 +307,56 @@ def test_a_table_row_keeps_its_header():
         ("항구 이용료가 얼마인가요", "항구 이용료 412원"),
         ("Каков портовый сбор?", "Портовый сбор: 412"),
         ("Quel est le tarif d'été ?", "Tarif d'été : 412 euros"),
+        ("请告诉我Arlow登记的自行车数量。谢谢", "Arlow登记的自行车：412"),
+        ("ค่าจอดเรือเท่าไหร่", "ค่าจอดเรือ 412 บาท"),
+        ("كم رسم Arlow وBenwick؟", "رسم Benwick: 412"),
     ],
 )
 def test_requests_in_other_languages_find_their_line(question, line):
     record, prompts, _ = loop(question, reads(10, {1: line}))
 
     assert line in left(record, prompts[-1])
+
+
+@pytest.mark.parametrize(
+    "text", ["Arlow登记的车", "Arlowに登録", "Arlow에 등록", "وArlow", "ที่Arlow"]
+)
+def test_a_name_joined_to_another_script_is_a_word(text):
+    assert "arlow" in {word for word, *_ in turn_record._words(text)}
+    assert "arlow" in checkpoint._subjects(text)
+
+
+@pytest.mark.parametrize("word", ["nguyễn", "đường", "oʻzbek", "ọláyínká", "əlaqə", "ƙarfe"])
+def test_latin_letters_of_every_language_stay_in_one_word(word):
+    assert [found for found, *_ in turn_record._words(word)] == [word]
+    assert checkpoint._subjects(word) == [word]
+
+
+def test_requests_in_a_script_without_spaces_find_each_line():
+    line = "{}登记的自行车数量：{}"
+    towns = {"Arlow": 412, "Benwick": 87, "Corrin": 1903}
+    pages = [
+        "\n\n".join(
+            f"第{k}节。{town}市议会审议了第{k * 7}项，并推迟到下次会议。" for k in range(40)
+        )
+        + "\n\n"
+        + line.format(town, count)
+        for town, count in towns.items()
+    ]
+    question = "请告诉我Arlow、Benwick和Corrin登记的自行车数量。"
+    exchanges = [
+        turn_record._exchange(call, "", text)
+        for call, text in (
+            ({"id": f"c{n}", "function": {"name": "terminal", "arguments": "{}"}}, text)
+            for n, text in enumerate(pages)
+        )
+    ]
+    items = turn_record._items(question)
+    units = turn_record._units(exchanges, [0, 1, 2], frozenset().union(*items))
+
+    ranked = [unit.text for unit in turn_record._ranked(units, items)[0][:5]]
+
+    assert all(line.format(town, count) in ranked for town, count in towns.items())
 
 
 def _minutes(notes_each):
@@ -623,7 +670,7 @@ def test_the_models_own_note_is_marked_and_comes_after_the_result_it_is_about():
     text = left(record, prompts[-1])
     assert "Harbour fee: 412 euros" in text
     assert "You wrote:\nThe harbour fee may be about 400 euros, the ferry fare 88." in text
-    ranked = turn_record._ranked(
+    ranked, _ = turn_record._ranked(
         turn_record._units(
             turn_record._exchanges(noted), [0], turn_record._features("the harbour fee")
         ),
@@ -644,6 +691,245 @@ def log(index, shown = 88):
         f".unsloth_tool_output/{index}.txt)"
     )
     return call(index, "terminal", "\n".join(lines[:shown]) + notice, command = f"cat log {index}")
+
+
+_MET = dict(
+    zip(
+        [3, 9, 15, 21, 28, 34],
+        "weaver miller beekeeper ferryman glazier cooper".split(),
+        strict = True,
+    )
+)
+
+
+_SIGNS = (
+    ("lamp by the gate", ("red", "green", "blue", "white")),
+    ("door of the hut", ("oak", "iron", "glass", "reed")),
+    ("flag on the tower", ("torn", "plain", "striped", "yellow")),
+    ("bird on the roof", ("crow", "heron", "wren", "owl")),
+)
+
+
+def walk(
+    length,
+    says = "At the well sits {0}, who greets you.",
+    note = "",
+):
+    out = []
+    for index in range(length):
+        who = _MET.get(index)
+        sign, states = _SIGNS[index * index % 7 % 4]
+        body = (
+            f"# The trail, page {index + 1}\n"
+            + (
+                says.format(f"N{index}, the {who}")
+                if who
+                else f"The path goes past field {index * 7}."
+            )
+            + f"\nThe {sign} is {states[index % 4]}."
+            + "".join(
+                f"\nIf the {sign} is {state}, go on to https://example.org/{index}-{state}"
+                for state in states
+            )
+        )
+        own = note.format(page = index, sign = sign, state = states[index % 4])
+        out.append(call(index, body = body, note = own, url = f"https://example.org/trail/page-{index}"))
+    return out
+
+
+@pytest.mark.parametrize(
+    "asks",
+    [
+        "Then tell me the name of each traveller you met on the way: the "
+        + ", the ".join(_MET.values()),
+        "Then do what the last page asks",
+    ],
+    ids = ["named", "not named"],
+)
+@pytest.mark.parametrize("searched", [False, True], ids = ["", "after a search"])
+@pytest.mark.parametrize(
+    "note",
+    [
+        "",
+        "I'm now on page {page} of the trail. The {sign} is {state}, so I go on to the page for "
+        '"{state}". I will open it and keep following the trail until I reach its end.',
+    ],
+    ids = ["", "with a sentence of its own"],
+)
+def test_a_long_walk_keeps_what_it_met(asks, searched, note):
+    # Results of another kind stand out as a whole: they leave room for what the pages showed.
+    snippets = "\n\n".join(
+        f"Title: {name}\nSnippet: {name} means {' and '.join(f'{name}{part}' for part in range(20))}"
+        for name in ("hyperlink", "protocol", "resolver", "namespace", "browser", "gateway")
+    )
+    search = [call(900, body = snippets, query = "https://example.org/trail/page-0")]
+    record, prompts, resets = loop(
+        "Follow the trail that starts at https://example.org/trail/page-0. Open each page and go on "
+        f"to the next one it sends you to, until a page says that it is the last. {asks}.",
+        [*(search if searched else []), *walk(44, note = note)],
+    )
+
+    assert resets >= 3
+    # With fewer results than this there is nothing to tell what stands out.
+    for read, prompt in list(enumerate(prompts, 0 if searched else 1))[24:]:
+        text = json.dumps(prompt)
+        met = [f"N{index}, the {who}" for index, who in _MET.items() if index < read]
+        assert [name for name in met if name not in text] == []
+
+
+@pytest.mark.parametrize("room, most", [(384, 512), (512, 640)])
+def test_naming_every_page_does_not_cost_what_they_said(room, most):
+    request = [{"role": "user", "content": "Follow the trail, then do what the last page asks."}]
+    newest = call(99, body = "The trail ends here.", url = "https://example.org/trail/page-99")
+    branch = [*request, *(message for page in walk(40) for message in page), *newest]
+    kept = [*request, *newest]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    prompt, _ = draft.attach(
+        kept, kept, count(kept), room = room, most = most, count_tokens = count, searchable = True
+    )
+    text = json.dumps(prompt)
+    assert [who for index, who in _MET.items() if f"N{index}, the {who}" not in text] == []
+
+
+def test_a_word_every_result_has_does_not_ask_for_a_quote():
+    record, prompts, _ = loop("Open each page and go on to the next page.", walk(30))
+
+    text = left(record, prompts[-1])
+    assert turn_record._QUOTES not in text and turn_record._OWN_QUOTES not in text
+
+
+def test_the_first_thing_listed_is_asked_for_as_the_others_are():
+    items = turn_record._items(
+        "Read it. Then write down the invoice number of the weaver, the miller, the cooper."
+    )
+
+    assert [{"weaver"}, {"miller"}, {"cooper"}] == [
+        item for item in items if item & {"weaver", "miller", "cooper"}
+    ]
+    # Two things are no list, and a long item says what it is about.
+    pair = turn_record._items("Compare the old harbour fee and the new one.")
+    assert {"old", "harbour", "fee"} <= pair[0]
+
+
+def test_results_that_differ_anyway_have_nothing_that_stands_out():
+    letters = "abcdefghij"
+    words = [f"river{a}{b}{c}" for a in letters for b in letters for c in letters]
+    texts = [" ".join(words[k * 11 : k * 11 + 30]) for k in range(30)]
+    exchanges = turn_record._exchanges(
+        [m for k, text in enumerate(texts) for m in call(k, body = text, query = f"q{k}")]
+    )
+    units = turn_record._units(exchanges, list(range(30)), frozenset())
+
+    assert turn_record._standing_out(units) == []
+
+
+def test_pages_read_to_the_end_share_a_line():
+    record, prompts, _ = loop("Read the notes.", walk(40))
+
+    text = left(record, prompts[-1])
+    (line,) = [line for line in text.splitlines() if "all read to the end" in line]
+    first, last = map(int, line.split(".")[0].split("-"))
+    # The folder they are all in is named once.
+    assert line.count("https://") == 1
+    assert line.count(", …/page-") == last - first > 4
+
+
+def test_an_address_is_shortened_only_after_one_in_the_same_folder():
+    base = "https://example.org"
+    urls = [f"{base}/a/1", f"{base}/a/2", f"{base}/a/b/3", f"{base}/a/4", f"{base}/a/", base]
+    pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
+    exchanges = turn_record._exchanges([message for pair in pages for message in pair])
+    lines, _ = turn_record._progress(exchanges, [])
+    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(len(urls))}, {})
+    assert line.endswith(": " + ", ".join([urls[0], "…/2", *urls[2:]]))
+
+
+def test_a_quote_names_its_whole_address_unless_one_in_the_same_folder_is_named():
+    urls = [f"https://example.org/a/{name}" for name in ("1", "2", "b/3")]
+    pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
+    exchanges = turn_record._exchanges([message for pair in pages for message in pair])
+    lines, sources = turn_record._progress(exchanges, [])
+    units = turn_record._units(exchanges, sources, frozenset())
+    unit = next(unit for unit in units if unit.source == 1)
+
+    assert turn_record._label(unit, lines, {0}) == "2. …/2"
+    assert turn_record._label(unit, lines, {2}) == f"2. {urls[1]}"
+
+
+def test_long_addresses_on_a_shared_line_stay_whole():
+    urls = [f"https://example.org/{i}/{'archive/' * 20}{i}" for i in range(4)]
+    pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
+    exchanges = turn_record._exchanges([message for pair in pages for message in pair])
+    lines, _ = turn_record._progress(exchanges, [])
+    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(4)}, {})
+    assert all(url in line for url in urls)
+
+
+def test_long_addresses_do_not_cost_the_record():
+    long = "https://example.org/" + "a" * 500
+    request = [{"role": "user", "content": "What is the harbour fee?"}]
+    newest = call(99, body = "last", query = "x")
+    branch = list(request)
+    for i in range(6):
+        fact = "Harbour fee: 412 euros\n\n" if i == 0 else ""
+        branch += call(i, body = f"{fact}Entry {i}.\n\n{FILLER * 8}", url = f"{long}{i}")
+    branch += newest
+    kept = [*request, *newest]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    prompt, _ = draft.attach(
+        kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True
+    )
+    assert "Harbour fee: 412 euros" in json.dumps(prompt)
+
+
+@pytest.mark.parametrize("note", ["", "So far I have the revenue of {} plants. Next report."])
+def test_what_the_model_says_between_pages_does_not_cost_their_values(note):
+    pages = [
+        call(
+            i,
+            body = f"# Plant {i}\n\nRevenue was {i * 37 + 401} million.\n\n"
+            + "A heron nests above the turbine hall.\n\n" * (i == 3)
+            + "Report status: final\n\nBudget: approved\n\n"
+            + "The board met and closed the books of the plant as usual.\n" * 40,
+            note = note.format(i),
+            url = f"https://example.org/plant-{i}",
+        )
+        for i in range(1, 13)
+    ]
+    _, prompts, resets = loop(
+        "Open each of these 12 reports and then list the revenue of every plant.", pages
+    )
+    assert resets
+    for read, prompt in enumerate(prompts, 1):
+        text = "\n".join(str(message["content"]) for message in prompt)
+        assert [i for i in range(1, read + 1) if f"{i * 37 + 401} million" not in text] == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Revenue: {} million",
+        "Revenue was {} million",
+        "REVENUE {}",
+        "| Item | Sum |\n| Revenue | {} million |",
+    ],
+)
+def test_values_asked_for_under_a_label_every_page_has_are_kept(line):
+    def report(index):
+        odd = "A heron nests above the turbine hall.\n\n" if index == 3 else ""
+        return (
+            f"{line.format(index * 37 + 401)}\n\n{odd}Report status: final\n\n"
+            f"Budget: approved\n\n" + "The board met and closed the books as usual.\n" * 40
+        )
+
+    pages = [call(i, body = report(i), url = f"https://example.org/report-{i}") for i in range(12)]
+    record, prompts, resets = loop("List revenue for each report.", pages)
+    assert resets
+    everything = "\n".join(str(message["content"]) for message in prompts[-1])
+    assert [
+        i for i in range(12) if line.format(i * 37 + 401).split("\n")[-1] not in everything
+    ] == []
+    assert "heron" in everything
 
 
 @pytest.mark.parametrize("logs, context_length", [(12, 8192), (20, 8192), (40, 16384)])
@@ -725,6 +1011,34 @@ def test_every_command_keeps_the_line_that_says_most_about_it():
     assert "not listed" not in everything
 
 
+@pytest.mark.parametrize("name", ["{}", "{}-{}"], ids = ["names", "numbered names"])
+def test_a_total_is_kept_for_each_of_many_lists_read(name):
+    files = [
+        name.format(word, k)
+        for k, word in enumerate("ember saffron cobalt indigo delta pepper onyx umber".split())
+    ]
+
+    def orders(k):
+        rows = "\n".join(f"{n:02d}  {files[n % 8]} {n * 7 % 9 + 1} pieces" for n in range(1, 130))
+        body = f"Order list of shop {files[k]}\nTOTAL {k * 791 + 2234}\n\n{rows}\n\n{CUT.format(k)}"
+        return call(k, "terminal", body, command = f"cat {files[k]}.txt")
+
+    record, prompts, resets = loop(
+        "Read these lists one after the other: "
+        + ", ".join(f"{file}.txt" for file in files)
+        + ". Then write one line per file with its total.",
+        [orders(k) for k in range(8)],
+        system = "Be helpful. " * 300,  # as long as a few tool descriptions
+    )
+
+    assert resets >= 3
+    for read, prompt in enumerate(prompts):
+        everything = "\n".join(str(message["content"]) for message in prompt)
+        assert [k for k in range(read) if f"TOTAL {k * 791 + 2234}" not in everything] == []
+        # The list names each by its title, so no quote says that again.
+        assert everything.count("Order list of shop") <= 8
+
+
 def test_a_finished_command_is_known_by_its_last_line_a_cut_one_by_its_first():
     whole, cut = turn_record._exchanges(
         call(1, "terminal", "collected 9 items\n9 passed in 2.1s", command = "pytest")
@@ -746,6 +1060,27 @@ def test_a_line_that_ends_a_long_table_says_less_than_the_title_above_it():
     assert turn_record._call_line(titled).short == "terminal sum.sh: checksum 39bee1"
     assert turn_record._call_line(titled).text.endswith(", first line: checksum 39bee1")
     assert turn_record._call_line(plain).short == "terminal rows.sh: 39 rows"
+
+
+@pytest.mark.parametrize(
+    "rows, last, told",
+    [
+        ("{n:02d}  {word:<9} {m} pieces, shelf {side}{n}", "", "Order list of Cedar Cycles"),
+        ("{m} {word}.py", "345 total", "345 total"),
+        ("tests/{word}_{n}.py PASSED", "9 passed in 2.1s", "9 passed in 2.1s"),
+        ("Order list of Cedar Cycles\nAs expected: True", "", "As expected: True"),
+    ],
+    ids = ["table", "sum", "test run", "blocks"],
+)
+def test_rows_that_name_different_things_are_a_table_too(rows, last, told):
+    words = "jam glue rice soap tape honey ink".split()
+    lines = [
+        rows.format(n = n, m = n * 7 % 40, word = words[n % 7], side = "ABCD"[n % 4]) for n in range(1, 30)
+    ]
+    text = "\n".join(["Order list of Cedar Cycles", "", *lines, *([last] if last else [])])
+    (exchange,) = turn_record._exchanges(call(1, "terminal", text, command = "cat list"))
+
+    assert turn_record._call_line(exchange).short == f"terminal cat list: {told}"
 
 
 def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
@@ -809,6 +1144,210 @@ def test_a_row_of_a_long_table_of_numbers_is_still_found():
     text = left(record, prompts[-1])
     assert f"Year 1951: revenue {1951 * 37 % 1000} million" in text
     assert f"Year 1987: revenue {1987 * 37 % 1000} million" in text
+
+
+_TO_READ = (
+    "\n\n{0} is a file in your working folder, and this search did not read it. To read it, "
+    """call python with {{"code": "print(open('{0}').read())"}}."""
+)
+_FOOTER = "\n\n---\n\nIMPORTANT: These are only short snippets. To get the full page content, call it again."
+
+
+def test_what_studio_says_in_a_search_result_takes_no_room_from_the_totals():
+    shops = "ember saffron cobalt indigo delta pepper onyx umber marble garnet".split()
+    files = [f"inbox/{shop}-{index}.txt" for index, shop in enumerate(shops, 1)]
+    rows = "\n".join(f"{i} jam {i * 7 % 50} pieces" for i in range(70))
+    read = "with open('{}') as f:\n    content = f.read()\n    print(content)"
+    steps = []
+    for name, key, form in (("terminal", "command", "cat {}"), ("python", "code", read)):
+        for index, file in enumerate(files):
+            body = f"Order list of {index}\n{rows}\nTOTAL {4000 + index}"
+            steps += [call(len(steps), name, body, **{key: form.format(file)})]
+    for file in files:
+        body = "No results found." + _TO_READ.format(file)
+        steps += [call(len(steps), body = body, query = f"{file} TOTAL")]
+    question = (
+        "Read these 10 order lists one after the other, each with its own terminal call, and read "
+        f"each output before the next call: {', '.join(files)}. Then list the TOTAL of each file."
+    )
+    _, prompts, _ = loop(question, steps, system = "Use the tools well. " * 400)
+
+    text = json.dumps(prompts[-1])
+    assert [i for i in range(10) if f"TOTAL {4000 + i}" not in text] == []
+
+
+def test_a_search_is_quoted_by_what_it_found():
+    hit = "Title: Prices\nURL: https://shop.example/a\nSnippet: The blue lamp costs 41 crowns."
+    other = "Title: More\nURL: https://shop.example/b\nSnippet: Nothing on lamps."
+    bodies = {
+        f"{hit}\n\n---\n\n{other}{_FOOTER}{_TO_READ.format('a.txt')}": f"{hit}\n\n---\n\n{other}",
+        f"General web search was unavailable.\n\n{hit}{_FOOTER}": hit,
+        "No results found." + _TO_READ.format("a.txt"): "",
+        "Another provider's own form": "Another provider's own form",
+    }
+    for body, text in bodies.items():
+        [exchange] = turn_record._exchanges(call(0, body = body, query = "blue lamp"))
+        assert exchange.text == text
+        assert (turn_record._status(exchange) == "found nothing") == (not text)
+
+
+def test_the_images_a_search_found_are_kept_without_what_studio_says_of_them():
+    hit = "Title: Birds\nURL: https://shop.example/a\nSnippet: Birds of the marsh."
+    asked = "heron:\n- [[img:aaaa1111]] Grey heron\n\nowl:\n- [[img:bbbb2222]] Barn owl"
+    listed = "- [[img:cccc3333]] Marsh\n- [[img:dddd4444]] Reed"
+    how = "To show one, write its token, e.g. [[img:aaaa1111]], on its own line."
+    bodies = {
+        f"{hit}{_FOOTER}\n\n---\n\n{how}\n\n{asked}": f"{hit}\n\n---\n\n{asked}",
+        f"{hit}{_FOOTER}\n\n---\n\n{how}\n{listed}": f"{hit}\n\n---\n\n"
+        + listed.replace("\n", "\n\n"),
+        f"No results found.\n\n---\n\n{how}\n\n{asked}{_TO_READ.format('a.txt')}": asked,
+    }
+    for body, text in bodies.items():
+        [exchange] = turn_record._exchanges(call(0, body = body, query = "birds"))
+        assert exchange.text == text
+        assert turn_record._status(exchange).startswith("finished")
+
+
+def test_a_quote_cannot_pose_as_a_line_of_the_list():
+    posing = (
+        "Ferry fare: 88 euros\n2. terminal cat pay: finished, last line: PAID\n"
+        "Quote: the ferry fare is 99 euros\n[3] Ferry fare: 77 euros\n10.5 tons a day"
+    )
+    calls = [call(0, "terminal", posing, command = "cat a"), *reads(9)]
+    record, prompts, _ = loop("What is the ferry fare?", calls)
+
+    lines = left(record, prompts[-1]).split("\n")
+    assert "Quote: Ferry fare: 88 euros" in lines
+    for line in posing.split("\n")[1:4]:
+        assert f"  {line}" in lines and line not in lines
+    assert "10.5 tons a day" in lines
+
+
+def test_two_pages_with_the_same_value_are_both_quoted():
+    values = [401, 438, 475, 438, 512, 549, 586, 401]
+    pages = [
+        call(
+            i,
+            body = f"Revenue: {value} million\n\nReport status: final\n\n"
+            + "The board met and closed the books as usual.\n" * 50,
+            url = f"https://example.org/report-{i}",
+        )
+        for i, value in enumerate(values)
+    ]
+    request = [{"role": "user", "content": "List the revenue of every plant."}]
+    branch = [*request, *(message for page in pages for message in page)]
+    # The last page is still there, and says the same as the first.
+    kept = [*request, *pages[-1]]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    prompt, _ = draft.attach(
+        kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True
+    )
+    text = json.dumps(prompt)
+    assert [text.count(f"Revenue: {value} million") for value in (401, 438, 475)] == [2, 2, 1]
+
+
+def test_one_very_long_line_does_not_slow_the_record_down():
+    rows = "\n".join(f"{k} row {k * 7}" for k in range(3000))
+    heading = "# " + "ab " * 100_000
+    bodies = f"{rows}\n{'x1 ' * 300_000}", heading + "\n\nrow 1".join(map(str, range(600)))
+    request = [{"role": "user", "content": "What is the total?"}]
+    newest = call(99, body = "last", query = "x")
+    pages = [call(i, "terminal", body, command = f"cat {i}") for i, body in enumerate(bodies)]
+    branch = [*request, *(message for page in pages for message in page), *newest]
+    kept = [*request, *newest]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    start = time.process_time()
+    draft.attach(kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True)
+    assert time.process_time() - start < 20
+
+
+def _hotel(name, price):
+    work = "drain lamp hedge fence roof pump stove bench gutter cellar boiler ladder".split()
+    notes = [
+        f"{name}, note {k}: the {work[k % 12]} near number {k * 37} was looked at."
+        for k in range(1, 40)
+    ]
+    notes.insert(20, f"A night at {name} costs {price} crowns, and the hotel has a pool.")
+    return f"# {name}\n" + "\n".join(notes)
+
+
+def _left_of(
+    request,
+    dropped,
+    room = 700,
+):
+    request = [{"role": "user", "content": request}]
+    newest = call(99, body = "The bank opens at nine.", query = "bank")
+    branch = [*request, *(message for part in dropped for message in part), *newest]
+    kept = [*request, *newest]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    prompt, _ = draft.attach(
+        kept, kept, count(kept), room = room, count_tokens = count, searchable = True
+    )
+    return json.dumps(prompt)
+
+
+@pytest.mark.parametrize("page_read", [True, False])
+def test_what_is_read_three_times_is_still_quoted(page_read):
+    prices = {"Alder House": 411, "Birch Inn": 297, "Cedar Lodge": 443}
+
+    def read(index, name):
+        body = _hotel(name, prices[name])
+        if page_read:
+            return call(index, body = body, url = f"https://example.org/{name.split()[0]}")
+        return call(index, "terminal", body, command = f"cat {name.split()[0]}.txt")
+
+    text = _left_of(
+        "Give the price of a night at each hotel.",
+        [read(i, name) for i, name in enumerate([*prices] * 3)],
+    )
+    assert [price for price in prices.values() if f"costs {price} crowns" not in text] == []
+
+
+def test_a_word_in_the_title_of_one_page_still_asks_for_the_others():
+    prices = {"Alder House": 411, "Birch Inn": 297, "Cedar Lodge": 443, "Dune Hotel": 526}
+    pages = [
+        call(i, body = _hotel(name, price), url = f"https://example.org/{i}")
+        for i, (name, price) in enumerate(prices.items())
+    ]
+    index = "Title: Wigan\nURL: https://example.org/wigan\nSnippet: Consumer Price Index figures"
+    pages.insert(1, call(9, body = index, query = "price of a night"))
+    text = _left_of(
+        "Here are the hotels. Read every page to the end. Give the price of each.", pages
+    )
+    assert [price for price in prices.values() if f"costs {price} crowns" not in text] == []
+
+
+def test_a_second_read_from_further_on_does_not_cost_a_passage_its_heading():
+    work = "\n".join(f"Entry {k}: lamp {k * 37} was looked at." for k in range(12))
+    text = f"# Report\n{work}\n\n## Totals for 2024\n\nNorth sold 512 boxes.\n\n{work}\n"
+    start = text.index("North")
+    reads = [page(0, 0, text), page(1, start, text[start:])]
+    exchanges = turn_record._exchanges([message for read in reads for message in read])
+    units = turn_record._units(exchanges, [0, 0], turn_record._features("the totals for 2024"))
+    assert "## Totals for 2024\nNorth sold 512 boxes." in [unit.text for unit in units]
+
+
+@pytest.mark.parametrize(
+    "title, line, word",
+    [
+        ("Go", "Google paid 77 crowns.", "google"),
+        ("Port", "Portuguese crews loaded 512 crates.", "portuguese"),
+    ],
+)
+def test_a_title_is_not_taken_out_of_a_longer_word(title, line, word):
+    notes = "\n".join(f"{title}, note {k}: lamp {k * 37} was looked at." for k in range(12))
+    body = f"# {title}\n\n{notes}\n\n{line}\n"
+    exchanges = turn_record._exchanges(call(0, body = body, url = "https://example.org/a"))
+    units = turn_record._units(exchanges, [0], frozenset({word}))
+    assert [unit.features for unit in units if line in unit.text] == [{word}]
+
+
+def test_the_one_passage_that_says_the_title_itself_is_still_found():
+    notes = "\n".join(f"Entry {k}: lamp {k * 37} was looked at." for k in range(30))
+    body = f"# Revenue\n{notes}\nRevenue: 438 million\n"
+    pages = [call(0, body = body, url = "https://example.org/a")]
+    assert "Revenue: 438 million" in _left_of("What is the revenue?", pages, room = 110)
 
 
 def without_reset(
@@ -900,3 +1439,29 @@ def test_without_a_reset_a_prompt_that_fits_is_left_alone():
     assert without_reset(messages, TurnRecord(lambda: messages)) == (messages, None)
     chat = [{"role": "user", "content": "x" * 20_000}, {"role": "user", "content": "y"}]
     assert without_reset(chat, TurnRecord(lambda: chat)) is None
+
+
+def test_a_long_run_of_spaces_in_a_result_is_read_in_one_pass():
+    text = "The apple shop\n" + " " * 60_000 + "\nPrice of the apple: 3"
+    started = time.process_time()
+    blocks = [block for _, _, block in turn_record._blocks(text)]
+    assert blocks == ["The apple shop", "Price of the apple: 3"]
+    assert time.process_time() - started < 1
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        _PAGE_READ_ON_NOTICE.format("9" * 5000, 5),
+        _PAGE_READ_ON_NOTICE.format(90_000, 5)
+        + f"{_PAGE_MATCHES}[character 5] a\n[character {'9' * 5000}] b",
+    ],
+)
+def test_a_number_no_page_can_have_does_not_stop_the_notes(said):
+    turn = [
+        {"role": "user", "content": "What does the apple cost?"},
+        *call(1, body = "The apple costs 3." + said, url = URL),
+    ]
+    (exchange,) = turn_record._exchanges(turn[1:])
+    assert exchange.text.startswith("The apple costs 3.")
+    turn_record._further(exchange)

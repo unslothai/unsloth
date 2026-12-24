@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 
-import { repoWhileRunning, sideChatFileSessions, sideChatHistory } from "../src/features/chat/lib/side-chat.ts";
+import { repoWhileRunning, repoWithDates, sideChatFileSessions, sideChatHistory } from "../src/features/chat/lib/side-chat.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -47,6 +47,13 @@ test("a side chat still answering saves its question, and on leaving the answer 
   const repo = { headId: "a", messages: [user, reply("running")] };
   assert.deepEqual(repoWhileRunning(repo), { headId: "u", messages: [user] });
   assert.deepEqual(repoWhileRunning(repo, true), { headId: "a", messages: [user, reply("incomplete", "cancelled")] });
+});
+
+test("a side chat read back from storage has real dates again", () => {
+  const createdAt = new Date(1);
+  const repo = { headId: "u", messages: [{ parentId: null, message: { id: "u", createdAt } }] };
+  assert.deepEqual(repoWithDates(JSON.parse(JSON.stringify(repo))), repo);
+  assert.deepEqual(repoWithDates(repo), repo);
 });
 
 test("a side chat reads only its own chat, once, and is never saved or published as the chat on screen", () => {
