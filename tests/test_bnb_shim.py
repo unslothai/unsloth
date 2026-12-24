@@ -505,16 +505,25 @@ def test_torch_adam_steps_small_weights_together_with_the_same_bits():
         again, maps_again = train(True, resume = True)
         same = lambda a, b: len(a) == len(b) and all(torch.equal(x, y) for x, y in zip(a, b))
 
-        def shared(together):  # one weight twice, two weights over the same memory: one after the other
+        def shared(together):  # weights over the same memory step one after the other
             O._steps_together = real if together else (lambda *a: False)
-            memory = torch.linspace(-1, 1, 10000)
-            twice = torch.nn.Parameter(torch.ones(5000))
-            for ps in ([twice, twice], [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory[4000:])]):
+            out = []
+            for case in range(4):
+                memory = torch.linspace(-1, 1, 10000)
+                views = [
+                    lambda: [torch.nn.Parameter(memory)] * 2,
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory[4000:])],
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory[100:200])],  # 32-bit state
+                    lambda: [torch.nn.Parameter(memory[:6000]), torch.nn.Parameter(memory.view(100, 100).t())],
+                ]
+                ps = views[case]()
                 opt = bnb.optim.AdamW8bit([dict(params = ps)], lr = 1e-2)
-                for p in ps:
-                    p.grad = torch.linspace(-1, 1, p.numel())
-                opt.step()
-            return [memory, twice.detach()]
+                for _ in range(2):
+                    for p in ps:
+                        p.grad = torch.linspace(-1, 1, p.numel()).view(p.shape)
+                    opt.step()
+                out += [memory, *(p.detach() for p in ps)]
+            return out
         print("OUT " + json.dumps(dict(codes = codes, many = same(alone, many), again = same(alone, again),
                                        shared = same(shared(False), shared(True)),
                                        maps = [maps, maps_again], count = count)))

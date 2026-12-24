@@ -1038,11 +1038,21 @@ _TOGETHER = "_unsloth_steps_together"
 
 def _steps_together(optimizer, step):
     """Whether nobody can look at a weight between its update_step and the end of step()."""
-    return (
-        not torch.is_tensor(step)
-        and type(optimizer).update_step is Optimizer2State.update_step
-        and "update_step" not in vars(optimizer)
-    )
+    if (
+        torch.is_tensor(step)
+        or type(optimizer).update_step is not Optimizer2State.update_step
+        or "update_step" in vars(optimizer)
+    ):
+        return False
+    if not vars(optimizer)[_TOGETHER]:
+        # Weights that share memory, 32-bit state included, step in order; a strided one is copied by its update_step.
+        active = [
+            p for group in optimizer.param_groups for p in group["params"] if p.grad is not None
+        ]
+        if not all(p.is_contiguous() for p in active) or _overlapping(active):
+            vars(optimizer)[_TOGETHER] = None
+            return False
+    return True
 
 
 def _step_together(optimizer, members):
@@ -1057,11 +1067,10 @@ def _step_together(optimizer, members):
                 own = optimizer.name2qmap[name] = own.to(state[key].device)
                 if torch.equal(state[key], own):
                     state[key] = own
-    apart = _overlapping([m[0] for m in members])
     groups = {}
-    for i, (p, grad, state, *scalars) in enumerate(members):
+    for p, grad, state, *scalars in members:
         maps = state["qmap1"], state["qmap2"]
-        key = (i if apart else 0, p.device, p.dtype, id(maps[0]), id(maps[1]), *scalars)
+        key = (p.device, p.dtype, id(maps[0]), id(maps[1]), *scalars)
         tensors = (
             p,
             grad,
@@ -1073,7 +1082,7 @@ def _step_together(optimizer, members):
         )
         groups.setdefault(key, []).append(tensors)
     for key, tensors in groups.items():
-        *scalars, floor = key[5:]
+        *scalars, floor = key[4:]
         adam_8bit_many_torch(tensors, *scalars, v_floor = floor)
 
 
