@@ -291,7 +291,6 @@ def _no_leaked_missing_patch_helpers():
 
 @pytest.fixture
 def tool_clock(monkeypatch):
-    """The clock tool calls are timed with; a fake tool moves ``tool_clock[0]`` to be slow."""
     from types import SimpleNamespace
 
     from core.inference import tool_loop_controller

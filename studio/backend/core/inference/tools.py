@@ -80,7 +80,7 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
 )
 
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
-# Takes the hash of an output as it was before a small window cut it.
+# The hash of an output before a small window cut it.
 _WHOLE_OUTPUT: ContextVar = ContextVar("unsloth_whole_output", default = None)
 # None: the GGUF backend's tokenizer, if any.
 _REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)

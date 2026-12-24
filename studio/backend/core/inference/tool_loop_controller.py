@@ -210,7 +210,6 @@ class ToolCallDecision:
     status_text: str = ""
     noop_result: str = ""
     session_id: str = ""
-    # Set by ``run``. A call that waited is a poll; one that ran into its time limit was stuck.
     waited: bool = field(default = False, compare = False, repr = False)
     output: int | None = field(default = None, compare = False, repr = False)
 
@@ -219,7 +218,6 @@ class ToolCallDecision:
         return self.action == "execute"
 
     def run(self, execute, **kwargs) -> Any:
-        """Execute the call, noting how long it took and what it put out before any cut or note."""
         from .tools import _WHOLE_OUTPUT  # noqa: PLC0415 -- import cycle
 
         whole: list[int] = []
@@ -1206,14 +1204,12 @@ _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
 # background_task: the job may have written files since, so each check is new work.
 _WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
 
-# A repeated command is a real second look until its output has repeated this many times in a row.
 _SETTLED_RESULTS = 3
 _WAITED_S = 5.0
 POLL_TOOLS = _SANDBOX_TOOLS | {"background_task"}
 _TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
-# Known failures, or searches noted as finding nothing new, that end a run when nothing new comes in between.
+# Failed calls (not polls) and stale searches in a row, with nothing new between.
 _SAME_FAILURES = 10
-# The same for calls of any kind, a poll that waits included: 200 looks at the same output.
 _SAME_RESULTS = 200
 
 
@@ -1508,18 +1504,16 @@ class ToolLoopController:
         self._results: dict[str, dict[str, Any]] = {}
         self._unsent: set[str] = set()
         self._rerun_grant: dict[str, str] = {}
-        # How much the run had brought when a dropped result was last fetched again.
         self._reran: dict[str, int] = {}
         self._shown_later: set[str] = set()
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
-        # By message id. A note stays reworded when its result is back: a prompt only grows at its end.
+        # A note stays reworded once its result is back: a prompt only grows at its end.
         self._reworded: dict[int, tuple[Any, Any]] = {}
         # `_workspace_novel_at[key]` is the distinct-call count when `key` last ran.
         self._workspace_ran: set[str] = set()
         self._workspace_novel = 0
         self._workspace_novel_at: dict[str, int] = {}
-        # The last output of each command, and how many times in a row it came.
         self._same_output: dict[str, tuple[int, int]] = {}
         self._new_outputs = 0
         self._duplicate_noop_counts: dict[str, int] = {}

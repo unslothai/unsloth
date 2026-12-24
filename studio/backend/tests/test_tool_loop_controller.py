@@ -329,7 +329,6 @@ def test_duplicate_note_is_reworded_only_where_its_result_was_dropped():
     assert sent[2] is folded
     assert compacted[-1] is notes[0]
 
-    # The result fetched again is no reason to edit the prompt before it.
     controller.begin_batch()
     again = controller.record_result(controller.prepare_call({**search, "id": "call_1"}), "ok")
     longer = [*compacted, again.model_message()]
@@ -1539,7 +1538,6 @@ def _run_command(
     clock = None,
     note = False,
 ):
-    """``output`` is text, or what makes it. With ``clock`` the command takes a minute."""
     controller.begin_batch()
     call_id = f"c{len(controller._history)}"
     decision = controller.prepare_call(_call("terminal", {"command": command}, call_id))
@@ -1568,7 +1566,6 @@ _ROWS = "".join(f"order {i} costs {i * 7}\n" for i in range(120))
         lambda i: "Building\n" + "[INFO] module done\n" * i,
         lambda i: _truncate(_ROWS * i, 900),
         lambda i: _truncate(f"{_ROWS}status {i}", 900),
-        # Only the first part of a very long output is held.
         lambda i: _truncate(_ROWS, 900, omitted = (i, 0)),
     ],
     ids = ["log", "cut-log", "cut-tail", "part-of-a-log"],
@@ -1612,7 +1609,6 @@ def test_a_command_stuck_on_one_output_still_ends(tmp_path, outputs, saved):
 
     controller = ToolLoopController(tools = [_tool("terminal")])
     for i, shown in enumerate(outputs):
-        # The loop's own note on the third result is not a new output.
         assert _run_command(controller, lambda: output(shown), note = i == 2) == "execute"
     assert _run_command(controller, "never run") == "duplicate"
     assert _run_command(controller, "never run") == "duplicate"
@@ -1621,7 +1617,6 @@ def test_a_command_stuck_on_one_output_still_ends(tmp_path, outputs, saved):
 
 def test_a_command_that_runs_into_its_time_limit_did_not_wait(tool_clock):
     controller = ToolLoopController(tools = [_tool("terminal")])
-    # The same text from a command that ends is another output.
     ended = lambda: _truncate("ready")
     assert [_run_command(controller, ended) for _ in range(2)] == ["execute"] * 2
     stuck = lambda: _timed_out_result("ready", 300, None, None)
