@@ -130,8 +130,8 @@ Each engine has one locked release per PyTorch build it can share, newest first:
 | vLLM on AMD | 0.34.0 | 2.13.0 (ROCm 10.0, bundled) | `vllm-linux-rocm100.txt` |
 | vLLM on AMD | 0.30.0 | 2.12.0 (ROCm 7.2) | `vllm-linux-rocm723.txt` |
 
-Unsloth installs the release built on its own PyTorch, so an install on torch 2.14.1, a new
-install (torch 2.13) and an existing default install (torch 2.11) all share. Any other PyTorch
+Unsloth installs the release built on its own PyTorch, so a new install (torch 2.14.1), an earlier
+one on torch 2.13 and an existing default install (torch 2.11) all share. Any other PyTorch
 (2.10, 2.12, 2.14.0, a CUDA 12 build) gets the release marked fallback in a complete isolated
 environment, since no locked release is built on it. Windows hosts install the fallback release
 inside WSL.
@@ -392,10 +392,29 @@ Strata limits:
   cannot assign a GPU to an engine.
 
 A server you start yourself, including Project Maya, is added under
-**Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata
+**Settings > Model providers** as a custom server. Unsloth recognises TabbyAPI, Strata
 and Maya from their `/health` reply, reads the served chat template from `/props`,
 and then sends their sampling and thinking fields and heals tool calls in the served
 model's own format.
+
+### Use a connected chat model from another app
+
+1. In **Settings > Model providers**, enable the model on its server or API provider.
+2. As the installation owner, select **Manage API access**. You can also open
+   **API > Connected models**.
+3. Choose an Unsloth API key and turn on just the models that app needs.
+   Use an inference-only key if the app only needs to send requests.
+4. In the app, use the base URL on the API page and the same Unsloth key.
+   Refresh its model list (`GET /v1/models`) or copy the model ID beside the switch.
+
+Studio forwards requests to the provider using the connection's saved credentials.
+Prompts and attachments go to that server and the provider may bill the account.
+No local model needs to be loaded. Chat Completions, Responses and Messages work
+with these IDs. Subscription sign-ins and decision models are excluded.
+
+Turn the switch off to revoke that key's grant for new requests. Turning off chat
+connections on one device does not revoke API access. A replacement API key starts
+with no grants. If you change the connection's destination, enable its new ID.
 
 ### Tool-call healing
 

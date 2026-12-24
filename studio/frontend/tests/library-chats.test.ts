@@ -523,7 +523,7 @@ test("every library toolbar's search narrows with the header row, so it never re
 
 test("a library toolbar too wide for the row stacks under the title instead of covering it", () => {
   const header = readSrc("features/library/components/library-header.tsx");
-  assert.match(header, /setStacked\(needed \+ GAP_PX \+ titleRoom > bar\.clientWidth\)/);
+  assert.match(header, /setCrowded\(needed \+ GAP_PX \+ titleRoom > bar\.clientWidth\)/);
   assert.match(header, /\{stacked \? \[heading, bar\] : \[bar, heading\]\}/);
   assert.match(header, /reserve=\{covered && !stacked \? controlsWidth \+ GAP_PX : 0\}/);
 });
@@ -697,10 +697,10 @@ test("a chat's menu has no Open chat, and its folder sits under Export", () => {
   assert.ok(projects.indexOf("<OpenChatFolderItem item={chat} />") > projects.indexOf("Export all chats…"));
 });
 
-test("the Library's New chat is a saved chat, like the sidebar's", () => {
+test("the Library's New chat never inherits an open temporary chat, like the sidebar's", () => {
   const library = readSrc("features/library/chats/chats-library.tsx");
   const newChatIn = library.slice(library.indexOf("const newChatIn = "), library.indexOf("async function run("));
-  assert.match(newChatIn, /runtime\.setIncognito\(false\);/);
+  assert.match(newChatIn, /runtime\.setIncognito\(!id && newChatsStartTemporary\(\)\);/);
 });
 
 test("a chat among Favorites files dates from its last edit, as the Chats view does", () => {

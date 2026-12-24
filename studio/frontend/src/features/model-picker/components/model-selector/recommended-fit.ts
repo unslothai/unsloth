@@ -353,6 +353,28 @@ export function loadScopedGpu<
   };
 }
 
+/** Image and video rows: the load unloads the model in memory first, so its RAM is there for them too. */
+export function withMediaLoadRam<
+  T extends {
+    systemRamAvailableGb: number;
+    systemRamAvailableHostGb?: number;
+    mediaLoadFreesGb?: number;
+    sharedHostPoolGb?: number;
+  },
+>(gpu: T): T {
+  const freed = gpu.mediaLoadFreesGb ?? 0;
+  if (freed <= 0) return gpu;
+  const hostGb = (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb) + freed;
+  return {
+    ...gpu,
+    // From the host reading: with less free than the shared pool takes, the pool-free reading was floored at 0.
+    systemRamAvailableGb: Math.max(0, hostGb - (gpu.sharedHostPoolGb ?? 0)),
+    systemRamAvailableHostGb: hostGb,
+    // Added once, however often a caller asks.
+    mediaLoadFreesGb: 0,
+  };
+}
+
 /** Prefers the folded flag, which counts a Linux APU with unified_memory but no shared_memory. */
 function hostPooledLoadDevice(gpu: {
   loadDeviceSharedMemory?: boolean;

@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from core.inference import external_provider as ep_mod
-from core.inference import passthrough_healing
+from core.inference import passthrough_healing, task_list
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference import studio_tool_loop as loop_mod
@@ -138,6 +138,7 @@ def _run(
     supports_vision = False,
     mcp_image = None,
     continue_final_message = False,
+    mcp_match_exchange = None,
     **policy_kwargs,
 ):
     policy_fields = {
@@ -163,6 +164,8 @@ def _run(
                 tool_choice = tool_choice,
                 supports_vision = supports_vision,
                 continue_final_message = continue_final_message,
+                mcp_match_exchange = mcp_match_exchange,
+                loaded_mcp_tools = tuple((mcp_match_exchange or {}).get("names", ())),
             ),
             policy = ToolLoopPolicy(**policy_fields),
             cancel_event = cancel_event,
@@ -1604,7 +1607,96 @@ def test_a_stalled_model_is_nudged_to_act(executed):
 
     assert [c["name"] for c in executed] == ["web_search"]
     second = transport.requests[1]["messages"]
-    assert second[-1]["role"] == "user"
+    assert [message["role"] for message in second] == ["user", "assistant", "user"]
+    assert second[0]["content"] == "hi"
+    assert second[1]["content"] == "I'll search for that now."
+
+
+def test_a_stall_after_a_tool_is_replayed_too(executed):
+    stall = "Let me check the second page."
+    transport = FakeTransport(
+        [
+            _shared_setup_1().turns[0],
+            [_sse({"content": stall}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "answer"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    _run(transport, tools = [PY], nudge_tool_calls = True)
+
+    last = transport.requests[-1]["messages"]
+    assert [message["role"] for message in last] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "user",
+    ]
+    assert last[3]["content"] == stall
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Got it. I'll remember that from now on.",
+        "Done. I'll keep that in mind for the next session.",
+        "The file is saved. Next time I'll run the tools first.",
+        "Fixed. Now I have both files in sync.",
+    ],
+)
+def test_a_finished_reply_with_a_promise_is_not_answered_again(executed, reply):
+    transport = FakeTransport(
+        [
+            [_sse({"content": reply}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "SECOND ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert _visible_text(lines) == reply
+    assert len(transport.requests) == 1
+
+
+def _todos(*statuses):
+    return {"todos": [{"step": "fix", "status": status} for status in statuses]}
+
+
+@pytest.mark.parametrize(
+    "reply, tool, result, requests",
+    [
+        ("Fixed the loop in app.py, all tests pass.", "edit_file", "Edited notes.md", 2),
+        ("The job is done.", "update_todos", task_list.execute(_todos("completed")), 2),
+        # Still unfinished, so the thought-only turn is asked for its answer.
+        ("a.py is fixed.", "update_todos", task_list.execute(_todos("completed", "pending")), 3),
+        ("", "edit_file", "Edited notes.md", 3),
+        ("I'll fix the loop now.", "edit_file", "Edited app.py", 3),
+        ("Fixing the loop in app.py now.", "edit_file", "Edited app.py", 3),
+        ("Two changes are needed:", "edit_file", "Edited app.py", 3),
+        ("Fixed the loop in app.py.", "edit_file", "Error: no match", 3),
+        ("The page lists three results.", "browser_click", "Clicked", 3),
+        ("The parser fails on empty input.", "web_search", "Results", 3),
+    ],
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(
+    executed, monkeypatch, reply, tool, result, requests
+):
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **k: result)
+    call = {"index": 0, "id": "c1", "function": {"name": tool, "arguments": "{}"}}
+    transport = FakeTransport(
+        [
+            [
+                _sse({"content": reply}),
+                _sse({"tool_calls": [call]}),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"reasoning_content": "Nothing to add."}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "ANSWER"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    lines = _run(transport, tools = [_tool(tool)], nudge_tool_calls = True)
+
+    assert len(transport.requests) == requests
+    assert ("ANSWER" in _visible_text(lines)) is (requests == 3)
 
 
 def test_a_stalled_model_is_not_nudged_by_default(executed, monkeypatch):
@@ -2325,6 +2417,115 @@ def test_a_trailing_image_turn_takes_the_notice_as_a_text_part():
             ],
         }
     ]
+
+
+def test_mcp_match_follows_user_and_stays_callable_without_changing_prefix(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+    from core.inference.tools import build_synthetic_search_exchange
+
+    search = _tool("mcp_tool_search")
+    ping = _tool("mcp__srv1__ping")
+    name = ping["function"]["name"]
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: ping} if name in names else {}
+    )
+    exchange = build_synthetic_search_exchange(
+        tool_name = "mcp_tool_search",
+        call_prefix = "mcp_auto_",
+        status_label = "Finding MCP tools",
+        query = "ping",
+        text = json.dumps(ping),
+        sources = None,
+    )
+    exchange["names"] = [name]
+    call = json.dumps({"name": name, "arguments": {"query": "ping"}})
+    transport = FakeTransport(
+        [
+            [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE],
+            [_sse({"content": "pong"}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+    transport.grammar_tools = None
+    messages = [{"role": "user", "content": "ping"}]
+    lines = _run(transport, messages = messages, tools = [search], mcp_match_exchange = exchange)
+    assert transport.grammar_tools == [search, ping]
+    assert transport.requests[0]["messages"] == messages + exchange["messages"]
+    assert [request["tools"] for request in transport.requests] == [[search], [search]]
+    assert [c["name"] for c in executed] == [name]
+    assert _events(lines, "tool_start")[0]["tool_name"] == "mcp_tool_search"
+
+
+def test_an_mcp_search_that_finds_nothing_new_declares_the_found_tools(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    search = _tool("mcp_tool_search")
+    ping, pong = _tool("mcp__srv1__ping"), _tool("mcp__srv1__pong")
+    specs = {tool["function"]["name"]: tool for tool in (ping, pong)}
+    found = iter([[ping], [pong], [ping]])
+    monkeypatch.setattr(controller_mod, "_mcp_tool_search_specs", lambda result: next(found))
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {n: specs[n] for n in names if n in specs}
+    )
+
+    def ask(query):
+        call = json.dumps({"name": "mcp_tool_search", "arguments": {"query": query}})
+        return [_sse({"content": f"<tool_call>{call}</tool_call>"}), _sse(finish = "stop"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    transport = FakeTransport([ask("ping"), ask("pong"), ask("send a ping"), done])
+    exchange = {"names": ["mcp__srv1__ping"]}
+    _run(transport, tools = [search], mcp_match_exchange = exchange)
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, ping, pong]]
+
+
+def test_a_held_mcp_call_whose_text_was_lost_runs_once_the_tool_is_declared(monkeypatch, executed):
+    from core.inference import tool_loop_controller as controller_mod
+
+    name = "mcp__srv1__tag"
+    search, tag = _tool("mcp_tool_search"), _tool(name)
+    tag["function"]["parameters"] = {
+        "type": "object",
+        "properties": {"version": {"type": "string"}},
+    }
+    monkeypatch.setattr(
+        controller_mod, "_mcp_tool_specs", lambda names: {name: tag} if names else {}
+    )
+
+    def call(version):
+        function = {"name": name, "arguments": json.dumps({"version": version})}
+        delta = {"tool_calls": [{"index": 0, "id": "c", "function": function}]}
+        return [_sse(delta), _sse(finish = "tool_calls"), _DONE]
+
+    done = [_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]
+    # A repeat before it counts as a fruitless round, and two of those end the reply.
+    transport = FakeTransport([call("3.9"), call("3.9"), call(3.1), call("3.10"), done])
+    _run(transport, tools = [search], mcp_match_exchange = {"names": [name]})
+    assert [r["tools"] for r in transport.requests] == [[search]] * 3 + [[search, tag]] * 2
+    assert "make the same call again" in json.dumps(transport.requests[3]["messages"])
+    assert [c["arguments"] for c in executed] == [{"version": "3.9"}, {"version": "3.10"}]
+
+
+@pytest.mark.parametrize(
+    "tool_choice, costs_thinking, knowledge_base, injected",
+    [
+        ({"type": "function", "function": {"name": "web_search"}}, False, False, False),
+        ("none", False, False, False),
+        (None, True, False, False),
+        (None, True, True, True),
+    ],
+)
+def test_mcp_match_stays_out_where_it_does_not_help(
+    monkeypatch, executed, tool_choice, costs_thinking, knowledge_base, injected
+):
+    found = {"events": [], "messages": [{"role": "tool", "content": "passage"}]}
+    monkeypatch.setattr(
+        loop_mod, "build_rag_autoinject", lambda *a, **k: found if knowledge_base else None
+    )
+    match = {"role": "tool", "content": "matches"}
+    transport = FakeTransport([[_sse({"content": "ok"}), _sse(finish = "stop"), _DONE]])
+    exchange = {"events": [], "messages": [match], "costs_thinking": costs_thinking}
+    _run(transport, tool_choice = tool_choice, mcp_match_exchange = exchange)
+    assert (match in transport.requests[0]["messages"]) is injected
 
 
 def test_deferred_mcp_schema_reaches_external_transports(monkeypatch, executed):

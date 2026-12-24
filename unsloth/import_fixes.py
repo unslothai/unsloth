@@ -35,6 +35,7 @@ import sys
 import sysconfig
 import threading
 import functools
+import gc
 import inspect
 import types
 
@@ -342,6 +343,16 @@ def fix_torch_check_is_size():
                 torch._check(i <= max, message)
 
         torch._check_is_size = _check_is_size
+    except Exception:
+        return
+
+
+def settle_mkl_vector_math():
+    """One element on one thread: several threads making the first vector math call can pick a low accuracy kernel (pytorch/pytorch#188792)."""
+    try:
+        import torch
+        if torch.backends.mkl.is_available():
+            torch.sqrt(torch.ones(1, dtype = torch.float32, device = "cpu"))
     except Exception:
         return
 
@@ -1937,10 +1948,9 @@ def fix_transformers_chat_template_path_traversal():
 
 
 _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG = "_unsloth_patched_gemma4_tool_arguments"
-_GEMMA4_TOOL_CALL_MARKER = "<|tool_call>call:"
 
 
-def _gemma4_object_arguments(conversations):
+def _object_arguments(conversations):
     """JSON-object string arguments -> dicts; returns the input itself when nothing parses."""
     import json
 
@@ -1948,14 +1958,20 @@ def _gemma4_object_arguments(conversations):
     result = []
     for conversation in conversations:
         new_conversation = conversation
-        for i, message in enumerate(conversation):
+        # transformers also accepts objects that hold the list in .messages.
+        messages = getattr(conversation, "messages", conversation)
+        for i, message in enumerate(messages if isinstance(messages, (list, tuple)) else ()):
             calls = message.get("tool_calls") if isinstance(message, dict) else None
             if not isinstance(calls, list):
                 continue
             new_calls = None
             for j, call in enumerate(calls):
                 function = call.get("function") if isinstance(call, dict) else None
-                arguments = function.get("arguments") if isinstance(function, dict) else None
+                # Some datasets store {"name", "arguments"} without the "function" level.
+                nested = isinstance(function, dict)
+                if not nested:
+                    function = call if isinstance(call, dict) else {}
+                arguments = function.get("arguments")
                 if not isinstance(arguments, str):
                     continue
                 try:
@@ -1967,19 +1983,117 @@ def _gemma4_object_arguments(conversations):
                     continue
                 if new_calls is None:
                     new_calls = list(calls)
-                new_calls[j] = {**call, "function": {**function, "arguments": parsed}}
+                function = {**function, "arguments": parsed}
+                new_calls[j] = {**call, "function": function} if nested else function
             if new_calls is not None:
                 if new_conversation is conversation:
-                    new_conversation = list(conversation)
+                    new_conversation = list(messages)
                 new_conversation[i] = {**message, "tool_calls": new_calls}
                 changed = True
         result.append(new_conversation)
     return result if changed else conversations
 
 
+@functools.lru_cache(maxsize = 64)
+def _template_misreads_string_arguments(chat_template, render):
+    import json
+
+    arguments = {"city": "Paris", "days": 2}
+    properties = {"city": {"type": "string"}, "days": {"type": "integer"}}
+    parameters = {"type": "object", "properties": properties, "required": ["city"]}
+    function = {"name": "weather", "description": "Weather of a city", "parameters": parameters}
+
+    def rendered(value):
+        # Mistral wants call ids of nine letters or digits.
+        call = {
+            "id": "call00001",
+            "type": "function",
+            "function": {"name": "weather", "arguments": value},
+        }
+        answer = {"tool_call_id": "call00001", "name": "weather", "content": "18"}
+        conversation = [
+            {"role": "user", "content": "Weather?"},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", **answer},
+            {"role": "assistant", "content": "18 degrees."},
+        ]
+        for tools in ([{"type": "function", "function": function}], None):
+            try:
+                result = render(
+                    [conversation],
+                    tools = tools,
+                    chat_template = chat_template,
+                    bos_token = "",
+                    eos_token = "",
+                    pad_token = "",
+                    unk_token = "",
+                )
+            except Exception:
+                continue
+            return "".join((result[0] if isinstance(result, tuple) else result)[0].split())
+        return None
+
+    from_object = rendered(arguments)
+    if from_object is None or "Paris" not in from_object:
+        return False
+    if "".join(str(arguments).split()) in from_object:  # {'city': 'Paris'}: it expects a string
+        return False
+    return rendered(json.dumps(arguments)) != from_object
+
+
+# Reasoning field names datasets use, in the order transformers >= 5.22 prefers them.
+_REASONING_FIELDS = ("reasoning_content", "thinking", "reasoning")
+
+
+@functools.lru_cache(maxsize = 64)
+def _reasoning_fields_read_by(chat_template):
+    return tuple(
+        name for name in _REASONING_FIELDS if re.search(rf"""[.'"]{name}\b""", chat_template)
+    )
+
+
+def _has_inline_reasoning(content):
+    if isinstance(content, str):
+        return "</think>" in content
+    return isinstance(content, (list, tuple)) and any(
+        isinstance(part, dict) and "</think>" in str(part.get("text") or "") for part in content
+    )
+
+
+def _reasoning_under_template_names(conversations, fields):
+    changed = False
+    result = []
+    for conversation in conversations:
+        new_conversation = conversation
+        messages = conversation if isinstance(conversation, (list, tuple)) else ()
+        for i, message in enumerate(messages):
+            if not isinstance(message, dict):
+                continue
+            reasoning = None
+            for name in _REASONING_FIELDS:
+                value = message.get(name)
+                if value and isinstance(value, str):
+                    reasoning = value
+                    break
+            if reasoning is None:
+                continue
+            missing = [name for name in fields if not message.get(name)]
+            # gpt-oss refuses a tool call that has both content and thinking.
+            if "thinking" in missing and message.get("tool_calls") and message.get("content"):
+                missing.remove("thinking")
+            if not missing or _has_inline_reasoning(message.get("content")):
+                continue
+            if new_conversation is conversation:
+                new_conversation = list(conversation)
+            new_conversation[i] = {**message, **dict.fromkeys(missing, reasoning)}
+            changed = True
+        result.append(new_conversation)
+    return result if changed else conversations
+
+
 def fix_gemma4_string_tool_arguments():
-    """Decode OpenAI-style JSON objects before rendering templates that expect mapping arguments.
-    Gemma 4 needs a mapping for its call syntax. Llama 3.x and Qwen 2.5 double-encode strings."""
+    # Before any chat template renders: decode JSON-string tool arguments for templates that need
+    # a mapping, and copy reasoning to the field names the template reads.
     try:
         from transformers.utils import chat_template_utils
     except Exception as e:
@@ -1992,22 +2106,24 @@ def fix_gemma4_string_tool_arguments():
     @functools.wraps(original)
     def render_jinja_template(*args, **kwargs):
         chat_template = kwargs.get("chat_template", args[3] if len(args) > 3 else None)
-        if isinstance(chat_template, str) and (
-            _GEMMA4_TOOL_CALL_MARKER in chat_template
-            or (
-                "tool_call.arguments | tojson" in chat_template
-                # Qwen 3 has the same tool instructions but handles strings itself.
-                and "tool_call.arguments is string" not in chat_template
-                and (
-                    '"parameters": dictionary' in chat_template
-                    or "<args-json-object>" in chat_template
-                )
-            )
-        ):
+        conversations = args[0] if args else kwargs.get("conversations")
+        if isinstance(chat_template, str) and conversations is not None:
+            decoded = _object_arguments(conversations)
+            if decoded is not conversations and _template_misreads_string_arguments(
+                chat_template, original
+            ):
+                if args:
+                    args = (decoded,) + args[1:]
+                else:
+                    kwargs["conversations"] = decoded
+        fields = _reasoning_fields_read_by(chat_template) if isinstance(chat_template, str) else ()
+        if fields:
             if args:
-                args = (_gemma4_object_arguments(args[0]),) + args[1:]
+                args = (_reasoning_under_template_names(args[0], fields),) + args[1:]
             elif "conversations" in kwargs:
-                kwargs["conversations"] = _gemma4_object_arguments(kwargs["conversations"])
+                kwargs["conversations"] = _reasoning_under_template_names(
+                    kwargs["conversations"], fields
+                )
         return original(*args, **kwargs)
 
     setattr(render_jinja_template, _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG, True)
@@ -2971,6 +3087,16 @@ def _keyword_arguments(signature, args, kwargs):
     return keywords
 
 
+# Largest mask (batch x query x key tokens) built without compiling: it takes milliseconds, compiling the builder
+# takes 2 to 5 s for every kind of mask and again at the second length.
+_UNCOMPILED_BLOCK_MASK = 4096 * 4096
+
+
+def _small_block_mask(kwargs):
+    sizes = kwargs.get("B") or 1, kwargs.get("Q_LEN"), kwargs.get("KV_LEN")
+    return all(type(n) is int for n in sizes) and math.prod(sizes) <= _UNCOMPILED_BLOCK_MASK
+
+
 def fix_transformers_flex_mask_graph_breaks():
     """While dynamo traces, always apply the padding mask (all-ones gives an equal BlockMask) instead
     of branching on `fast_all`, and drop `_compile`, whose deprecation warnings.warn breaks the graph."""
@@ -2992,7 +3118,7 @@ def fix_transformers_flex_mask_graph_breaks():
                 _original = builder,
                 **kwargs,
             ):
-                if _is_dynamo_compiling():
+                if _is_dynamo_compiling() or _small_block_mask(kwargs):
                     kwargs.pop("_compile", None)
                 return _original(*args, **kwargs)
 
@@ -4638,6 +4764,28 @@ def fix_transformers_is_torch_fx_available():
             module.is_torch_fx_available = is_torch_fx_available
     logger.info(
         "Unsloth: Restored transformers `is_torch_fx_available` for remote modeling code written against 4.x."
+    )
+
+
+def fix_torch_jit_script_removed():
+    """Restore ``torch.jit.script`` (removed in torch 2.16) as a no-op decorator: transformers < 5.23 and remote modeling
+    code apply it at import. Scripting a module still raises."""
+    try:
+        import torch
+    except Exception:
+        return
+    if hasattr(torch.jit, "script"):
+        return
+
+    def script(obj, *args, **kwargs):
+        if isinstance(obj, torch.nn.Module):
+            raise AttributeError("module 'torch.jit' has no attribute 'script'")
+        return obj
+
+    script._unsloth_restored = True
+    torch.jit.script = script
+    logger.info(
+        "Unsloth: Restored `torch.jit.script` as a decorator for modeling code that uses it at import."
     )
 
 
@@ -6630,6 +6778,30 @@ def _fused_head_backbone_forward(model, fused_forward, backbone, *args, **kwargs
             own["base_model_prefix"] = before
 
 
+def fix_transformers_trainer_removed_attributes():
+    """Restore `use_apex` (TRL <=0.23, removed in transformers 5.0), `_nested_gather` (TRL <=0.27, removed in 5.2)."""
+    try:
+        from transformers import Trainer
+
+        if not hasattr(Trainer, "use_apex"):
+            Trainer.use_apex = False
+        if hasattr(Trainer, "_nested_gather"):
+            return
+        from transformers.trainer_pt_utils import nested_gather
+    except Exception as e:
+        logger.info(f"Unsloth: Skipping the removed Trainer attributes fix ({e})")
+        return
+
+    def _nested_gather(
+        self,
+        tensors,
+        name = None,
+    ):
+        return nested_gather(tensors, self.args.parallel_mode, name)
+
+    Trainer._nested_gather = _nested_gather
+
+
 def fix_trl_fused_lm_head_backbone():
     # TRL's SFTTrainer computes its loss through add_fused_lm_head, whose fused forward runs `model.base_model`
     # and reads `.last_hidden_state`. Where base_model resolves to the causal LM itself (Llama4ForCausalLM), the
@@ -6930,6 +7102,32 @@ def patch_trainer_resume_converted_weights():
 
         _load_best_model._unsloth_converted_resume = True
         Trainer._load_best_model = _load_best_model
+
+
+def patch_trainer_resume_without_grad_scaler():
+    """Resume a float16 checkpoint (scaler.pt) in a run without a loss scaler, e.g. bfloat16."""
+    if importlib.util.find_spec("transformers") is None:
+        return
+    try:
+        from transformers.trainer import Trainer
+    except Exception:
+        return
+    load_scaler = getattr(Trainer, "_load_scaler", None)
+    if load_scaler is None or getattr(load_scaler, "_unsloth_without_scaler", False):
+        return
+
+    @functools.wraps(load_scaler)
+    def _load_scaler(self, checkpoint, *args, **kwargs):
+        if getattr(getattr(self, "accelerator", None), "scaler", None) is not None:
+            return load_scaler(self, checkpoint, *args, **kwargs)
+        if checkpoint is not None and os.path.isfile(os.path.join(checkpoint, "scaler.pt")):
+            logger.warning(
+                "Unsloth: this checkpoint was trained in float16. This run does not need its loss scale (scaler.pt), "
+                "so it is left out. Weights, optimizer, learning rate and data position continue as saved."
+            )
+
+    _load_scaler._unsloth_without_scaler = True
+    Trainer._load_scaler = _load_scaler
 
 
 def patch_bitsandbytes_paged_optimizer_resume():
@@ -7306,14 +7504,15 @@ def _infer_required_torchvision(torch_major, torch_minor):
 
     The torch -> torchvision minor version mapping follows a consistent formula:
       torch 1.x  ->  torchvision 0.(x + 1)   (verified: torch 1.7 through 1.13)
-      torch 2.x  ->  torchvision 0.(x + 15)  (verified: torch 2.0 through 2.9)
+      torch 2.x  ->  torchvision 0.(x + 15)  (verified: torch 2.0 through 2.14)
+      torch 2.15+ -> torchvision 0.29 (0.29.2 is one build for torch >= 2.14)
 
     Returns (tv_major, tv_minor) or None if the major version is unrecognized.
     """
     if torch_major == 1 and torch_minor >= 7:
         return (0, torch_minor + 1)
     if torch_major == 2:
-        return (0, torch_minor + 15)
+        return (0, min(torch_minor + 15, 29))
     return None
 
 
@@ -7668,10 +7867,12 @@ def torchvision_compatibility_check():
         return
 
     # Pin torchvision to torch's patch number too, since they move together (2.7.1/0.22.1); a minor-wide range fails under --no-deps.
-    if len(torch_release) >= 3:
+    if (torch_major, torch_minor) >= (2, 15):
+        required = (*required, 2)
+    elif len(torch_release) >= 3:
         required = (required[0], required[1], torch_release[2])
 
-    required_tv_str = f"{required[0]}.{required[1]}.0"
+    required_tv_str = f"{required[0]}.{required[1]}.{required[2] if torch_minor >= 15 else 0}"
 
     if tv_v >= Version(required_tv_str):
         logger.info(
@@ -9192,11 +9393,28 @@ def fix_dynamo_config_thread_visibility():
             if isinstance(module_dict.get(attr, None), ContextVar):
                 original_setattr(module, attr, ContextVar(f"{module_name}.{attr}", default = default))
 
+    # Patch objects torch builds while importing predate the wrapper above: recognise them by caller. On torch 2.16
+    # their exit writes the "unset" marker, which as a default reads as True (nested_graph_breaks, wrong gradients).
+    _config_file = getattr(getattr(original_setattr, "__code__", None), "co_filename", None)
+    _scoped_callers = ("__enter__", "__exit__", "load_config")
+
+    def _from_scoped_caller(frame):
+        # An alias re-enters through _patched_setattr, so that frame does not end the walk.
+        while frame is not None and (
+            frame.f_code.co_filename == _config_file or frame.f_code is _patched_setattr_code
+        ):
+            if frame.f_code.co_name in _scoped_callers:
+                return True
+            frame = frame.f_back
+        return False
+
     @functools.wraps(original_setattr)
     def _patched_setattr(self, name, value):
         original_setattr(self, name, value)
-        if _in_scoped_write():
+        if _in_scoped_write() or (_unset is not None and value is _unset):
             return  # transient patch / load_config write: keep it thread-local
+        if _from_scoped_caller(sys._getframe(1)):
+            return
         # Aliases (cache_size_limit -> recompile_limit) re-enter with the real name.
         if self.__dict__.get("__name__", None) in mirrored_modules:
             try:
@@ -9210,6 +9428,7 @@ def fix_dynamo_config_thread_visibility():
             except Exception:
                 pass
 
+    _patched_setattr_code = _patched_setattr.__code__
     _patched_setattr.__unsloth_patched__ = True
     ConfigModule.__setattr__ = _patched_setattr
 
@@ -10067,24 +10286,25 @@ def fix_rocm_windows_fused_sdpa():
     )
 
 
-# Shared with Studio's studio/backend/core/_rocm_windows_sdpa.py: whichever installs first wins.
-_ROCM_WINDOWS_WIDE_HEAD_FLAG = "_unsloth_windows_rocm_wide_head_guard"
-ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM = 256
+# Shared with Studio's studio/backend/core/_rocm_wide_head_sdpa.py: whichever installs first wins. The value keeps the
+# name from when only Windows was guarded, so a Core and a Studio of different age still see each other's guard.
+_ROCM_WIDE_HEAD_FLAG = "_unsloth_windows_rocm_wide_head_guard"
+ROCM_WIDEST_FUSED_HEAD_DIM = 256
 # Device types the guard pins; ROCm GPUs are "cuda" in torch. Tests add "cpu" to compile on CPU.
-_ROCM_WINDOWS_WIDE_HEAD_DEVICE_TYPES = ("cuda",)
+_ROCM_WIDE_HEAD_DEVICE_TYPES = ("cuda",)
 
 
 def _is_windows_rocm_torch():
     """Windows host whose torch is a ROCm build (torch.version.hip, or only a +rocm version tag)."""
-    if sys.platform != "win32":
-        return False
+    return sys.platform == "win32" and _torch_is_rocm()
+
+
+def _torch_is_rocm():
     try:
         import torch
     except Exception:
         return False
-    if getattr(getattr(torch, "version", None), "hip", None):
-        return True
-    return "rocm" in str(getattr(torch, "__version__", "")).lower()
+    return _is_rocm_torch(torch)
 
 
 def _sdpa_has_flag(fn, flag):
@@ -10103,63 +10323,138 @@ def _sdpa_head_too_wide(query, value):
     import torch
     return (
         isinstance(query, torch.Tensor)
-        and query.device.type in _ROCM_WINDOWS_WIDE_HEAD_DEVICE_TYPES
+        and query.device.type in _ROCM_WIDE_HEAD_DEVICE_TYPES
         and max(
             query.shape[-1], value.shape[-1] if isinstance(value, torch.Tensor) else 0
-        ) > ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM
+        ) > ROCM_WIDEST_FUSED_HEAD_DIM
     )  # fmt: skip
 
 
-_ROCM_WINDOWS_WIDE_HEAD_ORIGINALS = {}  # str token -> wrapped SDPA (a graph constant, unlike a function)
+_ROCM_WIDE_HEAD_ORIGINALS = {}  # str token -> wrapped SDPA (a graph constant, unlike a function)
 
 
 # Backend flags are process-wide: the first wide-head call in flight saves them and pins math, the last restores them,
 # so an overlapping call (another thread) never sees the fused kernels back early nor saves the math-only state.
-_ROCM_WINDOWS_WIDE_HEAD_HELD = [0, None]  # calls in flight, the backends saved by the first
-_ROCM_WINDOWS_WIDE_HEAD_LOCK = threading.Lock()
+_ROCM_WIDE_HEAD_HELD = [0, None]  # calls in flight, the backends saved by the first
+_ROCM_WIDE_HEAD_LOCK = threading.Lock()
 
 
-def _rocm_windows_math_on():
+def _rocm_math_on():
     from torch.nn.attention import SDPBackend, _cur_sdpa_kernel_backends, _sdpa_kernel
-    with _ROCM_WINDOWS_WIDE_HEAD_LOCK:
-        if _ROCM_WINDOWS_WIDE_HEAD_HELD[0] == 0:
-            _ROCM_WINDOWS_WIDE_HEAD_HELD[1] = _cur_sdpa_kernel_backends()
+    with _ROCM_WIDE_HEAD_LOCK:
+        if _ROCM_WIDE_HEAD_HELD[0] == 0:
+            _ROCM_WIDE_HEAD_HELD[1] = _cur_sdpa_kernel_backends()
         # Re-pinned on every entry: another thread's sdpa_kernel may have changed the flags since the first.
         _sdpa_kernel([SDPBackend.MATH])
-        _ROCM_WINDOWS_WIDE_HEAD_HELD[0] += 1
+        _ROCM_WIDE_HEAD_HELD[0] += 1
 
 
-def _rocm_windows_math_off():
+def _rocm_math_off():
     from torch.nn.attention import _sdpa_kernel
-    with _ROCM_WINDOWS_WIDE_HEAD_LOCK:
-        _ROCM_WINDOWS_WIDE_HEAD_HELD[0] -= 1
-        if _ROCM_WINDOWS_WIDE_HEAD_HELD[0] == 0:
-            _sdpa_kernel(_ROCM_WINDOWS_WIDE_HEAD_HELD[1])
-            _ROCM_WINDOWS_WIDE_HEAD_HELD[1] = None
+    with _ROCM_WIDE_HEAD_LOCK:
+        _ROCM_WIDE_HEAD_HELD[0] -= 1
+        if _ROCM_WIDE_HEAD_HELD[0] == 0:
+            _sdpa_kernel(_ROCM_WIDE_HEAD_HELD[1])
+            _ROCM_WIDE_HEAD_HELD[1] = None
+
+
+def _linux_may_have_gfx11(nodes = "/sys/class/kfd/kfd/topology/nodes"):
+    """From sysfs and the environment, so importing opens no GPU context. False only if no card here can be gfx11."""
+    for name, value in os.environ.items():
+        if name.startswith("HSA_OVERRIDE_GFX_VERSION") and value.strip().startswith("11."):
+            return True
+    if os.path.exists("/dev/dxg"):
+        return True  # WSL has no KFD topology
+    try:
+        for node in os.listdir(nodes):
+            with open(os.path.join(nodes, node, "properties"), encoding = "utf-8") as f:
+                version = re.search(r"\bgfx_target_version\s+(\d+)\b", f.read())
+            if version and int(version.group(1)) // 10000 == 11:
+                return True
+        return False
+    except (OSError, UnicodeDecodeError):  # no topology, or a node the container hides
+        return os.path.exists("/dev/kfd")
+
+
+_ROCM_WIDE_HEAD_VERDICT = {}  # cuda index -> its fused kernels take a wide head and get it wrong
+
+
+def _torch_refuses_wide_heads(device):
+    """Whether this torch turns head dim 512 down by itself: a dispatch query, no kernel runs. None: cannot tell now."""
+    import torch
+
+    cuda = torch.backends.cuda
+
+    def both_on():
+        return cuda.flash_sdp_enabled() and cuda.mem_efficient_sdp_enabled()
+
+    with _ROCM_WIDE_HEAD_LOCK:
+        if _ROCM_WIDE_HEAD_HELD[0] or not both_on():
+            return None
+        q = torch.empty(1, 1, 16, 512, device = device, dtype = torch.float16)
+        params = cuda.SDPAParams(q, q, q, None, 0.0, False, False)
+        if cuda.can_use_flash_attention(params, False) or cuda.can_use_efficient_attention(
+            params, False
+        ):
+            return False
+        return True if both_on() else None
+
+
+def _rocm_wide_heads_untrusted(device):
+    """Windows ROCm: always. Linux: on a gfx11 card, unless this torch refuses such heads itself (the call then stays
+    exactly as it was). By architecture, not by a probe, which can pass by luck. Unknown: True."""
+    if sys.platform == "win32" or device.type != "cuda":
+        return True
+    verdict = _ROCM_WIDE_HEAD_VERDICT.get(device.index)
+    if verdict is not None:
+        return verdict
+    try:
+        import torch
+
+        props = torch.cuda.get_device_properties(device)
+        arch = ""
+        for attr in ("gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"):
+            arch = arch or str(getattr(props, attr, "") or "").strip().lower()
+        refuses = _torch_refuses_wide_heads(device) if arch.startswith("gfx11") else None
+        if not arch or (arch.startswith("gfx11") and refuses is None):
+            return True
+    except Exception:
+        return True
+    verdict = arch.startswith("gfx11") and not refuses
+    _ROCM_WIDE_HEAD_VERDICT[device.index] = verdict
+    if verdict:
+        logger.warning(
+            f"Unsloth: PyTorch {torch.__version__} computes attention heads wider than "
+            f"{ROCM_WIDEST_FUSED_HEAD_DIM} wrongly on {arch.split(':')[0]}, so they run on the exact math kernel, "
+            "which is slower and needs more memory on long inputs."
+        )
+    return verdict
 
 
 def _sdpa_math_only(token, query, key, value, *args, **kwargs):
-    """allow_in_graph so the restore uses run-time backends; inlined it would restore trace-time ones."""
-    _rocm_windows_math_on()
+    """allow_in_graph so the restore uses run-time backends; inlined it would restore trace-time ones.
+    The card is judged in here too, so a compiled graph neither breaks nor guards on it."""
+    if not _rocm_wide_heads_untrusted(query.device):
+        return _ROCM_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
+    _rocm_math_on()
     try:
-        return _ROCM_WINDOWS_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
+        return _ROCM_WIDE_HEAD_ORIGINALS[token](query, key, value, *args, **kwargs)
     finally:
-        _rocm_windows_math_off()
+        _rocm_math_off()
 
 
-def rocm_windows_wide_head_sdpa(sdpa):
-    """``sdpa`` with heads wider than 256 pinned to math; already guarded -> ``sdpa`` itself."""
-    if _sdpa_has_flag(sdpa, _ROCM_WINDOWS_WIDE_HEAD_FLAG):
+def rocm_wide_head_sdpa(sdpa):
+    """``sdpa`` with heads wider than 256 pinned to math where the fused kernels get them wrong
+    (_rocm_wide_heads_untrusted); already guarded -> ``sdpa`` itself."""
+    if _sdpa_has_flag(sdpa, _ROCM_WIDE_HEAD_FLAG):
         return sdpa
     import torch
     import torch._dynamo
     from torch.overrides import handle_torch_function, has_torch_function
 
     torch._dynamo.allow_in_graph(_sdpa_math_only)
-    token = (
-        f"sdpa_{len(_ROCM_WINDOWS_WIDE_HEAD_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
-    )
-    _ROCM_WINDOWS_WIDE_HEAD_ORIGINALS[token] = sdpa
+    token = f"sdpa_{len(_ROCM_WIDE_HEAD_ORIGINALS)}"  # a str: Dynamo may make an int symbolic
+    _ROCM_WIDE_HEAD_ORIGINALS[token] = sdpa
 
     @functools.wraps(sdpa)
     def scaled_dot_product_attention(query, key, value, *args, **kwargs):
@@ -10183,35 +10478,41 @@ def rocm_windows_wide_head_sdpa(sdpa):
         return sdpa(query, key, value, *args, **kwargs)
 
     scaled_dot_product_attention.__wrapped__ = sdpa
-    setattr(scaled_dot_product_attention, _ROCM_WINDOWS_WIDE_HEAD_FLAG, True)
+    setattr(scaled_dot_product_attention, _ROCM_WIDE_HEAD_FLAG, True)
     return scaled_dot_product_attention
 
 
-def fix_rocm_windows_wide_head_sdpa():
-    """Windows ROCm: run SDPA with a head wider than 256 on the math backend.
+def fix_rocm_wide_head_sdpa():
+    """ROCm on Windows, or on Linux with a gfx11 card: run SDPA with a head wider than 256 on the math backend.
 
-    torch 2.11.0+rocm7.14.0 on gfx1151 runs head dim 512 through flash/efficient kernels and gets it
-    wrong; Linux ROCm refuses them. Not probe-gated: corruption depends on seq len, mask and GQA, so
-    one probe shape can pass. UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA=1 opts out. True if installed.
+    AMD's kernels for head dim 512 are wrong on gfx11 (pytorch#189849). On Linux they write nothing, so the
+    result is whatever memory held (or a HIP error on some wheels): 2.11+rocm7.14 / 10.0, 2.13+rocm7.2 / 10.0
+    and 2.14.1+rocm7.2 take such heads; 2.11+rocm7.13, 2.12+rocm7.2 and wheels with pytorch#194280 refuse
+    them. Not probe-gated: stale memory can hold the right answer, and on Windows it depends on the shape.
+    UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA=1 opts out. True if installed.
     """
     if os.environ.get("UNSLOTH_ALLOW_ROCM_WIDE_HEAD_FUSED_SDPA", "0") == "1":
         return False
-    if not _is_windows_rocm_torch():
+    windows = _is_windows_rocm_torch()
+    if not windows and not (
+        sys.platform.startswith("linux") and _torch_is_rocm() and _linux_may_have_gfx11()
+    ):
         return False
     try:
         import torch.nn.functional as F
         current = F.scaled_dot_product_attention
-        guarded = rocm_windows_wide_head_sdpa(current)
+        guarded = rocm_wide_head_sdpa(current)
     except Exception as e:
-        logger.info(f"Unsloth: Skipping the Windows ROCm wide-head SDPA fix ({e})")
+        logger.info(f"Unsloth: Skipping the ROCm wide-head SDPA fix ({e})")
         return False
     if guarded is current:
         return True
     F.scaled_dot_product_attention = guarded
-    logger.info(
-        "Unsloth: Windows ROCm: attention heads wider than "
-        f"{ROCM_WINDOWS_WIDEST_FUSED_HEAD_DIM} run on the SDPA math backend"
-    )
+    if windows:  # Linux says so once a gfx11 card and this torch turn out to need it
+        logger.info(
+            "Unsloth: Windows ROCm: attention heads wider than "
+            f"{ROCM_WIDEST_FUSED_HEAD_DIM} run on the SDPA math backend"
+        )
     return True
 
 
@@ -10295,6 +10596,10 @@ def _shell_env_ref(name: str) -> str:
     return f'"${name}"'
 
 
+# PyTorch publishes no torchcodec for cu135; the cu134 build has the same CUDA major.
+_TORCHCODEC_INDEX_TAGS = {"cu135": "cu134"}
+
+
 def _torch_index_url_for_remedy(local_tag: str) -> str:
     """The index a torchcodec remedy should name for a `+local_tag` torch.
 
@@ -10308,6 +10613,7 @@ def _torch_index_url_for_remedy(local_tag: str) -> str:
         # The variable, not its value: mirror URLs may carry credentials and this lands in logs.
         return _shell_env_ref("UNSLOTH_TORCH_INDEX_URL")
     leaf = os.environ.get("UNSLOTH_TORCH_INDEX_FAMILY", "").strip().strip("/") or local_tag
+    leaf = _TORCHCODEC_INDEX_TAGS.get(leaf, leaf)
     if os.environ.get("UNSLOTH_PYTORCH_MIRROR", "").strip():
         # UNSLOTH_PYTORCH_MIRROR replaces the base of every install_python_stack index, so naming the public site fails on an air-gapped host.
         return f"{_shell_env_ref('UNSLOTH_PYTORCH_MIRROR')}/{leaf}"
@@ -10427,7 +10733,7 @@ def _torchcodec_provenance_hint() -> "str | None":
         return None
     torch_local = str(getattr(torch, "__version__", "")).partition("+")[2].strip().lower()
     codec_local = codec_version.partition("+")[2].strip().lower()
-    if torch_local == codec_local:
+    if codec_local in (torch_local, _TORCHCODEC_INDEX_TAGS.get(torch_local, torch_local)):
         return None  # same provenance, so the failure is something this cannot name
     if not (torch_local == "cpu" or re.fullmatch(r"cu\d+", torch_local or "")):
         return None  # rocm and xpu publish no torchcodec under this name
@@ -10603,15 +10909,76 @@ def disable_torchcodec_if_broken():
         _warn_mismatch()
 
 
+_AUDIO_HEAD_BYTES = 1 << 20  # FFmpeg grows its probe buffer past a few KB
+_AUDIO_PLAYLIST_MARKS = (b"#EXTM3U", b"ffconcat")
+
+
+def _audio_head(source):
+    import io
+
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        return bytes(source[:_AUDIO_HEAD_BYTES])
+    if isinstance(source, (str, os.PathLike)):
+        try:
+            with open(source, "rb") as handle:
+                return handle.read(_AUDIO_HEAD_BYTES)
+        except OSError:
+            return b""
+    if isinstance(source, io.IOBase) and source.seekable():
+        at = source.tell()
+        try:
+            return source.read(_AUDIO_HEAD_BYTES) or b""
+        finally:
+            source.seek(at)
+    return b""
+
+
+def _audio_refuse_playlist(source):
+    # FFmpeg would open the files a playlist names. Keep identical to studio/backend/utils/media_playlist.py.
+    raw = _audio_head(source)
+    # FFmpeg skips leading ID3v2 tags before it probes the format.
+    while raw[:3] == b"ID3" and len(raw) >= 10:
+        size = 10 + (
+            (raw[6] & 0x7F) << 21 | (raw[7] & 0x7F) << 14 | (raw[8] & 0x7F) << 7 | (raw[9] & 0x7F)
+        )
+        raw = raw[size + (10 if raw[5] & 0x10 else 0) :]
+    head = raw.lstrip(b"\xef\xbb\xbf \t\r\n")
+    text = raw.split(b"\x00", 1)[0].lower()
+    dash = b"<mpd" in text and (b"dash:profile" in text or b"3gpp:pss:profile:dash1" in text)
+    if head.startswith(_AUDIO_PLAYLIST_MARKS) or dash:
+        raise ValueError("Playlists are not accepted as media uploads.")
+
+
 def _audio_av_open(av, source):
     """Open ``source`` for reading with undecodable metadata ignored. PyAV 19 removed ``metadata_errors`` from ``av.open``, so passing it there raises TypeError before anything is read; retry without it."""
+    # `file` stays allowed for a path, so a playlist that names local files is refused here.
+    _audio_refuse_playlist(source)
+    local = isinstance(source, (str, os.PathLike))
+    options = {"protocol_whitelist": "file" if local else "none"}
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore")
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
         # format = None spelled out to distinguish this from Path.open for the encoding lint.
-        return av.open(source, mode = "r", format = None)
+        return av.open(source, mode = "r", format = None, container_options = options)
+
+
+class _AudioResampler:
+    """Copy of Studio's utils/audio_resampler.py: frees PyAV 18.1.1's graph cycle on drop. Keep in sync."""
+
+    def __init__(self, av, **options):
+        self._resampler = av.AudioResampler(**options)
+
+    def resample(self, frame):
+        return self._resampler.resample(frame)
+
+    def __del__(self):
+        for graph in gc.get_referents(self.__dict__.pop("_resampler", None)):
+            if type(graph).__name__ == "Graph":
+                for records in gc.get_referents(graph):
+                    if isinstance(records, (dict, list)):
+                        records.clear()
 
 
 def _audio_decode_with_av(source, stream_index = None):
@@ -10644,7 +11011,7 @@ def _audio_decode_with_av(source, stream_index = None):
                 rate = int(frame.sample_rate or 0)
                 if rate <= 0:
                     raise ValueError("decoded audio has an invalid sample rate")
-                resampler = av.AudioResampler(format = "flt", layout = "mono", rate = rate)
+                resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = rate)
             for out in resampler.resample(frame):
                 chunks.append(out.to_ndarray().reshape(-1))
         if resampler is not None:
@@ -10699,7 +11066,7 @@ def _audio_resample(array, rate, target):
         np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :], format = "flt", layout = "mono"
     )
     frame.sample_rate = rate
-    resampler = av.AudioResampler(format = "flt", layout = "mono", rate = target)
+    resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
     chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
     chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
     return np.concatenate(chunks)
@@ -12913,7 +13280,7 @@ def stale_kernel_hint(package: str, error) -> str:
     stable = re.fullmatch(r"(\d+)\.(\d+)\.\d+", public)
     minor = ".".join(stable.groups()) if stable else ""
     # Keep in step with wheel_utils' reused torch minors.
-    minor = {"2.15": "2.14"}.get(minor, minor)
+    minor = {"2.15": "2.14", "2.16": "2.14"}.get(minor, minor)
     loose = re.match(r"(\d+)\.(\d+)", public)
     torch_minor = tuple(int(x) for x in loose.groups()) if loose else (0, 0)
     head = f"Unsloth: {package} was built for a different torch than {torch_version}, so its fast kernels are off."
@@ -13919,6 +14286,47 @@ def fix_peft_torchao_missing_tensor_subclass():
             patched = True
         except Exception:
             pass
+    return patched
+
+
+def fix_transformers_torchao_buffer_init():
+    """Fill the non-persistent buffers of a module whose weight is loaded as, or quantized to, a torchao tensor.
+
+    transformers 5 marks the whole module as initialized once its torchao weight is set, so its _init_weights never
+    runs and a buffer the checkpoint does not hold keeps the uninitialized memory it was allocated with. Gemma's
+    scaled embedding then multiplies by garbage instead of sqrt(hidden_size): an int8-int4 QAT export loaded without
+    an error and gave wrong outputs. Clearing the module's mark is enough: the weight keeps its own.
+
+    True when patched, False when no patch is needed (transformers 4).
+    """
+    try:
+        import transformers.integrations.torchao as integration
+    except Exception:
+        return False
+    import functools
+
+    def wrap(original):
+        @functools.wraps(original)
+        def convert(self, *args, **kwargs):
+            result = original(self, *args, **kwargs)
+            model, name = kwargs.get("model"), kwargs.get("full_layer_name")
+            if model is not None and name is not None:
+                module = model.get_submodule(name.rpartition(".")[0])
+                if getattr(module, "_is_hf_initialized", False) and module._buffers:
+                    module._is_hf_initialized = False
+            return result
+
+        convert.__unsloth_patched__ = True
+        return convert
+
+    patched = False
+    for name in ("TorchAoDeserialize", "TorchAoQuantize"):
+        operation = getattr(integration, name, None)
+        original = getattr(operation, "convert", None)
+        if original is None or getattr(original, "__unsloth_patched__", False):
+            continue
+        operation.convert = wrap(original)
+        patched = True
     return patched
 
 
@@ -15294,6 +15702,62 @@ def _dill_module_is_importable_by_name(module, files = ()):
     return ext in (".pyc", ".pyo") and stem + ".py" in files
 
 
+def _compact_reduce(plain, rebuild_args):
+    import marshal
+    try:
+        # Marshal v2 writes no references, so equal content gives equal bytes for fingerprints.
+        return marshal.loads, (marshal.dumps(plain, 2),)
+    except ValueError:
+        return type(plain), rebuild_args
+
+
+class _CompactDict(dict):
+    def __reduce_ex__(self, protocol):
+        items = list(self.items())
+        try:
+            # get_vocab() order varies per process; datasets ignores dict order, so this must too.
+            items = sorted(items, key = lambda item: (item[1], item[0]))
+        except TypeError:
+            pass
+        return _compact_reduce(dict(items), (items,))
+
+    def __deepcopy__(self, memo):
+        load, args = self.__reduce_ex__(4)
+        return type(self)(load(*args))
+
+
+class _CompactList(list):
+    def __reduce_ex__(self, protocol):
+        return _compact_reduce(list(self), (tuple(self),))
+
+    __deepcopy__ = _CompactDict.__deepcopy__
+
+
+def fix_slow_tokenizer_pickling():
+    """transformers 5 keeps `_vocab` and `_merges` in Python; datasets and dill walk every entry for each map."""
+    try:
+        from transformers.tokenization_utils_tokenizers import TokenizersBackend
+    except Exception:
+        return False
+    original = TokenizersBackend.__init__
+    if getattr(original, "_unsloth_compact_vocab", False):
+        return False
+
+    @functools.wraps(original)
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        for name in ("_vocab", "_merges"):
+            value = self.__dict__.get(name)
+            if type(value) is dict:
+                self.__dict__[name] = _CompactDict(value)
+            elif type(value) is list:
+                self.__dict__[name] = _CompactList(value)
+
+    __init__._unsloth_compact_vocab = True
+    TokenizersBackend.__init__ = __init__
+    return True
+
+
 def fix_dill_module_by_value_pickling():
     """Let dill pickle importable modules by reference on an off-prefix install.
 
@@ -15576,6 +16040,52 @@ def fix_compressed_tensors_activation_quant_gradient():
         if getattr(finder, _CT_FINDER_SENTINEL, False):
             return
     sys.meta_path.insert(0, _CompressedTensorsSTEFinder())
+
+
+def _ct_kv_cache_hook_outside_training(hook):
+    """The hook swaps in a rounding cache in every mode, even in training without a cache."""
+
+    @functools.wraps(hook)
+    def _kv_cache_attention_hook(module, args, kwargs):
+        if module.training and os.environ.get("UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT") != "1":
+            return args, kwargs
+        return hook(module, args, kwargs)
+
+    _kv_cache_attention_hook._unsloth_skips_training = True
+    return _kv_cache_attention_hook
+
+
+def fix_compressed_tensors_kv_cache_in_training():
+    """Train FP8 / NVFP4 checkpoints with a `kv_cache_scheme` without rounding keys and values; inference still
+    rounds. UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the rounding in training."""
+    if importlib.util.find_spec("compressed_tensors") is None:
+        return
+    try:
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return
+    method = CompressedTensorsHfQuantizer.__dict__.get("_process_model_before_weight_loading")
+    if method is None or getattr(method, "_unsloth_kv_cache_in_training", False):
+        return
+
+    @functools.wraps(method)
+    def _process_model_before_weight_loading(self, *args, **kwargs):
+        # Here, because importing compressed_tensors with Unsloth would slow down every start.
+        try:
+            from compressed_tensors.modeling import kvcache
+            hook = kvcache._kv_cache_attention_hook
+            if not getattr(hook, "_unsloth_skips_training", False):
+                kvcache._kv_cache_attention_hook = _ct_kv_cache_hook_outside_training(hook)
+        except (ImportError, AttributeError):
+            pass  # a version without these hooks
+        return method(self, *args, **kwargs)
+
+    _process_model_before_weight_loading._unsloth_kv_cache_in_training = True
+    CompressedTensorsHfQuantizer._process_model_before_weight_loading = (
+        _process_model_before_weight_loading
+    )
 
 
 def fix_transformers_longcat_lsa_config():

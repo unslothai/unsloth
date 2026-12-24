@@ -6,9 +6,10 @@
 import contextvars
 import functools
 import os
+from itertools import islice
 from numbers import Number
 
-from .cells import cell_text, content_text, system_cells
+from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
 from .remote_images import (
     fetch_opted_in_image_bytes,
@@ -233,7 +234,48 @@ def standardize_chat_format(
     return result
 
 
-_CHATML_ROLES = {"system", "user", "assistant", "tool"}
+# Chat templates only match these names, and drop a "human" or "gpt" turn without an error.
+_CHATML_ROLES = {role: role for role in ("system", "user", "assistant", "tool")} | _SHAREGPT_ROLES
+
+
+def _chatml_role(role):
+    return _CHATML_ROLES.get(_normalize_role_alias(role), role)
+
+
+_INPUT_OUTPUT_ROLES = {"input": "user", "output": "assistant"}
+
+
+def _may_rename_turns(dataset, chat_column) -> bool:
+    """False only when the column's role names show that every turn keeps its name."""
+    try:
+        import pyarrow.compute as pc
+        roles = pc.unique(
+            pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
+        ).to_pylist()
+    except Exception:
+        return True
+    return any(
+        _chatml_role(role) != role or _normalize_role_alias(role) in _INPUT_OUTPUT_ROLES
+        for role in roles
+    )
+
+
+def _rename_turns(convo):
+    """One conversation under the role names templates match. "input" beside a user turn and "output"
+    beside an assistant turn can be a tool's, so those keep their name."""
+    if not isinstance(convo, list):
+        return convo
+    roles = [_chatml_role(turn.get("role")) if isinstance(turn, dict) else None for turn in convo]
+
+    def _rename(turn, role):
+        other = _INPUT_OUTPUT_ROLES.get(_normalize_role_alias(role))
+        if other is not None and other not in roles:
+            role = other
+        if not isinstance(turn, dict) or turn.get("role") == role:
+            return turn
+        return {**turn, "role": role}
+
+    return [_rename(turn, role) for turn, role in zip(convo, roles)]
 
 
 def normalize_chatml_roles(
@@ -241,41 +283,68 @@ def normalize_chatml_roles(
     chat_column,
     batch_size = 1000,
 ):
-    def _fold_message(message):
-        if not isinstance(message, dict):
-            return message
-        role = _normalize_role_alias(message.get("role"))
-        if role in _CHATML_ROLES and message.get("role") != role:
-            return {**message, "role": role}
-        return message
-
-    try:
-        import pyarrow.compute as pc
-        roles = pc.unique(
-            pc.struct_field(pc.list_flatten(dataset.data.column(chat_column)), "role")
-        )
-        if not any(
-            _normalize_role_alias(r) in _CHATML_ROLES and _normalize_role_alias(r) != r
-            for r in roles.to_pylist()
-        ):
-            return dataset
-    except Exception:
-        pass
-
-    def _fold(examples):
-        return {
-            chat_column: [
-                [_fold_message(message) for message in convo] if isinstance(convo, list) else convo
-                for convo in examples[chat_column]
-            ]
-        }
-
+    if not _may_rename_turns(dataset, chat_column):
+        return dataset
     return dataset.map(
-        _fold,
+        lambda examples: {chat_column: [_rename_turns(convo) for convo in examples[chat_column]]},
         batched = True,
         batch_size = batch_size,
         features = getattr(dataset, "features", None),
     )
+
+
+_PAIR = ("prompt", "completion")
+
+
+def _rename_pair(*sides):
+    turns = iter(_rename_turns([t for side in sides if isinstance(side, list) for t in side]))
+    return [list(islice(turns, len(s))) if isinstance(s, list) else s for s in sides]
+
+
+def _rename_pair_batch(batch):
+    pairs = map(_rename_pair, *(batch[column] for column in _PAIR))
+    return dict(zip(_PAIR, map(list, zip(*pairs))))
+
+
+def _rename_pair_row(row):
+    # Without a schema, rows from another streamed file can lack either column.
+    columns = [column for column in _PAIR if column in row]
+    return dict(zip(columns, _rename_pair(*(row[column] for column in columns))))
+
+
+def normalize_pair_roles(dataset, batch_size = 1000):
+    """``normalize_chatml_roles`` for ``prompt`` and ``completion``, read together as one conversation."""
+    if not any(_may_rename_turns(dataset, column) for column in _PAIR):
+        return dataset
+    if dataset.features is None:
+        return dataset.map(_rename_pair_row)
+    return dataset.map(
+        _rename_pair_batch, batched = True, batch_size = batch_size, features = dataset.features
+    )
+
+
+def _rename_vision_batch(column, batch):
+    return {**batch, column: [_rename_turns(convo) for convo in batch[column]]}
+
+
+def name_vision_turns(rows):
+    """Vision rows, whatever their shape, with the role names chat templates know."""
+    first = next(iter(rows), None) or {}
+    # The vision collator reads the same two columns in this order.
+    column = next((name for name in ("messages", "conversations") if name in first), None)
+    if column is None or not _may_rename_turns(rows, column):
+        return rows
+    if isinstance(rows, list):
+        return [{**row, column: _rename_turns(row.get(column))} for row in rows]
+    if is_streaming_dataset(rows):
+        return rows.map(
+            lambda row: {column: _rename_turns(row.get(column))},
+            features = getattr(rows, "features", None),
+        )
+    # Renamed as rows are read: a list would hold every image, and map would encode them again.
+    # Only the columns already shown: a saved dataset can hide some.
+    rename = functools.partial(_rename_vision_batch, column)
+    return rows.with_transform(rename, columns = list(first))
 
 
 _SOURCE_COLUMN = "__unsloth_source_row"
@@ -557,6 +626,81 @@ def _non_null_rows(dataset, column):
         return [i for i, value in enumerate(dataset[column]) if value is not None]
 
 
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
+
+
+class AmbiguousImageNameError(ValueError):
+    """Rows name an image by a bare file name that several repo folders hold."""
+
+
+def _refuse_ambiguous_names(matches, dataset, column, dataset_name):
+    ambiguous = {name: paths for name, paths in matches.items() if len(paths) > 1}
+    if not ambiguous:
+        return
+    # Only this column: a decoded image column beside it is slow to walk. A custom transform may read the others.
+    rows = dataset
+    if hasattr(dataset, "select_columns") and dataset.format["type"] != "custom":
+        rows = dataset.select_columns([column])
+    count, example = 0, None
+    for row in rows:
+        cell = row.get(column)
+        names = cell if isinstance(cell, list) else [cell]
+        name = next((n for n in names if isinstance(n, str) and n in ambiguous), None)
+        if name is not None:
+            count += 1
+            example = example or name
+    if count:
+        paths = ambiguous[example]
+        shown = ", ".join(paths[:5]) + (", ..." if len(paths) > 5 else "")
+        raise AmbiguousImageNameError(
+            f"{count:,} of {len(dataset):,} rows name an image that is in several folders of "
+            f"{dataset_name}, so the right picture is unknown: '{example}' matches several files "
+            f"({shown}). Use repo-relative paths in the '{column}' column, such as '{paths[0]}'."
+        )
+
+
+def _repo_image_lookup(dataset, column, first_image, dataset_name, revision, notify):
+    """{repo path or bare file name: repo path} when the column names files of the Hub repo, else None."""
+    if (
+        not isinstance(first_image, str)
+        or first_image.startswith(("http://", "https://"))
+        or is_network_share(first_image)
+        or os.path.exists(first_image)
+        or not dataset_name
+    ):
+        return None
+    try:
+        from huggingface_hub import HfApi
+
+        notify("Resolving image filenames from HF repo...")
+        logger.info(
+            f"🔍 Image column contains bare filenames (e.g. '{first_image}') — building repo lookup..."
+        )
+        repo_files = HfApi().list_repo_files(dataset_name, repo_type = "dataset", revision = revision)
+    except Exception as e:
+        logger.info(f"⚠️ Failed to build HF repo image lookup: {e}")
+        return None
+
+    images = [f for f in repo_files if f.lower().endswith(_IMAGE_EXTS)]
+    matches = {}
+    for f in images:
+        matches.setdefault(os.path.basename(f), []).append(f)
+    # An exact repo path means only itself.
+    matches.update((f, [f]) for f in images)
+    _refuse_ambiguous_names(matches, dataset, column, dataset_name)
+
+    lookup = {name: paths[0] for name, paths in matches.items()}
+    if first_image in lookup:
+        logger.info(
+            f"✅ Matched {len(images)} image files in repo (e.g. '{first_image}' → '{lookup[first_image]}')"
+        )
+    else:
+        logger.info(
+            f"⚠️ Built lookup with {len(images)} images but '{first_image}' not found; unmatched filenames use local paths"
+        )
+    return lookup
+
+
 def convert_to_vlm_format(
     dataset,
     instruction = None,
@@ -683,46 +827,9 @@ def convert_to_vlm_format(
         dataset = dataset.select(with_text)
         total = len(with_text)
 
-    _image_lookup = None
-    _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
-    if (
-        not has_urls
-        and isinstance(first_image, str)
-        and not is_network_share(first_image)
-        and not os.path.exists(first_image)
-        and dataset_name
-    ):
-        try:
-            from huggingface_hub import HfApi
-
-            _notify("Resolving image filenames from HF repo...")
-            logger.info(
-                f"🔍 Image column contains bare filenames (e.g. '{first_image}') — building repo lookup..."
-            )
-            repo_files = HfApi().list_repo_files(
-                dataset_name, repo_type = "dataset", revision = dataset_revision
-            )
-            _image_lookup = {
-                os.path.basename(f): f
-                for f in repo_files
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS)
-            }
-            # Also key by the full relative path, e.g. "images/0001.jpg", as the ShareGPT converter does.
-            for f in repo_files:
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS):
-                    _image_lookup[f] = f
-            if first_image in _image_lookup:
-                logger.info(
-                    f"✅ Matched {len(_image_lookup)} image files in repo (e.g. '{first_image}' → '{_image_lookup[first_image]}')"
-                )
-            else:
-                logger.info(
-                    f"⚠️ Built lookup with {len(_image_lookup)} images but '{first_image}' not found — falling back to local open"
-                )
-                _image_lookup = None
-        except Exception as e:
-            logger.info(f"⚠️ Failed to build HF repo image lookup: {e}")
-            _image_lookup = None
+    _image_lookup = _repo_image_lookup(
+        dataset, image_column, first_image, dataset_name, dataset_revision, _notify
+    )
 
     # URL probe: 200 parallel samples to estimate speed and failure rate.
     PROBE_SIZE = 200
@@ -814,6 +921,7 @@ def convert_to_vlm_format(
     logger.info(f"🔄 Converting {total} samples to VLM format...")
     converted_list = []
     failed_count = 0
+    first_failure = ""
 
     if has_urls:
         import time
@@ -870,7 +978,7 @@ def convert_to_vlm_format(
         )
 
         def _record(row, future = None):
-            nonlocal failed_count
+            nonlocal failed_count, first_failure
             index, sample = row
             try:
                 fetched = future.result() if future is not None else None
@@ -878,6 +986,7 @@ def convert_to_vlm_format(
             except Exception as e:
                 failed_count += 1
                 if failed_count == 1:
+                    first_failure = f" First failure: {e}"
                     logger.info(f"First VLM conversion failure: {type(e).__name__}: {e}")
             pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -951,6 +1060,7 @@ def convert_to_vlm_format(
                 f"All {total} samples failed during VLM conversion — no usable images found. "
                 "This dataset may contain only image URLs that are no longer accessible."
             )
+            + first_failure
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")
@@ -1271,7 +1381,6 @@ def convert_sharegpt_with_images_to_vlm_format(
     from utils.account_context import current_account
 
     account = current_account()
-    _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
     _ROLE_MAP = {
         "human": "user",
         "user": "user",
@@ -1295,44 +1404,9 @@ def convert_sharegpt_with_images_to_vlm_format(
             first_image = image_data
             break
 
-    _image_lookup = None
-    if (
-        isinstance(first_image, str)
-        and not first_image.startswith(("http://", "https://"))
-        and not is_network_share(first_image)
-        and not os.path.exists(first_image)
-        and dataset_name
-    ):
-        try:
-            from huggingface_hub import HfApi
-
-            _notify("Resolving image filenames from HF repo...")
-            logger.info(
-                f"🔍 Image column contains bare filenames (e.g. '{first_image}') — building repo lookup..."
-            )
-            repo_files = HfApi().list_repo_files(
-                dataset_name, repo_type = "dataset", revision = dataset_revision
-            )
-            _image_lookup = {
-                os.path.basename(f): f
-                for f in repo_files
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS)
-            }
-            # Also key by the full relative path, e.g. "sam/images/sa_545504.jpg".
-            for f in repo_files:
-                if any(f.lower().endswith(ext) for ext in _IMAGE_EXTS):
-                    _image_lookup[f] = f
-            if first_image in _image_lookup:
-                logger.info(
-                    f"✅ Matched {len(_image_lookup)} image files in repo (e.g. '{first_image}' → '{_image_lookup[first_image]}')"
-                )
-            else:
-                logger.info(
-                    f"⚠️ Built lookup with {len(_image_lookup)} images but '{first_image}' not found; unmatched filenames use local paths"
-                )
-        except Exception as e:
-            logger.info(f"⚠️ Failed to build HF repo image lookup: {e}")
-            _image_lookup = None
+    _image_lookup = _repo_image_lookup(
+        dataset, image_column, first_image, dataset_name, dataset_revision, _notify
+    )
 
     def _resolve_image(image_data):
         """Resolve image data to a PIL Image."""
@@ -1413,9 +1487,10 @@ def convert_sharegpt_with_images_to_vlm_format(
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = []
     failed_count = 0
+    first_failure = ""
 
     def _record(sample, future):
-        nonlocal failed_count
+        nonlocal failed_count, first_failure
         try:
             converted_list.append(
                 future.result() if future is not None else _convert_single_sample(sample)
@@ -1423,6 +1498,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
+                first_failure = f" First failure: {e}"
                 logger.info(f"⚠️ First conversion failure: {type(e).__name__}: {e}")
         pbar.set_postfix(ok = len(converted_list), failed = failed_count, refresh = False)
 
@@ -1456,7 +1532,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     if len(converted_list) == 0:
         raise ValueError(
             f"All {total} samples failed during ShareGPT+image conversion — "
-            "no usable samples found."
+            f"no usable samples found.{first_failure}"
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")

@@ -200,6 +200,60 @@ def test_rounded_optimizer_keeps_auto_adapters_bf16():
     assert auto.dtype == torch.bfloat16
 
 
+def _own_optimizer(file, name):
+    import importlib.util
+
+    path = ROOT / "unsloth" / "optimizers" / file
+    spec = importlib.util.spec_from_file_location("_test_auto_bf16_own", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return getattr(module, name)
+
+
+@pytest.mark.parametrize(
+    "file, name, bits",
+    (
+        ("adamw_4bit.py", "AdamW4bitFromTrainer", 4),
+        ("adamw_4bit.py", "AdamW4bitFromTrainer", 8),
+        ("adamw_4bit.py", "AdamW4bitFromTrainer", 32),
+        ("bf16_adamw.py", "AdamWBF16", 32),
+    ),
+)
+def test_optimizers_that_round_themselves_keep_auto_adapters_bf16(monkeypatch, file, name, bits):
+    import torch
+
+    monkeypatch.delenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", raising = False)
+    sr = _sr_module()
+    rounded_itself = file == "bf16_adamw.py"  # takes bfloat16 weights only (prepare_bf16_training)
+    dtype = torch.bfloat16 if rounded_itself else torch.float32
+    p = torch.nn.Parameter(torch.ones((4, 4) if bits == 32 else (64, 64), dtype = dtype))
+    p._unsloth_auto_bf16_lora = True
+    optimizer = _own_optimizer(file, name)([p], lr = 1e-3, weight_decay = 0.0)
+    if bits == 8:
+        monkeypatch.setattr(optimizer, "_bits", lambda *args, **kwargs: 8)
+    assert _trainer_setup(sr, optimizer) == 0
+    assert p.dtype == torch.bfloat16
+    assert not hasattr(p, "_unsloth_auto_fp32")
+    # Each step is a quarter of the spacing below 1.0: round to nearest would never move the weight.
+    for _ in range(12):
+        p.grad = torch.ones_like(p)
+        optimizer.step()
+    state = {4: "m_codes", 8: "state1", 32: "exp_avg"}[bits]
+    assert state in optimizer.state[p]
+    assert float(p.detach().float().mean()) == pytest.approx(1 - 12e-3, abs = 3e-3)
+
+
+def test_rounding_off_restores_auto_adapters_of_adamw_4bit(monkeypatch):
+    import torch
+
+    monkeypatch.setenv("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "0")
+    auto = _tagged(torch.float32)
+    before = auto.detach().clone()
+    optimizer = _own_optimizer("adamw_4bit.py", "AdamW4bitFromTrainer")([auto], lr = 1e-3)
+    assert _trainer_setup(_sr_module(), optimizer) == 1
+    assert auto.dtype == torch.float32 and torch.equal(auto.detach(), before)
+
+
 def test_auto_choice_needs_the_rounding_and_tags_what_it_casts():
     body = SOURCE[SOURCE.index("def _auto_lora_dtype(model):") :]
     body = body[: body.index("\ndef ")]

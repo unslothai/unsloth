@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 const ADAPTER = readFileSync(
   new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),

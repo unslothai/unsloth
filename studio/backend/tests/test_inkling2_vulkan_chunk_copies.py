@@ -22,6 +22,8 @@ from core.inference.llama_cpp import (  # noqa: E402
 )
 from test_inkling2_banded_quant_kv import _inkling2_mini  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("inkling2_vulkan_chunk_copies")
+
 MIB = 1 << 20
 VULKAN_B13171 = _Inkling2BandedSupport("vulkan", False, False, True, True, True)
 
@@ -184,7 +186,7 @@ def test_replay_inkling_keeps_1m_at_ub_512(replay, group):
     argv = row["argv"]
     assert argv, row.get("error")
     assert _flag(argv, "-c") == "1048576"
-    assert _flag(argv, "--parallel") == "4"
+    assert _flag(argv, "--parallel") == "2"
     assert "--kv-unified" in argv
     assert _flag(argv, "--ubatch-size") is None, argv
     assert _flag(argv, "--spec-type") == "draft-dspark"

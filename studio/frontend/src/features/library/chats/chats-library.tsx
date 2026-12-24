@@ -21,7 +21,6 @@ import {
 import {
   exportConversationByFormat,
   DeleteChatFilesSwitch,
-  EditProjectDialog,
   NewProjectDialog,
   type ProjectRecord,
   SectionNameDialog,
@@ -37,6 +36,7 @@ import {
   normalizeSectionName,
   notifyChatHistoryUpdated,
   rangeBetween,
+  newChatsStartTemporary,
   regenerateChatTitleWithToast,
   removeCustomSectionWithUndo,
   renameChatItem,
@@ -53,6 +53,7 @@ import {
   useSidebarOrganizationStore,
   useFileProjectInSection,
 } from "@/features/chat";
+import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { useTimeZone } from "@/lib/time-format";
 import { MessageCircleIcon, StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
@@ -334,7 +335,6 @@ export function ChatsLibrary({
   }, []);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
   const [renaming, setRenaming] = useState<SidebarItem | null>(null);
-  const [editing, setEditing] = useState<ProjectRecord | null>(null);
   const [creatingProject, setCreatingProject] = useState(false);
   const [newProjectSection, setNewProjectSection] = useState<string | null>(null);
   const newProjectInSection = (sectionId: string) => {
@@ -621,7 +621,7 @@ export function ChatsLibrary({
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
-    runtime.setIncognito(false);
+    runtime.setIncognito(!id && newChatsStartTemporary());
     void navigate({
       to: "/chat",
       search: id ? { project: id } : { new: crypto.randomUUID() },
@@ -920,7 +920,7 @@ export function ChatsLibrary({
         `section-${entry.name}`,
       ),
     newChatIn,
-    editProject: setEditing,
+    editProject: (project) => openProjectSettings(project.id),
     togglePinProject,
     projectChatCounts,
     sectionChatCounts,
@@ -1242,7 +1242,7 @@ export function ChatsLibrary({
   }
 
   const sectionPills = (
-    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5">
+    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5 max-md:-mx-4 max-md:flex-nowrap max-md:gap-x-6 max-md:overflow-x-auto max-md:px-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!">
       {CHATS_SECTIONS.map((entry) => {
         const active = openSectionId ? entry === "sections" : entry === section;
         return (
@@ -1252,7 +1252,7 @@ export function ChatsLibrary({
             aria-current={active ? "page" : undefined}
             onClick={() => go(entry === "all" ? {} : { chatView: entry })}
             className={cn(
-              "flex h-8 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "flex h-8 shrink-0 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               active && "font-medium text-foreground",
             )}
           >
@@ -1443,7 +1443,7 @@ export function ChatsLibrary({
       {embedded ? (
         embedded.render(favoriteEntries())
       ) : (
-        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] px-6 pb-24 pt-8 font-heading sm:px-10">
+        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
           <LibraryHeader
             title={title}
             controls={
@@ -1467,11 +1467,11 @@ export function ChatsLibrary({
             }
             tabs={tabs ?? null}
           />
-          <div className="flex flex-col gap-5 pl-3 font-sans">
+          <div className="flex flex-col gap-5 pl-3 max-md:pl-0 font-sans">
             {sectionPills}
             {sectionHeader && <div className="mt-3">{sectionHeader}</div>}
           </div>
-          <div className="pl-3 font-sans">
+          <div className="pl-3 max-md:pl-0 font-sans">
             {section === "all"
               ? renderAll()
               : section === "projects"
@@ -1616,14 +1616,6 @@ export function ChatsLibrary({
           }
         }}
         onOpenChange={(open) => !open && setRenaming(null)}
-      />
-      <EditProjectDialog
-        project={editing}
-        onOpenChange={(open) => !open && setEditing(null)}
-        onDelete={(project) => {
-          setEditing(null);
-          actions.deleteProject(project);
-        }}
       />
       <NewProjectDialog
         open={creatingProject}

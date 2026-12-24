@@ -781,7 +781,13 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             # No auto_prequant_when_resident: Auto keeps bf16 where the DiT stays resident. Re-gate 2026-11-24 (RTX PRO
             # 6000, Studio defaults, 8 clips): INT8 weights 0.213 mean / 0.376 max LPIPS vs bf16 (bf16 A/A 0.000), CI
             # upper 0.289 against the 0.05 video bar, for 1.22x. INT8 stays where bf16 does not fit and on request.
-            untiled_vae = UntiledVae(bytes_per_latent_pixel = 2.5 * 2**20, output_scale = (16, 4)),
+            # 1280x704x121 on an RTX 5060 Ti: 8221 MiB in use, 11630 MiB reserved at an estimate of 10047 MiB
+            untiled_vae = UntiledVae(
+                bytes_per_latent_pixel = 2.5 * 2**20,
+                output_scale = (16, 4),
+                measured_margin = (1.16, 512),
+                measured_up_to = (31, 44 * 80),
+            ),
             preview_factors = "wan22_5b",
             auto_static_skip = (
                 ("wan-ai/wan2.2-ti2v-5b-diffusers", (("default", 2), ("max", 3), ("steps", 50))),

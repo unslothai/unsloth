@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import gc
 import pickle
 import threading
 import time
 import types
+import weakref
 
 import pytest
 
@@ -694,6 +696,231 @@ def test_everyone_stopping_stops_the_denoise(monkeypatch, saved):
     assert backend._gen.get("error") == VIDEO_CANCELLED_MSG
 
 
+class _DecodeCalls:
+    """Counts the VAE decoder calls and runs ``then`` after the first one."""
+
+    def __init__(self, backend, then):
+        self.count = 0
+        self.decoder = backend._state.pipe.vae.decoder
+        self.then = then
+
+    def __enter__(self):
+        def done(*_):
+            self.count += 1
+            if self.count == 1:
+                self.then()
+
+        self.handle = self.decoder.register_forward_hook(done)
+        return self
+
+    def __exit__(self, *_exc):
+        self.handle.remove()
+
+
+_FIVE_LATENT_FRAMES = dict(_SHAPE, num_frames = 17, width = 64, height = 64)
+
+
+@pytest.mark.parametrize("enabled, tiled", [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize(
+    "family", ["Wan-AI/Wan2.2-TI2V-5B-Diffusers", "Wan-AI/Wan2.1-T2V-1.3B-Diffusers"]
+)
+def test_a_stop_during_the_wan_decode_skips_its_remaining_calls(
+    monkeypatch, enabled, tiled, family
+):
+    monkeypatch.setenv("UNSLOTH_VIDEO_STOP", "1" if enabled else "0")
+    backend = _backend(monkeypatch, family = family)
+    vae = backend._state.pipe.vae
+    if tiled:
+        from core.inference.diffusion_vae_fused import install_wan_tile_batch
+        vae.enable_tiling(
+            tile_sample_min_height = 48,
+            tile_sample_min_width = 48,
+            tile_sample_stride_height = 32,
+            tile_sample_stride_width = 32,
+        )
+        if not install_wan_tile_batch(vae):
+            pytest.skip("unrecognised diffusers tile loop")
+    args = dict(_FIVE_LATENT_FRAMES, prompt = "a fox", seed = 17)
+    whole = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    hooks = tuple(vae.decoder._forward_pre_hooks)
+    with _DecodeCalls(backend, backend.cancel_generate) as calls:
+        with pytest.raises(RuntimeError) as error:
+            backend.generate(**args)
+    assert str(error.value) == VIDEO_CANCELLED_MSG
+    assert calls.count == (1 if enabled else 5)
+    # The Stop is not a failure of the batched tiles, and leaves no feature cache or hook behind.
+    assert not getattr(vae, "_unsloth_vae_fused_failed", False)
+    assert all(value is None for value in vae._feat_map)
+    assert tuple(vae.decoder._forward_pre_hooks) == hooks
+    again = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    assert (again == whole).all()
+
+
+def test_a_compiled_wan_decode_gets_no_hook(monkeypatch):
+    backend = _backend(monkeypatch)
+    state = backend._state
+    decoder = state.pipe.vae.decoder
+    before = len(decoder._forward_pre_hooks)
+    for value, added in ((None, 1), (True, 0)):
+        state.pipe.vae._unsloth_compiled_decode = value
+        with video_module._video_stop(state.pipe, state.family, lambda: None):
+            assert len(decoder._forward_pre_hooks) == before + added
+
+
+def _lend_a_second_card(
+    monkeypatch,
+    pipe,
+    split = True,
+):
+    """Both halves of the split decode run on the CPU, on the two threads they have on two cards."""
+    import torch
+    from core.inference import video_vae_multigpu as vm
+
+    pipe.vae.enable_tiling(
+        tile_sample_min_height = 48,
+        tile_sample_min_width = 48,
+        tile_sample_stride_height = 32,
+        tile_sample_stride_width = 32,
+    )
+    assert vm.install(pipe, 1)
+    if split:
+        cpu = torch.device("cpu")
+        monkeypatch.setattr(
+            vm, "_try_split", lambda vae, z, *_: (vm.split_tiled_decode(vae, z, cpu), "split")
+        )
+    return vm
+
+
+class _TwoCardCalls:
+    """Counts the decoder calls of each card. Both finish one, ``then`` runs on ``where``, and both go on."""
+
+    def __init__(self, monkeypatch, decoder, then, where, cards):
+        self.count = dict.fromkeys(cards, 0)
+        self.together = threading.Barrier(len(cards), timeout = 60)
+        forward = type(decoder).forward
+
+        def counted(module, *args, **kwargs):
+            out = forward(module, *args, **kwargs)
+            card = "partner" if threading.current_thread().name == "unsloth-vae-split" else "load"
+            self.count[card] += 1
+            if self.count[card] == 1:
+                if card == where:
+                    then()
+                self.together.wait()
+            return out
+
+        monkeypatch.setattr(type(decoder), "forward", counted)
+
+
+@pytest.mark.parametrize(
+    "where, split, tiled, all_calls",
+    [
+        ("load", True, True, {"load": 10, "partner": 10}),
+        ("partner", True, True, {"load": 10, "partner": 10}),
+        ("load", False, True, {"load": 20}),
+        ("load", False, False, {"load": 5}),
+    ],
+    ids = ["split-load-card", "split-partner-card", "one-card", "untiled"],
+)
+@pytest.mark.parametrize("enabled", [True, False])
+def test_a_stop_during_a_wan_decode_with_a_lent_card(
+    monkeypatch, enabled, where, split, tiled, all_calls
+):
+    monkeypatch.setenv("UNSLOTH_VIDEO_STOP", "1" if enabled else "0")
+    backend = _backend(monkeypatch)
+    pipe = backend._state.pipe
+    vae = pipe.vae
+    vm = _lend_a_second_card(monkeypatch, pipe, split)
+    vae.use_tiling = tiled
+    args = dict(_FIVE_LATENT_FRAMES, prompt = "a fox", seed = 17)
+    whole = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    hooks, before = tuple(vae.decoder._forward_pre_hooks), vm.stats(pipe)
+    with monkeypatch.context() as patched:
+        calls = _TwoCardCalls(patched, vae.decoder, backend.cancel_generate, where, all_calls)
+        with pytest.raises(RuntimeError) as error:
+            backend.generate(**args)
+    assert str(error.value) == VIDEO_CANCELLED_MSG
+    assert calls.count == (dict.fromkeys(all_calls, 1) if enabled else all_calls)
+    if split and enabled:
+        assert vm.stats(pipe) == before  # neither a finished split nor a one-card retry
+    # Nothing is left of the stopped decode: no thread, feature cache, hook or cancel check.
+    assert not [t for t in threading.enumerate() if t.name == "unsloth-vae-split"]
+    assert all(value is None for value in vae._feat_map)
+    assert tuple(vae.decoder._forward_pre_hooks) == hooks
+    assert getattr(vae, vm._ATTR).get("check_cancel") is None
+    again = pickle.loads(backend.generate(**args)["mp4_bytes"])
+    assert (again == whole).all()
+
+
+@pytest.mark.parametrize("stopped", [("lead",), ("lead", "ride")])
+def test_a_stop_during_a_batched_split_decode_spares_the_other_clip(monkeypatch, saved, stopped):
+    backend = _backend(monkeypatch)
+    pipe = backend._state.pipe
+    account = video_module.current_account_id()
+    _lend_a_second_card(monkeypatch, pipe)
+
+    def render(then):
+        saved.clear()
+        with monkeypatch.context() as patched:
+            calls = _TwoCardCalls(
+                patched, pipe.vae.decoder, then, "load", {"load": 0, "partner": 0}
+            )
+            for prompt, seed, video_id, extra in (
+                ("a cat", 1, "lead", {"batch_open": True}),
+                ("a dog", 2, "ride", {"join": True}),
+            ):
+                backend.begin_generate(
+                    prompt = prompt, seed = seed, video_id = video_id, **_FIVE_LATENT_FRAMES, **extra
+                )
+            assert backend.seal_batch() == 2
+            _wait_idle(backend)
+        return calls.count
+
+    def stop():
+        for video_id in stopped:
+            assert backend.cancel_generate(expected_video_id = video_id, expected_account = account)
+
+    full = render(lambda: None)
+    whole = {video_id: _frames(saved, video_id) for video_id in saved}
+    assert full["load"] == full["partner"] > 1 and set(whole) == {"lead", "ride"}
+    assert render(stop) == ({"load": 1, "partner": 1} if len(stopped) == 2 else full)
+    assert set(saved) == set(whole) - set(stopped)
+    for video_id in saved:
+        assert (_frames(saved, video_id) == whole[video_id]).all()
+
+
+@pytest.mark.parametrize("stopped", [("lead",), ("ride",), ("lead", "ride")])
+def test_a_stop_during_a_batched_decode_spares_the_other_clip(monkeypatch, saved, stopped):
+    backend = _backend(monkeypatch)
+    account = video_module.current_account_id()
+
+    def render(then):
+        saved.clear()
+        with _DecodeCalls(backend, then) as calls:
+            for prompt, seed, video_id, extra in (
+                ("a cat", 1, "lead", {"batch_open": True}),
+                ("a dog", 2, "ride", {"join": True}),
+            ):
+                backend.begin_generate(
+                    prompt = prompt, seed = seed, video_id = video_id, **_FIVE_LATENT_FRAMES, **extra
+                )
+            assert backend.seal_batch() == 2
+            _wait_idle(backend)
+        return calls.count
+
+    def stop():
+        for video_id in stopped:
+            assert backend.cancel_generate(expected_video_id = video_id, expected_account = account)
+
+    assert render(lambda: None) == 10
+    whole = {video_id: _frames(saved, video_id) for video_id in saved}
+    # Both clips decode while either is still wanted.
+    assert render(stop) == (1 if len(stopped) == 2 else 10)
+    assert set(saved) == set(whole) - set(stopped)
+    for video_id in saved:
+        assert (_frames(saved, video_id) == whole[video_id]).all()
+
+
 # ---- who may join ---------------------------------------------------------------------------------
 
 
@@ -824,9 +1051,14 @@ def test_a_job_whose_rider_stopped_before_the_seal_keeps_its_slot_and_records_th
     backend = _backend(monkeypatch)
     encodes, handoffs = _watch_encodes(backend, monkeypatch)
     recorded: list = []
-    monkeypatch.setattr(
-        video_gallery, "record_job_outcome", lambda video_id, **kw: recorded.append((video_id, kw))
-    )
+    persisted = threading.Event()
+
+    def record(video_id, **kw):
+        recorded.append((video_id, kw))
+        if video_id == "ride":
+            persisted.set()
+
+    monkeypatch.setattr(video_gallery, "record_job_outcome", record)
     account = video_module.current_account_id()
     backend.begin_generate(prompt = "a cat", seed = 1, video_id = "lead", batch_open = True, **_SHAPE)
     backend.begin_generate(prompt = "a dog", seed = 2, video_id = "ride", join = True, **_SHAPE)
@@ -837,6 +1069,8 @@ def test_a_job_whose_rider_stopped_before_the_seal_keeps_its_slot_and_records_th
     # The leader renders alone and encodes after the lock, but the job keeps its slot, so its end
     # settles and persists the stopped rider.
     assert handoffs == [] and encodes == [{"locked": False, "slot_busy": True, "tail": False}]
+    # The worker marks the job idle before recording stopped riders outside the lock.
+    assert persisted.wait(10)
     assert [video_id for video_id, kw in recorded if kw.get("error") == VIDEO_CANCELLED_MSG] == [
         "ride"
     ]
@@ -1604,3 +1838,46 @@ def test_batch_mates_key_on_the_frames_and_fps_the_clip_renders(
         entries.append(entry)
     head, mate = entries[::-1] if reverse else entries
     assert routes._batch_mates(head, [head, mate]) == ([mate] if together else [])
+
+
+@pytest.mark.parametrize("step", [1, 3])
+def test_unload_during_a_clip_frees_both_wan_experts(monkeypatch, step):
+    """The stopped job writes its outcome to disk while its error still holds the render's frames."""
+    backend = _backend(monkeypatch, two_experts = True, family = "Wan-AI/Wan2.2-T2V-A14B-Diffusers")
+    torn_down = threading.Event()
+    monkeypatch.setattr(video_gallery, "record_job_outcome", lambda *_a, **_k: torn_down.wait(60))
+    in_step, go_on, steps = threading.Event(), threading.Event(), []
+
+    def at_a_step(_module, _args):
+        steps.append(1)
+        if len(steps) == step:
+            in_step.set()
+            assert go_on.wait(60)
+
+    pipe = backend._state.pipe
+    held = {}
+    for name in ("transformer", "transformer_2", "vae", "text_encoder"):
+        held[name] = weakref.ref(next(getattr(pipe, name).parameters()))
+    for name in ("transformer", "transformer_2"):
+        getattr(pipe, name).register_forward_pre_hook(at_a_step)
+    del pipe
+    gc.collect()
+    gc.disable()
+    try:
+        clip = dict(width = 32, height = 32, num_frames = 5, steps = 4, guidance = 1.0, seed = 1)
+        backend.begin_generate(prompt = "a boat", video_id = "clip", **clip)
+        assert in_step.wait(60)
+        unload = threading.Thread(target = backend.unload)
+        unload.start()
+        while not backend._active_generate_cancel.is_set():
+            time.sleep(0.001)
+        go_on.set()
+        unload.join(60)
+        assert not unload.is_alive()
+        torn_down.set()
+        _wait_idle(backend)
+        assert [name for name, ref in held.items() if ref() is not None] == []
+    finally:
+        go_on.set()
+        torn_down.set()
+        gc.enable()

@@ -272,6 +272,7 @@ def _build_namespace(
         "zipped_inputs": rows,
         "logits_to_keep": _LOGITS_TO_KEEP,
         "max_left_pad": _MAX_LEFT_PAD,
+        "_sampling_support": None,
         "multiplier": _MULTIPLIER,
         "logit_scale_multiply": logit_scale_multiply,
         "logit_scale_divide": logit_scale_divide,
