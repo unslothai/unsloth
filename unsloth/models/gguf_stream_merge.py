@@ -1144,7 +1144,6 @@ def _rounds_by_chance(
     info,
     layer,
     adapters,
-    cols,
     columns = None,
 ):
     """Whether base + LoRA is rounded on the base's own scales by chance. A base in its own type sits on the grid: round
@@ -1248,7 +1247,7 @@ def _write_rotary_tensor(
         inverse[order] = torch.arange(rows, dtype = order.dtype, device = order.device)
         del order
     base = dst.tell()
-    by_chance = _rounds_by_chance(packed, info, layer, adapters, cols)
+    by_chance = _rounds_by_chance(packed, info, layer, adapters)
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))
@@ -1321,7 +1320,7 @@ def _write_merged_tensor(
     step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
     buffer = bytearray(min(step, rows) * row_bytes)
     src.seek(info["offset"])
-    by_chance = _rounds_by_chance(packed, info, layer, adapters, cols, columns)
+    by_chance = _rounds_by_chance(packed, info, layer, adapters, columns)
     with _float32_math(device):
         for start in range(0, rows, step):
             part = slice(start, min(start + step, rows))

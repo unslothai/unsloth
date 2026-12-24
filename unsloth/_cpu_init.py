@@ -422,6 +422,9 @@ def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_metho
     finally:
         if os.path.exists(partial):
             os.remove(partial)
+    note = _import_without_triton("save")._stream_merge_note(model, plan)
+    if note:
+        print(note)
     return [output]
 
 

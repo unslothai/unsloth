@@ -136,7 +136,7 @@ def _peft_rounding_keeps_lora(layer, weight, adapters, safe_merge):
 
 def _bnb_merge(layer, merge_weight, adapters):
     """Whether `layer`'s bitsandbytes base took the plain LoRA of `adapters`. `merge_weight(base, delta_rows,
-    key)` returns the merged packed weight, or None for a base it does not know."""
+    key)` returns the merged packed weight, or None where PEFT has to merge."""
     from .gguf_stream_merge import _float32_math, _lora_delta
     from .lora_rounding import keep_lora_enabled
 
@@ -206,6 +206,8 @@ def _merge_int8(base, delta_rows, key):
     if scale is None or weight.dtype != torch.int8 or weight.dim() != 2:
         return None
     merged = merge_bnb_8bit(weight.data, scale, delta_rows, key)
+    if merged is None:
+        return None
     # As a new Int8Params: the next forward takes both from the weight.
     state.reset_grads()
     weight.CB, weight.SCB = merged, scale

@@ -6409,17 +6409,7 @@ def _stream_merged_gguf_export(
     except Exception as e:
         print(f"Warning: Could not create Ollama modelfile: {e}")
     print(f"Unsloth: Saved {output}")
-    from unsloth.models.lora_rounding import keep_lora_enabled
-
-    note = None
-    if added is None and not keep_lora_enabled():
-        note = _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
-    elif added is None and any(info["type"] in (2, 3, 10, 11, 12) for info, *_ in plan["targets"]):
-        note = (
-            "Unsloth: the LoRA is now part of 4-bit or smaller weights, which keeps most of its effect. For all of it, "
-            'export the adapter with save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your '
-            "original GGUF and --lora <that file>."
-        )
+    note = _stream_merge_note(model, plan)
     if note:
         print(note)
     return {
@@ -6431,6 +6421,22 @@ def _stream_merged_gguf_export(
         "is_vlm": False,
         "fix_bos_token": fix_bos_token,
     }
+
+
+def _stream_merge_note(model, plan):
+    from unsloth.models.lora_rounding import keep_lora_enabled
+
+    if plan["added_bytes"] is not None:
+        return None
+    if not keep_lora_enabled():
+        return _packed_gguf_requant_note(model, [plan["method"]], same_types = True)
+    if not any(info["type"] in (2, 3, 10, 11, 12) for info, *_ in plan["targets"]):
+        return None
+    return (
+        "Unsloth: the LoRA is now part of 4-bit or smaller weights, which keeps most of its effect. For all of it, "
+        'export the adapter with save_pretrained_gguf(..., save_method = "lora") and run llama.cpp with your '
+        "original GGUF and --lora <that file>."
+    )
 
 
 def _remove_if_exists(path):

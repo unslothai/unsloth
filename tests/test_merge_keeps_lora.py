@@ -97,9 +97,30 @@ def test_a_large_lora_is_rounded_to_nearest():
     codes = torch.randint(-127, 128, (64, 1024), generator = torch.Generator().manual_seed(5))
     codes, scale = codes.to(torch.int8), torch.full((64,), 0.1)
     delta = _update(64, 1024, 0.05 * (codes.float() * 0.1 / 127).norm())
-    merged = lora_rounding.merge_bnb_8bit(codes, scale, lambda start, stop: delta[start:stop], "a")
-    want = torch.floor(codes + delta / (0.1 / 127) + 0.5).clamp(-127, 127)
-    assert (merged - want).abs().max() <= 1 and (merged != want).float().mean() < 1e-3
+    assert (
+        lora_rounding.merge_bnb_8bit(codes, scale, lambda start, stop: delta[start:stop], "a")
+        is None
+    )
+
+
+@pytest.mark.parametrize("ggml_type", [2, 8, 12, 13, 14])
+def test_a_block_of_zeros_takes_the_lora(ggml_type):
+    weight = torch.randn(96, 1024, generator = torch.Generator().manual_seed(1)) * 0.02
+    weight[:, :256] = 0
+    packed = gguf_requant.quantize_rows(weight, ggml_type)
+    base = dequantize_gguf(packed, ggml_type, (96, 1024))
+    delta = _update(96, 1024, 0.01 * base.norm())
+    merged = lora_rounding.merge_gguf_rows(packed, ggml_type, delta, "a")
+    merged = dequantize_gguf(merged, ggml_type, (96, 1024))
+    assert 0.9 < _share(merged[:, :256], base[:, :256], delta[:, :256]) < 1.1
+
+
+@pytest.mark.parametrize(
+    "ggml_type", sorted(gguf_requant.REQUANT_TYPES.keys() & lora_rounding.GGUF_CODE_TYPES.keys())
+)
+def test_an_untrained_layer_is_not_quantized_again(ggml_type):
+    packed = _blocks(ggml_type, 96, 1024)
+    assert not lora_rounding.nearest_keeps_gguf(packed, ggml_type, torch.zeros(96, 1024))
 
 
 def test_int8_rows_keep_a_small_lora():
@@ -189,6 +210,18 @@ def test_merge_and_unload_keeps_the_lora_on_a_bnb_base(monkeypatch, kind, adapte
         torch.testing.assert_close(merged(want).float(), x @ _dense(merged).T, atol = 2e-2, rtol = 2e-2)
     assert shares["nearest"] < 0.6
     assert 0.9 < shares["auto"] < 1.1
+
+
+@pytest.mark.parametrize("kind", ["nf4", "nf4_double", pytest.param("int8", marks = needs_cuda)])
+def test_a_lora_beyond_the_old_scales_is_not_clipped(monkeypatch, kind):
+    results = []
+    for mode in ("nearest", "auto"):
+        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
+        torch.manual_seed(3)
+        model, base, delta = _wrapped(kind, 1.0)
+        results.append(_dense(model.merge_and_unload().q_proj))
+    assert torch.equal(*results)
+    assert _share(results[1], base, delta) > 0.98
 
 
 def test_merge_adapter_can_still_be_undone(monkeypatch):

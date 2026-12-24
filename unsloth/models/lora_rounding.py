@@ -60,7 +60,8 @@ _NEAREST_KEEPS = 0.98
 def _nearest_keeps(step, delta):
     """Whether round to nearest keeps `delta` on weights that sit on a grid of even steps."""
     kept = step * torch.round(delta / step.masked_fill(step == 0, math.inf))
-    return bool((kept * delta).sum() >= _NEAREST_KEEPS * delta.square().sum())
+    total = delta.square().sum()
+    return bool((total > 0) & ((kept * delta).sum() >= _NEAREST_KEEPS * total))
 
 
 def nearest_keeps_gguf(packed, ggml_type, delta):
@@ -143,6 +144,21 @@ def _round_uneven(codes, base, delta, values, scale, chance):
     return torch.where((delta != 0) & (scale > 0), below + up, codes)
 
 
+def _nf4_nearest_is_better(base, delta, values, scale, block):
+    """Whether NF4 with new block scales keeps `delta`, or more of it than codes held inside the old scales can."""
+    want = base + delta
+    blocks = torch.nn.functional.pad(want.reshape(-1), (0, -want.numel() % block)).view(-1, block)
+    fresh = blocks.abs().amax(dim = 1, keepdim = True)
+    nearest = torch.bucketize(
+        blocks / fresh.masked_fill(fresh == 0, 1.0), (values[1:] + values[:-1]) / 2
+    )
+    nearest = (values[nearest] * fresh).reshape(-1)[: want.numel()].view_as(want)
+    total = delta.square().sum()
+    nearest = ((nearest - base) * delta).sum()
+    held = ((want.clamp(-scale, scale) - base) * delta).sum()
+    return bool((total > 0) & ((nearest >= _NEAREST_KEEPS * total) | (nearest > held)))
+
+
 def _bnb_absmax(state):
     if not getattr(state, "nested", False):
         return state.absmax.reshape(-1).float()
@@ -163,7 +179,8 @@ def merge_bnb_4bit(
     shape = None,
 ):
     """Packed NF4 bytes of a bitsandbytes weight plus a LoRA, on the block scales it already has. `delta_rows(start,
-    stop)` gives float32 rows of the update; `shape`: rows and columns, when the weight is not a matrix."""
+    stop)` gives float32 rows of the update; `shape`: rows and columns, when the weight is not a matrix. None where the
+    sum is better quantized again: the first rows stand for the whole tensor."""
     rows, cols = shape or state.shape
     absmax, block = _bnb_absmax(state), state.blocksize
     values = torch.tensor(NF4_VALUES, dtype = torch.float32, device = weight.device)
@@ -181,8 +198,11 @@ def merge_bnb_4bit(
         index = torch.arange(first, last, device = weight.device) // block
         scale = absmax[index].reshape(stop - start, cols)
         delta = delta_rows(start, stop)
+        base = values[codes] * scale
+        if start == 0 and _nf4_nearest_is_better(base, delta, values, scale, block):
+            return None
         chance = _chance(key, start, stop - start, cols, weight.device)
-        codes = _round_uneven(codes, values[codes] * scale, delta, values, scale, chance)
+        codes = _round_uneven(codes, base, delta, values, scale, chance)
         codes = torch.cat([codes.reshape(-1).to(torch.uint8), spare]).reshape(-1, 2)
         out[first // 2 : (last + 1) // 2] = (codes[:, 0] << 4) | codes[:, 1]
     return out.view(weight.dtype).reshape(weight.shape)
@@ -197,7 +217,8 @@ def _round_steps(codes, step, change, chance):
 
 @torch.no_grad()
 def merge_bnb_8bit(weight, scb, delta_rows, key):
-    """int8 codes of a bitsandbytes 8-bit weight (row maximum `scb` at 127) plus a LoRA, on the row scales it has."""
+    """int8 codes of a bitsandbytes 8-bit weight (row maximum `scb` at 127) plus a LoRA, on the row scales it has. None for
+    a LoRA that survives round to nearest: new scales then hold it best."""
     rows, cols = weight.shape
     out = torch.empty_like(weight)
     scale = scb.to(weight.device).reshape(-1, 1).float() / 127
@@ -205,9 +226,9 @@ def merge_bnb_8bit(weight, scb, delta_rows, key):
     for start in range(0, rows, step):
         part = slice(start, min(start + step, rows))
         delta = delta_rows(part.start, part.stop)
-        if start == 0:
-            nearest = _nearest_keeps(scale[part].expand_as(delta), delta)
-        chance = 0.5 if nearest else _chance(key, part.start, *delta.shape, weight.device)
+        if start == 0 and _nearest_keeps(scale[part].expand_as(delta), delta):
+            return None
+        chance = _chance(key, part.start, *delta.shape, weight.device)
         codes = weight[part]
         out[part] = _round_steps(codes, scale[part], delta, chance).clamp_(-127, 127).to(torch.int8)
     return out
@@ -352,8 +373,8 @@ def merge_gguf_rows(
     first_row = 0,
 ):
     """`packed` GGUF rows (uint8) plus the float32 `delta`, in the same type. Blocks keep their scales, so the base stays
-    as it was; a block with a value more than a code out of reach is quantized again. `first_row`: where in the tensor
-    `key` the rows start."""
+    as it was; a block of zeros, or with a value more than a code out of reach, is quantized again. `first_row`: where
+    in the tensor `key` the rows start."""
     from ..kernels.gguf_reference import GGML_BLOCK
     from .gguf_requant import REQUANT_TYPES, quantize_rows
 
@@ -365,9 +386,15 @@ def merge_gguf_rows(
     chance = _chance(key, first_row, *shape, packed.device)
     codes = _round_steps(start, step, delta, chance)
     lowest, highest = torch.aminmax(codes)
-    if ggml_type in REQUANT_TYPES and (lowest < low - 1 or highest > high + 1):
+    again = codes.new_empty(0)
+    if ggml_type in REQUANT_TYPES and (lowest < low - 1 or highest > high + 1 or (step == 0).any()):
         codes = codes.reshape(-1, block)
-        again = ((codes < low - 1) | (codes > high + 1)).any(dim = 1).nonzero().flatten()
+        again = ((codes < low - 1) | (codes > high + 1)).any(dim = 1)
+        again |= (step == 0).reshape(-1, block).all(dim = 1) & (delta != 0).reshape(-1, block).any(
+            dim = 1
+        )
+        again = again.nonzero().flatten()
+    if again.numel():
 
         def those(x):
             return x.reshape(-1, block)[again]
