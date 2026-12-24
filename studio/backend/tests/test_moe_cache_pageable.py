@@ -382,10 +382,8 @@ def test_cuda_drops_the_cache_when_an_older_build_would_reupload_the_experts(
     assert not set(lc._MOE_CACHE_MAPPING_ENVS) & set(_cuda_cache_env)
 
 
-@pytest.mark.parametrize("fits", [False, True])
-def test_a_cache_dropped_at_launch_does_not_keep_op_offload_on_a_disk_spill(
-    tmp_path, _cuda_cache_env, monkeypatch, fits
-):
+@pytest.fixture
+def _pages_from_disk(monkeypatch):
     monkeypatch.delenv(lc._DISK_SPILL_OP_OFFLOAD_ENV, raising = False)
     monkeypatch.setitem(placement._CACHE_CAPS_ON, "flags", {"--no-op-offload": ""})
     real = placement._moe_backend
@@ -396,11 +394,28 @@ def test_a_cache_dropped_at_launch_does_not_keep_op_offload_on_a_disk_spill(
         return backend, gguf
 
     monkeypatch.setattr(placement, "_moe_backend", paging)
+
+
+@pytest.mark.parametrize("fits", [False, True])
+def test_a_cache_dropped_at_launch_does_not_keep_op_offload_on_a_disk_spill(
+    tmp_path, _cuda_cache_env, _pages_from_disk, monkeypatch, fits
+):
     _reuse_build(monkeypatch, False)
     _copy_fits(monkeypatch, fits)
     _backend, cmd = _spilled_qwen4(tmp_path)
     assert placement._has_moe_cache(cmd) is fits, cmd
     assert ("--no-op-offload" in cmd) is not fits, cmd
+
+
+def test_a_cache_dropped_after_a_crash_does_not_keep_op_offload_on_a_disk_spill(
+    tmp_path, _cuda_cache_env, _pages_from_disk, monkeypatch
+):
+    _copy_fits(monkeypatch, True)
+    spawned = _crash_once_on_the_cache(monkeypatch)
+    _spilled_qwen4(tmp_path)
+    first, retry = spawned
+    assert placement._has_moe_cache(first) and "--no-op-offload" not in first
+    assert not placement._has_moe_cache(retry) and retry.count("--no-op-offload") == 1
 
 
 @pytest.mark.parametrize(

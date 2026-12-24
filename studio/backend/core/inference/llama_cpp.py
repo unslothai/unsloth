@@ -6795,9 +6795,7 @@ def _disk_spill_op_offload_flags(
     argv: Sequence[str],
     caps: Mapping[str, object],
     *,
-    pages_from_disk: bool,
-    moe: bool,
-    discrete_gpu: bool,
+    experts_page_from_disk: bool,
     env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
     """``--no-op-offload`` for a discrete-GPU MoE load that pages from disk; an explicit op-offload
@@ -6805,7 +6803,7 @@ def _disk_spill_op_offload_flags(
     env = os.environ if env is None else env
     if str(env.get(_DISK_SPILL_OP_OFFLOAD_ENV, "")).strip().lower() in ("1", "true", "yes", "on"):
         return []
-    if not (pages_from_disk and moe and discrete_gpu):
+    if not experts_page_from_disk:
         return []
     if _extra_args_set_any_flag(argv, _OP_OFFLOAD_FLAGS) or _moe_cache_on(argv, env):
         return []
@@ -57071,28 +57069,18 @@ class LlamaCppBackend:
                     _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                 self._record_load_warning(_offload_msg)
 
-                _spill_op_flags = _disk_spill_op_offload_flags(
-                    # A cache the first spawn drops leaves the experts paging through op offload.
-                    self._drop_moe_cache(cmd) if _moe_cache_reuploads else cmd,
-                    server_caps,
-                    # The opt-out hides the warning, not the paging.
-                    pages_from_disk = bool(_offload_msg)
-                    or (self._host_offload_warning_opted_out() and _launch_is_oversized()),
-                    moe = self.n_moe_layers > 0,
-                    discrete_gpu = not _child_has_no_gpu
+                # The opt-out hides the warning, not the paging.
+                _experts_page_from_disk = (
+                    self.n_moe_layers > 0
+                    and not _child_has_no_gpu
+                    and (
+                        bool(_offload_msg)
+                        or (self._host_offload_warning_opted_out() and _launch_is_oversized())
+                    )
                     and self._discrete_gpu_for_expert_spill(
                         [row[0] for row in _reachable_gpus], _reachable_gpus, _shared_gpu_ids
-                    ),
-                    env = env,
-                )
-                if _spill_op_flags:
-                    cmd = [*cmd, *_spill_op_flags]
-                    logger.info(
-                        "MoE experts page from disk: %s, so prompt processing reads only the "
-                        "routed experts instead of uploading every one per batch (%s=1 keeps op offload).",
-                        " ".join(_spill_op_flags),
-                        _DISK_SPILL_OP_OFFLOAD_ENV,
                     )
+                )
 
                 if server_caps.get("supports_no_repack") and (
                     _child_has_no_gpu
@@ -57470,6 +57458,21 @@ class LlamaCppBackend:
                             and _child_gpu_physical_ids is not _parent_view_gpu_ids
                             and not _child_gpu_physical_ids
                         )
+                        # Per spawn: a launch that drops the expert cache pages through op offload.
+                        _spill_op_flags = _disk_spill_op_offload_flags(
+                            run_cmd,
+                            server_caps,
+                            experts_page_from_disk = _experts_page_from_disk and not _spawn_cpu_only,
+                            env = env,
+                        )
+                        if _spill_op_flags:
+                            run_cmd = [*run_cmd, *_spill_op_flags]
+                            logger.info(
+                                "MoE experts page from disk: %s, so prompt processing reads only the "
+                                "routed experts instead of uploading every one per batch (%s=1 keeps op offload).",
+                                " ".join(_spill_op_flags),
+                                _DISK_SPILL_OP_OFFLOAD_ENV,
+                            )
                         if _spawn_cpu_only:
                             _spawn_shares = None
                         elif (
@@ -59869,6 +59872,13 @@ class LlamaCppBackend:
                                 )
                             )
 
+                        _experts_page_from_disk = (
+                            self.n_moe_layers > 0
+                            and _retry_is_oversized()
+                            and self._discrete_gpu_for_expert_spill(
+                                _remaining, _retry_rows, _shared_gpu_ids
+                            )
+                        )
                         _retry_auto_unmapped = self._auto_load_mode_unmapped(
                             server_caps,
                             gpu_indices = [row[0] for row in _retry_rows] or None,

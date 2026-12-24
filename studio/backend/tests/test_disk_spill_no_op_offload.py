@@ -6,11 +6,14 @@ host expert per prompt micro-batch, so prefill re-reads the whole spill from dis
 
 from __future__ import annotations
 
+import subprocess
+from unittest.mock import MagicMock, patch
+
 import pytest
 
 import core.inference.llama_cpp as lc
 
-from .test_llama_cpp_placement import _launch_auto_8k, _spilled_moe_backend
+from .test_llama_cpp_placement import _REAL_POPEN, _launch_auto_8k, _spilled_moe_backend
 
 SWITCH = "UNSLOTH_DISK_SPILL_OP_OFFLOAD"
 _SPILL_MSG = "About 26 GB of this model does not fit in GPU memory and would run from system RAM."
@@ -92,9 +95,47 @@ def test_the_warning_opt_out_still_gets_the_flag(tmp_path, monkeypatch):
     assert "--no-op-offload" in _launch_auto_8k(backend, gguf)["cmd"]
 
 
+def test_a_retry_on_fewer_gpus_that_starts_paging_gets_the_flag(tmp_path, monkeypatch):
+    backend, gguf, _sidecar = _spilled_moe_backend(
+        tmp_path, card_mib = 16 * 1024, architecture = "qwen35moe", loop_count = None, n_cards = 2
+    )
+    caps = {**backend.probe_server_capabilities(), "flags": {"--no-op-offload": ""}}
+    backend.probe_server_capabilities = lambda _binary = None: caps
+    backend._launch_host_shortfall_message = lambda _cmd, rows, *a, **k: (
+        _SPILL_MSG if len(rows) == 1 else None
+    )
+    backend._select_gpus = lambda *a, **k: ([0], True)
+    monkeypatch.setattr(lc.LlamaCppBackend, "_arch_crash_retry_gpu_ids", lambda *a: [1])
+    monkeypatch.setattr(lc.LlamaCppBackend, "_unpinned_arch_crash_retry", lambda *a: ([0], [1]))
+    spawned = []
+
+    def fake_popen(cmd, **kwargs):
+        if not cmd or str(cmd[0]) != "/fake/llama-server":
+            return _REAL_POPEN(cmd, **kwargs)
+        spawned.append(list(cmd))
+        rc = 1 if len(spawned) == 1 else None
+        proc = MagicMock(pid = 2**31 - 1, stdout = (), returncode = rc)
+        proc.poll.return_value = rc
+        return proc
+
+    def health(*_a, **_k):
+        if len(spawned) == 1:
+            backend._stdout_lines = ["ROCm error: device kernel image is invalid"]
+        return len(spawned) > 1
+
+    backend._wait_for_health = health
+    with patch.object(subprocess, "Popen", side_effect = fake_popen):
+        assert backend.load_model(
+            lc.GgufLoadIntent(gguf_path = str(gguf), model_identifier = "test", n_ctx = 8192)
+        )
+    first, retry = spawned
+    assert "--no-op-offload" not in first
+    assert retry.count("--no-op-offload") == 1
+
+
 def test_the_helper_skips_the_expert_cache():
     caps = {"flags": {"--no-op-offload": ""}}
-    on = dict(pages_from_disk = True, moe = True, discrete_gpu = True, env = {})
+    on = dict(experts_page_from_disk = True, env = {})
     assert lc._disk_spill_op_offload_flags(["--fit", "on"], caps, **on) == ["--no-op-offload"]
     assert lc._disk_spill_op_offload_flags(["--moe-cache-mib", "auto"], caps, **on) == []
     env_cache = {**on, "env": {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}}
