@@ -6141,8 +6141,8 @@ def _evictable_before_video_load_mib(target: Any) -> int:
     # Image loads are priced only while several models may stay loaded: by default nothing is on record, so measure.
     engine = engine_if_imported(DIFFUSION)
     pipe = getattr(getattr(engine, "_state", None), "pipe", None)
-    if hasattr(type(engine), "resident_device_mib"):
-        image = engine.resident_device_mib(ordinal)
+    if hasattr(type(engine), "worker_memory"):
+        image = engine.worker_memory(ordinal)["device_mib"]
     else:
         image = (
             media_owner_held_mib(DIFFUSION) if pipe is None else _pipeline_device_mib(pipe, ordinal)

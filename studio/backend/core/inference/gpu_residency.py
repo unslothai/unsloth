@@ -162,7 +162,7 @@ def idle_cache_credit_mib(
         cached_mib, credit = cached // (1024 * 1024), 0
         worker = _image_worker() if image_mib > 0 else None
         if worker is not None:
-            credit = min(int(image_mib), worker.reusable_cache_bytes(ordinal) // (1024 * 1024))
+            credit = min(int(image_mib), worker.worker_memory(ordinal)["reusable_cache_mib"])
             idle_headroom_mib -= image_mib
     except Exception:  # noqa: BLE001
         return 0
@@ -250,13 +250,13 @@ def _media_pipe(owner: str) -> Any:
 def _worker_host_mib() -> int:
     """Host RAM of an image model loaded in the worker process, where ``_media_pipe`` cannot reach it."""
     worker = _image_worker() if arb.DIFFUSION in arb.residents() else None
-    return 0 if worker is None else worker.resident_host_mib()
+    return 0 if worker is None else worker.worker_memory()["host_mib"]
 
 
 def _image_worker() -> Any:
     """The image engine when it runs in the worker process, else None."""
     engine = _media_engine(arb.DIFFUSION)
-    return engine if hasattr(type(engine), "resident_host_mib") else None
+    return engine if hasattr(type(engine), "worker_memory") else None
 
 
 def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:

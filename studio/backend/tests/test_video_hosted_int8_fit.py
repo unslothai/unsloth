@@ -850,8 +850,8 @@ def test_an_image_model_in_the_worker_process_counts(monkeypatch):
     class Worker:
         _state = types.SimpleNamespace()
 
-        def resident_device_mib(self, ordinal):
-            return {0: 9 * GIB}.get(ordinal, 0)
+        def worker_memory(self, ordinal = None):
+            return {"device_mib": 9 * GIB if ordinal == 0 else 0}
 
     _unified_host(monkeypatch, free_gib = 4, total_gib = 24, kind = "discrete_vram")
     monkeypatch.setattr(model_slots, "slots", [])

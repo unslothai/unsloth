@@ -241,8 +241,8 @@ def test_an_image_model_in_the_worker_process_counts_like_one_in_this_process(pc
     class Worker:
         _state = types.SimpleNamespace()
 
-        def resident_host_mib(self):
-            return 8 * GIB
+        def worker_memory(self, ordinal = None):
+            return {"host_mib": 8 * GIB}
 
     pc.idle = 1
     monkeypatch.setattr(

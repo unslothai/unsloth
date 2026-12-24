@@ -4,14 +4,21 @@
 """Torch image generation behind a process boundary: spawn, calls, cancel, crash, shutdown."""
 
 import dataclasses
+import importlib.util
 import inspect
 import os
+import re
 import sys
+import sysconfig
 import textwrap
 import threading
 import time
+import types
+from pathlib import Path
+
 import pytest
 
+from core.inference import diffusion_worker
 from core.inference.diffusion_conditioning import LocalizedEdit
 from core.inference.diffusion_worker import (
     DiffusionWorkerBackend,
@@ -59,8 +66,7 @@ _FAKE = textwrap.dedent(
             self.placed_ordinal = 1
 
         def __reduce__(self):
-            sys.stderr.write("pickled the pipeline\\n")
-            return State, ()
+            raise RuntimeError("pickled the pipeline")
 
 
     class Fake:
@@ -177,6 +183,21 @@ _FAKE = textwrap.dedent(
                 on_load_ready("family-of-" + repo_id)
             return {"loaded": False}
 
+        def running(self):
+            return self._active_generate_account
+
+        def is_jumped(self):
+            return self.jumped
+
+        def unload_count(self):
+            return self.unloads
+
+        def load_token(self):
+            return self._load_token
+
+        def unloading(self):
+            return self._generation_cancel_lock.locked()
+
         def queue_for(self, account):
             self._replica_generate_cancels[threading.Event()] = account
 
@@ -266,13 +287,28 @@ def fake_dir(tmp_path):
 
 def _client(fake_dir, **kwargs):
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(fake_dir)
+    # The packages too, for an interpreter that is not in this venv.
+    env["PYTHONPATH"] = os.pathsep.join([str(fake_dir), sysconfig.get_paths()["purelib"]])
     return DiffusionWorkerClient(target = "fake_diffusion_target:make", env = env, **kwargs)
 
 
+def _proxy(fake_dir, **kwargs):
+    """A proxy whose worker is up: until then ``idle`` answers the polls."""
+    spec = importlib.util.spec_from_file_location(
+        "fake_diffusion_idle", fake_dir / "fake_diffusion_target.py"
+    )
+    fake = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fake)
+    proxy = DiffusionWorkerBackend(_client(fake_dir, **kwargs), idle = fake.make())
+    proxy._client.call("status")
+    return proxy
+
+
 @pytest.fixture
-def backend(fake_dir):
-    proxy = DiffusionWorkerBackend(_client(fake_dir))
+def backend(fake_dir, monkeypatch):
+    # Dataclasses look their module up by name.
+    monkeypatch.setitem(sys.modules, "fake_diffusion_idle", types.ModuleType("fake_diffusion_idle"))
+    proxy = _proxy(fake_dir)
     yield proxy
     proxy.shutdown()
 
@@ -300,7 +336,7 @@ def test_worker_uses_the_given_python(fake_dir, tmp_path):
         pytest.skip("symlinked interpreter")
     link = tmp_path / "other-venv-python"
     link.symlink_to(sys.executable)
-    proxy = DiffusionWorkerBackend(_client(fake_dir, python_executable = str(link)))
+    proxy = _proxy(fake_dir, python_executable = str(link))
     try:
         assert proxy.status()["executable"] == str(link)
     finally:
@@ -354,12 +390,9 @@ def test_live_state_comes_back_as_a_stable_reference(backend):
         backend.swap_state()
         assert all(backend._state is not old for old in seen)
         seen.append(backend._state)
-    assert "pickled the pipeline" not in backend._client._stderr_tail
 
 
 def test_forwarded_methods_keep_the_backend_signature(backend):
-    import inspect
-
     # routes/inference.py offers sampler, shift and friends only when the engine's signature names them.
     params = inspect.signature(backend.generate).parameters
     assert {"steps", "sampler", "shift"} <= set(params)
@@ -394,7 +427,7 @@ def _start_generate(backend, ticket = None):
     deadline = time.monotonic() + 10
     while not backend.generation_in_flight() and time.monotonic() < deadline:
         time.sleep(0.01)
-    while backend._active_generate_account is None and time.monotonic() < deadline:
+    while backend.running() is None and time.monotonic() < deadline:
         time.sleep(0.01)
     return thread, out
 
@@ -439,7 +472,7 @@ def test_a_ticket_stopped_before_the_render_stops_it(backend):
 
 def test_the_worker_uses_the_servers_network_setup(fake_dir, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_TLS", "1")
-    proxy = DiffusionWorkerBackend(_client(fake_dir))
+    proxy = _proxy(fake_dir)
     try:
         tls, connect = proxy.network()
     finally:
@@ -522,7 +555,6 @@ def test_a_failed_load_with_a_callback_still_reports_its_error(backend, fake_dir
     backend.begin_load("bad", on_load_ready = lambda family: None)
     assert backend._loading.error == "no such repo"
     backend.begin_load("bad", on_load_ready = lambda family: None)
-    assert len(backend._client._session.callbacks) == 1
 
 
 def test_request_scopes_reach_the_worker(backend):
@@ -590,7 +622,7 @@ def test_a_worker_started_in_an_offline_guard_is_not_offline_for_life(fake_dir, 
     for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         monkeypatch.delenv(name, raising = False)
     with force_hf_offline():
-        proxy = DiffusionWorkerBackend(_client(fake_dir))
+        proxy = _proxy(fake_dir)
         try:
             assert proxy.hub()[1] == [None, None]
         finally:
@@ -600,7 +632,6 @@ def test_a_worker_started_in_an_offline_guard_is_not_offline_for_life(fake_dir, 
 @pytest.mark.parametrize("reserved, flushes", [(2 << 30, 2), (64 << 20, 0)])
 def test_the_servers_unused_vram_is_released_first(backend, monkeypatch, reserved, flushes):
     import utils.hardware
-    from core.inference import diffusion_worker
 
     stats = {"memory_reserved": [reserved], "memory_allocated": [0]}
     monkeypatch.setattr(diffusion_worker, "_memory_stat", stats.__getitem__)
@@ -615,7 +646,6 @@ def test_the_servers_unused_vram_is_released_first(backend, monkeypatch, reserve
 def test_unused_metal_memory_is_released_too(monkeypatch, driver, flushes):
     torch = pytest.importorskip("torch")
     import utils.hardware
-    from core.inference import diffusion_worker
 
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
     monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: driver)
@@ -715,14 +745,14 @@ def test_unload_guard_runs_under_the_workers_locks(backend):
     def guard():
         entered.set()
         assert not joined.wait(0.5)
-        assert backend._generation_cancel_lock.locked()
-        return backend._load_token == 1
+        assert backend.unloading()
+        return backend.load_token() == 1
 
     assert backend.unload(only_if = guard, expected_account = "a")["unloads"] == 1
     waiter.join(10)
     assert joined.is_set()
     assert backend.unload(only_if = lambda: False) is None
-    assert backend.unloads == 1
+    assert backend.unload_count() == 1
     assert backend._client._session.callbacks == {}
 
 
@@ -732,7 +762,7 @@ def test_an_error_in_the_unload_guard_reaches_the_caller(backend):
 
     with pytest.raises(ValueError, match = "not yours"):
         backend.unload(only_if = guard)
-    assert backend.unloads == 0
+    assert backend.unload_count() == 0
 
 
 def test_the_generation_lock_is_the_workers(backend):
@@ -757,23 +787,20 @@ def test_releasing_a_crashed_workers_lock_is_a_no_op(backend):
 
 def test_a_follow_up_pass_jumps_the_workers_queue(backend):
     with backend.jump_slot_queue():
-        assert backend.jumped is True
-    deadline = time.monotonic() + 5
-    while backend.jumped and time.monotonic() < deadline:
-        time.sleep(0.02)
-    assert backend.jumped is False
+        assert backend.is_jumped() is True
+    assert backend.is_jumped() is False
 
 
-def test_host_ram_of_the_workers_model_is_sized_in_the_worker(backend):
+def test_the_workers_model_is_sized_in_the_worker(backend):
     pytest.importorskip("torch")
-    assert backend.resident_host_mib() == 0
-    assert backend._client.pid is None
+    assert backend.worker_memory()["host_mib"] == 0
     backend.offload()
-    assert backend.resident_host_mib() == 64
+    memory = backend.worker_memory(0)
+    assert memory["host_mib"] == 64 and memory["device_mib"] == 0
+    assert set(memory) == set(diffusion_worker._NO_MEMORY)
 
 
 def test_rocm_dll_directories_are_registered_and_kept(monkeypatch):
-    from core.inference import diffusion_worker
     from utils import cpu_threads, happy_eyeballs, meta_init, native_tls, sentencepiece_guard
     from utils import torch_device_probe
 
@@ -822,14 +849,14 @@ def test_lookups_and_idle_polls_do_not_wait_for_a_worker(fake_dir):
 
     def poll():
         assert not proxy.is_loaded
-        assert proxy._state is None and proxy._loading is None and proxy._load_token == 0
+        assert proxy._state is None and proxy._loading is None
         assert proxy.status()["loaded"] is False
         assert proxy.load_progress()["phase"] is None
         assert proxy.generate_progress()["active"] is False
         assert tuple(proxy.loading_repo_ids()) == ()
         assert proxy.cancel_generate(expected_account = "a") is False
         assert not _engine_serves_account(proxy, "a")
-        assert proxy.resident_host_mib() == 0 and proxy.device_memory_reserved() == []
+        assert proxy.worker_memory(0) == diffusion_worker._NO_MEMORY
         assert "prompt" in inspect.signature(proxy.generate).parameters
         assert "on_load_ready" in inspect.signature(proxy.begin_load).parameters
         assert callable(proxy._generate_lock.acquire)
@@ -847,7 +874,7 @@ def test_lookups_and_idle_polls_do_not_wait_for_a_worker(fake_dir):
         poll()
         assert client.ready is None and time.monotonic() - started < 2
         starting.join(30)
-        assert proxy.is_loaded and proxy._load_token == 1 and proxy.status()["loaded"] is True
+        assert proxy.is_loaded and proxy.status()["loaded"] is True
     finally:
         proxy.shutdown()
 
@@ -953,7 +980,7 @@ def test_idle_probes_see_the_servers_activity(tmp_path):
 
 
             class Idle:
-                def look(self):
+                def idle_look(self):
                     return race.studio_busy(), time.monotonic() - race._last_request()
 
 
@@ -968,16 +995,82 @@ def test_idle_probes_see_the_servers_activity(tmp_path):
     )
     proxy = DiffusionWorkerBackend(client)
     try:
-        assert proxy.look()[0] is False
+        assert proxy._client.call("idle_look")[0] is False
         diffusion_gc_settle._work_begin()
         try:
-            busy, quiet = proxy.look()
+            busy, quiet = proxy._client.call("idle_look")
         finally:
             diffusion_gc_settle._work_end()
         assert busy is True and quiet < 5
-        assert proxy.look()[0] is False
+        assert proxy._client.call("idle_look")[0] is False
     finally:
         proxy.shutdown()
+
+
+def test_every_public_method_is_offered_with_its_signature():
+    from core.inference.diffusion import DiffusionBackend
+
+    local, proxy = DiffusionBackend(), DiffusionWorkerBackend()
+    for name in dir(local):
+        if name.startswith("_") or name in diffusion_worker._NOT_OFFERED:
+            continue
+        if callable(getattr(local, name)) and name not in vars(DiffusionWorkerBackend):
+            assert inspect.signature(getattr(proxy, name)) == inspect.signature(
+                getattr(local, name)
+            )
+    for name in ("generate", "begin_load", "_target_for_ordinal"):
+        assert inspect.signature(getattr(proxy, name)) == inspect.signature(getattr(local, name))
+    assert proxy._client.pid is None
+
+
+def test_the_server_uses_no_private_name_the_proxy_does_not_offer():
+    from core.inference.diffusion import DiffusionBackend
+
+    # ``getattr(engine, "_name", None)`` reads as "nothing there" when the name is not offered, without an error.
+    offered = {"_state", "_loading"} | diffusion_worker._LOCKS | diffusion_worker._PRIVATE_METHODS
+    read = re.compile(
+        r"""(?:\bengine|media_backend|get_active_diffusion_engine\(\))(?:\.|,\s*")(_[a-z]\w*)"""
+    )
+    root = Path(diffusion_worker._BACKEND_PATH)
+    local, used = DiffusionBackend(), set()
+    for path in (
+        "routes/inference.py",
+        "core/inference/diffusion_detailer.py",
+        "core/inference/diffusion_segment.py",
+        "core/inference/flux3_prompt_upsampler.py",
+        "core/inference/gpu_residency.py",
+        "core/inference/media_auto_switch.py",
+        "core/inference/media_keepwarm.py",
+        "core/inference/chat_media_swap.py",
+        "hub/services/models/deletion.py",
+    ):
+        used |= set(read.findall((root / path).read_text(encoding = "utf-8")))
+    assert {"_generate_lock", "_loading"} <= used
+    assert {name for name in used if hasattr(local, name)} <= offered
+
+
+def test_any_scope_of_the_backends_modules_crosses():
+    import contextvars
+
+    from core.inference import diffusion_bg_compile, diffusion_memory, diffusion_prequant
+    from core.inference import diffusion_engine_router
+
+    scopes = {
+        ("core.inference.diffusion_bg_compile", "_AUXILIARY"): diffusion_bg_compile._AUXILIARY,
+        ("core.inference.diffusion_memory", "_BUDGET_SCOPE"): diffusion_memory._BUDGET_SCOPE,
+        ("core.inference.diffusion_prequant", "_LOCAL_FILES_ONLY"): (
+            diffusion_prequant._LOCAL_FILES_ONLY
+        ),
+    }
+
+    def collect():
+        assert diffusion_worker._request_scopes() == {}
+        for var in scopes.values():
+            var.set(None)
+        diffusion_engine_router.before_engine_switch.set(lambda: None)
+        return diffusion_worker._request_scopes()
+
+    assert contextvars.Context().run(collect) == dict.fromkeys(scopes)
 
 
 def test_default_stays_in_process(monkeypatch):

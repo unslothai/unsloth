@@ -56,11 +56,8 @@ def _allocator(
 
 
 class _Worker:
-    def resident_host_mib(self):
-        return 0
-
-    def reusable_cache_bytes(self, ordinal):
-        return 4000 * MIB if ordinal == 0 else 0
+    def worker_memory(self, ordinal = None):
+        return {"reusable_cache_mib": 4000 if ordinal == 0 else 0}
 
 
 class TestImageWorkerCacheCredit(unittest.TestCase):
