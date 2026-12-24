@@ -325,6 +325,24 @@ def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
             },
             2,
         ),
+        # Neither runtime has kernels for the second card.
+        (
+            *[
+                {
+                    "backend": "rocm",
+                    "devices": [
+                        {"name": "AMD Radeon RX 7900 XTX"},
+                        {
+                            "name": "AMD Radeon RX 580",
+                            "no_torch_kernels": True,
+                            "no_llama_kernels": True,
+                        },
+                    ],
+                }
+            ]
+            * 2,
+            1,
+        ),
         # A Vulkan device of unread type may be the iGPU.
         (
             {"backend": "cuda", "devices": [{"name": "NVIDIA GeForce RTX 5070"}]},

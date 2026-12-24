@@ -3175,6 +3175,8 @@ def _dedicated_inference_gpu_count(probe: bool = True) -> Optional[int]:
                 dev.get("shared_memory")
                 or dev.get("unified_memory")
                 or dev.get("type_known") is False
+                # Listed, but neither runtime has kernels for it.
+                or (dev.get("no_torch_kernels") and dev.get("no_llama_kernels"))
             ):
                 continue
             # A CUDA list can also carry Vulkan rows.
