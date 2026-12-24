@@ -1066,10 +1066,12 @@ def test_closing_a_worker_kills_what_its_rewards_started(worker_factory):
         "import subprocess\n\n"
         "def reward(completions, **kw):\n"
         "    child = subprocess.Popen(['sleep', '300'])\n"
-        "    return [float(child.pid)]\n"
+        "    with open('escaped.pid', 'w') as f:\n"
+        "        f.write(str(child.pid))\n"
+        "    return [1.0]\n"
     )
     worker = worker_factory([_spec("spawner", code)])
-    pid = int(worker.score(["spawner"], [], [[{"content": "x"}]], {})["spawner"][0])
+    pid = _score_and_read_pid(worker, "spawner")
     os.kill(pid, 0)
     worker.close()
     deadline = time.monotonic() + 10
@@ -1649,8 +1651,14 @@ _ESCAPE = (
     "    with open('escaped.pid', 'w') as f:\n"
     "        f.write(str(pid))\n"
     "    time.sleep({wait})\n"
-    "    return [float(pid)]\n"
+    "    return [1.0]\n"
 )
+
+
+def _score_and_read_pid(worker, name = "escape"):
+    # Through a file: a Linux PID can be past the reward score limit.
+    assert worker.score([name], [], [[{"content": "x"}]], {}) == {name: [1.0]}
+    return int(Path(worker._workdir, "escaped.pid").read_text())
 
 
 def _gone_within(pid, seconds = 10.0):
@@ -1685,7 +1693,7 @@ _needs_os_sandbox = pytest.mark.skipif(
 def test_a_reward_that_leaves_its_session_does_not_outlive_close():
     worker = _os_sandboxed([_spec("escape", _ESCAPE.format(linger = 0, wait = 0))])
     try:
-        pid = int(worker.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        pid = _score_and_read_pid(worker)
         os.kill(pid, 0)
         assert os.getsid(pid) != os.getsid(worker._proc.pid)
     finally:
@@ -1714,8 +1722,8 @@ def test_a_reward_that_leaves_its_session_dies_with_an_orphaned_worker():
     orphan = _os_sandboxed([_spec("escape", escape)])
     other = _os_sandboxed([_spec("escape", escape)])
     try:
-        pid = int(orphan.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
-        kept = int(other.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        pid = _score_and_read_pid(orphan)
+        kept = _score_and_read_pid(other)
         orphan._closed.set()
         stale = time.time() - 62
         os.utime(os.path.join(orphan._workdir, "alive"), (stale, stale))
@@ -1732,7 +1740,7 @@ def test_a_slow_escape_seen_in_the_tree_is_killed_without_an_os_sandbox(worker_f
     if os.name == "nt":
         pytest.skip("no fork or setsid on Windows")
     worker = worker_factory([_spec("escape", _ESCAPE.format(linger = 1.0, wait = 1.5))])
-    pid = int(worker.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+    pid = _score_and_read_pid(worker)
     os.kill(pid, 0)
     worker.close()
     assert _gone_within(pid), "a reward's setsid grandchild outlived close()"
