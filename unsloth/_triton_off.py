@@ -8,8 +8,11 @@ asks for a kernel. ``install_plain_kernels`` adds PyTorch versions of the kernel
 works, neither changes anything."""
 
 import atexit
+import functools
+import inspect
 import os
 import sys
+import sysconfig
 
 import torch
 
@@ -55,17 +58,33 @@ def _libcuda_is_linked_later():
     return False
 
 
+def _load_ptxas(arch):
+    from triton.backends.nvidia import compiler
+
+    ask = compiler.get_ptxas_version
+    if inspect.signature(ask).parameters:
+        ask = functools.partial(ask, arch)
+    try:
+        ask()
+    except OSError as error:
+        if not is_refusal(error):
+            raise
+        # Named here: Triton's own get_ptxas runs the file, so it would raise the refusal again.
+        folder = os.path.join(os.path.dirname(compiler.__file__), "bin")
+        exe = sysconfig.get_config_var("EXE") or ""
+        file = os.path.join(folder, "ptxas-blackwell" + exe)
+        if arch < 100 or not os.path.exists(file):
+            file = os.path.join(folder, "ptxas" + exe)
+        _try_again(ask, error, "triton", file)
+
+
 def _load_compiler():
-    """What the first kernel needs beside libtriton: ptxas.exe on NVIDIA, a code generator library on AMD."""
+    """What the first kernel needs beside libtriton: a ptxas on NVIDIA, a code generator library on AMD."""
     if torch.version.cuda is not None:
-        from triton.backends.nvidia.compiler import get_ptxas, get_ptxas_version
-        try:
-            get_ptxas_version()
-        except OSError as error:
-            # A program: a refused library (AMD's) is tried again where it loads.
-            if not is_refusal(error):
-                raise
-            _try_again(get_ptxas_version, error, "triton", str(get_ptxas(80).path))
+        # Triton has a ptxas of its own for newer cards.
+        cards = map(torch.cuda.get_device_capability, range(torch.cuda.device_count()))
+        for arch in sorted({major * 10 + minor for major, minor in cards}):
+            _load_ptxas(arch)
         return
     from triton.backends.amd import compiler
 
