@@ -5677,7 +5677,7 @@ class FastLlamaModel:
                 peft_config["layers_to_transform"] = layers_to_transform
                 peft_config["layers_pattern"] = layers_pattern
             elif peft_config["layers_pattern"] and not layers_pattern:
-                # The first call may have added the pattern, maybe on an older PEFT than this one.
+                # The first call may have added the pattern, possibly on an older PEFT.
                 from .vision import _outer_layer_stacks
                 if peft_config["layers_pattern"] == _outer_layer_stacks(model.get_base_model()):
                     layers_pattern = peft_config["layers_pattern"]

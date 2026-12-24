@@ -3931,7 +3931,6 @@ def _in_layers(
 
 
 def _outer_layer_stacks(model):
-    """Names of the outer numbered stacks (["layers"]), or None if no numbered stack sits inside another."""
     names = [name.split(".") for name, _ in model.named_modules()]
     numbered = [(name, [i for i in range(2, len(name) - 1) if name[i].isdigit()]) for name in names]
     if not any(len(at) > 1 for _, at in numbered):
@@ -3944,11 +3943,8 @@ def _outer_layers_pattern(
     layers_to_transform,
     layers_pattern = None,
 ):
-    """layers_pattern for a list of targets. PEFT < 0.20 reads the last number in a name as the layer, which in
-    "layers.31.mlp.experts.0.up_proj" is the expert, so name the outer stacks ("layers") for it."""
-    if (
-        not layers_to_transform or layers_pattern
-    ):  # [] is no filter, and PEFT < 0.20 rejects a pattern with it
+    """PEFT < 0.20 reads the last number in a name as the layer, so name the outer stacks ("layers") instead."""
+    if not layers_to_transform or layers_pattern:  # PEFT < 0.20 rejects a pattern with []
         return layers_pattern
     from peft import LoraConfig
     from peft.tuners.tuners_utils import check_target_module_exists

@@ -133,7 +133,7 @@ def test_existing_scalar_layer_adapter_matches_the_same_request(monkeypatch):
 
 
 def _tiny_llama_with_experts():
-    """One module per expert, as transformers 4 builds MoE layers: "model.layers.1.mlp.experts.0.up_proj"."""
+    """Per-expert modules, as transformers 4 builds MoE layers."""
     model = _tiny_llama_with_aux_stack()
     del model.model.aux
     for layer in model.model.layers:
@@ -197,7 +197,7 @@ def test_layer_filter_is_not_read_as_the_expert_index(monkeypatch, path, request
 
 @pytest.mark.parametrize("stored_pattern", [None, ["layers"]])
 def test_same_layer_request_matches_the_stored_expert_adapter(monkeypatch, stored_pattern):
-    """None: made before the pattern was added or on PEFT >= 0.20. "layers": made on PEFT < 0.20, maybe reloaded on a newer one."""
+    """None: made before the pattern existed or on PEFT >= 0.20. ["layers"]: on PEFT < 0.20, maybe reloaded since."""
     from peft import LoraConfig
 
     monkeypatch.setenv("UNSLOTH_USE_NEW_MODEL", "0")
