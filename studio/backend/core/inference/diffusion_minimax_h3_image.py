@@ -8374,7 +8374,11 @@ def load_minimax_h3_image_pipeline(
         from .diffusion_minimax_h3_image_cards import plan_with_encoder_card
         plan = plan_with_encoder_card(plan, te_gb_for(te_scheme), plan_args, device)
     make_room_for_load(
-        (plan.dit_gb + plan.te_gb + plan.vae_gb) * 1e9 / 2**20, device, (repo_id,), logger
+        (plan.dit_gb + plan.te_gb + plan.vae_gb) * 1e9 / 2**20,
+        device,
+        (repo_id,),
+        logger,
+        check = check,
     )
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",

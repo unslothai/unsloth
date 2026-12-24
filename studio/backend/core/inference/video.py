@@ -14460,7 +14460,13 @@ class VideoBackend:
 
         # Unified memory has no offload: oversize is an OS kill; refuse after eviction, before weights load.
         raise_on_unified_memory_shortfall(plan, family = getattr(fam, "name", None), logger = logger)
-        make_room_for_load(plan, target, (repo_id, base), logger)
+        make_room_for_load(
+            plan,
+            target,
+            (repo_id, base),
+            logger,
+            check = lambda: self._raise_if_video_load_superseded(_load_token),
+        )
 
         # A first start compiles its INT8 check kernels beside the encoder start and the file reads below.
         if (
@@ -16693,13 +16699,14 @@ class VideoBackend:
         device_memory: Optional[DeviceMemory] = None,
         pipe: Any = None,
         te_in_memory: bool = False,
-        before_load: bool = False,
+        check_before_load: Optional[Callable[[], None]] = None,
     ) -> bool:
         """Refuse H3 modular loads that cannot fit unified memory; best-effort, skipped if no table/device.
 
         True when the whole set does not fit but everything except the conditioner does, so the conditioner has to
         be read from its file for each prompt; False keeps the normal placement. ``te_in_memory``: it is already
-        loaded, so that way out is gone."""
+        loaded, so that way out is gone. ``check_before_load``: no weights are read yet; raises once the load is
+        stopped."""
         components = getattr(fam, "bf16_components_gb", None)
         if not components:
             return False
@@ -16756,8 +16763,8 @@ class VideoBackend:
             # The least this load can hold, so also the number a refusal names.
             plan = _plan(transformer_gb + H3_TE_FILE_STREAM_GB + min(vae_gb, H3_VAE_BUILT_GB))
         raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
-        if before_load:
-            make_room_for_load(plan, target, (fam.base_repo,), logger)
+        if check_before_load is not None:
+            make_room_for_load(plan, target, (fam.base_repo,), logger, check = check_before_load)
         return bool(from_file)
 
     def _load_h3_modular_pipeline(
@@ -16952,7 +16959,7 @@ class VideoBackend:
             te_scheme = te_scheme,
             device_memory = preseed_memory,
             pipe = pipe,
-            before_load = True,
+            check_before_load = lambda: self._raise_if_video_load_superseded(_load_token),
         )
         if comfy_scan is not None:
             from .video_minimax_h3_comfy import load_h3_comfy_transformer

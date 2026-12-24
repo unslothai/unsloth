@@ -12821,7 +12821,13 @@ class DiffusionBackend:
                     family = getattr(fam, "name", None),
                     logger = logger,
                 )
-                make_room_for_load(plan, target, (repo_id, base, fetch_base), logger)
+                make_room_for_load(
+                    plan,
+                    target,
+                    (repo_id, base, fetch_base),
+                    logger,
+                    check = lambda: self._raise_if_load_cancelled(_load_token),
+                )
 
                 # Raw caller request, saved before the tri-state rewrite so status still shows a declined fp8 ask.
                 transformer_quant_requested = transformer_quant

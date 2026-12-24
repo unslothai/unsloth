@@ -30,7 +30,7 @@ def pc(monkeypatch, tmp_path):
         state.free += 10_000
         return True
 
-    def take(mib):
+    def take(mib, stopped = lambda: False):
         state.taken.append(mib)
         state.free = max(state.free, mib)
         return mib
@@ -121,6 +121,66 @@ def test_only_a_radeon_that_shares_the_ram(pc, monkeypatch):
     assert W.make_room_for_load(types.SimpleNamespace(), "cuda:0", ()) is None
 
 
+def test_files_of_a_model_in_use_stay_cached(pc, monkeypatch):
+    """The chat server, a second slot, the Transformers chat model and the other image and video engines."""
+    ns = types.SimpleNamespace
+    llama = ns(is_active = True, gguf_path = "C:\\hub\\models--Chat--GGUF\\snapshots\\1\\m-Q4.gguf")
+    idle = ns(is_active = False, gguf_path = "C:\\hub\\models--Old--GGUF\\snapshots\\1\\m.gguf")
+    engines = {
+        "llama_cpp": ns(_serving_backends_snapshot = lambda: [llama, idle]),
+        "orchestrator": ns(_inference_backend = ns(active_model_name = "chat/transformers")),
+        "model_slots": ns(resident = lambda: [ns(orchestrator = ns(active_model_name = "chat/second"))]),
+        "sd_cpp_backend": ns(
+            _sd_cpp_backend = ns(
+                _state = ns(repo_id = "sd/dit", base_repo = None), loaded_repo_ids = lambda: ("sd/vae",)
+            )
+        ),
+        "diffusion": ns(
+            _diffusion_backend = ns(_state = ns(repo_id = "image/dit", base_repo = "image/base"))
+        ),
+        "video": ns(_backend = ns(_state = None, loaded_repo_ids = lambda: 1 / 0)),
+    }
+    for name, module in engines.items():
+        monkeypatch.setitem(sys.modules, "core.inference." + name, module)
+    held = [
+        "Chat/GGUF",
+        "chat/transformers",
+        "chat/second",
+        "sd/dit",
+        "sd/vae",
+        "image/dit",
+        "image/base",
+    ]
+    for index, repo in enumerate(held):
+        pc.add(repo, f"held{index}", 40)
+    pc.add("old/gguf", "idle", 30)
+    pc.add("other/model", "other", 20)
+    W.make_room(40_000, ("my/model",))
+    assert pc.dropped == ["idle", "other"]
+    monkeypatch.setitem(
+        sys.modules, "core.inference.video", ns()
+    )  # an engine that cannot be read hides no other
+    assert len(W.models_in_use()) == len(held)
+
+
+def test_a_stopped_load_ends_the_step(pc, monkeypatch):
+    from core.inference import host_pinning
+
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: True)
+    for index in range(4):
+        pc.add("other/model", f"f{index}", 40 - index)
+
+    def check():
+        if len(pc.dropped) >= 2:
+            raise RuntimeError("Diffusion load was cancelled.")
+
+    with pytest.raises(RuntimeError, match = "cancelled"):
+        W.make_room_for_load(60_000, "cuda:0", (), None, check = check)
+    assert pc.dropped == ["f0", "f1"] and not pc.taken
+    pc.free = 90_000
+    assert W.make_room_for_load(60_000, "cuda:0", (), None, check = check) is None
+
+
 def test_every_load_asks_before_it_reads_weights():
     from core.inference import diffusion, diffusion_minimax_h3_image, video
 
@@ -146,3 +206,5 @@ def test_on_windows(tmp_path):
     assert W.drop_from_file_cache(str(path)) and path.read_bytes() == data
     assert not W.drop_from_file_cache(str(tmp_path / "missing"))
     assert W._take_and_give_back(512) == 512
+    calls = []
+    assert W._take_and_give_back(8192, lambda: calls.append(1) or True) < 8192 and len(calls) == 1

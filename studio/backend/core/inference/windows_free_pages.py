@@ -18,7 +18,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 FREE_PAGES_ENV = "UNSLOTH_DIFFUSION_WINDOWS_FREE_PAGES"
 _COUNTER = r"\Memory\Free & Zero Page List Bytes"
@@ -117,8 +117,9 @@ def drop_from_file_cache(path: str) -> bool:
     return True
 
 
-def _take_and_give_back(mib: int) -> int:
-    """Touches one byte per page of ``mib`` MiB and frees it; MiB taken. Free pages go first, then the file cache."""
+def _take_and_give_back(mib: int, stopped: Callable[[], bool] = lambda: False) -> int:
+    """Touches one byte per page of ``mib`` MiB and frees it; MiB taken. Free pages go first, then the file cache.
+    ``stopped`` is asked four times a second and ends it after the blocks being touched."""
     import ctypes
     from ctypes import wintypes
 
@@ -129,11 +130,16 @@ def _take_and_give_back(mib: int) -> int:
     k32.VirtualAlloc.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
     k32.VirtualFree.argtypes = [ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
     blocks: list[int] = []
+    touched: list[int] = []
+    stop = threading.Event()
 
     def touch(part: list[int]) -> None:
         for address in part:
+            if stop.is_set():
+                return
             view = (ctypes.c_ubyte * _BLOCK_BYTES).from_address(address)
             np.frombuffer(view, np.uint8)[::4096] = 1
+            touched.append(address)
 
     try:
         for _ in range(mib * _MIB // _BLOCK_BYTES):
@@ -150,15 +156,55 @@ def _take_and_give_back(mib: int) -> int:
         for thread in threads:
             thread.start()
         for thread in threads:
-            thread.join()
+            while thread.is_alive():
+                thread.join(0.25)
+                if not stop.is_set() and stopped():
+                    stop.set()
     finally:
         for address in blocks:
             k32.VirtualFree(address, 0, 0x8000)
-    return len(blocks) * _BLOCK_BYTES // _MIB
+    return len(touched) * _BLOCK_BYTES // _MIB
 
 
 def _repo_folder(repo: Any) -> str:
-    return "models--" + str(repo).replace("/", "--").lower()
+    """The Hub cache folder of a repo id, or of a path inside that cache."""
+    name = str(repo).replace("\\", "/").lower()
+    inside = [part for part in name.split("/") if part.startswith("models--")]
+    return inside[0] if inside else "models--" + name.replace("/", "--")
+
+
+def models_in_use() -> list[str]:
+    """Repo ids and files of the models Studio's other engines hold now: each llama-server, the Transformers chat
+    model, the native image engine and the image and video pipelines. Reads loaded modules only, starts nothing."""
+    found: list[Any] = []
+
+    def ask(module: str, read: Callable[[Any], Iterable[Any]]) -> None:
+        loaded = sys.modules.get("core.inference." + module)
+        if loaded is None:
+            return
+        try:
+            found.extend(read(loaded))
+        except Exception:  # noqa: BLE001 - Windows keeps the pages of a mapped file anyway
+            pass
+
+    def pipeline(attr: str) -> Callable[[Any], Iterable[Any]]:
+        def read(module: Any) -> Iterable[Any]:
+            backend = getattr(module, attr)
+            state = getattr(backend, "_state", None)
+            if state is None:
+                return ()
+            companions = getattr(backend, "loaded_repo_ids", tuple)()
+            return (getattr(state, "repo_id", None), getattr(state, "base_repo", None), *companions)
+
+        return read
+
+    ask("llama_cpp", lambda m: [b.gguf_path for b in m._serving_backends_snapshot() if b.is_active])
+    ask("orchestrator", lambda m: [getattr(m._inference_backend, "active_model_name", None)])
+    ask("model_slots", lambda m: [slot.orchestrator.active_model_name for slot in m.resident()])
+    ask("sd_cpp_backend", pipeline("_sd_cpp_backend"))
+    ask("diffusion", pipeline("_diffusion_backend"))
+    ask("video", pipeline("_backend"))
+    return [str(name) for name in found if name]
 
 
 def cached_model_files(keep_repos: Iterable[Any]) -> list[str]:
@@ -191,9 +237,10 @@ def make_room(
     need_mib: Optional[int],
     keep_repos: Iterable[Any],
     logger: Any = None,
+    stopped: Callable[[], bool] = lambda: False,
 ) -> Optional[dict]:
-    """Frees pages until ``need_mib`` (times ``_LOAD_FACTOR``) are really free; what was done, or None for nothing.
-    Never raises."""
+    """Frees pages until ``need_mib`` (times ``_LOAD_FACTOR``) are really free or ``stopped()``; what was done, or None
+    for nothing. Files of a model in use stay cached. Never raises."""
     if sys.platform != "win32" or not enabled() or not need_mib or int(need_mib) <= 0:
         return None
     try:
@@ -206,15 +253,17 @@ def make_room(
             return None
         started = time.perf_counter()
         free, dropped, taken = before, 0, 0
-        for path in cached_model_files(keep_repos):
+        for path in cached_model_files((*keep_repos, *models_in_use())):
+            if stopped():
+                break
             if drop_from_file_cache(path):
                 dropped += 1
             reading = free_pages_mib()
             free = free if reading is None else reading
             if free >= want:
                 break
-        if free < want:
-            taken = _take_and_give_back(want)
+        if free < want and not stopped():
+            taken = _take_and_give_back(want, stopped)
             reading = free_pages_mib()
             free = free if reading is None else reading
         done = {
@@ -248,18 +297,31 @@ def make_room_for_load(
     target: Any,
     keep_repos: Iterable[Any],
     logger: Any = None,
+    check: Optional[Callable[[], None]] = None,
 ) -> Optional[dict]:
     """``make_room`` on a Radeon that shares the PC's memory. ``need_mib``: MiB on the card, or the memory plan;
-    ``target``: a device or a load's device target."""
+    ``target``: a device or a load's device target. ``check`` raises once the load is stopped: the step then ends early
+    and the error goes to the caller."""
     if sys.platform != "win32" or not enabled():
         return None
+
+    def stopped() -> bool:
+        try:
+            if check is not None:
+                check()
+        except Exception:  # noqa: BLE001 - raised again below, after the memory is given back
+            return True
+        return False
+
+    done = None
     try:
         from .host_pinning import rocm_is_integrated
-
-        if not rocm_is_integrated(getattr(target, "torch_device", target)):
-            return None
-        if not isinstance(need_mib, (int, float)):
-            need_mib = (getattr(need_mib, "estimates", None) or {}).get("resident_required_mib")
-        return make_room(need_mib, tuple(keep_repos), logger)
+        if rocm_is_integrated(getattr(target, "torch_device", target)):
+            if not isinstance(need_mib, (int, float)):
+                need_mib = (getattr(need_mib, "estimates", None) or {}).get("resident_required_mib")
+            done = make_room(need_mib, tuple(keep_repos), logger, stopped)
     except Exception:  # noqa: BLE001 - a slower card at worst
-        return None
+        pass
+    if done is not None and check is not None:
+        check()
+    return done
