@@ -2945,6 +2945,11 @@ def _ltx_conv_frames(
         if kt == 1
         else None
     )
+    if out is None and kt == 3:
+        from .diffusion_vae_winograd import ltx2_conv
+        out = ltx2_conv(inner, y, bias, conv_pad, norm is not None and act)
+        if out is not None:
+            _count("ltx2_winograd")
     if out is None:
         out = F.conv3d(y, inner.weight, bias, inner.stride, conv_pad, inner.dilation)
     return out

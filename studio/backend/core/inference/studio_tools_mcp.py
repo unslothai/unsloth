@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
-import json
 import threading
 import time
 import weakref
@@ -22,6 +21,7 @@ from typing import Any, Optional
 
 from core.inference.generation_ticket import GenerationTicket, generation_ticket
 from loggers import get_logger
+from studio_mcp.surface import without_nulls
 
 logger = get_logger(__name__)
 
@@ -169,49 +169,6 @@ async def _follow(caller: Any, kind: str, created: Any, follow_until: float) -> 
         status = (getattr(read, "structured_content", None) or {}).get("status")
         if status not in jobs.RUNNING:
             break
-    return result
-
-
-# Dataset rows as Unsloth Studio wrote them: a null there is data, and an all-null column is still a column.
-_VERBATIM = frozenset({"data_rows"})
-
-
-def _drop_nulls(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            key: item if key in _VERBATIM else _drop_nulls(item)
-            for key, item in value.items()
-            if item is not None
-        }
-    if isinstance(value, list):
-        return [_drop_nulls(item) for item in value]
-    return value
-
-
-def _without_nulls(result: Any) -> Any:
-    """The model pays for every ``"x":null`` the typed outputs carry, so its JSON text goes without them."""
-    content = []
-    for block in getattr(result, "content", None) or []:
-        text = getattr(block, "text", None) if getattr(block, "type", None) == "text" else None
-        if isinstance(text, str) and text[:1] in "{[":
-            try:
-                parsed = json.loads(text)
-            except ValueError:
-                parsed = None
-            if isinstance(parsed, (dict, list)):
-                block = block.model_copy(
-                    update = {
-                        "text": json.dumps(
-                            _drop_nulls(parsed), ensure_ascii = False, separators = (",", ":")
-                        )
-                    }
-                )
-        content.append(block)
-    if content:
-        result.content = content
-    structured = getattr(result, "structured_content", None)
-    if isinstance(structured, (dict, list)):
-        result.structured_content = _drop_nulls(structured)
     return result
 
 
@@ -389,7 +346,7 @@ def call(
                 "A download it started keeps running, and an image or video load already under way may still "
                 "finish; check list_models(loaded_only=true) before calling load_model again."
             )
-        return _flatten_result(_without_nulls(result), ui_resource_uri)
+        return _flatten_result(without_nulls(result), ui_resource_uri)
     finally:
         # Here, not on the loop: a cancelled or timed-out call still loses its key at once.
         forget_counted_parent(row["id"])

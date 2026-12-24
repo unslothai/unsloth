@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { register } from "node:module";
 import { test } from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { userActionGate } from "../src/features/browser/frame-message.ts";
 import { readSrc } from "./helpers/kit.ts";
 

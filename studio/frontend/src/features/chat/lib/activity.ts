@@ -201,7 +201,7 @@ export function describeCall(
       const edits = args.edits;
       const creates =
         Array.isArray(edits) &&
-        edits.length === 1 &&
+        edits.length > 0 &&
         !String((edits[0] as Args | undefined)?.old_string ?? "");
       return {
         kind: creates ? "create" : "edit",
@@ -242,6 +242,8 @@ export function describeCall(
       return args.value === null
         ? { kind: "forget", subject: str(args, "key").replace(/_/g, " ") }
         : { kind: "remember", subject: clip(str(args, "value")) };
+    case "connect_app":
+      return { kind: "tool", subject: clip(str(args, "name")) };
     case "ask_user":
       return { kind: "ask", subject: clip(str(args, "question")) };
     case "background_task":

@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import importlib
 import contextlib
 import os
@@ -30,6 +31,7 @@ from ..device_type import (
     ALLOW_PREQUANTIZED_MODELS,
 )
 from ..bnb_availability import native_kernels_ready
+from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_stack
 from ..rocm_build import is_rocm_torch as _is_rocm_torch
 from .indexing import long_indexing
 from .fp8 import weight_dequant, fp8_linear, can_use_fp8_rowwise_gemv, fp8_rowwise_gemv
@@ -512,10 +514,26 @@ def _has_qat_linear(proj):
     return False
 
 
+_IS_LLM_INT8_LINEAR = {}
+
+
+def is_llm_int8_linear(layer):
+    """bitsandbytes' 8-bit linear: `.weight` holds int8 codes whose row scales are kept beside it (SCB), so only its own
+    forward can use it."""
+    cls = type(layer)
+    is_int8 = _IS_LLM_INT8_LINEAR.get(cls)
+    if is_int8 is None:
+        is_int8 = _IS_LLM_INT8_LINEAR[cls] = any(c.__name__ == "Linear8bitLt" for c in cls.__mro__)
+    return is_int8
+
+
 def _has_packed_qweight(proj):
-    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them.
+    # GPTQ / AWQ keep a packed qweight and no dense .weight tensor: only their own forward can run them. LLM.int8's
+    # .weight is a tensor, of codes.
     # Check the packed base first: reading .weight decodes the whole tensor.
     base_layer = proj._modules.get("base_layer", proj)
+    if is_llm_int8_linear(base_layer):
+        return True
     return _packed_base(base_layer) is None and not isinstance(
         getattr(base_layer, "weight", None), torch_Tensor
     )
@@ -743,6 +761,33 @@ def _quant_type(quant_state):
 # and graph capture get fresh outputs); allocated outside inference mode so training can write it.
 _SCRATCH = {}
 _DEFAULT_STREAMS = {}
+
+
+def _host_matmul_4bit(
+    X,
+    W,
+    quant_state,
+    out = None,
+):
+    """X @ W.T for a 4-bit weight on the CPU, via bitsandbytes."""
+    packed = getattr(quant_state, "packing_format_for_cpu", False)
+    result = bnb.matmul_4bit(X, W if packed else W.t(), quant_state = quant_state)
+    return result if out is None else out.copy_(result.view(out.shape))
+
+
+def _host_dequantize_4bit(
+    W,
+    quant_state,
+    out = None,
+):
+    if getattr(quant_state, "packing_format_for_cpu", False):
+        # CPU forwards repack the weight (AVX512-BF16): unpack on a copy of quant_state.
+        if W.shape[0] != quant_state.shape[0]:
+            W = W.t()
+        W, quant_state = bnb_functional._convert_weight_packed_for_cpu_inverse(
+            W, copy.copy(quant_state)
+        )
+    return bnb_functional.dequantize_4bit(W, quant_state, out = out)
 
 
 def _can_use_scratch(device):
@@ -1028,6 +1073,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         use_global_buffer = False,
     ):
         # bitsandbytes ctypes kernels, used when the NF4 kernels are unavailable or disabled.
+        if W.is_cpu:
+            return _host_dequantize_4bit(W, quant_state, out)
         absmax, shape, dtype, blocksize, _, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
@@ -1113,8 +1160,9 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         scratch = (
             out is None
             and use_global_buffer
-            and _can_use_scratch(device)
+            and not _is_compiling()  # first: tracing _current_device() adds a guard
             and device.index == _current_device()
+            and _can_use_scratch(device)
         )
         if scratch and type(quant_state) is not list:
             plan = getattr(quant_state, "_unsloth_nf4_plan", None)
@@ -1138,6 +1186,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                     return out.t() if W.shape[0] == 1 else out
                 quant_state._unsloth_nf4_plan = None
                 out = None
+        if W.is_cpu:
+            return _host_dequantize_4bit(W, quant_state, out)
         absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
@@ -1371,6 +1421,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
         out = None,
     ):
         # Fast X @ W where seq_len == 1, from bitsandbytes functional.py#L1469 and TimDettmers/bitsandbytes#763.
+        if W.is_cpu:
+            return _host_matmul_4bit(X, W, quant_state, out)
         _, q_len, hd = X.shape
         absmax, shape, dtype, blocksize, stats, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
@@ -1500,6 +1552,8 @@ elif DEVICE_TYPE in ("cuda", "hip") and HAS_CUDA_STREAM:
                 if done:
                     return out
                 quant_state._unsloth_gemv_plan = None
+        if W.is_cpu:
+            return _host_matmul_4bit(X, W, quant_state, out)
         absmax, shape, dtype, blocksize, code, code2, absmax2, offset, blocksize2 = (
             _unpack_quant_state(quant_state)
         )
@@ -1764,7 +1818,9 @@ def _quant_state_dtype(quant_state):
 
 # Max GEMV decode rows per compute capability, from end-to-end decode A/Bs (#2798). Fixed, not timed, so
 # decoding is reproducible; others dequantize. UNSLOTH_GEMV_MAX_ROWS overrides where the Triton GEMV runs.
-_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 9): 4, (12, 0): 4}
+# sm86: measured on an RTX 3070; A10 / A40 / RTX A6000 unmeasured, so GeForce only.
+_GEMV_ROWS_BY_ARCH = {(7, 5): 4, (8, 0): 2, (8, 6): 4, (8, 9): 4, (12, 0): 4}
+_GEMV_ROWS_GEFORCE_ONLY = {(8, 6)}
 _GEMV_ROWS_CAP = {}
 # Rows from which bnb gemm_4bit replaces the GEMV (default: above the cap). T4 used it from 4 rows until the
 # GEMV dequantized each tile once for all rows: Colab T4 Llama-3.2-3B decode at 4 rows, 115 vs 92 tok/s.
@@ -1783,6 +1839,8 @@ def _gemv_rows_cap(device):
             try:
                 # ROCm reports gfx versions here (gfx1200 is (12, 0)), so the table is CUDA only.
                 arch = None if _is_rocm_torch(torch) else torch.cuda.get_device_capability(device)
+                if arch in _GEMV_ROWS_GEFORCE_ONLY and not _is_geforce_device(device):
+                    arch = None
             except Exception:
                 arch = None
             cap = min(_GEMV_MAX_ROWS, _GEMV_ROWS_BY_ARCH.get(arch, 1))
@@ -1799,7 +1857,7 @@ def _gemv_rows_cap(device):
 # to 8 rows and dequantizes the rest about 2x slower than Unsloth, so follow bitsandbytes' choice there.
 # sm89 at <= _BNB_GEMM_4BIT_SM89_MAX_GBS (L4): 2 to 64 rows, bf16 too, only where bitsandbytes' own heuristic
 # fuses (its dequantize fallback is slower than ours). Faster memory loses at more rows: RTX 4090 at 16 rows.
-# sm86 GeForce (RTX 3090): 2 to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
+# sm86 GeForce (RTX 3090): above the GEMV cap up to 16 rows, bf16 too, where bitsandbytes fuses; A10 / A40 / RTX A6000 unmeasured.
 # sm120 GeForce (RTX 5090, Qwen3-4B QLoRA decode, bf16): above the GEMV cap up to 8 rows, 6.6% faster end to end at
 # batch 8 and 1.1% slower at 16, where bitsandbytes fuses: smaller cards (RTX 5050 to 5080, <= 84 SMs) dequantize
 # small weights in bitsandbytes (slower than ours); RTX PRO Blackwell unmeasured.
@@ -2031,6 +2089,8 @@ def _gemv_rows(
             and _bnb_gemm_4bit_ok(X, W, quant_state)
         ):
             return None
+        if W.is_cpu:
+            return None
         program_rows = None
     else:
         if not 2 <= M <= max_rows or W.device != X.device:
@@ -2172,9 +2232,6 @@ def shim_rows_prepare():
         pass
 
 
-_dispatch_stack = getattr(torch._C, "_len_torch_dispatch_stack", None)
-
-
 def _shim_autocast_mismatch(X):
     """Autocast to another dtype: F.linear would follow it, the rows kernels compute in X's dtype. Dynamo
     folds both queries to constants (torch >= 2.4 takes the device type), so this also holds when compiled."""
@@ -2189,6 +2246,7 @@ _functorch_wrapped = getattr(
 )
 
 
+_jit_tracing = getattr(torch._C, "_is_tracing", None) or torch.jit.is_tracing
 _function_stack = getattr(torch._C, "_len_torch_function_stack", None)
 _function_stack_at = getattr(torch._C, "_get_function_stack_at", None)
 
@@ -2211,10 +2269,11 @@ def _shim_rows_declined(X, W = None):
     grad) wrapper, which is a plain Tensor without storage."""
     return (
         _forward_ad_active()
-        or (_dispatch_stack is not None and _dispatch_stack() != 0)
+        or _dispatch_stack()
         or _function_modes_active()
-        or torch.jit.is_tracing()
+        or _jit_tracing()
         or type(X) is not torch_Tensor
+        or (cpp_is_fake is not None and cpp_is_fake(X))
         or (_functorch_wrapped is not None and _functorch_wrapped(X))
         or (W is not None and _shim_weight_declined(W))
     )
@@ -2230,7 +2289,9 @@ def _shim_weight_declined(W):
         or cls.__torch_dispatch__ is not torch_Tensor.__torch_dispatch__
     ):
         return True
-    return _functorch_wrapped is not None and _functorch_wrapped(W)
+    return (cpp_is_fake is not None and cpp_is_fake(W)) or (
+        _functorch_wrapped is not None and _functorch_wrapped(W)
+    )
 
 
 def _add_bias(out, bias):
@@ -2564,6 +2625,8 @@ def fast_linear_forward(
         and _bnb_gemm_4bit_ok(X, W, W_quant)
     ):
         out = bnb.matmul_4bit(X, W.t(), quant_state = W_quant, out = out)
+    elif W.is_cpu:
+        out = _host_matmul_4bit(X, W, W_quant, out)
     else:
         W = fast_dequantize(W.t(), W_quant, use_global_buffer = True, dtype = X.dtype)
         out = torch_matmul(X, W, out = out)
@@ -2808,9 +2871,12 @@ _is_dynamo_compiling = getattr(torch.compiler, "is_dynamo_compiling", lambda: Fa
 
 
 def _exporting():
-    # Set by torch.export (2.7+), strict included; is_exporting() folds to True under 2.10 / 2.11 Dynamo.
-    # Without the flag (torch 2.6) strict and plain compiles look the same, so assume export.
-    return getattr(torch.compiler, "_is_exporting_flag", True)
+    # Flag first (torch 2.7 to 2.15): is_exporting() folds to True under 2.10 / 2.11 Dynamo. torch 2.16 has
+    # only is_exporting(); torch 2.6 has neither, so assume export.
+    flag = getattr(torch.compiler, "_is_exporting_flag", None)
+    if flag is not None:
+        return flag
+    return torch.compiler.is_exporting() if hasattr(torch.compiler, "is_exporting") else True
 
 
 def _forward_ad_active():

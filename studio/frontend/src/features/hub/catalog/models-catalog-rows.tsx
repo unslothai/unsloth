@@ -840,7 +840,7 @@ export const InventoryRow = memo(function InventoryRow({
             </>
           ),
           successMessage: `Deleted ${deletableRepoId}`,
-          onConfirm: async () => {
+          onConfirm: async (together) => {
             // Pass the owning cache path so only this row's copy is deleted.
             const rowCachePath =
               row.kind === "cache" ? (row.cachePath ?? undefined) : undefined;
@@ -852,6 +852,8 @@ export const InventoryRow = memo(function InventoryRow({
                 undefined,
                 undefined,
                 rowCachePath,
+                false,
+                together,
               );
               if (row.isGguf && isChatGgufTask(row.pipelineTag)) {
                 await reconcileGgufPinsAfterDelete(

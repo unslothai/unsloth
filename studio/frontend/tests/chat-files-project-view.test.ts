@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 
@@ -56,7 +56,7 @@ function headerMenu(view: View, projectChatShownId: string | null): unknown {
   const menu = findNode(
     (node) =>
       ts.isJsxExpression(node) &&
-      ts.isJsxElement(node.parent) &&
+      (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent)) &&
       node.getText(source).includes("<ChatFilesMenu />"),
   ) as ts.JsxExpression;
   assert.ok(menu.expression);

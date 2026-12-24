@@ -269,18 +269,40 @@ def _generate_accepts_use_model_defaults():
 
 
 def _caller_sampling_only(model, kwargs):
-    # transformers 4.50-4.x refills TRL's default-valued fields from the model (Qwen3: top_p 0.8),
-    # skewing rollout logprobs vs training; keep TRL's sampling, take only token ids (TRL's eos) from the model.
+    # transformers 4.50-4.x refills TRL's default-valued fields from the model (Qwen3: top_p 0.8, Qwen2.5-VL:
+    # temperature 1e-6), skewing rollout logprobs vs training; keep TRL's sampling, take only token ids (TRL's eos)
+    # from the model. transformers 5 refills only unset fields (top_k = None up to TRL 0.26 becomes the model's, else 50).
     generation_config = kwargs.get("generation_config", None)
-    if (
-        generation_config is None
-        or "use_model_defaults" in kwargs
-        or not _generate_accepts_use_model_defaults()
-    ):
+    if generation_config is None or "use_model_defaults" in kwargs:
         return kwargs
-    generation_config = copy.deepcopy(generation_config)
     model_config = getattr(model, "generation_config", None)
-    for key in ("bos_token_id", "eos_token_id", "pad_token_id", "decoder_start_token_id"):
+    if not _generate_accepts_use_model_defaults():
+        # The value at which each field does nothing.
+        neutral = {"temperature": 1.0, "top_k": 0, "top_p": 1.0, "min_p": 0.0, "typical_p": 1.0}
+        neutral.update(epsilon_cutoff = 0.0, eta_cutoff = 0.0)
+        neutral.update(repetition_penalty = 1.0, no_repeat_ngram_size = 0)
+        defaults = getattr(model_config, "_get_default_generation_params", dict)()
+        refilled = {}
+        for key, off in neutral.items():
+            if getattr(generation_config, key, None) is None:
+                value = getattr(model_config, key, None)
+                if (defaults.get(key) if value is None else value) not in (None, off):
+                    refilled[key] = off
+        if not refilled:
+            return kwargs
+        generation_config = copy.deepcopy(generation_config)
+        for key, off in refilled.items():
+            setattr(generation_config, key, off)
+        return {**kwargs, "generation_config": generation_config}
+    generation_config = copy.deepcopy(generation_config)
+    for key in (
+        "bos_token_id",
+        "eos_token_id",
+        "pad_token_id",
+        "decoder_start_token_id",
+        "suppress_tokens",
+        "bad_words_ids",
+    ):
         if getattr(generation_config, key, None) is None:
             setattr(generation_config, key, getattr(model_config, key, None))
     return {**kwargs, "generation_config": generation_config, "use_model_defaults": False}
@@ -406,8 +428,7 @@ def PatchRL(FastLanguageModel):
             original_generate = generating_model.generate
 
             def generate_with_clone(*args, **kwargs):
-                if generating_model is not unwrapped_model:
-                    kwargs = _caller_sampling_only(generating_model, kwargs)
+                kwargs = _caller_sampling_only(generating_model, kwargs)
                 # RL rollouts on the training model: CUDA-graph decode defaults on here
                 # (UNSLOTH_DECODE_CUDA_GRAPHS=0 opts out), off for plain model.generate().
                 # The rollout returns to training: the inner generate() (model in eval mode) keeps the int8 codes.
@@ -417,9 +438,7 @@ def PatchRL(FastLanguageModel):
                     return out.clone()
                 return out
 
-            generate_with_clone._unsloth_caller_sampling_only = (
-                generating_model is not unwrapped_model
-            )
+            generate_with_clone._unsloth_caller_sampling_only = True
             generating_model.generate = generate_with_clone
 
             try:
@@ -486,8 +505,9 @@ def PatchRL(FastLanguageModel):
                 if has_labels or loss_without_labels:
                     with self.compute_loss_context_manager():
                         try:
+                            from unsloth.models._utils import eval_count_batch
                             num_items_in_batch = self._get_num_items_in_batch(
-                                [inputs], self.args.device
+                                [eval_count_batch(self, inputs)], self.args.device
                             )
                         except (AttributeError, TypeError):
                             num_items_in_batch = None
@@ -1188,7 +1208,14 @@ def _wrap_distillation_padding_mask(trainer_cls):
         for module, _ in states:
             module._unsloth_keep_padding_mask = True
         try:
-            return original(self, unwrapped_model, *args, **kwargs)
+            try:
+                from .dpo_prefix_share import varlen_scope
+            except Exception:
+                varlen_scope = None
+            if varlen_scope is None:
+                return original(self, unwrapped_model, *args, **kwargs)
+            with varlen_scope(self, modules_owner):
+                return original(self, unwrapped_model, *args, **kwargs)
         finally:
             for module, previous in states:
                 if previous is missing:
@@ -3375,11 +3402,19 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # Mixed precision training. bf16 only if the GPU supports it; V100/T4 use fp16.\n"
             # XPU keeps an explicit bf16 model in bf16 (emulated if need be), so autocast follows it.
             "    use_bf16_amp = (not float16) and (_bf16_supported() or (bfloat16 and _unsloth_device_type == 'xpu'))\n"
-            "    args.fp16 = not use_bf16_amp\n"
+            "    use_fp16_amp = not use_bf16_amp\n"
+            # Defer to the CPU backend: native bf16 only, never emulated (slow; fp16 over a bf16 model overflows).
+            "    if _unsloth_device_type == 'cpu' and not float16:\n"
+            "        from unsloth_zoo.cpu.runtime import cpu_autocast_dtype\n"
+            "        use_bf16_amp = cpu_autocast_dtype() == torch.bfloat16\n"
+            "        use_fp16_amp = float32 and cpu_autocast_dtype() == torch.float16\n"
+            "    amp = 'bf16' if use_bf16_amp else 'fp16' if use_fp16_amp else 'no'\n"
+            "    args.fp16 = use_fp16_amp\n"
             "    args.bf16 = use_bf16_amp\n"
-            "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16_amp else 'fp16'\n"
-            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16_amp else 'fp16'\n"
+            "    os.environ['ACCELERATE_MIXED_PRECISION'] = amp\n"
+            "    if hasattr(args, 'mixed_precision'): args.mixed_precision = amp\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
+            "    print('Unsloth: Neither bf16 nor fp16 is set, so training uses ' + amp + ' mixed precision.')\n"
             "elif mixed_precision_dtype == 'bfloat16':\n"
             "    # Both False since bfloat16 full finetuning doesn't do any autocasting.\n"
             "    args.fp16 = False\n"
@@ -5075,6 +5110,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
+    if trainer_file == "kto_trainer":
+        try:
+            from .dpo_prefix_share import wrap_varlen_trainer
+            wrap_varlen_trainer(getattr(created_module, f"Unsloth{RLTrainer_name}"))
+        except Exception as e:
+            logger.info(f"Unsloth: Could not add the padding-free forward to {RLTrainer_name}: {e}")
     if trainer_file == "reward_trainer":
         try:
             from .dpo_prefix_share import wrap_reward_trainer
@@ -6254,6 +6295,46 @@ def _text_prepended_position_ids(position_ids):
     return position_ids[None].expand(4, *position_ids.shape)
 
 
+class _CompiledBlockCheck:
+    """Hooks run each block inside the model's forward, where hybrid mixers still know the document borders."""
+
+    def __init__(self, blocks, first, compiled):
+        self.first, self.compiled, self.honored = first, compiled, True
+        self.row, self.packed, self.moved = None, {}, {}
+        self.hooks = [
+            block.register_forward_hook(self, with_kwargs = True, prepend = True) for block in blocks
+        ]
+
+    def second(self, out):
+        out = out[0] if isinstance(out, (tuple, list)) else out
+        return out[..., self.first :, :].float()
+
+    def run(self, block, hidden_states, args, kwargs):
+        shared = kwargs.get("shared_kv_states")
+        if shared is not None:
+            # Gemma 4 blocks write the keys and values of later blocks here.
+            kwargs = {**kwargs, "shared_kv_states": copy.copy(shared)}
+        if args:
+            args = (hidden_states, *args[1:])
+        else:
+            kwargs = {**kwargs, "hidden_states": hidden_states}
+        return self.second(block.forward(*args, **kwargs))
+
+    def __call__(self, block, args, kwargs, out):
+        hidden_states = args[0] if args else kwargs["hidden_states"]
+        if self.row == "packed":
+            self.packed[block] = hidden_states, self.second(out)
+        elif self.row == "crossed" and block in self.packed:
+            # The packed row's hidden states with the mask and positions of a row without a border.
+            hidden_states, packed = self.packed[block]
+            self.moved[block] = self.run(block, hidden_states, args, kwargs) - packed
+        elif self.row == "compiled" and block in self.moved:
+            with self.compiled():
+                leak = self.run(block, hidden_states, args, kwargs) - self.second(out)
+            control = self.moved.pop(block).abs().mean()
+            self.honored &= bool(leak.abs().mean() <= 0.2 * control)
+
+
 @torch.no_grad()
 def _packing_honored(
     backbone,
@@ -6317,14 +6398,32 @@ def _packing_honored(
 
     block_compile = sys.modules.get("unsloth.models._block_compile")
     quiet = getattr(block_compile, "graphs_quiet", contextlib.nullcontext)
+    # Compiling every block for these short rows took minutes: the model runs uncompiled, one block per kind compiles.
+    blocks = getattr(block_compile, "compiled_block_kinds", lambda model: [])(backbone)
+    stock = functools.partial(quiet, stock = True) if blocks else quiet
+    check = _CompiledBlockCheck(blocks, first, quiet) if blocks else None
     try:
         arange = lambda n: torch.arange(n, device = device)[None]
-        with quiet():
-            packed = hidden(ids, torch.cat([arange(first), arange(second)], dim = 1), [first, second])
-            packed = packed[0, first:]
-            alone = hidden(ids[:, first:], arange(second), [second])[0]
-            crossed = hidden(ids, arange(first + second), [first + second])[0, first:]
+        positions = torch.cat([arange(first), arange(second)], dim = 1)
+
+        def run(row, *inputs):
+            if check is not None:
+                check.row = row
+            with stock():
+                return hidden(*inputs)[0]
+
+        packed = run("packed", ids, positions, [first, second])[first:]
+        alone = run(None, ids[:, first:], arange(second), [second])
+        crossed = run("crossed", ids, arange(first + second), [first + second])[first:]
+        leak = (packed - alone).abs().mean()
+        control = (crossed - alone).abs().mean()
+        honored = bool(torch.isfinite(leak)) and bool(control > 0) and bool(leak <= 0.2 * control)
+        if honored and check is not None:
+            run("compiled", ids, positions, [first, second])
+            honored = check.honored
     finally:
+        for hook in check.hooks if check is not None else ():
+            hook.remove()
         # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
         # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
         # own calls undo each recursion; the flags then cover a child shared by two parents.
@@ -6334,9 +6433,7 @@ def _packing_honored(
             module.training = mode
         for module, attr, value in rates:
             setattr(module, attr, value)
-    leak = (packed - alone).abs().mean()
-    control = (crossed - alone).abs().mean()
-    return bool(torch.isfinite(leak)) and bool(control > 0) and bool(leak <= 0.2 * control)
+    return honored
 
 
 # Prefix-trie rows on fast backbones: "tree_attention" ran the trie as is, "unrolled" expanded it per sample.

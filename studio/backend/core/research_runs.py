@@ -38,13 +38,14 @@ from core.inference.http_stream import aiter_sse_lines
 from core.inference.stream_errors import stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
-    EMPTY_SEARCH_RESULTS,
     RAG_SOURCES_SENTINEL,
     execute_mcp_tool,
     is_unreadable_page,
     execute_tool,
+    found_nothing,
     is_high_risk_tool_call,
     mcp_search_tools,
+    mcp_thread_scope,
 )
 from core.inference.web_access_policy import check_url_access, website_policy_prompt
 from core.research.parsing import (
@@ -1165,11 +1166,7 @@ def _research_step_failed(web_result: str, rag_sources: list[dict]) -> bool:
     """empty searches must report missing evidence even when the tool succeeds."""
     if rag_sources:
         return False
-    return (
-        is_tool_error(web_result)
-        or web_result.strip() in EMPTY_SEARCH_RESULTS
-        or is_unreadable_page(web_result)
-    )
+    return is_tool_error(web_result) or found_nothing(web_result) or is_unreadable_page(web_result)
 
 
 def _preferred_step_error(current: str, candidate: str) -> str:
@@ -1461,10 +1458,12 @@ class ResearchSupervisor:
             for name, label in labels.items()
         }
         cancel_event = self._cancel_event(run["id"])
+        session_id, allowed_servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
         calls = [
             (tool, {tool["argument"]: query})
             for tool in tools
-            if not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
+            if (allowed_servers is None or tool["serverId"] in allowed_servers)
+            and not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
         ]
         results = await asyncio.gather(
             *(
@@ -1474,6 +1473,7 @@ class ResearchSupervisor:
                     arguments,
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
+                    session_id = session_id,
                 )
                 for tool, arguments in calls
             ),
@@ -2585,6 +2585,10 @@ class ResearchSupervisor:
         selected_mcp = {
             (item["serverId"], item["tool"]) for item in run["config"].get("mcpSources") or ()
         }
+        if selected_mcp:
+            allowed_servers = (await asyncio.to_thread(mcp_thread_scope, run["threadId"]))[1]
+            if allowed_servers is not None:
+                selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
         mcp_tools = (
             [
                 tool

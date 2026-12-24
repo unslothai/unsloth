@@ -150,7 +150,7 @@ def _cp_router_aux_formed(q) -> bool:
     )
 
 
-FSDP2_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
+OWN_MUONS = ("muon", "unslothmuon", "muon_8bit", "unslothmuon_8bit")
 
 
 RULES = (
@@ -316,39 +316,38 @@ RULES = (
     ),
     Rule(
         "fsdp2 / tp x optimizer",
-        "Muon under native FSDP2 or tensor parallel",
+        "another library's Muon under native FSDP2 or tensor parallel",
         lambda q: "muon" in q.optim
         and q.optim != "torch.optim.muon"
-        and (q.tp > 1 or (q.fsdp2 and q.optim not in FSDP2_MUONS)),
+        and (q.tp > 1 or q.fsdp2)
+        and q.optim not in OWN_MUONS,
         "Muon orthogonalizes each weight matrix, and every rank holds only a shard of it, so a Muon that "
-        "reads the local tensors would orthogonalize the shards. Unsloth's Muon gathers FSDP2 rows "
-        "to an owner rank for both momentum formats, but does not gather tensor parallel shards",
-        "torch.optim.Muon (it steps DTensor shards as whole matrices), optim = 'muon' under FSDP2, "
+        "reads the local tensors would orthogonalize the shards. Unsloth's Muon gathers each matrix on one rank",
+        "optim = 'muon' or 'muon_8bit', torch.optim.Muon (it steps DTensor shards as whole matrices), "
         "adamw_torch / adamw_8bit, or DDP (dp without fsdp) for another Muon",
     ),
     Rule(
-        "fsdp2 x optimizer",
-        "Adafactor under native FSDP2",
-        lambda q: q.fsdp2 and "adafactor" in q.optim,
+        "fsdp2 / tp x optimizer",
+        "torch.optim.Adafactor under native FSDP2 or tensor parallel",
+        lambda q: q.optim == "torch.optim.adafactor" and (q.fsdp2 or q.tp > 1),
         "Adafactor factors each weight's second moment into whole-row and whole-column means, and "
-        "every rank holds only a shard of the weight: transformers' and torch's Adafactor both fail "
-        "at the first step on DTensor shards",
-        "adamw_torch / adamw_torch_fused / adamw_8bit / paged_adamw_8bit, or DDP (dp without fsdp) "
-        "for Adafactor",
+        "every rank holds only a shard of the weight: torch's fails at the first step on DTensor shards",
+        "optim = 'adafactor' (transformers' Adafactor, whose sums Unsloth adds up over the ranks), or DDP",
     ),
     Rule(
         "ep x optimizer",
-        "Muon or Adafactor under expert parallel with trainable experts",
+        "another library's Muon or torch.optim.Adafactor under expert parallel with trainable experts",
         lambda q: q.ep > 1
         and q.ep_stacks
         and (q.expert_lora or q.mode == "full")
-        and ("muon" in q.optim or "adafactor" in q.optim),
+        and (
+            ("muon" in q.optim and q.optim not in OWN_MUONS) or q.optim == "torch.optim.adafactor"
+        ),
         "expert parallel leaves each rank only its experts' slice of every expert LoRA factor (and expert stack), "
         "as plain local tensors. Muon orthogonalizes and Adafactor factors and normalizes each parameter as a "
-        "whole, so on the slice they compute another update than one process does (a CPU gloo ep 2 gpt_oss "
-        "expert LoRA step at lr 1e-2 moved expert weights up to 4e-3 away from one process, AdamW 1e-6)",
-        "adamw_torch / adamw_torch_fused / adamw_8bit / adamw_4bit_unsloth under ep, LoRA without the routed "
-        "experts, or DDP (dp without ep) for Muon / Adafactor",
+        "whole, so on the slice they compute another update than one process does",
+        "optim = 'muon' / 'muon_8bit' / 'adafactor' (Unsloth's Muon and transformers' Adafactor read the whole "
+        "weight over the ranks), AdamW, or DDP (dp without ep)",
     ),
     Rule(
         "fsdp2 x memory",
@@ -1155,6 +1154,11 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
+# Two stages with checkpointing, eager only: block compile's trial run calls the router again (the aux loss counts it
+# twice), and a 4-bit recompute returned float32 where the forward saved bf16.
+_MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
+_MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
+_MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1473,13 +1477,8 @@ def _moe_note(family, precision, aux, mode):
             )
         if precision == "full":
             return "refused by the pp x mode rule (pipeline parallel trains LoRA adapters)"
-    if precision == "qlora" and mode == "pp" and family == "qwen3_moe" and aux:
-        # Not opened: micro-batches resolve at the first step (pp_env.resolve_microbatches), not in the layout.
-        return (
-            "with UNSLOTH_PP_MICROBATCHES=1 and gpipe it matched one process on 2 T4 (tiny and 128-wide Qwen3-MoE, "
-            "4-bit experts); more micro-batches form the router loss over the whole batch under GPipe (the "
-            "default schedule runs it) and have only run on gloo with 16-bit experts"
-        )
+    if mode == "pp" and family in _MOE_PP2_FAMILIES:
+        return f"proven over two stages only ({_MOE_PP2}); more stages have not run"
     if precision == "qlora":
         # Measured on one G4 (2 NCCL ranks sharing the card): qwen3_moe QLoRA under DDP equals one process over the
         # same micro-batches (bitsandbytes 4-bit expert path engaged); cp / FSDP2 x QLoRA have not run.
@@ -1505,6 +1504,25 @@ def _moe_cells():
                         "compile": ("eager",),
                     }
                     name = f"MoE {family} x {precision} x aux {'on' if aux else 'off'} x {mode}"
+                    if mode == "pp" and precision != "full" and family in _MOE_PP2_FAMILIES:
+                        # First match wins: before the row of any stage count, which ran without checkpointing.
+                        two = {
+                            **match,
+                            "pp": (2,),
+                            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+                            "block_swap": (False,),
+                        }
+                        proof = f"{_MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
+                        cells.append(
+                            Cell(
+                                name + ", two stages, checkpointing",
+                                two,
+                                proof,
+                                proof,
+                                "eager: no compiled region",
+                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                            )
+                        )
                     if evidence:
                         if family in _MOE_ATTENTION:
                             match = {**match, "attention": _MOE_ATTENTION[family]}
@@ -1781,7 +1799,7 @@ CELLS = (
             None,
             None,
             None,
-            note = "models/tp_native.py has no block swap check and no run shards swapped layers yet"
+            note = "the block swap check of models/tp_native.py refuses swapped layers"
             + _NO_BLOCK_SWAP,
         ),
         Cell(
@@ -1795,6 +1813,47 @@ CELLS = (
         ),
     )
 )
+
+
+def settle_pipeline_moe_defaults(
+    layout,
+    trainer_cls = None,
+    model = None,
+    args = None,
+) -> bool:
+    """Block compile is on by default on GPUs, but a MoE's pipeline cell may be proven eager only (or on newer torch
+    only). When the user did not ask for block compile, run such a model eager instead of refusing the run. Gradient
+    checkpointing is never touched: without it a model that needs two cards runs out of memory. Every rank decides
+    from the same model, arguments and environment."""
+    import os
+
+    if getattr(layout, "pp", 1) <= 1 or model is None:
+        return False
+    query = query_from(layout, trainer_cls, model, args)
+    if not query.moe:
+        return False
+    if query.router_aux_loss and query.memory != "none":
+        # Loaded with reentrant "unsloth" checkpointing, which becomes non-reentrant once the aux loss is on: before
+        # the split, which refuses reentrant checkpointing with that loss (its gradient would be lost).
+        from .models.vision import ensure_router_aux_non_reentrant
+        ensure_router_aux_non_reentrant(model)
+    if (
+        query.compile != "block"
+        or os.environ.get("UNSLOTH_BLOCK_COMPILE")
+        or cell_status(query)[0] == "supported"
+    ):
+        return False
+    if cell_status(dataclasses.replace(query, compile = "eager"))[0] != "supported":
+        return False  # something else is unsupported too: check() names it
+    from .models._block_compile import disable_block_compile
+
+    layers = disable_block_compile(model)
+    if int(os.environ.get("RANK", "0") or 0) == 0:
+        print(
+            f"Unsloth: pipeline parallel runs the {layers} decoder layers of this mixture-of-experts model without "
+            "torch.compile (not supported for it over several stages yet). Gradient checkpointing stays as you set it."
+        )
+    return True
 
 
 def _strict() -> bool:
@@ -2155,9 +2214,12 @@ def _compile_mode(model):
         cls = type(m)
         if cls in seen:
             continue
-        seen.add(cls)
         if getattr(cls.forward, "_unsloth_block_compiled", False):
+            # Not _unsloth_block_mode: context parallel, ROCm and SSM layers set it too and still count as "block".
+            if m.__dict__.get("_unsloth_block_disabled"):
+                continue
             return "block"
+        seen.add(cls)
     return "eager"
 
 
@@ -2361,12 +2423,17 @@ def _optimizer_name(args, optimizer = None):
         if torch_muon is not None and (inner is torch_muon or isinstance(inner, torch_muon)):
             # DTensor math: its Newton-Schulz matmuls run on the whole matrix, so shards step exactly.
             return "torch.optim.muon"
+        torch_adafactor = getattr(sys.modules.get("torch.optim"), "Adafactor", None)
+        if torch_adafactor is not None and (
+            inner is torch_adafactor or isinstance(inner, torch_adafactor)
+        ):
+            return "torch.optim.adafactor"
         if isinstance(inner, type):
             return inner.__name__.lower()
         name = type(inner).__name__.lower()
         if getattr(inner, "_unsloth_muon_sr", False) and name == "unslothmuon":
             return "unslothmuon_8bit" if inner.__dict__.get("momentum_8bit", False) else name
-        if "muon" in name and name in FSDP2_MUONS:
+        if "muon" in name and name in OWN_MUONS:
             # Another library's class named like Unsloth's Muon: keep it apart.
             return f"{type(inner).__module__}.{name}".lower()
         return name

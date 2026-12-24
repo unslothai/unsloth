@@ -2004,6 +2004,7 @@ DEEP_RESEARCH_WORKFLOW_KEY_NAME = "deep-research workflow"
 UNSLOTH_START_API_KEY_NAME = "Coding agents (unsloth start)"
 # Authority follows this mint stamp, not the name: older Studios let any caller pick the name.
 UNSLOTH_START_API_KEY_PURPOSE = "unsloth_start"
+CLAUDE_DESKTOP_API_KEY_PURPOSE = "claude_desktop"
 STUDIO_CHAT_TOOLS_KEY_NAME = "Unsloth Studio chat tools"
 # The same key minted for a chat an API key started: it never gets the owner's load-beside pass.
 STUDIO_CHAT_TOOLS_API_KEY_NAME = "Unsloth Studio chat tools (API)"
@@ -2249,8 +2250,13 @@ def desktop_key_active(key_id: int, created_at: Optional[str]) -> bool:
         conn.close()
 
 
-def revoke_desktop_key(key_id: int, created_at: Optional[str]) -> bool:
-    """For a key Claude Desktop sealed in its profile: the creation time ties the row to this DB."""
+def revoke_desktop_key(
+    key_id: int,
+    created_at: Optional[str],
+    proof: Optional[str] = None,
+) -> bool:
+    """For a key Claude Desktop sealed in its profile: the creation time ties the row to this DB,
+    and its proof does so once a password reset has deleted the row."""
     conn = get_connection()
     try:
         cursor = conn.execute(
@@ -2260,6 +2266,10 @@ def revoke_desktop_key(key_id: int, created_at: Optional[str]) -> bool:
         if cursor.rowcount:
             _revoke_key_copy(conn, key_id)
         conn.commit()
+        if not cursor.rowcount and created_at and isinstance(proof, str):
+            return hmac.compare_digest(
+                proof.encode(), desktop_key_proof(key_id, created_at).encode()
+            )
         return cursor.rowcount > 0
     finally:
         conn.close()

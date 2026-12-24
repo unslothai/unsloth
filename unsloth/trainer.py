@@ -66,6 +66,7 @@ from unsloth.utils.packing import (
     _HYBRID_PACKING_ENV_VAR,
     _stateful_mixer_kind,
     hybrid_packing_opt_in_device,
+    install_packed_neftune_alpha,
     packing_boundary_blocker,
     patch_hybrid_linear_attention_varlen,
     per_document_packing_blocker,
@@ -2334,7 +2335,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 if isinstance(model, str) and model_config is not None
                 else model
             )
-            is_hybrid = _is_hybrid_linear_attention_model(hybrid_target)
+            is_hybrid = _is_hybrid_linear_attention_model(
+                hybrid_target
+            ) and not splits_rows_per_document(model, model_types)
             # Hybrid models pack only when the varlen shim's kernel checks and exactness probe pass.
             if (
                 is_hybrid
@@ -2826,6 +2829,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
         trainer_args = getattr(self, "args", None)
         trainer_packing = bool(trainer_args and getattr(trainer_args, "packing", False))
         trainer_padding_free = bool(trainer_args and getattr(trainer_args, "padding_free", False))
+        if getattr(trainer_args, "neftune_noise_alpha", None):
+            install_packed_neftune_alpha(self.model)
 
         if blocked and trainer_args is not None:
             # Mirror the block on the trainer args to avoid re-enabling later

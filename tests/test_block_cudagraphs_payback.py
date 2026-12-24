@@ -248,6 +248,29 @@ def test_saved_bytes_are_measured_on_plain_grad_calls_only(monkeypatch):
     assert plan["saved_per_token"] == 100 and layer in plan["kept_layers"]
 
 
+def test_the_allocator_is_read_once_per_block(monkeypatch):
+    # Read on every block call, a watched step took 8% longer on an RTX 4090.
+    reads = []
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: reads.append(1) or 0)
+    layers = [torch.nn.Linear(1, 1) for _ in range(4)]
+
+    def row(tokens):
+        return types.SimpleNamespace(
+            is_cuda = True,
+            device = torch.device("cuda:0"),
+            shape = (1, tokens, 4),
+            dim = lambda: 3,
+        )
+
+    ran = []
+    for tokens in (300, 300, 500, 200, 200):
+        for layer in layers:
+            bc._measure_saved(layer, row(tokens), lambda: ran.append(1))
+    # Every block once, and the first block again for the shorter row: two reads each.
+    assert len(ran) == 20 and len(reads) == 2 * (4 + 1)
+    assert set(bc._CUDAGRAPH_STATE["plan"]["kept_layers"]) == set(layers)
+
+
 def test_blocks_are_counted_as_layers_when_a_shape_starts_at_the_last_layer():
     layers = [torch.nn.Linear(1, 1) for _ in range(4)]
     # Kept layers are planned from the end: at first only the last layer runs outside a checkpoint.
@@ -292,7 +315,10 @@ def test_measured_capture_time_replaces_the_prior(monkeypatch):
 
 
 def test_compile_seconds_come_from_dynamo_callbacks(monkeypatch):
-    from torch._dynamo.callback import CallbackTrigger, callback_handler
+    callback = pytest.importorskip("torch._dynamo.callback")
+    if not hasattr(callback, "CallbackTrigger"):
+        pytest.skip("this torch does not say what triggered a compile")
+    CallbackTrigger, callback_handler = callback.CallbackTrigger, callback.callback_handler
 
     clock = [0.0]
     monkeypatch.setattr(bc.time, "perf_counter", lambda: clock[0])
@@ -306,6 +332,9 @@ def test_compile_seconds_come_from_dynamo_callbacks(monkeypatch):
     assert bc._GRAPH_COSTS["compile"] == 2.0
 
 
+@pytest.mark.skipif(
+    not hasattr(torch._C, "_storage_Use_Count"), reason = "this torch has no storage use count"
+)
 def test_path_lookups_match_torch():
     trees = pytest.importorskip("torch._inductor.cudagraph_trees")
     node_type, wrapper = trees.CUDAGraphNode, trees.StorageWeakRefWrapper
@@ -364,6 +393,29 @@ def test_several_shapes_in_a_short_run_stay_plain(monkeypatch):
         assert _step(layers, calls, (128, 160, 192, 224)[i % 4]) == {"plain"}
         trainer.state.global_step += 1
     assert bc._CUDAGRAPH_STATE["auto"]["why"] == bc._SHORT_RUN_WHY
+
+
+def test_the_pool_holds_a_blocks_decoded_4bit_experts(monkeypatch):
+    shape = (1, 512, 1024, 5)
+    plan, layers = _plan(monkeypatch, {shape: 9}, 4, 1.0, 10000, moe = True)
+    plan["saved_per_token"] = 60_000
+    plain = bc._graph_pool_bytes({shape})
+    monkeypatch.setattr(bc, "_moe_expert_kind", lambda layer: "nf4")
+    for layer in layers:
+        layer.weight._original_shape = (32, 5760, 2880)
+    monkeypatch.setattr(bc, "_nf4_expert_stack", lambda t: hasattr(t, "_original_shape"))
+    want = bc._POOL_MARGIN * 2 * 32 * 5760 * 2880
+    assert bc._graph_pool_bytes({shape}) - plain == pytest.approx(want)
+
+
+@pytest.mark.parametrize("moe, phase", [(True, "off"), (False, "probe")])
+def test_moe_blocks_of_unknown_size_stay_without_graphs(monkeypatch, moe, phase):
+    plan, layers = _plan(monkeypatch, {(1, 512, 1024, 5): 9}, 24, 1.0, 10000, moe = moe)
+    monkeypatch.setattr(bc, "_graph_memory_ok", lambda device, growth = 0: True)
+    auto = bc._CUDAGRAPH_STATE["auto"]
+    auto["detail"] = ""
+    bc._auto_settle(auto)
+    assert auto["phase"] == phase
 
 
 class _Trainer:

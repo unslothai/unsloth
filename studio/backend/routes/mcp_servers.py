@@ -23,6 +23,9 @@ from models.mcp_servers import (
     EditorSetup,
     EditorTest,
     McpBuiltinResponse,
+    McpPasteRequest,
+    McpPasteResult,
+    McpPasteServer,
     UnrealToolsInstall,
     UnrealToolsInstallResult,
 )
@@ -37,6 +40,8 @@ from core.inference.mcp_client import (
     DEFAULT_OAUTH_CALLBACK_HOST,
     MCP_RESOURCE_TOOL,
     TOOL_CACHE_INVALIDATING_FIELDS,
+    restore_tools,
+    save_tools,
     UI_RESOURCE_SCHEME,
     McpAccessRefused,
     StdioStderr,
@@ -69,7 +74,7 @@ from core.inference.mcp_client import (
     parse_server_headers,
     parse_stdio_command,
     pending_oauth_signins,
-    probe_refusal,
+    probe_problem,
     probe_timeout,
     read_resource_sync,
     record_probe_failure,
@@ -80,8 +85,19 @@ from core.inference.mcp_client import (
     tool_visible_to,
     until_signin,
 )
-from core.inference import mcp_connectors, mcp_local_configs
-from core.inference.mcp_config_import import parse_mcp_config, split_saved_command
+from core.inference import mcp_connectors, mcp_local_configs, mcp_paste
+from core.inference.mcp_permissions import (
+    ALLOW,
+    EVERY_TOOL,
+    may_change_something,
+    permissions_json,
+    saved_permissions,
+)
+from core.inference.mcp_config_import import (
+    is_oauth_resource,
+    parse_mcp_config,
+    split_saved_command,
+)
 from core.inference.mcp_image import image_input_mappings, image_mapping
 from models.mcp_servers import (
     BlenderTest,
@@ -333,12 +349,26 @@ def _all_chat_tools_off(row: dict) -> bool:
     return bool(names & disabled) and not any(tool_enabled(row, name) for name in names)
 
 
+def _address_without_keys(url: str) -> str:
+    if is_stdio(url) or not mcp_local_configs.url_has_credential(url):
+        return url
+    parts = urlparse(url)
+    query = "&".join(
+        f"{name}=hidden" if mcp_local_configs.is_credential_header(name) else pair
+        for pair in parts.query.split("&")
+        for name in (pair.partition("=")[0],)
+    )
+    host = parts.netloc.rpartition("@")
+    netloc = f"hidden@{host[2]}" if host[1] else parts.netloc
+    return parts._replace(netloc = netloc, query = query).geturl()
+
+
 def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerResponse:
     return McpServerResponse(
         id = row["id"],
         builtin_id = row.get("builtin_id"),
         display_name = row["display_name"],
-        url = row["url"],
+        url = row["url"] if include_headers else _address_without_keys(row["url"]),
         headers = _visible_headers(row, include_headers) or {},
         is_enabled = bool(row["is_enabled"]),
         use_oauth = bool(row.get("use_oauth")),
@@ -355,8 +385,10 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
             else None
         ),
         disabled_tools = sorted(disabled_tool_names(row)),
+        program = mcp_paste.program(row["url"], True) if is_stdio(row["url"]) else None,
+        tool_permissions = saved_permissions(row),
         all_chat_tools_off = _all_chat_tools_off(row),
-        probe_error = probe_refusal(row["id"]),
+        probe_error = probe_problem(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )
@@ -738,8 +770,13 @@ async def create_mcp_server(
         raise HTTPException(status_code = 400, detail = "Use web sign-in for catalog connectors")
     if payload.slack_permissions is not None and connector_id != "slack":
         raise HTTPException(status_code = 400, detail = "Slack permissions require a Slack connector")
-    if use_oauth and client_id and not client_secret and mcp_connectors.is_google(connector_id):
-        client_secret = mcp_connectors.saved_google_secret(client_id, mcp_servers_db.list_servers())
+    custom_oauth = use_oauth and connector_id is None
+    if payload.oauth_resource is not None and not is_oauth_resource(payload.oauth_resource):
+        raise HTTPException(status_code = 400, detail = "Invalid OAuth resource")
+    if use_oauth and client_id and not client_secret and connector_id:
+        client_secret = mcp_connectors.saved_client_secret(
+            connector_id, client_id, mcp_servers_db.list_servers()
+        )
 
     if payload.pending_setup:
         if not use_oauth or payload.oauth_flow != OAUTH_FLOW_WEB:
@@ -751,6 +788,9 @@ async def create_mcp_server(
         display_name = display_name,
         pending_setup = ("on" if payload.is_enabled else "off") if payload.pending_setup else None,
         disabled_tools_json = _disabled_tools_json(payload.disabled_tools),
+        allowed_tools_json = json.dumps(payload.allowed_tools)
+        if payload.allowed_tools is not None
+        else None,
         url = url,
         headers_json = json.dumps(headers) if headers else None,
         is_enabled = payload.is_enabled and not payload.pending_setup,
@@ -762,6 +802,10 @@ async def create_mcp_server(
         connector_id = connector_id,
         slack_permissions = _slack_permissions(payload.slack_permissions),
         oauth_flow = payload.oauth_flow if use_oauth else None,
+        oauth_scopes_json = json.dumps(payload.oauth_scopes)
+        if custom_oauth and payload.oauth_scopes
+        else None,
+        oauth_resource = payload.oauth_resource if custom_oauth else None,
     )
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
@@ -854,7 +898,17 @@ async def _retire_oauth_grant(server: dict) -> None:
 def _validated_edits(
     old: dict, payload: McpServerUpdate, via_api_key: bool, no_credential: bool
 ) -> dict:
+    if (via_api_key or no_credential) and payload.url == _address_without_keys(old["url"]):
+        payload.url = old["url"]
     changes = _changes_from_payload(payload)
+    if payload.tool_permissions is not None:
+        if via_api_key or no_credential:
+            raise HTTPException(
+                status_code = 403, detail = "Choose what an app may do in the Unsloth app itself."
+            )
+        changes["tool_permissions_json"] = permissions_json(
+            {**saved_permissions(old), **payload.tool_permissions}
+        )
     if payload.disable_tools or payload.enable_tools:
         if "disabled_tools" in payload.model_fields_set:
             raise HTTPException(status_code = 400, detail = "Use either a tool list or tool changes.")
@@ -872,7 +926,8 @@ def _validated_edits(
         changes["headers_json"] = json.dumps(restored)
     if old.get("builtin_id"):
         _require_managed_access(via_api_key, no_credential)
-        if payload.model_fields_set != {"is_enabled"} or payload.is_enabled is not False:
+        turned_off = payload.model_fields_set == {"is_enabled"} and payload.is_enabled is False
+        if not turned_off and payload.model_fields_set != {"tool_permissions"}:
             raise HTTPException(
                 status_code = 400,
                 detail = "Use the managed integration setup to configure or enable this server.",
@@ -902,7 +957,9 @@ def _validated_edits(
             changes["oauth_callback_host"] = None
     elif not changes.get("oauth_callback_host", old.get("oauth_callback_host")):
         changes["oauth_callback_host"] = DEFAULT_OAUTH_CALLBACK_HOST
-    if changes.get("url", old["url"]) != old["url"] or changes.get("use_oauth") is False:
+    # All Settings sends use_oauth on every save, a rename too.
+    switched_off = old.get("use_oauth") and changes.get("use_oauth") is False
+    if changes.get("url", old["url"]) != old["url"] or switched_off:
         changes["oauth_scopes_json"] = None
         changes["oauth_resource"] = None
     client_id = changes.get("oauth_client_id", old.get("oauth_client_id"))
@@ -936,6 +993,14 @@ def _validated_edits(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
+    if (
+        changes.get("url", old["url"]) != old["url"]
+        and (is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"]))
+        and payload.tool_permissions is None
+    ):
+        changes["tool_permissions_json"] = permissions_json(
+            {name: c for name, c in saved_permissions(old).items() if c != ALLOW}
+        )
     return changes
 
 
@@ -960,6 +1025,8 @@ async def _apply_server_update(old, payload, via_api_key, no_credential):
     changed = {
         k for k in changes.keys() & TOOL_CACHE_INVALIDATING_FIELDS if changes[k] != old.get(k)
     }
+    if changed & {"url", "headers_json", "use_oauth"}:
+        changes["sign_in_unchecked"] = None
     if changed - {"is_enabled"}:
         mcp_connectors.cancel_server_flows(server_id)
     # Clear persisted OAuth tokens when the URL, the OAuth flag or the client changes
@@ -1029,6 +1096,48 @@ async def delete_mcp_server(
     await _close_server_sessions(old)
 
 
+async def _forget_app_data(server: dict) -> None:
+    saved = saved_permissions(server)
+    # An approval card's "Always allow" is saved as that tool's permission.
+    kept = {tool: choice for tool, choice in saved.items() if choice != ALLOW or tool == EVERY_TOOL}
+    if kept != saved:
+        mcp_servers_db.update_server(
+            server["id"], {"tool_permissions_json": permissions_json(kept)}
+        )
+    mcp_servers_db.save_tools(server, None)
+    invalidate_tool_cache(server["id"])
+    await _close_server_sessions(server)
+
+
+def _only_from_the_app(via_api_key: bool) -> None:
+    if via_api_key:
+        raise HTTPException(status_code = 403, detail = "Clear app data in the Unsloth app itself.")
+
+
+@router.post("/clear-data", status_code = 204)
+@serialize_mcp_server_mutation
+async def clear_all_mcp_data(
+    current_subject: str = Depends(get_current_subject), via_api_key: ViaApiKey = False
+):
+    _only_from_the_app(via_api_key)
+    for server in mcp_servers_db.list_servers():
+        await _forget_app_data(server)
+
+
+@router.post("/{server_id}/clear-data", status_code = 204)
+@serialize_mcp_server_mutation
+async def clear_mcp_server_data(
+    server_id: str,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+):
+    _only_from_the_app(via_api_key)
+    server = mcp_servers_db.get_server(server_id)
+    if not server:
+        raise HTTPException(status_code = 404, detail = "MCP server not found")
+    await _forget_app_data(server)
+
+
 def _tool_summary(tool: dict) -> dict:
     notes = tool.get("annotations")
     notes = notes if isinstance(notes, dict) else {}
@@ -1056,6 +1165,7 @@ def list_mcp_server_tools(
         raise HTTPException(status_code = 404, detail = "MCP server not found")
     if is_stdio(server["url"]):
         require_ui_session_for_local_commands(via_api_key)
+    restore_tools(server)
     tools = get_cached_tools(server_id)
     if tools is None:
         raise HTTPException(status_code = 409, detail = "Refresh this server's tools first")
@@ -1065,6 +1175,7 @@ def list_mcp_server_tools(
             "name": tool["name"],
             "inputSchema": tool.get("inputSchema") or tool.get("input_schema"),
             **_tool_summary(tool),
+            "changes": may_change_something(tool["name"], tool),
         }
         for tool in tools
         if isinstance(tool, dict)
@@ -1105,6 +1216,23 @@ async def refresh_mcp_server_tools(
     return await _answer_before_signin(_refresh_tools(server_id, server))
 
 
+async def _switched_to_sign_in(server: dict, refusal: McpAccessRefused) -> bool:
+    if not server.get("sign_in_unchecked"):
+        return False
+    if not await offers_sign_in(server["url"], refusal, probe_timeout(server["url"], False)):
+        return False
+    # An edit or another check may have settled it meanwhile.
+    current = mcp_servers_db.get_server(server["id"])
+    if current is None or not current["sign_in_unchecked"]:
+        return False
+    mcp_servers_db.update_server(
+        server["id"],
+        {"use_oauth": True, "oauth_flow": OAUTH_FLOW_WEB, "sign_in_unchecked": None},
+    )
+    invalidate_tool_cache(server["id"])
+    return True
+
+
 async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
     use_oauth = bool(server.get("use_oauth"))
     stderr = StdioStderr()
@@ -1121,6 +1249,13 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         if (needs_sign_in := sign_in_required(exc)) is not None:
             logger.info("mcp_servers.refresh_needs_sign_in", server_id = server_id)
             return McpServerProbeResult(ok = False, error = str(needs_sign_in), sign_in_required = True)
+        if isinstance(exc, McpAccessRefused) and await _switched_to_sign_in(server, exc):
+            return McpServerProbeResult(
+                ok = False,
+                access_refused = True,
+                error = "This app needs you to sign in.",
+                sign_in_required = True,
+            )
         logger.error(
             "mcp_servers.refresh_failed",
             server_id = server_id,
@@ -1128,15 +1263,15 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
             stderr = stderr.tail or None,
             exc_info = True,
         )
+        detail = stdio_probe_error(
+            server["url"], connection_error_detail(exc, server["url"]), stderr
+        )
         current = mcp_servers_db.get_server(server_id)
         if current is not None and not any(
             current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
-            record_probe_failure(server_id, use_oauth, exc)
-        detail = stdio_probe_error(
-            server["url"], connection_error_detail(exc, server["url"]), stderr
-        )
+            record_probe_failure(server_id, use_oauth, exc, detail)
         local_callback = use_oauth and server.get("oauth_flow") != OAUTH_FLOW_WEB
         return McpServerProbeResult(
             ok = False,
@@ -1149,6 +1284,7 @@ async def _refresh_tools(server_id: str, server: dict) -> McpServerProbeResult:
         current.get(k) != server.get(k) for k in TOOL_CACHE_INVALIDATING_FIELDS
     ):
         cache_tools(server_id, tools)
+        save_tools(server, tools)
     allowed = allowed_tool_names(server)
     return McpServerProbeResult(
         ok = True,
@@ -1182,6 +1318,7 @@ async def import_mcp_servers(
         env,
         resolved = (entries, errors),
         sign_in = [entry for entry, asks in zip(entries, asked) if asks],
+        replace = payload.replace,
     )
 
 
@@ -1198,6 +1335,10 @@ async def _asks_for_sign_in(entry) -> bool:
     # Google lists its tools without a login, so a probe cannot tell.
     if mcp_local_configs.connector(entry):
         return True
+    # Nobody has seen the address yet: a value from this computer waits for Refresh or the switch.
+    if entry.from_env or not entry.is_enabled:
+        entry.sign_in_unchecked = True
+        return False
     timeout = probe_timeout(url, False)
     try:
         headers = _normalize_headers(entry.headers)
@@ -1257,6 +1398,16 @@ def _already_saved(seen, name, url, credential, *, local: bool, provider):
     )
 
 
+def _same_server(name: str, url: str, credential) -> dict | None:
+    rows = [
+        r for r in mcp_servers_db.list_servers() if (r["display_name"], r["url"]) == (name, url)
+    ]
+    if len(rows) != 1 or credential == "oauth" or rows[0].get("use_oauth"):
+        return None
+    saved = _credential(url, parse_server_headers(rows[0]) or {}, False)
+    return rows[0] if saved != credential else None
+
+
 def _import_config(
     config: dict,
     via_api_key: bool,
@@ -1266,10 +1417,14 @@ def _import_config(
     selection: McpLocalImportRequest | None = None,
     resolved = None,
     sign_in = (),
+    replace: bool = False,
 ) -> McpServerImportResult:
     entries, errors = resolved if resolved is not None else parse_mcp_config(config, env)
     created: list[McpServerResponse] = []
     skipped: list[str] = []
+    changed: list[str] = []
+    updated: list[str] = []
+    notes: list[str] = []
     seen = _saved_identities(no_credential, via_api_key = via_api_key)
     project = config.get("project") if web_sign_in else None
 
@@ -1290,11 +1445,33 @@ def _import_config(
         provider = mcp_local_configs.connector(entry) if asks_sign_in else None
         if provider:
             url = provider.url
+        # A server that turns out to need a sign-in later still asks for these.
+        keeps_options = (use_oauth or entry.sign_in_unchecked) and not provider
         credential = _credential(url, headers, use_oauth)
         name = _import_name(entry.display_name, project)
         if _already_saved(seen, name, url, credential, local = web_sign_in, provider = provider):
             skipped.append(entry.display_name)
+            row = None if no_credential or via_api_key else _same_server(name, url, credential)
+            if row is not None:
+                if replace:
+                    mcp_servers_db.update_server(
+                        row["id"],
+                        {
+                            "headers_json": json.dumps(headers) if headers else None,
+                            "sign_in_unchecked": None,
+                        },
+                    )
+                    invalidate_tool_cache(row["id"])
+                    updated.append(entry.display_name)
+                else:
+                    changed.append(entry.display_name)
             continue
+        if entry.missing:
+            notes.append(
+                f"{entry.display_name}: fill in {', '.join(entry.missing)}, then turn it on."
+            )
+        if entry.requires_secret and not (selection and selection.client_secret):
+            notes.append(f"{entry.display_name}: enter its OAuth client secret before signing in.")
         connector_id = provider.id if provider else None
         client_id = entry.client_id if use_oauth else None
         secret = None
@@ -1318,20 +1495,26 @@ def _import_config(
             connector_id = connector_id,
             oauth_client_id = client_id,
             oauth_client_secret = secret,
-            oauth_resource = entry.oauth_resource if use_oauth and not provider else None,
-            oauth_scopes_json = json.dumps(entry.scopes)
-            if use_oauth and entry.scopes and not provider
-            else None,
+            oauth_resource = entry.oauth_resource if keeps_options else None,
+            oauth_scopes_json = json.dumps(entry.scopes) if keeps_options and entry.scopes else None,
             disabled_tools_json = _disabled_tools_json(entry.disabled_tools),
             allowed_tools_json = json.dumps(entry.allowed_tools)
             if entry.allowed_tools is not None
             else None,
             oauth_flow = OAUTH_FLOW_WEB if asks_sign_in and use_oauth else None,
+            sign_in_unchecked = entry.sign_in_unchecked,
         )
         seen.append((name, url, None if no_credential else credential))
         created.append(_row_to_response(mcp_servers_db.get_server(server_id)))
 
-    return McpServerImportResult(created = created, skipped = skipped, errors = errors)
+    return McpServerImportResult(
+        created = created,
+        skipped = skipped,
+        errors = errors,
+        changed = changed,
+        updated = updated,
+        notes = notes,
+    )
 
 
 @router.get("/import/local", response_model = list[McpLocalServer])
@@ -1537,6 +1720,44 @@ async def import_local_mcp_servers(
         )
 
 
+@router.post("/parse", response_model = McpPasteResult)
+def parse_pasted_text(
+    payload: McpPasteRequest,
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: ViaApiKey = False,
+    no_credential: WithoutCredential = False,
+):
+    trusted = not payload.suggested and _may_read_this_computer(via_api_key, no_credential)
+    env = os.environ if trusted else None
+    drafts, errors = mcp_paste.parse_paste(payload.text, env)
+    taken = {(row["display_name"], row["url"]) for row in mcp_servers_db.list_servers()}
+    return McpPasteResult(
+        servers = [
+            McpPasteServer(
+                name = draft.display_name,
+                url = draft.url,
+                local = draft.is_stdio,
+                program = mcp_paste.program(draft.url, draft.is_stdio),
+                headers = draft.headers or {},
+                missing = draft.missing or [],
+                use_oauth = draft.use_oauth,
+                client_id = draft.client_id,
+                client_secret = draft.client_secret,
+                needs_secret = draft.requires_secret,
+                oauth_scopes = draft.scopes,
+                oauth_resource = draft.oauth_resource,
+                disabled_tools = draft.disabled_tools or [],
+                allowed_tools = draft.allowed_tools,
+                turned_off = draft.turned_off,
+                from_env = draft.from_env,
+                exists = (draft.display_name, draft.url) in taken,
+            )
+            for draft in drafts
+        ],
+        errors = errors,
+    )
+
+
 @router.post("/test", response_model = McpServerProbeResult)
 async def test_mcp_server(
     payload: McpServerTestRequest,
@@ -1602,6 +1823,15 @@ async def _test_server(url: str, headers, use_oauth: bool, oauth: dict) -> McpSe
     except Exception as exc:  # noqa: BLE001
         if (needs_sign_in := sign_in_required(exc)) is not None:
             return McpServerProbeResult(ok = False, error = str(needs_sign_in), sign_in_required = True)
+        if not use_oauth and not headers and isinstance(exc, McpAccessRefused):
+            if await offers_sign_in(url, exc, probe_timeout(url, False)):
+                return McpServerProbeResult(
+                    ok = False, error = "This app needs you to sign in.", offers_sign_in = True
+                )
+            if exc.status == 401:
+                return McpServerProbeResult(
+                    ok = False, error = "This app needs an access token.", needs_token = True
+                )
         logger.error(
             "mcp_servers.test_failed",
             error = str(exc),
@@ -1700,6 +1930,7 @@ async def _warm_tool_cache(server: dict) -> None:
     """Rediscover once on a cold cache: a chat reopened after a restart never ran the chat path, and widget calls read the cache."""
     server_id = server["id"]
     async with _discovery_locks.setdefault(server_id, asyncio.Lock()):
+        restore_tools(server)
         tools = get_cached_tools(server_id)
         if tools is None and not in_failure_cooloff(server_id):
             use_oauth = bool(server.get("use_oauth"))
@@ -1722,6 +1953,7 @@ async def _warm_tool_cache(server: dict) -> None:
                 record_probe_failure(server_id, use_oauth, error)
             else:
                 cache_tools(server_id, tools)
+                save_tools(server, tools)
 
 
 def _refusal_or(message: str, error: Exception) -> str:

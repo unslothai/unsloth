@@ -47,6 +47,7 @@ import {
   useRef,
 } from "react";
 import { toast } from "sonner";
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import { useBrowserAgentStore } from "@/features/browser/agent/agent-store";
 import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { StudioDictationAdapter } from "./adapters/studio-dictation-adapter";
@@ -169,8 +170,13 @@ import {
   beginThreadScopedPairing,
   codeToolsOn,
   commitHeldThreadScopedEditsToTheirThread,
+  forgetUnsentTemporaryChat,
+  ownsUnsentTemporaryChat,
   threadScopedSettingsSnapshot,
   releaseHeldThreadScopedEdits,
+  saveTemporaryChatSettings,
+  takeTemporaryChatSettings,
+  temporaryChatSettingsForRow,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import { useCreateImageStore } from "./stores/create-image-store";
@@ -188,6 +194,7 @@ import { temporaryCharacterChatRecord } from "@/features/characters/chat-runtime
 import { useCharactersStore } from "@/features/characters/store";
 import { takeTemporaryCharacterChat } from "@/features/characters/temporary-chat";
 import { readThreadCreationClaim } from "./utils/chat-thread-creation-claim";
+import { takeCarriedDraft } from "./utils/draft-project-pick";
 import {
   claimUntitledForkTitle,
   claimUntitledRunTitle,
@@ -262,6 +269,7 @@ import {
   createParentResolver,
   orderBySelectedBranch,
   orderParentsFirst,
+  relinkLostParents,
   resolveSavedBranchHead,
 } from "./utils/message-order";
 import {
@@ -281,6 +289,7 @@ import {
   getStoredChatThread,
   getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
+  isThreadIncognito,
   listStoredChatMessages,
   readStoredChatMessages,
   listStoredChatThreads,
@@ -305,7 +314,10 @@ import {
   titleCheckpoint,
 } from "./utils/chat-title";
 import { noteMessagesStored, syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
-import { getImageInputUnavailableReason } from "./utils/image-input-support";
+import {
+  ImageInputUnavailableError,
+  getImageInputUnavailableReason,
+} from "./utils/image-input-support";
 import {
   attachmentContentText,
   attachmentsSample,
@@ -503,7 +515,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       modelLoading: state.modelLoading,
       isExternalModel,
       residentCheckpoint: state.residentCheckpoint,
-    });
+    }) && !characterModelAnswers(state);
     let externalSupportsVision: boolean | null = null;
     let externalModelLabel: string | null = null;
     if (externalSelection !== null) {
@@ -533,13 +545,14 @@ class VisionImageAdapter implements AttachmentAdapter {
     const mcpToolOnlyState = await mcpToolOnlyEnabled();
     // Fail closed: a configured mapping may be what this read missed.
     if (mcpToolOnlyState === null) {
-      toast.error(MCP_LOOKUP_FAILED);
+      // The message is the id, so a refusal that covers the whole drop toasts once.
+      toast.error(MCP_LOOKUP_FAILED, { id: MCP_LOOKUP_FAILED });
       throw new Error(MCP_LOOKUP_FAILED);
     }
     const mcpToolOnly = mcpToolOnlyState;
     if (unavailableReason && !mcpToolOnly) {
-      toast.error(unavailableReason);
-      throw new Error(unavailableReason);
+      toast.error(unavailableReason, { id: unavailableReason });
+      throw new ImageInputUnavailableError(unavailableReason);
     }
     if (
       mcpToolOnly &&
@@ -549,13 +562,13 @@ class VisionImageAdapter implements AttachmentAdapter {
     ) {
       const reason =
         "Images for MCP tools must be PNG, JPEG or WebP and at most 10 MB.";
-      toast.error(reason);
+      toast.error(reason, { id: reason });
       throw new Error(reason);
     }
 
     if (mcpToolOnly && this.toolOnlyIds.size > 0) {
       const reason = "Only one image per message can go to MCP tools.";
-      toast.error(reason);
+      toast.error(reason, { id: reason });
       throw new Error(reason);
     }
 
@@ -2108,7 +2121,7 @@ export async function ensureThreadRecord({
   // A point lookup, not a listing: must not scale with chat count.
   const existing = await getStoredChatThread(threadId);
   if (existing) {
-    // Only saving a temporary character chat passes these, so the row is from a save that failed later.
+    // Only saving a temporary chat passes these, so the row is from a save that failed later.
     if (title || settings) await updateStoredChatThread(threadId, { title, settings });
     return;
   }
@@ -2184,10 +2197,13 @@ export async function persistTemporaryThread({
       }),
       createdAt:
         creation?.createdAt ?? (times.length > 0 ? Math.min(...times) : Date.now()),
-      ...(character && {
-        title: character.title,
-        settings: threadScopedSettingsSnapshot(threadId) ?? character.settings,
-      }),
+      // On the row itself, so a chat is never saved without its settings.
+      ...(character
+        ? {
+            title: character.title,
+            settings: threadScopedSettingsSnapshot(threadId) ?? character.settings,
+          }
+        : { settings: temporaryChatSettingsForRow(threadId) }),
     });
     // Before the messages, so a failed save never leaves a transcript without its characters.
     const scene = character ? await character.saveScene() : null;
@@ -2214,6 +2230,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    saveTemporaryChatSettings(threadId);
     if (character) character.saved(scene);
     return savedAttachmentOriginals(records);
   } catch (error) {
@@ -2976,6 +2993,11 @@ function useStudioRuntimeAdapters(
           activeGenerationRunsLoaded = snapshot.activeRunsLoaded;
         } catch (error) {
           if (!isExpectedBackgroundChatStorageError(error)) {
+            toast.error(translate("chatComposer.toast.loadChatFailed"), {
+              id: `load-chat-${remoteId}`,
+              description: error instanceof Error ? error.message : undefined,
+              duration: 20_000,
+            });
             throw error;
           }
           msgs = [];
@@ -3088,6 +3110,7 @@ function useStudioRuntimeAdapters(
           if (aOrder !== bOrder) return aOrder - bOrder;
           return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         });
+        msgs = relinkLostParents(msgs);
         for (const message of msgs) {
           if (
             message.role === "assistant" &&
@@ -3343,7 +3366,7 @@ function useStudioRuntimeAdapters(
       () => {
         const { id, remoteId } = aui.threadListItem().getState();
         const switchState = newThreadSwitchStateRef?.current;
-        const attempt = switchState?.attempt;
+        const draftAttempt = switchState?.draftAttempt;
         // Saved background runtimes must not replace the foreground draft's token.
         const draft = remoteId ? undefined : getAttachmentDraft(switchState, id);
         return () => {
@@ -3358,7 +3381,7 @@ function useStudioRuntimeAdapters(
           // Saved runtimes remain their own destination while backgrounded.
           if (remoteId) return true;
           const latest = newThreadSwitchStateRef?.current;
-          if (latest?.attempt === attempt) return true;
+          if (latest?.draftAttempt === draftAttempt) return true;
           // Only this add's own draft saving qualifies, not a later draft reusing the runtime.
           return Boolean(current.remoteId && draft?.initialized);
         };
@@ -3437,13 +3460,15 @@ const MAX_PENDING_SAVED_THREAD_SWITCHES = 16;
 
 type PendingSavedThreadSwitch = { id: string; settled: boolean };
 
-type AttachmentDraft = { attempt: number; threadId: string; initialized: boolean };
+type AttachmentDraft = { openedBy: number; threadId: string; initialized: boolean };
 
 type NewThreadSwitchState = {
   activeNonce: string | null;
   hasSwitched: boolean;
   // Bumped per switch: two switches for the same nonce can be in flight.
   attempt: number;
+  // The attempt that opened the current draft: a project picked for the draft keeps it.
+  draftAttempt: number;
   // Current draft only: pending adds hold their captured token, so no thread-ID map grows.
   attachmentDraft?: AttachmentDraft;
   // One entry per switch started, matched by id, not id shape.
@@ -3459,8 +3484,8 @@ function getAttachmentDraft(
   threadId: string,
 ): AttachmentDraft | undefined {
   if (!state) return undefined;
-  if (state.attachmentDraft?.attempt !== state.attempt || state.attachmentDraft.threadId !== threadId) {
-    state.attachmentDraft = { attempt: state.attempt, threadId, initialized: false };
+  if (state.attachmentDraft?.openedBy !== state.draftAttempt || state.attachmentDraft.threadId !== threadId) {
+    state.attachmentDraft = { openedBy: state.draftAttempt, threadId, initialized: false };
   }
   return state.attachmentDraft;
 }
@@ -3492,6 +3517,7 @@ function ThreadAutoSwitch({
     if (mainThreadId !== threadId) {
       // Bumped, not read, so any newer switch supersedes this one.
       const attemptAtStart = (newThreadSwitchStateRef.current.attempt += 1);
+      newThreadSwitchStateRef.current.draftAttempt = attemptAtStart;
       // Duplicates included: each arrival must spend exactly one entry.
       const claims = newThreadSwitchStateRef.current.pendingSavedThreadIds;
       const claim: PendingSavedThreadSwitch = { id: threadId, settled: false };
@@ -3608,10 +3634,12 @@ async function openTemporaryCharacterChat(
 
 function ThreadNewChatSwitch({
   nonce,
+  projectId,
   paused,
   newThreadSwitchStateRef,
 }: {
   nonce: string;
+  projectId?: string | null;
   paused: boolean;
   newThreadSwitchStateRef: { current: NewThreadSwitchState };
 }): ReactElement | null {
@@ -3657,11 +3685,13 @@ function ThreadNewChatSwitch({
       // Both drafts have no thread id, so setActiveThreadId cannot see this switch.
       useChatRuntimeStore.getState().resetDraftChatSettings();
     }
-    const shouldClearAttachments = switchState.hasSwitched;
+    const sameDraft = switchState.hasSwitched && takeCarriedDraft(projectId, nonce);
+    const shouldClearAttachments = switchState.hasSwitched && !sameDraft;
     const clearAfterSwitch =
       shouldClearAttachments && switchState.activeNonce === null;
     const attempt = switchState.attempt + 1;
     switchState.attempt = attempt;
+    if (!sameDraft) switchState.draftAttempt = attempt;
     switchState.activeNonce = nonce;
     switchState.hasSwitched = true;
     const clearAttachments = () => {
@@ -3713,6 +3743,11 @@ function ThreadNewChatSwitch({
           const switchStateNow = newThreadSwitchStateRef.current;
           if (switchStateNow.attempt === attempt) {
             switchStateNow.landedAttempt = attempt;
+            const store = useChatRuntimeStore.getState();
+            // A temporary chat's settings are found by its thread.
+            if (returningToOwnChat && store.activeThreadId === null) {
+              store.setActiveThreadId(recorded);
+            }
             void openTemporaryCharacterChat(
               aui,
               nonce,
@@ -3740,7 +3775,7 @@ function ThreadNewChatSwitch({
       },
     );
     useChatRuntimeStore.getState().setActiveThreadId(null);
-  }, [aui, isLoading, newThreadSwitchStateRef, nonce, paused]);
+  }, [aui, isLoading, newThreadSwitchStateRef, nonce, paused, projectId]);
 
   // Reassert this view's thread if a stale switch lands anyway.
   useEffect(() => {
@@ -3821,8 +3856,10 @@ function NewThreadIdRegistrar(): null {
 }
 
 function ActiveThreadSync({
-  enabled,
+  enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
+  // Leaving Chat clears activeThreadId, and a temporary chat's address names no thread to restore it from.
+  const enabled = useChatActive() && owned;
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const setActiveThreadId = useChatRuntimeStore(
     (state) => state.setActiveThreadId,
@@ -3839,8 +3876,9 @@ function ActiveThreadSync({
 }
 
 function NonceThreadResumeRestore({
-  enabled,
+  enabled: owned,
 }: { enabled: boolean }): ReactElement | null {
+  const enabled = useChatActive() && owned;
   const aui = useAui();
   const mainThreadId = useAuiState(({ threads }) => threads.mainThreadId);
   const wasEnabledRef = useRef(enabled);
@@ -3889,9 +3927,16 @@ function ThreadScopedSettingsSync({
   const settingsHydrated = useChatRuntimeStore(
     (state) => state.settingsHydrated,
   );
+  const unsentTemporary = useChatRuntimeStore(
+    (state) =>
+      state.incognito &&
+      (activeThreadId === null || activeThreadId === pendingNewThreadId),
+  );
 
   useEffect(() => {
     const { applyThreadScopedSettings } = useChatRuntimeStore.getState();
+    if (enabled && unsentTemporary && ownsUnsentTemporaryChat()) return;
+    if (activeThreadId === null || !isThreadIncognito(activeThreadId)) forgetUnsentTemporaryChat();
     // Unsent chats have no row; only the pending-new-thread id identifies them.
     if (activeThreadId !== null && activeThreadId === pendingNewThreadId) {
       applyThreadScopedSettings(null, null);
@@ -3974,10 +4019,15 @@ function ThreadScopedSettingsSync({
             return;
           }
           if (!thread) {
-            const temporary = useCharactersStore.getState().temporaryChats[activeThreadId];
-            if (temporary) {
+            const character = useCharactersStore.getState().temporaryChats[activeThreadId];
+            if (character || isThreadIncognito(activeThreadId)) {
               paired = true;
-              applyThreadScopedSettings(activeThreadId, sanitizeThreadScopedSettings(temporary));
+              const temporary = takeTemporaryChatSettings(activeThreadId, character);
+              applyThreadScopedSettings(
+                activeThreadId,
+                temporary ? sanitizeThreadScopedSettings(temporary) : null,
+                { temporary: true },
+              );
               return;
             }
             releaseHeldThreadScopedEdits();
@@ -4073,7 +4123,7 @@ function ThreadScopedSettingsSync({
       commitHeldThreadScopedEditsToTheirThread();
       window.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, sync);
     };
-  }, [activeThreadId, enabled, pendingNewThreadId, settingsHydrated]);
+  }, [activeThreadId, enabled, pendingNewThreadId, settingsHydrated, unsentTemporary]);
 
   return null;
 }
@@ -4665,6 +4715,16 @@ function ThreadBackendAutosave({
     return checkpointsRef.current;
   }, []);
 
+  useEffect(
+    () =>
+      ThreadAutosaveHandle.registerReplySave((threadId) =>
+        isRunActiveRef.current(threadId)
+          ? queueSaveRef.current(threadId, true)
+          : undefined,
+      ),
+    [],
+  );
+
   useEffect(() => {
     // Hidden renderers may never fire the next timer, so checkpoint on the way out.
     const flush = () => {
@@ -4798,6 +4858,7 @@ export function ChatRuntimeProvider({
     activeNonce: null,
     hasSwitched: false,
     attempt: 0,
+    draftAttempt: 0,
     pendingSavedThreadIds: [],
     nonceThread: null,
     landedAttempt: 0,
@@ -4850,7 +4911,8 @@ export function ChatRuntimeProvider({
             ActiveThreadSync is off while a nonce is present. ThreadScopedSettingsSync is NOT
             nonce-gated, so the chat came back detached, with no title or context usage. */}
         <NonceThreadResumeRestore enabled={ownsActiveChat && !!newThreadNonce && !initialThreadId} />
-        <ThreadScopedSettingsSync enabled={ownsActiveChat} />
+        {/* When disabled it writes the defaults, which would replace the open chat's own level. */}
+        {detached ? null : <ThreadScopedSettingsSync enabled={ownsActiveChat} />}
         <ActiveBranchRegistrar enabled={ownsActiveChat} />
         <ThreadContextUsageRecount enabled={ownsActiveChat} />
         {onCompactionCountChange ? (
@@ -4876,6 +4938,7 @@ export function ChatRuntimeProvider({
         {!initialThreadId && newThreadNonce && (
           <ThreadNewChatSwitch
             nonce={newThreadNonce}
+            projectId={projectId}
             paused={backgrounded}
             newThreadSwitchStateRef={newThreadSwitchStateRef}
           />

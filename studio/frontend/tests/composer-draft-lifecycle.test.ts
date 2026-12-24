@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 

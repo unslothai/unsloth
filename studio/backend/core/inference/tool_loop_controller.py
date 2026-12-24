@@ -1210,8 +1210,11 @@ _CUT_NOTE = re.compile(
     r"(?:\n\n\.\.\. \(truncated to \d+ chars for the model; (?:showing [^\n]*?, )?"
     r"|\A\(output omitted: )"
     r"(\d+) chars[^\n]*?(?:saved to \S*?(\w+\.txt)[^\n]*)?(?:\n  (?:sed -n|tail -c) [^\n]*\))?"
-    r"(?:\nHint: [^\n]*)?(?:\nExecution timed out after \d+ seconds\.)?\Z"
+    r"(?:\nHint: [^\n]*)?(?:\nExecution timed out after \d+ seconds\.)?"
+    r"(?:\n\n[^\n]*\.py has a syntax error now and will not run: (?s:.*))?\Z"
 )
+# The notice and the lines of up to three files that `tools._with_syntax_error` shows after it.
+_CUT_NOTE_CHARS = 8000
 
 
 class _Output(NamedTuple):
@@ -1223,7 +1226,7 @@ class _Output(NamedTuple):
 
 
 def _whole_output(text: str) -> _Output:
-    note = _CUT_NOTE.search(text, max(0, len(text) - 2000))
+    note = _CUT_NOTE.search(text, max(0, len(text) - _CUT_NOTE_CHARS))
     if note is None or int(note[1]) <= note.start():
         from .tools import _digest_and_head
         return _Output(text, len(text), f"{_digest_and_head(text, 0)[0]}.txt")
@@ -1235,6 +1238,12 @@ def _same_whole(one: _Output, other: _Output) -> bool:
     if one.size != other.size or (one.name and other.name and one.name != other.name):
         return False
     return one.shown.startswith(other.shown) or other.shown.startswith(one.shown)
+
+
+# Known failures, or searches noted as finding nothing new, that end a run when nothing new comes in between.
+_SAME_FAILURES = 10
+# The same for calls of any kind, a poll that waits included: 200 looks at the same output.
+_SAME_RESULTS = 200
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1384,12 +1393,19 @@ def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:
     return str(name or "")
 
 
+# A chat with many MCP tools must not pay for all their names.
+_LISTED_TOOL_NAMES = 30
+# Replies in a row that only ask for tools that do not exist before the answer is asked for.
+_MAX_WRONG_NAME_REPLIES = 3
+
+
 def _noop_result(
     reason: NoopReason,
     tool_name: str,
     *,
     final: bool = False,
     result_shown: bool = True,
+    tool_names: Sequence[str] = (),
 ) -> str:
     if reason == "duplicate":
         follow_up = (
@@ -1432,10 +1448,17 @@ def _noop_result(
             f"The call to tool '{tool_name}' was not executed because one of its text arguments "
             "could not be read exactly. The tool is now in your list of tools: make the same call again."
         )
+    shown = ", ".join(tool_names[:_LISTED_TOOL_NAMES])
+    if len(tool_names) > _LISTED_TOOL_NAMES:
+        shown += f" and {len(tool_names) - _LISTED_TOOL_NAMES} more"
+    follow_up = (
+        f"The tools you have are: {shown}. Call one of them if you still need it."
+        if shown
+        else "Provide the final answer now without calling more tools."
+    )
     return (
         f"One earlier request to call tool '{tool_name}' in this batch was "
-        "not executed because that tool is not enabled for this request. Provide the "
-        "final answer now without calling more tools."
+        f"not executed because that tool is not enabled for this request. {follow_up}"
     )
 
 
@@ -1515,6 +1538,7 @@ class ToolLoopController:
         self._unsent: set[str] = set()
         self._rerun_grant: dict[str, str] = {}
         self._reran: dict[str, int] = {}
+        self._shown_later: set[str] = set()
         # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
         self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
         # `_workspace_novel_at[key]` is the distinct-call count when `key` last ran.
@@ -1528,7 +1552,16 @@ class ToolLoopController:
         self._duplicate_noop_limit = max(1, duplicate_noop_limit)
         self._history: list[_ToolCallRecord] = []
         self._batch_start: int | None = None
+        # Replies in a row that only asked for tools that do not exist, and the last one counted.
+        self._wrong_name_replies = 0
+        self._wrong_name_batch: int | None = -1
+        self._batch_names_a_tool = False
         self._force_final_answer = False
+        # What each call has brought so far, and how many calls in a row only failed as before.
+        # By name or hash: a result can hold images.
+        self._outcomes: set[tuple[str, int, str | int]] = set()
+        self._failed_again = 0
+        self._nothing_new = 0
         self._awaiting_user = False
         self._asked_user = False
 
@@ -1541,10 +1574,20 @@ class ToolLoopController:
         """A result in the latest batch said only the user can unblock this turn."""
         return self._awaiting_user
 
-    def begin_batch(self) -> None:
+    @property
+    def retrying_wrong_name(self) -> bool:
+        """The latest batch asked for a missing tool and the model may still call the right one."""
+        return self._wrong_name_batch == self._batch_start and not self._force_final_answer
+
+    def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
         self._awaiting_user = False
         self._batch_start = len(self._history)
         self._batch_commands.clear()
+        self._batch_names_a_tool = any(
+            self.resolved_tool_name((call.get("function") or {}).get("name"))
+            in self._allowed_tool_names
+            for call in tool_calls or ()
+        )
 
     def _may_have_changed(self, tool_name: str, key: str) -> bool:
         return (
@@ -1766,7 +1809,9 @@ class ToolLoopController:
         exact = True
         if extra_schema is not None and self.mcp_listing_held:
             arguments, exact = _restore_string_arguments(arguments, extra_schema)
-        if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
+        # A client's own tool of that name has its own parameters.
+        own = tool_name == "web_search" and tool_name not in self._client_tool_names
+        if own and UNPARSED_ARGUMENTS_KEY not in arguments:
             from core.inference.tools import canonicalize_web_search_arguments
             arguments = canonicalize_web_search_arguments(arguments)
         page_healed = False
@@ -1858,9 +1903,27 @@ class ToolLoopController:
         """Record a real tool execution and return model/frontend payload helpers."""
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
+        whole = _whole_output(result_text)
+        outcome = (decision.key, whole.size, whole.name or hash(result_text))
+        # A reworded search is another call each time, so only the note on its result tells.
+        stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
+            result_text, decision.tool_name
+        ).endswith(RAG_STALE_SEARCH_NUDGE)
+        if not stale_search and outcome not in self._outcomes:
+            self._outcomes.add(outcome)
+            self._failed_again = self._nothing_new = 0
+        else:
+            self._nothing_new += 1
+            self._failed_again += stale_search or (failed and not decision.waited(result_text))
+            self._force_final_answer = (
+                self._force_final_answer
+                or self._failed_again >= _SAME_FAILURES
+                or self._nothing_new >= _SAME_RESULTS
+            )
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -1927,6 +1990,14 @@ class ToolLoopController:
                 self._asked_user = True
         return completion
 
+    def picture_not_shown(self, decision: ToolCallDecision, shown_tool: str) -> None:
+        """Lets the call run again; only once if another tool's picture, which can repeat, took its place."""
+        if shown_tool != "view_image":
+            if decision.key in self._shown_later:
+                return
+            self._shown_later.add(decision.key)
+        self._successful_keys.discard(decision.key)
+
     def _remember_mcp_tools(self, names) -> None:
         if not names:
             return
@@ -1955,6 +2026,21 @@ class ToolLoopController:
         )
         return text if capped is body else capped + suffix
 
+    def _wrong_name_result(self, tool_name: str) -> str:
+        """One wrong name is a slip: name the tools and go on. Only a model that keeps at it has to answer."""
+        if self._wrong_name_batch != self._batch_start:
+            self._wrong_name_batch = self._batch_start
+            self._wrong_name_replies += not self._batch_names_a_tool
+        names = [
+            name
+            for tool in self._tools
+            if (name := _tool_name_from_schema(tool)) and name not in self._completed_one_shot_tools
+        ]
+        if not names or self._wrong_name_replies >= _MAX_WRONG_NAME_REPLIES:
+            self._force_final_answer = True
+            names = []
+        return _noop_result("disabled", tool_name, tool_names = names)
+
     def record_noop(self, decision: ToolCallDecision) -> ToolCallCompletion:
         """Record a controller no-op without creating visible tool output."""
         self._history.append(
@@ -1971,8 +2057,10 @@ class ToolLoopController:
             self._duplicate_noop_counts[decision.key] = duplicate_count
             if duplicate_count >= self._duplicate_noop_limit:
                 self._force_final_answer = True
-        elif decision.action in ("disabled", "render_html_repeat"):
+        elif decision.action == "render_html_repeat":
             self._force_final_answer = True
+        elif decision.action == "disabled":
+            result = self._wrong_name_result(decision.tool_name)
         elif decision.action == "schema_needed":
             self.release_mcp_listing = True
         # Any repeat once the rounds have ended, so a later call in the same batch cannot offer a tool again.

@@ -35,7 +35,12 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
-from ._decode_promote import generate_with_decode_promote, demote_for_training
+from ._decode_promote import (
+    generate_with_decode_promote,
+    demote_for_training,
+    before_cache_growth,
+    layers_lifted,
+)
 from ._utils import __version__, importlib_version
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
@@ -103,9 +108,12 @@ from .loader_utils import (
     planner_kwargs_with_max_memory,
     planner_quantization_kwargs,
     raise_if_bnb_cpu_spill,
+    note_all_cpu_bnb_load,
+    refuse_training_all_cpu_load,
     requested_device_map,
     resolve_unsloth_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_last_depth,
     auto_plan_expert_lora_note,
     auto_plan_expert_lora_rank,
     ddp_auto_block_swap_launch,
@@ -186,7 +194,7 @@ from unsloth.models._attn_mask_compat import (
 )
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
-from ..kernels.utils import has_mxfp4_base
+from ..kernels.utils import has_mxfp4_base, is_llm_int8_linear
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
@@ -238,7 +246,7 @@ from transformers import (
 from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING
 from transformers import set_seed as transformers_set_seed
 from peft import LoraConfig, TaskType, get_peft_model as _get_peft_model
-from peft import PeftModelForCausalLM, PeftModelForSequenceClassification
+from peft import PeftModel, PeftModelForCausalLM, PeftModelForSequenceClassification
 # Deferred to first call: a module-scope bind out of `unsloth.save` closes an import cycle.
 
 
@@ -423,6 +431,39 @@ def _offload_frozen_module_for_training(
     module.original_module.requires_grad_(False)
 
 
+def _cast_inputs_to_weight_dtype(module, args):
+    if not args or torch.is_autocast_enabled():
+        return None
+    x, weight = args[0], next(module.parameters(), None)
+    if (
+        weight is None
+        or not isinstance(x, torch.Tensor)
+        or not x.is_floating_point()
+        or not weight.is_floating_point()
+        or x.dtype == weight.dtype
+    ):
+        return None
+    return (x.to(weight.dtype), *args[1:])
+
+
+def _match_promoted_copies(model) -> None:
+    """Promoted float32 copies need an input cast that autocast hides; the fused losses decline a hooked lm_head."""
+    get_output_head = getattr(model, "get_output_embeddings", None)
+    output_head = get_output_head() if callable(get_output_head) else None
+    for module in model.modules():
+        if not isinstance(module, ModulesToSaveWrapper) or module is output_head:
+            continue
+        if not any(p.dtype == torch.float16 for p in module.original_module.parameters()):
+            continue
+        for copy in module.modules_to_save.values():
+            if (
+                not isinstance(copy, torch.nn.Embedding)
+                and any(p.dtype == torch.float32 for p in copy.parameters())
+                and _cast_inputs_to_weight_dtype not in copy._forward_pre_hooks.values()
+            ):
+                copy.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
+
+
 def _unfreeze_modules_to_save(model) -> None:
     """Re-train each ModulesToSaveWrapper's active copy, as PEFT and FastModel do: kbit prep
     froze it, so a reloaded adapter dropped embed_tokens / lm_head and resume_from_checkpoint
@@ -446,6 +487,7 @@ def _unfreeze_modules_to_save(model) -> None:
                 trainable.to(dtype = torch.float32)
             trainable.requires_grad_(True)
         module.original_module.requires_grad_(False)
+    _match_promoted_copies(model)
 
 
 def _norm_modules_to_save(model, name) -> bool:
@@ -827,18 +869,18 @@ def _grouped_decode_batched(bsz, cached_len, expand, masked, device):
 
 
 class _LazyDeviceScratch(list):
-    """Per-device decode scratch, made on first use, so only devices holding layers get one."""
+    __slots__ = ("_make", "_layers")
 
-    __slots__ = ("_make",)
-
-    def __init__(self, device_count, make):
+    def __init__(self, device_count, make, layers):
         super().__init__((None,) * device_count)
         self._make = make
+        self._layers = layers
 
     def __getitem__(self, index):
         buffer = list.__getitem__(self, index)
         if buffer is None:
-            buffer = self._make(torch.device(DEVICE_TYPE_TORCH, index))
+            on_host = per_layer_device(self._layers[0])[0].type == "cpu"
+            buffer = self._make(torch.device("cpu" if on_host else DEVICE_TYPE_TORCH, index))
             list.__setitem__(self, index, buffer)
         return buffer
 
@@ -937,7 +979,7 @@ def LlamaAttention_fast_forward_inference(
     if rotary_seq_len is None:
         rotary_seq_len = max(kv_seq_len, int(position_ids.max().item()) + 1)
     self.rotary_emb.extend_rope_embedding(Vn, rotary_seq_len + 1)  # +1 slack
-    cos, sin = self.rotary_emb.get_cached(rotary_seq_len, Qn.device.index or 0)
+    cos, sin = self.rotary_emb.get_cached(rotary_seq_len, Qn.device.index)
 
     # One in-place launch for both rotations; False (nothing written) where it does not apply.
     if not decode_rope_inplace(Qn, Kn, cos, sin, position_ids):
@@ -1360,7 +1402,9 @@ def LlamaAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
-    backend = SDPA if attention_mask is not None else select_attention_backend(use_varlen)
+    backend = (
+        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+    )
 
     # Should dropout be hardcoded to 0.0?
     config = AttentionConfig(
@@ -1567,6 +1611,12 @@ def _split_layer_rope_tables(model, device, position_embeddings, rope_len, rows)
         return None
 
     def device_of(layer):
+        # A layer with no published device would be answered with cuda:0, the wrong card for every rank but the first.
+        if (
+            "_per_layer_device" not in layer.__dict__
+            and "_per_layer_device_index" not in layer.__dict__
+        ):
+            return device
         return per_layer_device(layer)[0]
 
     try:
@@ -1749,6 +1799,7 @@ def LlamaModel_fast_forward(
             # No padding: keep the flash path, which windows each layer itself.
             if (
                 HAS_FLASH_ATTENTION_SOFTCAPPING
+                and not inputs_embeds.is_cpu
                 and attention_mask.dim() == 2
                 and bool(attention_mask.all())
             ):
@@ -1822,7 +1873,7 @@ def LlamaModel_fast_forward(
             and attention_mask.dim() == 2
             and bool(attention_mask.all())
         )
-        if HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None:
+        if HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not inputs_embeds.is_cpu:
             self.SWA_mask = True
             self.GA_mask = False
         elif attention_mask is not None and not unpadded_prefill:
@@ -2091,8 +2142,13 @@ def _LlamaModel_fast_forward_inference(
         hd = self.config.hidden_size
         mlp_size = self.config.intermediate_size
 
-        X = self.model.embed_tokens(input_ids)
-        X = X.to(_get_dtype(dtype_from_config(self.config)))
+        static = _decode_graphs.static()
+        dtype = _get_dtype(dtype_from_config(self.config))
+        if static is not None and static.embeds is not None:
+            # Copy: X is the step's scratch and must not alias static.embeds.
+            X = static.embeds.to(dtype, copy = True)
+        else:
+            X = self.model.embed_tokens(input_ids).to(dtype)
         bsz, q_len, hd = X.shape
         assert q_len == 1
         # Not device 0: a cross-device copy per step cannot be graph captured.
@@ -2102,12 +2158,11 @@ def _LlamaModel_fast_forward_inference(
         XX, XX2 = _XX[0], _XX[1]
         variance = torch.empty((bsz, q_len, 1), dtype = torch.float32, device = scratch_device)
         temp_mlp = torch.empty((2, bsz, 1, mlp_size), dtype = X.dtype, device = scratch_device)
-        temp_gates = _LazyDeviceScratch(DEVICE_COUNT, temp_mlp[0].to)
-        temp_ups = _LazyDeviceScratch(DEVICE_COUNT, temp_mlp[1].to)
+        temp_gates = _LazyDeviceScratch(DEVICE_COUNT, temp_mlp[0].to, self.model.layers)
+        temp_ups = _LazyDeviceScratch(DEVICE_COUNT, temp_mlp[1].to, self.model.layers)
 
         seq_len = past_key_values[0][0].shape[-2]
         kv_seq_len = seq_len + 1
-        static = _decode_graphs.static()
         if static is not None:
             # Captured step: the runner builds this mask per step (_decode_step_mask), outside the graph.
             attention_mask = None
@@ -2136,6 +2191,8 @@ def _LlamaModel_fast_forward_inference(
 
         next_decoder_cache = []
         block_swap = getattr(self.model.layers, "_unsloth_block_swap", None)
+        if block_swap is not None and static is None:
+            before_cache_growth(self, self.model.layers, block_swap, kv_seq_len, past_key_values)
         refresh_moved_layer_devices(self.model.layers, block_swap)
 
         for idx, decoder_layer in enumerate(self.model.layers):
@@ -2815,11 +2872,18 @@ def _decode_rotary_seq_len(rotary_emb, kv_seq_len, position_ids):
 
 
 class _PerDeviceRopeCache:
-    """cos/sin built lazily per device with only the rows asked for, so torchrun ranks do not
-    allocate on their peers. A row depends only on its position, so a shorter cache matches the
-    full one row for row."""
+    """cos/sin per device, built to the rows asked for (a row depends only on its position); index -1 is the CPU's."""
 
     _rope_rows_pick_factors = False
+    _ROPE_HOST_SLOT = -1
+
+    def _rope_slot(self, device):
+        return self._ROPE_HOST_SLOT if device.index is None else device.index
+
+    def _rope_device(self, slot):
+        if slot == self._ROPE_HOST_SLOT:
+            return torch.device("cpu")
+        return torch.device(DEVICE_TYPE_TORCH, slot)
 
     def _init_rope_cache_state(self, dtype):
         self._rope_cache_dtype = dtype
@@ -2837,12 +2901,12 @@ class _PerDeviceRopeCache:
             )
         # Bumped whenever the eager code rebuilt every device (growth), so stale devices rebuild.
         self._rope_cache_version = 0
-        self._rope_cache_versions = [None] * DEVICE_COUNT
+        self._rope_cache_versions = [None] * (DEVICE_COUNT + 1)
         # Rows each device can serve without bookkeeping; reset on growth. Read per layer per decode step.
-        self._rope_rows_ready = [0] * DEVICE_COUNT
+        self._rope_rows_ready = [0] * (DEVICE_COUNT + 1)
         # A compiled grad-off build may hold inference tensors (AOTAutograd drops
         # inference_mode(False)); rebuilt on the next grad-enabled read, off the fast path.
-        self._rope_rebuild_for_grad = [False] * DEVICE_COUNT
+        self._rope_rebuild_for_grad = [False] * (DEVICE_COUNT + 1)
         # Never fewer rows than the eager cache started with, so those positions stay valid.
         self._rope_cache_floor = self.current_rope_size
         self._rope_cache_needed = self.current_rope_size
@@ -2879,7 +2943,7 @@ class _PerDeviceRopeCache:
         with self._rope_build_mode():
             self._set_cos_sin_cache(
                 seq_len = self._rope_cache_rows(),
-                device = torch.device(DEVICE_TYPE_TORCH, device_index),
+                device = self._rope_device(device_index),
                 dtype = self._rope_cache_dtype,
             )
         self.current_rope_size = current_rope_size
@@ -2896,7 +2960,7 @@ class _PerDeviceRopeCache:
 
     def _ensure_rope_cache(self, device_index):
         if device_index is None:
-            device_index = get_current_device()
+            device_index = self._ROPE_HOST_SLOT
         if self._rope_cache_stale(self.multi_gpu_cos_cached[device_index], device_index):
             self._build_rope_cache(device_index)
             self._rope_rows_ready[device_index] = (
@@ -2910,7 +2974,7 @@ class _PerDeviceRopeCache:
         self.current_rope_size = seq_len
         self._rope_cache_dtype = dtype
         self._rope_cache_version += 1
-        self._rope_rows_ready = [0] * DEVICE_COUNT
+        self._rope_rows_ready = [0] * (DEVICE_COUNT + 1)
 
     def _need_rope_rows(self, seq_len):
         if seq_len > self._rope_cache_needed:
@@ -3027,8 +3091,8 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         self._unsloth_rope_config = config
         # Dynamic RoPE starts at a max of 4 * 8192 tokens and grows iteratively in increments of 8192.
         self.current_rope_size = min(4 * 8192, self.max_position_embeddings)
-        self.multi_gpu_cos_cached = [None] * DEVICE_COUNT
-        self.multi_gpu_sin_cached = [None] * DEVICE_COUNT
+        self.multi_gpu_cos_cached = [None] * (DEVICE_COUNT + 1)
+        self.multi_gpu_sin_cached = [None] * (DEVICE_COUNT + 1)
 
         inv_freq = self._unsloth_recompute_inv_freq()
         # Transformers may replace nonpersistent buffers while loading a stock model.
@@ -3122,8 +3186,8 @@ class LlamaRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
                 sin = torch.empty_like(cos)
             cos[start : start + rows] = cos_rows
             sin[start : start + rows] = sin_rows
-        self.multi_gpu_cos_cached[device.index] = cos
-        self.multi_gpu_sin_cached[device.index] = sin
+        self.multi_gpu_cos_cached[self._rope_slot(device)] = cos
+        self.multi_gpu_sin_cached[self._rope_slot(device)] = sin
         return cos, sin
 
 
@@ -3241,10 +3305,10 @@ class LongRopeRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         self.base = base
         # Dynamic RoPE starts at a max of 4 * 8192 tokens and grows iteratively.
         self.current_rope_size = min(original_max_position_embeddings, self.max_position_embeddings)
-        self.multi_gpu_short_cos_cached = [None] * DEVICE_COUNT
-        self.multi_gpu_short_sin_cached = [None] * DEVICE_COUNT
-        self.multi_gpu_long_cos_cached = [None] * DEVICE_COUNT
-        self.multi_gpu_long_sin_cached = [None] * DEVICE_COUNT
+        self.multi_gpu_short_cos_cached = [None] * (DEVICE_COUNT + 1)
+        self.multi_gpu_short_sin_cached = [None] * (DEVICE_COUNT + 1)
+        self.multi_gpu_long_cos_cached = [None] * (DEVICE_COUNT + 1)
+        self.multi_gpu_long_sin_cached = [None] * (DEVICE_COUNT + 1)
 
         # Long RoPE is like RoPE except short sequences have one cos/sin and long sequences another.
         inv_freq_shape = (
@@ -3285,7 +3349,7 @@ class LongRopeRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         # The long cache only exists once something asks for more than original_max_position_embeddings.
         self._init_rope_cache_state(dtype)
         # Own mark for the short cache: a long rebuild must not clear it.
-        self._short_rope_rebuild_for_grad = [False] * DEVICE_COUNT
+        self._short_rope_rebuild_for_grad = [False] * (DEVICE_COUNT + 1)
 
         self.short_cos_cached = torch.empty(
             1, device = get_current_device(), dtype = torch.get_default_dtype()
@@ -3315,18 +3379,18 @@ class LongRopeRotaryEmbedding(_PerDeviceRopeCache, torch.nn.Module):
         sin_cached = (emb.sin() * self.scaling_factor).to(
             dtype = dtype, device = device, non_blocking = True
         )
-        self.multi_gpu_long_cos_cached[device.index] = cos_cached
-        self.multi_gpu_long_sin_cached[device.index] = sin_cached
+        self.multi_gpu_long_cos_cached[self._rope_slot(device)] = cos_cached
+        self.multi_gpu_long_sin_cached[self._rope_slot(device)] = sin_cached
         return cos_cached, sin_cached
 
     def _ensure_rope_cache(self, device_index):
         if device_index is None:
-            device_index = get_current_device()
+            device_index = self._ROPE_HOST_SLOT
         short_rebuild_for_grad = (
             self._short_rope_rebuild_for_grad[device_index] and torch.is_grad_enabled()
         )
         if self.multi_gpu_short_cos_cached[device_index] is None or short_rebuild_for_grad:
-            device = torch.device(DEVICE_TYPE_TORCH, device_index)
+            device = self._rope_device(device_index)
             with self._rope_build_mode():
                 self.multi_gpu_short_cos_cached[device_index] = self._unsloth_short_cos_cpu.to(
                     device = device, non_blocking = True
@@ -3557,6 +3621,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 else:
                     plan, token = _decode_graphs.plan_call(
                         self, ids, dtype, KV_CACHE_INCREMENT, plan_len, bsz = bsz, eager = short,
+                        lifted = layers_lifted(self),
                     )  # fmt: skip
                     if short:
                         plan, token = "eager", None
@@ -3978,11 +4043,16 @@ def _base_weight_dtype(proj):
 
 
 def _has_packed_base(*projs):
-    # GPTQ / AWQ bases hold packed qweight and no dense .weight, so PEFT's own forward runs instead of the fused kernels.
+    # GPTQ / AWQ bases hold packed qweight and no dense .weight, LLM.int8 bases int8 codes, so PEFT's own forward runs
+    # instead of the fused kernels.
+    bases = [getattr(p, "base_layer", p) for p in projs]
     return any(
-        _base_weight_dtype(p) is None
-        and not getattr(type(getattr(p, "base_layer", p)), "_unsloth_mxfp4_packed_linear", False)
-        for p in projs
+        is_llm_int8_linear(base)
+        or (
+            _base_weight_dtype(base) is None
+            and not getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+        )
+        for base in bases
     )
 
 
@@ -4673,6 +4743,7 @@ class FastLlamaModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        _auto_depth = None
         # Capture "auto" before resolve_auto_block_swap below rewrites offload_layers into a count.
         _offload_layers_auto = offload_layers == "auto"
         if offload_layers == "auto":
@@ -4709,6 +4780,7 @@ class FastLlamaModel:
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             _expert_lora_rank = auto_plan_expert_lora_rank() or 0
+            _auto_depth = auto_block_swap_last_depth()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = _offload_embedding_mode = False
@@ -5116,6 +5188,15 @@ class FastLlamaModel:
             raise_handler.remove()
             _undo_block_swap_keys()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
+        note_all_cpu_bnb_load(
+            model,
+            model_name,
+            _offload_layers_requested,
+            device_map = device_map,
+            load_in_8bit = load_in_8bit,
+            quantization_config = _quantization_config_requested,
+            max_memory = kwargs.get("max_memory"),
+        )
         if _modelopt_rewritten:
             keep_fp8_scale_names_on_save(model)
 
@@ -5161,7 +5242,7 @@ class FastLlamaModel:
             load_in_4bit,
             # The load's own skip list: Falcon-H1 adds out_proj, which its mamba kernels need unquantized.
             skip_modules = llm_int8_skip_modules if load_in_4bit else SKIP_QUANTIZATION_MODULES,
-            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs),
+            prefetch_depth = planned_prefetch_depth(device_map_planner_kwargs, _auto_depth),
             auto = _offload_layers_auto,
             token = token,
             revision = revision,
@@ -5179,7 +5260,9 @@ class FastLlamaModel:
         ):
             # "auto" planned no layer; the trainer still re-plans for its real batch (get_peft_model drops this
             # mark when gradient checkpointing is off).
-            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(
+                device_map_planner_kwargs, _auto_depth
+            )
         # "auto" moves it only when memory is tight (block swap plan or free VRAM vs the step reserve); True always does.
         model._unsloth_offload_embedding_mode = (
             _offload_embedding_mode if num_labels is None else False
@@ -5436,10 +5519,8 @@ class FastLlamaModel:
             cast_host_read_tables(model, False, correct_dtype)
         except Exception:
             pass
-        model, tokenizer = patch_model_and_tokenizer(
-            model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype
-        )
-        return model, tokenizer
+        from .fsdp2_load import patch_loaded_model
+        return patch_loaded_model(model, tokenizer, downcast_rope = True, correct_dtype = correct_dtype)
 
     @staticmethod
     @seed_default_lora_init
@@ -5469,6 +5550,7 @@ class FastLlamaModel:
         checkpoint_skip_layers = 0,
         **kwargs,
     ):
+        refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
         # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
@@ -5594,6 +5676,11 @@ class FastLlamaModel:
             if _same_layered:
                 peft_config["layers_to_transform"] = layers_to_transform
                 peft_config["layers_pattern"] = layers_pattern
+            elif peft_config["layers_pattern"] and not layers_pattern:
+                # The first call may have added the pattern, possibly on an older PEFT.
+                from .vision import _outer_layer_stacks
+                if peft_config["layers_pattern"] == _outer_layer_stacks(model.get_base_model()):
+                    layers_pattern = peft_config["layers_pattern"]
             check_parameters = [
                 "r",
                 "lora_alpha",
@@ -5709,6 +5796,8 @@ class FastLlamaModel:
                 raise TypeError(
                     "Unsloth: Your model already has LoRA adapters. Your new parameters are different."
                 )
+        if isinstance(model, PeftModel):
+            raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
 
         if loftq_config is None:
             loftq_config = {}
@@ -5941,7 +6030,11 @@ class FastLlamaModel:
             if _total_layers is not None and _total_layers > 0:
                 _n = max(1, min(int(finetune_last_n_layers), _total_layers))
                 layers_to_transform = list(range(_total_layers - _n, _total_layers))
-        from .vision import _regex_targets_as_names, _target_parameters_in_layers
+        from .vision import (
+            _outer_layers_pattern,
+            _regex_targets_as_names,
+            _target_parameters_in_layers,
+        )
 
         _expanded = isinstance(final_modules, str) and layers_to_transform is not None
         final_modules = _regex_targets_as_names(
@@ -5953,6 +6046,8 @@ class FastLlamaModel:
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
+        else:
+            layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
 
         from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
 
