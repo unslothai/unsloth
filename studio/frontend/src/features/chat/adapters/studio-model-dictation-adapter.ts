@@ -138,12 +138,14 @@ export function openSttLive(
   sampleRate: number,
   model: string | undefined,
   onText: (text: string) => void,
+  ggufVariant?: string,
 ): LiveTranscript | null {
   const settings = useVoiceSettingsStore.getState();
   const picked = (model ?? settings.sttModel).trim();
   const engine = sttEngineFor(picked);
   if (engine !== "audiocpp" || liveRefused.has(picked)) return null;
-  const variant = model === undefined ? sttModelVariant(picked, settings.sttGgufVariant) : null;
+  const variant =
+    ggufVariant ?? (model === undefined ? sttModelVariant(picked, settings.sttGgufVariant) : null);
   const params = new URLSearchParams({
     model: variant ? withSttVariant(picked, variant) : picked,
     engine,

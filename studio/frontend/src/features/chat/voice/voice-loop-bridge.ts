@@ -234,6 +234,16 @@ export function noteTypedSend(): void {
   voiceTypedSend?.();
 }
 
+let continuedText = "";
+// The text a run resumes ("" for a new reply): its reply repeats it before any new token.
+export function noteContinuedText(text: string): void {
+  continuedText = text;
+}
+
+export function getContinuedText(): string {
+  return continuedText;
+}
+
 export function registerVoiceBargeIn(fn: (() => void) | null): void {
   voiceBargeIn = fn;
 }

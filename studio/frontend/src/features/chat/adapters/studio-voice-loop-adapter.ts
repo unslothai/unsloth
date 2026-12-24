@@ -81,7 +81,7 @@ import {
   turnClipTail,
 } from "@/features/chat/voice/turn-end";
 import type { VoiceLoopPorts } from "../voice/voice-loop-ports";
-import { voiceHearsAudio } from "@/features/chat/voice/voice-models";
+import { voiceHearsAudio, voiceRef } from "@/features/chat/voice/voice-models";
 import { attachInputSpectrum, detachInputSpectrum } from "@/features/chat/voice/voice-spectrum";
 import { voiceTrace } from "@/features/chat/voice/voice-trace";
 import { isTrackingSttDownload } from "@/features/settings/lib/stt-download-mirror";
@@ -324,7 +324,59 @@ const openMicOnce = createSingleFlight();
 const micLive = (stream: MediaStream) =>
   stream.getAudioTracks().some((track) => track.readyState === "live");
 
+// The mic graph between two sessions: words said while the last clip is in VAD and STT open the next one.
+type Capture = {
+  stream: MediaStream;
+  audioCtx: AudioContext;
+  ownsCtx: boolean;
+  source: MediaStreamAudioSourceNode;
+  processor: ScriptProcessorNode;
+  sink: GainNode;
+};
+type CarriedCapture = Capture & { frames: { data: Float32Array; at: number }[] };
+let carried: CarriedCapture | null = null;
+
+function dropCarried(): void {
+  if (!carried) return;
+  const { processor, source, sink, audioCtx, ownsCtx } = carried;
+  carried = null;
+  processor.onaudioprocess = null;
+  processor.disconnect();
+  source.disconnect();
+  sink.disconnect();
+  if (ownsCtx) void audioCtx.close().catch(() => {});
+}
+
+function carryCapture(capture: Capture): void {
+  dropCarried();
+  const frames: CarriedCapture["frames"] = [];
+  const since = performance.now();
+  carried = { ...capture, frames };
+  capture.processor.onaudioprocess = (event) => {
+    const at = performance.now();
+    if (at - since > MAX_UTTERANCE_MS) {
+      dropCarried();
+      return;
+    }
+    // Only the reply's own echo could be in these: barge-in needs a live session.
+    if (isVoicePlaybackActive()) frames.length = 0;
+    else if (!micMuted && !capture.stream.getAudioTracks()[0]?.muted)
+      frames.push({ data: new Float32Array(event.inputBuffer.getChannelData(0)), at });
+  };
+}
+
+function takeCarried(stream: MediaStream): CarriedCapture | null {
+  if (carried?.stream !== stream) {
+    dropCarried();
+    return null;
+  }
+  const capture = carried;
+  carried = null;
+  return capture;
+}
+
 export function releaseVoiceMic(): void {
+  dropCarried();
   voiceMic?.stream.getTracks().forEach((t) => t.stop());
   voiceMic = null;
   micOpening = null;
@@ -424,6 +476,7 @@ onVoiceOff(() => {
 });
 
 export function clearHeldTurn(): void {
+  dropCarried();
   turnAudio.clear();
   heldEpoch += 1;
   heldTurn = null;
@@ -558,7 +611,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     let bargePeakMs = 0;
     const preroll: Float32Array[] = [];
     const prerollLoud: boolean[] = [];
-    let live: { session: LiveTranscript; modelId: string | undefined; fed: number } | null = null;
+    let live: { session: LiveTranscript; pick: string; fed: number } | null = null;
     // A pause took the live transcript; only more speech starts another.
     let liveTaken = false;
     let liveOff = false;
@@ -722,6 +775,21 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       audioCtx = null;
     };
 
+    // The next session takes the graph over; one whose stream was dropped or replaced goes.
+    const handOver = () => {
+      if (
+        stream && audioCtx && source && processor && sink &&
+        !switchedOff() && epoch === heldEpoch && voiceMic?.stream === stream && micLive(stream)
+      ) {
+        carryCapture({ stream, audioCtx, ownsCtx, source, processor, sink });
+        source = null;
+        processor = null;
+        sink = null;
+        ownsCtx = false;
+      }
+      teardown();
+    };
+
     const finish = (
       reason: "stopped" | "cancelled" | "error",
       transcript?: string,
@@ -777,6 +845,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
 
     type ClipAnalysis = {
       modelId: string | undefined;
+      ggufVariant: string | undefined;
       samples: Float32Array;
       vad: Promise<{ kept: boolean; speech_ms: number } | null>;
       text: Promise<string>;
@@ -789,7 +858,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     const clipKey = (span: { start: number; end: number }) => {
       const rt = ports.runtime();
       const vad = vadReady && !vadDisabled() ? rt.selectedVadModelId : "off";
-      return `${span.start}:${span.end}:${rt.selectedSttModelId ?? ""}:${vad}`;
+      return `${span.start}:${span.end}:${rt.selectedSttModelId ?? ""}:${rt.selectedSttVariant ?? ""}:${vad}`;
     };
     const spanSamples = (span: { start: number; end: number }): Float32Array => {
       const total = chunks.slice(span.start, span.end + 1).reduce((n, c) => n + c.length, 0);
@@ -801,6 +870,12 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
       return merged;
     };
+    const pickedStt = () => {
+      const rt = ports.runtime();
+      const modelId = rt.selectedSttModelId ?? undefined;
+      const ggufVariant = rt.selectedSttVariant || undefined;
+      return { modelId, ggufVariant, pick: voiceRef(modelId ?? "", ggufVariant ?? "") };
+    };
     const feedLive = () => {
       if (!live) return;
       while (live.fed < chunks.length) live.session.feed(chunks[live.fed++]);
@@ -808,7 +883,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     const startLive = () => {
       const span = utteranceSpan(chunkVoiced, chunkNotSilent, padFrames());
       if (!span) return;
-      const modelId = ports.runtime().selectedSttModelId ?? undefined;
+      const { modelId, ggufVariant, pick } = pickedStt();
       const session = openSttLive(sampleRate, modelId, (text) => {
         // Words over a reply may be its echo or an "mm-hm".
         if (ended || bargedIn || !heldEdit.autoSend()) return;
@@ -816,14 +891,14 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         if (text.length < liveShown.length) return;
         liveShown = text;
         emitSpeech(heldTurn ? joinTurn(heldTurn.text, text) : text, false);
-      });
+      }, ggufVariant);
       liveTaken = false;
       if (!session) {
         liveOff = true;
         return;
       }
       voiceTrace("stt.live", { from: span.start, frames: chunks.length - span.start });
-      live = { session, modelId, fed: span.start };
+      live = { session, pick, fed: span.start };
       feedLive();
     };
     const turnEnd = createTurnEndCheck(
@@ -848,12 +923,12 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     const analyseClip = (span: { start: number; end: number }): ClipAnalysis => {
       const merged = spanSamples(span);
       const wav = wavBlob(merged, sampleRate);
-      const modelId = ports.runtime().selectedSttModelId ?? undefined;
+      const { modelId, ggufVariant, pick } = pickedStt();
       let dropped = false;
       const vad = detectClip(wav, bargedIn);
       let heard: Promise<string> | null = null;
       let released: Promise<void> | null = null;
-      if (live && live.modelId !== modelId) {
+      if (live && live.pick !== pick) {
         // The sidecar refuses to load another model while a live session is open.
         released = live.session.drop();
         live = null;
@@ -876,11 +951,12 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           }
         }
         await released;
-        return (await transcribeAudioBlob(wav, { model: modelId })).trim();
+        return (await transcribeAudioBlob(wav, { model: modelId, ggufVariant })).trim();
       });
       text.catch(() => {});
       return {
         modelId,
+        ggufVariant,
         samples: merged,
         vad,
         text,
@@ -915,7 +991,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     const finalize = async () => {
       if (finalizing || ended) return;
       finalizing = true;
-      teardown();
+      handOver();
       utterancesPending += 1;
       try {
         await finalizeHeard();
@@ -976,11 +1052,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           if (ended) return;
         } catch (error) {
           // The model may have been unloaded elsewhere: the next turn loads it again.
-          forgetSessionLoad(`stt:${modelId ?? ports.settings().sttModel}`);
+          forgetSessionLoad(`stt:${voiceRef(modelId ?? ports.settings().sttModel, analysis.ggufVariant ?? "")}`);
           if (error instanceof SttModelNotDownloadedError && !switchedOff()) {
             const missing = modelId ?? ports.settings().sttModel;
             const downloading = isTrackingSttDownload(missing);
-            if (!downloading) requestSttDownload(missing, { voice: true });
+            if (!downloading) requestSttDownload(missing, { ggufVariant: analysis.ggufVariant, voice: true });
             // Not a failed transcription: the voice waits for the transcriber, then listens again.
             if (ports.runtime().selectedSttModelId === missing) {
               ports.setSttSlotDownload(downloading ? "downloading" : "needed");
@@ -1162,9 +1238,14 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         }
         stream = acquired;
         micGranted = true;
-        const primed = getVoiceCaptureContext();
-        ownsCtx = !primed;
-        audioCtx = primed ?? new AudioCtx();
+        const resumed = takeCarried(stream);
+        if (resumed) {
+          ({ audioCtx, ownsCtx, source, processor, sink } = resumed);
+        } else {
+          const primed = getVoiceCaptureContext();
+          ownsCtx = !primed;
+          audioCtx = primed ?? new AudioCtx();
+        }
         // A suspended context never fires audioprocess; the resume wait is bounded.
         const started = await Promise.race([
           audioCtx.resume().then(
@@ -1211,10 +1292,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           }, listening);
         }
         voiceTrace("mic.open", { label: trackLabel, muted: stream.getAudioTracks()[0]?.muted ?? null });
-        source = audioCtx.createMediaStreamSource(stream);
+        source ??= audioCtx.createMediaStreamSource(stream);
         attachInputSpectrum(audioCtx, source);
-        processor = audioCtx.createScriptProcessor(4096, 1, 1);
-        startedAt = performance.now();
+        processor ??= audioCtx.createScriptProcessor(4096, 1, 1);
+        const backlog = resumed?.frames ?? [];
+        startedAt = backlog[0]?.at ?? performance.now();
         lastVoiceAt = startedAt;
         session.status = { type: "running" };
         // An open track that never delivers a non-zero sample is a dead mic, not a quiet room.
@@ -1235,12 +1317,14 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         }, 250);
 
         const sttPick = ports.runtime().selectedSttModelId ?? ports.settings().sttModel;
-        const sttPicked = () => ports.runtime().selectedSttModelId === sttPick;
+        const { ggufVariant: sttVariant, pick } = pickedStt();
+        const sttRef = voiceRef(sttPick, sttVariant ?? "");
+        const sttPicked = () => pickedStt().pick === pick;
         // Missing transcriber is not reloaded until its download ends (409 otherwise).
         const sttLoad: Promise<unknown> =
           ports.runtime().sttSlotDownload === null
-            ? loadOncePerSession(`stt:${sttPick}`, () =>
-                loadSttModel(sttPick, undefined, undefined, undefined, undefined, undefined, true),
+            ? loadOncePerSession(`stt:${sttRef}`, () =>
+                loadSttModel(sttPick, undefined, undefined, undefined, sttVariant, undefined, true),
               )
             : Promise.resolve();
         if (ports.runtime().sttSlotDownload === null) {
@@ -1255,12 +1339,12 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               const downloading = isTrackingSttDownload(sttPick);
               ports.setSttSlotDownload(downloading ? "downloading" : "needed");
               // Asked at listen start, so the first utterance is not lost.
-              if (!downloading) requestSttDownload(sttPick, { voice: true });
+              if (!downloading) requestSttDownload(sttPick, { ggufVariant: sttVariant, voice: true });
             });
         }
         // Speech taken before STT (and the turn model) is up waited out the whole load: a 43 s first turn.
         const epoch = voiceOffEpoch();
-        const inputsKey = `${epoch}:${sttPick}`;
+        const inputsKey = `${epoch}:${sttRef}`;
         if (inputsReadyKey !== inputsKey) {
           ports.setVoiceInputsLoading(true);
           const turnWarm = loadOncePerSession("turn", () =>
@@ -1302,7 +1386,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           requestVoiceBargeAbort();
         };
         let wasMuted = false;
-        processor.onaudioprocess = (event) => {
+        const onFrame = (read: () => Float32Array, now: number) => {
           if (ended || finalizing) return;
           if (framesGated() || stream?.getAudioTracks()[0]?.muted) {
             wasMuted = true;
@@ -1312,18 +1396,16 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           }
           if (wasMuted) {
             wasMuted = false;
-            const t = performance.now();
-            startedAt = t;
-            lastVoiceAt = t;
+            startedAt = now;
+            lastVoiceAt = now;
           }
-          const input = event.inputBuffer.getChannelData(0);
+          const input = read();
 
           let sumSquares = 0;
           for (let i = 0; i < input.length; i++)
             sumSquares += input[i] * input[i];
           const rms = Math.sqrt(sumSquares / input.length);
           if (rms > peakRms) peakRms = rms;
-          const now = performance.now();
           watchFrame(now, sumSquares > 0);
 
           const frameMs = (input.length / sampleRate) * 1000;
@@ -1549,6 +1631,18 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             void finalize();
           }
         };
+
+        processor.onaudioprocess = (event) =>
+          onFrame(() => event.inputBuffer.getChannelData(0), performance.now());
+        for (const [i, frame] of backlog.entries()) {
+          if (finalizing) {
+            // A whole phrase was in the backlog: the rest belongs to the session after this one.
+            carried?.frames.push(...backlog.slice(i));
+            break;
+          }
+          onFrame(() => frame.data, frame.at);
+        }
+        if (resumed) return;
 
         // onaudioprocess needs a destination, so it feeds a muted sink.
         sink = audioCtx.createGain();

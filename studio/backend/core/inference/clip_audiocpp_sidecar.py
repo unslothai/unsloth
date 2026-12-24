@@ -66,6 +66,13 @@ def resolve_hub_model(
     try:
         require_runnable(found, task)
     except AudioCppModelError as exc:
+        # A cached row omits files not downloaded yet, so a picked one that is missing can be fetched.
+        if not network and variant:
+            row = resolve(base, None, hf_token, network = False)
+            if row is not None and row.task == task and row.unsupported is None:
+                raise ClipModelNotDownloadedError(
+                    f"'{base}' ({variant}) is not downloaded yet."
+                ) from exc
         raise ClipError(str(exc)) from exc
     return found
 
@@ -175,7 +182,13 @@ class AudioCppClipSidecar:
                 return known
         entry = self._resolve(model, network = False)
         with self._lock:
-            if self._model is not None and self._model.id == entry.id and self._server_alive():
+            resident = self._model
+            if (
+                resident is not None
+                and resident.id == entry.id
+                and resident.variant.key == entry.variant.key
+                and self._server_alive()
+            ):
                 return entry.id
             self._loading = entry.id
             try:

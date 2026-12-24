@@ -57,6 +57,7 @@ import {
   VOICE_DEFAULT_TTS_MODEL,
   chatModelCannotSpeakKey,
   isChatModelVoice,
+  voiceRef,
 } from "@/features/chat/voice/voice-models";
 import { birthKeepsTurn } from "./voice/first-send";
 import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
@@ -3480,22 +3481,15 @@ export function ChatPage({
   const selectedVoiceModelId = useChatRuntimeStore(
     (s) => s.selectedVoiceModelId,
   );
-  const setSelectedVoiceModelId = useChatRuntimeStore(
-    (s) => s.setSelectedVoiceModelId,
-  );
-  const voiceSlotLoading = useChatRuntimeStore((s) => s.voiceSlotLoading);
-  const voiceSlotLoaded = useChatRuntimeStore((s) => s.voiceSlotLoaded);
-  const selectedSttModelId = useChatRuntimeStore((s) => s.selectedSttModelId);
-  const selectedVadModelId = useChatRuntimeStore((s) => s.selectedVadModelId);
-  const setSelectedVadModelId = useChatRuntimeStore((s) => s.setSelectedVadModelId);
-  const vadSlotLoaded = useChatRuntimeStore((s) => s.vadSlotLoaded);
-  const setSelectedSttModelId = useChatRuntimeStore(
-    (s) => s.setSelectedSttModelId,
-  );
+  const selectedVoiceVariant = useChatRuntimeStore((s) => s.selectedVoiceVariant);
+  const pickedVoice = voiceRef(selectedVoiceModelId, selectedVoiceVariant);
   const [voiceSlot] = useState(() =>
     createVoiceSlotOwner({
       api: loadVoiceMode,
-      pickedVoice: () => useChatRuntimeStore.getState().selectedVoiceModelId,
+      pickedVoice: () => {
+        const s = useChatRuntimeStore.getState();
+        return voiceRef(s.selectedVoiceModelId, s.selectedVoiceVariant);
+      },
       pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
       hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
       chatModelVoice: {
@@ -3532,11 +3526,11 @@ export function ChatPage({
   );
   useEffect(() => {
     if (voiceMode !== "active" || !hasChatCheckpoint) return;
-    if (voiceSlot.loadedId !== selectedVoiceModelId) {
+    if (voiceSlot.loadedId !== pickedVoice) {
       useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
     }
     void voiceSlot.ensureAfterPending();
-  }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceFollowsChat, voiceSlot]);
+  }, [voiceMode, pickedVoice, hasChatCheckpoint, voiceFollowsChat, voiceSlot]);
 
   const prevVoiceModeRef = useRef(voiceMode);
 

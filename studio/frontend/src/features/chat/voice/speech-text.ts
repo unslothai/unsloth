@@ -19,7 +19,6 @@ export function stripForSpeech(text: string): string {
       code.replace(/\(\s*\)/g, "").replace(/\[[^\]\n]*\]/g, " ").replace(/(\w)\.(?=[A-Za-z_])/g, "$1 dot ").replace(/_/g, " "))
     .replace(/(?<!\d)\/|\/(?!\d)/g, " ") //                          "and/or", "/s"; not 1/2
     .replace(SPEECH_STRIP_RE, "")
-    // A numeric minus is not a dash.
     .replace(/−(?=\d)/g, "-")
     .replace(/(\d)[^\S\n]*[–—‒][^\S\n]*(?=\d)/g, "$1 to ")
     .replace(/[^\S\n]*[–―‒−][^\S\n]*/g, " ")

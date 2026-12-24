@@ -19,7 +19,7 @@ import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
 import { useVadDetectors } from "@/features/chat/voice/use-vad-detectors";
 import { vadDisplayName } from "@/features/chat/voice/vad-client";
 import { primeVoiceCapture, requestVoiceOff } from "@/features/chat/voice/voice-loop-bridge";
-import { isChatModelVoice } from "@/features/chat/voice/voice-models";
+import { isChatModelVoice, splitVoiceRef, voiceRef } from "@/features/chat/voice/voice-models";
 import { clearVoiceModelRest } from "@/features/chat/voice/voice-models-client";
 import { voicePillIconClass } from "@/features/chat/voice/voice-pill-tone";
 import { ORB_IDLE_GRADIENT } from "@/features/chat/voice/orb-config";
@@ -64,15 +64,17 @@ const PICKER_ROLES = new Set<Role>(["listen", "transcribe", "decide", "speak"]);
 
 interface VoicePanelProps {
   vadModelId: string;
-  onVadModelChange: (id: string) => void;
+  onVadModelChange: (ref: string) => void;
   vadLoaded: boolean;
   sttModelId: string;
-  onSttModelChange: (id: string) => void;
+  sttVariant: string;
+  onSttModelChange: (id: string, variant?: string) => void;
   sttLoaded: boolean;
   sttDownload: "needed" | "downloading" | null;
   onSttDownload: () => void;
   ttsModelId: string;
-  onTtsModelChange: (id: string) => void;
+  ttsVariant: string;
+  onTtsModelChange: (id: string, variant?: string) => void;
   ttsLoading: boolean;
   ttsLoaded: boolean;
   disabled?: boolean;
@@ -86,17 +88,19 @@ function useVoicePanelProps(): Omit<VoicePanelProps, "anchor"> {
       onVadModelChange: s.setSelectedVadModelId,
       vadLoaded: s.vadSlotLoaded,
       sttModelId: s.selectedSttModelId,
+      sttVariant: s.selectedSttVariant,
       onSttModelChange: s.setSelectedSttModelId,
       sttLoaded: s.sttSlotLoaded,
       sttDownload: s.sttSlotDownload,
       ttsModelId: s.selectedVoiceModelId,
+      ttsVariant: s.selectedVoiceVariant,
       onTtsModelChange: s.setSelectedVoiceModelId,
       ttsLoading: s.voiceSlotLoading,
       ttsLoaded: s.voiceSlotLoaded,
       disabled: !s.params.checkpoint,
     })),
   );
-  return { ...s, onSttDownload: () => requestSttDownload(s.sttModelId, { voice: true }) };
+  return { ...s, onSttDownload: () => requestSttDownload(s.sttModelId, { ggufVariant: s.sttVariant || undefined, voice: true }) };
 }
 
 export const VoicePanel: FC<{ anchor?: "header" | "composer" }> = ({ anchor = "header" }) => (
@@ -182,11 +186,13 @@ const VoicePanelView: FC<VoicePanelProps> = ({
   onVadModelChange,
   vadLoaded,
   sttModelId,
+  sttVariant,
   onSttModelChange,
   sttLoaded,
   sttDownload,
   onSttDownload,
   ttsModelId,
+  ttsVariant,
   onTtsModelChange,
   ttsLoading,
   ttsLoaded,
@@ -208,6 +214,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
     (s) => s.voiceTtsOptions[voiceTtsOptionsKey(ttsModelId)]?.speed,
   );
   const vadDetectors = useVadDetectors();
+  const pickedDetector = splitVoiceRef(vadModelId);
   const started = useChatRuntimeStore((s) => s.voiceMode === "active");
   const chatModel = useChatModelStatus();
   const canThink = useChatRuntimeStore((s) => s.supportsReasoning && !s.reasoningAlwaysOn);
@@ -246,7 +253,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
     // Start is the consent for the transcriber download the panel showed.
     if (downloadOnStart) {
       store.setSttSlotDownload("downloading");
-      void downloadSttNow({ model: sttModelId, voice: true });
+      void downloadSttNow({ model: sttModelId, ggufVariant: sttVariant || undefined, voice: true });
     }
     // Safari and Firefox start mic audio only in a user gesture.
     primeVoiceCapture();
@@ -284,7 +291,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
     }
   > = {
     listen: {
-      name: vadDisplayName(vadModelId, vadDetectors),
+      name: vadDisplayName(pickedDetector.id, vadDetectors),
       state: vadLoaded ? "loaded" : "not_loaded",
       enabled: true,
     },
@@ -377,8 +384,9 @@ const VoicePanelView: FC<VoicePanelProps> = ({
       case "listen":
         return (
           <VadModelSelector
-            value={vadModelId}
-            onValueChange={onVadModelChange}
+            value={pickedDetector.id}
+            ggufVariant={pickedDetector.variant}
+            onValueChange={(id, variant = "") => onVadModelChange(voiceRef(id, variant))}
             loaded={vadLoaded}
             onClose={back}
           />
@@ -387,6 +395,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
         return (
           <SttModelSelector
             value={sttModelId}
+            ggufVariant={sttVariant}
             onValueChange={onSttModelChange}
             ready={sttLoadState === "loaded"}
             onClose={back}
@@ -396,6 +405,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
         return (
           <VoiceModelSelector
             value={ttsModelId}
+            ggufVariant={ttsVariant}
             onValueChange={onTtsModelChange}
             loaded={ttsLoaded}
             onClose={back}

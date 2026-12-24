@@ -37,7 +37,8 @@ import { type FC, useEffect, useMemo, useRef } from "react";
 
 interface VoiceModelSelectorProps {
   value: string;
-  onValueChange: (id: string) => void;
+  ggufVariant?: string;
+  onValueChange: (id: string, variant?: string) => void;
   loaded?: boolean;
   onClose?: () => void;
 }
@@ -51,6 +52,7 @@ const speakRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
 
 export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
   value,
+  ggufVariant,
   onValueChange,
   loaded = false,
   onClose,
@@ -70,25 +72,26 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
   );
   const speaks = useChatRuntimeStore(chatModelSpeaks);
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
-  const pick = (id: string) => {
+  const pick = (id: string, variant?: string) => {
     if (!speakerCarriesOver(value, id)) {
       useChatRuntimeStore.getState().setSelectedVoiceSpeaker("");
     }
-    onValueChange(id);
+    onValueChange(id, variant);
   };
   const picker = (
     <ModelSelector
       models={models}
       rowFilter={speakRow}
       value={value}
+      activeGgufVariant={ggufVariant || undefined}
       loaded={loaded}
       loadedModelIdOverride={loaded ? value : undefined}
-      onValueChange={(id) => {
+      onValueChange={(id, meta) => {
         if (!VOICE_TTS_RANK.has(id.toLowerCase())) {
           toast.info(t("voicePanel.ggufVoicesOnly"));
           return;
         }
-        pick(id);
+        pick(id, meta.ggufVariant);
       }}
       variant="ghost"
       className="!h-8.5"

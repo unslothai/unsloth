@@ -132,7 +132,7 @@ function settle(
   const forVoice = waited && outcome === "complete" && voice.voiceMode === "active";
   if (waited && !forVoice) voice.setSttSlotDownload(outcome === "complete" ? null : "needed");
   if (warm || forVoice) {
-    void loadAndAnnounce(model, engine, warm ? variant : undefined, forVoice).then((loaded) => {
+    void loadAndAnnounce(model, engine, forVoice ? voice.selectedSttVariant || undefined : variant, forVoice).then((loaded) => {
       if (!forVoice || !voiceWaitsFor(model)) return;
       const now = useChatRuntimeStore.getState();
       now.setSttSlotDownload(null);

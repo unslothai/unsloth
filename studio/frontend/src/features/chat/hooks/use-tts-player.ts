@@ -97,6 +97,8 @@ export interface SentenceQueue {
   sources: number;
   /** Clause sent ahead of sentence 0, until it settles. */
   head: string | null;
+  /** The last sentence of a reply that was closed and then continued: only what it gains is still to say. */
+  reopened?: string | null;
 }
 
 /** With `clause`, the unsettled first sentence's head goes out now. */
@@ -107,6 +109,13 @@ export function queueSentences(
   clause: boolean,
 ): { mismatch: boolean; head: string | null } {
   let mismatch = false;
+  if (q.reopened && settled.length >= q.sources) {
+    const source = q.sources - 1;
+    const text = settled[source] ?? "";
+    const from = text.length - text.slice(q.reopened.length).trimStart().length;
+    if (text.startsWith(q.reopened) && from < text.length) q.sentences.push({ text: text.slice(from), source, from, to: text.length });
+    q.reopened = null;
+  }
   while (q.sources < settled.length) {
     const source = q.sources++;
     const text = settled[source] ?? "";
@@ -173,6 +182,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   isPlaying: boolean;
   speak(text: string, meta?: StreamMeta): void;
   beginStream(meta?: StreamMeta): void;
+  /** Reopens a closed stream for a continued reply, or returns false: its text is fed whole, as before. */
+  continueStream(): boolean;
   feedText(text: string): void;
   endStream(finalText: string): void;
   feedClip(wavBase64: string): void;
@@ -499,23 +510,23 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
             }
           }
         } else if (st.final && st.decoding === 0) {
-          break;
+          // Checked until the speaker drained: a continued reply can still reopen the stream.
+          const ctx = getVoicePlayContext();
+          if (ledger.size > 0 && !(ctx && ctx.currentTime > playHeadRef.current + 0.5)) {
+            await sleep(50);
+            continue;
+          }
+          // onended fires before the speaker drains (Bluetooth holds ~100s of ms); re-arming the mic then moves the route.
+          const latencyMs =
+            ((ctx?.outputLatency ?? 0) + (ctx?.baseLatency ?? 0)) * 1000;
+          voiceTrace("tts.streamDone", { latencyMs: Math.round(latencyMs) });
+          await sleep(Math.max(250, latencyMs + 150));
+          if (!live()) return;
+          if (st.final && st.next >= st.sentences.length) break;
         } else {
           await sleep(40);
         }
       }
-      const ctx = getVoicePlayContext();
-      while (live() && ledger.size > 0) {
-        if (ctx && ctx.currentTime > playHeadRef.current + 0.5) break;
-        await sleep(50);
-      }
-      if (!live()) return;
-      // onended fires before the speaker drains (Bluetooth holds ~100s of ms); re-arming the mic then moves the route.
-      const latencyMs =
-        ((ctx?.outputLatency ?? 0) + (ctx?.baseLatency ?? 0)) * 1000;
-      voiceTrace("tts.streamDone", { latencyMs: Math.round(latencyMs) });
-      await sleep(Math.max(250, latencyMs + 150));
-      if (!live()) return;
       const done = streamRef.current;
       if (done?.turnId && !done.audible) {
         voiceTrace("turn.end", { turnId: done.turnId, reason: "noTts" });
@@ -553,6 +564,14 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     setIsSpeaking(true);
     void run(reqId);
   }, [stop, run]);
+
+  const continueStream = useCallback((): boolean => {
+    const st = streamRef.current;
+    if (!st || st.reqId !== reqRef.current || st.untimed) return false;
+    if (st.final) st.reopened = st.spans[st.sources - 1]?.text ?? null;
+    st.final = false;
+    return true;
+  }, []);
 
   const feedText = useCallback((text: string) => {
     const st = streamRef.current;
@@ -771,6 +790,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     isPlaying,
     speak,
     beginStream,
+    continueStream,
     feedText,
     endStream,
     feedClip,

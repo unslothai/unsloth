@@ -8,6 +8,7 @@ import type { VoiceOrbState } from "./orb-state.ts";
 
 export interface VoiceLoopRuntime {
   selectedSttModelId: string;
+  selectedSttVariant: string;
   selectedVadModelId: string;
   sttSlotDownload: "needed" | "downloading" | null;
   voiceOrbState: VoiceOrbState | null;

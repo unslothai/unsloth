@@ -21,7 +21,8 @@ import { type FC, useMemo } from "react";
 
 interface SttModelSelectorProps {
   value: string;
-  onValueChange: (id: string) => void;
+  ggufVariant?: string;
+  onValueChange: (id: string, variant?: string) => void;
   ready?: boolean;
   onClose?: () => void;
 }
@@ -40,6 +41,7 @@ export function sttRepoForKey(key: string): string {
 
 export const SttModelSelector: FC<SttModelSelectorProps> = ({
   value,
+  ggufVariant,
   onValueChange,
   ready = false,
   onClose,
@@ -52,9 +54,10 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
       models={models}
       rowFilter={transcribeRow}
       value={repo}
+      activeGgufVariant={ggufVariant || undefined}
       loaded={ready}
       loadedModelIdOverride={ready ? repo : undefined}
-      onValueChange={(picked) => {
+      onValueChange={(picked, meta) => {
         const key = sttSidecarKeyFor(picked);
         if (
           !isAudioCppFolderId(key) &&
@@ -63,7 +66,7 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
           toast.info(t("voicePanel.cantListenWith"));
           return;
         }
-        onValueChange(key);
+        onValueChange(key, meta.ggufVariant);
       }}
       variant="ghost"
       className="!h-8.5"

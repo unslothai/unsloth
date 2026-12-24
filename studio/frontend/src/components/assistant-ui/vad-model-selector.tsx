@@ -15,7 +15,8 @@ import { type FC, useMemo } from "react";
 
 interface VadModelSelectorProps {
   value: string;
-  onValueChange: (id: string) => void;
+  ggufVariant?: string;
+  onValueChange: (id: string, variant?: string) => void;
   loaded?: boolean;
   onClose?: () => void;
 }
@@ -33,6 +34,7 @@ const NO_CAPABILITIES = {
 
 export const VadModelSelector: FC<VadModelSelectorProps> = ({
   value,
+  ggufVariant,
   onValueChange,
   loaded = false,
   onClose,
@@ -63,14 +65,15 @@ export const VadModelSelector: FC<VadModelSelectorProps> = ({
         models={models}
         rowFilter={detectRow}
         value={value}
+        activeGgufVariant={ggufVariant || undefined}
         loaded={loaded}
         loadedModelIdOverride={loaded ? value : undefined}
-        onValueChange={(id) => {
+        onValueChange={(id, meta) => {
           if (!isAudioCppFolderId(id)) {
             toast.info(t("voicePanel.ggufDetectorsOnly"));
             return;
           }
-          onValueChange(id);
+          onValueChange(id, meta.ggufVariant);
         }}
         variant="ghost"
         className="!h-8.5"

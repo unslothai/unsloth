@@ -228,6 +228,15 @@ test("voice mode names its own voice model and saved voice, not read aloud's", a
   assert.equal(posted[1].voice_id, "77aa");
 });
 
+test("voice mode takes neither read aloud's built-in speaker nor its last model", async () => {
+  const { adapter, posted, lastModels } = load("", undefined, undefined, {
+    voices: { [KOKORO.toLowerCase()]: "af_heart" },
+  });
+  await adapter.generateStudioTtsAudio("hi", undefined, undefined, undefined, { model: KOKORO, voiceId: "" });
+  assert.equal("voice" in posted[0], false);
+  assert.deepEqual(lastModels, []);
+});
+
 test("voice mode leaves read aloud's saved voice alone when its own is gone", async () => {
   const { adapter, setVoiceIds } = load("8f2c", {
     status: 404,

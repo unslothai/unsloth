@@ -33,6 +33,7 @@ import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { splitStreaming, useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
+import { useChatProjectScope } from "@/features/chat/chat-project-scope";
 import { useChatActive } from "@/features/chat/runtime-provider";
 import {
   codeToolsOn,
@@ -40,6 +41,7 @@ import {
   studioToolsOn,
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
+import { claimThreadCreation } from "@/features/chat/utils/chat-thread-creation-claim";
 import { stopChatThread } from "@/features/chat/utils/stop-chat-thread";
 import {
   REPEAT_WINDOW_MS,
@@ -52,6 +54,7 @@ import {
 import { ORB_IDLE_GRADIENT, orbConfig } from "@/features/chat/voice/orb-config";
 import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
 import { armDictationWhenFree } from "./arm-dictation";
+import { latestReplySettled, replyAfter } from "@/features/chat/voice/latest-reply";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import { stillInTurn } from "@/features/chat/voice/turn-end";
 import {
@@ -78,6 +81,7 @@ import {
 import { clearVoiceDecisions } from "@/features/chat/voice/voice-decisions";
 import {
   describeToolCall,
+  getContinuedText,
   getVoiceMode,
   registerToolCallDescriber,
   registerVoiceBargeAbort,
@@ -213,6 +217,8 @@ const VOICE_RUN_SETTLE_POLL_MS = 150;
 // Clip swaps at sentence boundaries stay under this, so only a real synth stall turns the orb lilac.
 const SYNTH_GAP_MS = 350;
 const STREAM_POLL_MS = 150;
+const REPLY_SETTLE_POLL_MS = 50;
+const REPLY_SETTLE_MAX_MS = 2000;
 const HEARD_SAVE_PATIENCE_MS = 30 * 60_000;
 
 export { VoiceOrb };
@@ -254,6 +260,9 @@ export const VoiceEngine: FC = () => {
   const orbDwellRef = useRef<OrbDwell | null>(null);
   const auiRef = useRef(aui);
   auiRef.current = aui;
+  const projectScope = useChatProjectScope();
+  const projectScopeRef = useRef(projectScope);
+  projectScopeRef.current = projectScope;
 
   // The store, not useAuiState: it survives the composer remount on first send.
   const isThreadRunning = useChatRuntimeStore((s) =>
@@ -352,6 +361,7 @@ export const VoiceEngine: FC = () => {
     isPlaying,
     speak,
     beginStream,
+    continueStream,
     feedText,
     endStream,
     feedClip,
@@ -379,6 +389,10 @@ export const VoiceEngine: FC = () => {
   }, []);
   const beginStreamRef = useRef(beginStream);
   beginStreamRef.current = beginStream;
+  const continueStreamRef = useRef(continueStream);
+  continueStreamRef.current = continueStream;
+  // Read out by an earlier stream: this one speaks only what the reply adds to it.
+  const spokenBeforeRef = useRef("");
   const feedTextRef = useRef(feedText);
   feedTextRef.current = feedText;
   const endStreamRef = useRef(endStream);
@@ -401,6 +415,17 @@ export const VoiceEngine: FC = () => {
   const streamGenRef = useRef(0);
   const [streamSeq, setStreamSeq] = useState(0);
   const streamPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const replySettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelReplySettle = useCallback(() => {
+    if (replySettleTimerRef.current) clearTimeout(replySettleTimerRef.current);
+    replySettleTimerRef.current = null;
+  }, []);
+  // The turn was dropped while its reply was settling: the chat now shown is not the one to read.
+  const dropSettlingReply = useCallback(() => {
+    if (!replySettleTimerRef.current) return;
+    cancelReplySettle();
+    prevRunningAcrossMounts = false;
+  }, [cancelReplySettle]);
   const lastFallbackAtRef = useRef(0);
   // The filler model answered (say or quiet). A quiet vote is the answer, so the
   // quiet fallback only bridges a turn the model never answered at all.
@@ -490,6 +515,12 @@ export const VoiceEngine: FC = () => {
     const { text } = joinTextParts(msg.content as Array<{ type: string; text?: string }>);
     return withoutAudioPlayer(text).trimEnd();
   }, []);
+
+  // Empty until this turn's reply is in, so the one before it is never spoken again.
+  const currentReplyText = useCallback(
+    (): string => (lastOf(auiRef.current.thread().getState().messages)?.role === "assistant" ? latestAssistantText() : ""),
+    [latestAssistantText],
+  );
 
   const commitUtterance = useCallback((said: string, confirmedEarly = false) => {
     const composer = auiRef.current.composer();
@@ -617,6 +648,16 @@ export const VoiceEngine: FC = () => {
           return;
         }
         if (firstSendRef.current === pending) firstSendRef.current = null;
+        // Stamp before send() awaits attachments; see utils/chat-thread-creation-claim.ts.
+        const item = auiRef.current.threadListItem().getState();
+        const chat = useChatRuntimeStore.getState();
+        claimThreadCreation([item.id, item.remoteId], {
+          projectId: projectScopeRef.current,
+          incognito: chat.incognito,
+          modelId: chat.params.checkpoint ?? "",
+          modelGgufVariant: chat.activeGgufVariant,
+          createdAt: Date.now(),
+        });
         sendNow(pending.text);
       };
       if (attached) attachTurnAudio(attached, go);
@@ -1299,13 +1340,15 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (isThreadRunning) {
+      cancelReplySettle();
       prevRunningAcrossMounts = true;
       endHeldEdit();
       earlyInterjectRef.current?.reset();
       const msgs = auiRef.current.thread().getState().messages;
       const tail = lastOf(msgs);
       const spoken = spokenReplyRef.current;
-      if (spoken && tail?.role === "assistant" && tail.id === spoken.id && latestAssistantText() === spoken.text) {
+      const continued = withoutAudioPlayer(getContinuedText()).trimEnd();
+      if (spoken && spoken.text !== continued && tail?.role === "assistant" && tail.id === spoken.id && latestAssistantText() === spoken.text) {
         voiceTrace("engine.runFlicker", { id: tail.id });
         runFlickerRef.current = true;
         return;
@@ -1314,7 +1357,12 @@ export const VoiceEngine: FC = () => {
       if (voiceModeRef.current === "active") {
         const composer = auiRef.current.composer();
         if (composer.getState().dictation) composer.stopDictation();
-        beginStreamRef.current({ turnId: liveVoiceTurn() ?? undefined });
+        // The run may start before the last one's tail was handed over.
+        if (continued) endStreamRef.current(replyAfter(continued, spokenBeforeRef.current));
+        if (!continued || !continueStreamRef.current()) {
+          beginStreamRef.current({ turnId: liveVoiceTurn() ?? undefined, base: continued.length });
+          spokenBeforeRef.current = continued;
+        }
         streamBegunRef.current = true;
         streamGenRef.current++;
         spokenRunRef.current =
@@ -1343,7 +1391,7 @@ export const VoiceEngine: FC = () => {
         const FALLBACK_REPEAT_GAP_MS = 8000;
         streamPollRef.current = setInterval(() => {
           const f = fillerRef.current;
-          const text = latestAssistantText();
+          const text = replyAfter(currentReplyText(), spokenBeforeRef.current);
           const live = liveVoiceTurn();
           // First text part, sampled once per poll; thinking is not text.
           if (live && text && _firstTokenTurn !== live) {
@@ -1411,12 +1459,12 @@ export const VoiceEngine: FC = () => {
       return;
     }
     if (!prevRunningAcrossMounts) return;
-    prevRunningAcrossMounts = false;
     if (_voicedThreadId && !useChatRuntimeStore.getState().runningByThreadId[_voicedThreadId]) {
       _voicedThreadId = null;
     }
     if (runFlickerRef.current) {
       runFlickerRef.current = false;
+      prevRunningAcrossMounts = false;
       const spoken = spokenReplyRef.current;
       const now = latestAssistantText();
       if (!spoken || now === spoken.text) return;
@@ -1445,68 +1493,49 @@ export const VoiceEngine: FC = () => {
       reportLayaOutcome(fillerAtEnd.logId, outcome);
     }
     clearFiller();
-    if (voiceModeRef.current !== "active") return;
-    // No isSpeaking guard: beginStream supersedes, and skipping would dead-end the loop.
-
-    const text = latestAssistantText();
     const spokenRun = spokenRunRef.current;
     spokenRunRef.current = false;
-    if (spokenRun && streamBegun && spokenClipsRef.current > 0) {
-      const endMsgs = auiRef.current.thread().getState().messages;
-      const endTail = lastOf(endMsgs);
-      spokenReplyRef.current = endTail?.role === "assistant" ? { id: endTail.id, text } : null;
-      const gen = streamGenRef.current;
-      setTimeout(() => {
-        // A Regenerate in the beat owns the stream: finalizing would drop its clips.
-        if (gen === streamGenRef.current && voiceModeRef.current === "active") endClipsRef.current();
-      }, 150);
-      return;
-    }
-    if (!text) {
-      if (!streamBegun) {
-        endTurns("noTts", true);
-        resumeListen();
+    const deadline = Date.now() + REPLY_SETTLE_MAX_MS;
+    // A run starting meanwhile cancels this: it owns the stream.
+    const closeReply = () => {
+      replySettleTimerRef.current = null;
+      const msgs = auiRef.current.thread().getState().messages;
+      if (voiceModeRef.current === "active" && !latestReplySettled(msgs) && Date.now() < deadline) {
+        replySettleTimerRef.current = setTimeout(closeReply, REPLY_SETTLE_POLL_MS);
         return;
       }
-      // A short answer can land after isRunning flips: read again after a beat.
-      // With no answer text, the stream still closes (playback end resumes listening).
-      setTimeout(() => {
-        if (streamBegunRef.current) return;
-        const late = latestAssistantText();
-        voiceTrace("engine.lateAnswer", { chars: late.length });
-        if (late) {
-          const lateMsgs = auiRef.current.thread().getState().messages;
-          const lateTail = lastOf(lateMsgs);
-          spokenReplyRef.current = lateTail?.role === "assistant" ? { id: lateTail.id, text: late } : null;
-        }
-        endStreamRef.current(late);
-      }, 150);
-      return;
-    }
-    const endMsgs = auiRef.current.thread().getState().messages;
-    const endTail = lastOf(endMsgs);
-    spokenReplyRef.current = endTail?.role === "assistant" ? { id: endTail.id, text } : null;
-    // Read again after a beat: the last token can land after isRunning flipped.
-    if (streamBegun) {
-      const gen = streamGenRef.current;
-      setTimeout(() => {
-        // A Regenerate or Continue inside the beat owns the stream now: closing it would speak this reply again.
-        if (gen !== streamGenRef.current || voiceModeRef.current !== "active") return;
-        const final = latestAssistantText();
-        const said = final.length >= text.length ? final : text;
-        if (spokenReplyRef.current) spokenReplyRef.current = { ...spokenReplyRef.current, text: said };
-        endStreamRef.current(said);
-      }, 150);
-    } else {
-      speakRef.current(text, { turnId: liveVoiceTurn() ?? undefined });
-    }
+      prevRunningAcrossMounts = false;
+      if (voiceModeRef.current !== "active") return;
+      // No isSpeaking guard: beginStream supersedes, and skipping would dead-end the loop.
+      const text = currentReplyText();
+      const tail = lastOf(msgs);
+      if (text) spokenReplyRef.current = tail ? { id: tail.id, text } : null;
+      if (spokenRun && streamBegun && spokenClipsRef.current > 0) {
+        const gen = streamGenRef.current;
+        setTimeout(() => {
+          // A Regenerate in the beat owns the stream: finalizing would drop its clips.
+          if (gen === streamGenRef.current && voiceModeRef.current === "active") endClipsRef.current();
+        }, 150);
+      } else if (streamBegun) {
+        // A run with no answer text still closes its stream, or listening never resumes.
+        endStreamRef.current(replyAfter(text, spokenBeforeRef.current));
+      } else if (text) {
+        speakRef.current(text, { turnId: liveVoiceTurn() ?? undefined });
+      } else {
+        endTurns("noTts", true);
+        resumeListen();
+      }
+    };
+    closeReply();
   }, [
     isThreadRunning,
     resumeListen,
     latestAssistantText,
+    currentReplyText,
     latestAssistantIsReasoning,
     latestAssistantToolKinds,
     clearFiller,
+    cancelReplySettle,
   ]);
 
   useEffect(() => {
@@ -1523,12 +1552,13 @@ export const VoiceEngine: FC = () => {
   // No session-end watcher: the adapter raises requestVoiceSubmit itself.
 
   const resetVoiceTail = useCallback(() => {
+    dropSettlingReply();
     earlyInterjectRef.current?.reset();
     clearFiller();
     setPendingFiller(null);
     queuedUtteranceRef.current = [];
     pendingForVoiceRef.current = [];
-  }, [clearFiller]);
+  }, [clearFiller, dropSettlingReply]);
 
   const turnOff = useCallback(() => {
     // Dismissing the setup panel leaves a typed reply running: only an active voice owns the run.
@@ -1646,13 +1676,14 @@ export const VoiceEngine: FC = () => {
   useEffect(() => {
     return () => {
       rearmSeqRef.current += 1;
+      cancelReplySettle();
       // A project landing swaps the composer without a thread switch: a held phrase must not submit there.
       if (!birthKeepsTurn()) clearHeldTurn();
       forgetVoiceBox();
       if (voiceCoalesceTimerRef.current) clearTimeout(voiceCoalesceTimerRef.current);
       if (streamPollRef.current) clearInterval(streamPollRef.current);
     };
-  }, []);
+  }, [cancelReplySettle]);
 
   useEffect(() => {
     registerVoiceTypedSend(() => {
