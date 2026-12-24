@@ -123,6 +123,7 @@ from loggers import get_logger
 from utils import binary_scan
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
+from utils.multi_model_settings import carry_multi_model_mode
 from utils.card_names import (
     normalized_card_name as _normalized_card_name,
     without_driver_tag as _without_driver_tag,
@@ -4302,7 +4303,7 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = hub_replay.carry(self._run_load),
+            target = carry_multi_model_mode(hub_replay.carry(self._run_load)),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,

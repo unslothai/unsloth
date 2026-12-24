@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import functools
 import threading
 import time
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from utils.account_context import OWNER, run_as
 
@@ -97,6 +98,20 @@ def saved_multi_model_mode() -> Iterator[None]:
         yield
     finally:
         _override.reset(token)
+
+
+def carry_multi_model_mode(run: Callable[..., Any]) -> Callable[..., Any]:
+    """``run`` under this request's own mode, for a load that continues in a thread of its own."""
+    mode = _override.get()
+    if mode is None:
+        return run
+
+    @functools.wraps(run)
+    def carried(*args: Any, **kwargs: Any) -> Any:
+        with multi_model_mode_for_request(mode):
+            return run(*args, **kwargs)
+
+    return carried
 
 
 def get_multi_model_enabled() -> bool:

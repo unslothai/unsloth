@@ -195,3 +195,44 @@ def test_the_shared_video_worker_does_not_inherit_a_requests_mode(monkeypatch):
     monkeypatch.setattr(video_routes, "_drain_video_queue", drain)
     asyncio.run(scenario())
     assert seen == [None]
+
+
+def test_a_media_load_thread_keeps_the_requests_mode(monkeypatch):
+    """Its thread copies the account only, and the loader reads the mode again to choose the cards."""
+    import ast
+    import inspect
+    import threading
+
+    from core.inference import diffusion, sd_cpp_backend, video
+    from core.inference.diffusion_multigpu import models_kept_loaded
+
+    monkeypatch.setattr(mms, "_read_mode", lambda: "off")
+    mms.invalidate_multi_model_cache()
+    monkeypatch.setattr(
+        "core.inference.diffusion_engine_router.off_torch_sd_cpp_device", lambda *a, **k: None
+    )
+    kept, ran = [], threading.Event()
+    for mode in (None, "always"):
+        backend = sd_cpp_backend.SdCppDiffusionBackend()
+        ran.clear()
+        monkeypatch.setattr(
+            backend, "_run_load", lambda **kw: (kept.append(models_kept_loaded()), ran.set())
+        )
+        with mms.multi_model_mode_for_request(mode):
+            backend.begin_load("unsloth/Z-Image-Turbo-GGUF", gguf_filename = "z.gguf")
+        assert ran.wait(10)
+    mms.invalidate_multi_model_cache()
+    assert kept == [False, True]
+
+    for module in (diffusion, sd_cpp_backend, video):
+        targets = [
+            keyword.value
+            for node in ast.walk(ast.parse(inspect.getsource(module)))
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "account_thread"
+            for keyword in node.keywords
+            if keyword.arg == "target" and "_run_load" in ast.unparse(keyword.value)
+        ]
+        assert targets, module.__name__
+        assert all(
+            ast.unparse(target).startswith("carry_multi_model_mode(") for target in targets
+        ), module.__name__
