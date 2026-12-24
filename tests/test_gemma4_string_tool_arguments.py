@@ -310,6 +310,20 @@ def test_nulls_the_author_wrote_stay(fixed, tools):
     assert render([messages], tools = tools, chat_template = template) == expected
 
 
+def test_a_tool_without_parameters_stays_without(fixed):
+    lights_off = {"type": "function", "function": {"name": "lights_off"}}
+    render = functools.partial(
+        _tokenizer(_template("qwen3_template")).apply_chat_template,
+        _calling("lights_off", {}),
+        tokenize = False,
+    )
+    filled, written = (
+        [lights_off, _tool("weather", ["city"], city = _TEXT, **null)]
+        for null in ({"table": None}, {})
+    )
+    assert render(tools = filled) == render(tools = written)
+
+
 def test_tools_given_as_functions(fixed):
     def weather(city: str):
         """Weather of a city.

@@ -2063,7 +2063,9 @@ def _with_clean_parameters(tool):
         return tool
     if isinstance(tool.get("function"), dict):
         return {**tool, "function": _with_clean_parameters(tool["function"])}
-    return {**tool, "parameters": _without_null_keys(tool.get("parameters"))}
+    if "parameters" not in tool:
+        return tool
+    return {**tool, "parameters": _without_null_keys(tool["parameters"])}
 
 
 def _without_left_out(value, schema):
