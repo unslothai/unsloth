@@ -37,7 +37,6 @@ ALL = (
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
-    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     "LLAMA_Q35_ORDER",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -51,6 +50,8 @@ ALL = (
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
     "LLAMA_KV_LEND",
+    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+    "LLAMA_MOE_LAYER_MAJOR_STRIDE",
     # 16 GB Gemma 4 on ROCm, beside a user's LLAMA_KV_LEND
     "LLAMA_KV_LEND_CARRY",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -964,6 +965,41 @@ def test_nemochonk_prompt_groups_where_the_ubatch_does_not_divide_the_batch(tmp_
         monkeypatch.delenv(switch)
     monkeypatch.setattr(lc.sys, "platform", "linux")
     assert _run(binary, plan, **card) == ([], {})
+
+
+def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
+    binary = _build(tmp_path, {"libllama-common.so.1.1.1": (STRIDE,)})
+    lent = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
+
+    def groups(
+        ub = "1536",
+        extra = (),
+        env = lent,
+        model = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf",
+        draft = MTP,
+        free = (11278,),
+        **kw,
+    ):
+        args = ["-m", model, "--ubatch-size", ub, *CACHE, *draft, *extra]
+        got = _run(binary, args, env = dict(env), arch = "gemma4", gpu_free_mib = free, **kw)[1]
+        return got.get(STRIDE), got.get(LM_BATCH), got.get("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB")
+
+    assert groups() == groups(extra = ["-b", "2048"]) == ("all", "4096", "288")
+    none = (None, None, None)
+    assert groups(ub = "2048") == groups(extra = ["-b", "3072"]) == none
+    assert groups(ub = "1120", free = (11100,)) == none
+    assert groups(env = {}) == groups(env = {**lent, "LLAMA_KV_LEND_KEEP": "0"}) == none
+    assert groups(model = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf") == none
+    assert groups(free = (9680,)) == groups(free = (15900,)) == groups(free = None) == none
+    assert groups(backend = "rocm") == groups(n_gpus = 2) == none
+    assert groups(draft = ()) == none
+    assert groups(env = {**lent, LM_BATCH: "2048"}) == (None, "2048", None)
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE", "0")
+    assert groups() == none
+    monkeypatch.delenv("UNSLOTH_MOE_PROMPT_GROUP_STRIDE")
+    monkeypatch.setattr(lc, "_x86_64_linux", lambda: False)
+    assert groups() == none
 
 
 def test_nemochonk_prompt_groups_need_a_build_that_reads_the_switch(tmp_path, monkeypatch):
