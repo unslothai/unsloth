@@ -169,7 +169,6 @@ def _record_json(entry_id: str, payload: object) -> None:
 
 
 def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
-    """Record one SSE line; returns the parsed event, if any."""
     if not line.startswith("data:"):
         return None
     try:
@@ -210,10 +209,6 @@ async def forward(
     subject: Optional[str] = None,
     via_api_key: bool = False,
 ) -> Response:
-    """POST the caller's JSON body to ``<instance>/v1/<path>`` with the model id unwrapped.
-
-    Logged in the API monitor like local traffic, under the ``@instance/model`` id.
-    """
     instance, remote_model = target
     body = await request.json()
     entry_id = api_monitor.start(
@@ -226,8 +221,7 @@ async def forward(
     )
     body["model"] = remote_model
     stream = bool(body.get("stream"))
-    # OpenAI streams carry usage only on request. Ask for it so the monitor has token
-    # counts, and drop that extra chunk again unless the caller asked too.
+    # For the monitor's token counts; the extra chunk is dropped unless the caller asked too.
     strip_usage = False
     if stream and path in ("chat/completions", "completions"):
         options = body.get("stream_options")
@@ -246,7 +240,6 @@ async def forward(
         f"{instance['base_url']}/v1/{path}",
         json = body,
         headers = headers,
-        # A generation can sit silent for minutes before its first token.
         timeout = httpx.Timeout(None if stream else 900.0, connect = 10.0),
     )
     try:
@@ -374,7 +367,6 @@ async def _instance_catalog(instance: dict) -> list[dict]:
 
 
 async def catalog_objects(request: Optional[Request]) -> list[dict]:
-    """Every linked instance's models for /v1/models; an offline instance contributes none."""
     if request is None or not _may_use_linked(request):
         return []
     instances = await asyncio.to_thread(linked_instances_db.list_instances)
@@ -443,7 +435,6 @@ def _gpus(system: dict, hardware: dict) -> list[dict]:
 
 
 async def fetch_info(instance: dict) -> dict:
-    """Version, runtime and hardware of a linked instance. Each source is optional."""
     headers = await asyncio.to_thread(_auth_headers, instance)
     keys = list(_INFO_PATHS)
     results = await asyncio.gather(

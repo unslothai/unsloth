@@ -255,7 +255,6 @@ def record_colab_session(
 
 
 def confirm_colab_session(session: str) -> None:
-    """`colab new` finished, so the CLI knows this VM by name."""
     conn = get_connection()
     try:
         with conn:

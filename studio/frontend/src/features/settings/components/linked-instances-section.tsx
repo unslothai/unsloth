@@ -74,7 +74,6 @@ function StatusDot({ status }: { status: Status }) {
   );
 }
 
-/** "Unsloth 2026.9.11 · NVIDIA L4 22.5 GB · CUDA 12.8" */
 function machineSummary(info: LinkedInstanceInfo | undefined): string | null {
   if (!info?.online) return null;
   const pool = info.gpus.length > 0 ? gpuPool(info.gpus) : null;

@@ -228,7 +228,6 @@ def test_no_wsl_on_windows_is_unsupported(monkeypatch):
 
 @pytest.mark.parametrize("how", ["timeout", "cancel"])
 def test_a_killed_start_step_still_drops_the_cli_history(monkeypatch, how):
-    # The start cell can print the link and its key before the wall timer or a cancel kills it.
     fake = FakeColab()
     job = _job()
     if how == "timeout":
@@ -467,8 +466,6 @@ def test_a_cancel_while_linking_stops_the_vm_and_drops_the_link(monkeypatch):
 
 
 def test_a_cancel_racing_the_ready_transition_never_leaves_a_cancelled_vm_running(monkeypatch):
-    # The cancel endpoint can fire between the last cancel check and the job turning ready.
-    # Either the cancel is honored (VM stopped) or it finds the job ready and does nothing.
     fake = FakeColab()
     monkeypatch.setattr(cl, "run_shell", fake)
     job = _job()
@@ -529,8 +526,6 @@ def test_the_probe_reads_a_signed_in_cli_without_gnu_timeout(tmp_path):
 
 
 def test_stop_during_the_ready_transition_still_stops_the_vm(monkeypatch):
-    # Stop lands from another thread right as the launch checks for a cancel on its way to
-    # ready. It must either be honored by the launch or stop the VM itself, never neither.
     fake = FakeColab()
     monkeypatch.setattr(cl, "run_shell", fake)
     job = _job()
@@ -554,7 +549,6 @@ def test_stop_during_the_ready_transition_still_stops_the_vm(monkeypatch):
 
 
 def test_a_fresh_uv_is_called_by_path_until_the_terminal_picks_it_up():
-    # astral's installer writes ~/.local/bin, which the terminal that ran it may not have on PATH.
     assert cl.setup_commands("missing_cli", has_uv = False) == [
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
         "~/.local/bin/uv tool install google-colab-cli --with keyrings.alt",
@@ -568,7 +562,6 @@ def test_a_fresh_uv_is_called_by_path_until_the_terminal_picks_it_up():
 
 
 def test_sign_in_names_the_uv_bin_colab_the_probe_found(monkeypatch):
-    # Runner.argv puts ~/.local/bin first, so the probe can find a colab the user's PATH lacks.
     assert cl.setup_commands("signed_out", cli = "/home/u/.local/bin/colab") == [
         "~/.local/bin/colab --auth oauth2 sessions"
     ]
@@ -587,7 +580,6 @@ def test_sign_in_names_the_uv_bin_colab_the_probe_found(monkeypatch):
 
 
 def test_the_kernel_client_repair_brings_uv_when_it_is_missing():
-    # A colab installed some other way (pip, pipx) can be probed with no uv on PATH.
     repair = cl.setup_commands("kernel_client", has_uv = False)
     assert repair[0] == "curl -LsSf https://astral.sh/uv/install.sh | sh"
     assert repair[1].startswith("~/.local/bin/uv tool install --force google-colab-cli --with ")
@@ -596,8 +588,6 @@ def test_the_kernel_client_repair_brings_uv_when_it_is_missing():
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
 def test_a_colab_in_the_uv_bin_dir_is_found_without_it_on_path(tmp_path):
-    # The setup and repair steps install colab into ~/.local/bin; later probes must see it
-    # even when the shell's PATH does not include that directory.
     local_bin = tmp_path / ".local" / "bin"
     local_bin.mkdir(parents = True)
     colab = local_bin / "colab"

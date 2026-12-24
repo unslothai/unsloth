@@ -51,7 +51,6 @@ const sum = (values: (number | null | undefined)[]) =>
     ? values.reduce<number>((a, v) => a + (v as number), 0)
     : null;
 
-/** Cards by model, in first-seen order: [{ name, count }]. */
 export function gpuGroups(gpus: PoolGpu[]): { name: string; count: number }[] {
   const counts = new Map<string, number>();
   for (const gpu of gpus) counts.set(gpu.name, (counts.get(gpu.name) ?? 0) + 1);
@@ -103,7 +102,6 @@ export function platformLabel(platform: string | null): string | null {
   return platform.split("-")[0] || platform;
 }
 
-/** "CUDA 12.8", "ROCm 7.2", "Apple MLX" or null when nothing was reported. */
 export function acceleratorLabel(info: LinkedInstanceInfo): string | null {
   if (info.cuda) return `CUDA ${info.cuda}`;
   if (info.rocm) return `ROCm ${info.rocm.split(".").slice(0, 2).join(".")}`;

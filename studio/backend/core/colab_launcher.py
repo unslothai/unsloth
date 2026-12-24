@@ -3,11 +3,8 @@
 
 """Rent a Colab GPU with Google's ``colab`` CLI, run Unsloth Studio on it and link it here.
 
-The CLI is Linux/macOS only, so on Windows every call goes through WSL. Lessons from
-unslothai/scripts notebook_cloud_run.py that shape this module: ``--config``/``--auth`` are
-global flags, ``colab exec --timeout`` is per cell so every call carries its own wall deadline,
-``colab status`` output (not its exit code) is the only liveness signal, ``--env`` is never
-passed, and a session that failed half way is always stopped because it bills until it is.
+The CLI is Linux/macOS only, so on Windows every call goes through WSL. ``colab exec --timeout`` is
+not a wall deadline, and a session that failed half way is always stopped because it bills until it is.
 """
 
 from __future__ import annotations
@@ -74,7 +71,6 @@ AUTH_MARKERS = (
     "reauthentication",
 )
 
-# Runs on the VM, inside the kernel. Same install as the Colab notebook.
 INSTALL_SCRIPT = """
 import os, subprocess
 if not os.path.isdir("/content/unsloth/.git"):
@@ -87,8 +83,7 @@ rc = proc.wait()
 print("UNSLOTH_STEP install " + ("ok" if rc == 0 else "failed rc=%d" % rc), flush=True)
 """
 
-# Detached on the VM so `colab exec` returns while the server and tunnel keep running. Writes the
-# URL and a fresh API key to a 0600 file; the admin password is randomised and never leaves the VM.
+# Detached on the VM so `colab exec` returns while the server and tunnel keep running.
 LAUNCHER_SCRIPT = """
 import json, os, secrets, sys, time
 from pathlib import Path
@@ -209,8 +204,7 @@ class Runner:
     distro: Optional[str] = None
 
     def argv(self, script: str) -> list[str]:
-        # uv puts its tools (a repaired or fresh colab) in ~/.local/bin, which a login shell
-        # may not have on PATH; first, so it wins over an older pip-installed colab.
+        # uv installs colab here; first, so it wins over an older pip-installed one.
         script = 'export PATH="$HOME/.local/bin:$PATH"; ' + script
         if self.kind == "wsl":
             return [
@@ -247,7 +241,6 @@ def run_shell(
     on_line: Optional[Callable[[str], None]] = None,
     cancel: Optional[threading.Event] = None,
 ) -> ShellResult:
-    """Run *script* under bash with a wall deadline, streaming lines to *on_line*."""
     kwargs: dict = {}
     if os.name != "nt":
         kwargs["start_new_session"] = True
@@ -339,12 +332,10 @@ def setup_commands(
     cli: Optional[str] = None,
     keyring: bool = True,
 ) -> list[str]:
-    # A fresh uv lands in ~/.local/bin, which the terminal that ran its installer may not have
-    # on PATH yet, so the commands after it name that directory.
+    # The terminal that just installed uv may not have ~/.local/bin on PATH yet.
     bin_dir = "" if has_uv else "~/.local/bin/"
     get_uv = [] if has_uv else ["curl -LsSf https://astral.sh/uv/install.sh | sh"]
-    # The CLI keeps its sign-in in the OS keyring. WSL and headless Linux have none, and without
-    # keyrings.alt's file fallback every command there asks to sign in again.
+    # WSL and headless Linux have no OS keyring; without this file fallback no sign-in is kept.
     package = "google-colab-cli --with keyrings.alt"
     install = [*get_uv, f"{bin_dir}uv tool install {package}"]
     signin = [f"{bin_dir}colab --auth oauth2 sessions"]
@@ -368,7 +359,7 @@ def setup_commands(
             "~/.local/bin/colab --auth oauth2 sessions",
         ]
     if state == "signed_out":
-        # The probe may have found colab only through the ~/.local/bin that Runner.argv adds.
+        # The user's PATH may lack the ~/.local/bin that Runner.argv adds.
         uv_bin = bool(cli) and cli.endswith("/.local/bin/colab")
         return [f"{'~/.local/bin/' if uv_bin else ''}colab --auth oauth2 sessions"]
     return []
@@ -532,8 +523,7 @@ class LaunchJob:
             return True
 
     def finish_ready(self) -> bool:
-        """Mark the job ready unless a cancel got in first. Shares a lock with request_cancel,
-        so a cancel either lands before this and is honored, or finds the job already ready."""
+        """False when a cancel got in first."""
         with self._state_lock:
             if self.cancel.is_set():
                 return False
@@ -722,8 +712,6 @@ def _run_job(job: LaunchJob) -> None:
         instance = linked_instances_db.create_instance(job.name, base_url, link["api_key"])
         job.instance_id = instance["id"]
         linked_instances_db.set_colab_session_instance(job.session, instance["id"])
-        # A cancel that landed while linking (URL checks can wait on DNS) still tears the VM
-        # and its new link down, rather than finishing as ready.
         if not job.finish_ready():
             raise Cancelled()
         allocated = False
@@ -752,8 +740,7 @@ def _run_job(job: LaunchJob) -> None:
 
 
 def _forget_history(runner: Runner, session: str) -> None:
-    # The start cell prints the link with its API key, and the CLI keeps a local history of it.
-    # Run apart from the start step, so a timeout or cancel that kills that step still gets here.
+    # The CLI keeps a local history of cell output, and the start cell prints the API key.
     try:
         run_shell(runner, f"rm -f {HISTORY_DIR}/{session}.jsonl", timeout = PROBE_TIMEOUT)
     except Exception as exc:
@@ -791,8 +778,7 @@ def _stop_session(session: str, *, drop_link: bool) -> None:
         raise LaunchError("The Colab CLI is not reachable from this machine.")
     auth = record.get("auth") if record else None
     result = run_shell(runner, _colab(session, auth, "stop", "-s", session), timeout = STOP_TIMEOUT)
-    # Only the CLI's own answer for a missing session means stopped: bash's "colab: command not
-    # found" (exit 127) says nothing about the VM, which may still be billing.
+    # Not just "not found": bash says that about a missing colab, and the VM may still be billing.
     gone = f"session '{session}' not found"
     if result.timed_out or (result.returncode != 0 and gone not in result.output.lower()):
         status = run_shell(

@@ -230,7 +230,6 @@ function InstanceCard({
   );
 }
 
-/** Linked machines in a slim column beside the monitor; click one for its details. */
 export function LinkedInstancesRail({
   overview,
   className,

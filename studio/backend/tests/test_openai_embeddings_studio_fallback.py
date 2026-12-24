@@ -2095,8 +2095,6 @@ def test_gguf_proxy_monitor_reads_usage_from_the_tail(studio_embedder, upstream,
 
 
 def test_a_linked_embedding_model_is_forwarded_to_its_instance(monkeypatch):
-    # /v1/models lists a linked instance's embedding models as @name/id, so /v1/embeddings
-    # has to send them there instead of answering with a local model.
     target = ({"id": "i1", "name": "gpu"}, "bge-small")
     resolved = []
     forwarded = []
