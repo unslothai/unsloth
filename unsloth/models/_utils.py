@@ -167,7 +167,7 @@ import weakref
 import threading
 import textwrap
 import logging
-import warnings, subprocess, inspect, psutil, os, math
+import warnings, subprocess, inspect, psutil, os, math, sys
 import contextvars
 import types
 import collections.abc
@@ -4054,7 +4054,9 @@ def resolve_attention_implementation(
         )
         reason = None
         if not flex_enabled:
-            reason = "a GPU older than Ampere, or UNSLOTH_ENABLE_FLEX_ATTENTION=0"
+            reason = (
+                "a GPU older than Ampere, torch.compile is off, or UNSLOTH_ENABLE_FLEX_ATTENTION=0"
+            )
         elif _decoder_requests_flex(requested_attn_implementation, config):
             # Vision-only flex skips these: the decoder's dropout and head_dim 256 kernel do not apply.
             if not _supports_flex_attention(
