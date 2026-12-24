@@ -7,13 +7,17 @@ auto-switch vision probe must accept the same snapshot instead of refusing image
 
 from __future__ import annotations
 
+import hashlib
 import struct
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core.inference.llama_cpp import _companion_snapshot_sibling, _mmproj_picker  # noqa: E402
+from core.inference.model_capabilities import unloaded_gguf_capabilities  # noqa: E402
 from utils.models.model_config import ModelConfig, is_vision_model  # noqa: E402
 
 _GGUF_MAGIC = 0x46554747
@@ -38,6 +42,18 @@ def _gguf(path: Path, fields: dict) -> Path:
     path.parent.mkdir(parents = True, exist_ok = True)
     path.write_bytes(struct.pack("<IIQQ", _GGUF_MAGIC, 3, 0, len(fields)) + body + b"\0" * 4096)
     return path
+
+
+def _cached(snap: Path, name: str, fields: dict) -> Path:
+    """The HF cache layout: a named symlink to a blob whose own name says nothing."""
+    blob = _gguf(snap.parent.parent / "blobs" / hashlib.sha256(name.encode()).hexdigest(), fields)
+    link = snap / name
+    link.parent.mkdir(parents = True, exist_ok = True)
+    try:
+        link.symlink_to(blob)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    return link
 
 
 def _snapshot(tmp_path: Path) -> Path:
@@ -78,6 +94,26 @@ def test_another_models_projector_in_a_sibling_folder_is_refused(tmp_path):
     )
 
     assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is False
+
+
+def test_cached_symlinks_pair_by_their_snapshot_name(tmp_path):
+    snap = _snapshot(tmp_path)
+    weight = _cached(snap, "unsloth/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL.gguf", _WEIGHT)
+    _cached(
+        snap, "other/mmproj-gemma-4-E2B-it-BF16.gguf", {**_PROJECTOR, "general.name": "gemma-4"}
+    )
+
+    assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is False
+    config = ModelConfig.from_identifier(str(snap), gguf_variant = "UD-Q4_K_XL")
+    assert config.gguf_mmproj_file is None
+
+    projector = _cached(snap, "vendor/mmproj-Qwen4-35B-A3B-BF16.gguf", _PROJECTOR)
+    assert is_vision_model(str(snap), gguf_variant = "UD-Q4_K_XL") is True
+    config = ModelConfig.from_identifier(str(snap), gguf_variant = "UD-Q4_K_XL")
+    assert config.gguf_mmproj_file == str(projector.resolve())
+    # /v1/models describes the unloaded model by the same lookup.
+    capabilities = unloaded_gguf_capabilities(str(weight), "org/repo", load_path = str(snap))
+    assert capabilities["vision"] is True
 
 
 def test_text_only_snapshot_stays_text_only(tmp_path):

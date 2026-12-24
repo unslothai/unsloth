@@ -3225,8 +3225,15 @@ def _hf_snapshot_mmproj(
         if parent.name.casefold() == "snapshots" and parent.parent.name.casefold().startswith(
             "models--"
         ):
+            # detect_mmproj_file compares the resolved blob, whose hash hides another family's name.
             return detect_mmproj_file(
-                weight_path, search_root = str(directory), accept = accept, scan_whole_root = True
+                weight_path,
+                search_root = str(directory),
+                accept = lambda candidate: (
+                    (accept is None or accept(candidate))
+                    and mmproj_matches_model_family(weight_path, candidate)
+                ),
+                scan_whole_root = True,
             )
     return None
 
