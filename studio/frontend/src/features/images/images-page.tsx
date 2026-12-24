@@ -7868,6 +7868,7 @@ export function ImagesPage({
                       {availableControlNets.map((c) => (
                         <SelectItem key={c.id} value={c.id}>
                           {c.display_name}
+                          {c.downloaded === false && c.size_bytes ? ` (${formatBytes(c.size_bytes)} download)` : ""}
                         </SelectItem>
                       ))}
                     </SelectContent>

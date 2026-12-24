@@ -4073,6 +4073,60 @@ def _controlnet_streams(state: Any) -> bool:
     )
 
 
+def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tuple) -> bool:
+    """Whether ``size_mib`` of ControlNet weights stay on the card beside the resident model and this request's working
+    memory. Unknown memory and unified memory (nothing to stream to) answer yes."""
+    try:
+        memory = reclaimable_snapshot_device_memory(target)
+        if memory.is_unified or memory.device != "cuda" or memory.free_mib is None:
+            return True
+        width, height, batch = request
+        vae = getattr(state.pipe, "vae", None)
+        plan = image_activation_verdict(
+            device_memory = replace(memory, free_mib = max(0, memory.free_mib - size_mib)),
+            width = width,
+            height = height,
+            batch_size = batch,
+            family = getattr(state, "variant_hint", None),
+            vae_tile_side = vae_tile_side(vae),
+            vae_sliced = vae_can_slice(vae),
+            controlnet = True,
+        )
+        needs = [n for n in (plan.needed_mib, plan.tiled_needed_mib) if n is not None]
+        if not needs or plan.budget_mib is None:
+            return True
+        return min(needs) <= plan.budget_mib
+    except Exception:  # noqa: BLE001 - a failed reading keeps the placement of the base model
+        return True
+
+
+def _controlnet_window_mib(pipe: Any) -> int:
+    """Card memory a streamed ControlNet holds at once: its two largest neighbouring blocks (one runs, one arrives)."""
+    try:
+        sizes = [
+            sum(p.nbytes for p in block.parameters())
+            for name, blocks in pipe.controlnet.named_children()
+            if name.endswith("transformer_blocks")
+            for block in blocks
+        ]
+        return max((sum(sizes[i : i + 2]) for i in range(len(sizes))), default = 0) >> 20
+    except Exception:  # noqa: BLE001 - a U-Net ControlNet has no such list
+        return 0
+
+
+def _refuse_controlnet_without_ram(name: str, size_mib: Optional[int]) -> None:
+    """ValueError before the download when the system memory cannot hold the ControlNet the card streams from it."""
+    from .diffusion_memory import _available_system_memory_mib
+
+    free = _available_system_memory_mib() if size_mib else None
+    if free is not None and size_mib + 1024 > free:
+        raise ValueError(
+            f"The ControlNet {name} needs about {(size_mib + 1024) / 1024:.1f} GB of free system memory "
+            f"beside this model, and {free / 1024:.1f} GB is free. Close other applications, pick a "
+            "smaller ControlNet, or generate without it."
+        )
+
+
 def _measured_target(target: Any) -> bool:
     """Whether ``target`` is where the activation tables were measured: NVIDIA CUDA with a sub-quadratic SDPA kernel seen
     to run. Math-only attention, ROCm and an unanswered probe are not."""
@@ -6750,6 +6804,7 @@ class DiffusionBackend:
         # Loaded ControlNets and their from_pipe pipelines, reusing resident modules
         self._cn_models: dict[str, Any] = {}
         self._cn_pipes: dict[tuple[str, str], Any] = {}
+        self._cn_streams = False  # the loaded ControlNet streams from system memory
 
     @property
     def is_loaded(self) -> bool:
@@ -19791,8 +19846,15 @@ class DiffusionBackend:
                 self._aux_pipes[class_name] = pipe
         return pipe
 
-    def _controlnet_pipe(self, state: _LoadState, resolved_cn: Any, cancel: threading.Event) -> Any:
-        """Built from resident pipe, no recast; ValueError if family lacks ControlNet classes."""
+    def _controlnet_pipe(
+        self,
+        state: _LoadState,
+        resolved_cn: Any,
+        cancel: threading.Event,
+        request: Optional[tuple] = None,
+    ) -> Any:
+        """Built from resident pipe, no recast; ValueError if family lacks ControlNet classes. ``request``: (width,
+        height, images), which decides whether the ControlNet stays on the card beside a resident model."""
         fam = state.family
         pipe_cls_name = getattr(fam, "controlnet_pipeline_class", None)
         model_cls_name = getattr(fam, "controlnet_model_class", None)
@@ -19800,7 +19862,25 @@ class DiffusionBackend:
             raise ValueError(f"ControlNet is not supported for the '{fam.name}' model family.")
         import diffusers
 
+        from . import diffusion_controlnet
+
         cn_model = self._cn_models.get(resolved_cn.id)
+        streams = _controlnet_streams(state)
+        size_mib, no_room = None, False
+        if request is not None and not (cn_model is not None and self._cn_streams):
+            target = self._state_device_target(state)
+            if cn_model is None:
+                size_mib = diffusion_controlnet.weights_mib(resolved_cn, state.hf_token or None)
+            if not streams and (cn_model is not None or size_mib):
+                # one that is loaded already is part of the memory in use
+                streams = no_room = not _controlnet_fits_beside(
+                    state, target, size_mib or 0, request
+                )
+                if streams and cn_model is not None:
+                    logger.info("diffusion.controlnet: no room beside this request, streaming it")
+                    cn_model = None
+            if cn_model is None and (streams or snapshot_device_memory(target).is_unified):
+                _refuse_controlnet_without_ram(resolved_cn.id, size_mib)
         if cn_model is None:
             if cancel.is_set():
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
@@ -19837,14 +19917,13 @@ class DiffusionBackend:
             calibrated = bool(getattr(state, "calibrated_placement", False))
             from .diffusion_multigpu import is_split
 
-            streams = _controlnet_streams(state)
             if streams:
                 # the ControlNet's pin limit reads the free RAM: what the denoiser still locks must be gone from it
                 finish_background_pins(state.pipe, cancel)
             # A split's resident fit also priced the base pipeline alone (one card would have offloaded it).
             if streams and _offload_controlnet_module(cn_model, state.device, logger):
                 pass
-            elif calibrated or is_split(state.pipe):
+            elif calibrated or no_room or is_split(state.pipe):
                 del cn_model
                 clear_gpu_cache()
                 raise ValueError(
@@ -19858,6 +19937,7 @@ class DiffusionBackend:
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
             self._cn_models[resolved_cn.id] = cn_model
+            self._cn_streams = streams
         key = (pipe_cls_name, resolved_cn.id)
         pipe = self._cn_pipes.get(key)
         if pipe is None:
@@ -21192,9 +21272,9 @@ class DiffusionBackend:
                             transformer_quant = state.transformer_quant,
                         ):
                             raise ValueError(
-                                "ControlNet is not supported for this model/quantisation on the "
-                                "diffusers engine (needs a bf16 or bnb-4bit load of a family with a "
-                                "ControlNet pipeline; not GGUF-via-diffusers or torchao fp8/int8)."
+                                "ControlNet is not supported for this model on this load. It runs on "
+                                "FLUX.1 and Qwen-Image (16-bit, FP8, INT8, bitsandbytes 4-bit and GGUF on "
+                                "the Diffusers engine) and on SDXL checkpoints that are not a GGUF."
                             )
                         # Decode the control image first so a bad one 400s before any CN download, at the OUTPUT size.
                         src = decode_b64_image(cn_image_b64, mode = "RGB")
@@ -21208,7 +21288,9 @@ class DiffusionBackend:
                         except FileNotFoundError as exc:
                             # An unknown CN id -> 400, not 500 (the route maps ValueError).
                             raise ValueError(str(exc)) from exc
-                        pipe = self._controlnet_pipe(state, resolved_cn, cancel)
+                        pipe = self._controlnet_pipe(
+                            state, resolved_cn, cancel, (width, height, len(jobs))
+                        )
                         workflow = "controlnet"
                         cn_scale, cn_gstart, cn_gend = cn_strength, cn_gs, cn_ge
                         # Flux Union CN selects its head by an integer control_mode; map the type.
@@ -21633,6 +21715,11 @@ class DiffusionBackend:
                         ),
                         step_cache = auto_step_cache_on,
                     )
+                    if workflow == "controlnet" and getattr(
+                        state.pipe, "_unsloth_measured_reserve", None
+                    ):
+                        # the measured reserve never saw the ControlNet blocks that stream beside the denoiser
+                        extra_mib = int(extra_mib) + _controlnet_window_mib(pipe)
                     if guard_kv_mib and getattr(state.pipe, "_unsloth_measured_reserve", None):
                         # the measured reserve never saw the cache: stream that much more of the denoiser
                         extra_mib = int(extra_mib) + guard_kv_mib

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,8 +17,13 @@ from utils.paths.path_utils import is_appledouble_metadata
 # Control map types. "passthrough": the supplied image IS the control map. "canny": derive an edge map here.
 CONTROL_TYPES = ("passthrough", "canny")
 
-# Torchao tensor subclasses can't host ControlNet; gated off like LoRA and GGUF-via-diffusers.
-_DIFFUSERS_BLOCKED_QUANT = ("int8", "fp8", "nvfp4", "mxfp8")
+# =0: ControlNet only on 16-bit and bitsandbytes 4-bit loads, as before.
+QUANTIZED_ENV = "UNSLOTH_DIFFUSION_QUANT_CONTROLNET"
+# A ControlNet is a 16-bit model of its own; its outputs are added between the blocks, whatever the layers hold.
+_QUANTIZED_FAMILIES = ("flux.1", "qwen-image")
+# Not tested with a ControlNet yet.
+_DIFFUSERS_BLOCKED_QUANT = ("nvfp4", "mxfp8")
+_WEIGHT_FILE = re.compile(r"diffusion_pytorch_model(-\d+-of-\d+)?\.(safetensors|bin)")
 
 
 @dataclass(frozen = True)
@@ -32,6 +38,7 @@ class ControlNetCatalogEntry:
     local_path: Optional[str] = None
     control_types: tuple[str, ...] = ("passthrough",)
     is_union: bool = False
+    size_bytes: Optional[int] = None  # the weights of a hub entry
 
 
 @dataclass(frozen = True)
@@ -41,6 +48,7 @@ class ResolvedControlNet:
     id: str
     path: str
     is_local: bool
+    size_bytes: Optional[int] = None
 
 
 # Key naming mirrors the adaLN curve contract (adaln_form, curve_dim, curve_grid): a form tag plus the parameters needed to reproduce the form
@@ -53,6 +61,7 @@ _CURATED: tuple[ControlNetCatalogEntry, ...] = (
         repo_id = "Shakker-Labs/FLUX.1-dev-ControlNet-Union-Pro",
         control_types = ("canny", "depth", "pose", "passthrough"),
         is_union = True,
+        size_bytes = 6_603_953_920,
     ),
     ControlNetCatalogEntry(
         id = "qwen-union",
@@ -62,6 +71,7 @@ _CURATED: tuple[ControlNetCatalogEntry, ...] = (
         repo_id = "InstantX/Qwen-Image-ControlNet-Union",
         control_types = ("canny", "depth", "pose", "passthrough"),
         is_union = True,
+        size_bytes = 3_536_027_816,
     ),
 )
 
@@ -160,7 +170,9 @@ def resolve_controlnet(spec_id: str, *, family: Optional[str] = None) -> Resolve
             return ResolvedControlNet(spec_id, path, is_local = True)
         if not entry.repo_id:
             raise ValueError(f"ControlNet '{spec_id}' has no repo")
-        return ResolvedControlNet(spec_id, entry.repo_id, is_local = False)
+        return ResolvedControlNet(
+            spec_id, entry.repo_id, is_local = False, size_bytes = entry.size_bytes
+        )
 
     # A bare HF repo id (owner/name). STRICT shape so a filesystem-looking id can never reach from_pretrained.
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", spec_id):
@@ -169,6 +181,36 @@ def resolve_controlnet(spec_id: str, *, family: Optional[str] = None) -> Resolve
     raise FileNotFoundError(
         f"unknown ControlNet '{spec_id}': not a local model, catalog entry, or HF repo id"
     )
+
+
+def is_downloaded(entry: ControlNetCatalogEntry) -> bool:
+    if entry.source == "local" or not entry.repo_id:
+        return True
+    from .diffusion_families import cache_holds_files
+    return cache_holds_files(entry.repo_id, ("config.json", "diffusion_pytorch_model.safetensors"))
+
+
+def weights_mib(resolved: ResolvedControlNet, hf_token: Optional[str] = None) -> Optional[int]:
+    """Size of the weights a load reads, asked before any download; None when it cannot be told."""
+    size = resolved.size_bytes
+    try:
+        if size is None and resolved.is_local:
+            size = sum(
+                f.stat().st_size
+                for f in Path(resolved.path).iterdir()
+                if _WEIGHT_FILE.fullmatch(f.name)
+            )
+        elif size is None:
+            from huggingface_hub import HfApi
+            info = HfApi(token = hf_token).model_info(resolved.path, files_metadata = True, timeout = 10)
+            size = sum(
+                s.size or 0
+                for s in info.siblings or ()
+                if _WEIGHT_FILE.fullmatch(s.rfilename) and s.rfilename.endswith(".safetensors")
+            )
+    except Exception:  # noqa: BLE001 - an unknown size plans as before
+        return None
+    return size // (1024 * 1024) or None
 
 
 # Union ControlNet mode indices: a union model selects its head via an integer ``control_mode``.
@@ -230,13 +272,17 @@ def supports_controlnet(
     model_kind: Optional[str],
     transformer_quant: Optional[str],
 ) -> bool:
-    """Blocked for GGUF and torchao fp8/int8 dense, which cannot host the extra conditioning cleanly."""
+    """GGUF, INT8 and FP8 only for the families compared with 16 bits (an SDXL GGUF is a whole pipeline)."""
     if not family or not has_controlnet_pipeline:
         return False
     if engine != "diffusers":
         return False
-    if model_kind == "gguf":
+    quant = str(transformer_quant or "").strip().lower()
+    if quant in _DIFFUSERS_BLOCKED_QUANT:
         return False
-    if transformer_quant and str(transformer_quant).strip().lower() in _DIFFUSERS_BLOCKED_QUANT:
-        return False
+    if model_kind == "gguf" or quant in ("int8", "fp8"):
+        return (
+            family.strip().lower() in _QUANTIZED_FAMILIES
+            and (os.environ.get(QUANTIZED_ENV) or "").strip() != "0"
+        )
     return True
