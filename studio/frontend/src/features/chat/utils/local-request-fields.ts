@@ -33,6 +33,7 @@ export function localCompactionFields(
     isMlx: state.loadedIsMlx === true,
     isManagedEngine: state.loadedEngine !== "auto",
     isNpu: isNpuModelId(state.params.checkpoint),
+    isTransformers: state.loadedIsGguf === false && state.loadedIsMlx === false,
     autoCompactEnabled: state.autoCompactEnabled,
     rolling,
     percent: localAutoCompactPercent(state, threadId),

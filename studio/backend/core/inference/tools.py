@@ -80,6 +80,10 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
 )
 
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
+# The hash of an output before a small window cut it.
+_WHOLE_OUTPUT: ContextVar = ContextVar("unsloth_whole_output", default = None)
+# None: the GGUF backend's tokenizer, if any.
+_REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
 
 import uuid
 import time
@@ -143,6 +147,7 @@ from core.inference.mcp_client import (
     tool_visible_to,
     tools_stale,
 )
+from core.inference.mcp_images import _is_image_turn_note, is_synthetic_image_turn
 from storage import mcp_servers_db
 from utils.account_context import (
     account_thread,
@@ -168,6 +173,7 @@ from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
+from .science_packages import add_what_code_imports
 
 from loggers import get_logger
 
@@ -14106,6 +14112,7 @@ def _edit_file_apply(
                     f"\nThe other {others} edit(s) of this call were not made. If they are still "
                     "needed, send them in a call of their own."
                 )
+            result = _with_syntax_error(result, name, edits[0][1], _REPAIR_BY_EDIT)
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
@@ -14163,7 +14170,7 @@ def _edit_file_apply(
             # The ./ form records the resolved sandbox path without adding another download chip.
             name = f"./{relative}"
     # Windowed around the first replacement, rather than diffing the whole file.
-    return _edit_file_receipt(
+    receipt = _edit_file_receipt(
         before,
         first_old,
         first_new,
@@ -14171,6 +14178,7 @@ def _edit_file_apply(
         total,
         change_at = change_at,
     )
+    return _with_syntax_error(receipt, os.path.basename(target), after, _REPAIR_BY_EDIT)
 
 
 WEB_SEARCH_TOOL = {
@@ -16636,6 +16644,7 @@ def execute_tool(
     page_chars: int | None = None,
     page_out: dict | None = None,
     request_text: str = "",
+    count_text = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16647,6 +16656,7 @@ def execute_tool(
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
     _REQUEST_TEXT.set(request_text or "")
+    _REQUEST_COUNT_TEXT.set(count_text)
     from .skills import session_project_skills, set_project_skills
 
     # Read again for each call, so a change to the project's skills applies to the next one.
@@ -17505,7 +17515,7 @@ def _last_searchable_text(messages):
 def _last_user_text(conversation: list[dict]) -> str:
     """Plain text of the most recent user turn (text parts only)."""
     for msg in reversed(conversation):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or is_synthetic_image_turn(msg):
             continue
         content = msg.get("content")
         if isinstance(content, str):
@@ -17514,7 +17524,9 @@ def _last_user_text(conversation: list[dict]) -> str:
             parts = [
                 strip_attached_image_note(p.get("text", ""))
                 for p in content
-                if isinstance(p, dict) and p.get("type") in ("text", "input_text")
+                if isinstance(p, dict)
+                and p.get("type") in ("text", "input_text")
+                and not _is_image_turn_note(p.get("text"))
             ]
             return strip_current_date_update_note(" ".join(t for t in parts if t)).strip()
         return ""
@@ -20024,14 +20036,30 @@ def set_local_tokenizer_applies(applies: bool) -> None:
     _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
 
 
+class _RequestTokenizer:
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
+
+    is_loaded = True
+
+    def __init__(self, count_text, context_length: int):
+        self._count_text = count_text
+        self.context_length = context_length
+
+    def count_chat_tokens(self, messages, *_, **__) -> int:
+        return self._count_text(messages[0]["content"])
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
-    if not _LOCAL_TOKENIZER_APPLIES.get():
+    count_text = _REQUEST_COUNT_TEXT.get()
+    if count_text is None and not _LOCAL_TOKENIZER_APPLIES.get():
         return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
-        llama = get_llama_cpp_backend()
+        llama = (
+            get_llama_cpp_backend() if count_text is None else _RequestTokenizer(count_text, ctx)
+        )
         if not getattr(llama, "is_loaded", False):
             return None
         if getattr(llama, "context_length", None) != ctx:
@@ -20251,11 +20279,11 @@ def _dense_char_limit(
 _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
 _PAGE_MATCHES = "\n\nWhat the rest of the page says about the request:\n"
 _PAGE_READ_ON_RE = re.compile(
-    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)")
+    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})")
     + rf"(?P<matches>{re.escape(_PAGE_MATCHES)}(?s:.+))?\Z"
 )
 # A recalled page read ends on the position to read on from, which later reads have passed.
-_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)"))
+_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})"))
 _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
@@ -24933,6 +24961,8 @@ def _truncate(
     if limit is None:
         limit = _tool_result_char_budget()
     size = len(text) + omitted[0]
+    if (whole := _WHOLE_OUTPUT.get()) is not None:
+        whole[:] = [hash((text, size))]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens
@@ -25054,6 +25084,55 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     if not _model_text_fits(candidate):
         return result, False
     return candidate + envelope, True
+
+
+# Parsing this much takes about 50 ms, an ordinary file one or two.
+_SYNTAX_CHECK_MAX_BYTES = 256 * 1024
+_MAX_SYNTAX_CHECKS = 3
+_SYNTAX_LINES_BEFORE, _SYNTAX_LINES_AFTER = 4, 3
+# Only to a model that has the tool: a chat may offer python or the terminal alone.
+_REPAIR_BY_EDIT = "Repair them with edit_file"
+
+
+def _with_syntax_error(
+    result: str,
+    name: str,
+    source: "str | bytes",
+    repair: str = "Repair them",
+) -> str:
+    """The error and the lines around it as they stand, ready for an edit; only the error if both do not fit."""
+    if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
+        return result
+    try:
+        # As bytes: a str keeps its BOM, which the parser refuses though the file runs.
+        source = source.encode() if isinstance(source, str) else source
+        ast.parse(source, name)
+        return result
+    except SyntaxError as exc:
+        where = f"line {exc.lineno}: " if exc.lineno else ""
+        note = f"{name} has a syntax error now and will not run: {where}{exc.msg}"
+        text = source.decode("utf-8-sig", "replace")
+        lines = re.split(r"\r\n|\r|\n", text.removesuffix("\n").removesuffix("\r"))
+        around = ""
+        if exc.lineno:
+            at = min(exc.lineno, len(lines))
+            first = max(1, at - _SYNTAX_LINES_BEFORE)
+            cut = _EDIT_FILE_DIFF_LINE_CHARS
+            # Marked, or a long line's start reads as a string that never ends.
+            shown = [
+                line if len(line) <= cut else f"{line[:cut]}... (+{len(line) - cut} chars)"
+                for line in lines[first - 1 : at + _SYNTAX_LINES_AFTER]
+            ]
+            around = f"\nLines {first} to {first + len(shown) - 1} of {name} are now:\n"
+            around += "\n".join(shown) + f"\n{repair} before you go on."
+    except (ValueError, RecursionError, MemoryError):
+        return result
+    for said in dict.fromkeys((note + around, note)):
+        # Defused as a line of its own: it starts with a file's name.
+        told, fits = _append_if_fits(result, _defuse_sentinels(f"\n{said}")[1:])
+        if fits:
+            return told
+    return result
 
 
 def _fit_result_to_room(
@@ -26790,6 +26869,33 @@ def _snapshot_differs(before: tuple, after: tuple) -> bool:
     return before[2] is not None and after[2] is not None and before[2] != after[2]
 
 
+def _read_changed_file(workdir: str, name: str) -> bytes:
+    """A file a call left in its workdir; no link is followed, and a pipe cannot block."""
+    dir_fd, leaf = _edit_file_parent(os.path.join(os.path.realpath(workdir), name), workdir, False)
+    try:
+        if dir_fd is None and _is_outside_workdir(leaf, workdir):
+            return b""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(leaf, flags | getattr(os, "O_BINARY", 0), dir_fd = dir_fd)
+        with os.fdopen(fd, "rb") as fh:
+            regular = S_ISREG(os.fstat(fd).st_mode)
+            return fh.read(_SYNTAX_CHECK_MAX_BYTES + 1) if regular else b""
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> str:
+    # A traceback of the command itself already says it.
+    if workdir and ".py" in sentinels and "SyntaxError" not in result:
+        files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
+        names = [entry["name"] for entry in files if entry["name"].endswith(".py")]
+        for name in names[:_MAX_SYNTAX_CHECKS]:
+            with contextlib.suppress(OSError):
+                result = _with_syntax_error(result, name, _read_changed_file(workdir, name))
+    return result + sentinels
+
+
 def _created_file_sentinels(
     workdir: str | None,
     before: "dict[str, tuple]",
@@ -26971,6 +27077,9 @@ def _python_exec(
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
     spill_dir = workdir if session_id else None
+    refusal = add_what_code_imports(code, cancel_event = cancel_event)
+    if refusal:
+        return refusal
     call_token = _call_started(workdir)
     # Snapshot mtimes to detect new and overwritten files.
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
@@ -27118,7 +27227,8 @@ def _python_exec(
 
         # Without an id every first turn shares `_default`, so a card would serve another chat's file.
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
 
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
@@ -27293,6 +27403,9 @@ def _bash_exec(
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)
         spill_dir = workdir if session_id else None
+        refusal = add_what_code_imports(command, workdir, cancel_event)
+        if refusal:
+            return refusal
         call_token = _call_started(workdir)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
@@ -27460,7 +27573,8 @@ def _bash_exec(
         )
         # Only for a chat that has an id (see _python_exec).
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
 

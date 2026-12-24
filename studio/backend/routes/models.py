@@ -3869,11 +3869,15 @@ async def get_kv_cache_estimate(
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
                         _mmproj_picker,
+                        _resolved_mmproj_offload,
                         _snapshot_dir_of,
                     )
 
                     if _snapshot_dir_of(path) is not None:
-                        mmproj = _companion_snapshot_sibling(path, _mmproj_picker(repo_id, path))
+                        _on_cpu = _resolved_mmproj_offload(_planner_extras) is False
+                        mmproj = _companion_snapshot_sibling(
+                            path, _mmproj_picker(repo_id, path, _on_cpu)
+                        )
                     else:
                         mmproj = detect_mmproj_file(path, search_root = repo_id if is_local else None)
                         if not mmproj and is_local:
