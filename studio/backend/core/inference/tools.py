@@ -147,6 +147,7 @@ from core.inference.mcp_client import (
     tool_visible_to,
     tools_stale,
 )
+from core.inference.mcp_images import _is_image_turn_note, is_synthetic_image_turn
 from storage import mcp_servers_db
 from utils.account_context import (
     account_thread,
@@ -17512,7 +17513,7 @@ def _last_searchable_text(messages):
 def _last_user_text(conversation: list[dict]) -> str:
     """Plain text of the most recent user turn (text parts only)."""
     for msg in reversed(conversation):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or is_synthetic_image_turn(msg):
             continue
         content = msg.get("content")
         if isinstance(content, str):
@@ -17521,7 +17522,9 @@ def _last_user_text(conversation: list[dict]) -> str:
             parts = [
                 strip_attached_image_note(p.get("text", ""))
                 for p in content
-                if isinstance(p, dict) and p.get("type") in ("text", "input_text")
+                if isinstance(p, dict)
+                and p.get("type") in ("text", "input_text")
+                and not _is_image_turn_note(p.get("text"))
             ]
             return strip_current_date_update_note(" ".join(t for t in parts if t)).strip()
         return ""
