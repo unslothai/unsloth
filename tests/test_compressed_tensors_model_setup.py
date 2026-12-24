@@ -294,6 +294,22 @@ def test_a_packed_embedding_is_decoded_a_few_rows_at_a_time(e2b_checkpoint, monk
     assert torch.allclose(ours.float(), tables[1].weight.float(), rtol = 2**-7, atol = 0)
 
 
+def test_the_route_without_kernels_decodes_the_embedding_the_same_way(e2b_checkpoint, monkeypatch):
+    from unsloth.models import loader_utils
+
+    folder, decoded = e2b_checkpoint
+    model, _ = _load(folder)
+    calls, decode = [], loader_utils._decode_packed_int8_embedding
+    monkeypatch.setattr(
+        loader_utils, "_decode_packed_int8_embedding", lambda m: calls.append(m) or decode(m)
+    )
+    assert loader_utils._decompress_compressed_tensors_model(model)
+    table = model.model.language_model.embed_tokens_per_layer
+    assert calls == [table] and table.embed_scale.item() == 4.0
+    want = decoded["model.language_model.embed_tokens_per_layer.weight"]
+    assert torch.allclose(table.weight.float(), want, atol = 1e-3 * want.abs().max().item())
+
+
 def test_running_out_of_memory_stops_the_load(e2b_checkpoint, monkeypatch):
     from unsloth.models import loader_utils
 

@@ -4240,6 +4240,7 @@ def _is_packed_int8_embedding(module):
         and str(getattr(weights.type, "value", weights.type)) == "int"
         and weights.num_bits == 8
         and weights.symmetric
+        and packed.device.type != "meta"
         and packed.dtype == torch.int32
         and packed.dim() == 2
         and scale.is_floating_point()
@@ -5260,6 +5261,8 @@ def _decompress_compressed_tensors_model(model):
         return True
 
     def _decompress(module, *args):
+        for embedding in [m for m in module.modules() if _is_packed_int8_embedding(m)]:
+            _decompress_like_a_full_load(embedding)
         with torch.inference_mode(False), torch.no_grad():
             compressor.decompress_model(module)
         _remove_same_device_compressed_tensors_offload(module)
