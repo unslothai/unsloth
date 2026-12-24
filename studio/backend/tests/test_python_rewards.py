@@ -742,6 +742,26 @@ def test_try_it_gives_python_rewards_the_inputs_training_does(monkeypatch, value
     assert previewed == trained
 
 
+def test_neither_try_it_nor_training_gives_a_reward_the_rows_template_kwargs():
+    from datasets import Dataset
+
+    row = {"question": "q", "answer": "7", "chat_template_kwargs": {"enable_thinking": True}}
+    specs = [{"kind": "python"}]
+    shaped, _ = rl.format_rl_dataset(
+        Dataset.from_list([row]), "grpo", None, rl.reward_keep_columns(specs)
+    )
+
+    class Tok:
+        chat_template = "{{ enable_thinking }}"
+
+        def apply_chat_template(self, messages, **_kw):
+            return str(messages)
+
+    trained, _ = rl.render_grpo_prompts(shaped, Tok(), None)
+    assert "chat_template_kwargs" not in trained.column_names
+    assert "chat_template_kwargs" not in rl.grpo_reward_inputs(row, specs)[1]
+
+
 ONE = "def reward(completions, **kw):\n    return [1.0] * len(completions)\n"
 
 
@@ -1910,7 +1930,7 @@ _ESCAPE_AT_IMPORT = (
 )
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason = "child subreapers are Linux")
+@pytest.mark.skipif(os.name == "nt", reason = "no fork on Windows")
 @pytest.mark.parametrize("account", ["owner", "managed"])
 @pytest.mark.parametrize("end", ["close", "timeout", "host death"])
 def test_a_detached_process_does_not_outlive_a_worker_without_a_pid_namespace(
@@ -1918,6 +1938,8 @@ def test_a_detached_process_does_not_outlive_a_worker_without_a_pid_namespace(
 ):
     from core.inference.tool_confinement import ToolConfinementUnavailable
 
+    if account == "owner" and sys.platform != "linux":
+        pytest.skip("without a sandbox, only Linux can reach a detached process")
     if account == "managed":
         monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
         request.getfixturevalue("as_managed_account")
@@ -1943,6 +1965,41 @@ def test_a_detached_process_does_not_outlive_a_worker_without_a_pid_namespace(
         assert _gone_within(pid, 2.0), "a detached process outlived its worker"
     finally:
         worker.close()
+
+
+def test_a_managed_macos_worker_is_told_apart_from_the_accounts_other_tools(monkeypatch, tmp_path):
+    import psutil
+
+    from core.inference.tool_confinement import Confinement
+
+    workdir = str(tmp_path / "w")
+    os.makedirs(workdir)
+    alive = os.path.join(workdir, "alive")
+    Path(alive).touch()
+    shared = Confinement(mechanism = "sandbox-exec", wrapper = ("sandbox-exec", "-p", "(rules)\n"))
+    marked = python_rewards._with_worker_mark(shared, workdir)
+    assert marked.wrapper[:2] == shared.wrapper[:2]
+    assert marked.wrapper[2] == f'(rules)\n(deny file-write* (literal "{alive}"))\n'
+    landlock = Confinement(mechanism = "landlock-abi6", preexec = lambda: None)
+    assert python_rewards._with_worker_mark(landlock, workdir) is landlock
+
+    # 11: detached by a reward; 12: another tool of the account; 13: not sandboxed.
+    def sandbox_check(
+        pid,
+        operation,
+        _filter,
+        path = None,
+    ):
+        if operation is None:
+            return int(pid != 13)
+        return int(pid == 11 and path.value.decode() == alive)
+
+    monkeypatch.setattr(python_rewards.sys, "platform", "darwin")
+    monkeypatch.setattr(python_rewards, "_sandbox_check", sandbox_check)
+    monkeypatch.setattr(psutil, "pids", lambda: [11, 12, 13])
+    assert python_rewards._seatbelt_members(workdir, alive) == [11]
+    os.remove(alive)
+    assert python_rewards._seatbelt_members(workdir, alive) == []
 
 
 def test_a_reward_can_define_a_dataclass_with_postponed_annotations(worker_factory):
@@ -2035,6 +2092,25 @@ def _tampering(payload):
 def test_the_host_rechecks_the_reply_the_worker_wrote(worker_factory, payload, message):
     worker = worker_factory([_spec("t", _tampering(payload))])
     with pytest.raises(PythonRewardError, match = message):
+        worker.score(["t"], [], [[{"content": "x"}]], {})
+
+
+def test_a_reply_nested_too_deep_to_parse_is_a_reward_error(worker_factory):
+    code = (
+        "import __main__, os\n"
+        "_put = __main__.put\n"
+        "def put(path, result):\n"
+        "    if 'res-' not in path:\n"
+        "        return _put(path, result)\n"
+        "    with open(path + '.new', 'w') as f:\n"
+        "        f.write('[' * 200000 + ']' * 200000)\n"
+        "    os.replace(path + '.new', path)\n"
+        "__main__.put = put\n"
+        "def reward(completions, **kw):\n"
+        "    return [1.0] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("t", code)])
+    with pytest.raises(PythonRewardError, match = "wrote an unreadable res-0.json"):
         worker.score(["t"], [], [[{"content": "x"}]], {})
 
 

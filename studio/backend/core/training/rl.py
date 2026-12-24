@@ -313,7 +313,8 @@ def grpo_reward_inputs(
     out = formatted[0]
     if any(spec.get("kind") == "python" for spec in reward_specs or []):
         out.update(python_reward_columns(out, keep_tools = "tools" in out))
-    out.pop("tools", None)
+    for column in ("tools", "chat_template_kwargs"):  # as render_grpo_prompts drops them
+        out.pop(column, None)
     prompt = out["prompt"]
     if isinstance(prompt, list) and prompt and prompt[-1].get("role") == "assistant":
         from core.training.rewards import PREFILL_COLUMN
