@@ -44,6 +44,8 @@ class MovedFiles:
     _replaced: dict[str, tuple[str, str]] = field(default_factory = dict)  # path -> backup, digest
     _rows: list[tuple] = field(default_factory = list)
     _seen: dict[str, Optional[str]] = field(default_factory = dict)
+    _source: str = ""
+    _since: int = 0
 
     def undo(self) -> None:
         from core.inference import file_history
@@ -111,7 +113,7 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
             moved.undo()
             raise
         moved.finish()
-        _history("note_moved", thread_id, moved._rows)
+        _history("note_moved", thread_id, moved._rows, moved._source, moved._since)
         # Looked at after the write: a reply may have started, or even ended, during the copy.
         chat.late.append((old, moved._seen))
         if len(chat.late) > 1:
@@ -156,7 +158,7 @@ def _copy_late_files(thread_id: str, chat: _Chat) -> None:
             if thread is not None and new != old:
                 moved = _copy_files(thread_id, old, new, seen)
                 moved.finish()
-                _history("note_moved", thread_id, moved._rows)
+                _history("note_moved", thread_id, moved._rows, moved._source, moved._since)
         except Exception:
             logger.warning("Could not copy the late files of chat %s", thread_id, exc_info = True)
 
@@ -188,13 +190,16 @@ def _copy_files(
             return MovedFiles()
         if not os.path.isdir(root):
             return MovedFiles()
+        since = _history("latest") or 0
         files, stays, stamps = _chat_files(thread_id, root, old, seen or {})
         left = _history("moved_files", thread_id, target)
         places = {name: rel for rel, (_, name) in left.items() if name is not None}
         if not files and not stays and (seen is not None or not left):
             return MovedFiles()
         own_folder = bool(new and (get_chat_project(new) or {}).get("workingFolder"))
-        moved = MovedFiles(kept = stays, own_folder = own_folder, _seen = stamps)
+        moved = MovedFiles(
+            kept = stays, own_folder = own_folder, _seen = stamps, _source = source, _since = since
+        )
         try:
             dest = os.path.realpath(tools.get_sandbox_workdir(target))
         except ProjectWorkspaceUnavailableError:

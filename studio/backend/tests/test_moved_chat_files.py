@@ -557,6 +557,29 @@ def test_a_reply_that_starts_during_the_copy_brings_its_files(app, monkeypatch, 
     assert texts == {"a.md": "finished\n", "late.md": "late\n"}
 
 
+def test_a_file_another_chat_makes_anew_during_a_move_is_not_taken_along(app, monkeypatch):
+    app.project("p1")
+    for chat in ("c1", "c2"):
+        app.chat(chat, "p1")
+    app.edit("c1", "a.md", "mine\n")
+    folder, copy_file = app.folder("project-p1"), moved_chats._copy_file
+
+    def made_anew(*args):
+        copied = copy_file(*args)
+        monkeypatch.setattr(moved_chats, "_copy_file", copy_file)
+        store = file_history.store()
+        token = store.begin("c2", str(folder), "delete", tools._history_walk(str(folder))[0])
+        (folder / "a.md").unlink()
+        store.end(token, tools._history_walk(str(folder))[0])
+        app.edit("c2", "a.md", "theirs\n")
+        return copied
+
+    monkeypatch.setattr(moved_chats, "_copy_file", made_anew)
+    app.move("c1", None)
+    assert {p.name: p.read_text() for p in app.folder("c1").glob("*.md")} == {"a.md": "mine\n"}
+    assert (folder / "a.md").read_text() == "theirs\n"
+
+
 def wait_for_late_copies():
     for thread in threading.enumerate():
         if thread.name == "moved-chat-files":

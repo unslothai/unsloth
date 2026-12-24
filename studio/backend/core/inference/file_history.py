@@ -561,24 +561,30 @@ class FileHistory:
                 )
             )
 
-    def note_moved(self, chat_id, rows) -> None:
+    def latest(self) -> int:
+        with self._lock:
+            return self._db.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name='checkpoints'"
+            ).fetchone()[0]
+
+    def note_moved(self, chat_id, rows, source, since) -> None:
         """(session, path, digest, name) of each file. A name has one path per session: the path it had
-        before, and one noted without a name, is no longer this chat's. A file kept there is, as another one."""
+        before, and one noted without a name, is no longer this chat's. A file kept there is, as another one.
+        *since*: the last checkpoint before the *source* session was looked at."""
         with self._lock:
 
             def body():
-                last = self._db.execute(
-                    "SELECT COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name='checkpoints'"
-                ).fetchone()[0]
+                last = self.latest()
                 for session, rel, digest, name in rows:
+                    seen = since if session == source else last
                     self._db.execute(
                         "UPDATE chat_files SET name=CASE digest WHEN ? THEN ? END, checkpoint_id=?"
                         " WHERE chat_id=? AND session_id=? AND name=? AND rel_path<>?",
-                        (KEPT, f"{name}//{uuid.uuid4().hex}", last, chat_id, session, name, rel),
+                        (KEPT, f"{name}//{uuid.uuid4().hex}", seen, chat_id, session, name, rel),
                     )
                     self._db.execute(
                         "INSERT OR REPLACE INTO chat_files VALUES(?,?,?,?,?,?)",
-                        (chat_id, session, rel, digest, name, last),
+                        (chat_id, session, rel, digest, name, seen),
                     )
 
             self._transaction(None, body)
