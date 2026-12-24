@@ -736,7 +736,10 @@ def split_tiled_decode(
                 decoded[(i, j)] = torch.cat(time, dim = 2)
         finally:
             # also on an error: the source and a kept replica would hold their causal caches until the next decode
+            cache = getattr(module, "_feat_map", None)
             module.clear_cache()
+            if isinstance(cache, list):
+                cache.clear()  # the traceback of a Stop still holds the list (1.8 GiB per card at 1280x704)
 
     home = z.device
     partner = torch.device(partner) if not isinstance(partner, torch.device) else partner
@@ -821,6 +824,10 @@ def split_tiled_decode(
             worker.join()
             for exc in errors:
                 traceback.clear_frames(exc.__traceback__)
+                if isinstance(exc, StopRequested):
+                    exc.__traceback__ = (
+                        None  # its hook frames would keep the copy's decoder on the partner card
+                    )
         if errors:
             raise errors[0]
         if on_cuda:

@@ -949,3 +949,42 @@ def test_a_partner_failure_under_a_stop_scope_is_still_an_ordinary_failure():
         out = vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = replica)
     assert torch.equal(out, ref)
     assert not replica.decoder._forward_pre_hooks
+
+
+def test_a_stop_frees_the_copy_and_both_frame_caches_at_once(monkeypatch):
+    # The request's error still holds the Stop when the partner card is given back.
+    import gc
+    import threading
+    import weakref
+
+    from core.inference import diffusion_multigpu as dm
+    from core.inference.stop_pacing import StopRequested, stop_before_calls
+
+    vae = _vae()
+    z = _latents(vae)
+    assert vm.install(types.SimpleNamespace(vae = vae), 1)
+    copies, decoders, caches, calls = [], [], {}, []
+
+    def fake_build(src, device):
+        copies.append(_copy(src))
+        decoders.append(weakref.ref(copies[0].decoder))
+        return copies[0]
+
+    def check():
+        card = threading.current_thread().name == "unsloth-vae-split"
+        calls.append(card)
+        if calls.count(card) > 4:
+            maps = (copies[0] if card else vae)._feat_map
+            caches[card] = [weakref.ref(t) for t in maps if torch.is_tensor(t)]
+            raise StopRequested("stopped")
+
+    monkeypatch.setattr(dm, "build_replica", fake_build)
+    with torch.no_grad(), stop_before_calls([vae.decoder], check), vm.stop_scope(vae, check):
+        with pytest.raises(StopRequested) as info:
+            vm.split_tiled_decode(vae, z, torch.device("cpu"))
+    copies.clear()
+    gc.collect()
+    assert info.tb is not None
+    assert caches[True] and caches[False]
+    assert not [t for refs in caches.values() for t in refs if t() is not None]
+    assert decoders[0]() is None
