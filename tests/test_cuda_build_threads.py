@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
+
 """NVIDIA's driver builds GPU code on one CPU thread unless CUDA_BINARY_LOADER_THREAD_COUNT says otherwise."""
 
 import ast
