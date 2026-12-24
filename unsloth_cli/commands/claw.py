@@ -236,6 +236,8 @@ def _wait_for_pairing(api_base: str, token: str, bot_username: str) -> tuple:
                         f"{pairing.PAIR_MAX_WRONG_ALL} wrong pairing codes: this code is void. "
                         "Run `unsloth claw pair` for a new one."
                     )
+                if wrong[sender] == pairing.PAIR_MAX_WRONG:
+                    typer.echo(pairing.PAIR_LOCKED)
 
 
 def _load_config_or_fail(cfg, apply_env: bool = True) -> dict:

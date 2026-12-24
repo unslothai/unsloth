@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { type ComponentProps, type ReactElement, Suspense, lazy, useEffect, useRef } from "react";
+import { type ComponentProps, type ReactElement, Suspense, lazy, useEffect, useMemo, useRef } from "react";
 import { useComposerModelPickerSource } from "@/components/assistant-ui/composer-model-picker/context";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -12,9 +12,12 @@ import {
   useChatRuntimeStore,
   useExternalProvidersStore,
 } from "@/features/chat";
+import { toast } from "@/lib/toast";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
+import { getClawJobs } from "./api";
 import { modelLabel } from "./chat/claw-state";
+import { showAgentRunSettings } from "./chat/panel-room";
 import { SettingsRow } from "./settings/settings-ui";
 import { refreshClawStatus, useClawStore } from "./store";
 
@@ -32,7 +35,10 @@ const LazyZonePicker = lazy(() =>
   })),
 );
 
-export function ClawModelPicker(props: ComponentProps<typeof LazyModelPicker>): ReactElement {
+export function ClawModelPicker({
+  inMessageBox = false,
+  ...props
+}: ComponentProps<typeof LazyModelPicker> & { inMessageBox?: boolean }): ReactElement {
   const t = useT();
   const chat = useComposerModelPickerSource() ?? undefined;
   const resident = useChatRuntimeStore((state) => state.loadedModels);
@@ -55,9 +61,22 @@ export function ClawModelPicker(props: ComponentProps<typeof LazyModelPicker>): 
     if (seen.current !== null && !loading) rereadModels.current?.();
     seen.current = serving;
   }, [serving, loading]);
+  const { value } = props;
+  // Its settings are the agent's Run settings, not the box Chat keeps for a connected model.
+  const connectedSettings = useMemo(
+    () => (value && isExternalModelId(value) ? { id: value, open: showAgentRunSettings } : null),
+    [value],
+  );
   return (
     <Suspense fallback={<Skeleton className="h-9 w-full rounded-full" />}>
-      <LazyModelPicker placeholder={loaded || t("studio.modelPicker.selectModel")} ejects={chat} loading={loading} {...props} />
+      <LazyModelPicker
+        placeholder={loaded || t("studio.modelPicker.selectModel")}
+        ejects={chat}
+        chevron={!(inMessageBox && (value || loaded))}
+        loading={loading}
+        connectedSettings={connectedSettings}
+        {...props}
+      />
     </Suspense>
   );
 }
@@ -73,6 +92,81 @@ export function useModelName(model: string | null | undefined): string {
   return provider ? `${name} (${provider.name})` : name;
 }
 
+export function useIsCloudModel(model: string | null): boolean {
+  return isExternalModelId(model);
+}
+
+/** Saves the agent's own model. Moving to a cloud one says so when jobs follow it there. */
+export function useAgentModelPick(
+  current: string | null,
+  save: (patch: { model: string | null }) => Promise<boolean>,
+): (model: string | null) => void {
+  const t = useT();
+  return (model) => {
+    void save({ model }).then(async (saved) => {
+      if (!saved || isExternalModelId(current) || !isExternalModelId(model)) return;
+      const work = await getClawJobs().catch(() => null);
+      const follows =
+        work?.jobs.some((job) => job.enabled && !job.finished && !job.model) ||
+        (work?.heartbeat.enabled && !work.heartbeat.model);
+      if (follows) toast.info(t("claw.composer.cloudJobs"));
+    });
+  };
+}
+
+function useSameAsAgent(): string {
+  const t = useT();
+  const model = useClawStore((state) => state.status?.model.id ?? state.status?.model.name ?? null);
+  const name = model ? (parseExternalModelId(model)?.modelId ?? modelLabel(model)) : "";
+  return name ? t("claw.jobs.sameModelNamed", { model: name }) : t("claw.jobs.sameModel");
+}
+
+/** A job's or the heartbeat's model: null follows the agent. */
+export function ClawModelChoice({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string | null;
+  onChange: (model: string | null) => void;
+  disabled?: boolean;
+}): ReactElement {
+  const same = useSameAsAgent();
+  const choose = useRef(onChange);
+  choose.current = onChange;
+  const first = useMemo(
+    () => ({ label: same, selected: value === null, onPick: () => choose.current(null) }),
+    [same, value],
+  );
+  return (
+    <div className="flex min-w-0 max-w-full items-center justify-end [&>button:first-child]:min-w-0">
+      <Suspense fallback={<Skeleton className="h-9 w-32 rounded-full" />}>
+        <LazyModelPicker
+          value={value}
+          onChange={onChange}
+          disabled={disabled}
+          placeholder={same}
+          first={first}
+          connectedSettings={null}
+        />
+      </Suspense>
+    </div>
+  );
+}
+
+export const MODEL_GONE_TEXT = "text-amber-700 dark:text-amber-400";
+
+/** Shown where a saved model can no longer run. */
+export function ModelGone({ model, className }: { model: string | null; className?: string }): ReactElement {
+  const t = useT();
+  const name = useModelName(model);
+  return (
+    <p role="status" className={cn("text-ui-13", MODEL_GONE_TEXT, className)} data-claw-model-gone="">
+      {t("claw.jobs.modelGone", { model: name })}
+    </p>
+  );
+}
+
 export function ClawZonePicker(props: ComponentProps<typeof LazyZonePicker>): ReactElement {
   return (
     <Suspense fallback={<Skeleton className="h-9 w-32 rounded-full" />}>
@@ -85,16 +179,24 @@ export function ClawModelRow({
   value,
   onChange,
   name,
+  gone = false,
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
   name: string;
+  gone?: boolean;
 }): ReactElement {
   const t = useT();
   return (
     <SettingsRow
       label={t("claw.settings.model.label")}
-      description={isExternalModelId(value) ? undefined : t("claw.settings.model.hint", { name })}
+      description={
+        gone ? (
+          <span className={MODEL_GONE_TEXT}>{t("claw.jobs.modelMissing")}</span>
+        ) : isExternalModelId(value) ? undefined : (
+          t("claw.settings.model.hint", { name })
+        )
+      }
       field={true}
     >
       <div className={cn("flex min-w-0 max-w-full items-center [&>*]:min-w-0 [&>*]:flex-1", FILLED_CHIP)}>

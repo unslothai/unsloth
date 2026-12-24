@@ -80,6 +80,7 @@ _ADDED_COLUMNS = (
     ("claw_job_runs", "attempt", "INTEGER NOT NULL DEFAULT 0"),
     ("claw_job_runs", "not_before", "INTEGER"),
     ("claw_jobs", "completed_at", "INTEGER"),
+    ("claw_jobs", "reasoning_effort", "TEXT"),
     ("claw_job_runs", "model", "TEXT"),
 )
 
@@ -332,6 +333,17 @@ def release_running() -> None:
             conn.execute(f"UPDATE {table} SET status = 'queued' WHERE status = 'running'")
 
 
+def requeue_answered(inbound_id: str) -> bool:
+    with connect() as conn:
+        return bool(
+            conn.execute(
+                "UPDATE claw_inbound SET status = 'queued', restarts = 0"
+                " WHERE id = ? AND status IN ('done', 'failed')",
+                (inbound_id,),
+            ).rowcount
+        )
+
+
 def requeue_failed(thread_id: str, binding: Binding) -> int:
     where, args = _owned(binding)
     with connect() as conn:
@@ -434,6 +446,7 @@ def _job_from_row(row: sqlite3.Row) -> dict:
         "enabled": bool(row["enabled"]),
         "deliver": row["deliver"],
         "model": row["model"],
+        "reasoningEffort": row["reasoning_effort"],
         "timeoutS": row["timeout_s"],
         "nextRunAt": row["next_run_at"],
         "anchorAt": row["anchor_at"],
@@ -472,14 +485,15 @@ def create_job(
     kind: str = "job",
     model: Optional[str] = None,
     timeout_s: int = 900,
+    reasoning_effort: Optional[str] = None,
 ) -> dict:
     now = now_ms()
     job_id = str(uuid.uuid4())
     with connect() as conn:
         conn.execute(
             "INSERT INTO claw_jobs (id, slug, title, kind, schedule_json, timezone, deliver, model,"
-            " timeout_s, next_run_at, anchor_at, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " timeout_s, next_run_at, anchor_at, created_at, updated_at, reasoning_effort)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 slug,
@@ -494,6 +508,7 @@ def create_job(
                 next_run_at,
                 now,
                 now,
+                reasoning_effort,
             ),
         )
         row = conn.execute("SELECT * FROM claw_jobs WHERE id = ?", (job_id,)).fetchone()
@@ -511,6 +526,8 @@ _JOB_COLUMNS = {
     "timeoutS": "timeout_s",
     "timezone": "timezone",
     "completedAt": "completed_at",
+    "model": "model",
+    "reasoningEffort": "reasoning_effort",
 }
 
 
@@ -713,12 +730,18 @@ def set_run_model(run_id: str, model: Optional[str]) -> None:
         conn.execute("UPDATE claw_job_runs SET model = ? WHERE id = ?", (model, run_id))
 
 
-def retry_run(run_id: str, at: int, error_code: str, error: Optional[str]) -> None:
+def retry_run(
+    run_id: str,
+    at: int,
+    error_code: str,
+    error: Optional[str],
+    counts: bool = True,
+) -> None:
     with connect() as conn:
         conn.execute(
-            "UPDATE claw_job_runs SET status = 'queued', attempt = attempt + 1, not_before = ?,"
+            "UPDATE claw_job_runs SET status = 'queued', attempt = attempt + ?, not_before = ?,"
             " error_code = ?, error = ? WHERE id = ?",
-            (at, error_code, error, run_id),
+            (int(counts), at, error_code, error, run_id),
         )
 
 

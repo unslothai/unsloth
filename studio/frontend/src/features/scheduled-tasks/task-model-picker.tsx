@@ -86,6 +86,9 @@ export function TaskModelPicker({
   gapAbove,
   ejects,
   loading,
+  chevron,
+  first,
+  connectedSettings,
 }: {
   value: string | null;
   onChange: (model: string | null) => void;
@@ -95,7 +98,8 @@ export function TaskModelPicker({
   gapAbove?: number;
   ejects?: Pick<ComposerModelPickerSource, "eject" | "ejectAll">;
   loading?: boolean;
-}): ReactElement {
+  chevron?: boolean;
+} & Pick<ComposerModelPickerSource, "first" | "connectedSettings">): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
   const claudeAgentNames = useClaudeAgentModelNames((state) => state.names);
@@ -199,11 +203,15 @@ export function TaskModelPicker({
       loadedContextLength: null,
       loaded: false,
       downloadsDisabled: true,
+      clearsTrigger: true,
+      first,
+      connectedSettings,
       listsAudioChat: true,
       selection: {
         ...taskModelSelection(value),
         ...(eject ? { loaded, ejectsAny: true } : {}),
         ...(loading ? { loading } : {}),
+        chevron,
         placeholder: placeholder ?? t("scheduledTasks.form.modelLoaded"),
       },
     }),
@@ -222,6 +230,9 @@ export function TaskModelPicker({
       ejectAll,
       loaded,
       loading,
+      chevron,
+      first,
+      connectedSettings,
       t,
     ],
   );

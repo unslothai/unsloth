@@ -45,11 +45,12 @@ export function ClawBubbleActions({ side, children }: { side: "start" | "end"; c
       className={cn(
         "pointer-events-none absolute inset-y-0 z-10 flex w-max flex-col justify-center",
         side === "start" ? "left-full pl-1.5" : "right-full pr-1.5",
-        "@max-md/bubbles:justify-end @max-md/bubbles:-bottom-3.5 @max-md/bubbles:px-0",
-        side === "start" ? "@max-md/bubbles:right-2 @max-md/bubbles:left-auto" : "@max-md/bubbles:right-auto @max-md/bubbles:left-2",
+        // Below the message, from its own side: a short one would push them off the screen.
+        "@max-md/bubbles:top-full @max-md/bubbles:bottom-auto @max-md/bubbles:px-0",
+        side === "start" ? "@max-md/bubbles:left-2" : "@max-md/bubbles:right-2",
       )}
     >
-      <div className="claw-bubble-actions pointer-events-auto sticky top-18 bottom-44 rounded-full @max-md/bubbles:static @max-md/bubbles:bg-popover @max-md/bubbles:shadow-border">
+      <div className="claw-bubble-actions pointer-events-auto sticky top-18 bottom-44 rounded-full @max-md/bubbles:static @max-md/bubbles:[--icon-size:var(--ui-icon-size-sm)] @max-md/bubbles:[&_button]:size-7!">
         {children}
       </div>
     </div>

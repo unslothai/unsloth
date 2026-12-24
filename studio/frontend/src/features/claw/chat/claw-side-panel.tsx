@@ -290,6 +290,7 @@ export function ClawSidePanel(): ReactElement {
     settings: t("claw.tabs.settings"),
   };
   const [filter, setFilter] = useState<TaskFilter>({ status: null, hideScheduled: false });
+  const [query, setQuery] = useState("");
   const asideRef = useRef<HTMLElement>(null);
   const { popup, toggle } = useTogglePanel();
   useEffect(() => {
@@ -405,7 +406,7 @@ export function ClawSidePanel(): ReactElement {
       <div className={cn("relative flex min-h-0 flex-1 flex-col overflow-y-auto", !popup && SLIDE_IN)} data-claw-panel-scroll="">
         <div aria-hidden={true} className="pointer-events-none sticky top-0 z-10 -mb-1 h-3 shrink-0 bg-gradient-to-b from-background to-transparent" data-claw-panel-fade="" />
         {pane === "chat" ? (
-          <ClawActivityPane filter={filter} />
+          <ClawActivityPane filter={filter} query={query} onQuery={setQuery} />
         ) : (
           <Suspense fallback={<Spinner className="mx-auto my-10 size-4" />}>
             <div

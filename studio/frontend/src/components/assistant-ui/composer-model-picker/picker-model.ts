@@ -537,6 +537,14 @@ export function pickerSide(
   return above < PICKER_MIN_ROOM && below > above ? "bottom" : "top";
 }
 
+/** For a panel that takes the room there is: the side with more of it. */
+export function roomierSide(
+  trigger: { top: number; bottom: number } | null,
+  viewportHeight: number,
+): "top" | "bottom" {
+  return trigger && trigger.top > viewportHeight - trigger.bottom ? "top" : "bottom";
+}
+
 export const PICKER_GAP = 8;
 /** From the window, never a tab's row count, in on-screen px. */
 export function pickerMinHeight(

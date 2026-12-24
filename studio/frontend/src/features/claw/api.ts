@@ -89,13 +89,21 @@ export function sendClawMessage(
   clientId: string,
   text: string,
   files: File[],
+  replaces: string | null = null,
 ): Promise<ClawSendResult> {
   const form = new FormData();
   form.set("client_id", clientId);
   form.set("text", text);
+  if (replaces) form.set("replaces", replaces);
   for (const file of files) form.append("files", file, file.name);
   return call<ClawSendResult>("/messages", { method: "POST", body: form });
 }
+
+export const answerClawAgain = (messageId?: string) =>
+  call<{ inbound_id: string }>(
+    messageId ? `/again?message_id=${encodeURIComponent(messageId)}` : "/again",
+    json("POST"),
+  );
 
 export const unqueueClawMessage = (inboundId: string) =>
   call<{ removed: boolean }>(`/messages/${encodeURIComponent(inboundId)}`, json("DELETE"));
@@ -120,6 +128,8 @@ export const createClawJob = (job: {
   schedule: string;
   goal: string;
   deliver: ClawJob["deliver"];
+  model?: string | null;
+  reasoning_effort?: ClawJob["reasoning_effort"];
 }) => call<ClawJob>("/jobs", json("POST", job));
 export const previewClawSchedule = (schedule: string) =>
   call<ClawSchedulePreview>("/schedule/preview", json("POST", { schedule }));
@@ -129,7 +139,14 @@ export const clawJobAction = (slug: string, action: "run" | "pause" | "resume" |
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}/${action}`, json("POST"));
 export const patchClawJob = (
   slug: string,
-  patch: { deliver?: ClawJob["deliver"]; timeout_minutes?: number; schedule?: string; goal?: string },
+  patch: {
+    deliver?: ClawJob["deliver"];
+    timeout_minutes?: number;
+    schedule?: string;
+    goal?: string;
+    model?: string | null;
+    reasoning_effort?: ClawJob["reasoning_effort"];
+  },
 ) => call<ClawJob>(`/jobs/${encodeURIComponent(slug)}`, json("PATCH", patch));
 export const deleteClawJob = (slug: string) =>
   call<{ message: string }>(`/jobs/${encodeURIComponent(slug)}`, json("DELETE"));

@@ -17,7 +17,7 @@ from core.claw.conversation import save_message
 from core.claw.engine import TRANSIENT_CODES, TurnFailed, answer_parts, chat_sampling
 from core.claw.lane import _file_view, final_text, reply_text
 from core.claw.live import RunMirror
-from core.claw.models import connection_vision, is_connection
+from core.claw.models import WAITING, connection_problem, connection_vision, is_connection
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -28,6 +28,8 @@ logger = get_logger(__name__)
 JOB_POLL_S = 15.0
 MIN_NUDGE_S = 5.0
 RETRY_DELAYS_S = (60, 300, 900)
+AWAY_POLL_S = 120
+AWAY_LIMIT_MS = 24 * 3600 * 1000
 
 
 class JobRunner:
@@ -39,9 +41,28 @@ class JobRunner:
         self.live: dict[str, tuple[str, Optional[str]]] = {}
         self.cancels: dict[str, threading.Event] = {}
         self.stopping: set[str] = set()
+        self.swaps: list[Any] = []
 
     def reset(self) -> None:
         self.wake = asyncio.Event()
+
+    def own_model(self, job: dict) -> Optional[str]:
+        """The job's own model; None follows the agent's."""
+        if job["kind"] == "heartbeat":
+            return (self.claw.config.get("heartbeat") or {}).get("model")
+        return job.get("model")
+
+    def waits_for_model(self, job: dict) -> bool:
+        """Another job's model is loaded in place of the one this job runs on."""
+        model = self.own_model(job) or self.claw.config.get("model")
+        return bool(self.swaps) and not is_connection(model)
+
+    async def give_back_models(self) -> None:
+        for swap in list(self.swaps):
+            if self.tasks.get(str(swap.task_id).removeprefix("claw:")) is not None:
+                continue
+            if await self.claw.models.give_back(swap):
+                self.swaps.remove(swap)
 
     async def loop(self) -> None:
         claw = self.claw
@@ -53,6 +74,7 @@ class JobRunner:
             for job_id in list(self.cancels):
                 if await asyncio.to_thread(store.get_job_by_id, job_id) is None:
                     self.cancel_run(job_id)
+            await self.give_back_models()
             await asyncio.to_thread(store.claim_due_runs, store.now_ms(), self.following_run)
             for run in await asyncio.to_thread(store.queued_runs):
                 if run["jobId"] in self.tasks or len(self.tasks) >= limit:
@@ -62,6 +84,8 @@ class JobRunner:
                     continue
                 if not job["enabled"] and run["source"] == "schedule":
                     await asyncio.to_thread(store.delete_run, run["id"])
+                    continue
+                if self.waits_for_model(job):
                     continue
                 task = asyncio.create_task(self.run_job(job, run), name = f"claw-job-{job['slug']}")
                 self.tasks[job["id"]] = task
@@ -189,7 +213,7 @@ class JobRunner:
                     "id": thread_id,
                     "title": f"{job['slug']} {time.strftime('%Y-%m-%d %H:%M')}",
                     "modelType": "base",
-                    "modelId": job.get("model") or claw.config.get("model") or "claw",
+                    "modelId": self.own_model(job) or claw.config.get("model") or "claw",
                     "createdAt": started,
                     "updatedAt": started,
                     "projectId": await asyncio.to_thread(
@@ -226,8 +250,8 @@ class JobRunner:
                 await asyncio.to_thread(
                     save_message, thread_id, user_id, None, "user", user, brief, store.now_ms()
                 )
-            state = await self.wait_model(job, cancel)
-            served = job.get("model") or claw.models.turn_model() or state.get("model")
+            state = await self.wait_model(job, run, cancel)
+            served = self.turn_model(job) or state.get("model")
             await asyncio.to_thread(store.set_run_model, run["id"], served)
             system = await asyncio.to_thread(
                 claw.system_prompt,
@@ -363,6 +387,8 @@ class JobRunner:
         self, job: dict, run: dict, code: Optional[str], error: Optional[str]
     ) -> bool:
         """Goes on from the steps already taken, so nothing is done twice."""
+        if code == WAITING:
+            return await self.wait_until_away(job, run, error)
         attempt = int(run.get("attempt") or 0)
         if code not in (*TRANSIENT_CODES, "model_failed") or attempt >= len(RETRY_DELAYS_S):
             return False
@@ -382,10 +408,44 @@ class JobRunner:
         )
         return True
 
-    async def wait_model(self, job: dict, cancel: threading.Event) -> dict:
-        if job.get("model") and is_connection(job["model"]):
-            vision = await asyncio.to_thread(connection_vision, job["model"])
-            return {"ready": True, "vision": vision, "context": None}
+    async def wait_until_away(self, job: dict, run: dict, error: Optional[str]) -> bool:
+        """Somebody at the computer is no failure of the job: look again later, using up no retry."""
+        now = store.now_ms()
+        fresh = await asyncio.to_thread(store.get_job_by_id, job["id"])
+        if fresh is None or not fresh["enabled"] or now - run["createdAt"] > AWAY_LIMIT_MS:
+            return False
+        at = now + AWAY_POLL_S * 1000
+        if fresh["nextRunAt"] and fresh["nextRunAt"] <= at:
+            # This run stands in for the one due meanwhile, or both would run one after the other.
+            following = await asyncio.to_thread(self.following_run, fresh)
+            await asyncio.to_thread(store.update_job, job["id"], nextRunAt = following)
+        await asyncio.to_thread(store.retry_run, run["id"], at, WAITING, error, counts = False)
+        self.claw.emit(
+            "job_run",
+            f"{job['slug']}: waits until its model can load",
+            job = job["slug"],
+            phase = "waiting",
+        )
+        return True
+
+    def turn_model(self, job: dict) -> Optional[str]:
+        return self.own_model(job) or self.claw.models.turn_model()
+
+    async def wait_model(self, job: dict, run: dict, cancel: threading.Event) -> dict:
+        from core.scheduled_tasks.scheduler import _model_is_loaded
+
+        own = self.own_model(job)
+        if is_connection(own):
+            problem = await asyncio.to_thread(connection_problem, own)
+            if problem:
+                raise TurnFailed("connection_unavailable", problem)
+            vision = await asyncio.to_thread(connection_vision, own)
+            return {"ready": True, "vision": vision, "context": None, "model": own}
+        if own:
+            if not await asyncio.to_thread(_model_is_loaded, own):
+                swap = await self.claw.models.borrow(job, own, run["source"] == "schedule")
+                self.swaps.append(swap)
+            return await self.claw.models.model_state(own)
         return await self.claw.models.ensure_model(cancel, notify = False, wait_s = 15 * 60)
 
     async def job_turn(
@@ -421,9 +481,10 @@ class JobRunner:
         kind = "heartbeat" if job["kind"] == "heartbeat" else "job"
         origin = "heartbeat" if kind == "heartbeat" else f"job:{job['slug']}"
         claw.cancel_event(kind, time_left_s = limited, event = cancel)
-        model = claw.models.turn_model(job.get("model"))
+        model = self.turn_model(job)
         for message in messages:
             context.saw(message.get("content"))
+        effort = job.get("reasoningEffort") or claw.config.get("reasoning_effort")
         return await engine.run_turn(
             claw.app,
             run_id = run_id,
@@ -445,6 +506,7 @@ class JobRunner:
                 **({"studio_tool_history": True} if prompt.has_tool_history(messages) else {}),
             },
             claw_context = context,
+            effort = effort,
             on_event = claw.turn_events(mirror, origin, thread_id, [], [], context),
             confirmation_rule = claw.confirmation_rule(context),
             private_attrs = claw.mcp_attrs(context),

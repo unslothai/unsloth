@@ -116,10 +116,12 @@ class Conversation:
         if inbound.get("replyTo") and inbound["replyTo"].get("text"):
             body = f'(Replying to: "{inbound["replyTo"]["text"]}")\n{body}'.strip()
         model_text = "\n\n".join(part for part in [body, *notes] if part)
+        replaced = (inbound.get("replyTo") or {}).get("replaces")
+        replaced = studio_db.get_chat_message(thread_id, replaced) if replaced else None
         save_message(
             thread_id,
             inbound["id"],
-            self.branch_leaf(thread_id),
+            replaced["parentId"] if replaced else self.branch_leaf(thread_id),
             "user",
             inbound["text"] or "(file)",
             {

@@ -27,7 +27,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { isExternalModelId } from "@/features/chat";
 import { useT } from "@/i18n";
 import { FilterHorizontalCircleIcon, PinSolidIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -78,7 +77,6 @@ export function ClawAgentMenu({
   const openPanel = useOpenPanel();
   const [confirming, setConfirming] = useState(false);
   const name = status?.name || t("claw.defaultName");
-  const cloud = isExternalModelId(status?.model?.id);
   const simple = status?.chat_view !== "advanced";
   const fromTerminal = status?.controller === "cli";
 
@@ -95,8 +93,6 @@ export function ClawAgentMenu({
     run_settings: {
       icon: FilterHorizontalCircleIcon,
       label: t("runSettings.title"),
-      hint: cloud ? t("claw.actions.runSettingsCloud") : undefined,
-      disabled: cloud,
       run: showAgentRunSettings,
     },
     reboot: {

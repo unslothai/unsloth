@@ -23,6 +23,7 @@ import type { ReactElement } from "react";
 import { useClawView } from "../chat/use-claw-view";
 import { useClawStore } from "../store";
 import type { ClawJobs, ClawSettings } from "../types";
+import { ClawModelChoice, ModelGone } from "../pickers";
 import { FailedRun, MinutesSelect } from "./job-item";
 import { failureReason } from "./run-labels";
 
@@ -85,6 +86,12 @@ export function HeartbeatDialog({
               }
               className={BARE_SELECT}
             />
+          </Row>
+          <Row
+            label={t("scheduledTasks.form.model")}
+            description={beat.model_problem ? <ModelGone model={beat.model} /> : undefined}
+          >
+            <ClawModelChoice value={beat.model} onChange={(model) => patch({ model })} />
           </Row>
           <Row label={quietLabel} hint={t("claw.jobs.quietHoursHint")}>
             {quiet ? (

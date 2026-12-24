@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { useAgentRunSettings } from "./agent-run-settings";
 import { editorPreviewScope } from "./editor-preview/chat-scope";
 import { isWebKitGTK } from "@/components/ui/theme-view-transition";
 import { useAppShellReadySignal } from "@/components/app-readiness";
@@ -5077,6 +5078,9 @@ export function ChatPage({
   );
   const clawRunSettings = useClawStore((state) => state.runSettingsOpen);
   const clawBubblePage = useClawStore((state) => claw && state.status?.chat_view !== "advanced");
+  const agentSettings = useAgentRunSettings(
+    useClawStore((state) => (claw ? (state.status?.model.id ?? null) : null)),
+  );
   const runSettingsOpen =
     active && modelConfigRequest === null && (claw ? clawRunSettings : settingsOpen);
   const handleEject = useCallback(
@@ -6192,8 +6196,9 @@ export function ChatPage({
           if (claw) useClawStore.setState({ runSettingsOpen: open });
           else setSettingsOpen(open);
         }}
+        agentModel={agentSettings}
         modelConfig={
-          view.mode !== "compare" && activeModelConfig && !modelLoading ? (
+          agentSettings ? null : view.mode !== "compare" && activeModelConfig && !modelLoading ? (
             <SidebarModelConfig
               modelId={inferenceCheckpoint}
               ggufVariant={activeGgufVariant ?? null}
@@ -6219,11 +6224,11 @@ export function ChatPage({
           ) : null
         }
         modelInfo={
-          modelInfoRepoId ? <ModelInfo repoId={modelInfoRepoId} /> : null
+          modelInfoRepoId && !agentSettings ? <ModelInfo repoId={modelInfoRepoId} /> : null
         }
-        isExternalModel={isExternalModel}
-        providerCapabilities={activeProviderCapabilities}
-        activeExternalProvider={activeExternalProvider}
+        isExternalModel={agentSettings ? agentSettings.isExternalModel : isExternalModel}
+        providerCapabilities={agentSettings ? agentSettings.providerCapabilities : activeProviderCapabilities}
+        activeExternalProvider={agentSettings ? agentSettings.activeExternalProvider : activeExternalProvider}
         onExternalProviderChange={(updatedProvider) => {
           setExternalProviders(
             externalProviders.map((provider) =>
@@ -6231,7 +6236,7 @@ export function ChatPage({
             ),
           );
         }}
-        externalProviderType={activeExternalProviderType}
+        externalProviderType={agentSettings ? agentSettings.externalProviderType : activeExternalProviderType}
       />
     </div>
     </ComposerModelPickerContext.Provider>

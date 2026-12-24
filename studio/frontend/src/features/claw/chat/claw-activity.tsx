@@ -2,17 +2,21 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
+import { Search01Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { listClawConversations } from "../api";
+import { SEARCH_MAX, useConversationSearch } from "../conversation-search";
 import { outcomeLabel, useWhen } from "../jobs/run-labels";
 import { onClawEffect, useClawStore } from "../store";
 import type { ClawConversation } from "../types";
-import { type Task, type TaskFilter, type TaskState, allJobs, buildTasks, runAt } from "./activity-tasks";
+import { type Task, type TaskFilter, type TaskState, allJobs, buildTasks, chatKey, chatState, runAt } from "./activity-tasks";
 import { conversationTitle } from "./conversation-labels";
 import { TaskMark } from "./task-mark";
 import { oneLine } from "./task-steps";
@@ -197,16 +201,44 @@ function Empty({ children }: { children: ReactNode }): ReactElement {
   return <p className="px-5 py-10 text-center text-ui-13 text-muted-foreground">{children}</p>;
 }
 
-export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactElement {
+function SearchBox({ query, onQuery }: { query: string; onQuery: (query: string) => void }): ReactElement {
+  const t = useT();
+  return (
+    <div className="relative mx-5 mt-1 mb-3">
+      <HugeiconsIcon
+        icon={Search01Icon}
+        strokeWidth={1.75}
+        className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+      />
+      <Input
+        value={query}
+        maxLength={SEARCH_MAX}
+        onChange={(event) => onQuery(event.target.value)}
+        placeholder={t("common.search")}
+        aria-label={t("common.search")}
+        className="ps-10"
+        data-claw-search=""
+      />
+    </div>
+  );
+}
+
+export function ClawActivityPane({
+  filter,
+  query,
+  onQuery,
+}: { filter: TaskFilter; query: string; onQuery: (query: string) => void }): ReactElement {
   const t = useT();
   const when = useWhen();
   const nameOf = useJobName();
   const { conversation, openConversation, setPane } = useClawView();
   const { jobs, settled, reload: reloadJobs } = useJobs();
   const { current, items, failed, more, loadingMore, moreFailed, retry, setSentinel, refresh } = useConversations();
+  const search = useConversationSearch(query);
   const { completeJob, completeChat } = useCompleteTask(() => {
     reloadJobs();
     refresh();
+    search?.reload();
   });
   const live = useLiveThreads();
   const [all, setAll] = useState(false);
@@ -223,7 +255,7 @@ export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactEleme
   });
   const meta = (task: Task): string => {
     const parts = (...rest: (string | false | null | undefined)[]) =>
-      rest.filter(Boolean).join(" · ");
+      [task.state === "attention" && search && t("claw.panel.needsAttention"), ...rest].filter(Boolean).join(" · ");
     if (task.chat) {
       if (task.state === "working") return t("claw.status.workingShort");
       return parts(when(task.at), oneLine(task.chat.reply));
@@ -231,12 +263,13 @@ export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactEleme
     const { job } = task;
     const run = job.last_run;
     if (task.state === "working") return t("claw.jobs.outcome.running");
+    const broken = job.enabled && job.model_problem && t("claw.jobs.modelMissing");
     if (!run) {
-      return parts(job.next_run_at !== null && `${t("scheduledTasks.columns.nextRun")} ${when(job.next_run_at)}`);
+      return parts(broken, job.next_run_at !== null && `${t("scheduledTasks.columns.nextRun")} ${when(job.next_run_at)}`);
     }
     const told = run.status === "succeeded" ? oneLine(run.message) : "";
     const paused = !job.enabled && !job.completed && t("scheduledTasks.paused");
-    return parts(paused, when(runAt(run)), told || outcomeLabel(run, t, when));
+    return parts(broken, paused, when(runAt(run)), told || outcomeLabel(run, t, when));
   };
   const row = (task: Task) => {
     const { chat, job, state } = task;
@@ -279,9 +312,31 @@ export function ClawActivityPane({ filter }: { filter: TaskFilter }): ReactEleme
     );
   };
   const none = jobs?.jobs.length === 0;
+  // A few chats are seen at a glance.
+  const box = more || (items ?? []).length > SHOWN || query ? <SearchBox query={query} onQuery={onQuery} /> : null;
+  if (search) {
+    return (
+      <>
+        {box}
+        <div className="pb-6" data-claw-search-results="">
+          {search.items === null ? (
+            <Spinner className="mx-auto my-10 size-4" />
+          ) : search.failed && search.items.length === 0 ? (
+            <Empty>{t("claw.conversations.loadFailed")}</Empty>
+          ) : search.items.length === 0 ? (
+            <Empty>{t("shell.search.noMatches")}</Empty>
+          ) : (
+            search.items.map((chat) => row({ key: chatKey(chat.thread_id), at: 0, state: chatState(chat, live), chat }))
+          )}
+          {search.more ? <More onClick={search.more}>{t("shell.navigation.showMore")}</More> : null}
+        </div>
+      </>
+    );
+  }
   const shown = attention.length + working.length + recent.length + completed.length;
   return (
     <>
+      {box}
       <div className="flex flex-col gap-5 pb-6" data-claw-activity="">
         {attention.length > 0 ? <Section title={t("claw.panel.needsAttention")}>{attention.map(row)}</Section> : null}
         {working.length > 0 ? <Section title={t("claw.panel.inProgress")}>{working.map(row)}</Section> : null}

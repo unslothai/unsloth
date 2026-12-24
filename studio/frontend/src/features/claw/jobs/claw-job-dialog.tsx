@@ -37,6 +37,7 @@ import {
   Row,
   ScheduleFields,
 } from "@/features/scheduled-tasks/schedule-fields";
+import { EffortRow } from "@/features/scheduled-tasks/effort-row";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useT } from "@/i18n";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
@@ -51,6 +52,7 @@ import {
 } from "../api";
 import { useClawStore } from "../store";
 import type { ClawJob, ClawSchedule, ClawSchedulePreview } from "../types";
+import { ClawModelChoice, ModelGone, useIsCloudModel } from "../pickers";
 import { FailedRun, MinutesSelect } from "./job-item";
 import { jobName, jobTitle } from "./job-name";
 import { failureReason, useWhen } from "./run-labels";
@@ -125,6 +127,11 @@ export function ClawJobDialog({
   const [deliver, setDeliver] = useState<ClawJob["deliver"]>(
     job?.deliver ?? "on_finding",
   );
+  const [model, setModel] = useState(job?.model ?? null);
+  const [effort, setEffort] = useState(job?.reasoning_effort ?? null);
+  const agentModel = useClawStore((state) => state.status?.model.id ?? null);
+  const cloud = useIsCloudModel(model);
+  const gone = model !== null && model === job?.model && Boolean(job.model_problem);
   const [limit, setLimit] = useState(job?.timeout_minutes ?? 0);
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -173,6 +180,8 @@ export function ClawJobDialog({
           ...(goal.trim() === savedGoal ? {} : { goal: goal.trim() }),
           ...(deliver === job.deliver ? {} : { deliver }),
           ...(limit === job.timeout_minutes ? {} : { timeout_minutes: limit }),
+          ...(model === job.model ? {} : { model }),
+          ...(effort === job.reasoning_effort ? {} : { reasoning_effort: effort }),
         });
       } else {
         await createClawJob({
@@ -181,6 +190,8 @@ export function ClawJobDialog({
           schedule: typed,
           goal: goal.trim(),
           deliver,
+          model,
+          reasoning_effort: effort,
         });
       }
       onSaved();
@@ -257,6 +268,30 @@ export function ClawJobDialog({
                 minutes={minutes}
                 onMinutes={setMinutes}
               />
+              <div className={CARD} data-claw-job-model="">
+                <Row
+                  id={`${ids}-model`}
+                  label={t("scheduledTasks.form.model")}
+                  description={
+                    gone ? (
+                      <ModelGone model={model} />
+                    ) : model && !cloud ? (
+                      <span className="text-ui-13 text-muted-foreground">{t("claw.jobs.modelHint")}</span>
+                    ) : undefined
+                  }
+                >
+                  <ClawModelChoice value={model} onChange={setModel} disabled={busy} />
+                </Row>
+                <EffortRow
+                  id={`${ids}-effort`}
+                  model={model ?? agentModel}
+                  value={effort}
+                  onChange={setEffort}
+                  disabled={busy}
+                  defaultLabel={t("claw.jobs.sameModel")}
+                  note={effort === null ? null : t("claw.jobs.effortHint")}
+                />
+              </div>
               <div className={CARD}>
                 <Row id={`${ids}-deliver`} label={t("claw.jobs.delivers")}>
                   <Select

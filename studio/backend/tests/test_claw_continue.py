@@ -12,7 +12,7 @@ import uuid
 
 import pytest
 
-from core.claw import carry, engine, lane, prompt, store
+from core.claw import carry, engine, lane, models, prompt, runner, store
 from core.claw import config as claw_config
 from core.claw.approvals import claw_confirmation_rule
 from core.claw.engine import TurnFailed
@@ -20,6 +20,7 @@ from core.claw.tools import ClawContext
 from state import tool_policy
 from storage import studio_db
 
+from .test_claw_routes import client, script  # noqa: F401
 from .test_claw_service import (  # noqa: F401
     _add_job,
     _run_job,
@@ -27,6 +28,7 @@ from .test_claw_service import (  # noqa: F401
     _window,
     claw,
     fake,
+    recorded,
 )
 
 CLOUD = "external::conn-1::big-model"
@@ -117,6 +119,35 @@ async def test_stop_ends_the_reply_and_the_run_for_good(claw):
 
 
 @pytest.mark.asyncio
+async def test_a_job_runs_on_its_own_model_and_its_history_says_so(recorded, monkeypatch):
+    monkeypatch.setattr(runner, "connection_problem", lambda model: None)
+    monkeypatch.setattr(runner, "connection_vision", lambda model: False)
+    service, script, _, calls = recorded
+    job = _add_job("own")
+    store.update_job(job["id"], model = CLOUD, reasoningEffort = "high")
+    _run_job(service, "own")
+    assert await _until(lambda: (store.recent_runs(job["id"]) or [{}])[0].get("finishedAt"))
+
+    assert {(call["model"], call["effort"]) for call in calls} == {(CLOUD, "high")}
+    assert store.recent_runs(job["id"])[0]["model"] == CLOUD
+    assert service.config.get("model") is None
+
+
+@pytest.mark.asyncio
+async def test_a_job_whose_connection_is_gone_fails_with_words(claw, monkeypatch):
+    monkeypatch.setattr(models, "_connection", lambda model: (None, "big-model"))
+    monkeypatch.setattr(runner, "connection_problem", models.connection_problem)
+    service, script, _ = claw
+    job = _add_job("own")
+    store.update_job(job["id"], model = CLOUD)
+    _run_job(service, "own")
+    assert await _until(lambda: (store.recent_runs(job["id"]) or [{}])[0].get("finishedAt"))
+    run = store.recent_runs(job["id"])[0]
+    assert run["status"] == "failed" and "its connection was removed" in run["error"]
+    assert script.calls == []
+
+
+@pytest.mark.asyncio
 async def test_a_failed_pick_goes_back_to_the_connection(claw, monkeypatch):
     service, _, _ = claw
     keeper = service.models
@@ -124,11 +155,11 @@ async def test_a_failed_pick_goes_back_to_the_connection(claw, monkeypatch):
     async def broken(
         model,
         cancel = None,
-        **_,
+        attended = True,
     ):
         return False, "Could not read the repo (RepositoryNotFoundError, HTTP 401 (Request ID: x))."
 
-    async def nothing(*_):
+    async def nothing(model = None):
         return {"ready": False, "loading": False, "model": None}
 
     monkeypatch.setattr(keeper, "load_model", broken)
@@ -234,3 +265,103 @@ def test_run_settings_reach_the_model(monkeypatch):
         "max_tokens": 40,
     }
     assert engine.chat_sampling("t", CLOUD) == {"temperature": 0.2, "max_tokens": 40}
+
+
+def test_a_job_takes_a_model_and_null_goes_back_to_the_agents(client):  # noqa: F811
+    client.post("/api/claw/start", json = {})
+    body = {"name": "own", "schedule": "daily 09:00", "goal": "x", "model": CLOUD}
+    made = client.post("/api/claw/jobs", json = {**body, "reasoning_effort": "low"}).json()
+    assert (made["model"], made["reasoning_effort"]) == (CLOUD, "low")
+    changed = client.patch("/api/claw/jobs/own", json = {"deliver": "always"}).json()
+    assert changed["model"] == CLOUD
+    assert client.patch("/api/claw/jobs/own", json = {"model": None}).json()["model"] is None
+
+
+def _reply_done(client, count: int) -> list[dict]:
+    until = time.time() + 10
+    while time.time() < until:
+        thread = store.get_state("thread_id")
+        rows = studio_db.list_chat_messages(thread)
+        busy = client.get("/api/claw/status").json()["turn"]["active"]
+        if not busy and sum(m["role"] == "assistant" and bool(m["content"]) for m in rows) >= count:
+            return rows
+        time.sleep(0.05)
+    raise AssertionError("no reply")
+
+
+def test_a_message_is_answered_again_or_rewritten(client, script):  # noqa: F811
+    client.post("/api/claw/start", json = {})
+    first = {"client_id": "first-message", "text": "what is 2+2"}
+    sent = client.post("/api/claw/messages", data = first).json()["inbound_id"]
+    _reply_done(client, 1)
+    assert client.post("/api/claw/again").json() == {"inbound_id": sent}
+    rows = _reply_done(client, 2)
+    assert {m["parentId"] for m in rows if m["role"] == "assistant"} == {sent}
+
+    edited = {"client_id": "second-message", "text": "what is 3+3", "replaces": sent}
+    client.post("/api/claw/messages", data = edited)
+    _reply_done(client, 3)
+    asked = [m["content"] for m in script.calls[-1]["messages"] if m["role"] == "user"]
+    assert len(asked) == 1 and "3+3" in asked[0]
+    unknown = {"client_id": "third-message", "text": "x", "replaces": "nope"}
+    assert client.post("/api/claw/messages", data = unknown).status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_waits_for_its_model_uses_up_no_retry(claw, monkeypatch):
+    service, script, _ = claw
+    job = _add_job("own")
+    store.update_job(job["id"], model = "org/other-GGUF:Q4_K_M")
+
+    async def in_use(*_):
+        raise TurnFailed(models.WAITING, "other loads when nobody is using the current model.")
+
+    monkeypatch.setattr(service.models, "borrow", in_use)
+    monkeypatch.setattr(runner, "AWAY_POLL_S", 0)
+    monkeypatch.setattr(runner, "RETRY_DELAYS_S", ())
+    _run_job(service, "own")
+    assert await _until(lambda: (store.recent_runs(job["id"]) or [{}])[0].get("errorCode"))
+    await asyncio.sleep(0.3)
+    run = store.recent_runs(job["id"])[0]
+    assert run["errorCode"] == models.WAITING and run["attempt"] == 0 and run["status"] != "failed"
+    assert script.calls == []
+
+    monkeypatch.setattr(runner, "AWAY_LIMIT_MS", -1)
+    assert await _until(lambda: store.recent_runs(job["id"])[0]["status"] == "failed")
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_model_name_is_answered_without_looking_it_up(claw, monkeypatch):
+    service, _, _ = claw
+    said, loads = [], []
+
+    async def reply(text):
+        said.append(text)
+
+    async def load(model, *_, **__):
+        loads.append(model)
+        return False, "Repo not found (Request ID: x). More words."
+
+    monkeypatch.setattr(service.models, "load_model", load)
+    monkeypatch.setattr(models, "_close_names", lambda name: ["demo-small"])
+    await service.models.switch("small", reply)
+    assert said == ["No model named 'small' is downloaded or connected. Did you mean demo-small?"]
+    await service.models.switch("org/gone", reply)
+    assert loads == ["org/gone"] and "Request ID" not in said[-1] and "\n" not in said[-1]
+
+
+def test_a_saved_model_whose_files_are_gone_is_named(monkeypatch, tmp_path):
+    from core.inference import local_model_resolver as local
+    from core.scheduled_tasks import scheduler
+
+    here = tmp_path / "a.gguf"
+    here.write_text("x")
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: False)
+    monkeypatch.setattr(local, "resolve_local_gguf_for_switch", lambda name: None)
+    monkeypatch.setattr(local, "_snapshot", lambda: (1.0, {}))
+    assert models.model_problem("org/gone-GGUF:Q4").startswith("gone is not on this computer")
+    assert models.model_problem(str(here)) is None
+    assert models.model_problem(str(tmp_path / "b.gguf"))
+    assert models.model_problem(None) is None and models.model_problem("Loaded-name") is None
+    monkeypatch.setattr(local, "_snapshot", lambda: (0.0, {}))
+    assert models.model_problem("org/gone-GGUF:Q4") is None

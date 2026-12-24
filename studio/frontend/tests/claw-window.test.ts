@@ -154,6 +154,12 @@ test("a turn is busy from its start, before its run exists, until its end", () =
   );
 });
 
+test("a command's result takes the place of its loading note", () => {
+  const loading = apply(state(), "command_reply", { reply: "Loading unsloth/x.", markdown: false }).state;
+  const done = apply(loading, "command_reply", { reply: "Loaded unsloth/x.", markdown: false }).state;
+  assert.deepEqual(done.commandCards.map((item) => item.text), ["Loaded unsloth/x."]);
+});
+
 test("a late command reply becomes a card, and a new conversation clears it", () => {
   const card = apply(state(), "command_reply", { reply: "Loaded unsloth/x.", markdown: false }).state;
   assert.deepEqual(card.commandCards.map((item) => item.text), ["Loaded unsloth/x."]);

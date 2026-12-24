@@ -5,6 +5,7 @@ import "@/i18n/en/surfaces";
 import { useAui } from "@assistant-ui/react";
 import { useCallback } from "react";
 import { toast } from "sonner";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { translate, useT } from "@/i18n";
 import { ClawApiError, sendClawMessage } from "./api";
 import { CLAW_MAX_FILES } from "./claw-attachments";
@@ -100,10 +101,54 @@ export function useClawComposerSubmit(): (() => void) | null {
   return thread && thread.current && !thread.readOnly ? submit : null;
 }
 
+/** Sends the message being edited in its own bubble; null outside the Agent. */
+export function useClawEditSubmit(): (() => void) | null {
+  const thread = useClawThread();
+  const aui = useAui();
+  const name = thread?.name;
+  const submit = useCallback(() => {
+    const composer = aui.composer();
+    const { text } = composer.getState();
+    if (!text.trim()) return;
+    const { id } = aui.message().getState();
+    const clientId = crypto.randomUUID();
+    const store = useClawStore.getState();
+    store.clearCards();
+    store.addPending({
+      clientId,
+      text,
+      files: 0,
+      inboundId: null,
+      at: Date.now(),
+      queued: false,
+      saved: false,
+    });
+    // Closed first: the chat does not take the new message in while one is being edited.
+    composer.cancel();
+    sendClawMessage(clientId, text, [], id).then(
+      (result) => {
+        if (!result.command) useClawStore.getState().resolvePending(clientId, result.inbound_id ?? null);
+      },
+      (error: unknown) => {
+        useClawStore.getState().dropPending(clientId);
+        composer.beginEdit();
+        composer.setText(text);
+        toast.error(
+          translate("claw.composer.sendFailed", { name: name || translate("claw.defaultName") }),
+          { description: error instanceof ClawApiError ? error.message : String(error) },
+        );
+      },
+    );
+  }, [aui, name]);
+  return thread?.current && !thread.readOnly ? submit : null;
+}
+
 export function useClawComposerPlaceholder(): string | null {
   const thread = useClawThread();
   const t = useT();
-  return thread ? t("claw.composer.placeholder", { name: thread.name }) : null;
+  const mobile = useIsMobile();
+  // A phone cuts the longer hint off.
+  return thread ? t(mobile ? "claw.composer.ask" : "claw.composer.placeholder", { name: thread.name }) : null;
 }
 
 export function useClawTurnActive(): boolean {

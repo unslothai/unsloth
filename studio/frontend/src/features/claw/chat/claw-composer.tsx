@@ -22,6 +22,7 @@ import { useJobActions } from "../jobs/job-item";
 import { ClawAvatarImage } from "./claw-avatar";
 import { ClawCommandList } from "./claw-command-list";
 import { answeringInstead, elapsedLabel, modelLabel } from "./claw-state";
+import { ModelGone } from "../pickers";
 import { useNow } from "../use-now";
 import { openApprovals } from "../events";
 import { useClawStore } from "../store";
@@ -29,9 +30,6 @@ import { useClawLifecycle } from "./use-claw-lifecycle";
 import { useClawView } from "./use-claw-view";
 
 const NOTICE_WINDOW_MS = 2 * 3600 * 1000;
-const WARNING_SURFACE =
-  "bg-background bg-[linear-gradient(rgb(245_158_11/0.1),rgb(245_158_11/0.1))] text-amber-900 dark:text-amber-200";
-
 function Card({
   children,
   tone = "neutral",
@@ -44,29 +42,29 @@ function Card({
   const t = useT();
   return (
     <div
-      className={cn(
-        "relative flex items-start gap-2.5 rounded-lg px-3 py-2 text-ui-14",
-        tone === "warning" ? WARNING_SURFACE : "menu-soft-surface",
-      )}
+      // FullAccessBanner's surface: it sits in this same spot in Chat.
+      className="glass-float-surface flex w-full items-start gap-3 rounded-[calc(22px*var(--ui-space-scale,1))] bg-white py-3 pr-3 pl-4 text-sm text-foreground shadow-[var(--composer-shadow)] fade-in animate-in duration-300 dark:bg-card"
     >
       <span className="flex h-[1lh] shrink-0 items-center">
         <HugeiconsIcon
           icon={tone === "warning" ? Alert02Icon : InformationCircleIcon}
           strokeWidth={1.75}
-          className="size-4 opacity-70"
+          className={cn("size-4.5", tone === "warning" ? "text-amber-600 dark:text-amber-400" : "text-muted-foreground")}
         />
       </span>
       <div className="min-w-0 flex-1">{children}</div>
       {onDismiss ? (
         <span className="flex h-[1lh] shrink-0 items-center">
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={onDismiss}
             aria-label={t("claw.cards.dismiss")}
-            className="-mr-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-nav-surface-hover hover:text-foreground"
+            className="shrink-0 text-muted-foreground"
           >
-            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
-          </button>
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
+          </Button>
         </span>
       ) : null}
     </div>
@@ -92,7 +90,8 @@ export function ClawComposerTop(): ReactElement | null {
   const waiting = waitingFor.length > 0;
   const inPanel = waiting && waitingFor.every((approval) => approval.kind === "browser");
   const answering = answeringInstead(status);
-  if (cards.length === 0 && notices.length === 0 && !waiting && !answering) return null;
+  const gone = Boolean(status?.running && status.model.problem);
+  if (cards.length === 0 && notices.length === 0 && !waiting && !answering && !gone) return null;
   const dismissNotice = (id: string) => {
     useClawStore.setState((store) =>
       store.status
@@ -103,7 +102,7 @@ export function ClawComposerTop(): ReactElement | null {
   };
   return (
     <div
-      className="mx-auto mb-2 flex w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))] flex-col gap-1.5"
+      className="mx-auto mb-2 flex w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))] flex-col gap-2"
       data-claw-composer-top=""
     >
       {notices.map((notice) => (
@@ -124,6 +123,11 @@ export function ClawComposerTop(): ReactElement | null {
           ) : null}
         </Card>
       ))}
+      {gone ? (
+        <Card tone="warning">
+          <ModelGone model={status?.model.id ?? null} className="text-inherit dark:text-inherit" />
+        </Card>
+      ) : null}
       {cards.map((card) => (
         <Card key={card.id} onDismiss={() => dismissCard(card.id)}>
           {card.kind === "help" ? (
@@ -135,7 +139,7 @@ export function ClawComposerTop(): ReactElement | null {
           ) : card.markdown ? (
             <MarkdownPreview
               markdown={card.text.replace(/([^\n])\n(?!\n)/g, "$1  \n")}
-              className="max-h-64 border-0 bg-transparent p-0 text-ui-14"
+              className="max-h-64 border-0 bg-transparent p-0 text-sm"
             />
           ) : (
             <p className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words">{card.text}</p>

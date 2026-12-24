@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 _PLACEHOLDER = re.compile(r"(?:Claw|Agent) \d{4}-\d{2}-\d{2} \d{2}:\d{2}")
 _CHAT_PLACEHOLDER = "New Chat"
@@ -39,6 +39,30 @@ def openings(conn, thread_ids: list[str]) -> dict[str, Optional[str]]:
         thread_id: (_text(rows[0]["content_json"]) or None) if rows else None
         for thread_id, rows in found.items()
     }
+
+
+def matchers(query: str) -> tuple[Callable[[Any], bool], Callable[[Any], bool]]:
+    """Whether a thread's title, and one message's stored content, hold every word of ``query``."""
+    from core.claw.prompt import _text_of
+
+    words = query.casefold().split()
+    stored = [json.dumps(word, ensure_ascii = False)[1:-1] for word in words]
+
+    def title(value: Any) -> bool:
+        return titled(value) and all(word in value.casefold() for word in words)
+
+    def content(value: Any) -> bool:
+        raw = str(value or "")
+        # Cheap refusal before the parse; it cannot judge text stored with \\u escapes.
+        if "\\u" not in raw and not all(word in raw.casefold() for word in stored):
+            return False
+        try:
+            text = _text_of(json.loads(raw)).casefold()
+        except ValueError:
+            return False
+        return all(word in text for word in words)
+
+    return title, content
 
 
 def opening(thread_id: str) -> dict:

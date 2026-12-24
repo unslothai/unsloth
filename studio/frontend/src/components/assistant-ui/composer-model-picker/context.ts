@@ -37,7 +37,14 @@ export interface ComposerModelPickerSource {
   loaded: boolean;
   /** A panel opened to browse (Translate): the full list, never collapsed, opening on the models to download. */
   browseOnly?: boolean;
+  /** Only what is here can be picked, so nothing to download is listed. */
   downloadsDisabled?: boolean;
+  /** Opens on the roomier side, no taller than it, so the choice it belongs to stays in view. */
+  clearsTrigger?: boolean;
+  /** The choice above every list, such as following another setting. */
+  first?: { label: string; selected: boolean; onPick: () => void };
+  /** Where a connected model's settings are when not in Chat's own box: only `id` offers them, null no row. */
+  connectedSettings?: { id: string; open: () => void } | null;
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */
@@ -51,6 +58,8 @@ export interface ComposerModelPickerSource {
     ejectsAny?: boolean;
     loading?: boolean;
     placeholder?: string;
+    /** False hides the dropdown chevron, as Chat does once it has a model. */
+    chevron?: boolean;
     /** The settings this selection runs with, seeding its Run settings. */
     config?: PerModelConfig | null;
   };

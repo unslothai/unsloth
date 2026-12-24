@@ -33,6 +33,8 @@ import {
   ClawMadeMedia,
   ClawMessageFiles,
   ClawMessageGap,
+  ClawAgainButton,
+  ClawEditButton,
   ClawReplyButton,
   ClawReplyWork,
   ClawTyping,
@@ -52,6 +54,7 @@ import {
   useClawThread,
   useClawComposerPlaceholder,
   useClawComposerSubmit,
+  useClawEditSubmit,
   useClawImagePick,
   useAgentMenuPrefsStore,
   useClawMentions,
@@ -10990,6 +10993,7 @@ const ClawAssistantActionBar: FC = () => {
     >
       <CopyButton />
       <ClawReplyButton />
+      <ClawAgainButton />
       <SpeechButtons />
       <MessageTiming side="top" className="h-8 px-2" />
     </ActionBarPrimitive.Root>
@@ -11008,6 +11012,7 @@ const ClawBubbleActionBar: FC = () => {
     >
       <ClawReplyButton />
       <CopyButton />
+      <ClawAgainButton />
       <SpeechButtons />
     </ActionBarPrimitive.Root>
   );
@@ -11257,6 +11262,7 @@ const UserMessage: FC = () => {
                       className="aui-user-action-bar-root flex text-chat-icon-fg [&_button]:size-8 [&_button]:!rounded-full [&_button:hover]:bg-chat-icon-bg-hover [&_button:hover]:text-chat-icon-fg-hover"
                     >
                       <CopyButton />
+                      <ClawEditButton />
                     </ActionBarPrimitive.Root>
                   </ClawBubbleActions>
                 </div>
@@ -11340,6 +11346,7 @@ const UserActionBar: FC<{ showTime?: boolean }> = ({ showTime }) => {
     return (
       <UserMessageActionBar showTime={showTime}>
         <CopyButton />
+        <ClawEditButton />
       </UserMessageActionBar>
     );
   }
@@ -11444,6 +11451,7 @@ const EditComposer: FC = () => {
   // send() drops an empty composer, e.g. a paste-only message whose chip was removed.
   const editEmpty = useAuiState(({ composer }) => composer.isEmpty);
   const inCharacterChat = useInCharacterChat();
+  const clawSubmit = useClawEditSubmit();
 
   useAuiEvent("thread.runEnd", () => {
     if (!resendAfterCancelRef.current) {
@@ -11456,13 +11464,17 @@ const EditComposer: FC = () => {
   // ComposerPrimitive.Root's Enter handler sends without startRun, dropping an unchanged edit.
   const submitEdit = useCallback(() => {
     if (isComposingRef.current) return;
+    if (clawSubmit) {
+      clawSubmit();
+      return;
+    }
     if (aui.thread().getState().isRunning) {
       resendAfterCancelRef.current = true;
       aui.thread().cancelRun();
       return;
     }
     aui.composer().send({ startRun: true });
-  }, [aui, isComposingRef]);
+  }, [aui, clawSubmit, isComposingRef]);
 
   return (
     // Type matches UserMessage; a character chat keeps the persona frame while editing.
@@ -11481,6 +11493,9 @@ const EditComposer: FC = () => {
         }}
       >
         <ComposerAttachments className="mb-0 px-4 pt-4" />
+        <div className="flex flex-col gap-1 px-4 pt-4 empty:hidden">
+          <ClawMessageFiles />
+        </div>
         <ComposerPrimitive.Input
           submitMode={
             effectiveSendShortcut(sendShortcut, editMultiline ? "\n" : "") === "mod-enter"

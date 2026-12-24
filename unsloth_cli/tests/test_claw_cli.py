@@ -102,14 +102,18 @@ def test_setup_pairs_only_the_right_code_from_a_private_chat(home, telegram):
     assert [u["message"]["text"] for u in telegram._updates] == ["sent after pairing"]
 
 
-def test_five_wrong_codes_void_the_pairing(home, telegram):
-    cfg = claw._claw_config()
+@pytest.mark.parametrize("void_at", [5, 100])
+def test_five_wrong_codes_lock_their_sender_out(home, telegram, monkeypatch, void_at):
+    cfg, pairing = claw._claw_config(), claw._pairing()
     cfg.save_token(TOKEN)
-    for _ in range(claw._pairing().PAIR_MAX_WRONG):
+    monkeypatch.setattr(pairing, "PAIR_MAX_WRONG_ALL", void_at)
+    monkeypatch.setattr(pairing, "PAIR_TTL_S", 2)
+    for _ in range(pairing.PAIR_MAX_WRONG):
         telegram.inject_text("/pair 111111")
     telegram.inject_text(f"/pair {CODE}")
     result = _invoke("pair", env = {"UNSLOTH_CLAW_TELEGRAM_API_BASE": telegram.base})
-    assert result.exit_code == 1 and "void" in result.output
+    assert result.exit_code == 1
+    assert ("void" if void_at == 5 else pairing.PAIR_LOCKED) in result.output
     assert not cfg.is_paired(cfg.load_config())
     assert not telegram.sent
 

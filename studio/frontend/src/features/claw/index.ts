@@ -26,7 +26,7 @@ export {
   preloadClawWindow,
 } from "./chat/window-parts";
 export { showAgentRunSettings } from "./chat/panel-room";
-export { ClawReplyButton, ClawReplyChip, useHasClawReply } from "./chat/claw-reply";
+export { ClawAgainButton, ClawEditButton, ClawReplyButton, ClawReplyChip, useHasClawReply } from "./chat/claw-reply";
 export {
   type ClawPromptQueue,
   useClawAnswering,
@@ -48,6 +48,7 @@ export { ClawAwareAttachmentAdapter, isShownClawThread } from "./claw-attachment
 export {
   useClawComposerPlaceholder,
   useClawComposerSubmit,
+  useClawEditSubmit,
   useClawTurnActive,
 } from "./composer-submit";
 export {

@@ -2,12 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import "@/i18n/en/surfaces";
-import { useAui } from "@assistant-ui/react";
-import { Cancel01Icon } from "@hugeicons/core-free-icons";
+import { ActionBarPrimitive, useAui, useAuiState } from "@assistant-ui/react";
+import { Cancel01Icon, Edit03Icon, Refresh01Icon } from "@hugeicons/core-free-icons";
+import { toast } from "@/lib/toast";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import type { ReactElement } from "react";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { useT } from "@/i18n";
+import { answerClawAgain } from "../api";
 import { useClawThread } from "../claw-thread-context";
 import { useClawStore } from "../store";
 
@@ -55,6 +57,53 @@ export function ClawReplyButton(): ReactElement | null {
   );
 }
 
+function useCanAskAgain(): boolean {
+  const thread = useClawThread();
+  const idle = useClawStore((state) => {
+    const status = state.status;
+    return Boolean(status?.running && !status.turn.active && status.queue.length === 0);
+  });
+  return Boolean(thread?.current && !thread.readOnly) && idle;
+}
+
+/** On the newest reply only: the agent answers the last message once more. */
+export function ClawAgainButton(): ReactElement | null {
+  const t = useT();
+  const can = useCanAskAgain();
+  const last = useAuiState(({ message, thread }) => {
+    if (thread.messages.at(-1)?.id !== message.id) return false;
+    const custom = message.metadata?.custom as { claw?: { delivery?: unknown; unfinished?: boolean } } | undefined;
+    // A cut-off reply has its own Retry, which goes on from where it stopped.
+    return !(custom?.claw?.delivery || custom?.claw?.unfinished);
+  });
+  if (!can || !last) return null;
+  const label = t("messageActions.refresh");
+  return (
+    <TooltipIconButton
+      tooltip={label}
+      aria-label={label}
+      onClick={() => void answerClawAgain().catch((error: unknown) => toast.error(String((error as Error).message)))}
+      data-claw-again=""
+    >
+      <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-icon" />
+    </TooltipIconButton>
+  );
+}
+
+export function ClawEditButton(): ReactElement | null {
+  const t = useT();
+  const can = useCanAskAgain();
+  if (!can) return null;
+  const label = t("messageActions.edit");
+  return (
+    <ActionBarPrimitive.Edit asChild={true}>
+      <TooltipIconButton tooltip={label} aria-label={label} data-claw-edit="">
+        <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} className="size-icon" />
+      </TooltipIconButton>
+    </ActionBarPrimitive.Edit>
+  );
+}
+
 export function useHasClawReply(): boolean {
   const current = Boolean(useClawThread()?.current);
   const quoted = useClawStore((state) => Boolean(state.replyQuote));
@@ -66,18 +115,24 @@ export function ClawReplyChip(): ReactElement | null {
   const thread = useClawThread();
   const quote = useClawStore((state) => state.replyQuote);
   if (!quote || !thread?.current) return null;
+  const clear = () => useClawStore.setState({ replyQuote: null });
+  const clearLabel = t("claw.composer.replyClear");
   return (
     <div
       className="mx-0.75 mt-0.75 mb-1 flex items-center gap-2.25 rounded-[18px] bg-[rgb(0_0_0_/_0.08)] py-[calc(7.5px*var(--ui-space-scale,1))] pr-[calc(7.5px*var(--ui-space-scale,1))] pl-3 text-ui-15 leading-[1.28] text-foreground/70 dark:bg-[rgb(255_255_255_/_0.06)]"
       data-claw-reply-chip=""
     >
-      <HugeiconsIcon icon={ReplyIcon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
+      <HugeiconsIcon
+        icon={ReplyIcon}
+        strokeWidth={1.75}
+        className="size-4 shrink-0 text-muted-foreground"
+      />
       <p className="line-clamp-2 min-w-0 flex-1 pr-1.5 whitespace-pre-wrap break-words">{quote}</p>
       <button
         type="button"
-        onClick={() => useClawStore.setState({ replyQuote: null })}
-        aria-label={t("claw.composer.replyClear")}
-        title={t("claw.composer.replyClear")}
+        onClick={clear}
+        aria-label={clearLabel}
+        title={clearLabel}
         className="flex size-5.5 shrink-0 cursor-pointer items-center justify-center rounded-full bg-background text-foreground/80 transition-colors hover:text-foreground dark:bg-[rgb(255_255_255_/_0.1)] dark:hover:bg-[rgb(255_255_255_/_0.16)]"
       >
         <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.75" />

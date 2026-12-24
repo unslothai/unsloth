@@ -10,7 +10,8 @@ import { type ReactElement, useState } from "react";
 import { clawJobAction, patchClawSettings } from "../api";
 import type { ClawJobs, ClawSettings } from "../types";
 import { HeartbeatDialog } from "./heartbeat-dialog";
-import { JobItem, MenuRow, StopRunRow, runFailed, useJobActions } from "./job-item";
+import { JobItem, MenuRow, StopRunRow, runFailed, runWaits, useJobActions } from "./job-item";
+import { JobModel } from "./job-model";
 import { RunningLabel, outcomeLabel, useWhen } from "./run-labels";
 import { RunHistory, RunHistoryDialog } from "./run-list";
 
@@ -44,6 +45,8 @@ export function HeartbeatItem({
         status={
           beat.running ? (
             <RunningLabel>{t("claw.jobs.outcome.running")}</RunningLabel>
+          ) : beat.enabled && last && runWaits(last) ? (
+            outcomeLabel(last, t, when)
           ) : failed ? (
             last?.retry_at ? (
               outcomeLabel(last, t, when)
@@ -51,7 +54,10 @@ export function HeartbeatItem({
               t("claw.jobs.lastFailed")
             )
           ) : beat.enabled ? (
-            t("claw.jobs.everyMinutes", { minutes: beat.every_minutes })
+            <>
+              {t("claw.jobs.everyMinutes", { minutes: beat.every_minutes })}
+              <JobModel job={beat} />
+            </>
           ) : (
             t("claw.jobs.heartbeatOff")
           )

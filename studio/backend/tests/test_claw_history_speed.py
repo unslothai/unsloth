@@ -167,6 +167,30 @@ def test_the_conversations_page_opens_as_many_connections_for_many_as_for_few(
     ]
 
 
+def test_conversations_are_searched_by_title_and_text_newest_first(project, api):  # noqa: F811
+    talks = {
+        "old": _talk(project, 1, "A train to Utrecht", "Platform 11b."),
+        "title": _talk(project, 2, "Hello", "Hi.", title = "My TRAIN trip"),
+        "accent": _talk(project, 3, 'Ein Zug nach Köln, "schnell"', "Gut."),
+        "new": _talk(project, 4, "Is the train late?", "No."),
+    }
+
+    def found(query, **params):
+        page = api("GET", "conversations", params = {"query": query, **params})
+        return [row["thread_id"] for row in page["items"]], page["next_cursor"]
+
+    assert found("train") == ([talks[key] for key in ("new", "title", "old")], None)
+    newest, cursor = found("train", limit = 1)
+    assert newest == [talks["new"]]
+    assert found("train", limit = 5, cursor = cursor) == ([talks["title"], talks["old"]], None)
+    assert found("KÖLN") == found('"schnell"') == ([talks["accent"]], None)
+    assert found("utrecht train") == ([talks["old"]], None)
+    # Neither the stored form of a message nor a placeholder title is what was said.
+    assert found("text") == found("new chat") == ([], None)
+    assert len(found("  ")[0]) == 4
+    api("GET", "conversations", params = {"query": "x" * 201}, status = 422)
+
+
 def test_the_branch_leaf_is_the_end_of_the_shown_branch(project):
     thread = _talk(project, 1, "one", "two", "three")
     _message(thread, 3, "another two", f"{thread}-0")

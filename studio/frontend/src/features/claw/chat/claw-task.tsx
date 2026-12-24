@@ -20,6 +20,7 @@ import { openClawFile } from "../file-download";
 import { MENU, MenuRow, useJobActions } from "../jobs/job-item";
 import { jobTitle } from "../jobs/job-name";
 import { failureReason, outcomeLabel, useJobSchedule, useWhen } from "../jobs/run-labels";
+import { useModelName } from "../pickers";
 import { onClawEffect, useClawStore } from "../store";
 import type { ClawChatStep, ClawConversation, ClawJob, ClawRun } from "../types";
 import { HEARTBEAT, allJobs, runAt } from "./activity-tasks";
@@ -252,6 +253,7 @@ function JobPage({ slug, toggle, notice }: PageProps & { slug: string }): ReactE
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const job = jobs ? allJobs(jobs).find((one) => one.slug === slug) : undefined;
+  const ownModel = useModelName(job?.model);
   const gone = settled && jobs !== null && !job;
   useEffect(() => {
     if (gone) showTask(null);
@@ -294,6 +296,7 @@ function JobPage({ slug, toggle, notice }: PageProps & { slug: string }): ReactE
   const last = job.last_run;
   const about = [
     schedule(job.spec),
+    job.model_problem ? t("claw.jobs.modelMissing") : ownModel,
     !job.enabled && !job.completed ? t("scheduledTasks.paused") : "",
     last ? when(runAt(last)) : job.next_run_at ? `${t("scheduledTasks.columns.nextRun")} ${when(job.next_run_at)}` : "",
     last ? oneLine(last.message) || outcomeLabel(last, t, when) : "",

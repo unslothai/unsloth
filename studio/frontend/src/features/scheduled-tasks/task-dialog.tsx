@@ -77,6 +77,7 @@ import {
   taskToolPatch,
   titleFromPrompt,
 } from "./schedule";
+import { EffortRow, useTaskConnection, useTaskEffort } from "./effort-row";
 import { useScheduledTasksStore } from "./store";
 import { taskModelSelection } from "./task-model-pick";
 import { TaskModelPicker, useTaskModelMissing } from "./task-model-picker";
@@ -111,75 +112,6 @@ const SKILL_FILTER_FROM = 10;
 
 const NUMBER_FIELD = "w-15 pl-3 pr-7 text-center text-ui-15 tabular-nums shadow-none dark:[color-scheme:dark]";
 const NO_PROJECT = "__none__";
-const DEFAULT_EFFORT = "__default__";
-// Saved by tasks made before named levels; still shown and run for them.
-const RELATIVE_LABELS: Partial<Record<TaskReasoningEffort, TranslationKey>> = {
-  lowest: "scheduledTasks.form.reasoningLowest",
-  highest: "scheduledTasks.form.reasoningHighest",
-};
-
-/** A connection's level as the Chat composer names it (formatReasoningEffortLabel). */
-function levelLabel(level: TaskReasoningEffort, modelId: string | undefined): string {
-  if (level === "max") return "Max";
-  if (level === "xhigh") {
-    const normalized = modelId?.trim().toLowerCase() ?? "";
-    return normalized.startsWith("claude-opus-4-6") || normalized.startsWith("claude-sonnet-4-6")
-      ? "Max"
-      : "Extra High";
-  }
-  return level.charAt(0).toUpperCase() + level.slice(1);
-}
-
-type ConnectionChoice = { id: string; modelId: string; provider: ExternalProviderConfig };
-
-function useTaskConnection(model: string | null): ConnectionChoice | undefined {
-  const providers = useExternalProvidersStore((state) => state.providers);
-  const connectionsEnabled = useExternalProvidersStore((state) => state.connectionsEnabled);
-  return useMemo(() => {
-    if (model === null || !connectionsEnabled) return undefined;
-    for (const provider of providers) {
-      for (const modelId of provider.models) {
-        const id = buildExternalModelId(provider.id, modelId);
-        if (id === model) return { id, modelId, provider };
-      }
-    }
-    return undefined;
-  }, [model, providers, connectionsEnabled]);
-}
-
-type EffortMenu = {
-  thinking: ModelThinking | null;
-  levels: readonly ThinkingLevel[];
-  model: string;
-  connection: boolean;
-};
-
-function effortMenu(
-  connection: ConnectionChoice | undefined,
-  loaded: (ModelThinking & { model: string }) | null,
-): EffortMenu | null {
-  if (!connection) {
-    const levels = loaded?.thinks && loaded.levels.length > 0 ? loaded.levels : THINKING_LEVELS;
-    return { thinking: loaded, levels, model: loaded?.model ?? "", connection: false };
-  }
-  const { provider, modelId } = connection;
-  const caps = getExternalReasoningCapabilities(provider.providerType, modelId, {
-    id: provider.id,
-    isReasoningProvider: provider.isReasoningModel === true,
-    baseUrl: provider.baseUrl ?? null,
-    apiType: provider.apiType,
-    reasoningConfig: provider.reasoningConfig,
-  });
-  if (!externalReasoningTakesEffort(caps)) return null;
-  const levels = thinkingLevelsOf(caps.reasoningEffortLevels as readonly string[]);
-  return {
-    thinking: { thinks: true, canTurnOff: caps.supportsReasoningOff, levels },
-    levels,
-    model: modelId,
-    connection: true,
-  };
-}
-
 export function TaskDialog({
   task,
   initialProjectId = null,
@@ -298,20 +230,7 @@ export function TaskDialog({
   const [chosenEffort, setEffort] = useState<TaskReasoningEffort | null>(task?.reasoningEffort ?? null);
   const connection = useTaskConnection(model);
   const modelMissing = useTaskModelMissing(model);
-  const loadedThinking = useLoadedThinking();
-  const menu = effortMenu(
-    connection,
-    loadedThinking && (model === null || taskModelSelection(model).id === loadedThinking.model)
-      ? loadedThinking
-      : null,
-  );
-  const effort =
-    chosenEffort === null || !menu?.connection
-      ? chosenEffort
-      : (chosenEffort === "off" ? menu.thinking?.canTurnOff : menu.levels.includes(chosenEffort as ThinkingLevel))
-        ? chosenEffort
-        : null;
-  const offUnavailable = menu?.thinking != null && (!menu.thinking.thinks || !menu.thinking.canTurnOff);
+  const effort = useTaskEffort(model, chosenEffort);
   const { scrolled, moreBelow, attach: attachBody, onScroll: onBodyScroll } = useScrollFades();
   const { attach: attachPrompt, onScroll: onPromptScroll, className: promptFade } = useScrollFades();
   const [advanced, setAdvanced] = useState(() =>
@@ -568,50 +487,7 @@ export function TaskDialog({
               />
             </Row>
           )}
-          {menu && (
-            <div>
-              <Row id={`${ids}-effort`} label={t("scheduledTasks.form.reasoning")}>
-                <Select
-                  value={effort ?? DEFAULT_EFFORT}
-                  onValueChange={(value) =>
-                    setEffort(value === DEFAULT_EFFORT ? null : (value as TaskReasoningEffort))
-                  }
-                  disabled={busy}
-                >
-                  <SelectTrigger id={`${ids}-effort`} className={BARE_SELECT}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="end" className="pill-menu">
-                    <SelectItem value={DEFAULT_EFFORT}>{t("scheduledTasks.form.reasoningDefault")}</SelectItem>
-                    <SelectItem value="off" disabled={offUnavailable && effort !== "off"}>
-                      {t("thinkingLevels.off")}
-                    </SelectItem>
-                    {effort && RELATIVE_LABELS[effort] && (
-                      <SelectItem value={effort}>{t(RELATIVE_LABELS[effort])}</SelectItem>
-                    )}
-                    {isThinkingLevel(effort) && !menu.levels.includes(effort) && (
-                      <SelectItem value={effort}>
-                        {t("thinkingLevels.usesLevel", {
-                          level: thinkingLevelLabel(effort),
-                          closest: thinkingLevelLabel(closestThinkingLevel(effort, menu.levels)),
-                        })}
-                      </SelectItem>
-                    )}
-                    {menu.levels.map((choice) => (
-                      <SelectItem key={choice} value={choice}>
-                        {levelLabel(choice, connection?.modelId)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </Row>
-              <ThinkingNote
-                thinking={menu.thinking}
-                model={menu.model}
-                className="-mt-2 px-5 pb-3 text-ui-13 text-muted-foreground"
-              />
-            </div>
-          )}
+          <EffortRow id={`${ids}-effort`} model={model} value={chosenEffort} onChange={setEffort} disabled={busy} />
         </div>
         {modelMissing && (
           <p role="status" className="-mt-2 px-1 text-ui-13 text-destructive">

@@ -45,6 +45,9 @@ export function heartbeatJob(beat: ClawJobs["heartbeat"]): ClawJob | null {
     failures: 0,
     running: beat.running,
     last_run: beat.last_run,
+    model: beat.model,
+    model_problem: beat.model_problem,
+    reasoning_effort: null,
   };
 }
 

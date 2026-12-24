@@ -176,6 +176,7 @@ export function appendExternalStoredTurns(
   toThreadMessage: (record: MessageRecord) => ThreadMessage,
   idsAtRead?: ReadonlySet<string>,
   includeRoots = false,
+  followNewest = false,
 ): ExportedMessageRepository | null {
   if (exported.messages.some((item) => item.message.status?.type === "running")) {
     return null;
@@ -209,9 +210,10 @@ export function appendExternalStoredTurns(
   if (appended.length === 0) return null;
 
   // Same leaf policy as the history loader; a head on another branch stays put.
+  const newest = followNewest ? pending.filter(({ id }) => known.has(id)).at(-1)?.id : undefined;
   const leaf = resolveSavedBranchHead(
     [...storedMessages],
-    exported.headId ?? appended.at(-1)?.message.id,
+    newest ?? exported.headId ?? appended.at(-1)?.message.id,
     { explicitParents: includeRoots },
   );
   const headId = leaf && known.has(leaf) ? leaf : (exported.headId ?? null);
@@ -304,6 +306,8 @@ export function reconcileOrdinarySavedMessagesInView(
     };
     // A read begun mid-run predates its final save; the idle-gated watcher re-reads after.
     runningAtRead?: boolean;
+    /** Shows a new branch at once, where there is no switcher to reach it (the Agent). */
+    followNewest?: boolean;
   },
 ): boolean {
   if (options.runningAtRead || view.threadListItem().getState().remoteId !== threadId) {
@@ -334,6 +338,8 @@ export function reconcileOrdinarySavedMessagesInView(
             storedMessages,
             options.toThreadMessage,
             options.idsAtRead,
+            false,
+            options.followNewest,
           )
         : null;
     const topology = options.editingMessageId === null && options.topology

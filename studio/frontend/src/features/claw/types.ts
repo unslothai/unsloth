@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { TaskReasoningEffort } from "@/features/scheduled-tasks/api";
 import type { TaskSchedule } from "@/features/scheduled-tasks/schedule";
 
 export type ClawChannel = "studio" | "telegram";
@@ -116,6 +117,7 @@ export interface ClawSettings {
   enabled: boolean;
   timezone: string;
   model: string | null;
+  reasoning_effort: TaskReasoningEffort | null;
   access: "sandbox" | "full";
   telegram: {
     enabled: boolean;
@@ -130,6 +132,7 @@ export interface ClawSettings {
     every_minutes: number;
     quiet_start: string | null;
     quiet_end: string | null;
+    model: string | null;
   };
   notify: { telegram: boolean };
   approvals: {
@@ -182,6 +185,10 @@ export interface ClawJob {
   failures: number;
   running: { thread_id: string; run_id: string | null } | null;
   last_run: ClawRun | null;
+  /** Null follows the agent. */
+  model: string | null;
+  model_problem?: string | null;
+  reasoning_effort: TaskReasoningEffort | null;
 }
 
 export interface ClawJobDetail extends ClawJob {
@@ -206,6 +213,8 @@ export interface ClawJobs {
     running: ClawJob["running"];
     last_run: ClawRun | null;
     tasks: string[];
+    model: string | null;
+    model_problem?: string | null;
   };
 }
 

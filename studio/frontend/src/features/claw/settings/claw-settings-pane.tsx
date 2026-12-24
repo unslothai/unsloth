@@ -30,6 +30,7 @@ import {
   SettingsRow,
   SettingsSection,
 } from "./settings-ui";
+import { ModelSection } from "./model-section";
 import { StudioSection } from "./studio-section";
 import { TelegramSection } from "./telegram-section";
 import { type SaveState, useClawSettings } from "./use-claw-settings";
@@ -195,6 +196,7 @@ export function ClawSettingsSections({
       <SettingsSection title={t("claw.settings.approvals.custom")} anchor="custom-permissions">
         <CustomPermissionRows settings={settings} save={save} />
       </SettingsSection>
+      <ModelSection settings={settings} save={save} name={name} />
       <SettingsSection
         title={t("claw.settings.claw.label")}
         anchor="claw"

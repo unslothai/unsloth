@@ -99,6 +99,7 @@ const load = <T>(file: string, extra = {}) =>
   loadWithStubs<T>(new URL(`../src/features/scheduled-tasks/${file}`, import.meta.url), { ...stubs, ...extra });
 const { TaskDialog } = load<typeof TaskDialogModule>("task-dialog.tsx", {
   "./schedule-fields": load<object>("schedule-fields.tsx"),
+  "./effort-row": { EffortRow: none, useTaskConnection: () => undefined, useTaskEffort: (_model: unknown, effort: unknown) => effort },
 });
 
 const ARCHIVE = "scheduledTasks.form.archiveSuccessful";

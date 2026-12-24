@@ -7768,3 +7768,25 @@ def edge_chat_messages(
         for row in sorted(rows, key = lambda r: (r["created_at"], r["id"]), reverse = newest):
             found[row["thread_id"]].append(row)
     return found
+
+
+def search_project_threads_by_start(
+    project_id: str,
+    limit: int,
+    before: tuple[int, str] | None,
+    title_matches: Callable[[Any], bool],
+    content_matches: Callable[[Any], bool],
+) -> list[dict]:
+    """``list_project_threads_by_start`` for the threads whose title or a message matches."""
+    with connection() as conn:
+        conn.create_function("title_matches", 1, title_matches)
+        conn.create_function("content_matches", 1, content_matches)
+        rows = conn.execute(
+            "SELECT * FROM chat_threads t WHERE project_id = ? AND archived = 0"
+            + (" AND (created_at, id) < (?, ?)" if before else "")
+            + " AND (title_matches(title) OR EXISTS (SELECT 1 FROM chat_messages m"
+            " WHERE m.thread_id = t.id AND m.role IN ('user', 'assistant')"
+            " AND content_matches(m.content_json))) ORDER BY created_at DESC, id DESC LIMIT ?",
+            [project_id, *(before or ()), limit],
+        ).fetchall()
+        return [_chat_thread_from_row(row, include_settings = False) for row in rows]

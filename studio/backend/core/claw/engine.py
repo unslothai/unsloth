@@ -181,6 +181,7 @@ async def run_turn(
     on_event: Optional[Callable[[dict], None]] = None,
     confirmation_rule: Optional[Callable[[str, Any], Optional[bool]]] = None,
     private_attrs: Optional[dict] = None,
+    effort: Optional[str] = None,
 ) -> TurnResult:
     from fastapi import HTTPException
 
@@ -192,7 +193,12 @@ async def run_turn(
         end_in_process_request,
         unattended_activity,
     )
-    from core.scheduled_tasks.scheduler import _producer_request, _ToolSteps, produce_collected
+    from core.scheduled_tasks.scheduler import (
+        _producer_request,
+        _reasoning_fields,
+        _ToolSteps,
+        produce_collected,
+    )
     from models.inference import ChatCompletionRequest
     from state.tool_policy import confirmation_override
 
@@ -225,6 +231,7 @@ async def run_turn(
             **tool_fields,
             **fields,
             **(sampling or {}),
+            **(_reasoning_fields(effort, True) if provider is not None else {}),
             **(extra_fields or {}),
             **(
                 connection_compaction(provider, fields["external_model"])
@@ -233,6 +240,8 @@ async def run_turn(
             ),
         }
     )
+    if provider is None:
+        payload._scheduled_reasoning_effort = effort
     for name, value in (private_attrs or {}).items():
         setattr(payload, name, value)
 

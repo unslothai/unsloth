@@ -10,7 +10,7 @@ import mimetypes
 import re
 import time
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 
+from core.claw.settings import ReasoningEffort
 from core.claw.workspace import TEMPLATES as MEMORY_FILES
 
 router = APIRouter()
@@ -54,7 +55,13 @@ class TokenRequest(_Body):
     token: str = Field(max_length = 200)
 
 
+JobModel = Annotated[str, Field(max_length = 512)]
+
+
 class JobPatch(_Body):
+    # null follows the agent's model and thinking; left out, they stay as they are.
+    model: Optional[JobModel] = None
+    reasoning_effort: Optional[ReasoningEffort] = None
     deliver: Optional[Literal["on_finding", "always", "never"]] = None
     timeout_minutes: Optional[int] = Field(default = None, ge = 0, le = 120)
     schedule: Optional[str] = Field(default = None, min_length = 1, max_length = 200)
@@ -62,6 +69,8 @@ class JobPatch(_Body):
 
 
 class JobCreate(_Body):
+    model: Optional[JobModel] = None
+    reasoning_effort: Optional[ReasoningEffort] = None
     name: str = Field(min_length = 1, max_length = 100)
     schedule: str = Field(min_length = 1, max_length = 200)
     goal: str = Field(min_length = 1, max_length = 20_000)
@@ -254,6 +263,7 @@ async def claw_message(
     client_id: str = Form(..., min_length = 8, max_length = 64),
     text: str = Form(default = "", max_length = 100_000),
     files: list[UploadFile] = File(default = []),
+    replaces: Optional[str] = Form(default = None, max_length = 64),
     subject: str = Depends(owner),
 ):
     from core.claw import store, workspace
@@ -264,7 +274,8 @@ async def claw_message(
     if not service.running:
         raise HTTPException(status_code = 409, detail = "The agent is stopped. Start it first.")
     stripped = text.strip()
-    if stripped.startswith("/") and not files:
+    original = await asyncio.to_thread(_last_question, service, replaces) if replaces else None
+    if stripped.startswith("/") and not files and original is None:
         return await _command(service, stripped, client_id)
     if not stripped and not files:
         raise HTTPException(status_code = 400, detail = "Write a message or attach a file.")
@@ -278,7 +289,7 @@ async def claw_message(
             status_code = 202,
             media_type = "application/json",
         )
-    saved = []
+    saved = list(original["files"]) if original else []
     day = time.strftime("%Y-%m-%d")
     for upload in files:
         data = await upload.read(MAX_FILE_BYTES + 1)
@@ -290,7 +301,14 @@ async def claw_message(
         relative = await asyncio.to_thread(workspace.write_new_file, f"inbox/{day}/{name}", data)
         saved.append(await asyncio.to_thread(describe_file, relative, data, upload.content_type))
     row = await service.receive(
-        Inbound(channel = "studio", key = key, text = text, files = saved, sent_at = store.now_ms())
+        Inbound(
+            channel = "studio",
+            key = key,
+            text = text,
+            files = saved,
+            sent_at = store.now_ms(),
+            reply_to = {"replaces": replaces} if original else None,
+        )
     )
     if row is None:
         row = await asyncio.to_thread(store.inbound_by_key, key)
@@ -303,6 +321,44 @@ async def claw_message(
         status_code = 202,
         media_type = "application/json",
     )
+
+
+def _last_question(service, message_id: Optional[str] = None) -> dict:
+    """A message of the owner in the current conversation, once nothing is being answered."""
+    from core.claw import store
+    from core.claw.conversation import THREAD_STATE_KEY
+    from storage import studio_db
+
+    thread_id = store.get_state(THREAD_STATE_KEY)
+    if service.lane.turn_active or store.thread_busy(thread_id, service.telegram_binding()):
+        raise HTTPException(status_code = 409, detail = "Wait for the current reply, or stop it first.")
+    messages = studio_db.list_chat_messages(thread_id) if thread_id else []
+    for message in reversed(messages):
+        claw = (message.get("metadata") or {}).get("claw") or {}
+        if message.get("role") == "user" and claw.get("inboundId"):
+            if message_id in (None, message["id"]):
+                return {"id": message["id"], "files": claw.get("files") or []}
+    raise HTTPException(status_code = 404, detail = "This message is not in the current conversation.")
+
+
+@router.post("/again")
+async def claw_answer_again(
+    request: Request,
+    message_id: Optional[str] = Query(default = None, max_length = 64),
+    subject: str = Depends(owner),
+):
+    """Answer the last message once more; the earlier reply stays as another version."""
+    from core.claw import store
+
+    service = _service(request)
+    if not service.running:
+        raise HTTPException(status_code = 409, detail = "The agent is stopped. Start it first.")
+    question = await asyncio.to_thread(_last_question, service, message_id)
+    if not await asyncio.to_thread(store.requeue_answered, question["id"]):
+        raise HTTPException(status_code = 409, detail = "This message can't be answered again.")
+    service.lane.wake.set()
+    service.emit_queue()
+    return {"inbound_id": question["id"]}
 
 
 async def _command(service, text: str, client_id: str) -> dict:
@@ -429,6 +485,7 @@ def _conversation_view(thread: dict, current: Optional[str]) -> dict:
 async def claw_conversations(
     limit: int = Query(default = 20, ge = 1, le = 200),
     cursor: Optional[str] = Query(default = None, max_length = 200),
+    query: Optional[str] = Query(default = None, max_length = 200),
     subject: str = Depends(owner),
 ):
     before = None
@@ -439,16 +496,18 @@ async def claw_conversations(
         before = (int(created), thread_id)
 
     def listing() -> dict:
-        from core.claw import progress, store, workspace
+        from core.claw import progress, store, titles, workspace
         from storage import studio_db
 
         current = store.get_state("thread_id")
         project_id = store.get_state(workspace.PROJECT_STATE_KEY)
-        threads = (
-            studio_db.list_project_threads_by_start(project_id, limit + 1, before)
-            if project_id
-            else []
-        )
+        threads = []
+        if project_id and query and query.strip():
+            threads = studio_db.search_project_threads_by_start(
+                project_id, limit + 1, before, *titles.matchers(query)
+            )
+        elif project_id:
+            threads = studio_db.list_project_threads_by_start(project_id, limit + 1, before)
         items = progress.views(threads[:limit], current)
         next_cursor = None
         if len(threads) > limit:
@@ -756,6 +815,7 @@ async def claw_jobs(request: Request, subject: str = Depends(owner)):
 def _jobs_view(service, slug: Optional[str] = None) -> dict:
     from core.claw import config as claw_config
     from core.claw import jobs, store, workspace
+    from core.claw.models import model_problem
     from core.claw.schedule_text import describe_schedule
 
     items = []
@@ -784,6 +844,9 @@ def _jobs_view(service, slug: Optional[str] = None) -> dict:
             "failures": job["consecutiveFailures"],
             "running": {"thread_id": live[0], "run_id": live[1]} if live else None,
             "last_run": _run_view(recent) if recent else None,
+            "model": runner.own_model(job) if job["kind"] == "job" else None,
+            "model_problem": model_problem(runner.own_model(job)),
+            "reasoning_effort": job["reasoningEffort"],
         }
         if job["slug"] == jobs.HEARTBEAT_SLUG and job["kind"] == "heartbeat":
             heartbeat = view
@@ -806,6 +869,8 @@ def _jobs_view(service, slug: Optional[str] = None) -> dict:
             "running": heartbeat["running"] if heartbeat else None,
             "last_run": heartbeat["last_run"] if heartbeat else None,
             "tasks": tasks,
+            "model": beat.get("model"),
+            "model_problem": model_problem(beat.get("model")),
         },
     }
 
@@ -888,6 +953,8 @@ async def claw_job_create(
                 payload.deliver,
                 _time_zone(service),
                 timeout_s = int((config.get("jobs") or {}).get("default_timeout_s") or 0),
+                model = (payload.model or "").strip() or None,
+                reasoning_effort = payload.reasoning_effort,
             )
         except jobs.JobError as exc:
             raise HTTPException(status_code = 409, detail = str(exc)) from None
@@ -985,6 +1052,10 @@ async def claw_job_patch(
         fields["deliver"] = payload.deliver
     if payload.timeout_minutes is not None:
         fields["timeoutS"] = payload.timeout_minutes * 60
+    if "model" in payload.model_fields_set:
+        fields["model"] = (payload.model or "").strip() or None
+    if "reasoning_effort" in payload.model_fields_set:
+        fields["reasoningEffort"] = payload.reasoning_effort
     service = _service(request)
     text = {
         key: value

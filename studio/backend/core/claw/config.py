@@ -23,6 +23,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "enabled": False,
     "timezone": "UTC",
     "model": None,
+    "reasoning_effort": None,
     "access": "sandbox",
     "telegram": {
         "enabled": True,
@@ -33,7 +34,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "chat": {"max_tool_calls": 9999},
     "jobs": {"max_parallel": 2, "default_timeout_s": 3600},
-    "heartbeat": {"enabled": False, "every_minutes": 30, "quiet_start": None, "quiet_end": None},
+    "heartbeat": {
+        "enabled": False,
+        "every_minutes": 30,
+        "quiet_start": None,
+        "quiet_end": None,
+        "model": None,
+    },
     "notify": {"telegram": True},
     "approvals": {"mode": "risky", "jobs": "ask", "heartbeat": "deny", "timeout_minutes": 30},
     "mcp": {"chat": [], "jobs": [], "trusted": []},

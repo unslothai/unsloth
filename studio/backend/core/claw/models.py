@@ -19,6 +19,8 @@ if TYPE_CHECKING:
 logger = get_logger(__name__)
 
 MODEL_WAIT_S = 30 * 60
+# A scheduled run whose own model may load only once nobody uses the current one.
+WAITING = "model_waiting"
 MAX_LOAD_FAILURES = 2
 _WORTH_WAITING = re.compile(
     r"busy|training|in use|another account|active generation|in progress|already loading",
@@ -47,10 +49,11 @@ class ModelKeeper:
         from core.scheduled_tasks.scheduler import in_process_request
         return in_process_request(self.claw.app, path, self.claw.timezone)
 
-    async def model_state(self) -> dict:
+    async def model_state(self, model: Optional[str] = None) -> dict:
+        """Of the agent's model, or of a job's own local one."""
         from routes.inference import inference_status
 
-        configured = self.claw.config.get("model")
+        configured = model or self.claw.config.get("model")
         if configured and is_connection(configured):
             problem = await asyncio.to_thread(connection_problem, configured)
             return {
@@ -66,7 +69,7 @@ class ModelKeeper:
                 inference_status(
                     current_subject = self.claw.owner_subject,
                     via_api_key = False,
-                    model = self.turn_model(),
+                    model = model or self.turn_model(),
                 )
             )
             data = status.model_dump() if hasattr(status, "model_dump") else dict(status)
@@ -90,9 +93,7 @@ class ModelKeeper:
             "vision": bool(data.get("is_vision")),
         }
 
-    def turn_model(self, job_model: Optional[str] = None) -> Optional[str]:
-        if is_connection(job_model):
-            return job_model
+    def turn_model(self) -> Optional[str]:
         configured = self.claw.config.get("model")
         if not configured or is_connection(configured):
             return configured or None
@@ -440,6 +441,7 @@ class ModelKeeper:
         self,
         model: str,
         cancel: Optional[threading.Event] = None,
+        attended: bool = True,
     ) -> tuple[Optional[bool], str]:
         """None instead of False: refused only because replies are running, so it can load later."""
         from fastapi import HTTPException
@@ -467,7 +469,7 @@ class ModelKeeper:
                 await _with_saved_settings(LoadRequest.model_validate(body)),
                 self.internal_request("/api/inference/load"),
                 self.claw.owner_subject,
-                user_initiated = True,
+                user_initiated = attended,
                 impl_kwargs = {"load_cancel_event": cancel} if cancel else None,
             )
         except GpuBusyForAnotherAccountError:
@@ -480,11 +482,52 @@ class ModelKeeper:
             return False, str(exc)[:400]
         return True, ""
 
+    async def borrow(self, job: dict, model: str, unattended: bool) -> Any:
+        """Load a job's own model. The swap says what to put back afterwards."""
+        from core.inference.llama_keepwarm import unattended_activity
+        from core.scheduled_tasks.scheduler import RunFailed, _plan_swap
+
+        task = {
+            "ownerSubject": self.claw.owner_subject,
+            "timezone": job["timezone"],
+            "id": f"claw:{job['id']}",
+        }
+        try:
+            swap = await _plan_swap(task, model, unattended, None)
+        except RunFailed:
+            raise TurnFailed(
+                WAITING, f"{model_label(model)} loads when nobody is using the current model."
+            ) from None
+        with unattended_activity():
+            ok, detail = await self.load_model(model, attended = False)
+        if ok:
+            return swap
+        if ok is None:
+            raise TurnFailed(WAITING if unattended else "busy", _reason(detail))
+        raise TurnFailed(
+            "model_failed",
+            f"{model_label(model)} could not load: {_reason(detail)}. Choose another model",
+        )
+
+    async def give_back(self, swap: Any) -> bool:
+        """False while the model is still in use, so it is tried again later."""
+        from core.inference.llama_keepwarm import attended_stamp, idle_for
+        from core.scheduled_tasks.scheduler import _model_is_loaded, _restore_after_swap
+
+        if attended_stamp() != swap.attended:
+            return True
+        if not idle_for(0):
+            return False
+        if await asyncio.to_thread(_model_is_loaded, swap.model):
+            await _restore_after_swap(swap, self.claw.app)
+        return True
+
     async def switch(self, arg: str, reply) -> None:
         state = await self.model_state()
         if not arg:
             await reply(
-                f"Model: {model_name(state['model']) if state.get('model') else 'none loaded'}"
+                state.get("problem")
+                or f"Model: {model_name(state['model']) if state.get('model') else 'none loaded'}"
                 + (" (loading)" if state.get("loading") else "")
             )
             return
@@ -500,7 +543,13 @@ class ModelKeeper:
             self.claw.emit("settings")
             await reply(f"Using {model_name(connected)} now.")
             return
-        previous = state.get("model")
+        previous = model_name(state["model"]) if state.get("model") else "no model"
+        # A name without an owner is no repo to look up: say so instead of asking Hugging Face for it.
+        if "/" not in arg and not await asyncio.to_thread(find_model, arg):
+            close = await asyncio.to_thread(_close_names, arg)
+            hint = f" Did you mean {' or '.join(close)}?" if close else " Use its full name."
+            await reply(f"No model named '{arg}' is downloaded or connected.{hint}")
+            return
         await reply(f"Loading {arg}. This can take a few minutes.")
         ok, detail = await self.load_model(arg)
         if ok:
@@ -509,7 +558,11 @@ class ModelKeeper:
             await reply(f"Loaded {arg}.")
             self.claw.emit("status", f"Model switched to {arg}.")
         else:
-            await reply(f"Could not load {arg}: {detail}\nStill using {previous or 'no model'}.")
+            if re.search(r"RepositoryNotFound|Repository Not Found", detail or ""):
+                told = f"{arg} isn't on Hugging Face, or it is private."
+            else:
+                told = f"Could not load {arg}: {_reason(detail)}."
+            await reply(f"{told} Still using {previous}.")
             self.claw.emit("error", f"Model switch to {arg} failed: {detail}")
 
 
@@ -612,6 +665,58 @@ def find_connection(name: str) -> Optional[str]:
         if model.lower() == wanted
     ]
     return found[0] if len(found) == 1 else None
+
+
+def find_model(name: str) -> Optional[str]:
+    """What a job may run on: a connected model by name, or one that is loaded or downloaded."""
+    from core.inference.local_model_resolver import resolve_local_gguf
+    from core.scheduled_tasks.scheduler import _model_is_loaded
+
+    if is_connection(name):
+        return None if connection_problem(name) else name
+    connected = find_connection(name)
+    if connected:
+        return connected
+    return name if _model_is_loaded(name) or resolve_local_gguf(name) else None
+
+
+def model_problem(model: Optional[str]) -> Optional[str]:
+    """Why a saved choice cannot run any more: its connection is gone or off, or its files are."""
+    import os
+
+    from core.inference import local_model_resolver as local
+    from core.scheduled_tasks.scheduler import _PATH_WITH_QUANT, _model_is_loaded
+
+    if not model:
+        return None
+    if is_connection(model):
+        return connection_problem(model)
+    path = _PATH_WITH_QUANT.match(model)
+    if os.path.isabs(model):
+        found = os.path.exists(model) or bool(path and os.path.exists(path.group(1)))
+    elif "/" not in model:
+        # The short name of a model that was loaded; only a repo or a path can be looked up.
+        return None
+    else:
+        found = _model_is_loaded(model) or bool(local.resolve_local_gguf_for_switch(model))
+        # Nothing scanned yet proves nothing.
+        found = found or local._snapshot()[0] <= 0
+    return None if found else f"{model_label(model)} is not on this computer any more"
+
+
+def _close_names(name: str) -> list[str]:
+    from core.inference.local_model_resolver import _snapshot
+    from storage import providers_db
+
+    wanted = name.strip().lower()
+    connected = [
+        model
+        for row in providers_db.list_providers()
+        if row.get("is_enabled")
+        for model in row.get("models") or []
+    ]
+    names = [*connected, *(key for key in _snapshot()[1] if key.count("/") == 1)]
+    return sorted({item for item in names if wanted in item.lower()}, key = len)[:3]
 
 
 def model_name(model: str) -> str:

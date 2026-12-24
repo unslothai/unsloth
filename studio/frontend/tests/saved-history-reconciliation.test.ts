@@ -506,6 +506,18 @@ test("a running view is left alone", () => {
   );
 });
 
+test("the Agent moves to a new branch, as it has no switcher", () => {
+  const next = appendExternalStoredTurns(
+    openView() as never,
+    [stored("u1", "user", null, 1), stored("a1", "assistant", "u1", 2), stored("u1b", "user", null, 3), stored("a1b", "assistant", "u1b", 4)],
+    toRuntime,
+    undefined,
+    false,
+    true,
+  );
+  assert.equal(next?.headId, "a1b");
+});
+
 test("a turn on another branch is added without moving the head", () => {
   const next = appendExternalStoredTurns(
     openView() as never,

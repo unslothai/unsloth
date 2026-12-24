@@ -447,6 +447,7 @@ class ChatLane:
                 **({"studio_tool_history": True} if prompt.has_tool_history(messages) else {}),
             },
             claw_context = context,
+            effort = claw.config.get("reasoning_effort"),
             on_text = self.live_text,
             on_event = claw.turn_events(
                 self.mirror, "chat", thread_id, self.origins, queued, context

@@ -10,6 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from core.claw.config import _merge
 
 
+ReasoningEffort = Literal[
+    "off", "lowest", "highest", "minimal", "low", "medium", "high", "xhigh", "max"
+]
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
@@ -36,6 +41,8 @@ class HeartbeatSettings(_Strict):
     every_minutes: int = Field(default = 30, ge = 5, le = 1440)
     quiet_start: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
     quiet_end: Optional[str] = Field(default = None, pattern = r"^([01]\d|2[0-3]):[0-5]\d$")
+    # None is the agent's own model.
+    model: Optional[str] = Field(default = None, max_length = 512)
 
 
 class NotifySettings(_Strict):
@@ -85,6 +92,7 @@ class ClawSettings(_Strict):
     enabled: bool = False
     timezone: str = "UTC"
     model: Optional[str] = Field(default = None, max_length = 512)
+    reasoning_effort: Optional[ReasoningEffort] = None
     access: Literal["sandbox", "full"] = "sandbox"
     telegram: TelegramSettings = Field(default_factory = TelegramSettings)
     chat: ChatSettings = Field(default_factory = ChatSettings)

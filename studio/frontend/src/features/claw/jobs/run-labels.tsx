@@ -70,6 +70,7 @@ export function outcomeLabel(
   if (run.status === "running") return t("claw.jobs.outcome.running");
   if (run.status === "stopped") return t("claw.jobs.outcome.stopped");
   if (run.status === "queued") {
+    if (run.error_code === "model_waiting" && run.retry_at) return t("claw.jobs.outcome.waiting");
     return run.retry_at
       ? t("claw.jobs.outcome.retrying", { when: when(run.retry_at) })
       : t("claw.jobs.outcome.queued");
