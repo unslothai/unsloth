@@ -1908,8 +1908,6 @@ def _copy_ahead(
     if want is None or config.get("_own_refused") or config.get("resident"):
         return  # resident: also while the card is held
     ahead = config.get("_own_ahead")
-    if ahead is not None and ahead["whole"]:
-        return
     if ahead is None:
         index = _card_index(want.get("device"), want.get("uuid"))
         card = f"cuda:{index}"
@@ -1948,14 +1946,19 @@ def _copy_ahead(
         with _file_reads(model, True):
             for tensor in _onload_host_tensors(model):
                 data = tensor.data
+                size = data.numel() * data.element_size()
                 hit = ready.get(id(tensor))
                 if hit is not None and hit[0] == data.data_ptr():
                     continue
                 if paused is not None and paused():
                     return
+                if hit is not None:
+                    # An encode in between gave the host tensor a new home: never both copies on the card.
+                    del ready[id(tensor)]
+                    hit = None
+                    ahead["bytes"] -= size
                 ready[id(tensor)] = (data.data_ptr(), copier._copy(id(tensor), data))
-                if hit is None:
-                    ahead["bytes"] += data.numel() * data.element_size()
+                ahead["bytes"] += size
                 if ahead["bytes"] >> 19 >= ahead["need"]:
                     _own_card_state(config, 1)
         ahead["whole"] = True

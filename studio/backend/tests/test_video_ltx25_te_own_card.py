@@ -8,6 +8,7 @@ first. CPU."""
 from __future__ import annotations
 
 import dataclasses
+import weakref
 from types import SimpleNamespace
 
 import pytest
@@ -285,6 +286,20 @@ def test_a_prompt_during_the_move_waits_only_for_the_smaller_half(cards, there, 
     assert config["_own_state"].value == (device == "cuda:1")
     assert _run(config, model, WANT, moved = False) == device and cards.copies == copies
     assert _run(config, model, WANT) == "cuda:1" and cards.copies == 10  # no tensor twice
+
+
+def test_a_host_tensor_that_moved_since_is_copied_again_not_held_twice(cards, monkeypatch):
+    model, config = _Deep(), _config()
+    worker._move_while_idle(config, model, WANT, _Queue())
+    assert config["_own_ahead"]["whole"] and cards.copies == 10
+    weight, copy, alive = model.layers[3].weight, worker._to_device, []
+    first = weakref.ref(config["_own_ahead"]["ready"][id(weight)][1])
+    monkeypatch.setattr(
+        worker, "_to_device", lambda t, d: alive.append(first() is not None) or copy(t, d)
+    )
+    old, weight.data = weight.data, weight.data.clone()  # an owned or page-locked host copy
+    assert _run(config, model, WANT, moved = False) == "cuda:1"
+    assert alive == [False] and cards.copies == 11 and old is not weight.data
 
 
 def test_a_stop_while_a_prompt_waits_keeps_what_is_there(cards, monkeypatch):
