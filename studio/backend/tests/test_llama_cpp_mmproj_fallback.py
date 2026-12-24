@@ -47,6 +47,10 @@ _OOM_OUT = (
     "device 0: cudaMalloc failed: out of memory"
 )
 _BAD_ARCH_OUT = "llama_model_load: error loading model: unknown model architecture: 'qwen_image'"
+_BAD_PRETOKENIZER_OUT = (
+    "llama_model_load: error loading model: error loading model vocabulary: "
+    "unknown pre-tokenizer type: 'qwen4'"
+)
 _PORT_OUT = "srv start: failed to bind: address already in use"
 _MISSING_OUT = "error: failed to open GGUF file: no such file or directory"
 _HEALTHY_VISION_OUT = (
@@ -93,9 +97,7 @@ class TestProjectorIncompatibilityDetector:
 
 
 class TestSignalCrashDetector:
-    """_is_signal_crash flags a hard fault (SIGSEGV/SIGABRT/SIGILL/SIGFPE/SIGBUS
-    or a Windows 0xC0000000+ fault); not a clean exit, hung (None), or an
-    external kill (SIGKILL/SIGTERM/SIGINT) that an OOM/unload would cause."""
+    """Only hard faults count; clean exits, hangs (None) and SIGKILL/SIGTERM/SIGINT are not crashes."""
 
     @pytest.mark.parametrize("rc", [-11, -6, -4, -7, -8, 0xC0000005, 0xC000001D])
     def test_program_faults_are_hard_crashes(self, rc):
@@ -508,15 +510,15 @@ class TestDropEnvQuantizedVCache:
 
 
 class TestNonProjectorDiagnostic:
-    """_output_has_nonprojector_diagnostic gates the signal-only text-only retry:
-    a hard crash that already names OOM / a bad arch / a TP limit must surface
-    that error, not be silently downgraded to a non-vision session."""
+    """A hard crash naming OOM, a bad arch or a TP limit must surface that error, not a text-only retry."""
 
     @pytest.mark.parametrize(
         "out",
         [
             _OOM_OUT,
             _BAD_ARCH_OUT,
+            _BAD_PRETOKENIZER_OUT,
+            "error loading model vocabulary: unknown tokenizer: 'mmbert'",
             "ggml_backend_cuda_buffer_type_alloc: failed to allocate buffer",
             "split_mode_tensor not implemented for this architecture",
         ],
@@ -572,6 +574,11 @@ class TestRetryContract:
 
     def test_signal_crash_with_bad_arch_does_not_drop_vision(self):
         should_retry = _detect(_BAD_ARCH_OUT) or (_signal_crash(-6) and not _nonproj(_BAD_ARCH_OUT))
+        assert should_retry is False
+
+    def test_signal_crash_with_an_unknown_pre_tokenizer_does_not_drop_vision(self):
+        out = _BAD_PRETOKENIZER_OUT
+        should_retry = _detect(out) or (_signal_crash(-6) and not _nonproj(out))
         assert should_retry is False
 
     def test_clean_nonzero_exit_with_mmproj_does_not_retry(self):

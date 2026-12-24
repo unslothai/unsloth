@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { shouldUseCustomWindowTitlebar } from "@/components/tauri/window-titlebar";
 import { ATTACHMENT_PAGE_SCALES } from "@/components/assistant-ui/attachment-viewer-meta";
 import { ScaleMenu } from "@/components/media-viewer";
 import {
@@ -13,10 +14,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   ContextMenu,
   ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuShortcut,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
@@ -41,6 +44,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   ATTACHMENT_KIND_ICONS,
   ATTACHMENT_KIND_ICON_CLASS,
@@ -48,6 +52,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { startLibraryChat } from "@/features/library";
+import { libraryFileType } from "@/features/library/file-name";
 import {
   useSettingsDialogStore,
   useShortcut,
@@ -55,21 +60,29 @@ import {
 } from "@/features/settings";
 import { FIND_SKIP_ATTRIBUTE, requestFind } from "@/features/find-in-page";
 import { registerZoomScope } from "@/features/interface-zoom";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { asPng, copyToClipboard, copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { openExternalLink } from "@/lib/open-link";
+import {
+  LineWrapDisableIcon,
+  LineWrapIcon,
+  Settings01Icon,
+  SiteInfoIcon,
+  TrashIcon,
+} from "@/lib/hugeicons-derived";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import { SquareDashedMousePointerIcon } from "@/lib/annotate-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
+  CodeXmlIcon,
+  GitCompareIcon,
   Refresh01Icon,
   Search01Icon,
-  Settings02Icon,
-  Delete02Icon,
   ArrowUpRight01Icon,
   BubbleChatAddIcon,
   Cancel01Icon,
@@ -80,12 +93,17 @@ import {
   InternetIcon,
   MinusSignIcon,
   MoreHorizontalIcon,
+  LayoutAlignLeftIcon,
+  LayoutAlignRightIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  PictureInPictureOnIcon,
   PlusSignIcon,
   SmartPhone01Icon,
-  SourceCodeIcon,
   StarIcon,
+  TextAlignLeft01Icon,
   Tablet01Icon,
-  TextWrapIcon,
+  ThreeDViewIcon,
   UndoIcon,
   ViewIcon,
   VolumeMute02Icon,
@@ -93,29 +111,29 @@ import {
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import {
-  ArrowLeft,
-  ArrowRight,
-  ShieldCheck,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   type PointerEvent as ReactPointerEvent,
   type ReactElement,
   type ReactNode,
   type RefObject,
+  createContext,
   memo,
+  useContext,
   useEffect,
+  useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { fileNameFromUrl, hostOf, isLoopbackUrl, resolveAddress } from "./address";
+import { displayAddress, fileNameFromUrl, hostOf, isLoopbackUrl, isPrivateLanUrl, resolveAddress } from "./address";
 import { OtherSurfaceError, canPrintFrames, printPage, screenshotPage } from "./capture";
 import { canScreenshot } from "./screenshot-support";
 import { stageEditsPrompt } from "./stage-edits";
 import { revealLabelKey } from "./download-format";
 import { isDangerousDownload } from "./download-safety";
-import { type BrowserDownload, saveBrowserDownload, saveNeedsClick } from "./downloads";
+import { type BrowserDownload, saveBrowserDownload, saveNeedsClick, savePage } from "./downloads";
 import {
   type OpenWithApp,
   localCopyPath,
@@ -128,12 +146,18 @@ import { DownloadsButton } from "./downloads-button";
 import { BROWSER_FIND_TARGET, registerBrowserFind } from "./find";
 import { ClearBrowsingDataDialog } from "./clear-data-dialog";
 import { SiteFavicon } from "./site-favicon";
+import { useBrowserHistoryStore } from "./history-store";
 import { AnnotateLayer, WebAnnotateLayer } from "./annotate-layer";
+import { markCount, useAnnotateMarks } from "./annotate-marks";
+import { type AddressSuggestion, addressSuggestions, splitMatches, untypedSuggestions } from "./address-suggestions";
 import { BookmarkStar, BookmarksBar } from "./bookmarks";
-import { useBookmarkFor } from "./bookmarks-store";
+import { useBookmarkFor, useBrowserBookmarksStore } from "./bookmarks-store";
 import { browserTabType, fileBarKind, mediaKind } from "./file-kind";
 import { canCopyVideoFrame, copyVideoFrame, tabVideo } from "./video-registry";
 import { CONTEXT_MENU } from "./link-context-menu";
+import { SurfaceContextItem } from "./surface-tab";
+import { FLOATING_SCALE_VAR } from "./floating-events";
+import { announceGrab, lastPressDragged, nudgeFloating, startFloatingGesture } from "./floating-preview";
 import { CONTEXT_TAB_MENU, TabMenuItems, focusRenameField, renameTabTo, setTabMuted } from "./tab-menu";
 import {
   CertificateIcon,
@@ -142,6 +166,7 @@ import {
   PadlockIcon,
   PadlockOpenIcon,
 } from "./icons";
+import { isEditorPreviewTab } from "./editor-preview-tab";
 import {
   hasNativeView,
   nativeAction,
@@ -150,7 +175,7 @@ import {
   startNativeViews,
   useNativeBrowser,
 } from "./native-view";
-import { grantLocalOrigin, localOriginGranted } from "./native-support";
+import { grantLocalOrigin, localOriginGranted, reopenClosedTab } from "./native-support";
 import { type BookmarksToolbarMode, useBrowserPrefsStore } from "./prefs-store";
 import {
   type BrowserEntry,
@@ -158,16 +183,20 @@ import {
   DEFAULT_FILE_VIEW,
   MAX_TAB_TITLE_CHARS,
   type DeviceMode,
+  type FileViewMode,
   type FileViewState,
   browserFile,
   cachedPage,
   chatTabs,
   currentEntry,
+  isWebStart,
   entryKey,
   pageDownload,
   useBrowserStore,
 } from "./store";
-import { sendFrameCommand, useFrameAvailable } from "./page-frame";
+import { requestFrameSnapshot, sendFrameCommand, useFrameAvailable } from "./page-frame";
+import { type SurfaceId, useSurfaceViews } from "./surfaces";
+import { NewTabSearchContext } from "./new-tab-search";
 import { TabView } from "./tab-view";
 import { ZOOM_STEPS, canZoom, homeZoom, stepZoom, zoomTab } from "./zoom";
 import { useShallow } from "zustand/shallow";
@@ -178,28 +207,6 @@ function tabAddress(tab: BrowserTab | undefined): string {
   if (entry.kind === "web") return tab.displayUrl ?? entry.url;
   if (entry.kind === "file") return entry.name;
   return "";
-}
-
-// Bidi controls can reverse the text after them, making one site's path read like another's.
-const BIDI_CONTROLS = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-
-/** Display address: no scheme/trailing slash, site+path unless full; punycode host, no credentials. */
-export function displayAddress(address: string, full: boolean): string {
-  if (!/^https?:\/\//i.test(address)) return address;
-  let shown: string;
-  try {
-    const url = new URL(address);
-    shown = url.host + url.pathname + (full ? url.search + url.hash : "");
-  } catch {
-    shown = address.replace(/^https?:\/\//i, "");
-  }
-  shown = shown.replace(/\/$/, "");
-  try {
-    shown = decodeURI(shown);
-  } catch {
-    // Show it encoded.
-  }
-  return shown.replace(BIDI_CONTROLS, "");
 }
 
 /** "invoice_INV-6-1.pdf" -> "Invoice Inv 6 1", as the file button shows it. */
@@ -233,14 +240,15 @@ const TOOLBAR_BUTTON =
 
 /** IconButton's own look, for toolbar buttons rendered elsewhere (DownloadsButton). */
 const TOOLBAR_ICON_BUTTON =
-  "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground";
+  "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-muted-foreground";
 const NAV_BUTTON =
-  "size-8 rounded-[10px] text-foreground disabled:hover:text-foreground disabled:opacity-30";
-const NAV_ICON = "size-4.5";
-const ANNOTATE_BUTTON = "size-8 shrink-0 rounded-[10px] p-0 text-foreground";
+  "size-7 rounded-full text-foreground disabled:hover:text-foreground disabled:opacity-30";
+const NAV_ICON = "size-4";
+const ANNOTATE_BUTTON = "size-7 shrink-0 rounded-full p-0 text-foreground";
 // Half a pixel right and down: the frame's whole top-left corner and the pointer aimed back at it
 // read as up and left of centre, though the strokes are centred.
-const ANNOTATE_GLYPH = "size-4.5 translate-x-[0.5px] translate-y-[0.5px]";
+// Under the row's 16px: its dashed square fills the box, so at full size it reads larger.
+const ANNOTATE_GLYPH = "size-[calc(var(--spacing)*3.84)] translate-x-[0.5px] translate-y-[0.5px]";
 const NAV_STROKE = 2;
 const URLBAR =
   "bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] focus-within:bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)]";
@@ -253,6 +261,8 @@ type ButtonProps = {
   disabled?: boolean;
   className?: string;
   children?: ReactNode;
+  tooltip?: boolean;
+  pressed?: boolean;
 };
 
 function IconButton({
@@ -263,38 +273,43 @@ function IconButton({
   disabled,
   className,
   children,
+  tooltip = true,
+  pressed,
 }: ButtonProps) {
+  const button = (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      disabled={disabled}
+      className={cn(
+        TOOLBAR_ICON_BUTTON,
+        className,
+      )}
+    >
+      {icon ? (
+        <HugeiconsIcon
+          icon={icon}
+          strokeWidth={1.75}
+          className="size-4.5"
+        />
+      ) : (
+        children
+      )}
+    </button>
+  );
+  if (!tooltip) return button;
   return (
     <Tooltip>
-      <TooltipTrigger asChild={true}>
-        <button
-          type="button"
-          aria-label={label}
-          onClick={onClick}
-          disabled={disabled}
-          className={cn(
-            TOOLBAR_ICON_BUTTON,
-            className,
-          )}
-        >
-          {icon ? (
-            <HugeiconsIcon
-              icon={icon}
-              strokeWidth={1.75}
-              className="size-4.5"
-            />
-          ) : (
-            children
-          )}
-        </button>
-      </TooltipTrigger>
+      <TooltipTrigger asChild={true}>{button}</TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
         {shortcut ? (
           <span className="flex items-center gap-1.5">
             {label}
-            <kbd className="rounded-full bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] px-1 py-px text-ui-10 font-medium leading-none dark:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))]">
+            <ShortcutKbd>
               {shortcut}
-            </kbd>
+            </ShortcutKbd>
           </span>
         ) : (
           label
@@ -310,7 +325,7 @@ function CircleButton(props: ButtonProps) {
       {...props}
       className={cn(
         PILL,
-        "size-8",
+        "size-8 rounded-full",
         props.className,
       )}
     />
@@ -322,22 +337,25 @@ const DOCUMENT_KINDS = new Set(["pdf", "word", "spreadsheet", "presentation"]);
 function KindIcon({
   name,
   contentType,
+  pasted = false,
   className,
   mono = false,
 }: {
   name: string;
   contentType?: string;
+  pasted?: boolean;
   className?: string;
   mono?: boolean;
 }) {
   const kind = attachmentFileKind(name, contentType);
   return (
     <HugeiconsIcon
-      icon={ATTACHMENT_KIND_ICONS[kind]}
+      icon={pasted ? TextAlignLeft01Icon : ATTACHMENT_KIND_ICONS[kind]}
       strokeWidth={1.75}
       className={cn(
         "size-4 shrink-0",
-        !mono && ATTACHMENT_KIND_ICON_CLASS[kind],
+        pasted && !mono && "text-muted-foreground",
+        !mono && !pasted && ATTACHMENT_KIND_ICON_CLASS[kind],
         className,
       )}
     />
@@ -348,6 +366,7 @@ const INTERNAL_PAGE_ICONS = {
   history: Clock01Icon,
   downloads: Download01Icon,
   bookmarks: StarIcon,
+  editor: ThreeDViewIcon,
 } as const;
 
 function TabIcon({ tab }: { tab: BrowserTab }) {
@@ -355,7 +374,8 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
   const entry = currentEntry(tab);
   if (tab.loading) return <Spinner className="size-4 shrink-0" />;
   if (entry.kind === "file")
-    return <KindIcon name={entry.name} contentType={entry.contentType} />;
+    return <KindIcon name={entry.name} contentType={entry.contentType} pasted={Boolean(entry.pasteTitle)} />;
+  if (entry.kind === "surface") return <SurfaceTabIcon surface={entry.surface} />;
   if (entry.kind === "internal") {
     const icon = INTERNAL_PAGE_ICONS[entry.page];
     return (
@@ -392,15 +412,52 @@ function TabIcon({ tab }: { tab: BrowserTab }) {
   );
 }
 
+function SurfaceTabIcon({ surface }: { surface: SurfaceId }) {
+  const icon = useSurfaceViews((state) => state.views[surface]?.icon);
+  return <HugeiconsIcon icon={icon ?? InternetIcon} strokeWidth={1.75} className="mx-px size-3.5 shrink-0" />;
+}
+
 function useTabTitle() {
   const t = useT();
+  const views = useSurfaceViews((state) => state.views);
   return (tab: BrowserTab, entry: BrowserEntry) => {
     if (tab.customTitle) return tab.customTitle;
     if (tab.title) return tab.title;
     if (entry.kind === "newtab") return t("browser.newTab");
     if (entry.kind === "internal") return t(`browser.pages.${entry.page}`);
+    if (entry.kind === "surface") return t(views[entry.surface]?.title ?? "browser.newTab");
     return entry.kind === "web" ? hostOf(entry.url) : entry.name;
   };
+}
+
+function NewTabContextMenu({ children }: { children: ReactNode }) {
+  const t = useT();
+  const newTabShortcut = useShortcutLabel("newBrowserTab");
+  const reopenShortcut = useShortcutLabel("reopenBrowserTab");
+  const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger className="contents">{children}</ContextMenuTrigger>
+      <ContextMenuContent className="unsloth-plus-menu sidebar-row-menu sidebar-menu w-52" data-new-tab-menu="" data-pill-menu="">
+        <SurfaceContextItem id="side" />
+        <ContextMenuItem onSelect={() => useBrowserStore.getState().newTab()}>
+          <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />
+          {t("browser.title")}
+          {newTabShortcut ? <ContextMenuShortcut className="text-ui-11">{newTabShortcut}</ContextMenuShortcut> : null}
+        </ContextMenuItem>
+        <SurfaceContextItem id="activity" />
+        <SurfaceContextItem id="files" />
+        <SurfaceContextItem id="edits" />
+        {canReopen ? (
+          <ContextMenuItem onSelect={reopenClosedTab}>
+            <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
+            {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
+            {isTauri && reopenShortcut ? <ContextMenuShortcut className="text-ui-11">{reopenShortcut}</ContextMenuShortcut> : null}
+          </ContextMenuItem>
+        ) : null}
+      </ContextMenuContent>
+    </ContextMenu>
+  );
 }
 
 function TabContextMenu({ tab, children }: { tab: BrowserTab; children: ReactElement }) {
@@ -611,15 +668,46 @@ function useTabDrag(listRef: RefObject<HTMLDivElement | null>, tabCount: number)
   };
 }
 
+const STRIP_BUTTON =
+  "size-[calc(30px*var(--ui-space-scale,1))] text-nav-fg hover:bg-nav-surface-hover hover:text-black dark:hover:text-white";
+
+export function useTabOverflow(listRef: { current: HTMLElement | null }, deps: readonly unknown[]): void {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the tab count and active tab are triggers, read from the DOM
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const update = () => {
+      const start = list.scrollLeft > 1;
+      const end = list.scrollLeft + list.clientWidth < list.scrollWidth - 1;
+      const overflow = start && end ? "both" : start ? "start" : end ? "end" : "";
+      if (overflow) list.dataset.overflow = overflow;
+      else delete list.dataset.overflow;
+    };
+    update();
+    list.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    return () => {
+      list.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, deps);
+}
+
 function TabStrip({
   tabs,
   activeTabId,
   active,
-}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean }) {
+  besideChat,
+  allowFullView,
+}: { tabs: BrowserTab[]; activeTabId: string | null; active: boolean; besideChat: boolean; allowFullView: boolean }) {
   const t = useT();
   const tabTitle = useTabTitle();
   const fullView = useBrowserStore((state) => state.fullView);
   const renamingTabId = useBrowserStore((state) => state.renamingTabId);
+  const chatOnRight = useBrowserPrefsStore((state) => state.chatSide === "right");
+  const settingsOpen = useChatRuntimeStore((state) => state.settingsPanelOpen);
+  const toggleOverStrip = fullView ? !settingsOpen : !chatOnRight;
   const { activateTab, closeTab, newTab, closePanel, setFullView } =
     useBrowserStore.getState();
   const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
@@ -630,10 +718,11 @@ function TabStrip({
       const state = useBrowserStore.getState();
       state.setFullView(!state.fullView);
     },
-    { enabled: active },
+    { enabled: active && allowFullView },
   );
   const listRef = useRef<HTMLDivElement>(null);
   const tabDrag = useTabDrag(listRef, tabs.length);
+  useTabOverflow(listRef, [tabs.length, activeTabId]);
   // Tabs shrink to fit first, so this only scrolls once they're at their narrowest.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the active tab and tab count are triggers, read from the DOM
   useEffect(() => {
@@ -645,7 +734,7 @@ function TabStrip({
     // Above the desktop titlebar's drag strip (z-40), which would swallow tab clicks.
     <div
       data-tauri-drag-region={true}
-      className="browser-chrome relative z-40 flex h-[var(--studio-chat-header-height,48px)] min-w-0 shrink-0 items-center gap-1 pl-1.5 pr-[calc(0.5rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
+      className="browser-chrome relative z-40 flex h-[calc(var(--studio-chat-header-height,48px)+1px)] w-full min-w-[calc(132px*var(--ui-space-scale,1))] shrink-0 items-center self-end gap-1 border-b border-border/70 pl-1.5 pr-[calc(var(--studio-top-bar-end)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]"
     >
       <div
         ref={listRef}
@@ -656,7 +745,7 @@ function TabStrip({
           if (Math.abs(event.deltaY) > Math.abs(event.deltaX))
             event.currentTarget.scrollLeft += event.deltaY;
         }}
-        className="browser-tablist flex min-w-0 flex-1 items-center gap-1 overflow-x-auto overflow-y-hidden"
+        className="browser-tablist flex min-w-0 flex-initial items-center gap-1 overflow-x-auto overflow-y-hidden"
       >
         {tabs.map((tab) => {
           const active = tab.id === activeTabId;
@@ -683,10 +772,10 @@ function TabStrip({
                     activateTab(tab.id);
                 }}
                 className={cn(
-                  "group/tab relative flex h-[calc(34px*var(--ui-space-scale,1))] min-w-[calc(88px*var(--ui-space-scale,1))] max-w-60 flex-1 basis-0 cursor-pointer touch-none select-none items-center gap-1 rounded-[10px] pl-2 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "group/tab relative flex h-[calc(32px*var(--ui-space-scale,1))] min-w-[calc(88px*var(--ui-space-scale,1))] w-60 max-w-60 shrink grow-0 cursor-pointer touch-none select-none items-center gap-1 rounded-full pl-2.5 pr-1.5 text-ui-13 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   active
-                    ? "bg-card text-foreground dark:bg-accent"
-                    : "text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground",
+                    ? "bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] text-foreground dark:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
+                    : "text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground",
                 )}
               >
                 <TabIcon tab={tab} />
@@ -711,7 +800,7 @@ function TabStrip({
                       event.stopPropagation();
                       setTabMuted(tab, false);
                     }}
-                    className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground"
+                    className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground"
                   >
                     <HugeiconsIcon icon={VolumeMute02Icon} strokeWidth={1.75} className="size-3.5" />
                   </button>
@@ -724,7 +813,7 @@ function TabStrip({
                     closeTab(tab.id);
                   }}
                   className={cn(
-                    "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-[6px] text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground",
+                    "flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground",
                     !active &&
                       "hidden group-hover/tab:flex group-focus-visible/tab:flex focus-visible:flex",
                   )}
@@ -732,7 +821,7 @@ function TabStrip({
                   <HugeiconsIcon
                     icon={Cancel01Icon}
                     strokeWidth={2}
-                    className="size-3.5"
+                    className="size-3"
                   />
                 </button>
               </div>
@@ -740,26 +829,33 @@ function TabStrip({
           );
         })}
       </div>
-      <IconButton
-        label={t("browser.newTab")}
-        icon={PlusSignIcon}
-        onClick={newTab}
-        className="size-8"
-      />
-      <span aria-hidden={true} className="mx-1 h-4 w-px shrink-0 bg-border" />
-      <IconButton
-        label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
-        shortcut={fullViewShortcut}
-        icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
-        onClick={() => setFullView(!fullView)}
-        className="size-8"
-      />
-      <IconButton
-        label={t("browser.close")}
-        icon={Cancel01Icon}
-        onClick={closePanel}
-        className="size-8"
-      />
+      <NewTabContextMenu>
+        <IconButton label={t("browser.newTab")} onClick={newTab} className={cn(STRIP_BUTTON, "me-1")}>
+          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*1.1)]" />
+        </IconButton>
+      </NewTabContextMenu>
+      <span aria-hidden={true} className="-me-1 flex-1" />
+      {allowFullView ? (
+        <IconButton
+          label={t(fullView ? "browser.fullView.exit" : "browser.fullView.enter")}
+          shortcut={fullViewShortcut}
+          onClick={() => setFullView(!fullView)}
+          className={STRIP_BUTTON}
+        >
+          <HugeiconsIcon
+            icon={fullView ? ExitFullViewIcon : EnterFullViewIcon}
+            strokeWidth={1.75}
+            className="size-[calc(var(--icon-size)*0.95)]"
+          />
+        </IconButton>
+      ) : null}
+      {besideChat ? (
+        toggleOverStrip ? <span aria-hidden={true} className={cn(STRIP_BUTTON, "shrink-0")} /> : null
+      ) : (
+        <IconButton label={t("browser.surfaces.closePanel")} onClick={closePanel} className={STRIP_BUTTON}>
+          <HugeiconsIcon icon={chatOnRight ? PanelLeftIcon : PanelRightIcon} strokeWidth={1.75} className="size-icon" />
+        </IconButton>
+      )}
     </div>
   );
 }
@@ -770,11 +866,17 @@ function AddressBar({
   tab,
   leading,
   actions,
+  hero = false,
+  onLeave,
+  clicked = false,
 }: {
   tab: BrowserTab | undefined;
   /** Shown in place of the site button. */
   leading?: ReactNode;
   actions?: ReactNode;
+  hero?: boolean;
+  onLeave?: () => void;
+  clicked?: boolean;
 }) {
   const t = useT();
   const engine = useBrowserPrefsStore((state) => state.searchEngine);
@@ -784,6 +886,21 @@ function AddressBar({
   const address = tabAddress(tab);
   const [value, setValue] = useState(address);
   const [editing, setEditing] = useState(false);
+  const [typed, setTyped] = useState(false);
+  const [browsing, setBrowsing] = useState(clicked);
+  const pillRef = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const [pendingLanUrl, setPendingLanUrl] = useState<string | null>(null);
+  // Typing a local address is what lets it open: never a link, a redirect or the agent.
+  function openTypedUrl(url: string) {
+    if (!tab) return;
+    const open = () => useBrowserStore.getState().navigate(tab.id, { url });
+    if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+      void grantLocalOrigin(tab.id, url).then(open).catch((reason) => toast.error(String(reason)));
+    } else if (useNativeBrowser.getState().enabled && isLoopbackUrl(url)) {
+      void grantLocalOrigin(tab.id, url).then(open, open);
+    } else open();
+  }
   const shown = editing ? value : address;
 
   useEffect(() => {
@@ -791,74 +908,302 @@ function AddressBar({
     if (focusSequence === handledFocusSequence) return;
     const input = inputRef.current;
     if (!input) return;
+    // The toolbar is hidden here, and the page's own box takes the focus.
+    const entry = tab ? currentEntry(tab) : null;
+    if (!hero && entry?.kind === "newtab" && (useBrowserStore.getState().floating || !isWebStart(entry))) return;
+    if (hero && tab && useBrowserStore.getState().activeTabId !== tab.id) return;
     handledFocusSequence = focusSequence;
     input.focus();
     input.select();
   }, [focusSequence]);
 
+  const entered = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only on mount
+  useEffect(() => {
+    if (onLeave) inputRef.current?.focus();
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: onLeave is new each render
+  useEffect(() => {
+    if (editing) entered.current = true;
+    else if (entered.current && pendingLanUrl === null) onLeave?.();
+  }, [editing, pendingLanUrl]);
+
+  const go = (url: string) => {
+    if (!tab) return;
+    if (useNativeBrowser.getState().enabled && isPrivateLanUrl(url) && !localOriginGranted(tab.id, url)) {
+      setPendingLanUrl(url);
+    } else openTypedUrl(url);
+    setEditing(false);
+    inputRef.current?.blur();
+  };
+  const [picked, setPicked] = useState(-1);
+  const query = typed ? value : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the typed text is the trigger
+  const suggestions = useMemo(() => {
+    if (!editing || !(typed || browsing)) return [];
+    const state = useBrowserStore.getState();
+    const tabs = chatTabs(state).flatMap((candidate) => {
+      const entry = currentEntry(candidate);
+      if (candidate.id === tab?.id || entry.kind !== "web") return [];
+      const url = candidate.displayUrl ?? entry.url;
+      return [{ id: candidate.id, title: candidate.customTitle ?? (candidate.title || url), url, icon: candidate.favicon }];
+    });
+    const { bookmarks } = useBrowserBookmarksStore.getState();
+    const { history } = useBrowserHistoryStore.getState();
+    return query.trim()
+      ? addressSuggestions(query, { tabs, bookmarks, history, engine })
+      : untypedSuggestions({ tabs, bookmarks, history, current: address });
+  }, [editing, browsing, query, engine]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new list starts unpicked
+  useEffect(() => setPicked(-1), [suggestions]);
+  const runSuggestion = (suggestion: AddressSuggestion) => {
+    if (suggestion.kind === "tab") {
+      setEditing(false);
+      inputRef.current?.blur();
+      useBrowserStore.getState().activateTab(suggestion.tabId);
+      return;
+    }
+    go(suggestion.url);
+  };
+
+  const open = suggestions.length > 0;
+  const list = (
+    <AddressSuggestionList
+      id={listId}
+      query={query}
+      suggestions={suggestions}
+      picked={picked}
+      onPick={setPicked}
+      onRun={runSuggestion}
+    />
+  );
+  const pill = (
+    <div
+      ref={pillRef}
+      className={cn(
+        "flex items-center gap-0.5 rounded-full transition-colors",
+        hero ? "h-[calc(52px*var(--ui-space-scale,1))] px-4" : onLeave ? "h-6" : "h-8 px-1",
+        URLBAR,
+      )}
+    >
+      {hero ? (
+        <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} aria-hidden={true} className="me-1.5 size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground" />
+      ) : editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
+      <div className="relative min-w-0 flex-1">
+        <input
+          ref={inputRef}
+          value={shown}
+          onChange={(event) => {
+            setEditing(true);
+            setTyped(true);
+            setValue(event.target.value);
+          }}
+          onFocus={(event) => {
+            setValue(address);
+            setTyped(false);
+            setEditing(true);
+            event.currentTarget.select();
+          }}
+          onClick={() => setBrowsing(true)}
+          onBlur={() => {
+            setEditing(false);
+            setBrowsing(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              setValue(address);
+              event.currentTarget.blur();
+            }
+            if ((event.key === "ArrowDown" || event.key === "ArrowUp") && suggestions.length > 0) {
+              event.preventDefault();
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              setPicked((at) => {
+                const next = at + step;
+                return next < -1 ? suggestions.length - 1 : next >= suggestions.length ? -1 : next;
+              });
+            }
+          }}
+          role="combobox"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          aria-controls={open ? listId : undefined}
+          aria-activedescendant={open && picked >= 0 ? `${listId}-${picked}` : undefined}
+          placeholder={t("browser.addressPlaceholder")}
+          aria-label={t("browser.addressPlaceholder")}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          className={cn(
+            "w-full min-w-0 bg-transparent pe-1 pb-px text-foreground outline-none placeholder:text-muted-foreground",
+            hero ? "h-10 ps-1 text-ui-16" : onLeave ? "h-6 text-ui-11" : "h-8 text-ui-12p5",
+            !hero && (editing ? "ps-2.5" : "ps-0"),
+            !editing && address && "text-transparent",
+          )}
+        />
+        {!editing && address ? (
+          <span
+            aria-hidden={true}
+            className="pointer-events-none absolute inset-0 flex items-center ps-0 pe-1 pb-px text-ui-12p5 text-foreground"
+          >
+            <span className="truncate">{displayAddress(address, showFullUrl)}</span>
+          </span>
+        ) : null}
+      </div>
+      {editing || hero ? null : actions}
+    </div>
+  );
   return (
     <form
-      className="min-w-0 flex-1"
+      className={hero ? "relative w-full" : "min-w-0 flex-1"}
       onSubmit={(event) => {
         event.preventDefault();
+        const chosen = suggestions[picked];
+        if (chosen) {
+          runSuggestion(chosen);
+          return;
+        }
         const url = resolveAddress(value, engine);
-        if (!url || !tab) return;
-        const open = () => useBrowserStore.getState().navigate(tab.id, { url });
-        // Typing a local address is what lets it open: never a link, a redirect or the agent.
-        if (useNativeBrowser.getState().enabled && isLoopbackUrl(url)) void grantLocalOrigin(tab.id, url).then(open, open);
-        else open();
-        setEditing(false);
-        inputRef.current?.blur();
+        if (url) go(url);
       }}
     >
-      <div className={cn("flex h-9 items-center gap-0.5 rounded-full pl-1 pr-1 transition-colors", URLBAR)}>
-        {/* Icons step aside while typing and come back after. */}
-        {editing ? null : (leading ?? <SiteIdentity address={address} tab={tab} />)}
-        <div className="relative min-w-0 flex-1">
-          <input
-            ref={inputRef}
-            value={shown}
-            onChange={(event) => {
-              setEditing(true);
-              setValue(event.target.value);
-            }}
-            onFocus={(event) => {
-              setValue(address);
-              setEditing(true);
-              event.currentTarget.select();
-            }}
-            onBlur={() => setEditing(false)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setValue(address);
-                event.currentTarget.blur();
-              }
-            }}
-            placeholder={t("browser.addressPlaceholder")}
-            aria-label={t("browser.addressPlaceholder")}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoCorrect="off"
-            className={cn(
-              "h-9 w-full min-w-0 bg-transparent pe-1 text-ui-13 text-foreground outline-none placeholder:text-muted-foreground",
-              editing ? "ps-2" : "ps-0",
-              // The input keeps the full URL, so focusing never changes its text or selection.
-              !editing && address && "text-transparent",
-            )}
-          />
-          {!editing && address ? (
-            <span
-              aria-hidden={true}
-              className="pointer-events-none absolute inset-0 flex items-center ps-0 pe-1 text-ui-13 text-foreground"
-            >
-              <span className="truncate">{displayAddress(address, showFullUrl)}</span>
-            </span>
+      {hero ? (
+        <>
+          {pill}
+          {open ? (
+            <div className="absolute inset-x-0 top-[calc(100%+6px)] z-30 rounded-[calc(12px*var(--ui-space-scale,1)+4px)] border border-border/70 bg-popover p-1 text-popover-foreground shadow-lg">
+              {list}
+            </div>
           ) : null}
-        </div>
-        {editing ? null : actions}
-      </div>
+        </>
+      ) : (
+        <Popover open={open}>
+          <PopoverAnchor asChild={true}>{pill}</PopoverAnchor>
+          <PopoverContent
+            role={undefined}
+            align="start"
+            sideOffset={3}
+            collisionBoundary={pillRef.current?.closest('[data-slot="browser-panel"]') ?? undefined}
+            collisionPadding={8}
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+            className="browser-menu w-[max(var(--radix-popover-trigger-width),min(20rem,var(--radix-popover-content-available-width)))] gap-0 rounded-[calc(12px*var(--ui-space-scale,1)+4px)] p-1"
+          >
+            {list}
+          </PopoverContent>
+        </Popover>
+      )}
+      <AlertDialog open={pendingLanUrl !== null} onOpenChange={(open) => { if (!open) setPendingLanUrl(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t("browser.lanGrant.title")}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("browser.lanGrant.description", { origin: pendingLanUrl ? new URL(pendingLanUrl).origin : "" })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("browser.clearData.cancel")}</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (pendingLanUrl) openTypedUrl(pendingLanUrl); }}>
+              {t("browser.agent.allow")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </form>
   );
+}
+
+function SuggestionIcon({ suggestion }: { suggestion: AddressSuggestion }) {
+  const glyph = "size-[calc(12.5px*var(--ui-space-scale,1))] mb-px shrink-0 text-muted-foreground";
+  if (suggestion.kind === "search") return <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className={glyph} />;
+  if (suggestion.kind === "go") return <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className={glyph} />;
+  return (
+    <SiteFavicon
+      url={suggestion.url}
+      icon={suggestion.icon ?? undefined}
+      className="size-[calc(12.5px*var(--ui-space-scale,1))] mb-px shrink-0 rounded-[4px]"
+      fallbackClassName={glyph}
+    />
+  );
+}
+
+function Matched({ text, query, className }: { text: string; query: string; className?: string }) {
+  return (
+    <span className={className}>
+      {splitMatches(text, query).map((part, index) =>
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are positional
+        index % 2 === 1 ? <strong key={index} className="font-semibold text-foreground">{part}</strong> : <span key={index}>{part}</span>,
+      )}
+    </span>
+  );
+}
+
+function AddressSuggestionList({
+  id,
+  query,
+  suggestions,
+  picked,
+  onPick,
+  onRun,
+}: {
+  id: string;
+  query: string;
+  suggestions: AddressSuggestion[];
+  picked: number;
+  onPick: (index: number) => void;
+  onRun: (suggestion: AddressSuggestion) => void;
+}) {
+  const t = useT();
+  return (
+    <div
+      id={id}
+      role="listbox"
+      aria-label={t("browser.addressSuggestions")}
+      data-address-suggestions=""
+      className="flex flex-col gap-px"
+    >
+      {suggestions.map((suggestion, index) => {
+        const key = suggestion.kind === "tab" ? `tab:${suggestion.tabId}` : `${suggestion.kind}:${suggestion.url}`;
+        return (
+          <div
+            key={key}
+            id={`${id}-${index}`}
+            role="option"
+            tabIndex={-1}
+            aria-selected={index === picked}
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseMove={() => onPick(index)}
+            onClick={() => onRun(suggestion)}
+            className="flex h-[calc(26px*var(--ui-space-scale,1))] min-w-0 cursor-pointer items-center gap-2 rounded-full px-2.5 text-ui-11p5 text-foreground aria-selected:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
+          >
+            <SuggestionIcon suggestion={suggestion} />
+            {suggestion.kind === "search" ? (
+              <span className="min-w-0 truncate pb-px">{t("browser.searchWeb", { query: suggestion.query })}</span>
+            ) : suggestion.kind === "go" ? (
+              <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 truncate pb-px text-muted-foreground" />
+            ) : (
+              <span className="flex min-w-0 flex-1 items-baseline gap-1.5 pb-px">
+                <Matched text={suggestion.title} query={query} className="min-w-0 shrink truncate" />
+                <span className="shrink-0 text-muted-foreground">{"\u2014"}</span>
+                <Matched text={bareAddress(suggestion.url)} query={query} className="min-w-0 max-w-[45%] shrink-[2] truncate text-muted-foreground" />
+              </span>
+            )}
+            {suggestion.kind === "tab" ? (
+              <span className="ms-auto shrink-0 ps-3 pb-px text-ui-11 text-muted-foreground">{t("browser.switchToTab")}</span>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function bareAddress(url: string): string {
+  return url.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "");
+}
+
+function NewTabSearch({ tabId }: { tabId: string }) {
+  const tab = useBrowserStore((state) => state.tabs.find((candidate) => candidate.id === tabId));
+  return <AddressBar key={tabId} tab={tab} hero={true} />;
 }
 
 /** Over https Studio's fetch checks the certificate, so a page that loaded had a valid one. */
@@ -885,7 +1230,7 @@ function SiteIdentity({ address, tab }: { address: string; tab: BrowserTab | und
   }
   if (!url || !/^https?:$/.test(url.protocol)) {
     return (
-      <span className="flex h-7 w-[calc(26px*var(--ui-space-scale,1))] shrink-0 items-center justify-center text-muted-foreground">
+      <span className="flex size-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-center justify-center text-muted-foreground">
         <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} aria-hidden={true} className="size-4" />
       </span>
     );
@@ -894,7 +1239,7 @@ function SiteIdentity({ address, tab }: { address: string; tab: BrowserTab | und
   const verified = secure && pageVerified(tab);
   const label = t("browser.siteInfo.label");
   const row =
-    "flex w-full cursor-pointer items-center gap-2.5 rounded-md px-3 py-2 text-start text-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none";
+    "flex w-full cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-start text-sm transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none";
   const iconButton =
     "flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   const padlock = secure ? PadlockIcon : PadlockOpenIcon;
@@ -913,10 +1258,10 @@ function SiteIdentity({ address, tab }: { address: string; tab: BrowserTab | und
               <button
                 type="button"
                 aria-label={label}
-                className="flex h-7 w-[calc(26px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] aria-expanded:text-foreground"
+                className="flex size-[calc(24px*var(--ui-space-scale,1))] shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] aria-expanded:text-foreground"
               >
                 {secure ? (
-                  <ShieldCheck strokeWidth={2} className="size-4" />
+                  <HugeiconsIcon icon={SiteInfoIcon} strokeWidth={2.25} className="size-4" />
                 ) : (
                   <ShieldAlertGlyph strokeWidth={2} className="size-4" />
                 )}
@@ -953,7 +1298,7 @@ function SiteIdentity({ address, tab }: { address: string; tab: BrowserTab | und
                   setClearOpen(true);
                 }}
               >
-                <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-icon" />
+                <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
                 {t("browser.menu.clearData")}
               </button>
               <button
@@ -964,7 +1309,7 @@ function SiteIdentity({ address, tab }: { address: string; tab: BrowserTab | und
                   useSettingsDialogStore.getState().openDialog("browser");
                 }}
               >
-                <HugeiconsIcon icon={Settings02Icon} strokeWidth={1.75} className="size-icon" />
+                <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />
                 {t("browser.settings")}
               </button>
             </>
@@ -1064,6 +1409,9 @@ function ZoomBadge({ tab }: { tab: BrowserTab | undefined }) {
     </Tooltip>
   );
 }
+
+const fileOf = (download: BrowserDownload | undefined): File | undefined =>
+  download?.blob && new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") });
 
 function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {
   if (!tab) return undefined;
@@ -1216,8 +1564,21 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
   const fileTab = tab !== undefined && currentEntry(tab).kind === "file";
   const device = useBrowserStore((state) => state.device);
   const [clearOpen, setClearOpen] = useState(false);
+  const editorPreviewShortcut = useShortcutLabel("toggleEditorPreview");
   const webUrl = webAddress(tab);
   const pageSave = fileTab ? undefined : tabDownload(tab);
+  const savable = pageSave !== undefined || (showsWebPage(tab) && !tab?.pageError && !nativePage(tab));
+  const save = async () => {
+    if (pageSave) return saveBrowserDownload(pageSave);
+    const entry = tab && currentEntry(tab);
+    if (!tab || !webUrl || entry?.kind !== "web") return;
+    const cached = cachedPage(entry);
+    const fetched = cached?.kind === "html" ? cached : null;
+    const shown = await requestFrameSnapshot(tab.id);
+    const html = shown ?? fetched?.html;
+    if (html) await savePage(html, webUrl, tab.customTitle ?? tab.title, entry.temporary, shown ? undefined : fetched?.base);
+    else toast.error(t("linkMenu.saveFailed"));
+  };
   const bookmarked = useBookmarkFor(webUrl) !== undefined;
   const toolbarMode = useBrowserPrefsStore((state) => state.bookmarksToolbar);
   // The star's editor opens as the menu closes; focus going back to the menu button would shut it.
@@ -1242,9 +1603,9 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
                 ref={triggerRef}
                 type="button"
                 aria-label={t("browser.more")}
-                className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-[10px] text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
+                className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-expanded:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]"
               >
-                <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-5" />
+                <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={1.75} className="size-4.5" />
               </button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
@@ -1257,7 +1618,14 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
           sideOffset={6}
           className="browser-menu min-w-72 rounded-lg p-1 [&_[data-slot=dropdown-menu-separator]]:mx-3 [&_[data-slot=dropdown-menu-separator]]:my-1.5"
           onCloseAutoFocus={(event) => {
-            if (!keepFocus.current) return;
+            // A click outside that took focus (the address bar) keeps it.
+            const active = document.activeElement;
+            const focusedOutside =
+              active instanceof HTMLElement &&
+              active !== document.body &&
+              active !== triggerRef.current &&
+              !active.closest('[data-slot="dropdown-menu-content"]');
+            if (!keepFocus.current && !focusedOutside) return;
             keepFocus.current = false;
             event.preventDefault();
           }}
@@ -1307,8 +1675,8 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
             {t("browser.openExternal")}
           </DropdownMenuItem>
           <DropdownMenuItem
-            disabled={!pageSave}
-            onSelect={() => pageSave && void saveBrowserDownload(pageSave)}
+            disabled={!savable}
+            onSelect={() => void save()}
           >
             {t("browser.downloads.savePage")}
           </DropdownMenuItem>
@@ -1344,7 +1712,7 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
               {t("browser.menu.screenshot")}
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuSeparator />
+          {fileTab && !canScreenshot() ? null : <DropdownMenuSeparator />}
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>{t("browser.pages.bookmarks")}</DropdownMenuSubTrigger>
             <DropdownMenuSubContent className="browser-menu min-w-60 rounded-lg p-1 [&_[data-slot=dropdown-menu-separator]]:mx-3 [&_[data-slot=dropdown-menu-separator]]:my-1.5">
@@ -1384,6 +1752,10 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
           <DropdownMenuItem onSelect={() => store.openInternal("history")}>
             {t("browser.pages.history")}
           </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => store.openInternal("editor")}>
+            {t("browser.pages.editor")}
+            {editorPreviewShortcut ? <DropdownMenuShortcut>{editorPreviewShortcut}</DropdownMenuShortcut> : null}
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setClearOpen(true)}>
             {t("browser.menu.clearData")}
           </DropdownMenuItem>
@@ -1400,6 +1772,14 @@ function PanelMenu({ tab, children }: { tab: BrowserTab | undefined; children?: 
 
 function nativePage(tab: BrowserTab | undefined): boolean {
   return Boolean(tab && currentEntry(tab).kind === "web" && hasNativeView(tab.id));
+}
+
+function UnsentDot({ tab, annotating }: { tab: BrowserTab; annotating: boolean }) {
+  const t = useT();
+  const count = useAnnotateMarks((state) => (annotating ? 0 : markCount(tab, state.documents)));
+  if (count === 0) return null;
+  const label = t(count === 1 ? "browser.annotate.countOne" : "browser.annotate.countMany", { count });
+  return <span role="img" aria-label={label} title={label} className="absolute top-0 right-0 size-2 rounded-full bg-primary ring-2 ring-background" />;
 }
 
 /** How a tab is annotated: a framed page, a native view, or Studio's own markup (new tab,
@@ -1423,15 +1803,169 @@ function AnnotatePageButton({ tab }: { tab: BrowserTab | undefined }) {
   return (
     <IconButton
       label={t("browser.annotate.page")}
+      pressed={annotating}
       disabled={annotateMode(tab, native) === null}
       onClick={() => tab && useBrowserStore.getState().setAnnotating(annotating ? null : tab.id)}
       className={cn(
+        "relative",
         ANNOTATE_BUTTON,
         annotating &&
           "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
       )}
     >
       <HugeiconsIcon icon={SquareDashedMousePointerIcon} strokeWidth={1.75} className={ANNOTATE_GLYPH} />
+      {tab ? <UnsentDot tab={tab} annotating={annotating} /> : null}
+    </IconButton>
+  );
+}
+
+/** Keyboard focus survives a layout switch that unmounts the pressed button; a mouse press is left alone. */
+function focusAfterLayout(selector: string): void {
+  if (!document.activeElement?.matches(":focus-visible")) return;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[data-slot="browser-panel"] ${selector}`)?.focus({ preventScroll: true }),
+    ),
+  );
+}
+
+const SHOWN_TAB = '[role="tab"][aria-selected="true"]';
+
+function canGoBackIn(tab: BrowserTab | undefined): boolean {
+  const native = nativePage(tab);
+  return Boolean(
+    tab && (tab.index > 0 || tab.pageHistory?.back || (native && (tab.nativeError || tab.nativeHistory?.back))),
+  );
+}
+
+function goBackIn(tab: BrowserTab | undefined): void {
+  if (!tab) return;
+  const native = nativePage(tab);
+  if (native && tab.nativeError && returnToNativePage(tab.id)) return;
+  if (native && tab.nativeHistory?.back) nativeAction(tab.id, "back");
+  else if (!tab.pageHistory?.back || !sendFrameCommand(tab.id, { command: "go", delta: -1 })) {
+    useBrowserStore.getState().goBack(tab.id);
+  }
+}
+
+const FLOATING_BUTTON = "size-6 rounded-[7px]";
+const FLOATING_GLYPH = "size-3.5";
+const DOUBLE_CLICK_MS = 500;
+
+function FloatingBar({ tab, active }: { tab: BrowserTab | undefined; active: boolean }) {
+  const t = useT();
+  const tabTitle = useTabTitle();
+  const chatOnRight = useBrowserPrefsStore((state) => state.chatSide === "right");
+  const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
+  const { setFloating, setFullView, closePanel } = useBrowserStore.getState();
+  useShortcut(
+    "toggleBrowserFullView",
+    (event) => {
+      event.preventDefault();
+      setFullView(true);
+    },
+    { enabled: active },
+  );
+  const entry = tab && currentEntry(tab);
+  const blank = entry?.kind === "newtab";
+  const title = tab ? tabTitle(tab, currentEntry(tab)) : t("browser.title");
+  const [typingFor, setTypingFor] = useState<string | null>(null);
+  const typing = tab !== undefined && typingFor === tab.id && entry?.kind !== "file";
+  const typingSince = useRef(0);
+  const typingClicked = useRef(false);
+  const type = (clicked: boolean) => {
+    if (!tab || entry?.kind === "file") return;
+    typingClicked.current = clicked;
+    typingSince.current = performance.now();
+    setTypingFor(tab.id);
+  };
+  const focusSequence = useBrowserStore((state) => state.focusAddressSequence);
+  const seenSequence = useRef(focusSequence);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each request once
+  useEffect(() => {
+    if (seenSequence.current === focusSequence) return;
+    seenSequence.current = focusSequence;
+    if (!blank) type(false);
+  }, [focusSequence]);
+  const glyph = (icon: IconSvgElement) => (
+    <HugeiconsIcon icon={icon} strokeWidth={1.75} className={FLOATING_GLYPH} />
+  );
+  return (
+    <div
+      onPointerDown={(event) => startFloatingGesture(event, "move")}
+      onPointerEnter={announceGrab}
+      onDoubleClick={(event) => {
+        const target = event.target as Element;
+        if (target.closest("button:not([data-floating-handle])")) return;
+        if (target.closest("input") && performance.now() - typingSince.current > DOUBLE_CLICK_MS) return;
+        setFloating(false);
+      }}
+      className="browser-chrome flex h-[calc(30px*var(--ui-space-scale,1))] shrink-0 cursor-grab touch-none select-none items-center gap-px border-b border-border/70 px-1"
+    >
+      <IconButton label={t("browser.back")} tooltip={false} disabled={!canGoBackIn(tab)} onClick={() => goBackIn(tab)} className={FLOATING_BUTTON}>
+        <ArrowLeft strokeWidth={NAV_STROKE} className={FLOATING_GLYPH} />
+      </IconButton>
+      {typing ? (
+        <AddressBar key={tab.id} tab={tab} clicked={typingClicked.current} leading={<span aria-hidden={true} />} onLeave={() => setTypingFor(null)} />
+      ) : (
+      <button
+        type="button"
+        data-floating-handle=""
+        aria-label={t("browser.floating.handle")}
+        aria-description={entry?.kind === "file" ? undefined : t("browser.addressPlaceholder")}
+        onKeyDown={nudgeFloating}
+        onClick={() => {
+          if (!lastPressDragged()) type(true);
+        }}
+        className="flex h-6 min-w-0 flex-1 cursor-grab items-center gap-1.5 rounded-[7px] px-1 text-start text-ui-11 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_img]:size-3.5 [&_svg]:size-3"
+      >
+        {tab ? <TabIcon tab={tab} /> : null}
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+      </button>
+      )}
+      <IconButton
+        label={t("browser.fullView.enter")}
+        shortcut={fullViewShortcut}
+        onClick={() => {
+          setFullView(true);
+          focusAfterLayout(SHOWN_TAB);
+        }}
+        className={FLOATING_BUTTON}
+      >
+        {glyph(EnterFullViewIcon)}
+      </IconButton>
+      <IconButton
+        label={t("browser.floating.dock")}
+        onClick={() => {
+          setFloating(false);
+          focusAfterLayout(SHOWN_TAB);
+        }}
+        className={FLOATING_BUTTON}
+      >
+        {glyph(chatOnRight ? LayoutAlignLeftIcon : LayoutAlignRightIcon)}
+      </IconButton>
+      <IconButton label={t("browser.floating.close")} onClick={closePanel} className={FLOATING_BUTTON}>
+        {glyph(Cancel01Icon)}
+      </IconButton>
+    </div>
+  );
+}
+
+const FloatableContext = createContext(false);
+
+function FloatButton() {
+  const t = useT();
+  if (!useContext(FloatableContext)) return null;
+  return (
+    <IconButton
+      label={t("browser.floating.enter")}
+      onClick={() => {
+        useBrowserStore.getState().setFloating(true);
+        focusAfterLayout("[data-floating-handle]");
+      }}
+      className={NAV_BUTTON}
+    >
+      <HugeiconsIcon icon={PictureInPictureOnIcon} strokeWidth={1.75} className={NAV_ICON} />
     </IconButton>
   );
 }
@@ -1439,20 +1973,13 @@ function AnnotatePageButton({ tab }: { tab: BrowserTab | undefined }) {
 /** `visible`: the panel's chat is shown (BrowserPanel `active`). */
 function WebToolbar({ tab, visible }: { tab: BrowserTab | undefined; visible: boolean }) {
   const t = useT();
-  const { goBack, goForward, reload } = useBrowserStore.getState();
+  const { goForward, reload } = useBrowserStore.getState();
   const native = nativePage(tab);
-  const canGoBack = Boolean(
-    tab && (tab.index > 0 || tab.pageHistory?.back || (native && (tab.nativeError || tab.nativeHistory?.back))),
-  );
+  const canGoBack = canGoBackIn(tab);
   const canGoForward = Boolean(
     tab && (tab.index < tab.history.length - 1 || tab.pageHistory?.forward || (native && tab.nativeHistory?.forward)),
   );
-  const back = () => {
-    if (!tab) return;
-    if (native && tab.nativeError && returnToNativePage(tab.id)) return;
-    if (native && tab.nativeHistory?.back) nativeAction(tab.id, "back");
-    else if (!tab.pageHistory?.back || !sendFrameCommand(tab.id, { command: "go", delta: -1 })) goBack(tab.id);
-  };
+  const back = () => goBackIn(tab);
   const forward = () => {
     if (!tab) return;
     if (native && tab.nativeHistory?.forward) nativeAction(tab.id, "forward");
@@ -1461,11 +1988,12 @@ function WebToolbar({ tab, visible }: { tab: BrowserTab | undefined; visible: bo
   return (
     <>
       <div className="flex shrink-0 items-center gap-0.5">
-        <IconButton label={t("browser.back")} disabled={!canGoBack} onClick={back} className={NAV_BUTTON}>
+        <IconButton label={t("browser.back")} tooltip={false} disabled={!canGoBack} onClick={back} className={NAV_BUTTON}>
           <ArrowLeft strokeWidth={NAV_STROKE} className={NAV_ICON} />
         </IconButton>
         <IconButton
           label={t("browser.forward")}
+          tooltip={false}
           disabled={!canGoForward}
           onClick={forward}
           className={NAV_BUTTON}
@@ -1474,6 +2002,7 @@ function WebToolbar({ tab, visible }: { tab: BrowserTab | undefined; visible: bo
         </IconButton>
         <IconButton
           label={t("browser.reload")}
+          tooltip={false}
           disabled={!tab || currentEntry(tab).kind !== "web"}
           onClick={() => {
             if (!tab) return;
@@ -1495,11 +2024,68 @@ function WebToolbar({ tab, visible }: { tab: BrowserTab | undefined; visible: bo
           </>
         }
       />
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div className="browser-web-toolbar-trailing flex shrink-0 items-center gap-0.5">
         <WebActions tab={tab} visible={visible} />
+        <FloatButton />
         <PanelMenu tab={tab} />
       </div>
     </>
+  );
+}
+
+const FILE_VIEW_ICONS: Record<FileViewMode, IconSvgElement> = {
+  preview: ViewIcon,
+  source: CodeXmlIcon,
+  changes: GitCompareIcon,
+};
+
+function fileViewModes(hasSource: boolean, diff: string | undefined, rendered = false): FileViewMode[] {
+  const base: FileViewMode[] = hasSource ? ["preview", "source"] : diff ? [rendered ? "preview" : "source"] : [];
+  return diff ? [...base, "changes"] : base;
+}
+
+function FileViewTabs({
+  modes,
+  current,
+  onSelect,
+  className,
+}: {
+  modes: FileViewMode[];
+  current: FileViewMode;
+  onSelect: (mode: FileViewMode) => void;
+  className: string;
+}) {
+  const t = useT();
+  if (modes.length < 2) return null;
+  // A file with no preview reads "preview" as its source.
+  const selected = modes.includes(current) ? current : modes[0];
+  return (
+    <div role="tablist" aria-label={t("browser.file.viewMode")} className={className}>
+      {modes.map((mode) => (
+        <Tooltip key={mode}>
+          <TooltipTrigger asChild={true}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selected === mode}
+              aria-label={t(`browser.file.${mode}`)}
+              onClick={() => onSelect(mode)}
+              className={cn(
+                "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                selected === mode
+                  ? "bg-background text-foreground shadow-sm dark:bg-card"
+                  : "hover:text-foreground",
+              )}
+            >
+              <HugeiconsIcon icon={FILE_VIEW_ICONS[mode]} strokeWidth={1.75} className="size-4" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" className="tooltip-compact">
+            {t(`browser.file.${mode}`)}
+          </TooltipContent>
+        </Tooltip>
+      ))}
+    </div>
   );
 }
 
@@ -1520,7 +2106,7 @@ function BrowserFileToolbar({
   const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
   const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(2000);
   const { goBack, goForward } = useBrowserStore.getState();
   const download = tabDownload(tab);
   const blob = download?.blob;
@@ -1533,13 +2119,8 @@ function BrowserFileToolbar({
     useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
-    void copyToClipboardFrom(() => blob.text()).then((ok) => {
-      if (!ok) {
-        toast.error(t("browser.file.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+    void copy(() => blob.text()).then((ok) => {
+      if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
   const runAgain = () => {
@@ -1578,6 +2159,7 @@ function BrowserFileToolbar({
       <div className="flex shrink-0 items-center gap-0.5">
         <IconButton
           label={t("browser.back")}
+          tooltip={false}
           disabled={tab.index === 0}
           onClick={() => goBack(tab.id)}
           className={NAV_BUTTON}
@@ -1586,6 +2168,7 @@ function BrowserFileToolbar({
         </IconButton>
         <IconButton
           label={t("browser.forward")}
+          tooltip={false}
           disabled={tab.index >= tab.history.length - 1}
           onClick={() => goForward(tab.id)}
           className={NAV_BUTTON}
@@ -1594,6 +2177,7 @@ function BrowserFileToolbar({
         </IconButton>
         <IconButton
           label={t(kind === "html" ? "browser.file.runAgain" : "browser.reload")}
+          tooltip={kind === "html"}
           onClick={runAgain}
           className={NAV_BUTTON}
         >
@@ -1607,51 +2191,27 @@ function BrowserFileToolbar({
         actions={
           <>
             <ZoomBadge tab={tab} />
-            {hasSource ? (
-              <div role="tablist" aria-label={t("browser.file.viewMode")} className="flex shrink-0 items-center gap-0.5">
-                {(["preview", "source"] as const).map((mode) => (
-                  <Tooltip key={mode}>
-                    <TooltipTrigger asChild={true}>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={view.mode === mode}
-                        aria-label={t(`browser.file.${mode}`)}
-                        onClick={() => setView({ mode })}
-                        className={cn(
-                          "flex size-7 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          view.mode === mode
-                            ? "bg-background text-foreground shadow-sm dark:bg-card"
-                            : "hover:text-foreground",
-                        )}
-                      >
-                        <HugeiconsIcon
-                          icon={mode === "preview" ? ViewIcon : SourceCodeIcon}
-                          strokeWidth={1.75}
-                          className="size-4"
-                        />
-                      </button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom" className="tooltip-compact">
-                      {t(`browser.file.${mode}`)}
-                    </TooltipContent>
-                  </Tooltip>
-                ))}
-              </div>
-            ) : null}
+            <FileViewTabs
+              modes={fileViewModes(hasSource, entry.diff)}
+              current={view.mode}
+              onSelect={(mode) => setView({ mode })}
+              className="flex shrink-0 items-center gap-0.5"
+            />
           </>
         }
       />
       <div className="flex shrink-0 items-center gap-0.5">
         <IconButton
           label={t("browser.file.requestEdits")}
+          pressed={canAnnotate ? annotating : undefined}
           // Without a chat to send marks to, stages a prompt naming the file.
           onClick={() =>
             canAnnotate
               ? toggleAnnotating()
-              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }))
+              : (requestEdits ?? stageEditsPrompt)(t("browser.file.requestEditsPrompt", { name: entry.name }), fileOf(download))
           }
           className={cn(
+            "relative",
             ANNOTATE_BUTTON,
             annotating &&
               "bg-wash-12 text-foreground hover:bg-wash-18 hover:text-foreground dark:bg-wash-20 dark:hover:bg-wash-25",
@@ -1662,6 +2222,7 @@ function BrowserFileToolbar({
             strokeWidth={1.75}
             className={ANNOTATE_GLYPH}
           />
+          <UnsentDot tab={tab} annotating={annotating} />
         </IconButton>
         {kind === "html" ? (
           <Tooltip>
@@ -1672,7 +2233,7 @@ function BrowserFileToolbar({
                 aria-pressed={htmlPreview && view.consoleOpen}
                 onClick={toggleConsole}
                 className={cn(
-                  "flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-[10px] px-1.5 text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-full px-1.5 text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   htmlPreview &&
                     view.consoleOpen &&
                     "bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]",
@@ -1706,6 +2267,7 @@ function BrowserFileToolbar({
           <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4.5" />
         </IconButton>
         <DownloadsButton className={cn(TOOLBAR_ICON_BUTTON, NAV_BUTTON)} visible={visible} idleHidden={true} />
+        <FloatButton />
         <PanelMenu tab={tab}>
           <div className="flex items-start gap-3 px-3 py-2 text-sm">
             <KindIcon name={entry.name} contentType={entry.contentType} className="mt-0.5 size-4.5" mono={true} />
@@ -1749,7 +2311,7 @@ function BrowserFileToolbar({
               onCheckedChange={(wrap) => setView({ wrap })}
               onSelect={(event) => event.preventDefault()}
             >
-              <HugeiconsIcon icon={TextWrapIcon} strokeWidth={1.75} className="size-4" />
+              <HugeiconsIcon icon={view.wrap || kind === "text" ? LineWrapDisableIcon : LineWrapIcon} strokeWidth={1.75} className="size-4" />
               {t("browser.file.wrap")}
             </DropdownMenuCheckboxItem>
           ) : null}
@@ -1769,7 +2331,7 @@ function FloatingFileToolbar({
   const canAnnotate = useBrowserStore((state) => state.sendAnnotations !== null);
   const annotating = useBrowserStore((state) => state.annotateTabId === tab.id);
   const view = useBrowserStore((state) => state.fileViews[tab.id]) ?? DEFAULT_FILE_VIEW;
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback(2000);
   const download = tabDownload(tab);
   const blob = download?.blob;
   // HTML and code take BrowserFileToolbar.
@@ -1783,13 +2345,8 @@ function FloatingFileToolbar({
     useBrowserStore.getState().setAnnotating(annotating ? null : tab.id);
   const copyContents = () => {
     if (!blob) return;
-    void copyToClipboardFrom(() => blob.text()).then((ok) => {
-      if (!ok) {
-        toast.error(t("browser.file.copyFailed"));
-        return;
-      }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
+    void copy(() => blob.text()).then((ok) => {
+      if (!ok) toast.error(t("browser.file.copyFailed"));
     });
   };
   const fileLabel = (
@@ -1797,10 +2354,11 @@ function FloatingFileToolbar({
       <KindIcon
         name={entry.name}
         contentType={entry.contentType}
+        pasted={Boolean(entry.pasteTitle)}
         className="size-4.5"
         mono={true}
       />
-      <span className="min-w-0 truncate">{fileTitle(entry.name)}</span>
+      <span className="min-w-0 truncate">{entry.pasteTitle ?? fileTitle(entry.name)}</span>
     </>
   );
   return (
@@ -1812,7 +2370,7 @@ function FloatingFileToolbar({
             type="button"
             className={cn(
               PILL,
-              "flex h-9 min-w-24 max-w-[55%] shrink cursor-pointer items-center gap-2 rounded-full pl-3.5 pr-2.5 text-ui-13p5 text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+              "flex h-8 min-w-24 max-w-[55%] shrink cursor-pointer items-center gap-2 rounded-full pl-3.5 pr-2.5 text-ui-13p5 text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
             )}
           >
             {fileLabel}
@@ -1832,10 +2390,11 @@ function FloatingFileToolbar({
             <KindIcon
               name={entry.name}
               contentType={entry.contentType}
+              pasted={Boolean(entry.pasteTitle)}
               className="mt-0.5 size-4.5"
               mono={true}
             />
-            <span className="min-w-0 break-words">{entry.name}</span>
+            <span className="min-w-0 break-words">{entry.pasteTitle ?? entry.name}</span>
           </div>
           <DropdownMenuSeparator />
           <DropdownMenuItem disabled={!blob} onSelect={copyContents}>
@@ -1856,7 +2415,7 @@ function FloatingFileToolbar({
                 onSelect={(event) => event.preventDefault()}
               >
                 <HugeiconsIcon
-                  icon={TextWrapIcon}
+                  icon={view.wrap || kind === "text" ? LineWrapDisableIcon : LineWrapIcon}
                   strokeWidth={1.75}
                   className="size-4"
                 />
@@ -1871,7 +2430,7 @@ function FloatingFileToolbar({
           title={entry.name}
           className={cn(
             PILL_SURFACE,
-            "flex h-9 min-w-24 max-w-[55%] shrink items-center gap-2 rounded-full px-3.5 text-ui-13p5 text-foreground",
+            "flex h-8 min-w-24 max-w-[55%] shrink items-center gap-2 rounded-full px-3.5 text-ui-13p5 text-foreground",
           )}
         >
           {fileLabel}
@@ -1881,17 +2440,19 @@ function FloatingFileToolbar({
       {timed ? null : (
         <IconButton
           label={t("browser.file.requestEdits")}
+          pressed={canAnnotate ? annotating : undefined}
           // Without a chat to send marks to, stages a prompt naming the file.
           onClick={() =>
             canAnnotate
               ? toggleAnnotating()
               : (requestEdits ?? stageEditsPrompt)(
                   t("browser.file.requestEditsPrompt", { name: entry.name }),
+                  fileOf(download),
                 )
           }
           className={cn(
             PILL,
-            "size-9 rounded-full p-0 text-foreground",
+            "relative size-8 rounded-full p-0 text-foreground",
             annotating && "text-primary hover:text-primary",
           )}
         >
@@ -1900,48 +2461,19 @@ function FloatingFileToolbar({
             strokeWidth={1.75}
             className={ANNOTATE_GLYPH}
           />
+          <UnsentDot tab={tab} annotating={annotating} />
         </IconButton>
       )}
       <span
         aria-hidden={true}
         className="min-w-0 flex-1 pointer-events-none!"
       />
-      {hasSource ? (
-        <div
-          role="tablist"
-          aria-label={t("browser.file.viewMode")}
-          className={cn(PILL_SURFACE, "flex h-9 shrink-0 items-center gap-0.5 rounded-full p-0.5")}
-        >
-          {(["preview", "source"] as const).map((mode) => (
-            <Tooltip key={mode}>
-              <TooltipTrigger asChild={true}>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={view.mode === mode}
-                  aria-label={t(`browser.file.${mode}`)}
-                  onClick={() => setView({ mode })}
-                  className={cn(
-                    "flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    view.mode === mode
-                      ? "bg-background text-foreground shadow-sm dark:bg-card"
-                      : "hover:text-foreground",
-                  )}
-                >
-                  <HugeiconsIcon
-                    icon={mode === "preview" ? ViewIcon : SourceCodeIcon}
-                    strokeWidth={1.75}
-                    className="size-4"
-                  />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="tooltip-compact">
-                {t(`browser.file.${mode}`)}
-              </TooltipContent>
-            </Tooltip>
-          ))}
-        </div>
-      ) : null}
+      <FileViewTabs
+        modes={fileViewModes(hasSource, entry.diff, kind === null)}
+        current={view.mode}
+        onSelect={(mode) => setView({ mode })}
+        className={cn(PILL_SURFACE, "flex h-8 shrink-0 items-center gap-0.5 rounded-full p-0.5")}
+      />
       <CopySplit tab={tab} entry={entry} blob={blob} copied={copied} onCopyContents={copyContents} />
       {timed ? null : (
         <ScaleMenu
@@ -1953,7 +2485,7 @@ function FloatingFileToolbar({
             .getState()
             .setZoom(tab.id, value === "fit" ? 1 : value)
         }
-        className={cn(PILL, "mr-0 hidden h-9 pr-2.5 @[28rem]:flex")}
+        className={cn(PILL, "mr-0 hidden h-8 pr-2.5 @[28rem]:flex")}
         />
       )}
       <OpenSplit key={entry.fileId} entry={entry} blob={blob} />
@@ -1962,16 +2494,15 @@ function FloatingFileToolbar({
         icon={Download01Icon}
         disabled={!download}
         onClick={() => download && void saveBrowserDownload(download)}
-        className="size-9"
       />
-      <DownloadsButton className={cn(PILL, "size-9")} visible={visible} idleHidden={true} />
+      <DownloadsButton className={cn(PILL, "size-8 rounded-full")} visible={visible} idleHidden={true} />
     </>
   );
 }
 
 const SPLIT_PILL = cn(
   PILL,
-  "flex h-9 shrink-0 items-center rounded-full",
+  "flex h-8 shrink-0 items-center rounded-full",
   "has-[[data-state=open]]:bg-[color-mix(in_oklab,var(--pill-bg),var(--foreground)_var(--pill-hover))]",
 );
 const SPLIT_PART =
@@ -2258,32 +2789,52 @@ function DeviceBar() {
   );
 }
 
+// Floating keeps the side-pane layout, scaled down, so resizing never reflows the page; native pages zoom instead.
+const FLOATING_PAGE_STYLE = {
+  width: `calc(100% / var(${FLOATING_SCALE_VAR}, 1))`,
+  height: `calc(100% / var(${FLOATING_SCALE_VAR}, 1))`,
+  margin: 0,
+  transform: `scale(var(${FLOATING_SCALE_VAR}, 1))`,
+  transformOrigin: "0 0",
+} as const;
+
 const MAX_MOUNTED_TABS = 4;
 // Hidden pages share the chat's thread; keep only one ordinary page and three drafts.
 const MAX_HIDDEN_WEB_PAGES = 1;
 const MAX_TYPED_PAGES = 3;
+const MAX_LOADING_PAGES = 3;
 
 function typedTabIds(tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const typed = tabs.filter((tab) => tab.typedAt !== undefined && tab.id !== activeTabId).sort((a, b) => (b.typedAt ?? 0) - (a.typedAt ?? 0));
   return new Set(typed.slice(0, MAX_TYPED_PAGES).map((tab) => tab.id));
 }
 
+function loadingTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
+  const loading = new Set(tabs.filter((tab) => tab.loading && tab.id !== activeTabId && currentEntry(tab).kind === "web").map((tab) => tab.id));
+  return new Set([...mounted].reverse().filter((id) => loading.has(id)).slice(0, MAX_LOADING_PAGES));
+}
+
 function mountedTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string): string[] {
   const open = new Set(tabs.map((tab) => tab.id));
-  const typed = new Set(tabs.filter((tab) => tab.typedAt !== undefined).map((tab) => tab.id));
+  // Unmounting ends the editor preview's live session.
+  const kept = new Set(
+    tabs.filter((tab) => tab.typedAt !== undefined || isEditorPreviewTab(tab)).map((tab) => tab.id),
+  );
+  for (const id of loadingTabIds(mounted, tabs, activeTabId)) kept.add(id);
   const recent = [...mounted.filter((id) => id !== activeTabId && open.has(id)), activeTabId];
-  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || typed.has(id));
+  return recent.filter((id, index) => index >= recent.length - MAX_MOUNTED_TABS || kept.has(id));
 }
 
 function liveTabIds(mounted: readonly string[], tabs: BrowserTab[], activeTabId: string | null): Set<string> {
   const byId = new Map(tabs.map((tab) => [tab.id, tab]));
   const typed = typedTabIds(tabs, activeTabId);
+  const loading = loadingTabIds(mounted, tabs, activeTabId);
   const live = new Set<string>();
   let hiddenWeb = 0;
   for (const id of [...mounted].reverse()) {
     const tab = byId.get(id);
     if (!tab) continue;
-    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id)) {
+    if (id !== activeTabId && currentEntry(tab).kind === "web" && !typed.has(id) && !loading.has(id)) {
       if (hiddenWeb >= MAX_HIDDEN_WEB_PAGES) continue;
       hiddenWeb += 1;
     }
@@ -2309,7 +2860,12 @@ function retainedTabs(mounted: readonly string[], tabs: BrowserTab[], activeTabI
 }
 
 /** The chat's in-app browser, memoized so chat renders skip it. `active`: its chat is shown. */
-export const BrowserPanel = memo(function BrowserPanel({ active = true }: { active?: boolean }) {
+export const BrowserPanel = memo(function BrowserPanel({
+  active = true,
+  floating = false,
+  floatable = false,
+  allowFullView = true,
+}: { active?: boolean; floating?: boolean; floatable?: boolean; allowFullView?: boolean }) {
   const t = useT();
   const tabs = useBrowserStore(useShallow(chatTabs));
   const activeTabId = useBrowserStore((state) => state.activeTabId);
@@ -2319,6 +2875,23 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
   const tabTitle = useTabTitle();
   const [pageElement, setPageElement] = useState<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
+  // A DOM listener, not onKeyDown: a side chat portals into its tab, so its React events bypass this section.
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    const cycle = (event: KeyboardEvent) => {
+      if (!event.ctrlKey || event.metaKey || event.altKey || event.key !== "Tab") return;
+      const state = useBrowserStore.getState();
+      const shown = chatTabs(state);
+      if (shown.length < 2) return;
+      event.preventDefault();
+      const at = shown.findIndex((tab) => tab.id === state.activeTabId);
+      const next = shown[(at + (event.shiftKey ? -1 : 1) + shown.length) % shown.length];
+      if (next) state.activateTab(next.id);
+    };
+    section.addEventListener("keydown", cycle);
+    return () => section.removeEventListener("keydown", cycle);
+  }, []);
   // Zoom keys, Ctrl+wheel and the View menu zoom the page, not the interface, while focus or the pointer is here.
   useEffect(() => {
     if (!active) return;
@@ -2334,7 +2907,7 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
   // Studio's find bar searches the page while focus is in here, or when switched to it.
   useEffect(() => {
     if (!active) return;
-    return registerBrowserFind((node) => sectionRef.current?.contains(node) ?? false);
+    return registerBrowserFind(() => sectionRef.current);
   }, [active]);
   const native = useNativeBrowser((state) => state.enabled);
   useEffect(() => (native ? startNativeViews() : undefined), [native]);
@@ -2357,6 +2930,8 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
     }
   };
   const fileTab = activeEntry?.kind === "file";
+  const surfaceShown =
+    activeEntry?.kind === "surface" || (activeEntry?.kind === "newtab" && !isWebStart(activeEntry));
   const floatingFileControls = activeEntry?.kind === "file" && !usesBrowserChrome(activeEntry);
   const documentShown = fileTab || Boolean(activeTab?.documentType);
   const deviceWidth =
@@ -2367,10 +2942,15 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
   const htmlAnnotating = frameAvailable && activeEntry?.kind === "file" &&
     fileBarKind(activeEntry.name, activeEntry.contentType, activeEntry.plainText) === "html" && fileMode === "preview";
   const pageAnnotating = activeTab && annotateTabId === activeTab.id ? annotateMode(activeTab, native) : null;
+  // Only a page native-view.ts shows (its pageRect) is zoomed instead; files and new tabs are DOM.
+  const nativeShown = native && activeEntry?.kind === "web" && !activeTab?.nativeError;
 
   return (
     <section
       ref={sectionRef}
+      data-slot="browser-panel"
+      data-browser-document={documentShown || undefined}
+      data-windows-browser={!floating && shouldUseCustomWindowTitlebar() ? (documentShown ? "document" : "web") : undefined}
       aria-label={t("browser.title")}
       // The chat's find skips the browser's chrome; the page is searched as its own target.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
@@ -2386,10 +2966,11 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
         }
       }}
       className={cn(
-        "relative flex h-full min-h-0 flex-col overflow-hidden bg-muted pt-[var(--studio-content-top-inset,0px)]",
+        "side-pane-lock-cover relative flex h-full min-h-0 flex-col overflow-hidden bg-background",
+        floating ? "rounded-[inherit]" : "pt-[var(--studio-content-top-inset,0px)]",
         documentShown
           ? "[--browser-surface:color-mix(in_oklab,var(--muted)_55%,var(--card))]"
-          : "[--browser-surface:var(--card)]",
+          : "[--browser-surface:var(--background)]",
       )}
     >
       <AlertDialog open={active && pendingDrafts.length > 0} onOpenChange={(open) => { if (!open) cancelEviction(); }}>
@@ -2411,40 +2992,48 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} />
+      <FloatableContext.Provider value={floatable}>
+      {floating ? (
+        <FloatingBar tab={activeTab} active={active} />
+      ) : (
+        <TabStrip tabs={tabs} activeTabId={activeTabId} active={active} besideChat={floatable} allowFullView={allowFullView} />
+      )}
       {/* Not on the section: before Safari 18.5 container-type makes a stacking context, sinking the strip under the macOS drag strip. */}
       <div className="browser-panel-body @container/browser relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--browser-surface)]">
         <div
           className={cn(
             "browser-chrome @container flex shrink-0 items-center gap-2 px-2.5",
+            // Kept mounted, so its shortcuts still reach the page.
+            (floating || surfaceShown) && "!hidden",
             (!activeEntry || activeEntry.kind !== "file") && "browser-web-toolbar flex-wrap",
             floatingFileControls
               ? "browser-file-toolbar pointer-events-none absolute inset-x-0 top-0 z-20 py-2 *:pointer-events-auto"
               : // 1px less at the bottom for the page's top border.
-                "pt-2 pb-[calc(var(--spacing)*2-1px)]",
+                "pt-1.5 pb-[calc(var(--spacing)*1.5-1px)]",
           )}
         >
           {activeTab && activeEntry?.kind === "file" ? (
             floatingFileControls ? (
-              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active} />
+              <FloatingFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
             ) : (
-              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active} />
+              <BrowserFileToolbar tab={activeTab} entry={activeEntry} visible={active && !floating} />
             )
           ) : (
-            <WebToolbar tab={activeTab} visible={active} />
+            <WebToolbar tab={activeTab} visible={active && !floating && !surfaceShown} />
           )}
         </div>
-        {floatingFileControls ? null : (
+        {floatingFileControls || floating || activeEntry?.kind === "surface" ? null : (
           <BookmarksBar tab={activeTab} />
         )}
-        {deviceWidth ? <DeviceBar /> : null}
+        {deviceWidth && !floating ? <DeviceBar /> : null}
         <AgentBar activeTabId={activeTabId} />
         <div
           ref={setPageElement}
           data-browser-page=""
+          data-browser-new-tab={activeEntry?.kind === "newtab" || undefined}
           className={cn(
             "relative min-h-0 flex-1 overflow-hidden",
-            floatingFileControls ? "browser-file-page" : "border-t border-border/70",
+            floatingFileControls ? "browser-file-page" : !floating && !surfaceShown && "border-t border-border/70",
             documentShown ? "bg-transparent" : "bg-background",
             deviceWidth && "bg-muted/60",
           )}
@@ -2465,45 +3054,49 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
                 "border-x border-border/70 bg-background shadow-sm",
             )}
             style={
-              deviceWidth ? { width: `min(100%, ${deviceWidth}px)` } : undefined
+              floating && !nativeShown
+                ? FLOATING_PAGE_STYLE
+                : deviceWidth
+                  ? { width: `min(100%, ${deviceWidth}px)` }
+                  : undefined
             }
           >
-            {tabs.map((tab) =>
-              live.has(tab.id) ? (
-                <TabView
-                  key={tab.id}
-                  tab={tab}
-                  active={tab.id === activeTabId}
-                />
-              ) : null,
-            )}
+            <NewTabSearchContext.Provider value={NewTabSearch}>
+              {tabs.map((tab) =>
+                live.has(tab.id) ? (
+                  <TabView
+                    key={tab.id}
+                    tab={tab}
+                    active={tab.id === activeTabId}
+                  />
+                ) : null,
+              )}
+            </NewTabSearchContext.Provider>
           </div>
           {activeTab &&
           activeEntry?.kind === "file" &&
           annotateTabId === activeTab.id &&
           pageElement ? (
-            // Refreshed bytes are a new document: the marks were on the old one.
             htmlAnnotating ? (
               <WebAnnotateLayer
                 key={`${activeTab.id}:${activeEntry.fileId}:${activeTab.reloadKey}`}
-                tabId={activeTab.id}
+                tab={activeTab}
                 title={activeEntry.name}
                 page={pageElement}
               />
             ) : (
               <AnnotateLayer
                 key={`${activeTab.id}:${activeEntry.fileId}`}
+                tab={activeTab}
                 page={pageElement}
                 fileName={activeEntry.name}
-                zoom={activeTab.zoom}
               />
             )
           ) : null}
           {activeTab && activeEntry && (pageAnnotating === "frame" || pageAnnotating === "native") ? (
-            // A new page, a reload or a replacement starts over: its marks were the last page's.
             <WebAnnotateLayer
               key={`${activeTab.id}:${entryKey(activeEntry)}:${activeTab.reloadKey}:${pageAnnotating}`}
-              tabId={activeTab.id}
+              tab={activeTab}
               title={activeTab.title}
               url={webAddress(activeTab) ?? ""}
               page={pageElement}
@@ -2513,14 +3106,15 @@ export const BrowserPanel = memo(function BrowserPanel({ active = true }: { acti
           {activeTab && activeEntry && pageAnnotating === "dom" && pageElement ? (
             <AnnotateLayer
               key={`${activeTab.id}:${entryKey(activeEntry)}:${activeTab.reloadKey}`}
+              tab={activeTab}
               page={pageElement}
               fileName={tabTitle(activeTab, activeEntry)}
               url={webAddress(activeTab) ?? undefined}
-              zoom={activeTab.zoom}
             />
           ) : null}
         </div>
       </div>
+      </FloatableContext.Provider>
     </section>
   );
 });

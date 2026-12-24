@@ -8,13 +8,16 @@ import {
 } from "../api/chat-api";
 import type { ProjectRecord } from "../types";
 import {
+  type CreateChatProjectOptions,
   createStoredChatProject,
   deleteStoredChatProject,
   isExpectedBackgroundChatStorageError,
   listStoredChatProjects,
+  listStoredChatThreads,
   moveStoredChatItemToProject,
   updateStoredChatProject,
 } from "../utils/chat-history-storage";
+import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
 import { offerToDeleteKeptSandboxes } from "../utils/offer-kept-sandbox-files";
 import type { SidebarItem } from "./use-chat-sidebar-items";
 import { readFullListProjectActivity } from "./use-sidebar-row-pages";
@@ -88,6 +91,7 @@ function loadProjects(
         nextProjects = Array.isArray(next) ? await withChatActivity(next) : [];
       } catch (error) {
         if (!isExpectedBackgroundChatStorageError(error)) throw error;
+        if (!projectsLoaded && !projectsRefreshPending) throw error;
         nextProjects = null;
       }
     } while (projectsRefreshPending);
@@ -102,10 +106,20 @@ function loadProjects(
   return request;
 }
 
+export function refreshChatProjects(): void {
+  void loadProjects(true, true).catch(() => undefined);
+}
+
+function retryProjects(): void {
+  window.dispatchEvent(new Event(CHAT_PROJECTS_UPDATED_EVENT));
+}
+
 export function useChatProjects(): {
   projects: ProjectRecord[];
   isLoading: boolean;
   hasLoaded: boolean;
+  loadFailed: boolean;
+  retryProjects: () => void;
 } {
   const projects = useSyncExternalStore(
     subscribeToProjects,
@@ -114,6 +128,7 @@ export function useChatProjects(): {
   );
   const [isLoading, setIsLoading] = useState(!projectsLoaded);
   const [hasLoaded, setHasLoaded] = useState(projectsLoaded);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,6 +138,10 @@ export function useChatProjects(): {
       if (!cancelled && !projectsLoaded) setIsLoading(true);
       try {
         await loadProjects(force, followUpIfPending);
+        if (!cancelled) setLoadFailed(false);
+      } catch (error) {
+        if (!cancelled) setLoadFailed(true);
+        if (!isExpectedBackgroundChatStorageError(error)) console.warn("Could not load projects", error);
       } finally {
         if (!cancelled) {
           setHasLoaded(true);
@@ -136,9 +155,6 @@ export function useChatProjects(): {
       lastProjectsUpdateEvent = event;
       void refresh(true, followUpIfPending);
     };
-    // Cached rows render immediately, then one shared request reconciles changes made by another
-    // browser tab or API client.
-    // one function per consumer: a shared reference is one DOM listener the first unmount would remove
     const onActivity = () => onChatActivity();
     void refresh(
       projectsLoaded && Date.now() - projectsLoadedAt > MOUNT_REVALIDATE_AFTER_MS,
@@ -152,7 +168,7 @@ export function useChatProjects(): {
     };
   }, []);
 
-  return { projects, isLoading, hasLoaded };
+  return { projects, isLoading, hasLoaded, loadFailed: loadFailed && !projectsLoaded, retryProjects };
 }
 
 /** Newest chat or own last edit: `updatedAt` alone moves only on a rename or instructions change. */
@@ -169,31 +185,19 @@ export async function createChatProject(
   name: string,
   nativePathLease?: string,
   id?: string,
+  options?: CreateChatProjectOptions,
 ): Promise<ProjectRecord> {
-  return createStoredChatProject(name, nativePathLease, id);
-}
-
-export async function renameChatProject(
-  projectId: string,
-  name: string,
-): Promise<void> {
-  const trimmed = name.trim();
-  if (!trimmed) throw new Error("Project name is required.");
-  await updateStoredChatProject(projectId, { name: trimmed });
-}
-
-export async function updateChatProjectInstructions(
-  projectId: string,
-  instructions: string,
-): Promise<void> {
-  await updateStoredChatProject(projectId, { instructions: instructions.trim() });
+  return createStoredChatProject(name, nativePathLease, id, options);
 }
 
 export async function deleteChatProject(
   projectId: string,
   args: { deleteFiles?: boolean } = {},
 ): Promise<void> {
+  // A failed lookup only leaves stale bookmarks; it must not block the delete.
+  const members = await listStoredChatThreads({ projectId }).catch(() => []);
   const kept = await deleteStoredChatProject(projectId, args);
+  useBookmarkedTurnsStore.getState().forgetThreads(members.map((thread) => thread.id));
   // Member chats went with the project, so offer to delete their kept sandboxes.
   offerToDeleteKeptSandboxes(kept);
 }

@@ -20,6 +20,12 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 GGUF_MAGIC = 0x46554747
 
 
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
+
+
 def _gguf_bytes(
     *,
     arch: str | None,
@@ -27,9 +33,7 @@ def _gguf_bytes(
     declared_kv: int | None = None,
     general_type: str | None = None,
 ) -> bytes:
-    """A GGUF header as BYTES. ``declared_kv`` overstates the KV count without writing the
-    pairs -- the shape a byte-range prefix of a chat model has: the counts say more is
-    coming and the buffer ends first."""
+    """declared_kv overstates the KV count with no pairs written, as a byte-range prefix does."""
     body = b""
     kv_count = 0
     for key, value in ((b"general.architecture", arch), (b"general.type", general_type)):
@@ -240,6 +244,7 @@ def _repo_load(monkeypatch, backend, order):
     monkeypatch.setattr(backend, "_find_llama_server_binary", lambda **_kwargs: "/bin/llama")
     monkeypatch.setattr(backend, "_is_vulkan_backend", lambda _binary = None: False)
     monkeypatch.setattr(backend, "_backend_lacks_gpu_lib", lambda _binary = None: False)
+    monkeypatch.setattr(backend, "_dspark_auto_build_allowed", lambda _binary = None: True)
     monkeypatch.setattr(backend, "_kill_process", lambda: order.append("kill"))
     monkeypatch.setattr(llama_cpp_module, "_resolve_repo_id_casing", lambda repo: repo)
     monkeypatch.setattr(

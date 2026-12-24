@@ -1,6 +1,6 @@
 # Single-env pins for unsloth + studio + data-designer
 # MiniMax-H3's merged Diffusers workflow needs the current Hugging Face stack.
-transformers==5.5.0; python_version >= "3.10"
+transformers==5.5.4; python_version >= "3.10"
 transformers==4.57.6; python_version < "3.10"
 # The window both transformers pins above declare and enforce at import. Redundant
 # while they are pinned, and kept for the same reason as the anyio cap below: a
@@ -20,8 +20,8 @@ pyarrow==23.0.1; sys_platform != "win32" or platform_machine != "ARM64"
 pyarrow>=21.0.0; sys_platform == "win32" and platform_machine == "ARM64"
 
 # FastMCP compat
-fastmcp>=3.0.2
-mcp>=1.24,<2
+fastmcp>=4.1.5,<5
+mcp>=2.3,<3
 websockets>=15.0.1
 
 # Cap anyio <4.14: 4.14's new asyncio per-task cancel scope (TaskHandle/_run_coro)
@@ -64,3 +64,8 @@ cryptography<49; sys_platform == "darwin" and platform_machine == "x86_64"
 
 # 46.0.3 is the newest cryptography with a win_arm64 wheel; raise the cap when upstream resumes.
 cryptography<=46.0.3; sys_platform == "win32" and platform_machine == "ARM64"
+
+# caio (fastmcp > py-key-value-aio > aiofile) 1.0.0 dropped the pure Python wheel: native ARM64 Python on Windows and
+# Intel Macs have none and compile the sdist. Its new Windows library is one that Smart App Control refuses.
+# Python 3.10 stays on caio 0.9 by itself, and naming caio there makes uv fail on an old aiofile sdist.
+caio<1; python_version >= "3.11" and (sys_platform == "win32" or (sys_platform == "darwin" and platform_machine == "x86_64"))

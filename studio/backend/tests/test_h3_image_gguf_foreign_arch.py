@@ -1,0 +1,144 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""MiniMax-H3-Image GGUFs declare HunyuanVideo's ``hyvid``; their name, not the arch, decides the page."""
+
+from __future__ import annotations
+
+import struct
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Optional
+
+import pytest
+
+from core.inference.llama_cpp import LlamaCppBackend
+from hub.services.models import catalog_classification as classification
+from routes import models as models_route
+
+_REPO = "unsloth/MiniMax-H3-Image-GGUF"
+_GGUF = "minimax_h3_image_pruned-UD-Q4_K_XL.gguf"
+_UNSUPPORTED = models_route._UNSUPPORTED_DIFFUSION_TASK
+
+
+def _arch_gguf(path: Path, architecture: str) -> Path:
+    def string(value: str) -> bytes:
+        data = value.encode()
+        return struct.pack("<Q", len(data)) + data
+
+    path.parent.mkdir(parents = True, exist_ok = True)
+    metadata = string("general.architecture") + struct.pack("<I", 8) + string(architecture)
+    path.write_bytes(struct.pack("<IIQQ", 0x46554747, 3, 0, 1) + metadata)
+    return path
+
+
+@pytest.fixture
+def buildable(monkeypatch):
+    asked: list[tuple[str, str]] = []
+    state = {"answer": True}
+
+    def fake(family, *, model_kind):
+        asked.append((family.name, model_kind))
+        return state["answer"]
+
+    monkeypatch.setattr(classification, "_family_buildable_for_listing", fake)
+    return SimpleNamespace(asked = asked, state = state)
+
+
+@pytest.mark.parametrize(
+    "hints",
+    [(_REPO, _GGUF), (None, _GGUF), (_REPO, "model.gguf"), ("MiniMax-H3-Image-GGUF",)],
+    ids = ["repo-and-file", "file-only", "repo-only", "display-name"],
+)
+def test_a_hyvid_h3_image_gguf_lists_as_an_image_model(buildable, hints):
+    assert models_route._arch_to_task("hyvid", hints) == "text-to-image"
+    assert buildable.asked == [("minimax-h3-image", "gguf")]
+
+
+def test_it_stays_unsupported_where_no_engine_can_build_the_family(buildable):
+    buildable.state["answer"] = False
+    assert models_route._arch_to_task("hyvid", (_REPO, _GGUF)) == _UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    "arch, hints",
+    [
+        ("hyvid", ("city96/HunyuanVideo-gguf", "hunyuan-video-t2v-720p-Q4_K_M.gguf")),
+        ("hyvid", (None, "mystery-Q4_K_M.gguf")),
+        ("sdxl", ("someone/sdxl-gguf", "sdxl-base-Q8_0.gguf")),
+        ("hidream", ("unsloth/HiDream-I1-Full-GGUF", "hidream-i1-full-Q4_K_M.gguf")),
+    ],
+)
+def test_other_unrunnable_archs_keep_their_label(buildable, arch, hints):
+    assert models_route._arch_to_task(arch, hints) == _UNSUPPORTED
+    assert buildable.asked == []
+
+
+def test_the_h3_video_bundle_is_still_video(buildable):
+    assert (
+        models_route._arch_to_task(
+            "hyvid", ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va-Q4_K_M.gguf")
+        )
+        == models_route._VIDEO_GEN_TASK
+    )
+
+
+def test_a_cached_repo_folder_of_hyvid_files_is_an_image_repo(tmp_path, buildable):
+    repo_dir = tmp_path / "models--unsloth--MiniMax-H3-Image-GGUF" / "snapshots" / "abc"
+    for quant in ("Q2_K", "UD-Q4_K_XL"):
+        _arch_gguf(repo_dir / f"minimax_h3_image_pruned-{quant}.gguf", "hyvid")
+    repo_info = SimpleNamespace(repo_id = _REPO, repo_path = str(repo_dir))
+    assert models_route._repo_gguf_task(repo_info) == "text-to-image"
+
+
+def test_a_local_hyvid_file_is_an_image_model(tmp_path, buildable):
+    path = _arch_gguf(tmp_path / "h3" / _GGUF, "hyvid")
+    model = SimpleNamespace(
+        model_format = "gguf",
+        path = str(path),
+        model_id = None,
+        display_name = _GGUF,
+        id = str(path),
+        source = "local",
+    )
+    assert models_route._local_model_task(model) == "text-to-image"
+
+
+def _chat_refusal(tmp_path: Path, name: str, identifier: Optional[str]) -> str:
+    gguf = _arch_gguf(tmp_path / name, "hyvid")
+    backend = LlamaCppBackend()
+    backend._model_identifier = identifier
+    backend._read_gguf_metadata(str(gguf))
+    message = backend._non_chat_gguf_refusal(str(gguf))
+    assert message is not None
+    return message
+
+
+@pytest.mark.parametrize("identifier", [_REPO, None], ids = ["repo", "file-only"])
+def test_a_chat_load_points_at_the_images_page(tmp_path, buildable, identifier):
+    message = _chat_refusal(tmp_path, _GGUF, identifier)
+    assert "Open it from the Images page" in message
+    assert "cannot run this architecture at all" not in message
+
+
+def test_a_chat_load_says_no_engine_builds_it_when_none_can(tmp_path, buildable):
+    buildable.state["answer"] = False
+    message = _chat_refusal(tmp_path, _GGUF, _REPO)
+    assert "No image engine installed here can build this model family" in message
+
+
+def test_a_hunyuan_video_chat_load_keeps_the_unrunnable_message(tmp_path, buildable):
+    message = _chat_refusal(tmp_path, "hunyuan-video-Q4_K_M.gguf", "city96/HunyuanVideo-gguf")
+    assert "cannot run this architecture at all" in message
+
+
+@pytest.mark.parametrize(
+    "answer, expected, identifier",
+    [(True, "Use Unsloth's Images page", None), (False, "does not list it either", _REPO)],
+)
+def test_a_llama_server_start_failure_follows_the_family(buildable, answer, expected, identifier):
+    buildable.state["answer"] = answer
+    out = "error loading model: unknown model architecture: 'hyvid'"
+    message = LlamaCppBackend._classify_llama_start_failure(out, f"/models/{_GGUF}", identifier)
+    assert expected in message
+    assert "cannot run this architecture at all" not in message

@@ -17,13 +17,14 @@ import {
   checkDatasetFormat,
   clearDeletedDataset,
   isRawTextDatasetFormat,
+  readsOwnColumns,
   useTrainingActions,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
 import type { DatasetSource } from "@/types/training";
 import {
-  AlertCircleIcon,
+  Alert02Icon,
   CheckmarkCircle02Icon,
   Database02Icon,
 } from "@hugeicons/core-free-icons";
@@ -171,6 +172,7 @@ export function DatasetPreviewDialog({
     datasetSystemPrompt,
     selectedModel,
     modelType,
+    trainingMethod,
   } = useTrainingConfigStore(
     useShallow((s) => ({
       manualMapping: s.datasetManualMapping,
@@ -181,6 +183,7 @@ export function DatasetPreviewDialog({
       datasetSystemPrompt: s.datasetSystemPrompt,
       selectedModel: s.selectedModel,
       modelType: s.modelType,
+      trainingMethod: s.trainingMethod,
     })),
   );
   const { startError, startBlocked, stopRequested, startTrainingRun } =
@@ -190,11 +193,12 @@ export function DatasetPreviewDialog({
   const effectiveIsVlm = isVlm || !!data?.is_image;
 
   const isRawFormat = isRawTextDatasetFormat(datasetFormat);
-  const isDecisionModel = modelType === "decision";
+  const ignoresRoles =
+    modelType === "decision" || readsOwnColumns(trainingMethod);
   const hasHeuristicMapping =
     !data?.requires_manual_mapping && !!data?.suggested_mapping;
   const mappingEnabled =
-    !(isRawFormat || isDecisionModel) &&
+    !(isRawFormat || ignoresRoles) &&
     (!!data?.requires_manual_mapping || hasHeuristicMapping);
   const showMappingFooter = mode === "mapping" && mappingEnabled;
   const mappingOk =
@@ -397,7 +401,7 @@ export function DatasetPreviewDialog({
 
   // Pre-fill mapping from suggested_mapping when data arrives; never overwrite existing entries.
   useEffect(() => {
-    if (!open || !datasetName || isDecisionModel) return;
+    if (!open || !datasetName || ignoresRoles) return;
     if (!data?.requires_manual_mapping && !data?.suggested_mapping) return;
     if (Object.keys(manualMapping).length > 0) return;
     const derived = deriveDefaultMapping(
@@ -411,7 +415,7 @@ export function DatasetPreviewDialog({
   }, [
     open,
     datasetName,
-    isDecisionModel,
+    ignoresRoles,
     data,
     effectiveIsVlm,
     datasetFormat,
@@ -590,7 +594,7 @@ export function DatasetPreviewDialog({
             <div className="py-20 flex flex-col items-center justify-center gap-3">
               <div className="rounded-lg corner-squircle bg-destructive/10 p-3">
                 <HugeiconsIcon
-                  icon={AlertCircleIcon}
+                  icon={Alert02Icon}
                   className="size-5 text-destructive"
                 />
               </div>
@@ -653,10 +657,10 @@ export function DatasetPreviewDialog({
                 </div>
               )}
 
-              {data.warning && !isRawFormat && !isDecisionModel && (
+              {data.warning && !isRawFormat && !ignoresRoles && (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-400 mb-4 flex items-start gap-2.5">
                   <HugeiconsIcon
-                    icon={AlertCircleIcon}
+                    icon={Alert02Icon}
                     className="size-4 shrink-0 mt-0.5"
                   />
                   <span>{data.warning}</span>

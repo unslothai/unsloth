@@ -30,6 +30,10 @@ test("the update layer reports the update screen with the flag that shows it", (
     /useLayoutEffect\(\(\) => \{\s*onUpdateScreenChange\(isUpdating\);/,
   );
   assert.match(layer, /onUpdateScreenChange\(false\)/);
+  assert.match(
+    layer,
+    /if \(isUpdating\) \{\s*useSettingsDialogStore\.getState\(\)\.closeDialog\(\);\s*useImageViewerStore\.getState\(\)\.close\(\);/,
+  );
 });
 
 test("the titlebar drops the sidebar surface while the update screen is shown", () => {
@@ -37,7 +41,7 @@ test("the titlebar drops the sidebar surface while the update screen is shown", 
   const surface = region(
     PROVIDER,
     "const showSidebarSurface =",
-    "<WindowTitlebar showSidebarSurface={showSidebarSurface} />",
+    "<WindowTitlebar",
   );
   assert.match(surface, /!updateScreenShown/);
 });

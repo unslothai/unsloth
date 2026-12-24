@@ -3,6 +3,7 @@
 
 import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -22,13 +23,12 @@ import {
   Pdf01Icon,
   Presentation01Icon,
   Search01Icon,
-  Settings02Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { type TranslationKey, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { AiSpeechIcon, SheetIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, Settings01Icon, SheetIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { SortIcon } from "@/lib/sort-icon";
@@ -43,6 +43,9 @@ import { Tick02Icon } from "@/lib/tick-icon";
 const ICON = "size-icon";
 export const ROUND_BUTTON =
   "flex size-9 shrink-0 items-center justify-center rounded-full text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring data-[active=true]:bg-white data-[active=true]:shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] dark:data-[active=true]:bg-card dark:data-[active=true]:shadow-none data-open:bg-muted";
+
+export const TITLE_ROW_ACTIONS =
+  "flex shrink-0 items-center gap-2 max-md:absolute max-md:right-0 max-md:-top-12 max-md:flex-row-reverse max-md:gap-1";
 
 export function ToolbarTip({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -150,11 +153,20 @@ function FilterMenu({
             data-active={filtersActive(filters)}
             className={ROUND_BUTTON}
           >
-            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
+            <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
           </button>
         </DropdownMenuTrigger>
       </ToolbarTip>
       <DropdownMenuContent align="end" sideOffset={4} className="library-menu w-max min-w-36">
+        <DropdownMenuCheckboxItem
+          checked={filters.unfiledOnly}
+          onCheckedChange={(checked) => onChange({ ...filters, unfiledOnly: checked === true })}
+          onSelect={(event) => event.preventDefault()}
+        >
+          <HugeiconsIcon icon={FolderClosedIcon} strokeWidth={1.75} className={ICON} />
+          {t("library.toolbar.unfiledOnly")}
+        </DropdownMenuCheckboxItem>
+        <DropdownMenuSeparator className="mx-3" />
         {showTypes && (
           <>
             <DropdownMenuLabel className="px-3 pb-1 pt-2 text-muted-foreground font-normal">
@@ -254,10 +266,12 @@ function SortMenu({
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-ui-14 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
+            className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 max-md:w-9 max-md:justify-center max-md:px-0 text-ui-14 text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-open:bg-muted data-open:text-foreground dark:text-foreground/70"
           >
             <HugeiconsIcon icon={SortIcon} strokeWidth={1.75} className="size-[calc(16px*var(--ui-space-scale,1))]" />
-            {value === "default" || !current ? t("library.toolbar.sort") : t(current.label)}
+            <span className="max-md:sr-only">
+              {value === "default" || !current ? t("library.toolbar.sort") : t(current.label)}
+            </span>
           </button>
         </DropdownMenuTrigger>
       </ToolbarTip>
@@ -367,7 +381,7 @@ export function LibraryToolbar({
 }) {
   const t = useT();
   return (
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2 max-md:w-full max-md:gap-1">
         {filterMode !== "none" && (
           <FilterMenu
             filters={filters}
@@ -391,7 +405,7 @@ export function LibraryToolbar({
             </button>
           </ToolbarTip>
         ))}
-        <label className="relative ml-2 flex h-9 w-[clamp(10rem,calc(100cqw-30rem),min(15rem,24vw))] min-w-40 items-center rounded-full border border-border px-4 focus-within:border-ring dark:border-transparent dark:bg-card dark:focus-within:border-ring">
+        <label className="relative ml-2 flex h-9 w-[clamp(10rem,calc(100cqw-30rem),min(15rem,24vw))] min-w-40 max-md:order-first max-md:mr-1 max-md:ml-0 max-md:w-0 max-md:min-w-0 max-md:flex-1 items-center rounded-full border border-border px-4 max-md:px-3 focus-within:border-ring dark:border-transparent dark:bg-card dark:focus-within:border-ring">
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={1.75}
@@ -405,6 +419,7 @@ export function LibraryToolbar({
             className="ml-2.5 min-w-0 flex-1 bg-transparent text-ui-14 outline-none placeholder:text-muted-foreground dark:placeholder:text-foreground/55 [&::-webkit-search-cancel-button]:hidden"
           />
         </label>
+        <div className={TITLE_ROW_ACTIONS}>
         <NewMenu onSelect={onNew} />
         <ToolbarTip label={t("library.toolbar.settings")}>
           <button
@@ -413,9 +428,10 @@ export function LibraryToolbar({
             onClick={onSettings}
             className={cn(ROUND_BUTTON, "text-muted-foreground hover:text-foreground dark:text-foreground")}
           >
-            <HugeiconsIcon icon={Settings02Icon} strokeWidth={1.75} className="size-5" />
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-5" />
           </button>
         </ToolbarTip>
+        </div>
       </div>
   );
 }

@@ -476,13 +476,102 @@ def _case_workspace(rank, world, tmp):
     return out
 
 
+def _case_save_lora(rank, world, tmp):
+    """model.save_lora (save_lora_adapter, what the GRPO notebooks call) on every rank after a generate: rank 0
+    writes the one-process adapter (its state_dict is built from the gathered LoRA tensors, not the DTensors)."""
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    import torch.distributed as dist
+    from unsloth.models import tp_native, tp_replica
+    from unsloth.models._utils import save_lora_adapter
+    from unsloth.save import patch_saving_functions
+
+    model, ref = build(LLAMA), build(LLAMA)
+    ids = _batch(model)
+    tp_native.apply_tensor_parallel(model, _mesh(world))
+    _train(model, ids, 2, tp_native.tp_clip_grad_norm_)
+    ref.load_state_dict(tp_native.tp_full_state_dict(model))
+    patch_saving_functions(model)
+    with torch.no_grad():
+        model.generate(
+            input_ids = ids[:, :4], max_new_tokens = 3, do_sample = False, use_cache = True, pad_token_id = 0
+        )
+    out = {}
+    tp_dir, ref_dir = os.path.join(tmp, "tp"), os.path.join(tmp, "ref")
+    _slow_rank0(model, "original_model_save_pretrained")
+    try:
+        save_lora_adapter(model, tp_dir)
+        out["error"] = None
+    except Exception as e:
+        out["error"] = f"{type(e).__name__}: {e}"
+    out["still_sharded"] = not _all_plain(model) and not tp_replica.replica_active(model)
+    if rank == 0:
+        patch_saving_functions(ref)
+        save_lora_adapter(ref, ref_dir)
+    dist.barrier()
+    out["files_tp"] = _files(tp_dir) if out["error"] is None else {}
+    out["files_ref"] = _files(ref_dir)
+    return out
+
+
+def _case_generate_lora_buckets(rank, world, tmp):
+    """A generate / for_inference replica gathers the LoRA shards in coalesced buckets, not one collective each,
+    and holds exactly what full_tensor() gives for them."""
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    from unsloth import FastLanguageModel
+    from unsloth.models import tp_native, tp_replica
+
+    repo, overrides = ARCHS["llama"]
+    model = build(repo, overrides)
+    ids = _batch(model)
+    tp_native.apply_tensor_parallel(model, _mesh(world))
+    _train(model, ids, 2, tp_native.tp_clip_grad_norm_)
+    lora = {
+        id(p): n for n, p in model.named_parameters() if "lora_" in n and tp_native._is_dtensor(p)
+    }
+    want = {n: p.full_tensor().clone() for n, p in model.named_parameters() if id(p) in lora}
+    seen = {"single": 0, "many": 0}
+    full, full_many = tp_native._full, tp_native._full_many
+
+    def counted_full(tensor, *args, **kwargs):
+        seen["single"] += id(tensor) in lora
+        return full(tensor, *args, **kwargs)
+
+    def counted_many(entries):
+        entries = list(entries)
+        seen["many"] += sum(id(t) in lora for t, _, _ in entries)
+        return full_many(entries)
+
+    tp_native._full, tp_native._full_many = counted_full, counted_many
+    out = {"sharded_lora": len(lora)}
+    try:
+        prompt = ids[:1, :5]
+        _generate(model, prompt, do_sample = False, max_new_tokens = 2)
+        out["generate"] = dict(seen)
+        seen.update(single = 0, many = 0)
+        FastLanguageModel.for_inference(model)
+        out["for_inference"] = dict(seen)
+        out["replica_exact"] = all(
+            torch.equal(p, want[n]) for n, p in model.named_parameters() if n in want
+        )
+        FastLanguageModel.for_training(model)
+    finally:
+        tp_native._full, tp_native._full_many = full, full_many
+    return out
+
+
 CASES = {
     "workspace": _case_workspace,
     "destructive": _case_destructive,
     "processor": _case_processor,
     "generate": _case_generate,
+    "generate_lora_buckets": _case_generate_lora_buckets,
     "qlora": _case_qlora,
     "save": _case_save,
+    "save_lora": _case_save_lora,
     "merged": _case_merged,
     "refuse": _case_refuse,
 }
@@ -559,6 +648,15 @@ def test_tp2_generate_on_replica_equals_one_process(arch):
         assert res["loss_err_2"] == 0.0 and res["dtensor_grads"], res
 
 
+def test_tp2_generate_gathers_lora_shards_in_buckets():
+    for rank, res in enumerate(_spawn("generate_lora_buckets", 2)):
+        n = res["sharded_lora"]
+        assert n > 0, res
+        for key in ("generate", "for_inference"):
+            assert res[key] == {"single": 0, "many": n}, (rank, key, res)
+        assert res["replica_exact"], (rank, res)
+
+
 def test_tp2_x_dp2_generate_per_tp_group():
     """dp 2 x tp 2 (DDP-style dp): each tp group gathers its replica and copies its own tp rank 0's RNG."""
     results = _spawn("generate", 4, arch = "llama", tp = 2)
@@ -627,6 +725,19 @@ def test_tp2_adapter_and_tokenizer_saves_equal_one_process():
         assert res["reload_err"] == 0.0, res["reload_err"]
     assert results[0]["tok_return"] == results[1]["tok_return"]
     assert "adapter_model.safetensors" in results[0]["files_ref"]
+
+
+def test_tp2_save_lora_after_generate_equals_one_process():
+    for rank, res in enumerate(_spawn("save_lora", 2)):
+        assert res["error"] is None, (rank, res["error"])
+        assert res["still_sharded"], rank
+        assert "adapter_model.safetensors" in res["files_ref"]
+        assert res["files_tp"].keys() == res["files_ref"].keys(), (
+            sorted(res["files_tp"]),
+            sorted(res["files_ref"]),
+        )
+        for name in res["files_ref"]:
+            assert res["files_tp"][name] == res["files_ref"][name], name
 
 
 def test_tp2_merged_save_equals_one_process():

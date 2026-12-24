@@ -21,6 +21,7 @@ FRONTEND = REPO / "studio/frontend/src"
 NATIVE_FILES = FRONTEND / "lib/native-files.ts"
 CHAT_EXPORT = FRONTEND / "features/chat/utils/export-chat-history.ts"
 DATA_TAB = FRONTEND / "features/settings/tabs/data-tab.tsx"
+IMPORT_EXPORT_TAB = FRONTEND / "features/settings/tabs/import-export-tab.tsx"
 PROMPT_STORAGE = FRONTEND / "features/chat/prompt-storage/prompt-storage-dialog.tsx"
 
 APP_SIDEBAR = FRONTEND / "components/app-sidebar.tsx"
@@ -70,6 +71,7 @@ CHAT_HEADER_MENU = FRONTEND / "features/chat/components/chat-header-menu.tsx"
 BROWSER_TOGGLE = FRONTEND / "features/browser/browser-toggle.tsx"
 TRAINING_CONFIG_ACTIONS = FRONTEND / "features/studio/wizard/config-actions.tsx"
 MARKDOWN_TEXT = FRONTEND / "components/assistant-ui/markdown-text.tsx"
+CODE_FILENAME = FRONTEND / "components/assistant-ui/code-filename.ts"
 IMAGE = FRONTEND / "components/assistant-ui/image.tsx"
 AUDIO_PLAYER = FRONTEND / "components/assistant-ui/audio-player.tsx"
 
@@ -209,7 +211,8 @@ def test_desktop_update_check_failures_are_retryable():
 def test_file_actions_route_through_native_commands_only_in_tauri():
     helper = _ui_source(NATIVE_FILES)
     history = _ui_source(CHAT_EXPORT)
-    data_tab = _ui_source(DATA_TAB)
+    # Chat import moved from the Data page to Import & export (#21956), as a file or folder batch.
+    import_tab = _ui_source(IMPORT_EXPORT_TAB)
     prompt_storage = _ui_source(PROMPT_STORAGE)
 
     projects = _ui_source(FRONTEND / "features/chat/projects-page.tsx")
@@ -225,22 +228,29 @@ def test_file_actions_route_through_native_commands_only_in_tauri():
     assert "return savedPath !== null" not in helper
 
     assert helper.index("if (isTauri)") < helper.index("  const blob =")
-    assert "downloadFile(" in history
+    # Chat backups stream through bounded IPC chunks (#19372); either native-files helper is the native boundary.
+    assert 'from "@/lib/native-files"' in history
+    assert "downloadFile(" in history or "downloadBlobStreaming(" in history
+    assert 'invoke<string | null>("begin_native_file_save"' in helper
     assert "downloadFile(" in prompt_storage
-    assert "pickNativeChatImport" in data_tab
-    assert "if (!isTauri)" in data_tab
+    assert "pickNativeChatImportBatch(" in import_tab
+    assert 'invoke<NativeChatImportBatch | null>("pick_native_chat_import_batch"' in helper
+    assert "if (!isTauri)" in import_tab
 
     assert "pickNativeChatImport" in projects
     assert "if (!isTauri)" in projects
-    assert 'type="file"' in data_tab
-    # Open WebUI exports are .json arrays.
-    assert 'accept=".json,.jsonl,.ndjson,.csv,.md,.markdown"' in data_tab
-
+    assert 'type="file"' in import_tab
+    assert "accept={CHAT_IMPORT_ACCEPT}" in import_tab
+    assert "accept={CHAT_IMPORT_ACCEPT}" in projects
+    import_chats = _ui_source(FRONTEND / "features/chat/utils/import-chats.ts")
+    web = re.search(r'export const CHAT_IMPORT_ACCEPT = "([^"]+)";', import_chats)
     native_dialogs = _ui_source(NATIVE_DIALOGS)
-    assert (
-        'CHAT_IMPORT_EXTENSIONS: &[&str] = &["json", "jsonl", "ndjson", "csv", "md", "markdown"]'
-        in native_dialogs
-    )
+    native = re.search(r"CHAT_IMPORT_EXTENSIONS: &\[&str\] =\s*&\[([^\]]+)\]", native_dialogs)
+    assert web and native
+    web_exts = {ext.lstrip(".") for ext in web.group(1).split(",")}
+    # The browser picker and the native dialog accept the same files; #21957 added .zip to both.
+    assert web_exts == set(re.findall(r'"([a-z0-9]+)"', native.group(1)))
+    assert {"json", "jsonl", "ndjson", "csv", "md", "markdown"} <= web_exts
     assert "InvokeBody::Raw" in native_dialogs
 
     assert ".tempfile_in(parent)" in native_dialogs
@@ -366,8 +376,12 @@ def test_generated_download_buttons_use_the_native_save_boundary():
     assert "if (!isTauri)" in helper
     assert "downloadFile(yaml, filename" in training
     assert "downloadFile(text, filename" in markdown
-    assert "fallbackExt" in markdown
-    assert 'rust: "rs"' in markdown
+    # Snippet names are shared with the chat Files menu, so they live in code-filename.ts.
+    code_filename = _ui_source(CODE_FILENAME)
+    assert 'import { getCodeFilename } from "./code-filename";' in markdown
+    assert "getCodeFilename(language)" in markdown
+    assert "fallbackExt" in code_filename
+    assert 'rust: "rs"' in code_filename
     assert "downloadUrl(part.image, filename)" in image
     assert "urlToBlob(part.image)" in image
     assert "downloadUrl(src, filename)" in audio
@@ -447,7 +461,7 @@ def test_clipboard_file_paste_is_bounded_and_wired_to_both_composers():
         'types.includes("files")',
         'type.includes("uri-list")',
         '"read_native_clipboard_files"',
-        "globalThis.atob(file.base64)",
+        "decodeBase64Bytes(file.base64)",
         "new File([bytes], file.name",
         "MAX_CLIPBOARD_BYTES",
         'import("@tauri-apps/plugin-clipboard-manager")',
@@ -675,7 +689,7 @@ def test_desktop_titlebar_separates_navigation_from_sidebar_brand():
 
 
 def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
-    label = chat_page.index('aria-label="New chat"')
+    label = chat_page.index('aria-label={t("chatPage.newChat")}')
     start = chat_page.rindex("<Button", 0, label)
     # First `>` outside braces and quotes: arrow functions in props hold `>`.
     depth, quote, end = 0, "", start
@@ -691,7 +705,7 @@ def _new_chat_button_class_tokens(chat_page: str) -> list[str]:
             depth -= 1
         elif ch == ">" and depth == 0:
             break
-    assert label < end, 'aria-label="New chat" is not on the <Button> opening tag'
+    assert label < end, "the New chat aria-label is not on the <Button> opening tag"
     match = re.search(r'className="([^"]*)"', chat_page[start:end])
     assert match, "the New chat button has no static className"
     return match.group(1).split()
@@ -747,13 +761,16 @@ def test_collapsed_tauri_keeps_history_arrows_and_adds_new_chat_by_model_picker(
     }
     assert insets, "no style block sets both the traffic-light and collapsed-controls insets"
     assert set(insets.values()) == {188}, insets
-    assert 'aria-label="New chat"' in chat_page
+    assert 'aria-label={t("chatPage.newChat")}' in chat_page
     new_chat_tokens = _new_chat_button_class_tokens(chat_page)
     assert "!size-[30px]" in new_chat_tokens, new_chat_tokens
-    assert "rounded-[10px]" in new_chat_tokens, new_chat_tokens
+    assert "rounded-full" in new_chat_tokens, new_chat_tokens
     assert "text-muted-foreground" in new_chat_tokens, new_chat_tokens
+    # The model picker moved into the composer; New chat leads the header's model controls.
     new_chat_click = chat_page.index("onClick={handleDesktopNewChat}")
-    assert new_chat_click < chat_page.index("<ModelSelector", new_chat_click)
+    controls = chat_page.index('data-chat-model-controls=""')
+    assert controls < new_chat_click < chat_page.index("<ChatModelNotice", new_chat_click)
+    assert "<ModelSelector" not in chat_page[controls:new_chat_click]
 
 
 def test_tauri_collapse_removes_the_icon_rail_but_web_keeps_it():
@@ -813,12 +830,46 @@ def test_tauri_collapse_removes_the_icon_rail_but_web_keeps_it():
         ), (combination, hidden[0])
 
 
+_TITLEBAR_MIRROR = re.compile(
+    r'set\(\s*"--studio-custom-titlebar-height",\s*usesCustomTitlebar\s*\?\s*'
+    r'(?P<value>"[^"]*"|[A-Za-z_]\w*)\s*:\s*null\s*,?\s*\)'
+)
+
+
+def _mirrored_titlebar_heights(provider: str) -> set[str]:
+    """The values the <html> mirror gives --studio-custom-titlebar-height for a custom titlebar.
+
+    A literal is read as is; a local (fullscreen picks `customTop`) is read from its `const`."""
+    m = _TITLEBAR_MIRROR.search(provider)
+    if m is None:
+        return set()
+    value = m.group("value")
+    if value.startswith('"'):
+        return {value.strip('"')}
+    decl = re.search(rf"const {re.escape(value)}\s*=\s*([^;]+);", provider)
+    return set(re.findall(r'"([^"]*)"', decl.group(1))) if decl else set()
+
+
+def test_the_titlebar_mirror_reader_follows_a_local():
+    assert _mirrored_titlebar_heights(
+        'set("--studio-custom-titlebar-height", usesCustomTitlebar ? "34px" : null);'
+    ) == {"34px"}
+    assert _mirrored_titlebar_heights(
+        'const customTop = customTitlebarHidden ? "0px" : "34px";\n'
+        'set("--studio-custom-titlebar-height", usesCustomTitlebar ? customTop : null);'
+    ) == {"0px", "34px"}
+    assert _mirrored_titlebar_heights('set("--studio-titlebar-height", "34px");') == set()
+
+
 def test_fixed_sheets_start_below_the_custom_titlebar():
     provider = _window_chrome_source(APP_PROVIDER)
     sheet = _ui_source(SHEET)
 
-    # Portalled sheets read the height off <html>, so the mirror has to stay.
-    assert 'set("--studio-custom-titlebar-height", usesCustomTitlebar ? "34px" : null)' in provider
+    # Portalled sheets read the height off <html>, so the mirror has to stay, and give the 34px
+    # titlebar band whenever the titlebar shows (fullscreen hides it, so 0px is allowed too).
+    heights = _mirrored_titlebar_heights(provider)
+    assert "34px" in heights, f"the <html> titlebar-height mirror is gone or changed: {heights}"
+    assert heights <= {"34px", "0px"}, heights
 
     assert 'position === "fixed" ? VIEWPORT_TOP_EDGE : CONTAINED_TOP_EDGE' in sheet
     for side in ("left", "right", "top"):
@@ -1042,6 +1093,11 @@ RAIL_WIDTH_SCALED = (
     "@[50rem]:w-[min(var(--media-rail-width,calc(408px*var(--ui-space-scale,1))),calc(100%-13rem))]"
 )
 HEADER_COLUMNS = "grid-cols-[minmax(0,var(--media-rail-width,408px))_minmax(13rem,1fr)]"
+# Images and Video reserve a UI-scaled minimum (index.css `.media-header-layout`); Audio keeps 13rem.
+MEDIA_MIN = "var(--media-header-min-width)"
+IMAGE_RAIL_WIDTH = RAIL_WIDTH.replace("13rem", MEDIA_MIN)
+IMAGE_RAIL_WIDTH_SCALED = RAIL_WIDTH_SCALED.replace("13rem", MEDIA_MIN)
+IMAGE_HEADER_COLUMNS = HEADER_COLUMNS.replace("13rem", MEDIA_MIN)
 MEDIA_HEADER_ACTIONS = FRONTEND / "components/media-header-actions.tsx"
 # Since #15919 the preview column is pill | links, the links' column never narrower than the links.
 MEDIA_HEADER_ROW = "grid h-full min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(max-content,1fr)]"
@@ -1650,10 +1706,8 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
                 builder_end = index
                 break
     assert builder_end is not None, "unbalanced `const buttonClass = cn(` in the sidebar"
-    # On the row button itself, not merely somewhere in the function. The row also renders a
-    # pin, and handing buttonClass to it or another element while the button
-    # went without would leave every padding check below describing classes that reach nothing
-    # the gutters are measured against.
+    # The row also renders a pin, so buttonClass must reach the row button itself: if the button
+    # went without it, padding checks would measure classes that reach nothing.
     carriers = [
         tag
         for tag in _opening_jsx_tags(applied, "<SidebarMenuButton")
@@ -1709,8 +1763,25 @@ def test_chat_sidebar_row_actions_visible_on_coarse_pointers():
         "pin's fixed rem offset and padding into the pr-N units the row's gutters are in, and "
         "the two sides of every comparison below would be in different scales"
     )
+    # The open-menu / focused-action gutters key on the row's own later sibling,
+    # `[&:has(~.sidebar-row-action...)]:pr-N`, instead of a `group-has-*/<variant>` class (a style
+    # after a :has() restyles the whole thread). They carry no variant name, so read the variant
+    # from the branch that renders them, `variant === "project"`, and name it the way the
+    # group-scoped classes did, so every check below still knows which row it is reading.
+    sibling_gutter = re.compile(r"\[&:has\(~\.sidebar-row-action[^\s]*\)\]:(pr-\d+(?:\.\d+)?)")
+
+    def _named_variant(constraints: dict[str, bool], cls: str) -> str:
+        match = sibling_gutter.fullmatch(cls)
+        project = constraints.get('variant === "project"')
+        if not match or project is None:
+            return cls
+        return f"has-sibling/{'project-chat-item' if project else 'recent-item'}:{match.group(1)}"
+
     rendered = [
-        (constraints, [_as_spacing_units(cls, spacing) for cls in rendering])
+        (
+            constraints,
+            [_as_spacing_units(_named_variant(constraints, cls), spacing) for cls in rendering],
+        )
         for constraints, rendering in _rendered_with_conditions(_cn_arguments(row_classes))
     ]
     renderings = [classes for _, classes in rendered]
@@ -2024,9 +2095,11 @@ def test_image_page_structural_panes_share_the_container_breakpoint():
 
     assert "@container" in shell
     assert "@[50rem]:flex-row @[50rem]:overflow-hidden" in section
-    # Clamped so the canvas keeps the 13rem its header column reserves.
-    assert RAIL_WIDTH in section
-    assert RAIL_WIDTH_SCALED in IMAGES_PAGE.read_text(encoding = "utf-8"), "the rail stopped scaling"
+    # Clamped so the canvas keeps the minimum its header column reserves.
+    assert IMAGE_RAIL_WIDTH in section
+    assert IMAGE_RAIL_WIDTH_SCALED in IMAGES_PAGE.read_text(
+        encoding = "utf-8"
+    ), "the rail stopped scaling"
     assert "md:flex-row" not in section
     # pb-6 is only correct while the -action fade dissolves the last control into the footer.
     assert "panel-scroll-fade-action" in section
@@ -2047,7 +2120,7 @@ def test_audio_page_matches_the_image_rail_header_and_action_footer():
     assert "pointer-events-none" in header_opening
     assert "relative" in header_opening
     assert "z-40" in header_opening
-    assert "@[50rem]:border-r" in header
+    assert "@[50rem]:border-r @[50rem]:border-border/60" in header
     # The media model picker shares Chat's control height (scaled in index.css), see _MEDIA_PICKER_CLASS.
     assert _MEDIA_PICKER_CLASS in header
     # No label override: the trigger reads exactly like Chat's.
@@ -2064,10 +2137,10 @@ def test_audio_page_matches_the_image_rail_header_and_action_footer():
     assert 'mode === "speak"' in layout
     assert '"panel-scroll-fade-action"' in layout
     assert '"panel-scroll-fade"' in layout
-    assert "relative z-10 flex shrink-0 justify-center px-10 pt-0.5 pb-3" in layout
+    assert "relative z-10 flex shrink-0 justify-center px-10 pt-3 pb-5 max-sm:px-5" in layout
     assert "btn-float-action" not in layout
     assert "absolute inset-x-0 bottom-0" not in layout
-    assert layout.count("p-6 px-10 @[50rem]:pt-[60px]") == 2
+    assert layout.count("px-10 pt-7 pb-6 max-sm:px-5") == 2
 
 
 TRAIN_SCROLLER_LAYOUT = (
@@ -2094,7 +2167,7 @@ def test_image_train_rail_matches_create_and_header():
     step = r"(?:0|[1-9]\d*)(?:\.(?:25|5|75))?"
     rail = re.search(
         r"(?<=[\s\"])pl-10 max-sm:pl-5 @\[50rem\]:w-\[min\(var\(--media-rail-width,408px\),"
-        rf"calc\(100%-13rem\+--spacing\(({step})\)\)\)\](?=[\s\"])",
+        rf"calc\(100%-var\(--media-header-min-width,13rem\)\+--spacing\(({step})\)\)\)\](?=[\s\"])",
         layout,
     )
     assert rail, "the Train rail no longer uses the Create rail's width variable and clamp"
@@ -2201,7 +2274,7 @@ def test_images_header_tracks_preview_and_preserves_titlebar_controls():
     )
 
     assert "const { isMobile, pinned } = useSidebar();" in source
-    assert HEADER_COLUMNS in opening
+    assert IMAGE_HEADER_COLUMNS in opening
     assert "@[50rem]:border-r" in header
     assert "isMobile" in header and "pl-12" in header
     assert "!pinned && isTauri" in header
@@ -2231,9 +2304,8 @@ def test_a_stopped_repair_update_is_recorded_as_canceled_not_failed():
     assert '"failed"' not in call
 
 
-# `_ui_source` hides whether a length still scales, so the scaling is asserted here, per
-# variant (`h-[...]` and `hover:h-[...]` differ).
-# Images, Audio and Video line their model picker up with Chat: same left inset, same control height.
+# _ui_source hides whether a length still scales, so scaling is asserted per variant (h-[...] and
+# hover:h-[...] differ); Images, Audio and Video match Chat's picker inset and height.
 _MEDIA_PICKER_CLASS = (
     'className="ml-1.5 max-w-full overflow-hidden !pl-2.5 !pr-1.5 '
     '!h-[var(--studio-chat-control-height,34px)]"'
@@ -2246,21 +2318,14 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
     (VIDEO_PAGE, "", "h", "48px", 1),
     (CHAT_PAGE, "", "h", "48px", 1),
     (IMAGES_PAGE, "@[50rem]:", "pt", "60px", 1),
-    (AUDIO_PAGE, "@[50rem]:", "pt", "60px", 2),
     (DIFFUSION_TRAIN_PANEL, "@[50rem]:", "pt", "42px", 1),
     (DIFFUSION_TRAIN_PANEL, "", "pt", "42px", 1),
-    # The sidebar row: its height, the gap it sets when pinned, and the indent a project row
-    # takes. These are hand-set one-off lengths, which is exactly the spacing that used to
-    # stay put while the labels grew, so the row clips its own text at a larger setting.
-    # Seven rows: #11589 added the drop-cue row, #12016 a second section header for the
-    # custom sidebar sections, and #12927 the pinned-pages label; #13575 dropped the inline
-    # rename input (one 30px height, one 39px indent).
     (APP_SIDEBAR, "", "h", "30px", 7),
+    (APP_SIDEBAR, "", "min-h", "30px", 1),
     (APP_SIDEBAR, "", "gap", "8.5px", 6),
     (APP_SIDEBAR, "", "pl", "39px", 1),
-    # The 34px pill controls in the media headers, in all three spellings the pages use. The
-    # band around them scales and so does their own text, so a control left fixed is the one
-    # thing in that row that does not move, and it crowds out its label.
+    # The 34px pill controls in the media headers are checked in all three spellings, since a
+    # control left fixed would not scale with the band and would crowd its label.
     (IMAGES_PAGE, "!", "h", "34px", 1),
     (IMAGES_PAGE, "", "h", "34px", 1),
     (IMAGES_PAGE, "[&>button]:", "h", "34px", 1),

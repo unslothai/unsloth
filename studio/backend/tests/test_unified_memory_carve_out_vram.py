@@ -55,8 +55,7 @@ def _torch_module(props_by_ordinal) -> types.SimpleNamespace:
 
 
 def _not_hip(monkeypatch) -> None:
-    """Stub the torch the CUDA classifier asks for HIP, so a ROCm runner does not invert
-    every assertion here (the same trap test_dgx_spark_gpu_inventory.py documents)."""
+    """No HIP on torch, else a ROCm runner inverts these; see test_dgx_spark_gpu_inventory.py."""
     monkeypatch.setitem(
         sys.modules, "torch", types.SimpleNamespace(version = types.SimpleNamespace(hip = None))
     )
@@ -96,6 +95,8 @@ def _host_memory(
         "virtual_memory",
         lambda: types.SimpleNamespace(total = int(total_gb * GIB), available = int(available_gb * GIB)),
     )
+    # The host these tests describe has no container limit; the test run itself may have one.
+    monkeypatch.setattr(LlamaCppBackend, "_cgroup_available_memory_mib", staticmethod(lambda: None))
 
 
 def _util_row(
@@ -422,6 +423,7 @@ def test_a_host_memory_probe_failure_still_widens_the_total(monkeypatch):
         raise RuntimeError("no host counters here")
 
     monkeypatch.setattr(psutil, "virtual_memory", _boom)
+    monkeypatch.setattr(LlamaCppBackend, "_cgroup_available_memory_mib", staticmethod(lambda: None))
     _smi_utilization(monkeypatch, [_util_row()])
 
     device = hw.get_visible_gpu_utilization()["devices"][0]
@@ -436,7 +438,6 @@ def test_the_predicate_is_the_whole_rule():
     """Direct table for the one function every site above shares."""
     # A blank CLI total: the DGX Spark shape, always widened.
     assert hw._integrated_total_is_understated(None, 121.0) is True
-    # A carve-out: the N1X shape.
     assert hw._integrated_total_is_understated(N1X_CARVE_OUT_GB, N1X_POOL_GB) is True
     assert hw._integrated_total_is_understated(45.39, 45.39) is False
     assert hw._integrated_total_is_understated(45.39, 45.40) is False
@@ -446,6 +447,10 @@ def test_the_predicate_is_the_whole_rule():
 
 
 def _llama_common(monkeypatch, avail_mib):
+    # Pin the shared-pool sizing: a Windows runner's live commit must not cap it.
+    monkeypatch.setattr(
+        "core.inference.llama_cpp._windows_integrated_cuda_commit_mib", lambda *_a: None
+    )
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_IDS", {})
     monkeypatch.setattr(LlamaCppBackend, "_INTEGRATED_CUDA_POOL_MIB", {})
     monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: None))
@@ -558,9 +563,7 @@ def test_a_numeric_mask_under_fastest_first_refuses_the_join(monkeypatch):
 
 
 def test_the_widened_utilization_is_capped_by_the_cgroup(monkeypatch):
-    """psutil reads host-wide counters in most containers, and unified-memory
-    allocations are charged to memory.max, so the published free bytes must not exceed
-    what this process can still charge."""
+    """psutil is host-wide in containers, but memory.max bounds unified use, so cap free bytes."""
     _cuda_host(monkeypatch, _N1XProps())
     _host_memory(monkeypatch)
     monkeypatch.setattr(LlamaCppBackend, "_cgroup_available_memory_mib", staticmethod(lambda: 2048))

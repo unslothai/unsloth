@@ -22,6 +22,7 @@ import test from "node:test";
 import {
   codeToolCanRun,
   selectCodeToolNames,
+  selectedToolsRunInStudio,
 } from "../src/features/chat/api/code-tool-placement.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
@@ -82,8 +83,7 @@ test("a provider with no sandbox uses Unsloth's own tools", () => {
 });
 
 test("edit_file is local-only, never a stand-in for a hosted sandbox", () => {
-  // It must not creep into the hosted branch just because the Tools pill is
-  // what turns it on.
+  // edit_file must not creep into the hosted branch just because the Tools pill turns it on.
   for (const hosted of [true, false]) {
     const names = selectCodeToolNames({
       codeToolsEnabled: true,
@@ -156,11 +156,7 @@ test("response details record Code from the placement, local or hosted", () => {
 
 // ── Whether the pill is offered at all ─────────────────────────────
 
-// Until Unsloth's loop reached the general external providers, the composer
-// keyed the Tools pill on the hosted flag alone, so a model without the hosted
-// sandbox simply did not offer it. Keying it on the Unsloth-tools flag instead
-// offered it everywhere, including where the rule above deliberately runs
-// nothing, and the user got a lit toggle that sent enable_tools: false.
+// The Unsloth-tools flag offered it even where nothing runs, sending enable_tools: false.
 
 test("a model with its provider's sandbox can run code", () => {
   assert.equal(
@@ -226,4 +222,57 @@ test("the pill is offered exactly when the placement sends something", () => {
       );
     }
   }
+});
+
+test("the tool-calls-paused notice counts only tools Unsloth runs, not the provider's hosted ones", () => {
+  const off = {
+    toolsEnabled: false,
+    codeToolsEnabled: false,
+    mcpEnabledForChat: false,
+    enabledMcpServers: 0,
+    deepResearchEnabled: false,
+    external: true,
+    supportsStudioTools: true,
+    hostedCodeExecutionForThisTurn: false,
+    providerHostsCodeExecution: false,
+  };
+  assert.equal(selectedToolsRunInStudio({ ...off, external: false, codeToolsEnabled: true }), true);
+  assert.equal(
+    selectedToolsRunInStudio({
+      ...off,
+      codeToolsEnabled: true,
+      hostedCodeExecutionForThisTurn: true,
+      providerHostsCodeExecution: true,
+    }),
+    false,
+  );
+  assert.equal(selectedToolsRunInStudio({ ...off, codeToolsEnabled: true }), true);
+  assert.equal(selectedToolsRunInStudio({ ...off, toolsEnabled: true }), true);
+  assert.equal(
+    selectedToolsRunInStudio({ ...off, toolsEnabled: true, supportsStudioTools: false }),
+    false,
+  );
+  assert.equal(selectedToolsRunInStudio(off), false);
+  assert.equal(selectedToolsRunInStudio({ ...off, mcpEnabledForChat: true }), false);
+  const mcpOnly = { ...off, mcpEnabledForChat: true, enabledMcpServers: 1 };
+  assert.equal(selectedToolsRunInStudio(mcpOnly), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, external: false, supportsStudioTools: false }), true);
+  assert.equal(selectedToolsRunInStudio({ ...mcpOnly, supportsStudioTools: false }), false);
+});
+
+test("both the single and the compare composer show the tool-calls-paused notice", () => {
+  assert.match(readSrc("components/assistant-ui/thread.tsx"), /<ToolCallsPausedNotice \/>/);
+  assert.match(
+    COMPOSER_SOURCE,
+    /<ToolCallsPausedNotice\s+checkpoints=\{\[model1\?\.id, model2\?\.id\]/,
+  );
+  assert.match(
+    readSrc("features/chat/tool-calls-paused-notice.tsx"),
+    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, enabledMcpServers, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+  );
+  assert.match(readSrc("features/chat/tool-calls-paused-notice.tsx"), /useEnabledMcpServersStore\(\(s\) => s\.count\)/);
+  assert.match(
+    readSrc("features/chat/mcp-composer-button.tsx"),
+    /if \(serversLoaded\) \{\s*useEnabledMcpServersStore\.setState\(\{\s*count: enabledCount,/,
+  );
 });

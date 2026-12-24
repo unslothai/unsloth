@@ -51,8 +51,7 @@ _TEXT_FORM_TURN = [
     _DONE,
 ]
 
-# Closing tag missing: promotion happens only in finalize(), after finish_reason was sent,
-# so the loop holds the chunk back.
+# Missing closing tag: promotion waits for finalize(), after finish_reason, so chunks wait.
 _UNTERMINATED_TURN = [
     _sse({"content": "Let me look that up. "}),
     _sse({"content": '<tool_call>{"name": "web_search", '}),
@@ -311,3 +310,64 @@ def test_a_truncated_turn_keeps_its_reason(loop_env):
 
     assert loop_env == [], "a truncated call must not run"
     assert _finish_reasons(lines) == ["length"]
+
+
+@pytest.mark.parametrize("turn", [_TEXT_FORM_TURN, _UNTERMINATED_TURN, _STRUCTURED_TURN])
+def test_text_after_a_tool_round_starts_its_own_paragraph(loop_env, turn):
+    turns = [turn, _ANSWER_TURN]
+    lead, answer = "Let me look that up. ", "The answer is 42."
+
+    assert _text(_relay(turns, ui_events = False)) == f"{lead}\n\n{answer}"
+    assert _text(_relay(turns, ui_events = True)) == f"{lead}{answer}"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        (["a"], ["b", " c"], "a\n\nb c"),
+        (["a\n\n"], ["b"], "a\n\nb"),
+        (["a\n"], ["\n", "b"], "a\n\nb"),
+        (["a"], ["\n\n", "- b"], "a\n\n- b"),
+        (["a"], ["    ", "b"], "a\n\n    b"),
+        (["a\n"], ["  ", "  ", "b"], "a\n\n    b"),
+        (["\n\n"], ["b"], "\n\nb"),
+        ([], ["b"], "b"),
+    ],
+)
+def test_a_round_break_counts_the_newlines_already_sent(before, after, expected):
+    stripper = ServerToolCallStripper()
+    call = _sse({"tool_calls": [{"index": 0, "id": "c1"}]})
+    lines = [
+        *(_sse({"content": text}) for text in before),
+        call,
+        call,
+        *(_sse({"content": text}) for text in after),
+    ]
+
+    assert _text([out for line in lines if (out := stripper.strip(line))]) == expected
+
+
+@pytest.mark.parametrize("done_only", [False, True])
+def test_text_after_the_call_in_its_turn_does_not_use_up_the_break(done_only):
+    stripper = ServerToolCallStripper()
+    out = [
+        stripper.strip(_sse({"content": "a"})),
+        stripper.strip(_sse({"tool_calls": [{"index": 0, "id": "c1"}]})),
+        stripper.strip(_sse({"content": "b"})),
+        None if done_only else stripper.strip(_sse(finish = "tool_calls")),
+    ]
+    stripper.end_turn()
+    out += [stripper.strip(_sse({"content": text})) for text in ("c", "d")]
+
+    assert _text([line for line in out if line]) == "a\n\nb\n\ncd"
+
+
+@pytest.mark.parametrize("empty", [None, []])
+def test_an_empty_tool_calls_field_is_not_a_round(loop_env, empty):
+    pieces = ["Hel", "lo", " world"]
+    cut = [_sse({"content": text, "tool_calls": empty}) for text in pieces]
+    assert _text(_relay([[*cut, _sse(finish = "stop"), _DONE]], ui_events = False)) == "Hello world"
+
+    stripper = ServerToolCallStripper()
+    lines = [*cut, _sse(finish = "length"), _sse({"content": ", again"})]
+    assert _text([out for line in lines if (out := stripper.strip(line))]) == "Hello world, again"

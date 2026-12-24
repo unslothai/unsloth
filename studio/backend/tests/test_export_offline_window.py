@@ -14,8 +14,8 @@ from unittest.mock import patch
 def _run_worker(monkeypatch, commands, unreachable):
     """Run the command loop with a stub export that makes a real Hub client call. Returns
     (offline flag, request reached the transport) per export, and the export responses."""
-    import httpx
     from huggingface_hub import HfApi, constants
+    from huggingface_hub.utils import _http as hub_http
     from huggingface_hub.errors import OfflineModeIsEnabled
     from core.export import worker
     from core import import_guards
@@ -24,6 +24,8 @@ def _run_worker(monkeypatch, commands, unreachable):
     from utils import transformers_version
     from utils.utils import force_hf_offline
 
+    # The httpx flavour huggingface_hub's client is built on: httpx on 1.x, httpx2 on 2.x.
+    httpx = getattr(hub_http, "httpx2", None) or getattr(hub_http, "httpx")
     calls = []
 
     def handle_request(self, request):
@@ -34,7 +36,7 @@ def _run_worker(monkeypatch, commands, unreachable):
             pass
 
         def export_merged_model(self, **kwargs):
-            offline = constants.HF_HUB_OFFLINE
+            offline = bool(constants.HF_HUB_OFFLINE)
             try:
                 HfApi(token = False).model_info("org/model")
                 calls.append((offline, True))
@@ -121,8 +123,7 @@ def _isolated_offline_env(monkeypatch, **preset):
 
 @pytest.fixture(params = ["env", "force"])
 def window_branch(request, monkeypatch):
-    """Both ways the window goes offline: env vars only (huggingface_hub not yet usable) or the
-    loader's _force_hf_offline (post-import)."""
+    """Offline via env vars before huggingface_hub loads, or _force_hf_offline after import."""
     from utils.utils import force_hf_offline
 
     if request.param == "env":
@@ -135,8 +136,7 @@ def window_branch(request, monkeypatch):
 
 
 def _install_kernel_reaches_the_lock(monkeypatch):
-    """Whether ssm_runtime._install_kernel gets past its offline guard (to the kernel lock, which
-    is stubbed busy so nothing installs)."""
+    """Checks _install_kernel clears its offline guard; the kernel lock is stubbed busy."""
     from utils import kernel_install, ssm_runtime
 
     reached = []

@@ -174,8 +174,7 @@ def test_failure_raises_runtime_error(monkeypatch):
 
 
 def test_causal_only_install_failure_is_not_fatal(monkeypatch):
-    # LFM2 wants causal-conv1d but falls back to torch; a failed install must
-    # not block the load (best-effort, mirrors training).
+    # A failed causal-conv1d install is not fatal, since LFM2 falls back to torch.
     monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
     ssm_runtime.ensure_ssm_runtime("LiquidAI/LFM2-1.2B")  # no raise
 
@@ -249,7 +248,7 @@ def test_install_kernel_uses_prebuilt_wheel(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"x": "y", "cuda_version": "12.8"},
+        lambda timeout = 30, include_windows = False, **_: {"x": "y", "cuda_version": "12.8"},
     )
     seen = {}
     monkeypatch.setattr(
@@ -292,7 +291,7 @@ def test_install_kernel_heartbeats_during_prebuilt_wheel(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"cuda_version": "12.8"},
+        lambda timeout = 30, include_windows = False, **_: {"cuda_version": "12.8"},
     )
     monkeypatch.setattr(
         ssm_runtime,
@@ -340,8 +339,7 @@ def test_install_kernel_heartbeats_during_prebuilt_wheel(monkeypatch):
 
 
 def test_install_kernel_heartbeats_through_the_import_check(monkeypatch):
-    # The first torch import can be quiet long enough to trip the inactivity
-    # deadline, so keep heartbeats running through it.
+    # A quiet first torch import can trip the inactivity deadline, so heartbeats keep running.
     import threading
     import time
 
@@ -349,7 +347,7 @@ def test_install_kernel_heartbeats_through_the_import_check(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"cuda_version": "12.8"},
+        lambda timeout = 30, include_windows = False, **_: {"cuda_version": "12.8"},
     )
     monkeypatch.setattr(
         ssm_runtime,
@@ -420,7 +418,7 @@ def test_install_kernel_falls_back_to_source(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"cuda_version": "12.8"},
+        lambda timeout = 30, include_windows = False, **_: {"cuda_version": "12.8"},
     )
     monkeypatch.setattr(ssm_runtime, "direct_wheel_url", lambda **k: None)
     pip_cmds = []
@@ -589,14 +587,13 @@ def test_windows_rejected_wheel_is_removed_not_source_built(monkeypatch):
 
 
 def test_wheel_installed_but_not_importable_falls_back_to_source(monkeypatch):
-    # top and under the lock: not importable; after wheel: still not importable (ABI mismatch)
-    # -> source build; after source build: importable.
+    # A wheel that is still not importable (ABI mismatch) must fall back to a source build.
     states = iter([False, False, False, True])
     monkeypatch.setattr(ssm_runtime, "_is_importable", lambda name: next(states))
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"cuda_version": "12.8"},
+        lambda timeout = 30, include_windows = False, **_: {"cuda_version": "12.8"},
     )
     monkeypatch.setattr(ssm_runtime, "direct_wheel_url", lambda **k: "https://x/w.whl")
     monkeypatch.setattr(ssm_runtime, "url_exists", lambda u: True)
@@ -623,7 +620,7 @@ def test_hip_source_build_requires_hipcc(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"hip_version": "6.2"},
+        lambda timeout = 30, include_windows = False, **_: {"hip_version": "6.2"},
     )
     monkeypatch.setattr(ssm_runtime, "direct_wheel_url", lambda **k: None)
     monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: None)
@@ -643,14 +640,13 @@ def test_hip_source_build_requires_hipcc(monkeypatch):
 
 
 def test_source_build_reinstalls_to_replace_broken_wheel(monkeypatch):
-    # Reached only when not importable (possibly a broken wheel at the pinned version);
-    # the source build must reinstall so it replaces it instead of no-opping.
+    # The source build must reinstall over a broken pinned wheel instead of no-opping.
     states = iter([False, False, True])
     monkeypatch.setattr(ssm_runtime, "_is_importable", lambda name: next(states))
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"cuda_version": "12.8"},
+        lambda timeout = 30, include_windows = False, **_: {"cuda_version": "12.8"},
     )
     monkeypatch.setattr(ssm_runtime, "direct_wheel_url", lambda **k: None)
     cmds = []
@@ -674,7 +670,7 @@ def test_hip_uv_source_build_uses_no_cache(monkeypatch):
     monkeypatch.setattr(
         ssm_runtime,
         "probe_torch_wheel_env",
-        lambda timeout = 30, include_windows = False: {"hip_version": "6.2"},
+        lambda timeout = 30, include_windows = False, **_: {"hip_version": "6.2"},
     )
     monkeypatch.setattr(ssm_runtime, "direct_wheel_url", lambda **k: None)
     monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: "/usr/bin/" + name)
@@ -835,8 +831,7 @@ def _write_config(directory: Path, config: dict) -> Path:
 
 
 def test_renamed_local_checkpoint_resolves_causal_conv1d_from_its_config(tmp_path):
-    """A local LFM2 checkpoint whose folder has no allowlisted substring must
-    still be detected, so the availability hook is installed for it."""
+    """A local LFM2 checkpoint with no allowlisted folder substring must still be detected."""
     checkpoint = _write_config(
         tmp_path / "my-model",
         {"model_type": "lfm2", "architectures": ["Lfm2ForCausalLM"]},
@@ -1979,6 +1974,74 @@ def test_a_fatal_mamba_model_on_a_cuda_torch_keeps_the_offline_hint(monkeypatch)
         )
     assert "Could not install mamba-ssm" in str(raised.value)
     assert "unsloth install-kernels" in str(raised.value)
+
+
+_ROCM_ENV = {"hip_version": "7.13", "torch_mm": "2.11", "platform_tag": "linux_x86_64"}
+
+
+def _fatal_rocm_message(
+    monkeypatch,
+    env = _ROCM_ENV,
+    hipcc = None,
+    offline = False,
+):
+    monkeypatch.setattr(ssm_runtime, "probe_torch_wheel_env", lambda **k: dict(env))
+    monkeypatch.setattr(ssm_runtime, "_install_kernel", lambda **k: False)
+    monkeypatch.setattr(ssm_runtime.importlib.util, "find_spec", lambda *a, **k: object())
+    monkeypatch.setattr(
+        ssm_runtime.shutil, "which", lambda name: hipcc if name == "hipcc" else None
+    )
+    if offline:
+        monkeypatch.setenv("UV_OFFLINE", "1")
+    with pytest.raises(RuntimeError) as raised:
+        ssm_runtime.ensure_ssm_runtime(
+            "unsloth/NVIDIA-Nemotron-3-Nano-4B",
+            wants_causal_conv1d = True,
+            is_ssm = True,
+            mamba_ssm_required = True,
+            mamba_ssm_fatal = True,
+        )
+    message = str(raised.value)
+    # install-kernels is wheel-only and ROCm has no mamba-ssm wheel, so it cannot be the remedy.
+    assert "Could not install mamba-ssm" in message
+    assert "install-kernels" not in message
+    return message
+
+
+@pytest.mark.parametrize(
+    "hipcc, offline, reason",
+    [
+        (None, False, "hipcc was not found on PATH"),
+        ("/opt/rocm/bin/hipcc", False, "the build failed"),
+    ],
+)
+def test_a_fatal_mamba_model_on_rocm_names_the_source_build(monkeypatch, hipcc, offline, reason):
+    message = _fatal_rocm_message(monkeypatch, hipcc = hipcc, offline = offline)
+    assert "ROCm has no prebuilt mamba-ssm" in message and "ROCm HIP SDK" in message
+    assert reason in message
+
+
+@pytest.mark.parametrize(
+    "env, hipcc",
+    [
+        (_ROCM_ENV, None),
+        (_ROCM_ENV, "/opt/rocm/bin/hipcc"),
+        ({**_ROCM_ENV, "torch_mm": "2.13"}, None),
+    ],
+)
+def test_a_fatal_mamba_model_on_rocm_offline_does_not_blame_hipcc(monkeypatch, env, hipcc):
+    message = _fatal_rocm_message(monkeypatch, env = env, hipcc = hipcc, offline = True)
+    assert "offline" in message and "reload once online" in message
+    assert "hipcc" not in message and "HIP SDK" not in message
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{**_ROCM_ENV, "torch_mm": "2.13"}, {**_ROCM_ENV, "platform_tag": "win_amd64"}],
+)
+def test_a_fatal_mamba_model_on_rocm_with_no_source_build_says_so(monkeypatch, env):
+    message = _fatal_rocm_message(monkeypatch, env = env, hipcc = "/opt/rocm/bin/hipcc")
+    assert "cannot be built from source here" in message and "hipcc" not in message
 
 
 def test_a_non_fatal_required_model_on_a_cpu_torch_still_warns_and_loads(monkeypatch):

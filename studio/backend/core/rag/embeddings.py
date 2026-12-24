@@ -10,11 +10,13 @@ from __future__ import annotations
 from core.training.account_jobs import account_hf_token, account_path, managed_account
 import logging
 import os
+import queue
 import re
 import threading
 import weakref
+from concurrent.futures import Future
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from functools import lru_cache
 from typing import Any, Callable
 
@@ -37,6 +39,51 @@ _model = None
 _name: str | None = None
 # Table lookup: a GPU request with no GPU maps to cpu, not to a device string torch cannot open.
 _served_by = threading.local()
+
+# Loads and encodes share one long-lived thread. OpenMP gives every thread that runs a torch CPU op its own worker
+# pool, and Intel's 2026 runtime on Windows never frees the pool of a thread that exits (pytorch/pytorch#200416).
+# Daemon, so a download or a stuck encode cannot hold up interpreter exit.
+_torch_thread: threading.Thread | None = None
+_torch_thread_lock = threading.Lock()
+_torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
+
+
+def _run_torch_job(jobs: queue.SimpleQueue) -> None:
+    # Own frame per job: locals kept across the blocking get would pin an unloaded model.
+    done, context, fn, args = jobs.get()
+    try:
+        done.set_result(context.run(fn, *args))
+    except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+        done.set_exception(exc)
+    finally:
+        # The exception's traceback holds this frame, so the future would keep itself and the model alive.
+        del done
+
+
+def _torch_thread_main(jobs: queue.SimpleQueue) -> None:
+    while True:
+        _run_torch_job(jobs)
+
+
+def _on_torch_thread(fn: Callable, *args):
+    """``fn(*args)`` on the embedder's thread, in the caller's context. Never call it holding ``_lock``: a load
+    running there takes it."""
+    global _torch_thread, _torch_jobs
+    if threading.current_thread() is _torch_thread:
+        return fn(*args)
+    done: Future = Future()
+    with _torch_thread_lock:
+        if _torch_thread is None or not _torch_thread.is_alive():
+            _torch_jobs = queue.SimpleQueue()
+            _torch_thread = threading.Thread(
+                target = _torch_thread_main, args = (_torch_jobs,), daemon = True, name = "rag-embedder"
+            )
+            _torch_thread.start()
+        _torch_jobs.put((done, copy_context(), fn, args))
+    try:
+        return done.result()
+    finally:
+        del done  # Same cycle as in _run_torch_job, through this frame.
 
 
 # Unsloth device -> torch device string. Apple has no torch device -> CPU.
@@ -61,8 +108,7 @@ def _device() -> str:
     """
     if config.embed_device_preference() != "gpu":
         return "cpu"
-    # Still a table lookup: asking for a GPU on a host without one lands on CPU rather than on a device
-    # string torch cannot open.
+    # Still a table lookup: no GPU on this host maps to cpu, not to a device torch cannot open.
     return _TORCH_DEVICE.get(get_device(), "cpu")
 
 
@@ -93,18 +139,13 @@ def _load_device() -> str:
     )
 
 
-# Matched as a substring of the lowercased model name. EmbeddingGemma's activations overflow float16 and every
-# vector comes back NaN; its model card says to use float32 or bfloat16.
-_FLOAT16_UNSAFE_MODELS = ("embeddinggemma",)
-
-
 def _load_dtype(device: str, name: str) -> str:
     """float32 on CPU, where fp16 BERT raises "not implemented for Half" and encode() answers by swapping the
     whole process to llama-server. float16 on an accelerator, except for models that cannot run in it: those
     get bf16 where the device has it natively, else float32."""
     if device == "cpu":
         return "float32"
-    if not any(m in name.lower() for m in _FLOAT16_UNSAFE_MODELS):
+    if not any(m in name.lower() for m in config.FLOAT16_UNSAFE_MODELS):
         return "float16"
     from core.training.diffusion_train_common import (
         native_bf16_supported,
@@ -116,8 +157,7 @@ def _load_dtype(device: str, name: str) -> str:
 
 
 _torchao_stub_done = False
-# Its own lock, not _lock: that one is held across a whole model construction, so borrowing it made
-# a preflight probe wait out someone else's download.
+# Own lock: _lock is held across model construction, so a preflight would wait out a download.
 _stub_lock = threading.Lock()
 
 
@@ -143,9 +183,39 @@ class EmbeddingModelDownloadRequiredError(RuntimeError):
     """The picker activated a model whose explicit transfer is still pending."""
 
 
+# Shared by the raise sites and is_download_required_error: a document job keeps only the error text.
+DOWNLOAD_REQUIRED_HINT = "Finish its Settings download before indexing documents."
+
+
+def download_required_message(name: str) -> str:
+    return f"Embedding model {name!r} is not downloaded yet. {DOWNLOAD_REQUIRED_HINT}"
+
+
+def is_download_required_error(error: str | None) -> bool:
+    """A stored error text from EmbeddingModelDownloadRequiredError: a wait, not a bad file."""
+    return bool(error) and DOWNLOAD_REQUIRED_HINT in error
+
+
+def download_required(model_name: str | None = None) -> bool:
+    """True while ``model_name``'s Settings transfer is pending and the cache-only loader still cannot load it."""
+    name = model_name or config.effective_embedding_model()
+    try:
+        from utils.embedding_model_settings import get_stored_download_pending
+        if not get_stored_download_pending(name):
+            return False
+    except Exception:  # noqa: BLE001 - old/unavailable settings store
+        return False
+    try:
+        warm(name)
+    except EmbeddingModelDownloadRequiredError:
+        return True
+    except Exception:  # noqa: BLE001 - any other load failure stays the per-document error it was
+        logger.debug("embedding model %s failed to warm", name, exc_info = True)
+    return False
+
+
 def _ambient_hf_token() -> str | None:
-    """The HF token the loader itself would use (HF_TOKEN env or the cached login), so
-    the scan can reach a gated/private repo instead of failing open. None if unavailable."""
+    """HF_TOKEN or cached login, so gated repos scan instead of failing open; None if absent."""
     if managed_account():
         return False
     try:
@@ -193,7 +263,7 @@ def _st_module_subdirs(name: str, token: str | None) -> tuple[str, ...]:
         data = _repo_json(name, "modules.json", token)
         subdirs = []
         for module in data or ():
-            sub = str((module or {}).get("path", "")).strip().strip("/")
+            sub = str((module or {}).get("path", "")).strip("/")
             if sub:
                 subdirs.append(sub)
         return tuple(dict.fromkeys(subdirs))
@@ -297,8 +367,7 @@ class _CaptureLoadReport(logging.Filter):
 _LOAD_REPORT_LOGGERS = (
     "transformers.utils.loading_report",
     "transformers.modeling_utils",
-    # An adapter-backed embedding model reports through the PEFT integration's own logger, not a
-    # descendant of either above.
+    # PEFT adapter models log through their own logger, not a descendant of the loggers above.
     "transformers.integrations.peft",
 )
 
@@ -362,9 +431,7 @@ def _one_line(text: str) -> str:
 
 
 def _emit_load_reports(report) -> None:
-    """Re-emit what the filter swallowed, as one record on our own logger: debug for
-    the expected legacy-key notice, warning for anything that could change the
-    embeddings. Drains the list so a retry does not report the same lines twice."""
+    """Re-emit load reports; warn if they could change embeddings, else debug; drains the list."""
     serious = report.is_serious()
     for text in report.reports:
         if serious:
@@ -408,7 +475,7 @@ def _refuse_custom_module(
 
 
 def _gate_st_custom_modules() -> None:
-    """Backport sentence-transformers 6.0's trust gate (CVE-2026-68770): before 6.0 a cached
+    """Backport sentence-transformers 6.0's trust gate: before 6.0 a cached
     model's modules.json could import repo-hosted classes without trust_remote_code."""
     try:
         import inspect
@@ -560,8 +627,16 @@ def _get(model_name: str | None = None):
     accelerator for a ~1.5x speedup at negligible accuracy loss, fp32 on CPU; see ``_load_dtype``
     for the models that cannot run in fp16."""
     account_path(model_name, reference = True)
-    global _model, _name
     name = model_name or config.effective_embedding_model()
+    with _lock:
+        if _model is not None and _name == name:
+            return _model
+    return _on_torch_thread(_load, name)
+
+
+def _load(name: str):
+    """``_get``'s slow path, on the embedder's thread. Rechecks: another caller may have loaded it first."""
+    global _model, _name
     # Capture offline state once so the gate and the load agree.
     try:
         from utils.embedding_model_settings import get_stored_download_pending
@@ -578,8 +653,17 @@ def _get(model_name: str | None = None):
             _install_torchao_stub_once()
             from sentence_transformers import SentenceTransformer
             from utils.hf_cache_settings import active_hf_hub_cache
+            from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+            _keep_torch_bmm_working()
+            from utils.transformers_backports import restore_torch_jit_script
+
+            restore_torch_jit_script()
 
             _gate_st_custom_modules()
+            from utils.security import st_config_args
+
+            st_config_args.install()
 
             logger.info("loading embedding model %s on %s", name, device)
             st_kwargs = dict(
@@ -599,24 +683,16 @@ def _get(model_name: str | None = None):
                 # Load the cached snapshot path, not the repo id, so ST cannot fetch a newer revision.
                 load_target = str(st_source[1])
             if local_only:
-                # ST-specific AND complete: a hybrid repo's cached GGUF, or a transfer that finalized only its first
-                # shard, would otherwise retire the marker.
+                # ST-specific and complete: partial or hybrid repos must not retire the marker.
                 if download_pending and st_source is None:
-                    # Defensive: a loadable check and snapshot lookup share no lock, so eviction between them is
-                    # still a pending model.
-                    raise EmbeddingModelDownloadRequiredError(
-                        f"Embedding model {name!r} is not downloaded yet. "
-                        "Finish its Settings download before indexing documents."
-                    )
+                    # Defensive: no shared lock, so an eviction in between still means pending.
+                    raise EmbeddingModelDownloadRequiredError(download_required_message(name))
                 snapshot = st_source[1] if st_source else hf_cache_snapshot_dir(name)
                 if snapshot is not None:
                     # Re-emit in finally: MISSING or MISMATCH lines matter most when the load raises.
                     load_target = str(snapshot)
                 elif download_pending:
-                    raise EmbeddingModelDownloadRequiredError(
-                        f"Embedding model {name!r} is not downloaded yet. "
-                        "Finish its Settings download before indexing documents."
-                    )
+                    raise EmbeddingModelDownloadRequiredError(download_required_message(name))
                 elif _st_accepts_local_files_only(SentenceTransformer):
                     st_kwargs["local_files_only"] = True
             # Scan only after load_target is settled, so the scanned commit is the loaded one.
@@ -670,6 +746,22 @@ def _inference_ctx():
     return _inference_ctx_factory()()
 
 
+def _encode_with(model, texts: list[str], normalize: bool):
+    # Affinity narrowed in Task Manager mid-index must reach this thread's pool (#14313).
+    fit_threads_to_affinity()
+    os.environ["TOKENIZERS_PARALLELISM"] = "true"
+    try:
+        with _inference_ctx():
+            return model.encode(
+                texts,
+                normalize_embeddings = normalize,
+                convert_to_numpy = True,
+                show_progress_bar = False,
+            )
+    finally:
+        os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+
 def _st_encode(
     texts: list[str],
     *,
@@ -680,20 +772,7 @@ def _st_encode(
     under inference_mode when torch is present, with rayon enabled for the call."""
     with _compute_lock:
         # ST encode failed after load: switch to llama-server so later encodes share one vector space.
-        model = _get(model_name)
-        # Affinity narrowed in Task Manager mid-index must reach this thread's pool (#14313).
-        fit_threads_to_affinity()
-        os.environ["TOKENIZERS_PARALLELISM"] = "true"
-        try:
-            with _inference_ctx():
-                out = model.encode(
-                    texts,
-                    normalize_embeddings = normalize,
-                    convert_to_numpy = True,
-                    show_progress_bar = False,
-                )
-        finally:
-            os.environ["TOKENIZERS_PARALLELISM"] = "false"
+        out = _on_torch_thread(_encode_with, _get(model_name), texts, normalize)
     # fp16 weights yield fp16 output; store float32 for sqlite-vec + stable cosine.
     if hasattr(out, "astype"):
         out = out.astype("float32", copy = False)
@@ -725,40 +804,80 @@ _ST_COUNT_CACHE_SIZE = 4096
 
 
 def _st_token_counter(model_name: str | None = None) -> Callable[[str], int]:
-    """Reads the tokenizer per call under _compute_lock; caching it would outlive an unload.
-    The count memo is tied to that tokenizer by a weakref: a switch empties it, an unload frees it."""
+    """Read per call under _compute_lock, never cached past an unload; memo is weakref-tied."""
     counts: dict[str, int] = {}
     counted_by: list = [None]
 
-    def _count(t: str) -> int:
-        with _compute_lock:
-            tok = _get(model_name).tokenizer
-            owner = counted_by[0]
-            if owner is None or owner() is not tok:
-                counts.clear()
+    def _count_many(texts) -> list[int]:
+        texts = list(texts)
+        out = [0] * len(texts)
+        # The lock is released between batches so a query encode never waits out a whole document.
+        for start in range(0, len(texts), _ST_COUNT_BATCH):
+            with _compute_lock:
+                tok = _get(model_name).tokenizer
+                owner = counted_by[0]
+                if owner is None or owner() is not tok:
+                    counts.clear()
+                    try:
+                        counted_by[0] = weakref.ref(tok)
+                    except TypeError:
+                        counted_by[0] = None
+                memoize = counted_by[0] is not None
+                misses: dict[str, list[int]] = {}
+                loose: list[int] = []
+                for i in range(start, min(start + _ST_COUNT_BATCH, len(texts))):
+                    t = texts[i]
+                    memo = memoize and type(t) is str
+                    known = counts.get(t) if memo else None
+                    if known is not None:
+                        out[i] = known
+                    elif memo:
+                        misses.setdefault(t, []).append(i)
+                    else:
+                        loose.append(i)
+                if not misses and not loose:
+                    # Leave the environment a tokenize would.
+                    if os.environ.get("TOKENIZERS_PARALLELISM") != "false":
+                        os.environ["TOKENIZERS_PARALLELISM"] = "false"
+                    continue
+                keys = list(misses)
+                os.environ["TOKENIZERS_PARALLELISM"] = "true"
                 try:
-                    counted_by[0] = weakref.ref(tok)
-                except TypeError:
-                    counted_by[0] = None
-            memo = counted_by[0] is not None and type(t) is str
-            known = counts.get(t) if memo else None
-            if known is not None:
-                # Leave the environment a tokenize would.
-                if os.environ.get("TOKENIZERS_PARALLELISM") != "false":
+                    lengths = _encoded_lengths(tok, keys + [texts[i] for i in loose])
+                finally:
                     os.environ["TOKENIZERS_PARALLELISM"] = "false"
-                return known
-            os.environ["TOKENIZERS_PARALLELISM"] = "true"
-            try:
-                n = len(tok.encode(t, add_special_tokens = False))
-            finally:
-                os.environ["TOKENIZERS_PARALLELISM"] = "false"
-            if memo:
-                if len(counts) >= _ST_COUNT_CACHE_SIZE:
-                    counts.pop(next(iter(counts)))
-                counts[t] = n
-            return n
+                for key, n in zip(keys, lengths):
+                    for i in misses[key]:
+                        out[i] = n
+                    if len(counts) >= _ST_COUNT_CACHE_SIZE:
+                        counts.pop(next(iter(counts)))
+                    counts[key] = n
+                for i, n in zip(loose, lengths[len(keys) :]):
+                    out[i] = n
+        return out
 
+    def _count(t: str) -> int:
+        return _count_many((t,))[0]
+
+    _count.many = _count_many
     return _count
+
+
+_ST_COUNT_BATCH = 256
+
+
+def _encoded_lengths(tok, texts: list) -> list[int]:
+    """``len(tok.encode(t, add_special_tokens=False))`` per text; a fast tokenizer's batch call is the path encode wraps."""
+    if len(texts) > 1 and getattr(tok, "is_fast", False) is True:
+        ids = tok(
+            texts,
+            add_special_tokens = False,
+            return_attention_mask = False,
+            return_token_type_ids = False,
+        )["input_ids"]
+        if len(ids) == len(texts):
+            return [len(row) for row in ids]
+    return [len(tok.encode(t, add_special_tokens = False)) for t in texts]
 
 
 def _release_st_model() -> bool:
@@ -833,12 +952,37 @@ def _resolve_auto() -> str:
     """Auto picks sentence-transformers on a CUDA/ROCm GPU, else llama-server; GPU detection uses smi."""
     from core.inference.llama_cpp import LlamaCppBackend
 
-    # Unfiltered probe: the llama.cpp ROCm arch gate (#7624) does not apply to PyTorch.
-    if LlamaCppBackend._get_gpu_free_memory():
+    global _gpu_found_key
+    key = _gpu_probe_key(LlamaCppBackend)
+    if key == _gpu_found_key:
         return "sentence-transformers"
-    if LlamaCppBackend._find_llama_server_binary():
-        return "llama-server"
-    return "sentence-transformers"
+    binary = key[1]
+    # Unfiltered probe: the llama.cpp ROCm arch gate (#7624) does not apply to PyTorch.
+    if LlamaCppBackend._get_gpu_free_memory(binary = binary):
+        # Kept only if no key input moved while the probe ran (another thread changing a mask).
+        if _gpu_probe_key(LlamaCppBackend) == key:
+            _gpu_found_key = key
+        return "sentence-transformers"
+    return "llama-server" if binary else "sentence-transformers"
+
+
+# Key of the last probe that found a GPU (each probe spawns nvidia-smi / amd-smi); misses are never cached.
+_gpu_found_key: tuple | None = None
+
+
+def _gpu_probe_key(llama_cpp_backend) -> tuple:
+    binary = llama_cpp_backend._find_llama_server_binary()
+    try:
+        st = os.stat(binary) if binary else None
+        binary_id = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if st else None
+    except OSError:
+        binary_id = None
+    return (
+        llama_cpp_backend._get_gpu_free_memory,
+        binary,
+        binary_id,
+        frozenset(os.environ.items()),
+    )
 
 
 # Cached: the auto GPU probe is a subprocess (#10390).
@@ -1052,6 +1196,8 @@ def _st_load_preflight(model_name: str, token: str | bool | None = None) -> bool
 
 def resolved_backend_for_model(model_name: str, token: str | bool | None = None) -> str:
     """Backend a fresh operation for ``model_name`` would actually select."""
+    if config.is_connection_model(model_name):
+        return "connection"
     raw = _raw_backend()
     forced = _forced_backends.get(model_name)
     key = forced or (_resolve_auto_for_model(model_name) if raw in _AUTO_ALIASES else raw)
@@ -1077,8 +1223,7 @@ def resolved_backend_for_model(model_name: str, token: str | bool | None = None)
 
 
 def _try_make_llama_backend():
-    """A llama-server GGUF embedding backend if its binary is present, else None.
-    Construction is lazy -- no server starts until warm."""
+    """llama-server GGUF backend if its binary exists, else None; no server starts until warm."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     if not LlamaCppBackend._find_llama_server_binary():
@@ -1147,20 +1292,14 @@ def sentence_transformers_fallback_allowed(model_name: str | None = None) -> boo
 
 
 def _current_backend_key() -> str:
-    """The cache key the backend in use should carry right now. Tests that install a
-    stub backend set ``_backend_key`` from this so it is not rebuilt under them."""
+    """Cache key for the active backend; test stubs set _backend_key from it to avoid rebuilds."""
     raw = _raw_backend()
-    forced = _forced_backends.get(config.effective_embedding_model())
-    if forced:
-        return _backend_cache_key(raw, forced)
-    key = _resolve_auto_for_model() if raw in _AUTO_ALIASES else raw
-    return _backend_cache_key(raw, key)
+    model = config.effective_embedding_model()
+    return _backend_cache_key(raw, _backend_choice(raw, model, _forced_backends.get(model)))
 
 
 def _backend_cache_key(raw: str, key: str) -> str:
-    """Cache key for a built backend. It carries the RESOLVED choice, not just the
-    raw config, so saving a model that needs the other backend rebuilds instead of
-    serving the one already built for the previous model."""
+    """Cache key uses the resolved backend, so a model needing the other one rebuilds."""
     return f"{raw}\x00{key}"
 
 
@@ -1168,8 +1307,7 @@ def _dispose_replaced_backend(old, new = None) -> None:
     if old is None or old is new:
         return
     if isinstance(old, _SentenceTransformersBackend):
-        # Two ST wrappers share the module-level model and the replacement is already warmed, so clearing it
-        # here would discard the model just selected.
+        # ST wrappers share one model; clearing here would drop the warmed replacement's model.
         if not isinstance(new, _SentenceTransformersBackend):
             _release_st_model()
         return
@@ -1179,6 +1317,25 @@ def _dispose_replaced_backend(old, new = None) -> None:
             shutdown()
         except Exception:  # noqa: BLE001 - replacement is already selected
             logger.warning("replaced embedding backend shutdown failed", exc_info = True)
+
+
+def _backend_choice(
+    raw: str,
+    model: str,
+    forced: str | None = None,
+) -> str:
+    # The model itself is remote, so it wins over RAG_EMBED_BACKEND and any local fallback pin.
+    if config.is_connection_model(model):
+        return "connection"
+    return forced or (_resolve_auto_for_model(model) if raw in _AUTO_ALIASES else raw)
+
+
+def _is_connection_backend(backend) -> bool:
+    try:
+        from .embed_connection import ConnectionEmbeddingBackend
+    except Exception:  # noqa: BLE001 - connection plumbing import must never block
+        return False
+    return isinstance(backend, ConnectionEmbeddingBackend)
 
 
 def _get_backend(model_name: str | None = None):
@@ -1192,12 +1349,15 @@ def _get_backend(model_name: str | None = None):
         forced = _forced_backends.get(model)
         # Load-bearing: other probes resolve auto outside this lock and would keep a stale answer.
         _hardware_probe.choice = None
-        key = forced or (_resolve_auto_for_model(model) if raw in _AUTO_ALIASES else raw)
+        key = _backend_choice(raw, model, forced)
         if _backend is not None and _backend_key == _backend_cache_key(raw, key):
             _keep_hardware_choice(_backend)
             return _backend
         old = _backend
-        if key in _ST_ALIASES:
+        if key == "connection":
+            from .embed_connection import ConnectionEmbeddingBackend
+            new = ConnectionEmbeddingBackend()
+        elif key in _ST_ALIASES:
             new = _build_st_backend_or_fallback(model)
         elif key in _LLAMA_ALIASES:
             # Imported lazily so the ST path never imports llama plumbing.
@@ -1222,12 +1382,13 @@ def _get_backend(model_name: str | None = None):
 
 def _reset_backend() -> None:
     """Drop the cached backend (test teardown / re-init)."""
-    global _backend, _backend_key, _resident_hardware
+    global _backend, _backend_key, _resident_hardware, _gpu_found_key
     with _backend_lock:
         _forced_backends.clear()
         _backend = None
         _backend_key = None
         _resident_hardware = None
+        _gpu_found_key = None
 
 
 def backend_is_loaded(model_name: str | None = None) -> bool:
@@ -1249,6 +1410,8 @@ def backend_is_loaded(model_name: str | None = None) -> bool:
         return True
     if isinstance(backend, _SentenceTransformersBackend):
         return _model is not None and _name == model_name
+    if _is_connection_backend(backend):
+        return config.is_connection_model(model_name)
     if _is_llama_backend(backend):
         try:
             # Unload is a fresh start: clearing _forced_backends lets the saved model pick its backend again.
@@ -1262,13 +1425,13 @@ def backend_is_loaded(model_name: str | None = None) -> bool:
 
 def release_backend() -> bool:
     """Drops the embedder, stopping its llama-server; safe mid-ingestion as the next embed rebuilds it."""
-    global _backend, _backend_key, _resident_hardware
+    global _backend, _backend_key, _resident_hardware, _gpu_found_key
     with _backend_lock:
-        # Unload is an explicit fresh start, so a past runtime fallback stops pinning the choice and the saved
-        # model picks its backend again.
+        # Unload restarts fresh: past runtime fallbacks stop pinning; the saved model re-picks.
         _forced_backends.clear()
         backend, _backend, _backend_key = _backend, None, None
         _resident_hardware = None
+        _gpu_found_key = None
     if backend is None:
         # Live servers keep spawn-time pooling; a stopped backend re-reads the file, so dedup must match.
         return _release_st_model()
@@ -1289,10 +1452,23 @@ def active_backend_is_llama(model_name: str | None = None) -> bool:
                 return False
             return isinstance(backend, LlamaServerBackend)
         raw = (config.EMBED_BACKEND or "auto").strip().lower()
-        key = _resolve_auto_for_model(model_name) if raw in _AUTO_ALIASES else raw
+        key = _backend_choice(raw, model_name or config.effective_embedding_model())
         return key in _LLAMA_ALIASES
     except Exception:  # noqa: BLE001 - a backend probe must never block saving
         return False
+
+
+def batches_across_documents(model_name: str | None = None) -> bool:
+    """Whether concurrent documents should share encode calls (#16715). Not for sentence-transformers on
+    CPU: it pads each batch to its longest text, and on CPU that padding costs more than the calls saved."""
+    if active_backend_is_llama(model_name) or config.is_connection_model(
+        model_name or config.effective_embedding_model()
+    ):
+        return True
+    model = _model
+    # A loaded model's device counts: a GPU choice can still have fallen back to CPU at load.
+    device = getattr(model, "device", None) if model is not None else None
+    return (str(device) if device is not None else _device()).split(":")[0] != "cpu"
 
 
 def _llama_pooling(name: str, served = None) -> str | None:
@@ -1327,8 +1503,13 @@ def _identity(
     is_llama: bool,
     name: str,
     served = None,
-    served_identity: tuple[str | None, str | None] | None = None,
+    served_identity: tuple[str | None, str | None] | str | None = None,
 ) -> str:
+    if config.is_connection_model(name):
+        from .embed_connection import connection_identity
+        return connection_identity(
+            name, served_identity if isinstance(served_identity, str) else None
+        )
     if is_llama:
         if served_identity is None:
             repo = config.effective_gguf_repo_for_embedding_model(name)
@@ -1352,8 +1533,7 @@ def _identity_backend_is_llama(name: str) -> bool:
         with _backend_lock:
             backend = _backend
             cached_key = _backend_key
-        forced = _forced_backends.get(name)
-        resolved = forced or (_resolve_auto_for_model(name) if raw in _AUTO_ALIASES else raw)
+        resolved = _backend_choice(raw, name, _forced_backends.get(name))
         expected_key = _backend_cache_key(raw, resolved)
         if backend is None or cached_key == expected_key:
             return active_backend_is_llama(name)
@@ -1392,6 +1572,34 @@ def encode_with_identity(
     if served is None:
         return vectors, embedding_identity(name)
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
+
+
+def media_embedding_possible(model_name: str | None = None) -> bool:
+    name = model_name or config.effective_embedding_model()
+    return _backend_choice(_raw_backend(), name, _forced_backends.get(name)) in _LLAMA_ALIASES
+
+
+def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    from .media import MediaEmbeddingUnsupported
+
+    name = model_name or config.effective_embedding_model()
+    if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
+        raise MediaEmbeddingUnsupported()
+    backend = _get_backend(model_name)
+    if not _is_llama_backend(backend):
+        raise MediaEmbeddingUnsupported()
+    try:
+        vectors = backend.encode_media(images, model_name = model_name)
+    except RuntimeError:
+        # As encode(): an unload or device change retired this backend mid-document.
+        if not getattr(backend, "_closed", False):
+            raise
+        replacement = _get_backend(model_name)
+        if replacement is backend or not _is_llama_backend(replacement):
+            raise
+        backend = replacement
+        vectors = backend.encode_media(images, model_name = model_name)
+    return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
 def warm(model_name: str | None = None) -> None:
@@ -1448,6 +1656,31 @@ def clip_to_limit(text: str, count, limit: int | None) -> tuple[str, bool]:
     return text[:lo], True
 
 
+def clip_many_to_limit(texts, count, limit: int | None) -> list[tuple[str, bool]]:
+    """``clip_to_limit`` per text, bisecting every over-limit text in lockstep: one ``count.many`` per round."""
+    texts = list(texts)
+    if not limit or getattr(count, "many", None) is None or len(texts) < 2:
+        return [clip_to_limit(t, count, limit) for t in texts]
+    out = [(t, False) for t in texts]
+    bounds = {
+        i: [0, len(t)] for i, (t, n) in enumerate(zip(texts, _many(count, texts))) if n > limit
+    }
+    active = list(bounds)
+    while active:
+        mids = [(bounds[i][0] + bounds[i][1] + 1) // 2 for i in active]
+        for i, mid, n in zip(
+            active, mids, _many(count, [texts[i][:m] for i, m in zip(active, mids)])
+        ):
+            if n <= limit:
+                bounds[i][0] = mid
+            else:
+                bounds[i][1] = mid - 1
+        active = [i for i in active if bounds[i][0] < bounds[i][1]]
+    for i, (lo, _) in bounds.items():
+        out[i] = (texts[i][:lo], True)
+    return out
+
+
 def chunk_tokens(model_name: str | None = None) -> int:
     limit = max_tokens(model_name)
     return min(config.CHUNK_TOKENS, limit) if limit else config.CHUNK_TOKENS
@@ -1459,11 +1692,11 @@ def token_counter(model_name: str | None = None) -> Callable[[str], int]:
     state = (backend, backend.token_counter(model_name = model_name))
     counter_lock = threading.Lock()
 
-    def _count(text: str) -> int:
+    def _served(use):
         nonlocal state
         served_backend, served_count = state
         try:
-            return served_count(text)
+            return use(served_count)
         except RuntimeError:
             if not (
                 _is_llama_backend(served_backend) and getattr(served_backend, "_closed", False)
@@ -1480,6 +1713,21 @@ def token_counter(model_name: str | None = None) -> Callable[[str], int]:
                     replacement.token_counter(model_name = model_name),
                 )
             retry = state[1]
-        return retry(text)
+        return use(retry)
 
+    def _count(text: str) -> int:
+        return _served(lambda count: count(text))
+
+    def _count_many(texts) -> list[int]:
+        texts = list(texts)
+        return _served(lambda count: _many(count, texts))
+
+    # Only a batching backend (sentence-transformers, llama-server) changes how chunking asks for counts.
+    if getattr(state[1], "many", None) is not None:
+        _count.many = _count_many
     return _count
+
+
+def _many(count, texts: list) -> list[int]:
+    many = getattr(count, "many", None)
+    return list(many(texts)) if many is not None else [count(t) for t in texts]

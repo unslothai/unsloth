@@ -13,11 +13,21 @@ NAMES = (
     "_new_block_swap",
     "refuse_block_swap_load",
     "_training_reserve_bytes",
+    "_outgrows_load_plan",
+    "_drop_layer_int8",
+    "_gguf_planner_view",
     "_auto_block_swap_indices",
     "install_block_swap",
     "auto_plan_depth",
     "_attach_block_swap",
     "trim_config_for_block_swap",
+    "_optimizer_state_bytes_per_param",
+    "_optimizer_state_bytes",
+    "_wrapper_chain",
+    "_offload_device_caps",
+    "_capped_usable_bytes",
+    "_offload_free_bytes",
+    "_replan_load_auto_offload_for_adapters",
 )
 
 
@@ -47,6 +57,9 @@ def _load(
             calls.append((layers, n, depth, placement))
 
     ns = {
+        # _utils.py's identity, so the exec'd functions' relative imports resolve.
+        "__name__": "unsloth.models._utils",
+        "__package__": "unsloth.models",
         "is_moe_model": lambda m: moe,
         "is_integrated_unified_memory_gpu": lambda: integrated,
         "BlockSwap": FakeSwap if zoo else None,
@@ -54,9 +67,11 @@ def _load(
         "find_decoder_layers": lambda m: m.layers,
         "auto_swap_indices": lambda layers, reserve, depth: auto_pick,
         "_offload_embedding_for_room": lambda model: False,
+        "training_step_bytes": None,
         "estimate_training_reserve_bytes": lambda config, seq_len, batch_size = 1, extra_bytes = 0: 2
         ** 30,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
+        "host_offload_budget_bytes": None,
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
     for name in NAMES:
@@ -78,6 +93,9 @@ class _Model:
 
     def parameters(self):
         return []
+
+    def modules(self):
+        return [self]
 
 
 def test_zero_is_a_no_op():
@@ -425,6 +443,18 @@ def test_every_unsupported_load_mode_is_refused_before_trimming():
         assert hits and min(hits) < trim, needle
 
 
+def test_generic_load_refuses_the_load_modes_the_llama_path_refuses():
+    fn = _method("vision.py", "FastBaseModel", "from_pretrained")
+    begin = min(
+        n.lineno
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "begin_block_swap_load"
+    )
+    for needle in ("load_in_8bit", "quantization_config", "state_dict", "gguf_file"):
+        hits = _refusals(fn, needle)
+        assert hits and min(hits) < begin, needle
+
+
 def test_older_zoo_without_placement_still_installs():
     ns, calls = _load()
 
@@ -538,9 +568,21 @@ def test_host_load_runs_for_layers_or_streamed_embeddings_only():
 
 
 def _load_skip():
-    src = open(UTILS, encoding = "utf-8").read()
+    gc_kwargs = os.path.join(
+        os.path.dirname(os.path.dirname(UTILS)), "_gc_kwargs.py"
+    )  # _skip_aware_flag
+    src = open(UTILS, encoding = "utf-8").read() + "\n" + open(gc_kwargs, encoding = "utf-8").read()
     mod = ast.parse(src)
-    names = ("_skip_aware_flag", "skip_checkpointing", "_gc_keep_layers_env")
+    names = (
+        "_skip_aware_flag",
+        "skip_checkpointing",
+        "_mark_checkpoint_skips",
+        "_mark_layer_kept",
+        "_gc_keep_layers_env",
+        "_default_checkpoint_skip_allowed",
+        "_pipeline_stand_in",
+        "_stores_shared_kv",
+    )
     ns = {"find_decoder_layers": lambda m: m.layers, "os": os}
     for n in mod.body:
         if isinstance(n, ast.FunctionDef) and n.name in names:
@@ -580,7 +622,8 @@ def test_skip_leaves_block_swapped_layers_checkpointed():
     assert [l.gradient_checkpointing for l in model.layers] == [True, False, True, False]
 
 
-def test_skip_zero_changes_nothing():
+def test_skip_zero_changes_nothing(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "0")
     ns = _load_skip()
     model = _skip_model()
     assert ns["skip_checkpointing"](model, 0) == []
@@ -665,6 +708,8 @@ def test_load_time_swappers_allocate_the_planned_prefetch_depth():
         _Headless(), types.SimpleNamespace(layers = _Layers([]), indices = [0]), depth
     )
     assert built == [1] and ns["planned_prefetch_depth"](None) == 2
+    assert ns["planned_prefetch_depth"](None, 1) == 1
+    assert ns["planned_prefetch_depth"]({"prefetch_depth": 3}, 1) == 3
     for path, call in (
         ("llama.py", "attach_offload_layers"),
         ("vision.py", "finish_block_swap_load"),
@@ -675,9 +720,12 @@ def test_load_time_swappers_allocate_the_planned_prefetch_depth():
             for n in ast.walk(ast.parse(src))
             if isinstance(n, ast.Call) and getattr(n.func, "id", None) == call
         )
-        assert "planned_prefetch_depth(device_map_planner_kwargs)" in ast.get_source_segment(
-            src, node
+        depth = next(
+            n
+            for n in ast.walk(node)
+            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "planned_prefetch_depth"
         )
+        assert [a.id for a in depth.args] == ["device_map_planner_kwargs", "_auto_depth"]
 
 
 def test_block_swap_layers_still_works_as_the_old_name_of_offload_layers():
@@ -746,6 +794,7 @@ def test_auto_prefetch_depth_plans_one_slot_ahead_and_reaches_the_swapper():
         layers = _Layers(list(range(8))),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
+        modules = lambda: [],
         max_seq_length = 128,
     )
     ns["install_block_swap"](model, "auto", prefetch_depth = "auto")
@@ -767,6 +816,7 @@ def test_old_zoo_plans_auto_depth_at_the_two_slots_it_builds():
         layers = _Layers(list(range(8))),
         config = types.SimpleNamespace(),
         parameters = lambda: [],
+        modules = lambda: [],
         max_seq_length = 128,
     )
     ns["install_block_swap"](model, "auto", prefetch_depth = "auto")

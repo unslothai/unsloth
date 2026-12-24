@@ -220,6 +220,9 @@ export function chatBaseLoad(
     base.spec_draft_cache_type = s.specDraftCacheDtype;
   if (s.ctxCheckpoints != null) base.ctx_checkpoints = s.ctxCheckpoints;
   if (s.cacheRam != null) base.cache_ram = s.cacheRam;
+  // From the status, not the sheet: the table belongs to the loaded repo.
+  if (status.engram_precision != null)
+    base.engram_precision = status.engram_precision;
   if (s.splitRatio) base.tensor_split = s.splitRatio;
   if (s.selectedGpuIds?.length) base.gpu_ids = s.selectedGpuIds;
   return base;

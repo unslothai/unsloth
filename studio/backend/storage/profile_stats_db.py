@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
+from core.inference.model_ids import hf_cache_repo_id
 from storage.api_usage_db import canonical_api_subject
 from storage.studio_db import count_chat_message_attachments, get_connection
 from utils.account_context import current_account_id
@@ -52,9 +53,7 @@ _cache: dict[str, dict[str, Any]] = {}
 
 
 def _as_float(value: Any) -> Optional[float]:
-    """Coerce JSON numbers defensively; metadata is written by the client. json accepts integers of any width,
-    and float() raises OverflowError past ~1e308, so one oversized counter would 500 the whole panel.
-    """
+    """float() overflows past ~1e308 on huge JSON ints; one such counter must not 500 the panel."""
     if isinstance(value, bool) or value is None:
         return None
     if isinstance(value, (int, float)):
@@ -92,9 +91,8 @@ def _resolve_zone(tz_name: str, tz_offset_minutes: int):
 
 
 def _local_stamp(created_at_ms: int, zone) -> Optional[datetime]:
-    """Wall-clock time in the caller's timezone, not the server's. created_at is a client-supplied
-    integer that SQLite stores unchecked, so a value outside datetime's range is possible. Drop that
-    row rather than let one bad import take down the whole panel."""
+    """Wall-clock time in the caller's timezone, not the server's; a client-supplied created_at
+    outside datetime's range is dropped, not raised"""
     if created_at_ms <= 0:
         return None
     try:
@@ -128,11 +126,17 @@ def _streaks(days: set[date], today: date) -> dict[str, Any]:
     return {"current": current_streak, "longest": longest, "lastActiveDay": _iso(last)}
 
 
+def _row_model_id(model_id: str) -> str:
+    # Only the snapshot folder itself merges: files and subfolders inside it are other quants or checkpoints.
+    if model_id.replace("\\", "/").rstrip("/").split("/")[-2:-1] == ["snapshots"]:
+        return hf_cache_repo_id(model_id) or model_id
+    return model_id
+
+
 def _model_label(model_id: str) -> str:
     """Last path segment of a repo id, e.g. ``unsloth/gpt-oss-20b`` -> ``gpt-oss-20b``."""
-    cleaned = model_id.strip().replace("\\", "/")
-    tail = cleaned.rstrip("/").split("/")[-1]
-    return tail or cleaned
+    cleaned = model_id.strip().replace("\\", "/").rstrip("/")
+    return _row_model_id(cleaned).split("/")[-1] or cleaned
 
 
 class _MessageFold:
@@ -165,6 +169,7 @@ class _MessageFold:
         self.first_token_ms: list[float] = []
 
     def note_model(self, model_id: str, tokens: int) -> None:
+        model_id = _row_model_id(model_id)
         entry = self.models.setdefault(
             model_id, {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0}
         )
@@ -228,6 +233,7 @@ def _fold_api_usage(
         if on_usage is not None:
             on_usage(created_at, "api", model_id, prompt_tokens, completion_tokens, total_tokens, 0)
         if model_id:
+            model_id = _row_model_id(model_id)
             model = fold.models.setdefault(
                 model_id,
                 {"id": model_id, "label": _model_label(model_id), "messages": 0, "tokens": 0},
@@ -278,9 +284,7 @@ def _fork_keepers(conn) -> dict[tuple[str, int, str], str]:
 
 
 def _surviving_original_keys(conn) -> set[tuple[str, int, str]]:
-    """Identity of every message still living in a thread that has been forked. Clones get fresh ids,
-    so there is nothing to join on. Within one thread the timestamp and role are enough to recognise
-    the row a clone was taken from."""
+    """Keys (thread_id, created_at, role) for surviving originals, since forked clones get fresh ids."""
     rows = conn.execute(
         """
         SELECT m.thread_id, m.created_at, m.role
@@ -603,9 +607,8 @@ def compute_profile_stats(
     *,
     subject: str = "",
 ) -> dict[str, Any]:
-    """Aggregate profile statistics, subject-scoping only external API usage. Legacy Unsloth chat and
-    training history is install-wide because those rows have no authenticated owner. An empty
-    subject intentionally sees no API receipts, keeping non-route callers fail-closed."""
+    """API usage is subject-scoped; an empty subject sees no API receipts, keeping non-route callers
+    fail-closed; legacy chat and training history is install-wide"""
     days = max(1, min(int(days), MAX_DAILY_DAYS))
     tz_offset_minutes = max(
         -MAX_TZ_OFFSET_MINUTES, min(int(tz_offset_minutes), MAX_TZ_OFFSET_MINUTES)

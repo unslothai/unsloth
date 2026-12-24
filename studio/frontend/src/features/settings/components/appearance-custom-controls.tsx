@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { resetChatBackground, useBackgroundStore } from "@/features/chat-background";
+import {
+  resetChatBackground,
+  useBackgroundStore,
+  useMaterialStore,
+} from "@/features/chat-background";
 import { Button } from "@/components/ui/button";
+import { SettingsResetButton } from "./settings-reset-button";
 import {
   Command,
   CommandEmpty,
@@ -25,7 +30,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import {
+  COMPOSER_POSITION_DEFAULT,
+  isDefaultComposerPosition,
+  useChatPreferencesStore,
+} from "@/features/chat";
 import { Switch } from "@/components/ui/switch";
+import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
 import { type TranslationKey, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -53,7 +64,6 @@ import {
   type ReduceMotionSetting,
   type SentAttachmentsSetting,
   UI_FONT_SIZE_RANGE,
-  isDefaultCustomization,
   useAppearanceCustomStore,
 } from "../stores/appearance-custom-store";
 import {
@@ -66,7 +76,17 @@ import {
   usePalette,
   useTheme,
 } from "../stores/theme-store";
+import {
+  isDefaultLook,
+  rememberLook,
+  resetLook,
+} from "../appearance-theme/snapshot";
+import { forcePending } from "../lib/client-prefs-pending";
 import { COLOR_THEMES } from "../lib/color-themes";
+import {
+  GLASS_ELEMENT_OUTLINE,
+  useThemeElementOutline,
+} from "../lib/element-outline-default";
 import { ColorPickerSwatch } from "./color-picker";
 import { normalizeSizeInputDraft } from "./size-input-value";
 
@@ -118,10 +138,18 @@ export function ActiveColorControl({
 }
 
 /* ------------------------------ Typography ------------------------------ */
+// Mirrors html.client-mac (theme-boot.js), which swaps the sans default to the system font.
+const SYSTEM_SANS_NAME = "SF Pro";
+const DEFAULT_SANS_NAME =
+  typeof document !== "undefined" &&
+  document.documentElement.classList.contains("client-mac")
+    ? SYSTEM_SANS_NAME
+    : "Inter Variable";
+
 const DEFAULT_FONT_NAMES = {
-  ui: "Inter Variable",
+  ui: DEFAULT_SANS_NAME,
   heading: "Hellix",
-  chat: "Inter Variable",
+  chat: DEFAULT_SANS_NAME,
   code: "JetBrains Mono",
 } as const;
 
@@ -214,6 +242,13 @@ function detectFontsByMeasurement(candidates: string[]): string[] {
       return ctx.measureText(sample).width !== width;
     }),
   );
+}
+
+// The system font has no addressable family name, so preview it through the token.
+function previewFamily(font: string): string {
+  return font === SYSTEM_SANS_NAME
+    ? "var(--font-sans-default)"
+    : `"${font}", var(--font-sans)`;
 }
 
 let deviceFontsCache: string[] | null = null;
@@ -321,7 +356,7 @@ function FontSelect({
         >
           <span
             className="min-w-0 truncate"
-            style={{ fontFamily: `"${value ?? defaultFont}", var(--font-sans)` }}
+            style={{ fontFamily: previewFamily(value ?? defaultFont) }}
           >
             {value ?? defaultLabel}
           </span>
@@ -350,7 +385,7 @@ function FontSelect({
               data-checked={value === null}
               className="cursor-pointer rounded-md"
             >
-              <span style={{ fontFamily: `"${defaultFont}", var(--font-sans)` }}>
+              <span style={{ fontFamily: previewFamily(defaultFont) }}>
                 {defaultLabel}
               </span>
             </CommandItem>
@@ -846,6 +881,24 @@ export function CodeFontSizeRow() {
   );
 }
 
+export function CodeDisplaySwitch({
+  field,
+  label,
+}: {
+  field: "codeLineNumbers" | "codeWordWrap" | "codeLigatures";
+  label: string;
+}) {
+  const checked = useAppearanceCustomStore((s) => s.customization[field]);
+  const patch = useAppearanceCustomStore((s) => s.patch);
+  return (
+    <Switch
+      aria-label={label}
+      checked={checked}
+      onCheckedChange={(next) => patch({ [field]: next })}
+    />
+  );
+}
+
 export function FontSmoothingSwitch() {
   const fontSmoothing = useAppearanceCustomStore(
     (s) => s.customization.fontSmoothing,
@@ -926,24 +979,120 @@ export function ContrastSliderRow() {
   const t = useT();
   const contrast = useAppearanceCustomStore((s) => s.customization.contrast);
   const patch = useAppearanceCustomStore((s) => s.patch);
+  const { draft, sliderProps } = useSliderDraft(contrast, (value) => patch({ contrast: value }));
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
         className="contrast-slider"
-        value={[contrast]}
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => patch({ contrast: values[0] })}
         aria-label={t("settings.appearance.custom.contrast.label")}
       />
       <NumericValueInput
-        value={contrast}
+        value={draft ?? contrast}
         min={0}
         max={100}
         step={1}
         onChange={(value) => patch({ contrast: value })}
         ariaLabel={t("settings.appearance.custom.contrast.label")}
+        className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
+}
+
+export function ElementOutlineSliderRow() {
+  const t = useT();
+  const { resolved } = useTheme();
+  const outline = useAppearanceCustomStore((s) => s.customization.elementOutline);
+  const patch = useAppearanceCustomStore((s) => s.patch);
+  // Unset starts at the theme's own strength, so the first drag does not jump.
+  const themeOutline = useThemeElementOutline(outline === null);
+  const value = outline ?? themeOutline ?? GLASS_ELEMENT_OUTLINE[resolved];
+  const set = (next: number) => patch({ elementOutline: next });
+  const label = t("settings.appearance.custom.elementOutline.label");
+  return (
+    <div className="flex w-64 items-center gap-3">
+      <Slider
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        onValueChange={(values: number[]) => set(values[0])}
+        aria-label={label}
+      />
+      <NumericValueInput
+        value={value}
+        min={0}
+        max={100}
+        step={1}
+        onChange={set}
+        ariaLabel={label}
+        className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
+}
+
+export function ComposerOutlineSliderRow() {
+  const t = useT();
+  const outline = useAppearanceCustomStore((s) => s.customization.composerOutline);
+  const backgroundOutline = useBackgroundStore((s) => s.value?.outline);
+  const patch = useAppearanceCustomStore((s) => s.patch);
+  const value = outline ?? backgroundOutline ?? 0;
+  const set = (next: number) => patch({ composerOutline: next });
+  return (
+    <div className="flex w-64 items-center gap-3">
+      <Slider
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        onValueChange={(values: number[]) => set(values[0])}
+        aria-label={t("chatBackground.outline")}
+      />
+      <NumericValueInput
+        value={value}
+        min={0}
+        max={100}
+        step={1}
+        onChange={set}
+        ariaLabel={t("chatBackground.outline")}
+        className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
+}
+
+export function ComposerPositionSliderRow() {
+  const t = useT();
+  const value = useChatPreferencesStore((s) => s.newChatComposerPosition);
+  const set = useChatPreferencesStore((s) => s.setNewChatComposerPosition);
+  return (
+    <div className="flex w-64 items-center gap-3">
+      <Slider
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        onValueChange={(values: number[]) => set(values[0])}
+        aria-label={t("settings.chat.composerPosition")}
+      />
+      <NumericValueInput
+        value={value}
+        min={0}
+        max={100}
+        step={1}
+        onChange={set}
+        ariaLabel={t("settings.chat.composerPosition")}
         className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
         fixedWidth={true}
         size={4}
@@ -1024,28 +1173,61 @@ export function ReduceMotionSegmented() {
 export function ResetCustomizationButton() {
   const t = useT();
   const customization = useAppearanceCustomStore((s) => s.customization);
-  const resetAll = useAppearanceCustomStore((s) => s.resetAll);
+  const { palette } = usePalette();
+  const material = useMaterialStore((s) => s.material);
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
+  const setInterfaceScale = useInterfaceScaleStore((s) => s.setScale);
   const resetInterfaceScale = useInterfaceScaleStore((s) => s.reset);
+  const composerPosition = useChatPreferencesStore(
+    (s) => s.newChatComposerPosition,
+  );
+  const setComposerPosition = useChatPreferencesStore(
+    (s) => s.setNewChatComposerPosition,
+  );
   const background = useBackgroundStore((s) => s.value);
   const pristine =
     background === null &&
-    isDefaultCustomization(customization) &&
+    isDefaultLook({ palette, customization, glass: { material } }) &&
+    isDefaultComposerPosition(composerPosition) &&
     interfaceScale === INTERFACE_SCALE_RANGE.default;
+  const reset = async () => {
+    const { before, restore } = await rememberLook();
+    const clearing = resetChatBackground();
+    resetLook();
+    // The account can hold other values than this window shows.
+    forcePending("scale", ["scale"], resetInterfaceScale);
+    forcePending("chat", ["newChatComposerPosition"], () =>
+      setComposerPosition(COMPOSER_POSITION_DEFAULT),
+    );
+    await clearing;
+    const imageKept =
+      before.background !== null &&
+      useBackgroundStore.getState().value?.blob === before.background.blob;
+    const action = {
+      label: t("settings.appearance.themeFile.undo"),
+      onClick: () => {
+        setInterfaceScale(interfaceScale);
+        setComposerPosition(composerPosition);
+        // With no image before, one added since the reset stays.
+        void restore(before, before.background !== null && !imageKept).then(
+          (ok) =>
+            ok
+              ? toast(t("settings.appearance.themeFile.undone"))
+              : toast.warning(
+                  t("settings.appearance.themeFile.undoneWithoutBackground"),
+                ),
+        );
+      },
+    };
+    if (imageKept) toast.error(t("chatBackground.storageError"), { action });
+    else toast.success(t("settings.appearance.custom.resetDone"), { action });
+  };
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={pristine}
-      onClick={() => {
-        void resetChatBackground();
-        resetAll();
-        resetInterfaceScale();
-      }}
-    >
-      {t("settings.appearance.custom.resetAll")}
-    </Button>
+    <SettingsResetButton
+      pristine={pristine}
+      label={t("settings.appearance.custom.resetAll")}
+      onReset={() => void reset()}
+    />
   );
 }
 

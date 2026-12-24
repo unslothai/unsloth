@@ -14,16 +14,15 @@ import {
 import {
   cancelRevealPasses,
   clearHighlights,
+  firstMatchFromViewport,
   indexReaches,
   mutatesSearchableText,
   paintHighlights,
   paintWindow,
   rangeForMatch,
-  rangeTop,
   resolveFindScope,
   resolvePortalSurfaces,
   revealRangeWhenPainted,
-  scrollViewportTop,
   selectRangeFallback,
   supportsHighlightApi,
   viewportOffset,
@@ -58,31 +57,6 @@ export interface FindResults {
   truncated: boolean;
   next: () => void;
   previous: () => void;
-}
-
-/** First match at or below the viewport top; binary search since rects follow doc order. */
-function firstMatchFromViewport(
-  index: FindTextIndex,
-  matches: FindMatch[],
-): number {
-  if (matches.length === 0) return -1;
-  let lo = 0;
-  let hi = matches.length - 1;
-  let found = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const range = rangeForMatch(index, matches[mid]);
-    if (!range) return 0;
-    const top = rangeTop(range);
-    if (top === null) return 0;
-    if (top >= scrollViewportTop(range)) {
-      found = mid;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  return found === -1 ? 0 : found;
 }
 
 function ordinalOfStart(matches: FindMatch[], start: number): number {
@@ -224,8 +198,10 @@ export function useFindInPage(
 
     // The thread mounts its tail first, so complete progressive mounts for this scope only.
     let live = true;
-    void completeProgressiveMounts((viewport) =>
-      indexReaches(scope, viewport),
+    const fill = new AbortController();
+    void completeProgressiveMounts(
+      (viewport) => indexReaches(scope, viewport),
+      fill.signal,
     ).then(() => {
       if (!live) return;
       // Only re-anchor if completion actually renumbered, so a mid-run Enter is kept.
@@ -314,6 +290,7 @@ export function useFindInPage(
 
     return () => {
       live = false;
+      fill.abort();
       cancelRevealPasses();
       window.removeEventListener("resize", invalidate);
       window.removeEventListener("wheel", noteScroll, { capture: true });

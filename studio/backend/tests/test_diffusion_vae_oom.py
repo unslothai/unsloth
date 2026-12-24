@@ -240,6 +240,27 @@ def test_streamed_decode_that_breaks_fails_on_the_oom(monkeypatch):
         vae._decode(_z())
 
 
+def test_a_stop_during_the_streamed_decode_is_not_reported_as_out_of_memory(monkeypatch):
+    from core.inference.stop_pacing import StopRequested
+
+    monkeypatch.setattr(O, "_apply_vae_offload", lambda vae, device: None)
+    monkeypatch.setattr(O, "_undo_vae_offload", lambda vae, device: None)
+    vae, pipe = _setup(cap = 1, untiled_need = 10**9, tiled_need = 10**9, tiled = True)
+    real = L.find(vae, "_decode", O._RETRY_LAYER).inner
+
+    def inner(z, *a, **k):
+        holder = vae.__dict__.get(O._SESSION_ATTR)
+        if holder is not None and holder["session"] is not None and holder["session"].vae_offloaded:
+            raise StopRequested("stopped")
+        return real(z, *a, **k)
+
+    O.uninstall(vae)
+    vae._decode = inner
+    O.install(vae)
+    with pytest.raises(StopRequested):
+        vae._decode(_z())
+
+
 def test_every_step_fails_raises_and_restores(monkeypatch):
     monkeypatch.setattr(O.DecodeSession, "offload_vae", lambda self: False)
     vae, pipe = _setup(cap = 1, untiled_need = 10**9, tiled_need = 10**9)
@@ -1134,9 +1155,8 @@ class _SlicedVae(_VaeLike):
 
 
 def test_one_session_spans_a_sliced_batch_decode(monkeypatch):
-    """Item 4283031587: with slicing, every slice's _decode used to recover on its own: move the pipeline off,
-    restore it, then move it off again for the next slice. Now the public decode opens one session for the batch:
-    the pipeline moves off once and comes back once, after the last slice."""
+    """Item 4283031587: one decode session spans the sliced batch, so the pipeline moves off once
+    and returns once after the last slice."""
     moves = []
     monkeypatch.setattr(O, "_to_host", lambda m: (moves.append("off"), m.to(torch.float32)))
     monkeypatch.setattr(O, "_return_to", lambda m, d: (moves.append("on"), m.to(_CARD)))
@@ -1502,9 +1522,8 @@ def test_ltx2_tiles_free_the_card_before_the_floor_tile(monkeypatch):
 
 
 def test_ladder_is_the_outermost_decode_layer_in_both_pipelines():
-    """Class ask (c): in the load order of diffusion.py and video.py the OOM retry is installed after every decode
-    wrapper that can fall back on an OOM, so its scope is the outermost decode layer; inner fallbacks (wide tiles,
-    LTX-2 tiles, untiled gate) call free_first before going cheaper."""
+    """The OOM retry is installed after every decode wrapper, so its scope is the outermost decode
+    layer; inner fallbacks call free_first first."""
     import inspect
     import re
 
@@ -1755,7 +1774,9 @@ def test_every_decode_rewrap_site_restores_the_oom_scope():
     changed = True
     while changed:
         changed = False
-        names = {k[1].split(".")[-1] for k in dirty}
+        # A dunder is reached through `with` / object protocols, not by a call to that name, and a bare
+        # `__exit__` matches every context manager in the tree (a scoped swap restores on exit).
+        names = {k[1].split(".")[-1] for k in dirty if not k[1].split(".")[-1].startswith("__")}
         for k, node in funcs.items():
             if k in dirty:
                 continue
@@ -1826,8 +1847,7 @@ def test_ensure_outermost_puts_the_scope_over_a_later_compiled_guard():
 
 
 def test_scope_heals_itself_after_a_rewrap_drops_it():
-    """A compile fallback restoring its eager decode (or any rewrap) can drop the scope at run time; the next
-    _decode reached without it reinstalls it on top."""
+    """A compile fallback or rewrap can drop the scope; the next _decode reinstalls it on top."""
     vae, pipe = _setup_public(cap = 1 << 20, untiled_need = 1, tiled_need = 1)
     del vae.decode
     vae.decode(_z())
@@ -1835,9 +1855,8 @@ def test_scope_heals_itself_after_a_rewrap_drops_it():
 
 
 def test_structural_traces_on_two_threads_keep_their_own_reader():
-    """Item 4285966457: the reader callback was one class attribute, so a second thread's trace finishing while the
-    first was mid-run cleared it, and the first trace missed a residual read of its norm output (a false exclusive
-    pairing). The callback is per thread and traces run one at a time."""
+    """Item 4285966457: the reader callback is per thread; a shared class attribute let another
+    thread's trace clear it mid-run."""
     import threading
 
     shared_norm, shared_act = torch.nn.GroupNorm(4, 8), torch.nn.SiLU()
@@ -2032,9 +2051,8 @@ def test_strict_graph_reset_reports_a_handle_that_kept_its_graph():
 
 
 def test_step_a_moves_no_weight_when_a_graph_could_not_be_dropped(monkeypatch):
-    """Item 4285966487: reset_all swallowed a handle's failure and step (a) then moved weights under a graph that
-    could still replay old addresses. A strict reset failure now stops step (a) before any move; the ladder goes on
-    (stock tiles here)."""
+    """Item 4285966487: a strict reset failure now stops step (a) before any weight move, since a
+    graph could still replay old addresses."""
     from core.inference import diffusion_cuda_graph as G
 
     class Stuck:
@@ -2055,10 +2073,8 @@ def test_step_a_moves_no_weight_when_a_graph_could_not_be_dropped(monkeypatch):
 
 
 def test_scope_finds_a_compiled_guard_under_the_rocm_bf16_decode(monkeypatch):
-    """Items 4285966482 / 4286353651: ROCm order is compile, then the bf16 decode wraps the compiled guard, then the
-    OOM retry. The scope is the outermost layer (above the bf16 cast, whose own fp32 output cast may run out of
-    memory too) and reaches the compiled guard under it: a compiled OOM frees the card and retries the whole decode,
-    compiled."""
+    """Items 4285966482 / 4286353651: on ROCm the scope is the outermost layer, reaching the
+    compiled guard under the bf16 decode, so a compiled OOM retries the whole decode, compiled."""
     from core.inference import diffusion_device as D
     from core.inference import diffusion_speed as S
 
@@ -2142,10 +2158,8 @@ def test_dtype_wrapper_own_allocation_oom_reaches_the_scope():
 
 @pytest.mark.parametrize("slot_kind", ["vae", "fp16"])
 def test_compile_fallback_keeps_the_scope(monkeypatch, slot_kind):
-    """Item 4286353643: a lazy compile that fails replaced its owner slot with the eager decode. When the scope sat in
-    that slot (fp16 / bf16 orders) or on top of the guard, the fallback dropped it and later sliced decodes ran
-    without one shared session. The fallback now leaves a slot it no longer holds alone, and the scope re-asserts
-    itself when a decode closes."""
+    """Item 4286353643: a failed lazy compile must not drop the scope; the fallback leaves slots it
+    no longer holds alone and the scope re-asserts itself."""
     from core.inference import diffusion_speed as S
 
     monkeypatch.setattr(S, "is_compile_failure", lambda exc: isinstance(exc, _CompileFailed))
@@ -2179,9 +2193,8 @@ def test_compile_fallback_keeps_the_scope(monkeypatch, slot_kind):
 
 
 def test_compiled_guard_behind_the_untiled_gate_reaches_the_ladder(monkeypatch):
-    """The video untiled gate calls what it wraps through a closure (no slot), so a compiled
-    guard under it was invisible and its tiled-attempt OOM escaped. Under the single placement rule the scope is
-    outermost; it frees the card, retries the whole decode compiled, then with every guard eager."""
+    """The video untiled gate wraps through a closure with no slot, so its compiled guard was
+    invisible; the outermost scope now retries the decode compiled, then eager."""
     from core.inference import diffusion_speed as S
     from core.inference import video_vae_untiled as U
 
@@ -2223,10 +2236,8 @@ def _raw_read(t):
 
 
 def test_patched_norms_never_hand_a_fused_input_to_the_kernel(monkeypatch):
-    """Item 4286353624: a GroupNorm-only site (act False) handed a fused GroupNorm+SiLU output to its kernel as is,
-    and a kernel reads raw memory (activated values). Every patched entry checks its input first, and a raw pointer
-    read of a fused output from any other module's kernel is caught too: the decode is redone without activation
-    fusion instead (the structural tests check the redone output against stock)."""
+    """Item 4286353624: a GroupNorm-only site must not pass a fused GroupNorm+SiLU output to a
+    raw-memory kernel; the decode is redone unfused."""
     seen = []
 
     def kernel(
@@ -2278,8 +2289,7 @@ def test_after_an_inplace_paired_silu_the_tensor_reads_as_stock():
 
 
 class _CausalLtx:
-    """An LTX-2-shaped VAE whose decoder keeps causal state across calls (reset by clear_cache); OOMs on chosen
-    decoder calls."""
+    """Stub LTX-2 VAE: causal decoder state (cleared by clear_cache); OOMs on chosen calls."""
 
     spatial_compression_ratio = 32
 
@@ -2333,8 +2343,7 @@ def test_ltx2_floor_decode_starts_clean_after_a_freed_retry_fails_part_way(monke
 
 
 def test_untiled_gate_tiled_retry_starts_clean(monkeypatch):
-    """Same class as 4286353660 in the untiled-when-fits gate: an untiled attempt that ran out of memory part way
-    left causal state for the tiled decode."""
+    """Item 4286353660 class: an untiled OOM leaves causal state behind for the tiled retry."""
     from core.inference import video_vae_untiled as U
 
     class Causal(torch.nn.Module):
@@ -2368,9 +2377,8 @@ def test_untiled_gate_tiled_retry_starts_clean(monkeypatch):
 
 
 def test_regional_compiled_blocks_take_the_eager_retry():
-    """Item 4286789089: a regionally compiled VAE (compile_repeated_blocks + guard_compiled_blocks) promised the
-    scope an eager retry, but the block guard ignored the VAE-level flag, so the retry ran the same compiled blocks.
-    Every compiled guard now reads one signal (diffusion_bg_compile.force_eager)."""
+    """Item 4286789089: the block guard ignored the VAE-level flag, so an eager retry re-ran
+    compiled blocks; all guards now read diffusion_bg_compile.force_eager."""
     from core.inference import diffusion_speed as S
 
     budget = _Budget(1 << 40)
@@ -2587,10 +2595,8 @@ def test_drop_tracebacks_walks_cause_context_and_cycles():
 
 
 def test_dtype_wrapper_oom_climbs_to_the_vae_offload(monkeypatch):
-    """Item 4287727804: the inner _decode succeeded but the fp16-shaped wrapper's own check ran out of memory, and
-    freeing the rest of the pipeline was not enough; the scope re-raised, since only the _decode ladder (which never
-    saw this OOM) knew the later rungs. The scope now climbs the one ladder (same rungs, same session): freed, stock
-    tiles, then the VAE's weights streamed from the host, which is what fits here."""
+    """Item 4287727804: an OOM in the fp16 wrapper's own check now climbs the same ladder in one
+    session: freed, stock tiles, then VAE host streaming."""
     offloads = []
     monkeypatch.setattr(
         O,
@@ -2613,10 +2619,8 @@ def test_dtype_wrapper_oom_climbs_to_the_vae_offload(monkeypatch):
 
 
 def test_split_vae_never_decodes_before_its_required_repair(monkeypatch):
-    """Item 4287727812: undoing the VAE offload failed and parking it failed too, so the VAE was split with no
-    working streamed path, yet its deferred return was optional: the next decode ran on the inconsistent VAE. The
-    return is required unless the VAE is CHECKED to stream whole from the host, and a decode whose required repair
-    still fails raises that clear error instead of decoding."""
+    """Item 4287727812: the deferred VAE return is required unless the VAE is checked to stream
+    whole from the host; a failed repair raises instead of decoding."""
     vae, pipe = _setup(cap = 1 << 20, untiled_need = 1, tiled_need = 1)
     session = O.DecodeSession(vae, _FakeDevice())
     calls = []
@@ -2737,3 +2741,120 @@ def test_release_resident_groups_device_filter(monkeypatch):
         g._unsloth_resident = True
     M.release_resident_groups(pipe, 1 << 30)
     assert len(released) == 2
+
+
+class _BatchVae(_VaeLike):
+    bare = False
+
+    def _free(self):
+        return self.budget.cap - self.budget.resident([*self.pipe_modules, self])
+
+    def _decode(
+        self,
+        z,
+        temb = None,
+        return_dict = True,
+    ):
+        self.seen.append(z.shape[0])
+        assert temb is None or temb.shape[0] == z.shape[0]
+        if self.untiled_need * z.shape[0] > self._free():
+            raise _FakeOOM()
+        out = z.repeat_interleave(8, -1).repeat_interleave(8, -2)
+        if temb is not None:
+            out = out + temb.view(-1, 1, 1, 1)
+        if self.bare:
+            return out
+        return types.SimpleNamespace(sample = out) if return_dict else (out,)
+
+
+def _batch_setup(
+    monkeypatch,
+    need = 1000,
+    cap = 8192 + 4096 + 1500,
+):
+    from core.inference import diffusion_vae_tiling as T
+
+    monkeypatch.setattr(T, "_free_mib", lambda vae, z, cached = True: (vae._free(), 1.0))
+    transformer = _on_card(8192)
+    vae = _BatchVae(_Budget(cap), [transformer], need, need)
+    vae.to(_CARD)
+    pipe = _Pipe(transformer = transformer, vae = vae)
+    assert O.install(vae, pipe = pipe)
+    return vae, pipe
+
+
+def _seen(
+    vae,
+    batch,
+    side = 8,
+):
+    vae.seen.clear()
+    vae._decode(torch.ones(batch, 4, side, side))
+    return list(vae.seen)
+
+
+@pytest.mark.parametrize("kind", ["output", "tuple", "tensor", "temb"])
+def test_a_batch_that_runs_out_of_memory_is_decoded_one_image_at_a_time(monkeypatch, kind):
+    vae, pipe = _batch_setup(monkeypatch)
+    vae.bare = kind == "tensor"
+    moved = []
+    monkeypatch.setattr(O, "_to_host", moved.append)
+    z = torch.arange(4 * 4 * 8 * 8.0).reshape(4, 4, 8, 8)
+    want = z.repeat_interleave(8, -1).repeat_interleave(8, -2)
+    temb = torch.arange(4.0) if kind == "temb" else None
+    out = vae._decode(z, temb, return_dict = kind != "tuple")
+    out = {"tuple": lambda: out[0], "tensor": lambda: out}.get(kind, lambda: out.sample)()
+    assert torch.equal(out, want if temb is None else want + temb.view(-1, 1, 1, 1))
+    assert vae.seen == [4, 1, 1, 1, 1] and moved == []
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "one_by_one"
+
+
+def test_a_batch_shape_that_ran_out_once_is_not_tried_whole_again(monkeypatch):
+    vae, _pipe = _batch_setup(monkeypatch)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1]
+    assert _seen(vae, 4) == [1, 1, 1, 1]
+    assert _seen(vae, 1) == [1] and _seen(vae, 4) == [1, 1, 1, 1]
+    # one image no longer fits: the whole ladder is there again
+    vae.untiled_need = 2000
+    vae.budget.cap = 4096 + 8000
+    assert _seen(vae, 4) == [1, 4, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+
+
+@pytest.mark.parametrize("change", ["memory", "resolution", "pipeline", "unreadable"])
+def test_the_remembered_batch_shape_is_dropped(monkeypatch, change):
+    vae, _pipe = _batch_setup(monkeypatch)
+    _seen(vae, 4)
+    if change == "memory":
+        vae.budget.cap += O.BATCH_RETRY_MIB
+        assert _seen(vae, 4) == [1, 1, 1, 1]
+        vae.budget.cap += 4000
+        assert _seen(vae, 4) == [4] and _seen(vae, 4) == [4]
+        return
+    if change == "resolution":
+        _seen(vae, 1, side = 16)
+    elif change == "pipeline":
+        other = _Pipe(transformer = _pipe.components["transformer"], vae = vae)
+        assert O.install(vae, pipe = other)
+    else:
+        from core.inference import diffusion_vae_tiling as T
+        monkeypatch.setattr(T, "_free_mib", lambda *a, **k: None)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1]
+
+
+def test_joining_the_images_out_of_memory_still_frees_the_card(monkeypatch):
+    vae, _pipe = _batch_setup(monkeypatch, need = 2000, cap = 8192 + 4096 + 2500)
+
+    def full(parts):
+        raise _FakeOOM()
+
+    monkeypatch.setattr(O, "_join_rows", full)
+    assert _seen(vae, 4) == [4, 1, 1, 1, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+
+
+def test_one_image_that_does_not_fit_still_frees_the_card(monkeypatch):
+    vae, pipe = _batch_setup(monkeypatch, need = 2000, cap = 4096 + 8000)
+    assert _seen(vae, 4) == [4, 1, 4]
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "freed"
+    assert _devices(pipe)["transformer"] == _CARD

@@ -27,9 +27,7 @@ def _png_b64(shade: int) -> str:
 
 
 class _FakePopen:
-    """Minimal Popen stand-in. stdout yields the scripted lines then BLOCKS until the
-    process is terminated/killed/exited -- mirroring a real child that holds its pipe
-    open for its lifetime (so the owner/drain thread stays alive, as in production)."""
+    """Popen stand-in: stdout yields scripted lines, then blocks until exit so the drain thread lives."""
 
     def __init__(
         self,
@@ -231,6 +229,73 @@ def test_img_gen_failed_job_raises(patched):
         s.img_gen({"prompt": "x"})
 
 
+def _emit(server, line):
+    server._tail.append(line)
+    server._lines_seen += 1
+
+
+def _failing_job(server, lines):
+    def post(url, json):
+        for line in lines:
+            _emit(server, line)
+        return _Resp(202, {"id": "jobF"})
+
+    return post
+
+
+_JOB_FAILED = {
+    "status": "failed",
+    "error": {"code": "generation_failed", "message": "generate_image returned no results"},
+}
+_CUDA_OOM = (
+    "[E] ggml: ggml_backend_cuda_buffer_type_alloc_buffer: allocating 2304.00 MiB on device 0: "
+    "cudaMalloc failed: out of memory"
+)
+
+
+def test_img_gen_failure_carries_the_log_cause(patched):
+    client = _FakeClient(post = None, get = lambda url: _Resp(200, _JOB_FAILED))
+    s = _server_with(_FakePopen(), client)
+    client._post = _failing_job(s, ["[I] generating image: 1/1 - seed 42", _CUDA_OOM])
+    with pytest.raises(RuntimeError) as info:
+        s.img_gen({"prompt": "x"}, poll_interval = 0.0)
+    message = str(info.value)
+    assert message.startswith(
+        "sd-server generation failed: generation_failed: generate_image returned no results"
+    )
+    assert "Last output:" in message
+    assert "out of memory" in message
+
+
+def test_img_gen_failure_carries_only_its_own_output(patched):
+    client = _FakeClient(post = None, get = lambda url: _Resp(200, _JOB_FAILED))
+    s = _server_with(_FakePopen(), client)
+    client._post = _failing_job(s, [_CUDA_OOM])
+    with pytest.raises(RuntimeError):
+        s.img_gen({"prompt": "x"}, poll_interval = 0.0)
+    client._post = _failing_job(s, ["[E] failed to encode prompt --- image.cpp:450"])
+    with pytest.raises(RuntimeError) as info:
+        s.img_gen({"prompt": "x"}, poll_interval = 0.0)
+    message = str(info.value)
+    assert "failed to encode prompt" in message
+    assert "out of memory" not in message
+
+
+def test_img_gen_failure_without_output_keeps_the_job_error(patched):
+    s = _server_with(
+        _FakePopen(),
+        _FakeClient(
+            post = lambda url, json: _Resp(202, {"id": "jobF"}),
+            get = lambda url: _Resp(
+                200, {"status": "failed", "error": {"code": "x", "message": "boom"}}
+            ),
+        ),
+    )
+    with pytest.raises(RuntimeError) as info:
+        s.img_gen({"prompt": "x"}, poll_interval = 0.0)
+    assert str(info.value) == "sd-server generation failed: x: boom"
+
+
 def test_img_gen_queue_full_raises(patched):
     popen = _FakePopen()
     s = _server_with(popen, _FakeClient(post = lambda url, json: _Resp(429, text = "busy")))
@@ -276,6 +341,31 @@ def test_drain_routes_lines_to_step_listener_and_tail(patched):
     assert "sampling 1/8" in seen and "sampling 8/8" in seen
     assert "" not in seen
     assert s._tail[-1] == "done"
+
+
+@pytest.mark.parametrize(
+    ("places", "expected"),
+    [((), None), (("MTL0", "MTL0"), True), (("disk", "MTL0"), False), (("MTL0", "cpu"), False)],
+)
+def test_the_start_plan_says_whether_the_weights_stay_on_the_device(patched, places, expected):
+    s = SdCppServer("/bin/sd-server")
+    lines = [
+        f"[I]     {name:<12} params   3497 MiB, compute reserve  2048 MiB -> compute MTL0, params {place} --- backend_fit.cpp:213"
+        for name, place in zip(("DiT", "VAE"), places)
+    ]
+    s._drain_stdout(_FakePopen(lines = ["[I] auto-fit plan:", *lines], exit_code = 0))
+    assert s.weights_on_device is expected
+
+
+@pytest.mark.parametrize(("phase", "dropped"), [("VAE decoding", True), ("denoising", False)])
+def test_the_log_says_when_a_decode_dropped_the_model(patched, phase, dropped):
+    s = SdCppServer("/bin/sd-server")
+    line = (
+        f"[I] released 2517.14 MB of idle weights from RAM before {phase} (needs 3890.12 MB: 94.57 MB weights + "
+        "3283.55 MB compute; 3011.40 MB available; SD_TE_RELEASE=0 keeps them) --- model_manager.cpp:1926"
+    )
+    s._drain_stdout(_FakePopen(lines = [line], exit_code = 0))
+    assert s.model_dropped is dropped
 
 
 def test_stop_is_idempotent_and_terminates(patched):

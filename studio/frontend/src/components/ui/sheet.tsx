@@ -2,12 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppPortalGate } from "@/components/app-readiness";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { Dialog as SheetPrimitive } from "radix-ui";
 import type * as React from "react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { DialogPortalContainerContext } from "@/components/ui/dialog";
+import { MODAL_SURFACE, useMergedRefs, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -59,12 +61,15 @@ function SheetPortal({
 function SheetOverlay({
   className,
   position = "fixed",
+  ref,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Overlay> & {
   position?: "fixed" | "absolute";
 }) {
+  const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   return (
     <SheetPrimitive.Overlay
+      ref={surfaceRef}
       data-slot="sheet-overlay"
       data-viewport-backdrop={position === "fixed" ? true : undefined}
       className={cn(
@@ -73,7 +78,9 @@ function SheetOverlay({
         className,
       )}
       {...props}
-    />
+    >
+      {position === "fixed" ? <ModalDragStrip /> : null}
+    </SheetPrimitive.Overlay>
   );
 }
 
@@ -87,6 +94,7 @@ function SheetContent({
   overlayClassName,
   overlayPosition,
   onInteractOutside,
+  ref,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "top" | "right" | "bottom" | "left";
@@ -97,6 +105,8 @@ function SheetContent({
   overlayPosition?: "fixed" | "absolute";
 }) {
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
+  // A caller's ref (the mobile sidebar registers through one) reaches the element too.
+  const contentRef = useMergedRefs(setContentEl, ref);
   return (
     <SheetPortal container={container ?? undefined}>
       <SheetOverlay
@@ -104,7 +114,7 @@ function SheetContent({
         position={overlayPosition ?? position}
       />
       <SheetPrimitive.Content
-        ref={setContentEl}
+        ref={contentRef}
         data-slot="sheet-content"
         data-side={side}
         className={cn(
@@ -115,7 +125,7 @@ function SheetContent({
         )}
         onInteractOutside={(event) => {
           onInteractOutside?.(event);
-          if ((event.target as Element | null)?.closest?.("[data-sonner-toaster]")) {
+          if ((event.target as Element | null)?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
             event.preventDefault();
           }
         }}

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { UsageProgress } from "@/components/ui/progress";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { openExternalLink } from "@/lib/open-link";
 import { useEffect, useRef, useState } from "react";
@@ -10,11 +12,14 @@ import {
   cancelCodexOAuthFlow,
   completeCodexOAuth,
   disconnectCodexOAuth,
+  fetchCodexUsage,
+  type CodexUsageWindow,
   getCodexOAuthFlow,
   startCodexOAuth,
   type CodexOAuthFlow,
   type ProviderAuthStatus,
 } from "./api/providers-api";
+import { SubscriptionConnectionSection } from "./subscription-connection-section";
 
 export function isTrustedCodexAuthUrl(raw: string): boolean {
   try {
@@ -46,6 +51,7 @@ export function OpenAICodexConnect({
   initialFlow = null,
 }: Props) {
   const [flow, setFlow] = useState<CodexOAuthFlow | null>(initialFlow);
+  useTimeFormat();
   const [callbackUrl, setCallbackUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -170,17 +176,16 @@ export function OpenAICodexConnect({
 
   const visibleError = error || (flow?.status === "error" ? flow.message || "Authorization failed." : "");
   return (
-    <section className="space-y-3 rounded-xl border border-border/70 bg-background/45 p-4">
-      <div>
-        <p className="text-sm font-medium">ChatGPT subscription</p>
-        <p className="text-xs text-muted-foreground">
-          {connected
-            ? "Connected securely on this Unsloth installation."
-            : authStatus === "reauthorization_required"
-              ? "Your saved authorization is no longer valid. Reconnect to continue."
-              : "Authorize in your system browser. Tokens never enter browser storage."}
-        </p>
-      </div>
+    <SubscriptionConnectionSection
+      title="ChatGPT subscription"
+      description={
+        connected
+          ? "Connected securely on this Unsloth installation."
+          : authStatus === "reauthorization_required"
+            ? "Your saved authorization is no longer valid. Reconnect to continue."
+            : "Authorize in your system browser. Tokens never enter browser storage."
+      }
+    >
       {flow?.method === "device" && flow.status === "pending" ? (
         <div data-reload-snapshot-sensitive className="space-y-2 text-sm">
           <p>Enter this code in ChatGPT:</p>
@@ -197,7 +202,7 @@ export function OpenAICodexConnect({
           </Button>
 
           <p className="text-xs text-muted-foreground">
-            Expires {new Date(flow.expires_at * 1000).toLocaleTimeString()}.
+            Expires {new Date(flow.expires_at * 1000).toLocaleTimeString(undefined, withTimeFormat())}.
           </p>
         </div>
       ) : null}
@@ -214,6 +219,9 @@ export function OpenAICodexConnect({
         <p className="text-xs text-muted-foreground">Authorization cancelled.</p>
       ) : null}
 
+      {connected && activeProviderId ? (
+        <CodexUsage key={activeProviderId} providerId={activeProviderId} />
+      ) : null}
       {visibleError ? <p role="alert" className="text-xs text-destructive">{visibleError}</p> : null}
       <div className="flex flex-wrap gap-2">
         {!connected ? (
@@ -230,6 +238,67 @@ export function OpenAICodexConnect({
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void disconnect()}>Disconnect locally</Button>
         )}
       </div>
-    </section>
+    </SubscriptionConnectionSection>
+  );
+}
+
+function windowLabel(seconds: number | null, index: number): string {
+  if (!seconds) return `Limit ${index + 1}`;
+  if (seconds === 604800) return "Weekly";
+  if (seconds % 86400 === 0) return `${seconds / 86400}-day`;
+  if (seconds % 3600 === 0) return `${seconds / 3600}-hour`;
+  return `${Math.ceil(seconds / 60)}-minute`;
+}
+
+function CodexUsage({ providerId }: { providerId: string }) {
+  const [windows, setWindows] = useState<CodexUsageWindow[] | null>(null);
+  const [refresh, setRefresh] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    fetchCodexUsage(providerId)
+      .catch(() => [])
+      .then((result) => {
+        if (active) setWindows(result);
+      });
+    return () => { active = false; };
+  }, [providerId, refresh]);
+
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="flex items-center justify-between">
+        <span className="font-medium">Codex usage</span>
+        <Button type="button" size="sm" variant="ghost" disabled={!windows}
+          onClick={() => {
+            setWindows(null);
+            setRefresh((value) => value + 1);
+          }}>
+          Refresh
+        </Button>
+      </div>
+      {!windows?.length ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {windows ? "Usage unavailable for this provider." : "Loading usage…"}
+        </p>
+      ) : windows.map(({ seconds, used_percent, reset_at }, index) => {
+        const label = windowLabel(seconds, index);
+        return (
+          <div className="space-y-1" key={label}>
+            <div className="flex justify-between text-xs">
+              <span>{label}</span>
+              <span className="tabular-nums">{used_percent}% used</span>
+            </div>
+            <UsageProgress aria-label={label} value={used_percent} />
+            {reset_at && (
+              <p className="text-xs text-muted-foreground">
+                Resets {new Date(reset_at * 1000).toLocaleString(undefined, withTimeFormat({
+                  month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+                }))}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }

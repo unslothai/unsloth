@@ -3,8 +3,7 @@
 
 """Recipe prompts for agents: each one reads what Unsloth Studio has right now and spells out the tool calls for a whole job."""
 
-# No ``from __future__ import annotations`` here: fastmcp tells agents to send any argument whose
-# annotation is not the ``str`` type itself as a "JSON string", and a postponed annotation is the text "str".
+# No ``from __future__ import annotations``: fastmcp would read the str annotation as non-str.
 
 import asyncio
 from typing import Any, Optional
@@ -75,9 +74,12 @@ def _catalog_line(
 
 
 def _local_line(kind: str, rows: Any) -> str:
-    ids = [row.id + (" (loaded)" if row.loaded else "") for row in rows.models[:CANDIDATES]]
+    trainable = [
+        row for row in rows.models if not (getattr(row, "quant", None) or "gguf" in row.id.lower())
+    ]
+    ids = [row.id + (" (loaded)" if row.loaded else "") for row in trainable[:CANDIDATES]]
     if not ids:
-        return f"- {kind}: none downloaded in Unsloth Studio yet; start_training downloads a Hugging Face id."
+        return f"- {kind}: none that can be trained is downloaded; start_training downloads a Hugging Face id."
     return f"- {kind}: " + ", ".join(ids)
 
 
@@ -104,7 +106,11 @@ async def _facts(
         if isinstance(studio, BaseException)
         else [_gpu_line(studio), _loaded_line(studio)]
     )
-    title = "Downloaded models" if local else "Catalog models that fit now, smallest first"
+    title = (
+        "Downloaded models that can be trained"
+        if local
+        else "Catalog models that fit now, smallest first"
+    )
     lines.append(f"{title} (Unsloth Studio, at most {CANDIDATES} each):")
     for kind, rows in zip(kinds, listings):
         if isinstance(rows, BaseException):
@@ -146,7 +152,7 @@ async def make_short_film(idea: str, length_seconds: str = "20") -> str:
         f"short shots that add up to about {length} seconds.\n"
         "5. Call generate_video once per shot with a self-contained prompt, keeping characters, style "
         "and lighting the same in every shot.\n"
-        '6. Poll get_job(kind="video", id=<job id>) until each shot is completed and keep its URL.\n'
+        '6. Follow get_job(kind="video", id=<job id>, wait_s=50) until each shot is completed and keep its URL.\n'
         '7. Call unload_model(kind="video") before loading an audio model, so Unsloth Studio has room.\n'
         '8. For music, load a list_models(source="catalog", kind="audio", workflow="music") row and call '
         'generate_audio(workflow="music", mode="song", instrumental=true, duration_s=<length>). '
@@ -172,7 +178,7 @@ async def build_dataset_and_train(goal: str, base_model: str = "") -> str:
     pick = (
         f'Start from {base}; list_models(model="{base}") returns Unsloth Studio\'s training defaults for it.'
         if base
-        else "Pick a small base model: a downloaded one below, or a Hugging Face id such as unsloth/Qwen3-0.6B."
+        else "Pick a small base model: a downloaded one above, or a Hugging Face id such as unsloth/Qwen3-0.6B (never a GGUF)."
     )
     return _capped(
         "Build a dataset and fine-tune a model with Unsloth Studio.\n"
@@ -185,12 +191,14 @@ async def build_dataset_and_train(goal: str, base_model: str = "") -> str:
         "3. To make data instead, write a Data Recipe, check it with run_recipe(recipe=<recipe>, "
         'mode="validate"), try mode="preview", then run mode="full" and follow '
         'get_job(kind="recipe") until Unsloth Studio has saved the dataset.\n'
-        "4. Build the training config and check it with start_training(config=<config>, "
+        '4. Name the data in the training config: "hf_dataset" for a Hub id, or "local_datasets": [<ref>] '
+        'with the ref datasets(action="list") gives an uploaded dataset or a saved recipe.\n'
+        "5. Check it with start_training(config=<config>, "
         "validate_only=true), which starts nothing in Unsloth Studio.\n"
-        "5. Call start_training(config=<config>) and poll studio_status until Unsloth Studio "
-        "reports the run finished.\n"
-        "6. Find the run with list_training_runs(include_checkpoints=true).\n"
-        '7. Call export_model(checkpoint=<run>, format="gguf", save_directory=<folder>) and follow '
+        "6. Call start_training(config=<config>) and follow "
+        'get_job(kind="training", wait_s=50) until Unsloth Studio reports the run finished.\n'
+        "7. Find the run with list_training_runs(include_checkpoints=true).\n"
+        '8. Call export_model(checkpoint=<run>, format="gguf", save_directory=<folder>) and follow '
         'get_job(kind="export") until Unsloth Studio has written it.\n'
     )
 
@@ -199,3 +207,9 @@ PROMPTS = (
     (make_short_film, "Make a short film"),
     (build_dataset_and_train, "Build a dataset and train"),
 )
+
+# Tools each prompt calls itself to read live facts; the prompt is hidden while any of them is off.
+PROMPT_REQUIRES = {
+    "make_short_film": frozenset({"studio_status", "list_models"}),
+    "build_dataset_and_train": frozenset({"studio_status", "list_models"}),
+}

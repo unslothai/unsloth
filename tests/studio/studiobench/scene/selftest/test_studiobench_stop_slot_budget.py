@@ -397,9 +397,8 @@ def test_no_moment_the_turn_can_start_lets_the_action_spend_the_next_slot(
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_a_reply_that_drains_early_still_gets_its_throwaway_turn(monkeypatch, scene):
-    """THE CONTROL. The reserve must not turn the wait into a refusal: a marginally slow drain is
-    what it was written for, and the fast film opens this slot only 400 ms after the worst-case
-    drain on the ladder. A reply that finishes 500 ms in must still be stopped and measured."""
+    """The reserve must not refuse a marginally slow drain: this slot opens 400 ms after the
+    worst-case drain, so a reply that finishes 500 ms in must still be stopped and measured."""
 
     stop, _nxt, _slack = _stop_slot(scene)
     result, page = _run(monkeypatch, budget_ms = stop.budget_ms, drain_after_ms = 500)
@@ -413,9 +412,8 @@ def test_a_reply_that_drains_early_still_gets_its_throwaway_turn(monkeypatch, sc
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
 def test_nothing_running_at_the_slot_still_gets_its_throwaway_turn(monkeypatch, scene):
-    """THE SECOND CONTROL, and the path every unmodified run takes: with the pinned tail the reply
-    is long finished when this slot opens, the drain wait is never entered, and the turn has the
-    whole budget. It must still be sent, stopped and cleaned up on every film."""
+    """Second control: unmodified runs skip the drain wait, since the pinned tail has finished; the
+    turn still gets sent, stopped and cleaned up on every film."""
 
     stop, _nxt, _slack = _stop_slot(scene)
     clock = _Clock()
@@ -438,6 +436,38 @@ def test_nothing_running_at_the_slot_still_gets_its_throwaway_turn(monkeypatch, 
     assert result.ran is True, result.reason
     assert page.clicked == 1
     assert page.elapsed_ms <= stop.budget_ms
+
+
+@pytest.mark.parametrize("left_ms", [200, 1_000, 1_700, 1_850, 1_930])
+def test_a_slot_opened_too_late_is_a_missed_slot_and_sends_nothing(monkeypatch, left_ms):
+    result, page = _run(monkeypatch, budget_ms = left_ms, drain_after_ms = 0.0)
+
+    assert result.ran is False
+    assert result.slot_missed is True, result.reason
+    assert page.keyboard.pressed == [] and page.messages == 2, "a turn was sent into the next slot"
+    assert page.composer == "", "text left behind turns the Send button of the next action on"
+
+
+@pytest.mark.parametrize(
+    "left_ms, missed",
+    [(200, True), (OWN_TURN_RESERVE_MS, True), (OWN_TURN_RESERVE_MS + 500, False)],
+)
+def test_a_reply_still_streaming_is_a_missed_slot_only_with_no_time_to_wait(
+    monkeypatch, left_ms, missed
+):
+    result, page = _run(monkeypatch, budget_ms = left_ms, drain_after_ms = 60_000.0)
+
+    assert result.ran is False and result.slot_missed is missed, result.reason
+    assert page.keyboard.pressed == [] and page.clicked == 0
+
+
+@pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)
+def test_a_turn_that_does_not_start_in_an_ample_slot_is_not_excused(monkeypatch, scene):
+    stop, _nxt, _slack = _stop_slot(scene)
+    result, _page = _run(
+        monkeypatch, budget_ms = stop.budget_ms, drain_after_ms = 0.0, accepts_send = False
+    )
+    assert result.ran is False and result.slot_missed is False
 
 
 @pytest.mark.parametrize("scene", [FAST, QUICK, STANDARD], ids = lambda s: s.name)

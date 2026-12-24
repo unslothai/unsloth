@@ -154,8 +154,7 @@ with sync_playwright() as p:
             return
 
     def _resolve_deferred_404s() -> None:
-        """Resolved once at the end because the response event and console error can arrive in
-        either order."""
+        """Runs last: the response event and console error can arrive in either order."""
         for text, url in deferred_404_console:
             remaining = unspent_get_404s.get(url, 0)
             if remaining > 0:
@@ -285,7 +284,7 @@ with sync_playwright() as p:
         soft_fail('edit composer source is missing dir="auto"')
     else:
         info('edit composer dir="auto" present (source)')
-    _compare_idx = _shared_src.find("Send to both models")
+    _compare_idx = _shared_src.find("chatComposer.comparePlaceholder")
     if (
         _compare_idx == -1
         or 'dir="auto"' not in _shared_src[max(_compare_idx - 400, 0) : _compare_idx + 400]

@@ -4,7 +4,7 @@
 // Tokens live in index.css under html[data-palette]. Keep ids in sync with public/theme-boot.js and
 // the backend `palette` Literal in routes/settings.py.
 
-export const UNSLOTH_THEME_IDS = ["standard", "classic", "minimal"] as const;
+export const UNSLOTH_THEME_IDS = ["standard"] as const;
 
 export const FLAVOR_THEME_IDS = [
   "matcha",
@@ -14,7 +14,7 @@ export const FLAVOR_THEME_IDS = [
   "earl-grey",
   "neon-cyberpunk",
   "macaron",
-  "pina-paraiso",
+  "trick-or-treat",
   "mint",
   "taro",
   "licorice",
@@ -29,26 +29,23 @@ export const FLAVOR_THEME_IDS = [
   "peach",
   "yuzu",
   "cotton-candy",
+  "pina-paraiso",
 ] as const;
 
-export const HALLOWEEN_THEME_IDS = [
-  "pumpkin",
-  "black-cat",
-  "trick-or-treat",
-  "candycorn",
-  "bloody-valentine",
-  "hexberry",
-  "alien",
-  "ghost-ship",
-  "the-thing",
-  "midnight-haunt",
-  "gothic",
+export const HOLIDAY_THEME_IDS = [
+  "evergreen",
+  "candy-cane",
+  "gingerbread",
+  "frost-night",
+  "fireside",
 ] as const;
+
+export type HolidayThemeId = (typeof HOLIDAY_THEME_IDS)[number];
 
 export const COLOR_THEME_IDS = [
   ...UNSLOTH_THEME_IDS,
   ...FLAVOR_THEME_IDS,
-  ...HALLOWEEN_THEME_IDS,
+  ...HOLIDAY_THEME_IDS,
 ] as const;
 
 export type ColorThemeId = (typeof COLOR_THEME_IDS)[number];
@@ -70,14 +67,6 @@ export const COLOR_THEMES: Record<ColorThemeId, ColorThemeMeta> = {
   standard: {
     light: { accent: "#17b88b", background: "#fefefd", foreground: "#0f1114" },
     dark: { accent: "#17b88b", background: "#181818", foreground: "#fcfcfc" },
-  },
-  classic: {
-    light: { accent: "#339cff", background: "#ffffff", foreground: "#1a1c1f" },
-    dark: { accent: "#4dabff", background: "#181818", foreground: "#fcfcfc" },
-  },
-  minimal: {
-    light: { accent: "#171717", background: "#ffffff", foreground: "#171717" },
-    dark: { accent: "#ededed", background: "#181818", foreground: "#fcfcfc" },
   },
   matcha: {
     name: "Matcha",
@@ -409,28 +398,13 @@ export const COLOR_THEMES: Record<ColorThemeId, ColorThemeMeta> = {
       surface: "#221a29",
     },
   },
-  pumpkin: {
-    name: "Pumpkin",
-    light: {
-      accent: "#b84800",
-      background: "#fff3e3",
-      foreground: "#3a1a00",
-      surface: "#ffe7c9",
-    },
-    dark: {
-      accent: "#ff7a00",
-      background: "#1f0f02",
-      foreground: "#ffeedd",
-      surface: "#2b1606",
-    },
-  },
   "trick-or-treat": {
     name: "Trick or Treat",
     light: {
-      accent: "#8f5c00",
-      background: "#fffae6",
-      foreground: "#2e1f00",
-      surface: "#fff0c4",
+      accent: "#f0b400",
+      background: "#f8f2ff",
+      foreground: "#1f0b33",
+      surface: "#efe3ff",
     },
     dark: {
       accent: "#ffc400",
@@ -439,153 +413,93 @@ export const COLOR_THEMES: Record<ColorThemeId, ColorThemeMeta> = {
       surface: "#251135",
     },
   },
-  "bloody-valentine": {
-    name: "Bloody Valentine",
+  evergreen: {
+    name: "Christmas",
     light: {
-      accent: "#c4001f",
-      background: "#fff0f2",
-      foreground: "#3a0510",
-      surface: "#ffe0e6",
+      accent: "#b3121f",
+      background: "#fbf7ef",
+      foreground: "#17301f",
+      surface: "#e4ede0",
     },
     dark: {
-      accent: "#ff1f43",
-      background: "#1f0307",
-      foreground: "#ffe3e8",
-      surface: "#2c070d",
+      accent: "#e0313f",
+      background: "#0c1a12",
+      foreground: "#f5efe2",
+      surface: "#12291b",
     },
   },
-  alien: {
-    name: "Alien",
+
+  "candy-cane": {
+    name: "Candy Cane",
     light: {
-      accent: "#007a33",
-      background: "#eefff4",
-      foreground: "#032a12",
-      surface: "#dafbe6",
+      accent: "#d3182f",
+      background: "#fffbfb",
+      foreground: "#3a0610",
+      surface: "#fdeef0",
     },
     dark: {
-      accent: "#00ff6a",
-      background: "#02130a",
-      foreground: "#d6ffe6",
-      surface: "#051e10",
+      accent: "#ec3048",
+      background: "#1d0b0e",
+      foreground: "#fff0f2",
+      surface: "#2a1116",
     },
   },
-  "ghost-ship": {
-    name: "Ghost Ship",
+  gingerbread: {
+    name: "Gingerbread",
     light: {
-      accent: "#00756a",
-      background: "#ecfffb",
-      foreground: "#03302a",
-      surface: "#d4f8f0",
+      accent: "#8f4f1e",
+      background: "#fdf6ee",
+      foreground: "#2e1808",
+      surface: "#f5e7d6",
     },
     dark: {
-      accent: "#00e5c8",
-      background: "#021716",
-      foreground: "#d9fff8",
-      surface: "#042420",
+      accent: "#e3a271",
+      background: "#1b120b",
+      foreground: "#fbeee2",
+      surface: "#281a10",
     },
   },
-  "the-thing": {
-    name: "The Thing",
+  fireside: {
+    name: "Fireside",
     light: {
-      accent: "#0062a8",
-      background: "#eef8ff",
-      foreground: "#04233a",
-      surface: "#dcefff",
+      accent: "#a8420b",
+      background: "#fff7f0",
+      foreground: "#2e1406",
+      surface: "#ffe9d8",
     },
     dark: {
-      accent: "#3dbcff",
-      background: "#04121f",
-      foreground: "#e0f3ff",
-      surface: "#081c2e",
+      accent: "#ff8a3d",
+      background: "#1a0f09",
+      foreground: "#fff1e6",
+      surface: "#26170e",
     },
   },
-  "midnight-haunt": {
-    name: "Full Moon",
+  // Shown as "Snowfall"; the id stays frost-night so saved palettes keep working.
+  "frost-night": {
+    name: "Snowfall",
     light: {
-      accent: "#2f45d6",
-      background: "#f0f3ff",
-      foreground: "#0c1442",
-      surface: "#dfe5ff",
+      accent: "#2a47a6",
+      background: "#f3f6ff",
+      foreground: "#0b1433",
+      surface: "#e4e9ff",
     },
     dark: {
-      accent: "#6f86ff",
-      background: "#060a24",
-      foreground: "#e3e8ff",
-      surface: "#0b1236",
-    },
-  },
-  gothic: {
-    name: "Goth",
-    light: {
-      accent: "#5b21b6",
-      background: "#f7f5f7",
-      foreground: "#1c1519",
-      surface: "#ece8ed",
-    },
-    dark: {
-      accent: "#a78bfa",
-      background: "#0b0a0d",
-      foreground: "#f1ecf2",
-      surface: "#141217",
-    },
-  },
-  hexberry: {
-    name: "Hexberry",
-    light: {
-      accent: "#c2187a",
-      background: "#fff2f8",
-      foreground: "#33061f",
-      surface: "#ffe2f0",
-    },
-    dark: {
-      accent: "#ff4fae",
-      background: "#14060f",
-      foreground: "#ffe6f3",
-      surface: "#1f0a18",
-    },
-  },
-  candycorn: {
-    name: "Candycorn",
-    light: {
-      accent: "#b8520a",
-      background: "#fffaf0",
-      foreground: "#2b1a05",
-      surface: "#fff0d6",
-    },
-    dark: {
-      accent: "#ffc72c",
-      background: "#14100a",
-      foreground: "#ffffff",
-      surface: "#1e170d",
-    },
-  },
-  "black-cat": {
-    name: "Coven",
-    light: {
-      accent: "#6a1fd6",
-      background: "#f6f1ff",
-      foreground: "#120a1c",
-      surface: "#ebe0ff",
-    },
-    dark: {
-      accent: "#a259ff",
-      background: "#08060b",
-      foreground: "#f3eaff",
-      surface: "#110d16",
+      accent: "#86a2ff",
+      background: "#090e1f",
+      foreground: "#e8edff",
+      surface: "#11192e",
     },
   },
 };
 
 const COLOR_THEME_ID_SET: ReadonlySet<string> = new Set(COLOR_THEME_IDS);
 
-export function isColorThemeId(value: unknown): value is ColorThemeId {
-  return typeof value === "string" && COLOR_THEME_ID_SET.has(value);
+const HOLIDAY_THEME_ID_SET: ReadonlySet<string> = new Set(HOLIDAY_THEME_IDS);
+
+export function isHolidayThemeId(value: unknown): value is HolidayThemeId {
+  return typeof value === "string" && HOLIDAY_THEME_ID_SET.has(value);
 }
 
-export type HalloweenThemeId = (typeof HALLOWEEN_THEME_IDS)[number];
-
-const HALLOWEEN_THEME_ID_SET: ReadonlySet<string> = new Set(HALLOWEEN_THEME_IDS);
-
-export function isHalloweenThemeId(value: unknown): value is HalloweenThemeId {
-  return typeof value === "string" && HALLOWEEN_THEME_ID_SET.has(value);
+export function isColorThemeId(value: unknown): value is ColorThemeId {
+  return typeof value === "string" && COLOR_THEME_ID_SET.has(value);
 }

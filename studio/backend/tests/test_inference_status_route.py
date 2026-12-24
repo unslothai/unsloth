@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import threading
 from contextlib import asynccontextmanager
@@ -26,6 +27,57 @@ _GUARD_SECONDS = 10.0
 
 class _FakeLlamaBackend:
     is_loaded = False
+
+
+@pytest.mark.parametrize("unified, total", [(False, 16384), (True, 4096)])
+def test_status_shows_allocated_and_served_context(monkeypatch, unified, total):
+    _patch_fast_status(monkeypatch)
+    backend = inference_route.LlamaCppBackend(manages_processes = False)
+    backend._healthy = True
+    backend._process = object()
+    backend._model_identifier = "org/test-GGUF"
+    backend._context_length = 32768
+    backend._effective_context_length = 16384
+    backend._effective_parallel_slots = 4
+    backend._kv_cache_unified = unified
+    backend._vram_fit_context_length = 16384
+    backend._gpu_offload_active = True
+    monkeypatch.setattr(backend, "_query_server_n_ctx", lambda: 4096)
+    backend._reconcile_effective_ctx_with_server()
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_gguf_inference_config", lambda *_: None)
+    result = asyncio.run(inference_route.get_status("test"))
+    assert result.context_length == 4096
+    assert result.native_context_length == 32768
+    assert result.kv_cache_context_total == total
+    assert result.kv_cache_unified is unified
+    assert result.vram_fit_context_length == 16384
+    assert ("shared" if unified else "split") in result.context_sizing_reason
+
+
+@pytest.mark.parametrize(
+    "window, reserve, available, fits",
+    [
+        (4096, 96, 96, True),
+        (4096, 97, 96, False),
+        (3900, 0, 0, False),
+        (None, 1, None, None),
+    ],
+)
+def test_context_fit_is_opt_in(window, reserve, available, fits):
+    payload = inference_route.ChatCountTokensRequest(messages = [])
+
+    def count():
+        return json.loads(
+            inference_route._count_response(payload, 4000, "m", None, window, None).body
+        )
+
+    assert count() == {"input_tokens": 4000, "model": "m"}
+    payload = payload.model_copy(update = {"reserve_output_tokens": reserve})
+    result = count()
+    assert result["available_output_tokens"] == available
+    assert result["fits_context"] is fits
+    assert "prompt" not in result
 
 
 class _FakeInferenceBackend:
@@ -232,8 +284,7 @@ def test_status_reports_the_mlx_video_capability(monkeypatch):
 
 @pytest.mark.parametrize("via_api_key", [False, True], ids = ["ui_session", "api_key"])
 def test_status_publishes_an_mlx_local_folder_as_the_count_names_it(monkeypatch, via_api_key):
-    """/chat/count_tokens answers with this same id (redacted the same way for an API-key caller);
-    the client drops a count naming any other checkpoint."""
+    """The id must match /chat/count_tokens (redacted for API keys), or the client drops the count."""
     from hub.utils.host_paths import redact_host_paths
 
     active = "/Users/alice/outputs/my-finetune-mlx"
@@ -297,8 +348,7 @@ def test_load_is_registered_before_the_lifecycle_gate_and_always_cleared(monkeyp
 
 
 def test_status_reports_an_on_device_load_by_its_public_id(monkeypatch):
-    """A load still on its way to the backend must not publish the on-disk path the
-    completed load is careful to keep out of the same response."""
+    """An in-flight load must report its public id, never the on-disk path a completed load keeps hidden."""
     _patch_fast_status(monkeypatch)
     monkeypatch.setattr(
         inference_route,

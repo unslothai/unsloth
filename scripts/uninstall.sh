@@ -26,7 +26,7 @@ is not (dash, busybox sh) the shell exits with "Illegal option -h".
 Stops running Unsloth Studio servers, then removes the install dir, launcher
 data dir, CLI shim, desktop shortcut, macOS .app bundle and Launch Services
 entry. In a default-mode install it also removes the shared prebuilts that sit
-beside the install dir: ~/.unsloth/{llama.cpp,node,whisper.cpp,audio.cpp,.cache}.
+beside the install dir: ~/.unsloth/{llama.cpp,.backend-cache,node,whisper.cpp,audio.cpp,.cache}.
 The Hugging Face cache at ~/.cache/huggingface is left in place (only audio.cpp's
 unsloth-audiocpp-links beside it goes), as is anything else you keep under
 ~/.unsloth. A shared uv package cache (`uv cache dir`) is also left when install
@@ -609,7 +609,7 @@ _plist_string() {
          f && /<string>/ { sub(/.*<string>/, ""); sub(/<\/string>.*/, ""); print; exit }' "$1"
 }
 
-# install.sh's shell launcher shares the bundle id, so exclude it by executable.
+# Launchers from older install.sh reuse Desktop's bundle id: exclude them by executable.
 _owns_bundle_id() {
     [ -d "$1" ] || return 1
     [ "$(_plist_string "$1/Contents/Info.plist" CFBundleIdentifier)" = "$2" ] || return 1
@@ -683,6 +683,39 @@ _unsloth_uninstall_main() {
         [ "$_sd_stopped" = 1 ] || echo "  could not reach the systemd user manager to stop it; it will not start again after the next login or reboot" >&2
     }
     _remove_systemd_user_service
+
+    # Before the kill sweep too: a SIGKILLed server exits non-zero, and KeepAlive would restart it.
+    _remove_launchd_user_agent() {
+        [ "$_os" = "Darwin" ] || return 0
+        _ld_label="ai.unsloth.studio.server"
+        # The $HOME owner, not id -u: under sudo (HOME kept) the agent lives in gui/<owner>.
+        _ld_uid=$(_home_uid)
+        _ld_uid=${_ld_uid:-$_uid}
+        _ld_plist="$HOME/Library/LaunchAgents/$_ld_label.plist"
+        # The installer writes it under the login account's home, which a redirected $HOME hides.
+        if [ ! -f "$_ld_plist" ] && command -v dscl >/dev/null 2>&1; then
+            _ld_user=$(id -un "$_ld_uid" 2>/dev/null || true)
+            _ld_pw=$(dscl . -read "/Users/$_ld_user" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+            case "$_ld_pw" in /*) _ld_plist="$_ld_pw/Library/LaunchAgents/$_ld_label.plist" ;; esac
+        fi
+        [ -f "$_ld_plist" ] || return 0
+        [ "$(sed -n 2p "$_ld_plist" 2>/dev/null)" = "<!-- unsloth-studio-managed-launchd -->" ] || return 0
+        _ld_stopped=0
+        if command -v launchctl >/dev/null 2>&1; then
+            if ! launchctl print "gui/$_ld_uid/$_ld_label" >/dev/null 2>&1; then
+                _ld_stopped=1
+            elif launchctl bootout "gui/$_ld_uid/$_ld_label" 2>/dev/null; then
+                _ld_stopped=1
+            # A job still loaded here would be respawned by KeepAlive after the kill sweep below; `remove` drops it by label.
+            elif _run_as_home_owner launchctl remove "$_ld_label" 2>/dev/null; then
+                _ld_stopped=1
+            fi
+        fi
+        _remove_path "$_ld_plist"
+        echo "Removed launchd user agent ($_ld_label)."
+        [ "$_ld_stopped" = 1 ] || echo "  could not unload it from launchd; it will not start again after the next login" >&2
+    }
+    _remove_launchd_user_agent
 
     echo "Stopping any running Unsloth Studio servers..."
     _pkill_studio
@@ -762,6 +795,8 @@ _unsloth_uninstall_main() {
                 else
                     _remove_path "$_mr_path"
                 fi
+                # What an interrupted update keeps for its next run.
+                _remove_path "$_mr_root/.staging/$_mr_child.downloads"
             done
             for _mr_lock in .llama.cpp.install.lock .node.install.lock \
                     .whisper.cpp.install.lock .audio.cpp.install.lock .sd.cpp.install.lock; do
@@ -769,6 +804,12 @@ _unsloth_uninstall_main() {
             done
             # Shared .staging is pruned only when empty; rmdir, not a recursive delete.
             rmdir "$_mr_root/.staging" 2>/dev/null || true
+            for _mr_parked in "$_mr_root/.backend-cache"/llama.cpp.*; do
+                if [ -f "$_mr_parked/.unsloth-studio-owned" ]; then
+                    _remove_path "$_mr_parked"
+                fi
+            done
+            rmdir "$_mr_root/.backend-cache" 2>/dev/null || true
             # The exact shape prebuilt_core.py leaves: a component lock name, ".stale.", and the
             # pid. A bare .*.install.lock.stale.* also matched .backup.install.lock.stale.copy.
             for _mr_lock in .llama.cpp.install.lock .node.install.lock \
@@ -798,6 +839,7 @@ _unsloth_uninstall_main() {
     # Shared llama.cpp build + cache, siblings of studio in default mode (deleting studio misses
     # them). No-op in env/custom mode and when absent. A user-set UNSLOTH_LLAMA_CPP_PATH is kept.
     _remove_path "$HOME/.unsloth/llama.cpp"
+    _remove_path "$HOME/.unsloth/.backend-cache"
     # A user's own stable-diffusion.cpp checkout may sit here, so require our owner marker.
     _default_sd_cpp="$HOME/.unsloth/stable-diffusion.cpp"
     if [ -e "$_default_sd_cpp" ] && [ ! -f "$_default_sd_cpp/.unsloth-studio-owned" ]; then
@@ -1026,6 +1068,8 @@ _unsloth_uninstall_main() {
             _remove_path "$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_CONFIG_HOME:-}" "$HOME/.config")/$_bid"
             _remove_path "$(_xdg_dir "${XDG_STATE_HOME:-}" "$HOME/.local/state")/$_bid"
+            # The desktop app's driver rule (nvidia_video_memory.rs); it covers every WebKitGTK app.
+            _remove_path "$HOME/.nv/nvidia-application-profiles-rc.d/unsloth-studio"
             echo "Removing Linux .desktop entry..."
             _remove_path "$HOME/.local/share/applications/unsloth-studio.desktop"
             # tauri-plugin-deep-link rewrites this on every launch and honours XDG_DATA_HOME.

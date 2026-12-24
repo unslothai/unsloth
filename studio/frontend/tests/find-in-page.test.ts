@@ -1470,7 +1470,7 @@ test("the bar stays out of a backgrounded scope, and off the document origin", a
     assert.ok(backgrounded.includes(`"${slot}"`), `${slot} is not read as a modal`);
   }
   assert.match(backgrounded, /:not\(\[data-state="closed"\]\)/);
-  assert.ok(backgrounded.includes(`'[aria-modal="true"]'`));
+  assert.ok(backgrounded.includes(`'[aria-modal="true"]:not([data-find-host])'`));
   assert.ok(backgrounded.includes('"[data-blocking-screen]"'));
   assert.match(
     await readSrcAsync("features/tour/components/guided-tour.tsx"),
@@ -1512,7 +1512,7 @@ test("toasts clear the bar while it is open", () => {
   assert.match(rule, TOAST_UNDER_FIND_BAR);
   assert.match(
     readSrc("app/provider.tsx"),
-    /set\("--studio-content-top-inset", usesCustomTitlebar \? "34px" : null\);/,
+    /const customTop = customTitlebarHidden \? "0px" : "34px";[\s\S]*set\("--studio-content-top-inset", usesCustomTitlebar \? customTop : null\);/,
   );
 });
 
@@ -2300,7 +2300,7 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
     FIND_DOM,
     /export function rangeTop\(range: Range\): number \| null/,
   );
-  assert.match(USE_FIND_IN_PAGE, /const top = rangeTop\(range\);/);
+  assert.match(FIND_DOM, /const top = rangeTop\(range\);/);
   assert.equal(
     /range\.getBoundingClientRect\(\)/.test(USE_FIND_IN_PAGE),
     false,
@@ -2308,8 +2308,8 @@ test("a match with no geometry is aimed at through its nearest laid-out ancestor
 });
 
 test("a fresh query starts from the scroll container's top, not the window's", async () => {
-  assert.match(USE_FIND_IN_PAGE, /top >= scrollViewportTop\(range\)/);
-  assert.equal(/top >= 0/.test(USE_FIND_IN_PAGE), false);
+  assert.match(FIND_DOM, /top >= scrollViewportTop\(range\)/);
+  assert.equal(/top >= 0/.test(FIND_DOM), false);
 });
 
 test("a pending query clears the previous highlight before the next paint", async () => {
@@ -2492,14 +2492,17 @@ test("Escape closes the bar from the walk buttons, not just the field", async ()
 test("only threads this search can read are forced to finish mounting", async () => {
   assert.match(
     USE_FIND_IN_PAGE,
-    /completeProgressiveMounts\(\(viewport\) =>\s*\n?\s*indexReaches\(scope, viewport\)/,
+    /completeProgressiveMounts\(\s*\(viewport\) =>\s*\n?\s*indexReaches\(scope, viewport\),\s*fill\.signal,/,
   );
+  // Closing Find lets go of the full mount it asked for, so the window slides again at once.
+  assert.match(USE_FIND_IN_PAGE, /live = false;\s*fill\.abort\(\);/);
   const progressive = await readSrcAsync(
     "components/assistant-ui/progressive-messages.tsx",
   );
+  // Re-read on every pass and filtered, so a thread this search cannot read never holds it open.
   assert.match(
     progressive,
-    /if \(wanted\(\)\.length === 0 && \(observed \|\| Date\.now\(\) >= deadline\)\)/,
+    /!wanted\(\)\.some\(\(entry\) => entry\.withholding\(\)\) &&\s*\(observed \|\| Date\.now\(\) >= deadline\)/,
   );
 });
 
@@ -2898,7 +2901,7 @@ test("the cap flag is what the bar renders, not the count", async () => {
   );
   assert.match(USE_FIND_IN_PAGE, /let anchoredAt: number \| null = null;/);
   assert.match(USE_FIND_IN_PAGE, /anchoredAt = viewportOffset\(index\);/);
-  assert.match(FIND_BAR, /\$\{capped \? "\+" : ""\}/);
+  assert.match(FIND_BAR, /\$\{capped \|\| \(target && truncated\) \? "\+" : ""\}/);
   assert.equal(FIND_BAR.includes("count >= MAX_MATCHES"), false);
 });
 
@@ -3003,11 +3006,12 @@ test("nothing of the engine is mounted while the bar is closed", async () => {
   assert.equal((FIND_BAR.match(/useFindInPage\(/g) ?? []).length, 1);
 });
 
-test("the find bar hides under the Browser overlay from its first frame", () => {
+test("the chat's find hides under the Browser overlay from its first frame", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const start = page.indexOf("function BrowserOverlay(");
   const overlay = page.slice(start, page.indexOf("\n}\n", start));
   assert.match(overlay, /useDocumentFlag\("data-browser-overlay-open", true\);/, "the inline modal tells CSS it is up, which nothing else notices until its lazy panel loads");
-  assert.match(INDEX, /html\[data-browser-overlay-open\] \[data-find-bar-layer\] \{\s*display: none;\s*\}/);
+  assert.match(INDEX, /html\[data-browser-overlay-open\] \[data-find-bar-layer\]:not\(\[data-find-target\]\) \{\s*display: none;\s*\}/);
+  assert.match(overlay, /data-find-host=""/, "a file open in the overlay can be searched");
   assert.equal(/html\[data-browser-overlay-open\][^{]*\.interface-zoom-position/.test(INDEX), false, "the zoom popup stays, as upstream keeps it under any dialog");
 });

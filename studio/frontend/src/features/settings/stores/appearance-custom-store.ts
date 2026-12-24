@@ -76,7 +76,7 @@ export const SIDEBAR_MENU_DEFAULT_VISIBLE: Record<SidebarMenuItemId, boolean> =
     darkMode: true,
     guidedTour: true,
     profile: false,
-    appearance: false,
+    appearance: true,
     resources: false,
     chat: false,
     connections: false,
@@ -91,11 +91,17 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "video",
   "audio",
   "train",
+  "api",
+  // Last and under "More", so they join every saved layout without moving anything.
+  "tasks",
+  "translate",
+  // Same: appended unpinned, so assistant-only users see no change.
+  "characters",
   "recipes",
   "export",
-  "api",
-  // Last and under "More", so it joins every saved layout without moving anything.
-  "tasks",
+  "monitor",
+  // Appended unpinned like the rows above, so saved layouts keep their order.
+  "assistants",
   "benchmarks",
 ] as const;
 
@@ -142,6 +148,10 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   export: false,
   api: false,
   tasks: false,
+  translate: false,
+  characters: false,
+  monitor: false,
+  assistants: false,
   benchmarks: false,
 };
 
@@ -207,6 +217,18 @@ const SHIPPED_SIDEBAR_NAV_DEFAULTS: SidebarNavItemPref[][] = [
     { id: "export", pinned: false },
     { id: "api", pinned: false },
   ],
+  [
+    { id: "hub", pinned: true },
+    { id: "projects", pinned: true },
+    { id: "library", pinned: true },
+    { id: "images", pinned: true },
+    { id: "video", pinned: false },
+    { id: "audio", pinned: false },
+    { id: "train", pinned: true },
+    { id: "recipes", pinned: false },
+    { id: "export", pinned: false },
+    { id: "api", pinned: false },
+  ],
 ];
 
 export const MAX_IMPORTED_FONTS = 3;
@@ -232,10 +254,17 @@ export type AppearanceCustomization = {
   codeFontSize: number | null;
   /** 0–100; 50 is neutral. */
   contrast: number;
+  /** 0–100; null = the background image's own outline, or none without one. */
+  composerOutline: number | null;
+  /** 0–100; null = each theme's own borders. */
+  elementOutline: number | null;
   pointerCursors: boolean;
   reduceMotion: ReduceMotionSetting;
   /** true = the app default (antialiased). */
   fontSmoothing: boolean;
+  codeLineNumbers: boolean;
+  codeWordWrap: boolean;
+  codeLigatures: boolean;
   sidebarMenu: SidebarMenuItemPref[];
   sidebarNav: SidebarNavItemPref[];
   /** Rows still following their automatic rule; only Projects has one. */
@@ -260,9 +289,14 @@ export const DEFAULT_CUSTOMIZATION: AppearanceCustomization = {
   uiFontSize: null,
   codeFontSize: null,
   contrast: 50,
+  composerOutline: null,
+  elementOutline: null,
   pointerCursors: false,
-  reduceMotion: "system",
+  reduceMotion: "on",
   fontSmoothing: true,
+  codeLineNumbers: false,
+  codeWordWrap: false,
+  codeLigatures: true,
   sidebarMenu: SIDEBAR_MENU_ITEM_IDS.map((id) => ({
     id,
     visible: SIDEBAR_MENU_DEFAULT_VISIBLE[id],
@@ -327,6 +361,9 @@ function sanitizeSize(
   }
   return rounded;
 }
+
+const sanitizePercent = (value: unknown) =>
+  sanitizeSize(value, { min: 0, max: 100 });
 
 function sanitizeModeColors(value: unknown): CustomModeColors {
   const source = (value ?? {}) as Partial<CustomModeColors>;
@@ -461,12 +498,17 @@ export function sanitizeCustomization(value: unknown): AppearanceCustomization {
     uiFontSize: sanitizeSize(source.uiFontSize, UI_FONT_SIZE_RANGE),
     codeFontSize: sanitizeSize(source.codeFontSize, CODE_FONT_SIZE_RANGE),
     contrast,
+    composerOutline: sanitizePercent(source.composerOutline),
+    elementOutline: sanitizePercent(source.elementOutline),
     pointerCursors: source.pointerCursors === true,
     reduceMotion:
-      source.reduceMotion === "on" || source.reduceMotion === "off"
+      source.reduceMotion === "off" || source.reduceMotion === "system"
         ? source.reduceMotion
-        : "system",
+        : "on",
     fontSmoothing: source.fontSmoothing !== false,
+    codeLineNumbers: source.codeLineNumbers === true,
+    codeWordWrap: source.codeWordWrap === true,
+    codeLigatures: source.codeLigatures !== false,
     sidebarMenu: sanitizeSidebarMenu(source.sidebarMenu),
     sidebarNav,
     sidebarNavAuto: sanitizeSidebarNavAuto(source.sidebarNavAuto, sidebarNav),
@@ -497,12 +539,28 @@ export function migrateShippedSidebarNavDefault(
     : customization;
 }
 
+/** Older records adopt the Appearance menu item once; after that a hidden one stays hidden. */
+export function migrateAppearanceMenuDefault(
+  customization: AppearanceCustomization,
+  storedVersion: number,
+  migrationVersion: number,
+): AppearanceCustomization {
+  if (storedVersion >= migrationVersion) return customization;
+  return {
+    ...customization,
+    sidebarMenu: customization.sidebarMenu.map((item) =>
+      item.id === "appearance" ? { ...item, visible: true } : item,
+    ),
+  };
+}
+
 export function isDefaultCustomization(c: AppearanceCustomization): boolean {
   return JSON.stringify(c) === JSON.stringify(DEFAULT_CUSTOMIZATION);
 }
 
 interface AppearanceCustomState {
   customization: AppearanceCustomization;
+  replacedRevision: number;
   setColor: (
     mode: ResolvedTheme,
     key: keyof CustomModeColors,
@@ -512,13 +570,13 @@ interface AppearanceCustomState {
   addImportedFont: (font: ImportedFont) => void;
   removeImportedFont: (name: string) => void;
   replaceAll: (next: AppearanceCustomization) => void;
-  resetAll: () => void;
 }
 
 export const useAppearanceCustomStore = create<AppearanceCustomState>()(
   persist(
     (set) => ({
       customization: DEFAULT_CUSTOMIZATION,
+      replacedRevision: 0,
       setColor: (mode, key, value) =>
         set((state) => ({
           customization: {
@@ -565,19 +623,27 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
             }),
           };
         }),
-      replaceAll: (next) => set({ customization: sanitizeCustomization(next) }),
-      resetAll: () => set({ customization: DEFAULT_CUSTOMIZATION }),
+      replaceAll: (next) =>
+        set((state) => ({
+          customization: sanitizeCustomization(next),
+          replacedRevision: state.replacedRevision + 1,
+        })),
     }),
     {
       name: "unsloth_appearance_customization",
-      version: 8,
+      version: 10,
       storage: createJSONStorage(() => guardedLocalStorage),
+      partialize: (state) => ({ customization: state.customization }),
       migrate: (persisted, version) => {
         const state = (persisted ?? {}) as Partial<AppearanceCustomState>;
-        const customization = migrateShippedSidebarNavDefault(
-          sanitizeCustomization(state.customization),
+        const customization = migrateAppearanceMenuDefault(
+          migrateShippedSidebarNavDefault(
+            sanitizeCustomization(state.customization),
+            version,
+            10,
+          ),
           version,
-          8,
+          9,
         );
         return { customization } as AppearanceCustomState;
       },
@@ -593,9 +659,20 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
   ),
 );
 
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (
+      event.key === useAppearanceCustomStore.persist.getOptions().name &&
+      event.newValue !== null
+    ) {
+      void useAppearanceCustomStore.persist.rehydrate();
+    }
+  });
+}
+
 /* ------------------------------ DOM applier ------------------------------ */
-const DEFAULT_SANS_STACK =
-  '"Inter Variable", ui-sans-serif, sans-serif, system-ui';
+// Platform default from index.css: Inter, or the system font on macOS.
+const DEFAULT_SANS_STACK = "var(--font-sans-default)";
 const DEFAULT_HEADING_STACK =
   '"Hellix", "Space Grotesk Variable", var(--font-sans)';
 const DEFAULT_MONO_STACK = "JetBrains Mono, monospace";
@@ -801,10 +878,9 @@ const ACCENT_FG_VARS = [
 let appliedTypography: string | null = null;
 
 /**
- * Push the customization onto <html> as inline CSS variables, attributes, and
- * classes. Everything is keyed off explicit hooks (inline vars beat every
- * palette block; the classes/attributes gate rules in index.css), so the
- * default customization leaves the document byte-identical to stock.
+ * Applies the customization to html as inline CSS vars, attributes and classes; inline vars beat
+ * every palette block and classes gate index.css rules, so default leaves the document
+ * byte-identical to stock.
  */
 export function applyCustomizationToDocument(
   c: AppearanceCustomization,
@@ -998,11 +1074,34 @@ export function applyCustomizationToDocument(
     setVar(CONTRAST_SEAM_GAIN_VAR, null);
   }
 
+  setVar(
+    "--composer-outline",
+    c.composerOutline === null ? null : `${c.composerOutline}%`,
+  );
+  setVar(
+    "--element-outline",
+    c.elementOutline === null ? null : `${c.elementOutline}%`,
+  );
+  // "off" also drops the glass edge, which a 0% ring alone would leave in place.
+  if (c.composerOutline === null) {
+    el.removeAttribute("data-composer-outline");
+  } else {
+    el.setAttribute("data-composer-outline", c.composerOutline > 0 ? "on" : "off");
+  }
   el.classList.toggle("pointer-cursors", c.pointerCursors);
   el.classList.toggle("force-reduced-motion", c.reduceMotion === "on");
   // "off" overrides OS reduced motion; index.css media rules skip html.force-motion.
   el.classList.toggle("force-motion", c.reduceMotion === "off");
   el.classList.toggle("no-font-smoothing", !c.fontSmoothing);
+  for (const [name, on] of [
+    ["data-code-line-numbers", c.codeLineNumbers],
+    ["data-code-wrap", c.codeWordWrap],
+    ["data-code-no-ligatures", !c.codeLigatures],
+    ["data-element-outline", c.elementOutline !== null],
+  ] as const) {
+    if (on) el.setAttribute(name, "");
+    else el.removeAttribute(name);
+  }
 }
 
 /** For imperative motion (confetti, view transitions) CSS/MotionConfig cannot reach. */

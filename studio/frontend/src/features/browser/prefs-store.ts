@@ -6,6 +6,7 @@ import { persist } from "zustand/middleware";
 import type { SearchEngineId } from "./address";
 
 export type BookmarksToolbarMode = "always" | "newtab" | "never";
+export type ChatSide = "left" | "right";
 
 /** Whether sending annotations also attaches a screenshot of the page. */
 export type AnnotationScreenshots = "always" | "never";
@@ -35,7 +36,13 @@ interface BrowserPrefsState {
   saveDownloadHistory: boolean;
   askWhereToSave: boolean;
   askBeforeDownloading: boolean;
+  /** Files that can run programs; asked about even with askBeforeDownloading off, unless this is off too. */
+  askBeforeProgramDownloads: boolean;
   annotationScreenshots: AnnotationScreenshots;
+  chatSide: ChatSide;
+  dockWidth: number | null;
+  /** Desktop pages skip known ad, pop-up and redirect hosts. */
+  blockAds: boolean;
   setOpenLinksInBrowser: (value: boolean) => void;
   setOpenFilesInBrowser: (value: boolean) => void;
   setSearchEngine: (value: SearchEngineId) => void;
@@ -53,7 +60,11 @@ interface BrowserPrefsState {
   setSaveDownloadHistory: (value: boolean) => void;
   setAskWhereToSave: (value: boolean) => void;
   setAskBeforeDownloading: (value: boolean) => void;
+  setAskBeforeProgramDownloads: (value: boolean) => void;
   setAnnotationScreenshots: (value: AnnotationScreenshots) => void;
+  setChatSide: (value: ChatSide) => void;
+  setDockWidth: (percentage: number) => void;
+  setBlockAds: (value: boolean) => void;
 }
 
 export const useBrowserPrefsStore = create<BrowserPrefsState>()(
@@ -75,7 +86,11 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       saveDownloadHistory: true,
       askWhereToSave: false,
       askBeforeDownloading: true,
+      askBeforeProgramDownloads: true,
       annotationScreenshots: "never",
+      chatSide: "left",
+      dockWidth: null,
+      blockAds: true,
       setOpenLinksInBrowser: (openLinksInBrowser) => set({ openLinksInBrowser }),
       setOpenFilesInBrowser: (openFilesInBrowser) => set({ openFilesInBrowser }),
       setSearchEngine: (searchEngine) => set({ searchEngine }),
@@ -98,7 +113,11 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       setSaveDownloadHistory: (saveDownloadHistory) => set({ saveDownloadHistory }),
       setAskWhereToSave: (askWhereToSave) => set({ askWhereToSave }),
       setAskBeforeDownloading: (askBeforeDownloading) => set({ askBeforeDownloading }),
+      setAskBeforeProgramDownloads: (askBeforeProgramDownloads) => set({ askBeforeProgramDownloads }),
       setAnnotationScreenshots: (annotationScreenshots) => set({ annotationScreenshots }),
+      setChatSide: (chatSide) => set({ chatSide }),
+      setDockWidth: (dockWidth) => set({ dockWidth }),
+      setBlockAds: (blockAds) => set({ blockAds }),
     }),
     {
       name: "unsloth_browser_prefs",

@@ -5,6 +5,7 @@
 import ast
 import re
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -146,13 +147,15 @@ class TestRecordingItOnALoad:
         backend._record_carveout_advice(None, gb(42.90))
         assert backend.last_carveout_advice is None
 
-    def test_a_dismissed_notice_is_not_recorded_again(self, monkeypatch):
+    def test_a_dismissed_notice_is_recorded_for_settings_but_not_toasted(self, monkeypatch):
+        from routes.inference import _live_carveout_advice
         from utils.igpu_carveout_notice_settings import dismiss_notice
 
         backend = self._backend(monkeypatch)
         dismiss_notice(32.0)
         backend._record_carveout_advice(None, gb(42.90))
-        assert backend.last_carveout_advice is None
+        assert backend.last_carveout_advice is not None
+        assert _live_carveout_advice(backend) is None
 
     def test_a_raised_allocation_speaks_again_after_dismissal(self, monkeypatch):
         from utils.igpu_carveout_notice_settings import dismiss_notice
@@ -257,8 +260,7 @@ class TestPropertiesOverEveryPlausibleMachine:
 
 
 class TestASmallAutomaticAllocation:
-    """An APU left on its automatic setting reports a few hundred megabytes, not
-    a round number of GB. The DirectX record really does read that way."""
+    """An APU left on automatic reports a few hundred MB, not a round GB, as the DirectX record does."""
 
     def test_it_is_described_rather_than_rounded_to_zero(self):
         result = _advice(gb(12), gb(0.5), gb(31.5), is_igpu = True)
@@ -297,8 +299,7 @@ class TestTheSmallAllocationsTheLadderMustOffer:
 
 
 class TestTheLadderTerminates:
-    """It is a `while` loop on the model-load path, and the caller's try/except
-    cannot rescue a hang."""
+    """The ladder is a `while` loop on the model-load path, where try/except cannot rescue a hang."""
 
     @pytest.mark.parametrize("cap", [float("inf"), float("-inf"), float("nan"), 0, -5, 2**60])
     def test_it_returns_promptly_for_any_cap(self, cap):
@@ -460,6 +461,60 @@ class TestTheResponseRechecksTheDismissal:
     def test_no_advice_stays_no_advice(self):
         from routes.inference import _live_carveout_advice
         assert _live_carveout_advice(self._backend(None)) is None
+
+
+class TestResidentCarveoutAdvice:
+    @staticmethod
+    def _backend(advice, *, loaded = True):
+        backend = LlamaCppBackend.__new__(LlamaCppBackend)
+        backend._last_carveout_advice = advice
+        backend._process = object() if loaded else None
+        backend._healthy = loaded
+        return backend
+
+    @staticmethod
+    def _resident(
+        monkeypatch,
+        primary,
+        *extras,
+        hidden = False,
+    ):
+        import routes.inference as inference_routes
+
+        monkeypatch.setattr(inference_routes, "_llama_cpp_backend", primary)
+        monkeypatch.setattr(
+            inference_routes.model_slots,
+            "visible",
+            lambda: [types.SimpleNamespace(llama = extra) for extra in extras],
+        )
+        monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "qwen3-30b.gguf")
+        monkeypatch.setattr(
+            inference_routes.account_access, "resident_hidden", lambda *_a, **_k: hidden
+        )
+        return inference_routes.resident_carveout_advice()
+
+    def test_a_dismissed_notice_is_still_readable(self, monkeypatch):
+        from utils.igpu_carveout_notice_settings import dismiss_notice
+
+        advice = {"current_gb": 32.0, "needed_gb": 42.9, "suggested_gb": 48, "message": "..."}
+        dismiss_notice(32.0)
+        assert self._resident(monkeypatch, self._backend(advice)) == advice
+
+    def test_an_unloaded_model_advises_nothing(self, monkeypatch):
+        advice = {"current_gb": 32.0, "needed_gb": 42.9, "suggested_gb": 48, "message": "..."}
+        assert self._resident(monkeypatch, self._backend(advice, loaded = False)) is None
+
+    def test_the_largest_need_among_kept_models_wins(self, monkeypatch):
+        small = {"current_gb": 32.0, "needed_gb": 36.0, "suggested_gb": 48, "message": "small"}
+        large = {"current_gb": 32.0, "needed_gb": 60.0, "suggested_gb": 64, "message": "large"}
+        found = self._resident(
+            monkeypatch, self._backend(small), self._backend(None), self._backend(large)
+        )
+        assert found == large
+
+    def test_another_accounts_resident_is_not_reported(self, monkeypatch):
+        advice = {"current_gb": 32.0, "needed_gb": 42.9, "suggested_gb": 48, "message": "..."}
+        assert self._resident(monkeypatch, self._backend(advice), hidden = True) is None
 
 
 class TestTheArchitectureGatedCpuLaunch:
@@ -628,7 +683,8 @@ class TestTheRoutingIsDeterministic:
             return False
         if carve is None or TestTheRoutingIsDeterministic._NEED <= carve:
             return False
-        return not dismissed
+        # Recording ignores dismissal; only the load response filters it.
+        return True
 
     def _run(self, monkeypatch, **case):
         probes = []

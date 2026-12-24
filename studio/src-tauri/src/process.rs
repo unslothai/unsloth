@@ -49,6 +49,7 @@ fn apply_scrubbed_appimage_library_path(cmd: &mut Command) {
 pub(crate) fn scrub_appimage_python_env(cmd: &mut Command) {
     if std::env::var_os("APPIMAGE").is_some() {
         apply_scrubbed_appimage_library_path(cmd);
+        restore_host_accessibility(cmd);
 
         if let Some(path) = appdir_entries_demoted("PATH") {
             cmd.env("PATH", path);
@@ -97,12 +98,26 @@ fn appdir_entries_demoted(name: &str) -> Option<std::ffi::OsString> {
     std::env::join_paths(host.into_iter().chain(bundled)).ok()
 }
 
+// Set by the AppRun when it, not the operator, turned the bundled atk-bridge off (#15260); host
+// programs get their bridge back, an operator's NO_AT_BRIDGE still reaches them.
+#[cfg(target_os = "linux")]
+const APPIMAGE_AT_BRIDGE_MARKER: &str = "UNSLOTH_APPIMAGE_NO_AT_BRIDGE";
+
+#[cfg(target_os = "linux")]
+fn restore_host_accessibility(cmd: &mut Command) {
+    if std::env::var_os(APPIMAGE_AT_BRIDGE_MARKER).is_some() {
+        cmd.env_remove("NO_AT_BRIDGE");
+    }
+    cmd.env_remove(APPIMAGE_AT_BRIDGE_MARKER);
+}
+
 #[cfg(target_os = "linux")]
 fn scrub_appimage_launcher_env(cmd: &mut Command) {
     if std::env::var_os("APPIMAGE").is_none() {
         return;
     }
     apply_scrubbed_appimage_library_path(cmd);
+    restore_host_accessibility(cmd);
     if let Some(path) = appdir_entries_demoted("PATH") {
         cmd.env("PATH", path);
     }
@@ -155,6 +170,7 @@ pub(crate) fn open_detached(target: impl AsRef<std::ffi::OsStr>) -> std::io::Res
 #[cfg(target_os = "linux")]
 pub(crate) fn scrub_appimage_python_env_tokio(cmd: &mut tokio::process::Command) {
     if std::env::var_os("APPIMAGE").is_some() {
+        restore_host_accessibility(cmd.as_std_mut());
         cmd.env_remove(APPIMAGE_HOST_LIBRARY_PATH);
         match scrub_appimage_library_path() {
             Some(library_path) => {
@@ -194,6 +210,56 @@ mod appimage_environment_tests {
     fn env_contains_name(env: &str, name: &str) -> bool {
         let prefix = format!("{name}=");
         env.lines().any(|line| line.starts_with(&prefix))
+    }
+
+    #[test]
+    fn children_get_back_the_atk_bridge_only_the_apprun_turned_off() {
+        let _guard = env_lock();
+        let old = ["APPIMAGE", "APPDIR", "NO_AT_BRIDGE", APPIMAGE_AT_BRIDGE_MARKER]
+            .map(|key| (key, std::env::var_os(key)));
+        std::env::set_var("APPIMAGE", "/tmp/Unsloth.AppImage");
+        std::env::set_var("APPDIR", "/tmp/.mount_Unsloth");
+        let run = |cmd: &mut Command| {
+            String::from_utf8(cmd.output().expect("run child").stdout).unwrap()
+        };
+        let launches: [fn(&dyn Fn(&mut Command) -> String) -> String; 3] = [
+            |run| {
+                let mut cmd = Command::new("/usr/bin/env");
+                scrub_appimage_launcher_env(&mut cmd);
+                run(&mut cmd)
+            },
+            |run| {
+                let mut cmd = Command::new("/usr/bin/env");
+                scrub_appimage_python_env(&mut cmd);
+                run(&mut cmd)
+            },
+            |run| {
+                let mut cmd = tokio::process::Command::new("/usr/bin/env");
+                scrub_appimage_python_env_tokio(&mut cmd);
+                run(cmd.as_std_mut())
+            },
+        ];
+
+        std::env::set_var("NO_AT_BRIDGE", "1");
+        std::env::set_var(APPIMAGE_AT_BRIDGE_MARKER, "1");
+        for launch in launches {
+            let env = launch(&run);
+            assert!(!env_contains_name(&env, "NO_AT_BRIDGE"), "{env}");
+            assert!(!env_contains_name(&env, APPIMAGE_AT_BRIDGE_MARKER), "{env}");
+        }
+
+        std::env::remove_var(APPIMAGE_AT_BRIDGE_MARKER);
+        for launch in launches {
+            let env = launch(&run);
+            assert!(env.lines().any(|line| line == "NO_AT_BRIDGE=1"), "{env}");
+        }
+
+        for (key, value) in old {
+            match value {
+                Some(value) => std::env::set_var(key, value),
+                None => std::env::remove_var(key),
+            }
+        }
     }
 
     #[test]
@@ -1181,6 +1247,8 @@ pub struct BackendProcess {
     /// Set by the start watchdog, under this mutex, once it commits to server-start-timeout; port
     /// validation then refuses to claim.
     pub start_timed_out: bool,
+    /// Latest `model_loads_in_flight` count; kept apart from `logs`, which evicts old lines.
+    pub model_loads_in_flight: u64,
 }
 
 impl BackendProcess {
@@ -1233,6 +1301,7 @@ pub(crate) fn adopt_verified_backend(
     proc.diagnostics_session = None;
     proc.adopted_watchdog_generation = None;
     proc.start_timed_out = false;
+    proc.model_loads_in_flight = 0;
     proc.owned = Some(OwnedBackendHandle::adopted(
         verified.owner,
         verified.port,
@@ -1461,6 +1530,7 @@ impl Default for BackendProcess {
             diagnostics_session: None,
             adopted_watchdog_generation: None,
             start_timed_out: false,
+            model_loads_in_flight: 0,
         }
     }
 }
@@ -1482,6 +1552,44 @@ pub(crate) fn trim_line_endings(bytes: &[u8]) -> &[u8] {
         end -= 1;
     }
     &bytes[..end]
+}
+
+/// Retry `attempt` while the runtime gate is busy, up to `wait`; any other result returns at once.
+pub(crate) async fn retry_while_runtime_gate_busy<T>(
+    wait: Duration,
+    mut attempt: impl FnMut() -> Result<T, String>,
+) -> Result<T, String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match attempt() {
+            Err(error)
+                if error == STUDIO_RUNTIME_GATE_BUSY && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+pub(crate) const OUTPUT_DRAIN_GRACE: Duration = Duration::from_secs(10);
+
+/// Join output readers, giving up after `grace`: an inherited pipe can outlive the child (#23086).
+pub(crate) fn join_output_readers(
+    threads: Vec<std::thread::JoinHandle<()>>,
+    grace: Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + grace;
+    for handle in threads {
+        while !handle.is_finished() {
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let _ = handle.join();
+    }
+    true
 }
 
 /// Longest line handed to `tauri.log`; matches the phase log's cap.
@@ -3244,6 +3352,10 @@ pub fn start_backend(
     shutdown: &ShutdownFlag,
     diagnostics_state: &DiagnosticsState,
 ) -> Result<u64, String> {
+    let port = crate::desktop_port::resolve_port(
+        port,
+        std::env::var_os(crate::desktop_port::PORT_ENV).as_deref(),
+    )?;
     let _runtime_launch_guard = acquire_studio_runtime_launch_guard()?;
 
     // Checked on the spawn path: a webview remount can start a backend while the job is disarmed.
@@ -3394,6 +3506,7 @@ pub fn start_backend(
         proc.diagnostics_session = None;
         proc.adopted_watchdog_generation = None;
         proc.start_timed_out = false;
+        proc.model_loads_in_flight = 0;
         proc.owned = None;
         let generation = proc.generation;
 
@@ -3830,6 +3943,20 @@ fn start_watchdog(
     });
 }
 
+/// The count from a backend `model_loads_in_flight` line, logged on every model load start and end.
+pub(crate) fn model_loads_in_flight_count(line: &str) -> Option<u64> {
+    const EVENT: &str = "\"model_loads_in_flight\"";
+    const COUNT: &str = "\"count\":";
+    let at = line.find(EVENT)?;
+    let count_at = line[at..].find(COUNT)?;
+    let digits: String = line[at + count_at + COUNT.len()..]
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
 /// Read a child stream; stdout parses TAURI_PORT candidates and emits server-crashed on unexpected close.
 fn read_output_stream<R: std::io::Read>(
     stream: R,
@@ -3887,6 +4014,9 @@ fn read_output_stream<R: std::io::Read>(
                         candidate_port = detected_port;
                         if proc.logs.len() >= MAX_LOG_LINES {
                             proc.logs.pop_front();
+                        }
+                        if let Some(count) = model_loads_in_flight_count(&text) {
+                            proc.model_loads_in_flight = count;
                         }
                         proc.logs.push_back(log_line.clone());
                         true
@@ -3969,6 +4099,7 @@ fn read_output_stream<R: std::io::Read>(
     if !is_stderr {
         let mut exit_record: Option<(String, bool)> = None;
         let mut emit_crash = false;
+        let mut clean_exit = false;
         if let Ok(mut proc) = state.lock() {
             if proc.generation != generation {
                 return;
@@ -3982,7 +4113,8 @@ fn read_output_stream<R: std::io::Read>(
                 match exit_status_after_stdout_closed(child) {
                     Some(status) => {
                         info!("Backend stdout stream ended with status: {}", status);
-                        exit_record = Some((status, intentional));
+                        clean_exit = status.success();
+                        exit_record = Some((status.to_string(), intentional));
                         true
                     }
                     None => {
@@ -4003,6 +4135,7 @@ fn read_output_stream<R: std::io::Read>(
                 }
                 proc.port = None;
                 proc.diagnostics_session = None;
+                // Also on a clean exit: server-crashed is the window's only notice the backend is gone.
                 emit_crash = !intentional;
             }
         }
@@ -4012,22 +4145,36 @@ fn read_output_stream<R: std::io::Read>(
                 &backend_log.session_id,
                 Some(status),
                 intentional,
-                None,
+                unrequested_exit_reason(intentional, clean_exit),
             );
         }
         if emit_crash {
-            error!("Backend process stdout closed unexpectedly (crash detected)");
+            if clean_exit {
+                warn!(
+                    "Backend exited cleanly without a Desktop stop request \
+                     (e.g. `unsloth studio stop`); not a crash"
+                );
+            } else {
+                error!("Backend process stdout closed unexpectedly (crash detected)");
+            }
             let _ = app.emit("server-crashed", ());
         }
     }
 }
 
+/// `unsloth studio stop` cannot set `intentional_stop`; label its clean exit, not `process_exit`.
+fn unrequested_exit_reason(intentional: bool, clean_exit: bool) -> Option<String> {
+    (!intentional && clean_exit).then(|| "clean_exit".to_string())
+}
+
 /// Exit status of a child whose stdout closed, or None if still alive. Polls briefly since EOF can
 /// precede exit visibility; stdout EOF alone is not death (the backend may close stdout).
-fn exit_status_after_stdout_closed(child: &mut Box<dyn ChildWrapper + Send>) -> Option<String> {
+fn exit_status_after_stdout_closed(
+    child: &mut Box<dyn ChildWrapper + Send>,
+) -> Option<std::process::ExitStatus> {
     for attempt in 0..30 {
         match child.try_wait() {
-            Ok(Some(status)) => return Some(status.to_string()),
+            Ok(Some(status)) => return Some(status),
             Ok(None) => {
                 if attempt > 0 {
                     std::thread::sleep(Duration::from_millis(100));
@@ -4204,6 +4351,197 @@ fn stop_adopted_backend(
         "Adopted backend did not stop via exact-port HTTP shutdown; refusing PID fallback without verified port-to-PID binding"
             .to_string(),
     )
+}
+
+// An accepted shutdown first lets a training run save, within the backend's 120 s default budget.
+const ATTACHED_SHUTDOWN_WAIT: Duration = Duration::from_secs(130);
+
+/// Only a refusal counts as stopped: a busy backend can let a connect time out.
+fn wait_for_attached_port_refusal(port: u16, timeout: Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < timeout {
+        if crate::desktop_backend_owner::port_refuses_connections_blocking(
+            port,
+            crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+        ) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+pub fn stop_attached_backend(port: u16) -> Result<(), String> {
+    if crate::desktop_backend_owner::port_refuses_connections_blocking(
+        port,
+        crate::desktop_backend_owner::PORT_REFUSAL_BUDGET,
+    ) {
+        return Ok(());
+    }
+    // Not ours, so it may have been replaced since it was probed: verify on the connection itself.
+    let requested = match crate::desktop_backend_owner::verified_port_http_shutdown_blocking(port) {
+        Ok(()) => {
+            info!("Attached backend exact-port HTTP shutdown requested on port {port}");
+            true
+        }
+        Err(error) => {
+            warn!("Attached backend exact-port HTTP shutdown failed on port {port}: {error}");
+            false
+        }
+    };
+    if requested && wait_for_attached_port_refusal(port, ATTACHED_SHUTDOWN_WAIT) {
+        return Ok(());
+    }
+    Err(format!(
+        "The Unsloth server on port {port} did not stop. Stop it from the terminal that started it, then try again."
+    ))
+}
+
+#[cfg(test)]
+mod runtime_gate_retry_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_briefly_busy_gate_is_waited_out() {
+        let mut calls = 0;
+        let result = retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+            calls += 1;
+            if calls < 3 {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(result, Ok(3));
+    }
+
+    #[tokio::test]
+    async fn a_gate_that_stays_busy_still_fails_and_other_errors_are_not_retried() {
+        let started = std::time::Instant::now();
+        let busy: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_millis(600), || {
+                Err(STUDIO_RUNTIME_GATE_BUSY.to_string())
+            })
+            .await;
+        assert_eq!(busy, Err(STUDIO_RUNTIME_GATE_BUSY.to_string()));
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        let mut calls = 0;
+        let other: Result<(), String> =
+            retry_while_runtime_gate_busy(Duration::from_secs(5), || {
+                calls += 1;
+                Err("spawn failed".to_string())
+            })
+            .await;
+        assert_eq!(other, Err("spawn failed".to_string()));
+        assert_eq!(calls, 1);
+    }
+}
+
+#[cfg(test)]
+mod output_reader_tests {
+    use super::*;
+    use std::io::Read;
+
+    fn drain_in_thread(mut stream: impl Read + Send + 'static) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut sink = Vec::new();
+            let _ = stream.read_to_end(&mut sink);
+        })
+    }
+
+    fn child_leaving_a_pipe_holder() -> Command {
+        #[cfg(unix)]
+        {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.args(["-c", "sleep 30 & exit 0"]);
+            cmd
+        }
+        #[cfg(windows)]
+        {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Process -NoNewWindow -FilePath ping.exe -ArgumentList '-n','30','127.0.0.1'",
+            ]);
+            cmd
+        }
+    }
+
+    #[test]
+    fn readers_stop_waiting_when_a_leftover_child_holds_the_pipe() {
+        let mut child = child_leaving_a_pipe_holder()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+
+        let started = std::time::Instant::now();
+        assert!(!join_output_readers(vec![reader], Duration::from_millis(300)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn readers_are_joined_once_the_pipe_closes() {
+        #[cfg(unix)]
+        let mut cmd = Command::new("/bin/sh");
+        #[cfg(unix)]
+        cmd.args(["-c", "echo done"]);
+        #[cfg(windows)]
+        let mut cmd = Command::new("cmd.exe");
+        #[cfg(windows)]
+        cmd.args(["/C", "echo done"]);
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let reader = drain_in_thread(child.stdout.take().unwrap());
+        assert!(child.wait().unwrap().success());
+        assert!(join_output_readers(vec![reader], OUTPUT_DRAIN_GRACE));
+    }
+}
+
+#[cfg(test)]
+mod attached_backend_stop_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn an_attached_port_with_nothing_on_it_is_already_stopped() {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert_eq!(stop_attached_backend(port), Ok(()));
+    }
+
+    #[test]
+    fn a_server_that_refuses_this_install_is_left_running() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        assert!(stop_attached_backend(port).is_err());
+        assert!(crate::desktop_backend_owner::port_is_listening_blocking(
+            port,
+            Duration::from_millis(150)
+        ));
+    }
 }
 
 /// Graceful shutdown of owned backend handles.
@@ -5925,7 +6263,24 @@ mod exit_status_after_stdout_closed_tests {
         let mut child = spawn(&["/bin/sh", "-c", "exit 3"]);
         let status = exit_status_after_stdout_closed(&mut child)
             .expect("a child that exited must be reported, not read as alive");
-        assert!(status.contains('3'), "expected the real exit code in {status:?}");
+        assert_eq!(
+            status.code(),
+            Some(3),
+            "expected the real exit code in {status:?}"
+        );
+        assert!(!status.success());
+    }
+
+    #[test]
+    fn a_clean_exit_is_success_and_a_signal_is_not() {
+        let mut clean = spawn(&["/bin/sh", "-c", "exit 0"]);
+        assert!(exit_status_after_stdout_closed(&mut clean)
+            .unwrap()
+            .success());
+        let mut signalled = spawn(&["/bin/sh", "-c", "kill -TERM $$"]);
+        assert!(!exit_status_after_stdout_closed(&mut signalled)
+            .unwrap()
+            .success());
     }
 
     #[test]
@@ -5952,6 +6307,22 @@ mod exit_status_after_stdout_closed_tests {
                 "child exiting after {delay_ms}ms was read as still alive"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod backend_exit_diagnostic_tests {
+    use super::unrequested_exit_reason;
+
+    #[test]
+    fn only_an_unrequested_clean_exit_is_labelled_clean_exit() {
+        assert_eq!(
+            unrequested_exit_reason(false, true).as_deref(),
+            Some("clean_exit")
+        );
+        assert_eq!(unrequested_exit_reason(false, false), None);
+        assert_eq!(unrequested_exit_reason(true, true), None);
+        assert_eq!(unrequested_exit_reason(true, false), None);
     }
 }
 

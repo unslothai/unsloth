@@ -59,6 +59,14 @@ _orig_argv = getattr(_sys, "orig_argv", [])
 _runs_unsloth_cli = "-munsloth_cli" in _orig_argv or any(
     a == "-m" and b == "unsloth_cli" for a, b in zip(_orig_argv, _orig_argv[1:])
 )
+# Before typer and the command modules load native libraries; the backend helper is not importable this early, so inline it.
+if _sys.platform == "win32" and (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)):
+    try:
+        import ctypes as _ctypes
+        _kernel32 = _ctypes.WinDLL("kernel32")
+        _kernel32.SetErrorMode(_kernel32.GetErrorMode() | 0x0001)  # SEM_FAILCRITICALERRORS
+    except Exception:  # noqa: BLE001
+        pass
 if (_is_entry_point or (_entry_base == "-m" and _runs_unsloth_cli)) and _sys.argv[1:2] == [
     "install-kernels"
 ]:
@@ -99,6 +107,7 @@ _COMMAND_ORDER = (
     "export",
     "eval",
     "list-checkpoints",
+    "list-npu-models",
     "doctor",
     "run",
     "install-kernels",
@@ -124,12 +133,18 @@ _load_every_command = not _windows_studio_mutation_entry and (
 )
 del _cli_args
 
+# Before any command module: several import studio.backend at module level.
+from unsloth_cli._studio_package import use_own_studio_package as _use_own_studio_package
+
+_use_own_studio_package()
+
 if _load_every_command:
     from unsloth_cli.commands.train import train
     from unsloth_cli.commands.inference import inference
     from unsloth_cli.commands.chat import chat
     from unsloth_cli.commands.start import start_app
     from unsloth_cli.commands.export import export, list_checkpoints
+    from unsloth_cli.commands.npu import list_npu_models
     from unsloth_cli.commands.eval import evaluate as eval_command
     from unsloth_cli.commands.doctor import doctor
     from unsloth_cli.commands.mcp import mcp_app
@@ -221,13 +236,9 @@ app = typer.Typer(
 
 
 def _invocation_args(ctx):
-    """The arguments this invocation was given, not the host process's argv.
-
-    A library calling `app(args = [...])` or CliRunner never touches sys.argv, so
-    reading it there would classify somebody else's command line and could move
-    the process out from under the caller's relative paths. The `unsloth` console
-    script never reaches here: it is classified at import, from the real argv.
-    """
+    """The invocation's own args, not sys.argv: a library calling app(args=...) or CliRunner would
+    have someone else's command line classified and could move the process out from under the
+    caller's relative paths; the console script is classified at import from real argv."""
     captured = ctx.meta.get(_ARGV_META_KEY)
     if captured is not None:
         return list(captured)
@@ -274,6 +285,7 @@ _LAZY_COMMANDS = (
     "export",
     "eval",
     "list-checkpoints",
+    "list-npu-models",
     "doctor",
     "run",
     "start",
@@ -302,6 +314,10 @@ def _register_command(app, name):
     elif name == "list-checkpoints":
         from unsloth_cli.commands.export import list_checkpoints
         app.command("list-checkpoints")(list_checkpoints)
+    elif name == "list-npu-models":
+        from unsloth_cli._npu import npu_detected
+        from unsloth_cli.commands.npu import list_npu_models
+        app.command("list-npu-models", hidden = not npu_detected())(list_npu_models)
     elif name == "doctor":
         from unsloth_cli.commands.doctor import doctor
         app.command("doctor")(doctor)
@@ -311,7 +327,7 @@ def _register_command(app, name):
             start_app,
             name = "start",
             help = "Start a coding agent (Claude, Codex, OpenClaw, OpenCode, Hermes, Pi, dsh, Vibe, "
-            "VS Code) against Unsloth.",
+            "VS Code, Antigravity) against Unsloth.",
         )
     elif name == "mcp":
         from unsloth_cli.commands.mcp import mcp_app
@@ -407,6 +423,7 @@ _LAZY_ATTRIBUTES = {
     "start_app": ("unsloth_cli.commands.start", "start_app"),
     "export": ("unsloth_cli.commands.export", "export"),
     "list_checkpoints": ("unsloth_cli.commands.export", "list_checkpoints"),
+    "list_npu_models": ("unsloth_cli.commands.npu", "list_npu_models"),
     "eval_command": ("unsloth_cli.commands.eval", "evaluate"),
     "doctor": ("unsloth_cli.commands.doctor", "doctor"),
     "mcp_app": ("unsloth_cli.commands.mcp", "mcp_app"),

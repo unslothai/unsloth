@@ -4,9 +4,7 @@
 import { useCallback, useLayoutEffect, useState } from "react";
 
 /**
- * - `undefined`: every pill keeps its label.
- * - `"first"`: only the leading permission pill drops to its icon.
- * - `"true"`: every pill drops to its icon.
+ * undefined: all labels; first: iconify only the leading permission pill; true: iconify all pills.
  */
 export type PillCompact = undefined | "first" | "true";
 
@@ -73,6 +71,12 @@ export function measurePillCompact(
   return fitted;
 }
 
+function isTypedText({ target }: MutationRecord) {
+  return (
+    target.nodeName === "TEXTAREA" || target.parentNode?.nodeName === "TEXTAREA"
+  );
+}
+
 /** `forceCompact` counts pills but cannot see label widths, so measure the laid-out row. */
 export function useComposerPillFit(forceCompact: boolean) {
   const [row, setRow] = useState<HTMLElement | null>(null);
@@ -110,9 +114,23 @@ export function useComposerPillFit(forceCompact: boolean) {
     if (row.parentElement) {
       resize.observe(row.parentElement);
     }
-    // A capability toggle can add a pill without resizing anything observed.
-    const mutations = new MutationObserver(schedule);
-    mutations.observe(row, { childList: true });
+    // The chip after the row can widen (logo, reasoning label) without resizing either: watch it.
+    for (
+      let sibling = row.nextElementSibling;
+      sibling;
+      sibling = sibling.nextElementSibling
+    ) {
+      resize.observe(sibling);
+    }
+    // Runs before layout; `schedule` is a frame late and paints a wrapped row first.
+    const mutations = new MutationObserver((records) => {
+      if (!records.every(isTypedText)) measure(row);
+    });
+    mutations.observe(row.parentElement ?? row, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
     return () => {
       if (frame) {
         cancelAnimationFrame(frame);

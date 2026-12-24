@@ -2,12 +2,16 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """A code integrity refusal needs the opposite advice to a corrupt download."""
 
+import sys
+
 import pytest
 
+from utils import code_integrity
 from utils.code_integrity import (
     code_integrity_block_reason,
     code_integrity_user_message,
     is_bad_image_text,
+    refused_library_message,
 )
 
 
@@ -63,9 +67,10 @@ def test_user_message_names_the_binary_and_rules_out_reinstalling():
 
 
 def test_an_administrator_policy_block_is_not_sent_to_smart_app_control():
-    """winerror 1260 and the AppLocker wording mean an admin policy, which
-    turning Smart App Control off does not lift."""
-    for error in (_WinError(1260), "An Application Control policy has blocked this file"):
+    for error in (
+        _WinError(1260),
+        "This program is blocked by group policy. For more information, contact your system administrator.",
+    ):
         reason = code_integrity_block_reason(error)
         assert reason is not None
         message = code_integrity_user_message(r"C:\Users\x\.unsloth\llama.cpp", reason)
@@ -84,9 +89,23 @@ def test_an_administrator_policy_block_is_not_sent_to_smart_app_control():
     assert "managed by an administrator" in ambiguous
 
 
+@pytest.mark.parametrize(
+    "error",
+    [
+        _WinError(4551),
+        "DLL load failed while importing _umath_linalg: An Application Control policy has blocked this file.",
+    ],
+)
+def test_the_application_control_wording_offers_both_remedies(error):
+    reason = code_integrity_block_reason(error)
+    assert reason == code_integrity_block_reason(_WinError(4551))
+    message = code_integrity_user_message(r"C:\x", reason)
+    assert "If Smart App Control is on" in message
+    assert "managed by an administrator" in message
+
+
 def test_an_invalid_image_hash_does_not_deny_corruption():
-    """0xC0000428 / winerror 577 are a hash mismatch, which Windows reports for a
-    damaged file too, so the message must not rule out a reinstall."""
+    """0xC0000428 / winerror 577 also fire on damaged files, so do not rule out a reinstall."""
     for error in (0xC0000428, 0xC0000428 - (1 << 32), _WinError(577)):
         reason = code_integrity_block_reason(error)
         assert reason is not None
@@ -102,8 +121,7 @@ def test_an_invalid_image_hash_does_not_deny_corruption():
 
 
 def test_bad_image_without_a_status_is_not_called_a_policy_block():
-    """Windows prints the same sentence for a corrupt or wrong-architecture DLL,
-    which does need the reinstall this module rules out."""
+    """Windows prints the same text for a corrupt or wrong-architecture DLL, which needs a reinstall."""
     corrupt = (
         r"C:\Users\x\.unsloth\llama.cpp\build\bin\Release\ggml-base.dll is either not "
         r"designed to run on Windows or it contains an error."
@@ -143,3 +161,67 @@ def test_a_blocked_start_is_explained_to_the_user_not_blamed_on_the_model():
         binary = r"C:\Users\x\.unsloth\llama.cpp",
     )
     assert "Smart App Control" in by_status
+
+
+_REFUSED = (
+    "DLL load failed while importing _duckdb: An Application Control policy has blocked this file."
+)
+
+
+def test_a_refused_library_is_named_and_the_rest_still_works():
+    message = refused_library_message(ImportError(_REFUSED, name = "_duckdb"), "Data Recipes")
+    assert message.startswith("Data Recipes is not available: Windows blocked a library (_duckdb)")
+    assert "try again" in message and "The rest of Unsloth still works" in message
+
+
+def test_a_refused_library_is_found_behind_another_error():
+    try:
+        try:
+            raise ImportError(_REFUSED, path = r"C:\env\Lib\site-packages\lxml\etree.pyd")
+        except ImportError as exc:
+            raise ValueError("bad recipe") from exc
+    except ValueError as exc:
+        assert "(etree.pyd)" in refused_library_message(exc, "Data Recipes")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ImportError("DLL load failed while importing x: The specified module could not be found."),
+        ModuleNotFoundError("No module named 'data_designer'"),
+        ValueError(_REFUSED),  # the text of a model or a user, not a failed import
+        _WinError(577),  # can be a damaged file
+        _WinError(2),
+    ],
+)
+def test_other_errors_keep_their_own_message(error):
+    assert refused_library_message(error, "Data Recipes") is None
+
+
+def test_a_translated_windows_is_understood(monkeypatch):
+    german = "Eine Anwendungssteuerungsrichtlinie hat diese Datei blockiert"
+    error = ImportError(f"DLL load failed while importing _duckdb: {german}.")
+    assert code_integrity_block_reason(error) is None
+    monkeypatch.setattr(code_integrity, "_local_violation_text", lambda: german.lower())
+    assert code_integrity_block_reason(error) is not None
+
+
+def test_the_translated_text_comes_from_windows(monkeypatch):
+    import ctypes
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    for said, kept in (("Datei blockiert.\r\n", "datei blockiert"), ("<no description>", "")):
+        monkeypatch.setattr(ctypes, "FormatError", lambda code, said = said: said, raising = False)
+        code_integrity._local_violation_text.cache_clear()
+        assert code_integrity._local_violation_text() == kept
+    code_integrity._local_violation_text.cache_clear()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "asks Windows for its own text")
+def test_windows_own_text_is_recognised():
+    import ctypes
+
+    error = ImportError(f"DLL load failed while importing _duckdb: {ctypes.FormatError(4551)}")
+    code_integrity._local_violation_text.cache_clear()
+    assert code_integrity._local_violation_text()
+    assert code_integrity_block_reason(error) is not None

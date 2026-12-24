@@ -85,6 +85,46 @@ def test_win_amd64_outside_the_published_cells_resolves_to_nothing(overrides):
     assert kernel_install.MAMBA_SSM.wheel_url(e) is None
 
 
+@pytest.mark.parametrize("platform_tag", ["win_amd64", "linux_x86_64", "linux_aarch64"])
+@pytest.mark.parametrize("torch_mm", ["2.15", "2.16"])
+def test_newer_torch_reuses_the_torch_2_14_assets(torch_mm, platform_tag):
+    e = env(
+        platform_tag = platform_tag,
+        torch_mm = torch_mm,
+        torch_version = f"{torch_mm}.0+cu132",
+        cuda_version = "13.2",
+    )
+    suffix = f"+cu13torch2.14cxx11abiTRUE-cp313-cp313-{platform_tag}.whl"
+    assert wheel_utils.flash_attn_wheel_url(e) == f"{OURS}flash_attn-2.8.4{suffix}"
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(e) == f"{OURS}causal_conv1d-1.7.0{suffix}"
+    assert kernel_install.MAMBA_SSM.wheel_url(e) == f"{OURS}mamba_ssm-2.3.2.post1{suffix}"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"python_tag": "cp312", "abi_tag": "cp312"},
+        {"abi_tag": "cp313t"},
+        {"cuda_major": "12"},
+        {"torch_mm": "2.17", "torch_version": "2.17.0+cu132"},
+    ],
+)
+def test_torch_2_15_reuse_stays_inside_the_measured_cells(overrides):
+    base = {"torch_mm": "2.15", "torch_version": "2.15.0+cu132", "cuda_version": "13.2"}
+    e = env(**{**base, **overrides})
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(e) is None
+    assert kernel_install.MAMBA_SSM.wheel_url(e) is None
+    assert wheel_utils.unsloth_prebuilt_wheel_url(filename_prefix = "flash_attn", env = e) is None
+
+
+def test_win_arm64_torch_2_15_keeps_its_own_cells():
+    e = env(
+        platform_tag = "win_arm64", torch_mm = "2.15", torch_version = "2.15.0+cu135", cuda_version = "13.5"
+    )
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(e) is None
+    assert kernel_install.MAMBA_SSM.wheel_url(e) is None
+
+
 def test_no_windows_url_ever_names_an_upstream_release():
     for torch_mm, cuda, py, abi in itertools.product(
         ["2.4", "2.8", "2.9", "2.10", "2.11", "2.12", "2.13", "2.14"],
@@ -138,11 +178,49 @@ def test_win_arm64_flash_attn_is_nvidias_wheel_with_its_sha256(python_tag, abi_t
     assert "#" not in wheel_utils.redact_url_credentials(url)
 
 
+NVIDIA_TORCH215 = "https://github.com/NVIDIA/pytorch-windows-ci/releases/download/Flash-Attention-for-WoA-torch2.15/"
+# The release's asset digests, copied here so a table edit cannot pass by changing both sides.
+TORCH215_SHA256 = {
+    "cp311": "aea522334852454885af363360da7a38471a29c229ef14dd1dae2e27faa87fed",
+    "cp312": "52d7c6d05b6857384336a1356504f34ec7022ec51dffaa822f09b4564fbc35f4",
+    "cp313": "a108a9f39c622d21d35a4d94ec7c3095d89718bda7878616ec31534d00e826eb",
+    "cp314": "51b34de575067b1fe6044cb924a37ff9c4e05ce60a3fb88914ad4cb2ad1fb7b8",
+    "cp314t": "f78dfbbe84e7016da1028480f4b216ec58c274f80f00639e91e2ce78d538cad7",
+    "cp315": "90b90880e663289ef935cc1bd959578d18607c9214947a818be0ba82cc706314",
+    "cp315t": "37794b35f1c32edf5c5e074b2391fc678f433390589b5efc4761426a137d7d02",
+}
+
+
+@pytest.mark.parametrize("abi_tag", sorted(TORCH215_SHA256))
+@pytest.mark.parametrize(
+    "torch_version, cuda_version", [("2.15.0+cu135", "13.5"), ("2.15.0+cu134", "13.4")]
+)
+def test_win_arm64_flash_attn_for_torch_2_15(abi_tag, torch_version, cuda_version):
+    python_tag = abi_tag.rstrip("t")
+    e = env(
+        platform_tag = "win_arm64",
+        torch_mm = "2.15",
+        python_tag = python_tag,
+        abi_tag = abi_tag,
+        torch_version = torch_version,
+        cuda_version = cuda_version,
+    )
+    assert wheel_utils.flash_attn_wheel_url(e) == (
+        f"{NVIDIA_TORCH215}flash_attn-2.8.4+cu13torch2.15-{python_tag}-{abi_tag}-win_arm64.whl"
+        f"#sha256={TORCH215_SHA256[abi_tag]}"
+    )
+    # Our own kernels are built for torch 2.14 only, so 2.15 gets none of them yet.
+    assert kernel_install.CAUSAL_CONV1D.wheel_url(e) is None
+    assert kernel_install.MAMBA_SSM.wheel_url(e) is None
+
+
 @pytest.mark.parametrize(
     "overrides",
     [
         {"torch_mm": "2.13"},
-        {"torch_mm": "2.15"},
+        {"torch_mm": "2.16", "torch_version": "2.16.0+cu135", "cuda_version": "13.5"},
+        {"torch_mm": "2.15", "torch_version": "2.15.0+cu135", "cuda_version": "13.0"},
+        {"torch_mm": "2.15", "python_tag": "cp310", "abi_tag": "cp310"},
         {"cuda_major": "12", "cuda_version": "12.8"},
         {"cuda_version": "13.0"},
         {"python_tag": "cp310", "abi_tag": "cp310"},

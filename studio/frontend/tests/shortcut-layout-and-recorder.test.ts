@@ -311,7 +311,6 @@ test("Mod+Enter is the platform's own modifier, and never mid-composition", () =
   assert.equal(modEnterLabel(true), "⌘↵");
   assert.equal(modEnterLabel(false), "Ctrl+Enter");
   for (const path of [
-    "features/chat/components/edit-project-dialog.tsx",
     "features/images/paste-parameters-dialog.tsx",
     "features/chat/components/chat-skills-dialog.tsx",
     "features/settings/components/decision-try-dialog.tsx",
@@ -335,8 +334,9 @@ test("Escape in the composer is left to a mounted, keyboard-ready decline", () =
   );
   assert.match(
     thread,
-    /cancelOnEscape=\{!\(declineMounted && declineOwnsEscape\)\}/,
+    /const escapeCancels = !\(declineMounted && declineOwnsEscape\);/,
   );
+  assert.match(thread, /cancelOnEscape=\{escapeCancels\}/);
   assert.doesNotMatch(thread, /Object\.values\(s\.toolConfirmations\)/);
   const controls = readSrc(
     "components/assistant-ui/tool-confirmation-controls.tsx",
@@ -359,6 +359,6 @@ test("search chats fires from the composer, and toggleSidebar not behind a modal
   );
   assert.match(
     readSrc("components/ui/sidebar.tsx"),
-    /useShortcut\("toggleSidebar", toggleSidebar, \{\n\s*claims: \(\) =>\n\s*\(isMobile && openMobile\) \|\| document\.querySelector\(OPEN_DIALOG_SELECTOR\) === null,/,
+    /useShortcut\("toggleSidebar", toggleSidebar, \{\n\s*claims: \(\) =>\n\s*\(isMobile && openMobile\) \|\| !hasTrackedSurface\(MODAL_SURFACE, OPEN_DIALOG_SELECTOR\),/,
   );
 });

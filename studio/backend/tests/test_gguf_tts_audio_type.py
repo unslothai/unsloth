@@ -56,6 +56,23 @@ def test_native_outetts_uses_the_same_speakerless_prompt(monkeypatch):
     ]
 
 
+def test_native_outetts_penalizes_recent_tokens_once_per_row(monkeypatch):
+    pytest.importorskip("peft")
+    import torch
+    from core.inference.inference import InferenceBackend
+    from transformers.generation import utils as generation_utils
+
+    monkeypatch.setattr(InferenceBackend, "_repetition_penalty_patched", False)
+    monkeypatch.setattr(generation_utils, "RepetitionPenaltyLogitsProcessor", None)
+    InferenceBackend._patch_repetition_penalty_processor()
+    processor = generation_utils.RepetitionPenaltyLogitsProcessor(2.0)
+    ids = torch.tensor([[3] + [1] * 62 + [0, 9], [1] + [2] * 62 + [4, 8]])
+    scores = torch.tensor([[2.0, -3.0, 4.0, 1.0], [-1.0, 6.0, 8.0, 2.0]])
+    expected = torch.tensor([[1.0, -6.0, 4.0, 1.0], [-1.0, 6.0, 4.0, 2.0]])
+    assert processor(ids, scores) is scores
+    torch.testing.assert_close(scores, expected)
+
+
 def _string(value: str) -> bytes:
     data = value.encode()
     return struct.pack("<Q", len(data)) + data
@@ -81,8 +98,7 @@ def _write_gguf(
 
 
 def _snac_vocab():
-    """Orpheus's shape: the codes start where the base vocabulary ends, so the two ids
-    the serving detector detokenizes land on codes."""
+    """Orpheus codes start where the base vocabulary ends, so the probe ids land on codes."""
     base = [f"t{i}" for i in range(SNAC_PROBE_TOKEN_IDS[0])]
     return [*base, *(f"<custom_token_{i}>" for i in range(10_002))]
 

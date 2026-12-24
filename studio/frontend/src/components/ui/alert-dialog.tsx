@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { AppPortalGate } from "@/components/app-readiness";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { AlertDialog as AlertDialogPrimitive } from "radix-ui";
 import type * as React from "react";
 import { useContext } from "react";
@@ -11,6 +12,7 @@ import {
   DropdownGlowContext,
   dialogDropdownGlow,
 } from "@/components/ui/dropdown-glow";
+import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cn } from "@/lib/utils";
 
 function AlertDialog({
@@ -39,10 +41,13 @@ function AlertDialogPortal({
 
 function AlertDialogOverlay({
   className,
+  ref,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Overlay>) {
+  const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   return (
     <AlertDialogPrimitive.Overlay
+      ref={surfaceRef}
       data-slot="alert-dialog-overlay"
       data-viewport-backdrop={true}
       className={cn(
@@ -50,7 +55,9 @@ function AlertDialogOverlay({
         className,
       )}
       {...props}
-    />
+    >
+      <ModalDragStrip />
+    </AlertDialogPrimitive.Overlay>
   );
 }
 
@@ -60,6 +67,7 @@ function AlertDialogContent({
   size = "default",
   overlayClassName,
   onOverlayClick,
+  ref,
   ...props
 }: React.ComponentProps<typeof AlertDialogPrimitive.Content> & {
   size?: "default" | "sm";
@@ -67,10 +75,12 @@ function AlertDialogContent({
   onOverlayClick?: () => void;
 }) {
   const glow = dialogDropdownGlow(className, useContext(DropdownGlowContext));
+  const surfaceRef = useSurfaceRef(MODAL_SURFACE, ref);
   return (
     <AlertDialogPortal>
       <AlertDialogOverlay className={overlayClassName} onClick={onOverlayClick} />
       <AlertDialogPrimitive.Content
+        ref={surfaceRef}
         data-slot="alert-dialog-content"
         data-size={size}
         className={cn(

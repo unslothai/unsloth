@@ -32,9 +32,7 @@ def main_module():
 
 @pytest.fixture(scope = "module")
 def real_schema(main_module):
-    """The real schema, built before any loop is measured. Generating it holds the GIL in
-    stretches that grow with machine speed (1.6s on a loaded runner, against a 1.5s limit),
-    so it must not run inside the window the probe watches."""
+    """Build the OpenAPI schema first: generating holds the GIL and trips the event-loop probe."""
     return main_module.app.openapi()
 
 

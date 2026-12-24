@@ -107,8 +107,8 @@ function harness() {
         },
         buildLocalTokenCountExtras: async () => world.extras,
         buildLocalTokenCountReasoning: () => world.reasoning,
-        findLatestUserAudioBase64: () => null,
-        findLatestUserVideoBase64: () => null,
+        hasUncountableChatAudio: () => false,
+        hasUncountableChatVideo: () => false,
         messagesContainImage: () => false,
       },
       "../api/chat-api": {
@@ -165,6 +165,19 @@ test("changed message identity and compaction boundaries invalidate identical wi
   await h.refreshContextUsage();
   assert.equal(h.world.requests.length, 3);
   assert.deepEqual(h.world.requests[0], h.world.requests[2]);
+});
+
+test("background counts preserve a compacted tool window until the prompt changes", async () => {
+  const h = harness();
+  const measured = { contextTokens: 3437, promptTokens: 1374, completionTokens: 3517, totalTokens: 4891, cachedTokens: 0 };
+  h.state.contextUsage = measured;
+  h.world.branch[1].metadata.custom.contextTruncation = { boundary_messages: 2 };
+  h.world.tokens = 7385;
+  await h.refreshContextUsage();
+  assert.equal(h.state.contextUsage, measured);
+  h.world.branch.push(message("u2", "user", "next question"));
+  await h.refreshContextUsage();
+  assert.equal(h.state.contextUsage?.totalTokens, 7385);
 });
 
 test("successive triggers share a completed count after an estimate is restored", async () => {

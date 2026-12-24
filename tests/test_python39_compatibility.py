@@ -14,7 +14,6 @@ CLI_ROOT = REPO_ROOT / "unsloth_cli"
 # studio/ union debt is ratcheted: only shrink this set; fix new files with the future import.
 STUDIO_UNION_DEBT_FILES = frozenset(
     {
-        "studio/backend/auth/hashing.py",
         "studio/backend/core/inference/external_provider.py",
         "studio/backend/core/inference/key_exchange.py",
         "studio/backend/core/inference/providers.py",
@@ -25,11 +24,9 @@ STUDIO_UNION_DEBT_FILES = frozenset(
         "studio/backend/routes/auth.py",
         "studio/backend/routes/inference.py",
         "studio/backend/routes/mcp_servers.py",
-        "studio/backend/routes/models.py",
         "studio/backend/routes/providers.py",
         "studio/backend/routes/settings.py",
         "studio/backend/storage/rag_db.py",
-        "studio/backend/storage/studio_db.py",
         "studio/backend/tests/test_anthropic_citations_edge.py",
         "studio/backend/tests/test_cached_gguf_routes.py",
         "studio/backend/tests/test_chat_attachments.py",
@@ -46,7 +43,6 @@ STUDIO_UNION_DEBT_FILES = frozenset(
         "studio/backend/utils/datasets/dataset_utils.py",
         "studio/backend/utils/datasets/format_conversion.py",
         "studio/backend/utils/datasets/format_detection.py",
-        "studio/backend/utils/models/model_config.py",
         "studio/backend/utils/transformers_latest.py",
         "studio/backend/utils/transformers_version.py",
     }

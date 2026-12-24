@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   installLocalStorageFake,
@@ -79,11 +80,7 @@ const pageSource = readSrc(
 );
 
 function vramBudgetRowSource(): string {
-  const start = pageSource.indexOf("function VramBudgetRow()");
-  assert.ok(start >= 0, "VramBudgetRow is no longer defined");
-  const end = pageSource.indexOf("\n}\n", start);
-  assert.ok(end > start, "could not delimit VramBudgetRow");
-  return pageSource.slice(start, end);
+  return readSrc("features/settings/components/vram-budget-control.tsx");
 }
 
 test("unmount flushes the pending budget save instead of dropping it", () => {
@@ -151,10 +148,10 @@ test("Run waits for a staged budget save before starting the load", () => {
 test("the row adopts published settings instead of only its own read", () => {
   const row = vramBudgetRowSource();
   assert.match(row, /subscribeVramBudgetSettings\(/);
-  // A queued edit outranks the publish, or a mid-drag save moves the slider.
+  // A staged edit outranks the publish; a dropped one must not keep the slider on a value no load uses.
   const subscribeAt = row.indexOf("subscribeVramBudgetSettings(");
   const guard = row.slice(subscribeAt, subscribeAt + 260);
-  assert.match(guard, /if \(saveTimer\.current\) \{\s*return;/);
+  assert.match(guard, /if \(hasStagedVramBudgetSave\(\)\) \{\s*return;/);
 });
 
 test("Run reports a rejected budget flush instead of voiding it", () => {
@@ -169,7 +166,8 @@ test("Run reports a rejected budget flush instead of voiding it", () => {
     flush.indexOf(".catch(") < flush.indexOf(".finally("),
     "the rejection must be handled before finally starts the load",
   );
-  assert.match(flush, /Failed to save VRAM budget/);
+  assert.match(flush, /t\("modelConfigPage\.vramBudget\.saveFailed"\)/);
+  assert.equal(enText("modelConfigPage.vramBudget.saveFailed"), "Failed to save VRAM budget");
 });
 
 test("budget writes are serialised and only the newest publishes", () => {
@@ -221,9 +219,7 @@ test("the budget reads as a percentage and steps in tenths", () => {
   // and reads as neither.
   assert.match(row, /format=\{\(v\) => `\$\{v\}%`\}/);
   assert.match(row, /step=\{VRAM_BUDGET_PERCENT_STEP\}/);
-  const slider = pageSource.slice(
-    pageSource.indexOf("function AdvancedGpuSlider"),
-  );
+  const slider = readSrc("features/model-picker/components/advanced-gpu-slider.tsx");
   assert.match(slider.slice(0, slider.indexOf("</div>")), /step = 1,/);
 });
 
@@ -248,7 +244,7 @@ test("the reload notice is refreshed once a load finishes", () => {
   const row = vramBudgetRowSource().replace(/\s+/g, " ");
   // Nothing remounts this row on a reload in the sidebar editor, so it must refetch.
   assert.match(
-    row,
+    pageSource,
     /const modelLoading = useChatRuntimeStore\(\(s\) => s\.modelLoading\)/,
   );
   // Falling edge only: a read during the load describes the child being replaced.
@@ -303,7 +299,7 @@ test("a post-load read is not answered by one taken before the load finished", (
     flat,
     /if \(inFlightVramBudget === read\) \{ inFlightVramBudget = null;/,
   );
-  const row = readSrc("features/model-picker/components/model-config-page.tsx");
+  const row = vramBudgetRowSource();
   assert.match(row, /loadVramBudgetSettings\(\{ force: true \}\)/);
 });
 
@@ -325,7 +321,7 @@ test("the budget closes while Run settles it, instead of racing the load", () =>
     row,
     /useEffect\(\(\) => subscribeVramBudgetLock\(setLocked\), \[\]\)/,
   );
-  assert.match(row, /disabled=\{locked\}/);
+  assert.match(row, /disabled=\{locked \|\| modelLoading\}/);
 });
 
 test("a stored budget can be cleared back to the inherited one", () => {
@@ -387,7 +383,7 @@ test("Manual with automatic layers still shows the budget", () => {
   // --fit-target carries the budget into that mode, so the row must stay visible there.
   assert.match(
     pageSource.replace(/\s+/g, " "),
-    /\{!isDiffusion && \(!isManual \|\| autoLayers\) && gpuDevices\.length > 0 && \( <VramBudgetRow \/> \)\}/,
+    /\{!isDiffusion && \(!isManual \|\| autoLayers\) && gpuDevices\.length > 0 && \( <VramBudgetRow showMoeReserve=\{!isManual\} \/> \)\}/,
   );
 });
 
@@ -402,4 +398,22 @@ test("a superseded read is refused, not handed back to the caller", () => {
   );
   const row = vramBudgetRowSource().replace(/\s+/g, " ");
   assert.match(row, /if \(cancelled \|\| !loaded\) \{ return; \}/);
+});
+
+test("budget advice is a short muted line, the full reason in its tooltip", () => {
+  const row = vramBudgetRowSource();
+  assert.doesNotMatch(row, /text-amber-500/);
+  assert.equal(enText("modelConfigPage.vramBudget.above"), "Above default: may run out of memory.");
+  assert.equal(enText("modelConfigPage.vramBudget.below"), "Below default: may run slower.");
+  assert.match(row, /t\("modelConfigPage\.vramBudget\.above"\)/);
+  assert.match(row, /t\("modelConfigPage\.vramBudget\.below"\)/);
+  assert.match(
+    row,
+    /<InfoHint>[\s\S]*t\("modelConfigPage\.vramBudget\.aboveDetail"\)[\s\S]*t\("modelConfigPage\.vramBudget\.belowDetail"\)[\s\S]*<\/InfoHint>/,
+  );
+  assert.match(enText("modelConfigPage.vramBudget.aboveDetail"), /may cause an out-of-memory error\.$/);
+  assert.match(
+    enText("modelConfigPage.vramBudget.belowDetail"),
+    /offload more of the model to CPU and slow generation\.$/,
+  );
 });

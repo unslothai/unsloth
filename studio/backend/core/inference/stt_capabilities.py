@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import re
 from typing import Optional
+from urllib.parse import unquote
 
 from core.inference.stt_details import ALWAYS_TIMESTAMPED, ON_REQUEST_TIMESTAMPS
 from loggers import get_logger
@@ -87,6 +89,41 @@ def _audio_cpp_family(model: str) -> Optional[str]:
     return found.family if found and found.task == "asr" and not found.unsupported else None
 
 
+def max_seconds_for(engine: Optional[str]) -> int:
+    """The longest audio Transcribe takes on ``engine``; None is a connection, which gets one upload."""
+    if engine is not None:
+        from core.inference import audio_inputs
+        return audio_inputs.transcribe_max_seconds()
+    from core.inference import stt_sidecar
+
+    return int(stt_sidecar._MAX_AUDIO_SECONDS)
+
+
+def accent_prompt(accent: Optional[str]) -> Optional[str]:
+    accent = " ".join(str(accent or "").split())
+    return f"Speaker accent: {accent}." if accent else None
+
+
+# Special tokens would close the system turn the words are placed in.
+_VOCABULARY_STRIP = re.compile(r"<\|.*?\|>|<\||\|>|[\x00-\x1f]")
+
+
+def vocabulary_prompt(header: Optional[str]) -> Optional[str]:
+    words = " ".join(_VOCABULARY_STRIP.sub(" ", unquote(header or "")).split())
+    return f"Vocabulary: {words}." if words else None
+
+
+def takes_accent_hint(engine: Optional[str]) -> bool:
+    # Qwen3-ASR's context only: Whisper's prompt conditions style, and an accent there raised EdAcc WER.
+    return engine == "mtmd"
+
+
+def connection_takes_accent_hint(model: Optional[str]) -> bool:
+    # whisper-1 has Whisper's prompt; OpenAI: "prompt ... is not supported when using gpt-4o-transcribe-diarize".
+    model = str(model or "").lower()
+    return "diarize" not in model and "whisper" not in model
+
+
 def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
     """``timestamps``: "on_request" | "always" | "unsupported"; ``aligner`` only for "on_request"."""
     model = str(model or "").strip()
@@ -95,12 +132,16 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
         "family": None,
         "timestamps": "unsupported",
         "speakers": False,
+        "accent_hint": False,
         "aligner": None,
         "cpu_only": False,
+        "max_seconds": None,
     }
     try:
         resolved_engine = _engine_for(model, engine)
         result["engine"] = resolved_engine
+        result["max_seconds"] = max_seconds_for(resolved_engine)
+        result["accent_hint"] = takes_accent_hint(resolved_engine)
         if resolved_engine != "audiocpp" or not model:
             return result
         family = _audio_cpp_family(model)
@@ -131,5 +172,5 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
             }
     except Exception as exc:  # noqa: BLE001 - a capability probe never fails the page
         logger.info("STT capabilities for %r unavailable (%s)", model, type(exc).__name__)
-        result.update(timestamps = "unsupported", speakers = False, aligner = None)
+        result.update(timestamps = "unsupported", speakers = False, accent_hint = False, aligner = None)
     return result

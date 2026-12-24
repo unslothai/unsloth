@@ -327,18 +327,23 @@ test("the workspace chords land where the guard lets them", async () => {
     SRC__ROOT,
     /const chatOnlyMeasured = usePlatformStore\(\n\s*\(s\) => s\.isChatOnly\(\) && !s\.capabilitiesUnknown\(\),/,
   );
+  // Train follows its own verdict: a CPU training host is chat-only yet trains.
+  assert.match(
+    SRC__ROOT,
+    /const trainBlocked = usePlatformStore\(\n\s*\(s\) => s\.isTrainUnavailable\(\) && !s\.capabilitiesUnknown\(\),/,
+  );
   assert.match(
     SRC__ROOT,
     /const routeShortcutEnabled = !isAuthFlowRoute && !settingsDialogOpen;/,
   );
   assert.match(
     SRC__ROOT,
-    /useShortcut\("switchToTrain", goTo\("\/studio"\), \{\n\s*enabled: routeShortcutEnabled && !chatOnlyMeasured,/,
+    /useShortcut\("switchToTrain", goTo\("\/studio"\), \{\n\s*enabled: routeShortcutEnabled && !trainBlocked,/,
   );
   // /video checks only auth, so the chord would land on the unsupported-hardware gate.
   assert.match(
     SRC__ROOT,
-    /const videoDisabled =\n\s*videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn\) !== undefined;/,
+    /const videoDisabled =\n\s*videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\) !== undefined;/,
   );
   assert.match(
     SRC__ROOT,
@@ -346,7 +351,7 @@ test("the workspace chords land where the guard lets them", async () => {
   );
   assert.match(
     APP_SIDEBAR,
-    /const videoDisabledHint = videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn\);/,
+    /const videoDisabledHint = videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\);/,
   );
   assert.match(APP_SIDEBAR, /disabled: videoDisabled,/);
 
@@ -365,10 +370,8 @@ test("the workspace chords land where the guard lets them", async () => {
   }
 });
 
-// A chord behind a hidden developer menu is not one the browser took from the
-// user, and these sets drive a warning the user reads. Safari has ⌥⌘E (and
-// ⌥⌘R, which Firefox's Reader View flags anyway) only once the Develop menu is
-// switched on, so reserving it would tell every macOS user something untrue.
+// Safari has ⌥⌘E and ⌥⌘R only once its Develop menu is switched on (Firefox's Reader View flags ⌥⌘R
+// anyway), so reserving them would falsely warn every macOS user.
 test("an opt-in developer chord is not treated as taken", () => {
   for (const value of ["Mod+Alt+KeyE"]) {
     for (const mac of [true, false]) {
@@ -481,6 +484,7 @@ test("no default takes a chord the browser owns without a reason", () => {
     "Mod+KeyF",
     "Mod+KeyP",
     "Mod+Alt+KeyR",
+    "Mod+Shift+KeyT",
   ]);
   for (const def of SHORTCUT_DEFS) {
     for (const slot of SHORTCUT_SLOTS) {
@@ -929,6 +933,23 @@ test("exactly one owner exists per contested chord", () => {
   );
 });
 
+test("all shortcut listeners share one registry scan per overrides snapshot", () => {
+  let reads = 0;
+  const overrides = new Proxy({}, {
+    get() {
+      reads++;
+      return undefined;
+    },
+  });
+  assert.equal(shortcutOwningBinding(overrides, "Mod+KeyK"), "searchChats");
+  const first = reads;
+  assert.ok(first > 0);
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Comma"), "openSettings");
+  assert.equal(shortcutOwningBinding(overrides, "Mod+Alt+KeyZ"), null);
+  assert.equal(reads, first);
+  assert.equal(shortcutOwningBinding({ searchChats: { disabled: true } }, "Mod+KeyK"), null);
+});
+
 test("an unbound or unclaimed chord has no owner", () => {
   assert.equal(shortcutOwningBinding({}, null), null);
   assert.equal(shortcutOwningBinding({}, "Mod+Alt+KeyZ"), null);
@@ -973,7 +994,7 @@ test("every locale overlay carries the shortcut strings", async () => {
       `${locale} is missing the settings.keyboardShortcuts subtree`,
     );
     const subtree = source.slice(at, source.indexOf("\n    },", at));
-    for (const key of ["title", "resetAll", "conflictShadowed", "unassigned"]) {
+    for (const key of ["title", "resetAll", "conflictShadowed", "addShortcut", "remove"]) {
       assert.ok(
         subtree.includes(`${key}:`),
         `${locale} is missing settings.keyboardShortcuts.${key}`,
@@ -992,11 +1013,33 @@ test("every locale overlay carries the shortcut strings", async () => {
   }
 });
 
-test("a cleared alternate keeps its row, so it can be restored", async () => {
-  // Clearing a slot stores null, so keying off the resolved value would hide its restore control.
+test("Reset all to defaults also resets the Send message dropdown", async () => {
   assert.match(
     KEYBOARD_SHORTCUTS_TAB,
-    /hasAlternate =\s*\n\s*defaultBindingFor\(def, "alternate", mac\) !== null/,
+    /const pristine =\s*Object\.keys\(overrides\)\.length === 0 && sendShortcut === "enter";[\s\S]*<SettingsResetButton\s+pristine=\{pristine\}/,
+  );
+  assert.match(KEYBOARD_SHORTCUTS_TAB, /resetAll\(\);\s*setSendShortcut\("enter"\);/);
+});
+
+test("a Send message chord saved before the dropdown-only row stays visible and removable", async () => {
+  const row = KEYBOARD_SHORTCUTS_TAB.slice(
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderSendRow"),
+    KEYBOARD_SHORTCUTS_TAB.indexOf("const renderRow"),
+  );
+  assert.match(row, /resolveBinding\(overrides, def\.id, slot\)/);
+  assert.match(row, /onClick=\{\(\) => removeShortcut\(def\.id\)\}/);
+  assert.doesNotMatch(row, /PlusSignIcon/);
+});
+
+test("a cleared chord leaves + and the row's restore control", async () => {
+  // Clearing a slot stores null, so the restore control keys off the override entry, not the chord.
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /const freeSlot = SHORTCUT_SLOTS\.find\(\(slot\) => !shownSlots\.includes\(slot\)\);/,
+  );
+  assert.match(
+    KEYBOARD_SHORTCUTS_TAB,
+    /\{Object\.hasOwn\(overrides, def\.id\) && !isRecording \? \(\s*<IconButton\s+icon=\{UndoIcon\}/,
   );
 });
 
@@ -1019,9 +1062,11 @@ test("the chords that need one target do not fire where there are two", async ()
     chatPage,
     /enabled: headerPickersShown,\n\s*claims: chatUncovered,\n\s*\}/,
   );
-  // Both panes mount the last message, and the chord would go to whichever
-  // registered its listener first. `If last` carries the other half.
-  assert.match(thread, /enabled: chatActive && !inComparePane && !forkDisabled/);
+  // Both panes mount a thread, and the chord would go to whichever registered its listener first.
+  assert.match(
+    thread,
+    /enabled: lastId !== undefined && chatActive && !inComparePane && !forkDisabled/,
+  );
   assert.match(
     toolCard,
     /soleRequest &&\n\s*!selectionActive &&\n\s*showControls &&/,
@@ -1033,7 +1078,6 @@ test("a chord's surface does not come back open on the next visit", async () => 
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
   const chatPage = await read("../src/features/chat/chat-page.tsx");
-  const mcp = await read("../src/features/chat/mcp-composer-button.tsx");
 
   assert.match(
     chatPage,
@@ -1051,13 +1095,6 @@ test("a chord's surface does not come back open on the next visit", async () => 
     chatPage,
     /\{view\.mode !== "compare" && currentProjectId && \(/,
     "the reset no longer matches what the switcher renders by",
-  );
-
-  // The MCP dialog's flag lives in a store, so an unmount alone leaves it armed.
-  assert.match(mcp, /if \(!chatActive && open\) setOpen\(false\);/);
-  assert.match(
-    mcp,
-    /useEffect\(\(\) => \{\n\s*return \(\) => useMcpServersDialogStore\.getState\(\)\.setOpen\(false\);\n\s*\}, \[\]\);/,
   );
 });
 
@@ -1134,18 +1171,14 @@ test("the fork chord is registered where it mounts, not from an action bar", asy
     "the per-instance flag is what let two forks run",
   );
 
-  const mounts = THREAD.match(
-    /<MessagePrimitive\.If last=\{true\}>\n\s*<ForkChatShortcut \/>\n\s*<\/MessagePrimitive\.If>/g,
+  // Once per thread, beside the windowed rows: a row holding it unmounts when scrolled away.
+  assert.ok(!THREAD.includes("<MessagePrimitive.If last={true}>\n        <ForkChatShortcut />"));
+  assert.equal(THREAD.match(/<ForkChatShortcut \/>/g)?.length, 1);
+  assert.match(THREAD, /viewportRef=\{viewportElRef\}\n\s*\/>\n\s*<ForkChatShortcut \/>/);
+  assert.match(
+    block,
+    /const lastId = useAuiState\(\(\{ thread \}\) => thread\.messages\.at\(-1\)\?\.id\);/,
   );
-  assert.equal(mounts?.length, 2);
-  for (const role of ["const AssistantMessage", "const UserMessage: FC"]) {
-    const at = THREAD.indexOf(role);
-    assert.notEqual(at, -1, `${role} moved`);
-    assert.ok(
-      THREAD.slice(at, THREAD.indexOf("\n};", at)).includes("<ForkChatShortcut />"),
-      `${role} does not mount the fork chord`,
-    );
-  }
 });
 
 // The tour's opener pins the picker and an effect unpins it when no tour runs.
@@ -1153,7 +1186,7 @@ test("the model picker chord opens without the tour's pin", async () => {
 
   assert.match(
     CHAT_PAGE,
-    /const openModelSelector = useCallback\(\(\) => \{\n\s*setModelSelectorLocked\(true\);/,
+    /const openModelSelector = useCallback\(\(\) => \{\n\s*if \(!composerModelChipShown\(\)\) return;\n\s*setModelSelectorLocked\(true\);/,
   );
   assert.match(
     CHAT_PAGE,
@@ -1162,7 +1195,7 @@ test("the model picker chord opens without the tour's pin", async () => {
 
   assert.match(
     CHAT_PAGE,
-    /const toggleModelSelector = useCallback\(\(\) => \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(modelSelectorLocked\) return;\n\s*setModelSelectorOpen\(\(open\) => !open\);/,
+    /const toggleModelSelector = useCallback\(\(\) => \{\n(?:\s*\/\/[^\n]*\n)*\s*if \(modelSelectorLocked\) return;\n\s*setModelSelectorOpen\(\(open\) => !open && composerModelChipShown\(\)\);/,
   );
   assert.match(
     CHAT_PAGE,
@@ -1288,16 +1321,13 @@ test("the MCP chord does not live behind the MCP pill", async () => {
   const button = await readSrcAsync("features/chat/mcp-composer-button.tsx");
   // MCP ships off and the pill only renders once on, so the chord mounts with the chat instead.
   const pill = button.indexOf("export function McpComposerButton");
-  const mount = button.indexOf("export function McpServersDialogMount");
+  const mount = button.indexOf("export function AppsPageShortcut");
   assert.ok(pill !== -1 && mount > pill, "the mount moved");
   assert.ok(
     button.indexOf('useShortcut("openMcpServers"') > mount,
     "the chord is back inside the pill",
   );
-  // The flag lives in a store, so an open dialog has to be closed on the way out.
-  assert.match(CHAT_PAGE, /\n\s*<McpServersDialogMount \/>/);
-  assert.match(button, /if \(!chatActive && open\) setOpen\(false\);/);
-  assert.match(button, /open=\{chatActive && open\}/);
+  assert.match(CHAT_PAGE, /\n\s*<AppsPageShortcut \/>/);
 });
 
 test("the copy chords keep their gesture across the read", async () => {
@@ -1475,14 +1505,17 @@ test("every action has a useShortcut call site", async () => {
     "../src/components/ui/sidebar.tsx",
     "../src/components/assistant-ui/thread.tsx",
     "../src/components/assistant-ui/tool-confirmation-controls.tsx",
+    "../src/components/assistant-ui/voice-shortcuts.tsx",
     "../src/features/chat/chat-page.tsx",
     "../src/features/chat/shared-composer.tsx",
     "../src/features/chat/mcp-composer-button.tsx",
     "../src/features/chat/components/chat-search-dialog.tsx",
+    "../src/features/chat/components/chat-files-menu.tsx",
     "../src/features/api-monitor/api-monitor-overlay.tsx",
     "../src/features/find-in-page/components/find-in-page.tsx",
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
+    "../src/features/chat/workspace-surfaces.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),
@@ -1674,9 +1707,8 @@ test("a selection chord does not fall through to the open chat", async () => {
   assert.match(APP_SIDEBAR, /const SELECTION_ACTION_GRACE_MS = \d+;/);
   for (const id of ["archiveChat", "markChatUnread", "togglePinChat"]) {
     const body = sidebarShortcut(id);
-    // Both halves name the action. A shared latch would hold back Archive
-    // after Pin took the selection, and that is a different command the user
-    // chose, not the repeat this guard exists for.
+    // Each action stamps the latch under its own name, since a shared latch would hold back Archive
+    // after Pin took the selection, a different command, not a repeat.
     assert.match(
       body,
       new RegExp(`actOnSelection\\("${id}",`),

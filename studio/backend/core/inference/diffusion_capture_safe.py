@@ -62,8 +62,7 @@ CAPTURE_SAFE_ENV = "UNSLOTH_DIFFUSION_CAPTURE_SAFE"
 
 _HUNYUANIMAGE_CLS = "HunyuanImageTransformer2DModel"
 
-# The stock merge block, stripped line by line (blank lines dropped). Order of the four pieces is
-# what the permutation reproduces, so the match is exact rather than a needle search.
+# Stock merge block, line-stripped with blanks dropped; its four pieces must keep their order.
 _HUNYUANIMAGE_MERGE_BLOCK: tuple[str, ...] = (
     "# reorder and combine text tokens: combine valid tokens first, then padding",
     "new_encoder_hidden_states = []",
@@ -130,9 +129,7 @@ def merge_text_streams(
 
 _HUNYUANVIDEO15_CLS = "HunyuanVideo15Transformer3DModel"
 
-# HunyuanVideo-1.5 (diffusers 0.36.0 through 0.40.0, unchanged): ``is_t2v`` is a 0-d device bool that
-# ``if`` reads on the host, then the per-batch merge of [image ; byt5 ; mllm] uses boolean-mask
-# indexing like HunyuanImage's, with the padded byt5/mllm rows replaced by zeros.
+# HunyuanVideo-1.5 (diffusers 0.36.0 to 0.40.0): is_t2v is a device bool an if reads on the host.
 _HV15_T2V_BLOCK: tuple[str, ...] = (
     "is_t2v = torch.all(image_embeds == 0)",
     "if is_t2v:",

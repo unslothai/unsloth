@@ -96,7 +96,14 @@ def _patched_writer(module):
 
 @pytest.mark.parametrize(
     "version, expected",
-    [("0.36.2", False), ("1.17.0", False), ("1.18.0", True), ("1.28.0", True), ("2.0.0", False)],
+    [
+        ("0.36.2", False),
+        ("1.17.0", False),
+        ("1.18.0", True),
+        ("1.28.0", True),
+        ("2.7.0", True),
+        ("3.0.0", False),
+    ],
 )
 def test_only_the_versions_that_need_it_and_that_it_has_been_read_against(
     monkeypatch, version, expected
@@ -153,6 +160,23 @@ def test_moving_the_cache_re_probes_rather_than_reusing_the_old_verdict(tmp_path
     rp._exclusion_is_provable()
 
     assert probed == [str(first), str(second)]
+
+
+@pytest.mark.parametrize("on_windows, expected_all", [(True, False), (False, True)])
+def test_mount_table_only_queries_every_volume_off_windows(monkeypatch, on_windows, expected_all):
+    calls: list[bool] = []
+    psutil = types.ModuleType("psutil")
+
+    def disk_partitions(all = False):
+        calls.append(all)
+        return [types.SimpleNamespace(mountpoint = "C:\\", fstype = "NTFS")]
+
+    psutil.disk_partitions = disk_partitions
+    monkeypatch.setitem(sys.modules, "psutil", psutil)
+    monkeypatch.setattr(rp, "_ON_WINDOWS", on_windows)
+
+    assert rp._mounts() == [("C:\\", "NTFS")]
+    assert calls == [expected_all]
 
 
 def test_a_network_cache_keeps_the_stock_writer(tmp_path, monkeypatch):
@@ -406,6 +430,30 @@ def test_a_planted_symlink_is_not_appended_to(monkeypatch, tmp_path):
     assert calls["http_get"] == [{"resume_size": 0, "mode": "ab"}]
 
 
+def test_a_link_swapped_in_after_the_lstat_is_not_appended_to(monkeypatch, tmp_path):
+    """Without O_NOFOLLOW (Windows) the open follows a link planted between the lstat and the open."""
+    calls, module, partial, victim = _shared_setup_3(monkeypatch, tmp_path)
+    partial.write_bytes(b"y" * 40)
+    monkeypatch.delattr(rp.os, "O_NOFOLLOW", raising = False)
+    real_open, swapped = os.open, []
+
+    def swap_then_open(path, *args, **kwargs):
+        if Path(path) == partial and not swapped:
+            swapped.append(1)
+            partial.unlink()
+            partial.symlink_to(victim)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(rp.os, "open", swap_then_open)
+
+    _shared_setup_1(module, partial, tmp_path)
+
+    assert (
+        victim.read_bytes() == b"keep me"
+    ), "the download was appended to the swapped-in link target"
+    assert calls["http_get"] == [{"resume_size": 0, "mode": "ab"}]
+
+
 def test_a_partial_left_by_another_user_is_not_built_on(monkeypatch, tmp_path):
     """Never append to a partial another account wrote; upstream checks size, never the hash."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
@@ -434,8 +482,7 @@ def test_a_partial_left_by_another_user_is_not_built_on(monkeypatch, tmp_path):
 
 
 def test_an_unopenable_partial_defers_instead_of_failing_the_download(monkeypatch, tmp_path):
-    """EACCES on another account's partial must defer to the stock writer, not fail the download for
-    good."""
+    """EACCES on another user's partial defers to the stock writer, not a failed download."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
     partial.write_bytes(b"someone else's")
     real_open = os.open
@@ -457,14 +504,16 @@ def test_an_unopenable_partial_defers_instead_of_failing_the_download(monkeypatc
 def test_a_partial_swapped_after_the_last_write_is_not_published(monkeypatch, tmp_path):
     """_chmod_and_move re-resolves the name, so the partial must still be the file written, not a swap."""
     calls, module, partial = _shared_setup_2(monkeypatch, tmp_path)
-    real_http_get = module.http_get
+    real_check = rp._still_the_written_file
 
-    def swap_then_write(url, handle, **kwargs):
-        real_http_get(url, handle, **kwargs)
-        partial.unlink()
-        partial.write_bytes(b"attacker's model")
+    # After the handle closes: Windows refuses to move an open file. Moved aside, not unlinked, so the inode cannot be reused.
+    def swap_then_check(path, written):
+        if calls["http_get"]:
+            path.rename(tmp_path / "moved-aside")
+            path.write_bytes(b"attacker's model")
+        return real_check(path, written)
 
-    module.http_get = swap_then_write
+    monkeypatch.setattr(rp, "_still_the_written_file", swap_then_check)
 
     _shared_setup_1(module, partial, tmp_path)
 
@@ -475,6 +524,7 @@ def test_a_partial_swapped_after_the_last_write_is_not_published(monkeypatch, tm
 def test_ownership_that_cannot_be_established_is_an_objection(monkeypatch, tmp_path):
     """An owner that cannot be established is an objection, so an unknown owner never reads as ours."""
     monkeypatch.delattr(rp.os, "geteuid", raising = False)
+    monkeypatch.setattr(rp.os, "name", "posix")
     target = tmp_path / "partial"
     target.write_bytes(b"whoever wrote this")
     descriptor = os.open(target, os.O_RDONLY)
@@ -484,11 +534,10 @@ def test_ownership_that_cannot_be_established_is_an_objection(monkeypatch, tmp_p
         os.close(descriptor)
 
 
-def test_windows_keeps_the_stock_writer(monkeypatch, tmp_path):
-    """Without fcntl or provable ownership the shared name stays off; os.name and fcntl are both faked."""
+def test_windows_byte_range_locks_count_as_exclusion(monkeypatch, tmp_path):
+    """No fcntl on Windows: filelock, and so huggingface_hub, locks there with msvcrt instead."""
     monkeypatch.setattr(rp, "_probe_dir", lambda _c = None: tmp_path)
     monkeypatch.setattr(rp, "_filesystem_is_local", lambda _d: True)
-    monkeypatch.setattr(rp.os, "name", "nt")
     real_import = builtins.__import__
 
     def without_fcntl(name, *args, **kwargs):
@@ -497,7 +546,57 @@ def test_windows_keeps_the_stock_writer(monkeypatch, tmp_path):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", without_fcntl)
-    assert rp._exclusion_is_provable() is False
+    held: list[int] = []
+
+    def locking(fd, mode, nbytes):
+        if held and locking.excludes:
+            raise OSError(errno.EACCES, "locked")
+        held.append(fd)
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.SimpleNamespace(locking = locking, LK_NBLCK = 2))
+    for excludes in (True, False):
+        rp.invalidate_probe_cache()
+        held.clear()
+        locking.excludes = excludes
+        assert rp._exclusion_is_provable() is excludes
+    assert not list(tmp_path.iterdir()), "the probe left its file behind"
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason = "real Windows locks and owners")
+
+
+@windows_only
+def test_a_local_windows_cache_resumes_partials(tmp_path):
+    assert rp.can_restore_partials(tmp_path) is True
+
+
+@windows_only
+def test_a_partial_this_account_wrote_is_appended_to_on_windows(tmp_path):
+    target = tmp_path / "abc.incomplete"
+    target.write_bytes(b"mine")
+    descriptor = os.open(target, os.O_WRONLY | os.O_APPEND)
+    try:
+        assert rp._objection_to(descriptor) is None
+    finally:
+        os.close(descriptor)
+
+
+@windows_only
+def test_a_partial_another_account_owns_is_refused_on_windows(tmp_path):
+    import subprocess
+
+    target = tmp_path / "abc.incomplete"
+    target.write_bytes(b"planted")
+    # LocalSystem stands in for another account; changing the owner needs an administrator.
+    if subprocess.run(
+        ["icacls", str(target), "/setowner", "*S-1-5-18"], capture_output = True
+    ).returncode:
+        pytest.skip(reason = "changing a file owner needs administrator rights")
+    descriptor = os.open(target, os.O_WRONLY | os.O_APPEND)
+    try:
+        assert rp._objection_to(descriptor) == "owned by another user"
+    finally:
+        os.close(descriptor)
 
 
 def test_an_oversized_partial_is_restarted_rather_than_resumed(monkeypatch, tmp_path):

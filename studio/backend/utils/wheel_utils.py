@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import http.client
+import importlib.metadata
 import json
 import logging
 import os
@@ -52,15 +53,51 @@ def wheel_platform_tag() -> str | None:
     return None
 
 
+def _loaded_torch_wheel_env() -> dict[str, str] | None:
+    """The probe child's fields from the already imported torch, or None. Keep in step with the child below."""
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return None
+    try:
+        import re
+        import sysconfig
+
+        parts = torch.__version__.split("+", 1)[0].split(".")[:2]
+        minor = re.sub(r"[^0-9].*", "", parts[1]) if len(parts) > 1 else "0"
+        cuda = torch.version.cuda
+        hip = getattr(torch.version, "hip", None)
+        py_tag = f"cp{sys.version_info.major}{sys.version_info.minor}"
+        return {
+            "python_tag": py_tag,
+            "abi_tag": py_tag + ("t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""),
+            "torch_mm": parts[0] + "." + minor,
+            "torch_version": str(torch.__version__),
+            "cuda_version": str(cuda) if cuda else "",
+            "cuda_major": str(int(str(cuda).split(".", 1)[0])) if cuda else "",
+            "hip_version": str(hip) if hip else "",
+            "cxx11abi": str(torch._C._GLIBCXX_USE_CXX11_ABI).upper(),
+        }
+    except Exception:
+        return None
+
+
 def probe_torch_wheel_env(
-    *, timeout: int | None = None, include_windows: bool = False
+    *,
+    timeout: int | None = None,
+    include_windows: bool = False,
+    reuse_loaded_torch: bool = False,
 ) -> dict[str, str] | None:
-    """Describe the resident torch build for wheel-URL resolution, or None. Windows is opt-in via ``include_windows``, for callers whose every Windows URL names a published asset."""
+    """Describe the resident torch build for wheel-URL resolution, or None. Windows is opt-in via ``include_windows``, for callers whose every Windows URL names a published asset. ``reuse_loaded_torch`` reads an already imported torch instead of a 1-3 s child import."""
     platform_tag = wheel_platform_tag()
     if platform_tag is None:
         return None
     if platform_tag.startswith("win_") and not include_windows:
         return None
+    if reuse_loaded_torch:
+        env = _loaded_torch_wheel_env()
+        if env is not None:
+            env["platform_tag"] = platform_tag
+            return env
 
     try:
         probe = subprocess.run(
@@ -74,7 +111,6 @@ def probe_torch_wheel_env(
                     "torch_mm = parts[0] + '.' + minor; "
                     "print(json.dumps({"
                     "'python_tag': f'cp{sys.version_info.major}{sys.version_info.minor}', "
-                    # Differs from python_tag only on a free-threaded build (cp314t).
                     "'abi_tag': f'cp{sys.version_info.major}{sys.version_info.minor}' + ('t' if sysconfig.get_config_var('Py_GIL_DISABLED') else ''), "
                     "'torch_mm': torch_mm, "
                     # xFormers publishes one wheel per exact torch PATCH and per CUDA MINOR, so 'torch_mm' / 'cuda_major' cannot pick between them. Full release + full CUDA version: cu126 and cu128 are different builds of the same version string.
@@ -133,6 +169,30 @@ MAMBA_SSM_PURE_VERSION = "2.3.2.post1"
 MAMBA_SSM_PURE_WHEEL = f"mamba_ssm-{MAMBA_SSM_PURE_VERSION}-py3-none-any.whl"
 
 
+# studio/native_kernels/int8_gemm: C ABI + static cudart, so one py3-none wheel per platform fits every torch and CUDA 12/13.
+I8GEMM_DISTRIBUTION = "unsloth-studio-i8gemm"
+I8GEMM_VERSION = "1.0.0"
+_I8GEMM_PLATFORMS = {"linux_x86_64": "manylinux_2_28_x86_64", "win_amd64": "win_amd64"}
+
+
+def int8_gemm_platform_supported() -> bool:
+    """Whether an int8 GEMM wheel exists for this platform, without importing torch."""
+    return wheel_platform_tag() in _I8GEMM_PLATFORMS
+
+
+def int8_gemm_wheel_url(env: dict[str, str] | None) -> str | None:
+    """The prebuilt int8 GEMM wheel for an NVIDIA CUDA torch on x86_64 Linux / Windows, else None."""
+    if env is None or env.get("hip_version") or not env.get("cuda_major"):
+        return None
+    platform = _I8GEMM_PLATFORMS.get(str(env.get("platform_tag") or ""))
+    if platform is None:
+        return None
+    return (
+        f"{UNSLOTH_PREBUILT_RELEASE_BASE_URL}/{UNSLOTH_PREBUILT_RELEASE_TAG}/"
+        f"unsloth_studio_i8gemm-{I8GEMM_VERSION}-py3-none-{platform}.whl"
+    )
+
+
 def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
     """The extension-free mamba_ssm wheel (the same file for every environment)."""
     return (
@@ -142,6 +202,16 @@ def mamba_ssm_pure_wheel_url(env: dict[str, str] | None = None) -> str:
 
 # Keyed on the torch minor, and exact rather than a floor: a wheel is built against one minor and there is no evidence any future one will load it, which is exactly the assumption that made the upstream wheels stop working here. A new torch minor adds a row only after the workflow has built and smoke-tested it.
 _UNSLOTH_PREBUILT_TORCH_MM = frozenset({"2.13", "2.14"})
+
+# Reuse only where measured on a GPU; measure a platform before adding its row.
+_UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
+    ("linux_x86_64", "2.15"): "2.14",
+    ("linux_x86_64", "2.16"): "2.14",
+    ("win_amd64", "2.15"): "2.14",
+    ("win_amd64", "2.16"): "2.14",
+    ("linux_aarch64", "2.15"): "2.14",
+    ("linux_aarch64", "2.16"): "2.14",
+}
 
 # The package version published on that tag, which is not the version the upstream branches resolve: the builds are newer because they had to be cut from a source revision that compiles against torch 2.13 at all. flash-attn 2.8.4 in particular exists only as a commit upstream, carrying the c++20 switch from Dao-AILab/flash-attention#2899.
 _UNSLOTH_PREBUILT_VERSIONS = {
@@ -171,15 +241,13 @@ _UNSLOTH_PREBUILT_EXTRA_CELLS: dict[tuple[str, str], frozenset[str]] = {
     ("linux_aarch64", "2.12"): frozenset({"cp311", "cp312", "cp313"}),
 }
 
-# Extra cells that carry only some packages. On Linux torch 2.10 to 2.12 ours replace upstream's
-# causal-conv1d / mamba-ssm (205 / 351 MB, every arch and -lineinfo); upstream flash-attn 2.8.1 is
-# already smaller there than ours, so it keeps resolving upstream.
+# Linux torch 2.10-2.12: our causal-conv1d/mamba-ssm (flash-attn 2.8.1 smaller, so upstream).
 _UNSLOTH_PREBUILT_EXTRA_CELL_PREFIXES: dict[str, frozenset[str]] = {
     "linux_x86_64": frozenset({"causal_conv1d", "mamba_ssm"}),
     "linux_aarch64": frozenset({"causal_conv1d", "mamba_ssm"}),
 }
 
-# Windows on ARM has one CUDA torch, NVIDIA's 2.14.0+cu134 (CUDA 13.4, the first with a Windows ARM64 nvcc), and NVIDIA publishes flash-attn for it, so only these two are ours there.
+# Windows on ARM CUDA torch is NVIDIA's (2.14.0+cu134 first, CUDA 13.4 being the first Windows ARM64 nvcc), and NVIDIA publishes flash-attn for it, so only these two are ours there, built for torch 2.14 only.
 _UNSLOTH_WIN_ARM64_PREFIXES = frozenset({"causal_conv1d", "mamba_ssm"})
 _WIN_ARM64_TORCH_MM = "2.14"
 _WIN_ARM64_MIN_CUDA = (13, 4)
@@ -193,7 +261,7 @@ def _cuda_at_least(env: dict[str, str], floor: tuple[int, int]) -> bool:
     return (major, minor) >= floor
 
 
-# NVIDIA's flash-attn for Windows on ARM, built for the torch 2.14.0+cu134 the WoA installer takes. Not ours to sign: each file is pinned by GitHub's asset sha256 via a #sha256= fragment, which uv and pip both enforce.
+# NVIDIA's flash-attn for Windows on ARM, one release per torch minor the WoA installer can take. Not ours to sign: each file is pinned by GitHub's asset sha256 via a #sha256= fragment, which uv and pip both enforce.
 NVIDIA_WOA_FLASH_ATTN_RELEASE_URL = (
     "https://github.com/NVIDIA/pytorch-windows-ci/releases/download/Flash-Attention-for-WoA"
 )
@@ -206,6 +274,25 @@ NVIDIA_WOA_FLASH_ATTN_SHA256 = {
     "cp314": "b016989f1d30a01edc9fff9ba5643170174c27cc12968fdaa33ca1c055eb17aa",
     "cp314t": "c5269dc146c61a35e95df34aea81f35b85d7449d912325e4af00640f63cfcd5a",
 }
+# torch minor -> (release URL, abi tag -> sha256). Exact minor: a wheel built for one torch does not load on another.
+NVIDIA_WOA_FLASH_ATTN_RELEASES: dict[str, tuple[str, dict[str, str]]] = {
+    NVIDIA_WOA_FLASH_ATTN_TORCH_MM: (
+        NVIDIA_WOA_FLASH_ATTN_RELEASE_URL,
+        NVIDIA_WOA_FLASH_ATTN_SHA256,
+    ),
+    "2.15": (
+        f"{NVIDIA_WOA_FLASH_ATTN_RELEASE_URL}-torch2.15",
+        {
+            "cp311": "aea522334852454885af363360da7a38471a29c229ef14dd1dae2e27faa87fed",
+            "cp312": "52d7c6d05b6857384336a1356504f34ec7022ec51dffaa822f09b4564fbc35f4",
+            "cp313": "a108a9f39c622d21d35a4d94ec7c3095d89718bda7878616ec31534d00e826eb",
+            "cp314": "51b34de575067b1fe6044cb924a37ff9c4e05ce60a3fb88914ad4cb2ad1fb7b8",
+            "cp314t": "f78dfbbe84e7016da1028480f4b216ec58c274f80f00639e91e2ce78d538cad7",
+            "cp315": "90b90880e663289ef935cc1bd959578d18607c9214947a818be0ba82cc706314",
+            "cp315t": "37794b35f1c32edf5c5e074b2391fc678f433390589b5efc4761426a137d7d02",
+        },
+    ),
+}
 
 
 def is_windows_wheel_env(env: dict[str, str] | None) -> bool:
@@ -217,20 +304,21 @@ def nvidia_woa_flash_attn_wheel_url(env: dict[str, str] | None) -> str | None:
     """NVIDIA's win_arm64 flash-attn for this env, with its pinned #sha256= fragment, else None."""
     if env is None or env.get("platform_tag") != "win_arm64":
         return None
-    if env.get("torch_mm") != NVIDIA_WOA_FLASH_ATTN_TORCH_MM or not _cuda_at_least(
-        env, _WIN_ARM64_MIN_CUDA
-    ):
+    torch_mm = str(env.get("torch_mm") or "")
+    release = NVIDIA_WOA_FLASH_ATTN_RELEASES.get(torch_mm)
+    if release is None or not _cuda_at_least(env, _WIN_ARM64_MIN_CUDA):
         return None
+    release_url, digests = release
     python_tag = env.get("python_tag") or ""
     abi_tag = env.get("abi_tag") or python_tag
-    digest = NVIDIA_WOA_FLASH_ATTN_SHA256.get(abi_tag)
+    digest = digests.get(abi_tag)
     if not python_tag or digest is None or not abi_tag.startswith(python_tag):
         return None
     filename = (
-        f"flash_attn-{NVIDIA_WOA_FLASH_ATTN_VERSION}+cu13torch{NVIDIA_WOA_FLASH_ATTN_TORCH_MM}"
+        f"flash_attn-{NVIDIA_WOA_FLASH_ATTN_VERSION}+cu13torch{torch_mm}"
         f"-{python_tag}-{abi_tag}-win_arm64.whl"
     )
-    return f"{NVIDIA_WOA_FLASH_ATTN_RELEASE_URL}/{filename}#sha256={digest}"
+    return f"{release_url}/{filename}#sha256={digest}"
 
 
 def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | None) -> str | None:
@@ -241,8 +329,10 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
     if env is None:
         return None
     platform_tag = str(env.get("platform_tag") or "")
-    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, str(env.get("torch_mm"))))
-    if env.get("torch_mm") not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
+    torch_mm = str(env.get("torch_mm"))
+    asset_torch_mm = _UNSLOTH_PREBUILT_REUSED_TORCH_MM.get((platform_tag, torch_mm), torch_mm)
+    extra_pythons = _UNSLOTH_PREBUILT_EXTRA_CELLS.get((platform_tag, asset_torch_mm))
+    if asset_torch_mm not in _UNSLOTH_PREBUILT_TORCH_MM and extra_pythons is None:
         return None
     # cu13 only. The workflow builds against the CUDA 13 toolkit and nothing else.
     if env.get("cuda_major") != "13":
@@ -279,18 +369,15 @@ def unsloth_prebuilt_wheel_url(*, filename_prefix: str, env: dict[str, str] | No
 
     filename = (
         f"{filename_prefix}-{package_version}"
-        f"+cu{env['cuda_major']}torch{env['torch_mm']}"
+        f"+cu{env['cuda_major']}torch{asset_torch_mm}"
         f"cxx11abi{env['cxx11abi']}-{python_tag}-{python_tag}"
         f"-{env['platform_tag']}.whl"
     )
     return f"{UNSLOTH_PREBUILT_RELEASE_BASE_URL}/{UNSLOTH_PREBUILT_RELEASE_TAG}/{filename}"
 
 
-# The cells the pinned upstream releases publish (causal-conv1d v1.6.1.post4, mamba-ssm v2.3.1,
-# identical for both): (platform, CUDA major, cxx11abi) -> torch minors, each for cp310-cp313.
-# Read from the two release asset lists; anything else (CUDA 13 before torch 2.9, aarch64 before
-# 2.7, an abiFALSE torch after 2.6, any interpreter outside cp310-cp313) is a URL that 404s in
-# front of the source fallback, so it resolves to nothing instead.
+# Pinned causal-conv1d v1.6.1.post4 and mamba-ssm v2.3.1 publish cp310-cp313; other cells (CUDA 13
+# before torch 2.9, aarch64 before 2.7, abiFALSE after 2.6) would 404 before source fallback.
 _UPSTREAM_SSM_PINS = {
     "causal_conv1d": CAUSAL_CONV1D_PACKAGE_VERSION,
     "mamba_ssm": MAMBA_SSM_PACKAGE_VERSION,
@@ -327,8 +414,7 @@ PINNED_SOURCE_BUILD_MAX_TORCH = (2, 12)
 
 
 def pinned_source_build_supported(env: dict[str, str] | None) -> bool:
-    """Whether a source build of the pinned causal-conv1d / mamba-ssm (or their upstream wheels)
-    can work with this torch; from torch 2.13 on only our prebuilt wheels can."""
+    """Whether source builds or upstream wheels work with this torch; from 2.13 on only ours."""
     try:
         major, minor = (int(part) for part in str((env or {}).get("torch_mm") or "").split(".")[:2])
     except ValueError:
@@ -387,6 +473,8 @@ _XFORMERS_WHEEL_VERSIONS: dict[str, dict[str, str]] = {
     "2.11.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
     "2.12.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
     "2.13.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
+    # 0.0.36 needs MSLK, which has no torch 2.14 build.
+    "2.14.0": {"cu126": "0.0.35", "cu128": "0.0.35", "cu130": "0.0.35"},
 }
 
 # The stable-ABI floor and what serves it: every torch STRICTLY ABOVE this maps to this release, per CUDA family, with exact rows above still winning. An exact-key table alone refused the patch releases (2.10.1, 2.11.1, 2.12.1), which cannot be enumerated because they ship after this code; 0.0.35 targets 2.10.0 and upstream states later versions stay compatible. Below the floor there is no stable ABI, so an unlisted pair must keep resolving to nothing.
@@ -478,6 +566,48 @@ def xformers_wheel_url(env: dict[str, str] | None) -> str | None:
     )
 
 
+# xFormers 0.0.36+ moved its attention kernels into mslk, published only on the PyTorch index (PyPI's
+# mslk is an empty 0.0.0 placeholder). Each mslk release targets one torch minor, per its
+# compatibility table; an unlisted minor resolves to nothing.
+_MSLK_WHEEL_VERSIONS = {
+    "2.10": "1.0.0",
+    "2.11": "1.1.1",
+    "2.12": "1.2.0",
+    "2.13": "1.3.0",
+    "2.15": "1.4.0",
+}
+# The index skipped a CUDA family in a patch release; the minor's earlier release still serves it.
+_MSLK_FAMILY_WHEEL_VERSIONS = {("2.11", "cu129"): "1.1.0"}
+_MSLK_PLATFORM_LEAVES = {
+    "linux_x86_64": "manylinux_2_28_x86_64",
+    "linux_aarch64": "manylinux_2_28_aarch64",
+}
+
+
+def mslk_wheel_url(env: dict[str, str] | None) -> str | None:
+    """Direct URL of the mslk wheel for ``env``'s torch minor and CUDA family, else None."""
+    if env is None:
+        return None
+    family = xformers_cuda_family(env.get("cuda_version"))
+    release = str(env.get("torch_version") or "").split("+", 1)[0]
+    minor = ".".join(release.split(".")[:2])
+    version = _MSLK_FAMILY_WHEEL_VERSIONS.get((minor, family)) or _MSLK_WHEEL_VERSIONS.get(minor)
+    python_tag = str(env.get("python_tag") or "")
+    platform_tag = str(env.get("platform_tag") or "")
+    if family is None or version is None or not python_tag:
+        return None
+    if platform_tag == "win_amd64":
+        tail = "py3-none-win_amd64"
+    elif platform_tag in _MSLK_PLATFORM_LEAVES:
+        tail = f"{python_tag}-{python_tag}-{_MSLK_PLATFORM_LEAVES[platform_tag]}"
+    else:
+        return None
+    # The index serves the local version only percent-encoded; a literal '+' is refused.
+    return join_wheel_url(
+        pytorch_wheel_index_base_url(), f"{family}/mslk-{version}%2B{family}-{tail}.whl"
+    )
+
+
 def xformers_torch_requirement_unmet() -> tuple[str, str, str] | None:
     """(xformers version, unmet torch specifier, torch version) from metadata, or None if unmet cannot be shown."""
     try:
@@ -505,6 +635,24 @@ def xformers_torch_requirement_unmet() -> tuple[str, str, str] | None:
         if not requirement.specifier.contains(installed, prereleases = True):
             return xformers_version, str(requirement.specifier), torch_version
     return None
+
+
+def xformers_requires_mslk() -> bool:
+    """Whether the installed xFormers declares mslk, which PyPI's empty 0.0.0 or --no-deps omits."""
+    try:
+        declared = importlib.metadata.requires("xformers") or []
+    except Exception:
+        return False
+    for line in declared:
+        requirement, _, marker = line.partition(";")
+        if "extra" in marker:
+            continue
+        head = requirement.strip()
+        for stop in "<>=!~[( ":
+            head = head.split(stop, 1)[0]
+        if head.lower() == "mslk":
+            return True
+    return False
 
 
 def join_wheel_url(base: str, path: str) -> str:

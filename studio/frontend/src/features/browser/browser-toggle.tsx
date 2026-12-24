@@ -8,46 +8,81 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useShortcut, useShortcutLabel } from "@/features/settings";
+import {
+  useShortcut,
+  useShortcutLabel,
+} from "@/features/settings/hooks/use-shortcut";
 import { useT } from "@/i18n";
-import { InternetIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import {
+  InternetIcon,
+  LayoutAlignLeftIcon,
+  LayoutAlignRightIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  UndoIcon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
-import { EnterFullViewIcon } from "./icons";
+import { closeOrFloatBrowser } from "./close-browser";
+import { toggleEditorPreviewTab } from "./editor-preview-tab";
+import { reopenClosedTab } from "./native-support";
+import { useBrowserPrefsStore } from "./prefs-store";
+import { SurfaceMenuItems } from "./surface-tab";
+import { usePanelRunning } from "./surfaces";
 import { useBrowserStore } from "./store";
 
 // Long enough that passing over the button, or crossing the gap to the menu, doesn't toggle it.
 const HOVER_OPEN_MS = 150;
 const HOVER_CLOSE_MS = 200;
 
-function openNewTab(fullView = false) {
+type Layout = "split" | "fullView";
+
+function openNewTab(layout: Layout) {
   const state = useBrowserStore.getState();
   state.newTab();
-  if (fullView) state.setFullView(true);
+  if (layout === "fullView") state.setFullView(true);
 }
 
-/** The chat header's new tab button: a click opens a tab beside the chat, hovering offers full view.
- *  Hidden while the panel is open, unless `hideWhenOpen` is false: a project's overlay may not be showing it. */
+const docked = (state: { open: boolean; floating: boolean }) => state.open && !state.floating;
+
 export function BrowserToggleButton({
   active = true,
-  hideWhenOpen = true,
+  besideChat = false,
+  overlaid = false,
 }: {
   active?: boolean;
-  hideWhenOpen?: boolean;
+  besideChat?: boolean;
+  overlaid?: boolean;
 }) {
   const t = useT();
-  const open = useBrowserStore((state) => state.open);
-  const newTabShortcut = useShortcutLabel("newBrowserTab");
-  const fullViewShortcut = useShortcutLabel("toggleBrowserFullView");
+  const panelOpen = useBrowserStore((state) => state.open);
+  const open = useBrowserStore(docked);
+  const closes = open && besideChat;
+  const panelOnLeft = useBrowserPrefsStore((state) => state.chatSide === "right");
+  const reopenShortcut = useShortcutLabel("reopenBrowserTab");
+  const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
   const [menuOpen, setMenuOpen] = useState(false);
   const timer = useRef<number | null>(null);
   // Focus given back when the hover menu closes without opening a tab.
   const restore = useRef<HTMLElement | null>(null);
-  const openTab = (fullView = false) => {
+  const openTab = (layout: Layout = "split") => {
     clearTimer();
     restore.current = null;
     setMenuOpen(false);
-    openNewTab(fullView);
+    openNewTab(layout);
+  };
+  const togglePanel = () => {
+    clearTimer();
+    restore.current = null;
+    setMenuOpen(false);
+    if (closes) closeOrFloatBrowser();
+    else useBrowserStore.getState().openPanel();
+  };
+  const showBrowser = () => {
+    clearTimer();
+    restore.current = null;
+    setMenuOpen(false);
+    useBrowserStore.getState().openBrowser();
   };
   // The chat stays mounted on other pages: its shortcuts only work while it is shown.
   useShortcut(
@@ -59,12 +94,31 @@ export function BrowserToggleButton({
     { enabled: active },
   );
   useShortcut(
+    "reopenBrowserTab",
+    (event) => {
+      event.preventDefault();
+      reopenClosedTab();
+    },
+    { enabled: active },
+  );
+  useShortcut(
     "toggleBrowserFullView",
     (event) => {
       event.preventDefault();
-      openTab(true);
+      openTab("fullView");
     },
-    { enabled: active && !(hideWhenOpen && open) },
+    // The floating window's own bar takes this shortcut while it is up.
+    { enabled: active && besideChat && !panelOpen },
+  );
+  useShortcut(
+    "toggleEditorPreview",
+    (event) => {
+      event.preventDefault();
+      clearTimer();
+      setMenuOpen(false);
+      toggleEditorPreviewTab();
+    },
+    { enabled: active },
   );
   const clearTimer = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -91,35 +145,48 @@ export function BrowserToggleButton({
     timer.current = null;
     setMenuOpen(false);
   }, [open]);
-  if (hideWhenOpen && open) return null;
-  const label = t("browser.newTab");
+  const running = usePanelRunning((state) => state.running);
+  if (overlaid && open) return null;
+  const panelLabel = t(closes ? "browser.surfaces.closePanel" : "browser.surfaces.openPanel");
+  const panelIcon = closes
+    ? panelOnLeft ? PanelLeftIcon : PanelRightIcon
+    : panelOnLeft ? LayoutAlignLeftIcon : LayoutAlignRightIcon;
   const onMouse = (handler: () => void) => (event: { pointerType: string }) => {
     if (event.pointerType === "mouse") handler();
   };
   return (
-    <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
+    <DropdownMenu open={menuOpen} onOpenChange={(next) => setMenuOpen(next && !closes)} modal={false}>
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
-          aria-label={label}
-          onPointerEnter={onMouse(() => hoverTo(true))}
+          aria-label={panelLabel}
+          title={closes ? panelLabel : undefined}
+          {...(closes ? { "aria-haspopup": undefined, "aria-expanded": undefined } : null)}
+          onPointerEnter={onMouse(() => !closes && hoverTo(true))}
           onPointerLeave={onMouse(() => hoverTo(false))}
-          // A press opens a tab rather than the menu; hovering, or the arrow keys, open the menu.
+          // A press opens or shuts the panel; hovering, or the arrow keys, open the menu.
           onPointerDown={(event) => event.preventDefault()}
           onKeyDown={(event) => {
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
-            openTab();
+            togglePanel();
           }}
-          onClick={() => openTab()}
-          className="flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-[10px] text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
+          onClick={() => togglePanel()}
+          className="relative flex size-[calc(30px*var(--ui-space-scale,1))] cursor-pointer items-center justify-center rounded-full text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white"
         >
-          <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-[calc(var(--icon-size)*0.95)]" />
+          <HugeiconsIcon icon={panelIcon} strokeWidth={1.75} className="size-icon" />
+          {running && !closes ? (
+            <span
+              data-panel-running=""
+              className="absolute right-1 top-1 size-1.5 rounded-full bg-primary ring-2 ring-background"
+            />
+          ) : null}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
         sideOffset={6}
+        data-pill-menu=""
         onPointerEnter={onMouse(clearTimer)}
         onPointerLeave={onMouse(() => hoverTo(false))}
         onCloseAutoFocus={(event) => {
@@ -129,23 +196,18 @@ export function BrowserToggleButton({
         }}
         className="browser-menu library-actions-menu w-56"
       >
-        <DropdownMenuItem onSelect={() => openTab()}>
-          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
-          {label}
-          {newTabShortcut ? <DropdownMenuShortcut className="text-ui-11">{newTabShortcut}</DropdownMenuShortcut> : null}
+        <DropdownMenuItem onSelect={showBrowser}>
+          <HugeiconsIcon icon={InternetIcon} strokeWidth={1.75} className="size-icon" />
+          {t("browser.title")}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => openTab(true)}>
-          {/* Its corner marks sit inside the box, so at the shared size it reads smaller than the plus. */}
-          <HugeiconsIcon
-            icon={EnterFullViewIcon}
-            strokeWidth={1.75}
-            className="size-[calc(var(--icon-size)*1.2)] -mx-[calc(var(--icon-size)*0.1)]"
-          />
-          {t("browser.newTabFullView")}
-          {fullViewShortcut ? (
-            <DropdownMenuShortcut className="text-ui-11">{fullViewShortcut}</DropdownMenuShortcut>
-          ) : null}
-        </DropdownMenuItem>
+        <SurfaceMenuItems />
+        {canReopen ? (
+          <DropdownMenuItem onSelect={reopenClosedTab}>
+            <HugeiconsIcon icon={UndoIcon} strokeWidth={1.75} className="size-icon" />
+            {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
+            {reopenShortcut ? <DropdownMenuShortcut className="text-ui-11">{reopenShortcut}</DropdownMenuShortcut> : null}
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

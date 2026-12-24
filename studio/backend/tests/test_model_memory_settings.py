@@ -3168,26 +3168,59 @@ class TestNoNestedHelperIsUsedBeforeItsDef:
 
         src = inspect.getsource(LlamaCppBackend.load_model)
         tree = ast.parse(inspect.cleandoc("\n".join(src.splitlines()[1:])))
-        fn = tree.body[0]
+        offenders = self._early_calls(tree.body[0])
+        assert not offenders, "UnboundLocalError at runtime: " + "; ".join(offenders)
 
-        defined_at = {}
+    @staticmethod
+    def _early_calls(fn):
+        import ast
+
+        helpers = []
+        definitions = {}
+        first_use = {}
         for node in ast.walk(fn):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not fn:
-                defined_at.setdefault(node.name, node.lineno)
+                helpers.append(node)
+                definitions.setdefault(node.name, node)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                first_use[node.id] = min(node.lineno, first_use.get(node.id, node.lineno))
 
         offenders = []
         for node in ast.walk(fn):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Name)
-                and node.func.id in defined_at
-                and node.lineno < defined_at[node.func.id]
+                and node.func.id in definitions
+                and node.lineno < definitions[node.func.id].lineno
             ):
+                target = definitions[node.func.id]
+                # A plain helper body is deferred until the helper is used. Defaults run immediately.
+                if any(
+                    not helper.decorator_list
+                    and helper.end_lineno < target.lineno
+                    and first_use.get(helper.name, 0) > target.end_lineno
+                    and any(node in ast.walk(stmt) for stmt in helper.body)
+                    for helper in helpers
+                ):
+                    continue
                 offenders.append(
-                    f"{node.func.id} called at {node.lineno}, defined at "
-                    f"{defined_at[node.func.id]}"
+                    f"{node.func.id} called at {node.lineno}, defined at {target.lineno}"
                 )
-        assert not offenders, "UnboundLocalError at runtime: " + "; ".join(offenders)
+        return offenders
+
+    @pytest.mark.parametrize(
+        "before, early",
+        [
+            ("later()\ndef wrapper(): pass", True),
+            ("def wrapper(): return later()", False),
+            ("def wrapper(): return later()\nwrapper()", True),
+            ("def wrapper(x = later()): return x", True),
+        ],
+    )
+    def test_forward_calls_in_helpers(self, before, early):
+        import ast
+        tree = ast.parse(before + "\ndef later(): return 1\nwrapper()")
+        assert bool(self._early_calls(tree)) is early
 
 
 class TestThePendingWindowHasNoGaps:
@@ -3909,11 +3942,29 @@ class TestANarrowingRungProbesItsOwnVisibility:
     actually passes the narrowed environment in."""
 
     def test_every_rung_passes_the_child_environment(self):
+        import ast
         import inspect
+        import textwrap
+
         from core.inference.llama_cpp import LlamaCppBackend
 
-        flat = "".join(inspect.getsource(LlamaCppBackend.load_model).split())
-        assert flat.count("child_env=env") == 3
+        # The rungs are the _dio_decision_for calls; other helpers may take child_env too
+        # (#22366's idle clock watch does), so count the rungs, not the keyword.
+        tree = ast.parse(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model)))
+        rungs = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, (ast.Name, ast.Attribute))
+            and (node.func.id if isinstance(node.func, ast.Name) else node.func.attr)
+            == "_dio_decision_for"
+        ]
+        assert len(rungs) == 3, f"expected three narrowing rungs, found {len(rungs)}"
+        for rung in rungs:
+            passed = {kw.arg: ast.unparse(kw.value) for kw in rung.keywords}
+            assert (
+                passed.get("child_env") == "env"
+            ), f"a rung at line {rung.lineno} of load_model probes without the narrowed environment"
 
     def test_the_view_takes_visibility_from_the_child(self, monkeypatch):
         import core.inference.llama_cpp as m

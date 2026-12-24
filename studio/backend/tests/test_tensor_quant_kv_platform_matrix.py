@@ -33,7 +33,6 @@ from core.inference.llama_cpp import LlamaCppBackend  # noqa: E402
 from utils.hardware import hardware as _hw  # noqa: E402
 
 
-# (label, vulkan, is_rocm, apple_budget_bytes, memory, tensor_is_viable)
 # tensor_is_viable is the expectation: tensor needs >= 2 devices, else layer-split.
 ACCELERATORS = [
     ("nvidia-multi", False, False, 0, [(0, 20_000, 24_000), (1, 20_000, 24_000)], True),
@@ -77,8 +76,7 @@ def _cell_backend(tmp_path, monkeypatch, platform, accelerator):
         staticmethod(lambda: apple_budget),
     )
     backend, gguf = _backend(tmp_path, vulkan = vulkan, memory = list(memory))
-    # A session latch from another cell would silently turn a tensor cell into a
-    # layer cell and the assertion below would still pass for the wrong reason.
+    # A latch from another cell makes a tensor cell layer-split; the assert passes wrongly.
     backend._tensor_split_aborts = lambda *args, **kwargs: False
     return backend, gguf
 

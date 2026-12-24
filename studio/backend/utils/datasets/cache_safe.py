@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Retries load_dataset in an Unsloth-owned cache on Errno 13 from a shared HF cache; on Windows,
-only WinError 1314 retries in regular-file cache mode for this worker. A local JSON load whose later
-rows add keys is retried with a schema covering every row."""
+"""Retries load_dataset in an Unsloth-owned cache on Errno 13 from a shared HF cache; on Windows
+only WinError 1314 does, in regular-file mode; JSON rows adding keys get a full schema."""
 
 import logging
 import os
@@ -13,6 +12,22 @@ from utils.paths.storage_roots import cache_root
 logger = logging.getLogger(__name__)
 
 _WINDOWS_SYMLINK_PRIVILEGE_ERROR = 1314
+
+# Raise this in any change that prepares the same training data into different rows. datasets hashes a map
+# function but not the helpers it imports, so it would keep serving the rows the old code prepared.
+PREPARATION_VERSION = 4
+
+
+def with_preparation_version(dataset):
+    """Every map and filter result is cached under a name derived from this key. Apply once per load."""
+    fingerprint = getattr(dataset, "_fingerprint", None)
+    if isinstance(fingerprint, str):
+        from datasets.fingerprint import Hasher
+        from utils.datasets import memory_fallback
+
+        memory_fallback.install()
+        dataset._fingerprint = Hasher.hash((fingerprint, "studio_preparation", PREPARATION_VERSION))
+    return dataset
 
 
 def _is_native_windows() -> bool:
@@ -70,6 +85,10 @@ def studio_datasets_cache() -> str:
 
 def load_dataset_cache_safe(*args, **kwargs):
     """Load a dataset with narrow retries for known cache permission and JSON schema failures."""
+    return with_preparation_version(_load_dataset(*args, **kwargs))
+
+
+def _load_dataset(*args, **kwargs):
     from datasets import load_dataset
 
     # datasets is in sys.modules exactly now.
@@ -77,25 +96,41 @@ def load_dataset_cache_safe(*args, **kwargs):
 
     quiet_third_party_progress_bars()
 
+    files = _local_json_files(args, kwargs)
     try:
-        return _load_with_cache_retries(load_dataset, args, kwargs)
+        dataset = _load_with_cache_retries(load_dataset, args, kwargs)
     except Exception as error:
-        features = _json_retry_features(error, args, kwargs)
-        if features is None:
+        if files is None:
+            raise
+        from datasets.exceptions import DatasetGenerationError
+
+        if not isinstance(error, DatasetGenerationError):
+            raise
+        rebuilt = _json_rows_rebuild(files, kwargs)
+        if rebuilt is None:
             raise
         logger.warning(
-            "Rows of %s do not share one structure (%s); reloading with a schema covering every row",
+            "Rows of %s do not share one structure (%s); reloaded with a schema covering every row",
             kwargs["data_files"],
             error.__cause__ or error,
         )
-        return _load_with_cache_retries(load_dataset, args, {**kwargs, "features": features})
+        return rebuilt
+    features = getattr(dataset, "features", None)
+    if files is None or features is None:
+        return dataset
+    from utils.datasets.json_rows import has_timestamp
+
+    if not has_timestamp(features.arrow_schema):
+        return dataset
+    return _json_rows_rebuild(files, kwargs) or dataset
 
 
-def _json_retry_features(error, args, kwargs):
-    """Features for a local JSON load that failed on rows typed unlike the first block, else None."""
+def _local_json_files(args, kwargs):
     loader = args[0] if args else kwargs.get("path")
     files = kwargs.get("data_files")
     if loader != "json" or kwargs.get("features") is not None or kwargs.get("streaming"):
+        return None
+    if kwargs.get("split") != "train":
         return None
     if isinstance(files, (str, os.PathLike)):
         files = [files]
@@ -103,13 +138,26 @@ def _json_retry_features(error, args, kwargs):
         return None
     if not all(isinstance(path, (str, os.PathLike)) and os.path.isfile(path) for path in files):
         return None
+    return files
+
+
+def _json_rows_rebuild(files, kwargs):
+    """Rows as ``json`` parses them: one schema across rows, and date strings kept as written."""
+    from functools import partial
+
     from datasets.exceptions import DatasetGenerationError
+    from utils.datasets.json_rows import json_rows_dataset, json_rows_in_memory
+    from utils.datasets.memory_fallback import fits_in_memory, is_disk_full, is_read_only
 
-    if not isinstance(error, DatasetGenerationError):
-        return None
-    from utils.datasets.json_rows import json_rows_features
-
-    return json_rows_features(files)
+    rebuild = partial(json_rows_dataset, files)
+    try:
+        return _load_with_cache_retries(rebuild, (), {"cache_dir": kwargs.get("cache_dir")})
+    except (OSError, DatasetGenerationError) as error:
+        refused = any(is_disk_full(e) or is_read_only(e) for e in (error, error.__cause__))
+        if not refused or not fits_in_memory(sum(os.path.getsize(path) for path in files)):
+            raise
+        logger.warning("Could not save prepared rows (%s); keeping them in memory", error)
+        return json_rows_in_memory(files)
 
 
 def _load_with_cache_retries(load_dataset, args, kwargs):

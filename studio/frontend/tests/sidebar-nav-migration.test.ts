@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   DEFAULT_CUSTOMIZATION,
   type SidebarNavItemPref,
+  migrateAppearanceMenuDefault,
   migrateShippedSidebarNavDefault,
   sanitizeCustomization,
 } from "../src/features/settings/stores/appearance-custom-store.ts";
@@ -113,7 +114,7 @@ test("a customized version-5 sidebar keeps its order and only gains the rows add
   );
   assert.deepEqual(
     customization.sidebarNav.map((item) => item.id),
-    [...customizedV5.map((item) => item.id), "library", "audio", "tasks", "benchmarks"],
+    [...customizedV5.map((item) => item.id), "library", "audio", "tasks", "translate", "characters", "monitor", "assistants", "benchmarks"],
   );
   assert.equal(customization.sidebarNav.at(-1)?.pinned, false);
 });
@@ -176,4 +177,39 @@ test("a synced profile picks the layout change up too", async () => {
     await personalizationVersion(),
   );
   assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
+});
+
+test("Appearance joins the account menu once, then a hidden one stays hidden", async () => {
+  const hidden = sanitizeCustomization({ sidebarMenu: [{ id: "appearance", visible: false }] });
+  const visible = (c: typeof hidden) => c.sidebarMenu.find((item) => item.id === "appearance")?.visible;
+  assert.equal(visible(DEFAULT_CUSTOMIZATION), true);
+  assert.equal(visible(migrateAppearanceMenuDefault(hidden, 8, 9)), true);
+  assert.equal(visible(migrateAppearanceMenuDefault(hidden, 9, 9)), false);
+  const version = await personalizationVersion();
+  assert.equal(visible(migrateAppearanceMenuDefault(hidden, version - 1, version)), true);
+  assert.equal(visible(migrateAppearanceMenuDefault(hidden, version, version)), false);
+});
+
+const V9_LAYOUT = sanitizeCustomization({
+  sidebarNav: ["hub", "projects", "library", "images", "video", "audio", "train", "recipes", "export", "api"].map((id) => ({
+    id,
+    pinned: ["hub", "projects", "library", "images", "train"].includes(id),
+  })),
+}).sidebarNav;
+
+test("an untouched sidebar takes the new More order, and keeps a choice made for Projects", () => {
+  for (const auto of [["projects"], []]) {
+    const stored = sanitizeCustomization({ sidebarNav: V9_LAYOUT, sidebarNavAuto: auto });
+    const migrated = migrateShippedSidebarNavDefault(stored, 9, 10);
+    assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
+    assert.deepEqual(migrated.sidebarNavAuto, auto);
+  }
+});
+
+test("an arranged sidebar keeps every row it had", () => {
+  const arranged = V9_LAYOUT.map((item) => (item.id === "video" ? { ...item, pinned: true } : item));
+  const stored = sanitizeCustomization({ sidebarNav: arranged, sidebarNavAuto: ["projects"] });
+  const migrated = migrateShippedSidebarNavDefault(stored, 9, 10);
+  assert.deepEqual(migrated.sidebarNav, arranged);
+  assert.deepEqual(migrated.sidebarNavAuto, ["projects"]);
 });

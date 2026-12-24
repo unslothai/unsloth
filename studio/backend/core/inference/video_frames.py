@@ -14,10 +14,46 @@ _SLICE_BYTES = 64 << 20
 _FINITE_SLICE_ELEMS = 16 << 20
 # "0" turns off the in-render NaN / inf refusal (decode output and postprocess input); the encoder's check remains.
 NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
+# "0" reads clips with non-square pixels in their stored shape (squeezed or stretched).
+PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
+_WIDEN_MAX = 4096
 
 
-def device_uint8(frames: Any) -> Optional[Any]:
-    """(F, C, H, W) float frames in [0, 1] -> CPU uint8 (F, H, W, C); None when the fast path does not apply."""
+def default_video_track(container: Any, switch: str) -> int:
+    videos = container.streams.video
+    if len(videos) > 1 and os.environ.get(switch, "1") != "0":
+        for index, stream in enumerate(videos):
+            flags = getattr(stream, "disposition", 0) or 0
+            if getattr(flags, "value", flags) & 1:  # AV_DISPOSITION_DEFAULT
+                return index
+    return 0
+
+
+def pixel_aspect(stream: Any) -> float:
+    """Shown width over height of one stored pixel (DV, HDV, AVCHD and DVD clips are not square); 1.0 when square,
+    untagged or implausible. Under 1% off counts as square: re-encoded web clips are tagged that way."""
+    ratio = float(getattr(stream, "sample_aspect_ratio", None) or 1.0)
+    if os.environ.get(PIXEL_ASPECT_ENV, "1") == "0" or not 0.25 <= ratio <= 4.0:
+        return 1.0
+    return 1.0 if abs(ratio - 1.0) < 0.01 else ratio
+
+
+def square_pixels(image: Any, stream: Any) -> Any:
+    """A decoded PIL frame in the shape a player shows. Call it before any display rotation."""
+    aspect = pixel_aspect(stream)
+    if aspect == 1.0:
+        return image
+    width, height = image.width * aspect, float(image.height)
+    if aspect > 1.0 and width > _WIDEN_MAX:  # a large frame loses height instead of growing
+        width, height = float(image.width), height / aspect
+    from PIL import Image
+
+    return image.resize((max(1, round(width)), max(1, round(height))), Image.LANCZOS)
+
+
+def device_uint8(frames: Any, prepare: Any = None) -> Optional[Any]:
+    """(F, C, H, W) float frames in [0, 1] -> CPU uint8 (F, H, W, C); None when the fast path does not apply.
+    ``prepare(piece, start)`` maps each raw slice first, keeping float temporaries slice-sized."""
     import torch
 
     device = frames.device
@@ -40,7 +76,10 @@ def device_uint8(frames: Any) -> Optional[Any]:
     in_range = None
     try:
         for start in range(0, count, step):
-            piece = frames[start : start + step].to(torch.float32)
+            piece = frames[start : start + step]
+            if prepare is not None:
+                piece = prepare(piece, start)
+            piece = piece.to(torch.float32)
             # Range-checked per slice: a whole-clip reduction over the permuted view copies the clip first.
             lo, hi = torch.aminmax(piece)
             fits = (lo >= 0) & (hi <= 1)
@@ -124,7 +163,6 @@ def refuse_non_finite_tensor(frames: Any) -> None:
 
 
 def _decoded_frames(output: Any) -> Any:
-    """The pixel tensor of a ``vae.decode`` result: a tensor, ``(tensor, ...)`` or a ``DecoderOutput``."""
     if isinstance(output, (tuple, list)):
         return output[0] if output else None
     sample = getattr(output, "sample", None)
@@ -175,8 +213,36 @@ def finite_video_decode(pipe: Any, attrs: "tuple[str, ...]" = ("vae",)) -> Itera
                 pass
 
 
+_FRAME_WISE_METHODS = ("postprocess", "_denormalize_conditionally", "denormalize")
+
+
+def _frame_wise_prepare(proc: Any, postprocess: Any, frames: Any, kwargs: dict) -> Any:
+    """Per-slice prepare, or None if a VaeImageProcessor method is overridden (may mix frames)."""
+    try:
+        from diffusers.image_processor import VaeImageProcessor
+    except Exception:  # noqa: BLE001
+        return None
+    own = vars(proc) if hasattr(proc, "__dict__") else {}
+    for name in _FRAME_WISE_METHODS:
+        if name in own or getattr(type(proc), name, None) is not getattr(
+            VaeImageProcessor, name, None
+        ):
+            return None
+    if set(kwargs) - {"do_denormalize"}:
+        return None
+    flags = kwargs.get("do_denormalize")
+    if flags is None:
+        return lambda piece, _start: postprocess(piece, "pt")
+    if not isinstance(flags, (list, tuple)) or len(flags) < frames.shape[0]:
+        return None
+    flags = list(flags)
+    return lambda piece, start: postprocess(
+        piece, "pt", do_denormalize = flags[start : start + piece.shape[0]]
+    )
+
+
 @contextlib.contextmanager
-def uint8_video_frames(pipe: Any) -> Iterator[None]:
+def uint8_video_frames(pipe: Any, *, row_cancelled: Any = None) -> Iterator[None]:
     """While active, ``pipe.video_processor``'s np / pil ``postprocess_video`` returns CPU uint8 (B, F, H, W, C), and
     refuses a float clip holding NaN / inf (any output type) with ``NonFiniteFramesError``."""
     proc = getattr(pipe, "video_processor", None)
@@ -204,14 +270,37 @@ def uint8_video_frames(pipe: Any) -> Iterator[None]:
             or video.ndim != 5
         ):
             return original(video, output_type, **kwargs)
-        clips = []
-        for batch in range(video.shape[0]):
+        rows = video.shape[0]
+        # Rows stopped mid-denoise were not decoded (video_batch.per_row_decode): zero rows the export discards.
+        from .video_batch import _cancelled_rows
+
+        cancelled = _cancelled_rows(row_cancelled, rows)
+        has_cancelled = any(cancelled)
+        joined = None
+        for batch in range(rows):
+            if cancelled[batch]:
+                continue
             # "pt" stops right after the denormalize the np / pil paths apply, on the same view they use.
-            clip = device_uint8(postprocess(video[batch].permute(1, 0, 2, 3), "pt", **kwargs))
+            frames = video[batch].permute(1, 0, 2, 3)
+            prepare = _frame_wise_prepare(proc, postprocess, frames, kwargs)
+            if prepare is not None:
+                clip = device_uint8(frames, prepare)
+            else:
+                clip = device_uint8(postprocess(frames, "pt", **kwargs))
             if clip is None:
+                del joined
                 return original(video, output_type, **kwargs)
-            clips.append(clip)
-        return clips[0].unsqueeze(0) if len(clips) == 1 else torch.stack(clips)
+            if rows == 1:
+                return clip.unsqueeze(0)
+            # Copy rows as they land (device_uint8 synced): torch.stack kept every pinned clip alive at once.
+            if joined is None:
+                alloc = torch.zeros if has_cancelled else torch.empty
+                joined = alloc((rows, *clip.shape), dtype = clip.dtype, device = "cpu")
+            if joined.shape[1:] != clip.shape:
+                raise RuntimeError("Video clips in one batch must have the same shape")
+            joined[batch].copy_(clip)
+            del clip
+        return joined
 
     try:
         proc.postprocess_video = postprocess_video

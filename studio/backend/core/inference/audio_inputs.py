@@ -21,21 +21,51 @@ from typing import Any, AsyncIterable, Optional
 from core.inference import audio_gallery
 from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
+from utils.audio_resampler import AudioResampler, freed_encoders
 from utils.paths.storage_roots import account_path
-from utils.upload_limits import AUDIO_INPUT_MAX_BYTES
+from utils.upload_limits import audio_input_max_bytes
 
 logger = get_logger(__name__)
 
 MAX_SECONDS = 30 * 60
+# Uploads (and Transcribe on audio.cpp) take up to this; minutes in the env var override it.
+TRANSCRIBE_MAX_MINUTES_ENV = "UNSLOTH_STUDIO_TRANSCRIBE_MAX_MINUTES"
+DEFAULT_TRANSCRIBE_MAX_SECONDS = 4 * 60 * 60
 TTL_SECONDS = 24 * 60 * 60
 BYTE_CAP = 2 * 1024 * 1024 * 1024
 REFERENCE_MAX_SECONDS = 30.0
 REFERENCE_RATE = 24000
 _MAX_CHANNELS = 2
-# Caps the stored rate so a 30 minute upload stays under ~350 MB however it was encoded.
+# Caps the stored rate so a 30 minute upload stays under ~350 MB however it was encoded;
+# longer uploads are refused once their WAV copy would pass BYTE_CAP.
 MAX_RATE = 48000
 _NAME_MAX = 255
 _STALE_TMP_SECONDS = 60 * 60
+
+
+def transcribe_max_seconds() -> int:
+    """The longest upload, read per call; never under MAX_SECONDS."""
+    try:
+        minutes = int(os.environ.get(TRANSCRIBE_MAX_MINUTES_ENV, "").strip())
+    except ValueError:
+        minutes = 0
+    seconds = minutes * 60 if minutes > 0 else DEFAULT_TRANSCRIBE_MAX_SECONDS
+    return max(MAX_SECONDS, seconds)
+
+
+def length_words(seconds: float) -> str:
+    """``4 hours``, ``1 hour`` or ``90 minutes``."""
+    if seconds >= 3600 and seconds % 3600 == 0:
+        hours = int(seconds // 3600)
+        return "1 hour" if hours == 1 else f"{hours} hours"
+    return f"{int(seconds // 60)} minutes"
+
+
+def _size_words(nbytes: int) -> str:
+    gib = 1024 * 1024 * 1024
+    if nbytes >= gib and nbytes % gib == 0:
+        return f"{nbytes // gib} GB"
+    return f"{nbytes // (1024 * 1024)} MB"
 
 
 class AudioInputError(ValueError):
@@ -122,8 +152,8 @@ def _write_json(path: Path, meta: dict[str, Any]) -> None:
 
 
 def _protocol_options(source) -> dict:
-    # A probed concat or HLS playlist opens the files or URLs it names: a path may read
-    # files only, a buffer nothing.
+    # Pass as container_options: PyAV < 19 crashes on ``options`` for files that name their streams late (MPEG, FLV).
+    # Playlists open what they name: a path may read files only, a buffer nothing.
     local = isinstance(source, (str, os.PathLike))
     return {"protocol_whitelist": "file" if local else "none"}
 
@@ -135,15 +165,21 @@ def _av_open(av, source):
     refuse_playlist(source)
     options = _protocol_options(source)
     try:
-        return av.open(source, mode = "r", metadata_errors = "ignore", options = options)
+        return av.open(source, mode = "r", metadata_errors = "ignore", container_options = options)
     except TypeError as exc:
         if "metadata_errors" not in str(exc):
             raise
-        return av.open(source, mode = "r", format = None, options = options)
+        return av.open(source, mode = "r", format = None, container_options = options)
+
+
+def default_audio_stream(container):
+    # PyAV < 13 has no streams.best, so it reads the first track.
+    best = getattr(container.streams, "best", None)
+    return best("audio") if best is not None else container.streams.audio[0]
 
 
 def _decoded_frames(av, container):
-    for packet in container.demux(container.streams.audio[0]):
+    for packet in container.demux(default_audio_stream(container)):
         try:
             frames = packet.decode()
         except av.error.InvalidDataError:
@@ -160,22 +196,29 @@ def transcode(
     stereo: bool = False,
     max_seconds: Optional[float] = None,
     cut: bool = False,
+    max_bytes: Optional[int] = None,
 ) -> dict[str, Any]:
-    """Streams through the FFmpeg resampler so a voice reference does not alias; past max_seconds it is cut if cut is set, else refused with 413."""
+    """Streams through the FFmpeg resampler so a voice reference does not alias; past max_seconds it is cut if cut is set, else refused with 413.
+    A WAV that would pass max_bytes is refused with 413."""
     import av
 
     max_seconds = MAX_SECONDS if max_seconds is None else max_seconds
     tmp = dst.with_name(f".{dst.name}.{uuid.uuid4().hex[:8]}.tmp")
     frames = channels = ceiling = 0
-    out = resampler = None
+    out = resampler = source = None
 
     def write(blocks) -> bool:
         nonlocal frames
         for block in blocks:
             take = min(block.samples, ceiling - frames)
             if take < block.samples and not cut:
+                raise AudioInputError(413, f"Audio is longer than {length_words(max_seconds)}.")
+            if max_bytes is not None and (frames + take) * channels * 2 > max_bytes:
                 raise AudioInputError(
-                    413, f"Audio is longer than {int(max_seconds // 60)} minutes."
+                    413,
+                    "This audio is too long to keep: its WAV copy would pass the "
+                    f"{_size_words(max_bytes)} an account can hold. Trim it, or upload it as "
+                    "mono or at a lower sample rate.",
                 )
             out.writeframesraw(block.to_ndarray().reshape(-1)[: take * channels].tobytes())
             frames += take
@@ -193,7 +236,7 @@ def transcode(
                 raise AudioInputError(400, "This file has no audio stream.")
             try:
                 for frame in _decoded_frames(av, container):
-                    if resampler is None:
+                    if out is None:
                         rate = rate or min(int(frame.sample_rate or 0), MAX_RATE)
                         if rate <= 0:
                             raise AudioInputError(400, "This audio has no sample rate.")
@@ -205,12 +248,16 @@ def transcode(
                             else max(1, min(_MAX_CHANNELS, len(frame.layout.channels)))
                         )
                         layout = "stereo" if channels == 2 else "mono"
-                        resampler = av.AudioResampler(format = "s16", layout = layout, rate = rate)
                         ceiling = int(max_seconds * rate)
                         out = wave.open(str(tmp), "wb")
                         out.setnchannels(channels)
                         out.setsampwidth(2)
                         out.setframerate(rate)
+                    if (frame.format.name, frame.layout.name, frame.sample_rate) != source:
+                        if resampler is not None and write(resampler.resample(None)):
+                            break
+                        source = (frame.format.name, frame.layout.name, frame.sample_rate)
+                        resampler = AudioResampler(av, format = "s16", layout = layout, rate = rate)
                     if write(resampler.resample(frame)):
                         break
                 else:
@@ -274,10 +321,11 @@ def encode_wav(wav_bytes: bytes, fmt: str) -> tuple[bytes, str]:
         rate = fixed_rate or audio.rate
         # A WAV with no channel mask reads as "1 channels", which no encoder takes.
         layout = "stereo" if audio.channels == 2 and fmt != "pcm" else "mono"
-        with av.open(out, "w", format = container_format) as dst:
+        with freed_encoders(av.open(out, "w", format = container_format)) as dst:
             stream = dst.add_stream(codec, rate = rate, layout = layout)
             stream.codec_context.open(strict = True)  # sets frame_size, which mp3, aac and opus need
-            resampler = av.AudioResampler(
+            resampler = AudioResampler(
+                av,
                 format = stream.format.name,
                 layout = layout,
                 rate = rate,
@@ -306,7 +354,7 @@ async def save_stream(
     """The byte cap is checked per chunk, so an oversize upload is refused before it is read whole."""
     import asyncio
 
-    cap = AUDIO_INPUT_MAX_BYTES if max_bytes is None else max_bytes
+    cap = audio_input_max_bytes() if max_bytes is None else max_bytes
     directory = inputs_dir()
     tmp = directory / f".{uuid.uuid4().hex}.upload.tmp"
     digest = hashlib.sha256()
@@ -317,14 +365,21 @@ async def save_stream(
                 if not chunk:
                     continue
                 size += len(chunk)
-                if size > cap:
+                if cap is not None and size > cap:
                     raise AudioInputError(413, "Audio is too large.")
                 digest.update(chunk)
                 f.write(chunk)
         if not size:
             raise AudioInputError(400, "Audio is empty.")
         return await asyncio.to_thread(
-            _finish_upload, directory, tmp, digest.hexdigest(), _clean_name(name), size
+            _finish_upload,
+            directory,
+            tmp,
+            digest.hexdigest(),
+            _clean_name(name),
+            size,
+            max_seconds = transcribe_max_seconds(),
+            max_wav_bytes = BYTE_CAP,
         )
     finally:
         tmp.unlink(missing_ok = True)
@@ -410,8 +465,11 @@ def _finish_upload(
     size: int,
     *,
     prepared: Optional[dict[str, Any]] = None,
+    max_seconds: Optional[float] = None,
+    max_wav_bytes: Optional[int] = None,
 ) -> tuple[dict[str, Any], bool]:
-    """``prepared``: ``tmp`` is already a ``transcode`` output with this info, so it is moved in as is."""
+    """``prepared``: ``tmp`` is already a ``transcode`` output with this info, so it is moved in
+    as is; otherwise it is transcoded under ``max_seconds`` and ``max_wav_bytes``."""
     existing = _find_by_sha(directory, sha)
     if existing is not None:
         input_id, meta = existing
@@ -422,7 +480,7 @@ def _finish_upload(
     wav = directory / f"{input_id}.wav"
     try:
         if prepared is None:
-            info = transcode(tmp, wav)
+            info = transcode(tmp, wav, max_seconds = max_seconds, max_bytes = max_wav_bytes)
         else:
             os.replace(tmp, wav)
             info = prepared
@@ -453,8 +511,7 @@ def _has_inputs() -> bool:
 
 
 def sweep_all_accounts() -> int:
-    """``sweep`` for the owner and every account with inputs; otherwise an account's expired
-    inputs would wait on disk for its next upload."""
+    """Sweeps owner and every account with inputs, else expired inputs wait until next upload."""
     from auth.storage import list_accounts
 
     accounts = [OWNER] + [
@@ -553,9 +610,7 @@ def sweep(
     ttl: Optional[float] = None,
     byte_cap: Optional[int] = None,
 ) -> int:
-    """Remove expired inputs, then the oldest beyond the byte cap; prepared copies of clips and
-    voices past the TTL; stale partial uploads. ``keep`` (the input just saved) is never removed.
-    Best-effort; returns the number of inputs removed."""
+    """Best-effort: removes expired inputs and the oldest over the byte cap, never the one just saved."""
     ttl = TTL_SECONDS if ttl is None else ttl
     byte_cap = BYTE_CAP if byte_cap is None else byte_cap
     try:
@@ -658,7 +713,9 @@ def resolve_source(ref: dict[str, Any]) -> Source:
             raise AudioInputError(404, "That clip is no longer in your history.")
         meta = audio_gallery._read_meta(audio_gallery._sidecar_path(source_id, path.parent)) or {}
         prompt = " ".join(str(meta.get("prompt") or "").split())
-        return Source("clip", source_id, path, (prompt[:60] or "Clip"))
+        # A cut name ends in an ellipsis, so the title it becomes doesn't stop mid-word.
+        name = prompt if len(prompt) <= 60 else prompt[:59].rstrip() + "…"
+        return Source("clip", source_id, path, (name or "Clip"))
     from core.inference import audio_voices
 
     path = audio_voices.voice_path(source_id)

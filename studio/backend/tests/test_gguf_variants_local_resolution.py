@@ -5,6 +5,7 @@
 
 import asyncio
 import os
+import struct
 from pathlib import Path
 
 import pytest
@@ -71,8 +72,7 @@ def test_direct_gguf_file_in_marked_dir_still_lists_siblings(in_tmp_cwd):
 
 
 def test_an_audio_only_projector_does_not_flag_vision(in_tmp_cwd):
-    """The picker badge reads this flag, and ultravox / Voxtral / Qwen3-ASR ship a
-    projector for audio input only."""
+    """Audio-only projectors (ultravox, Voxtral, Qwen3-ASR) must not flag vision."""
     import struct
 
     (in_tmp_cwd / "config.json").write_text("{}")
@@ -501,12 +501,18 @@ def test_variantless_pick_keeps_a_symlinked_whole_split(in_tmp_cwd):
 
 def test_split_named_symlink_to_a_plain_target_is_ready(in_tmp_cwd):
     real = in_tmp_cwd / "real-Q4_K_M.gguf"
-    real.write_bytes(b"GGUF")
+    real.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, 0))
     alias = in_tmp_cwd / "alias-Q4_K_M-00001-of-00002.gguf"
     alias.symlink_to(real)
 
     row = _variants(os.fspath(alias)).variants[0]
     assert row.downloaded is True and row.partial is False
+
+    from utils.models.model_config import split_set_is_loadable
+
+    assert split_set_is_loadable(alias) is True
+    real.write_bytes(b"")
+    assert split_set_is_loadable(alias) is False
 
 
 def test_high_count_split_is_still_checked(in_tmp_cwd):
@@ -579,8 +585,7 @@ def test_zero_byte_direct_gguf_is_partial(in_tmp_cwd):
 
 
 def test_local_dir_answer_ignores_the_hub_cache_of_the_same_name(in_tmp_cwd, monkeypatch):
-    # Existing dirs resolve before the HF cache, so add no rows from a same-named cache:
-    # the attach gate treats any row as a GGUF model.
+    # Existing dirs win over a same-named HF cache: any cache row would read as a GGUF model.
     from types import SimpleNamespace
 
     hub_cache = in_tmp_cwd / "hub"

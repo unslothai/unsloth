@@ -17,6 +17,8 @@ interface UpdateScreenProps {
   status: UpdateStatus;
   logs: string[];
   progress: number;
+  // An engine update is installing alongside this one.
+  withEngines?: boolean;
   error: string | null;
   onRetry: () => void;
   onSkipRestart: () => void;
@@ -46,10 +48,14 @@ function Logo() {
 
 type Translate = ReturnType<typeof useT>;
 
-function statusLabel(status: UpdateStatus, t: Translate): string {
+function statusLabel(status: UpdateStatus, t: Translate, withEngines: boolean): string {
   switch (status) {
     case "updating-backend":
-      return t("desktopUpdate.updatingBackend");
+      return t(
+        withEngines
+          ? "desktopUpdate.updatingUnslothAndBackend"
+          : "desktopUpdate.updatingBackend",
+      );
     case "downloading":
       return t("desktopUpdate.downloadingApp");
     case "installing":
@@ -80,6 +86,7 @@ export function UpdateScreen({
   status,
   logs,
   progress,
+  withEngines = false,
   error,
   onRetry,
   onSkipRestart,
@@ -100,7 +107,7 @@ export function UpdateScreen({
         <div
           data-tauri-drag-region={true}
           aria-hidden="true"
-          className="pointer-events-auto fixed inset-x-0 top-0 z-50 h-[var(--studio-mac-titlebar-height,34px)] select-none"
+          className="pointer-events-auto modal-pe-live fixed inset-x-0 top-0 z-50 h-[var(--studio-mac-titlebar-height,34px)] select-none"
         />
       )}
       <div className="flex min-h-0 w-full max-w-md flex-1 items-center justify-center px-6">
@@ -123,7 +130,7 @@ export function UpdateScreen({
                   : "text-sm font-bold text-foreground"
               }
             >
-              {statusLabel(status, t)}
+              {statusLabel(status, t, withEngines)}
             </p>
             <p className="text-sm text-muted-foreground">
               {statusSubtext(status, progress, t)}

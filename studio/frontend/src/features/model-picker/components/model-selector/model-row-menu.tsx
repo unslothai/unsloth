@@ -3,6 +3,7 @@
 
 // Condensed row actions so pin, update and delete do not grow into an icon strip.
 
+import "@/i18n/en/surfaces";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,19 +16,24 @@ import {
   DeleteConfirmDialog,
   DeleteImpactSummary,
   UpdateConfirmDialog,
+  deleteConfirmGate,
+  listedDependents,
+  type CachedCopyInfo,
   ggufVariantsMatch,
   subscribeJobListeners,
   useDeleteImpact,
 } from "@/features/hub";
 import { useRevealLabel } from "@/features/library";
+import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { RefreshGlyph } from "@/lib/refresh-icon";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  Delete02Icon,
   MoreVerticalIcon,
-  PinIcon,
-  PinOffIcon,
+  StarIcon,
+  StarOffIcon,
+  Undo02Icon,
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -38,6 +44,11 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  forgetRunSettings,
+  useHasRememberedRunSettings,
+} from "../../model-config/remembered-run-settings";
+import type { ModelPickTarget } from "./types";
 
 /** Rendered under the pin and above cache/update, so delete stays last. */
 export interface ModelRowMenuItem {
@@ -46,6 +57,8 @@ export interface ModelRowMenuItem {
   icon: ReactNode;
   onSelect: () => void;
   disabled?: boolean;
+  /** Listed in red under Delete. */
+  destructive?: boolean;
 }
 
 interface ModelRowMenuPin {
@@ -72,13 +85,15 @@ interface ModelRowMenuDelete {
   impact?: { repoId: string; variant?: string | null; cachePath?: string | null };
   successMessage: string;
   disabled?: boolean;
-  onConfirm: () => Promise<void> | void;
+  /** `together`: the dependents the dialog listed; pass them on to `deleteCachedModel`. */
+  onConfirm: (together: CachedCopyInfo[]) => Promise<void> | void;
   onDeleted?: () => void;
 }
 
 interface ModelRowMenuCachePath {
   repoId: string;
   variant?: string;
+  path?: string | null;
 }
 
 export function ModelRowMenu({
@@ -89,9 +104,14 @@ export function ModelRowMenu({
   onReveal,
   pin,
   items,
+  runSettings,
   update,
   del,
+  details,
+  contentClassName,
 }: {
+  contentClassName?: string;
+  details?: ReactNode;
   ariaLabel: string;
   buttonClassName?: string;
   iconClassName?: string;
@@ -99,9 +119,12 @@ export function ModelRowMenu({
   onReveal?: () => Promise<void>;
   pin?: ModelRowMenuPin;
   items?: readonly ModelRowMenuItem[];
+  runSettings?: ModelPickTarget;
   update?: ModelRowMenuUpdate;
   del?: ModelRowMenuDelete;
 }) {
+  const t = useT();
+  const destructiveItems = items?.filter((item) => item.destructive) ?? [];
   // Null unless the owner is on the backend's own machine with a file manager.
   const revealLabel = useRevealLabel();
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -139,18 +162,18 @@ export function ModelRowMenu({
     if (!onDeleteConfirm) return;
     setDeleting(true);
     try {
-      await onDeleteConfirm();
+      await onDeleteConfirm(listedDependents(deleteImpact));
       if (deleteSuccessMessage) toast.success(deleteSuccessMessage);
       onDeleted?.();
       setDeleteOpen(false);
     } catch (err) {
       toast.error(
-        err instanceof Error ? err.message : "Failed to delete model",
+        err instanceof Error ? err.message : t("composerModelPicker.rowMenu.deleteFailed"),
       );
     } finally {
       setDeleting(false);
     }
-  }, [onDeleteConfirm, onDeleted, deleteSuccessMessage]);
+  }, [deleteImpact, onDeleteConfirm, onDeleted, deleteSuccessMessage, t]);
 
   const onUpdateConfirm = update?.onConfirm;
   const handleUpdateConfirm = useCallback(() => {
@@ -159,29 +182,59 @@ export function ModelRowMenu({
       .then(onUpdateConfirm)
       .catch((err) => {
         toast.error(
-          err instanceof Error ? err.message : "Failed to start update",
+          err instanceof Error ? err.message : t("composerModelPicker.rowMenu.updateFailed"),
         );
       });
     setUpdateOpen(false);
-  }, [onUpdateConfirm]);
+  }, [onUpdateConfirm, t]);
 
   const cachePathRepoId = cachePath?.repoId;
   const cachePathVariant = cachePath?.variant;
+  const cachePathPath = cachePath?.path;
   const handleReveal = useCallback(() => {
     const reveal = onReveal
       ? onReveal()
       : cachePathRepoId
-        ? revealCachedModel(cachePathRepoId, cachePathVariant)
+        ? revealCachedModel(cachePathRepoId, cachePathVariant, cachePathPath)
         : null;
     reveal?.catch((err) => {
       toast.error(
-        err instanceof Error ? err.message : "Failed to open file manager",
+        err instanceof Error ? err.message : t("composerModelPicker.rowMenu.revealFailed"),
       );
     });
-  }, [onReveal, cachePathRepoId, cachePathVariant]);
+  }, [onReveal, cachePathRepoId, cachePathVariant, cachePathPath, t]);
+
+  const hasSavedRunSettings = useHasRememberedRunSettings(runSettings ?? null);
+  const handleResetRunSettings = useCallback(() => {
+    if (!runSettings) return;
+    const undo = forgetRunSettings(runSettings);
+    if (!undo) {
+      toast.error(t("composerModelPicker.rowMenu.resetFailed"));
+      return;
+    }
+    toast.success(t("composerModelPicker.rowMenu.resetDone", { name: runSettings.displayName }), {
+      description: t("composerModelPicker.rowMenu.resetDoneHint"),
+      // Longer than a status toast: this one carries the only way back.
+      duration: 10000,
+      action: {
+        label: t("composerModelPicker.rowMenu.undo"),
+        onClick: () => {
+          if (!undo()) toast.error(t("composerModelPicker.rowMenu.restoreFailed"));
+        },
+      },
+    });
+  }, [runSettings, t]);
 
   const canReveal = Boolean(revealLabel && (cachePath || onReveal));
-  if (!pin && !update && !del && !canReveal && !items?.length) return null;
+  if (
+    !pin &&
+    !update &&
+    !del &&
+    !canReveal &&
+    !items?.length &&
+    !hasSavedRunSettings
+  )
+    return null;
 
   return (
     <>
@@ -207,8 +260,18 @@ export function ModelRowMenu({
           side="bottom"
           align="end"
           sideOffset={2}
-          className="unsloth-plus-menu menu-flat-destructive w-48"
+          className={cn(
+            "unsloth-plus-menu menu-flat-destructive",
+            details ? "w-60" : "w-48",
+            contentClassName,
+          )}
         >
+          {details ? (
+            <>
+              {details}
+              <DropdownMenuSeparator />
+            </>
+          ) : null}
           {pin && (
             <DropdownMenuItem
               onSelect={(e) => {
@@ -217,26 +280,43 @@ export function ModelRowMenu({
               }}
             >
               <HugeiconsIcon
-                icon={pin.pinned ? PinOffIcon : PinIcon}
+                icon={pin.pinned ? StarOffIcon : StarIcon}
                 strokeWidth={1.75}
                 className="size-icon"
               />
               <span>{pin.pinned ? pin.unpinLabel : pin.pinLabel}</span>
             </DropdownMenuItem>
           )}
-          {items?.map((item) => (
+          {items
+            ?.filter((item) => !item.destructive)
+            .map((item) => (
+              <DropdownMenuItem
+                key={item.key}
+                disabled={item.disabled}
+                onSelect={(e) => {
+                  e.stopPropagation();
+                  item.onSelect();
+                }}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </DropdownMenuItem>
+            ))}
+          {hasSavedRunSettings && (
             <DropdownMenuItem
-              key={item.key}
-              disabled={item.disabled}
               onSelect={(e) => {
                 e.stopPropagation();
-                item.onSelect();
+                handleResetRunSettings();
               }}
             >
-              {item.icon}
-              <span>{item.label}</span>
+              <HugeiconsIcon
+                icon={Undo02Icon}
+                strokeWidth={1.75}
+                className="size-icon"
+              />
+              <span>{t("composerModelPicker.rowMenu.resetRunSettings")}</span>
             </DropdownMenuItem>
-          ))}
+          )}
           {canReveal && (
             <DropdownMenuItem
               onSelect={(e) => {
@@ -261,14 +341,17 @@ export function ModelRowMenu({
               }}
             >
               <RefreshGlyph className="size-icon" />
-              <span>Update</span>
+              <span>{t("composerModelPicker.rowMenu.update")}</span>
             </DropdownMenuItem>
           )}
+          {(del || destructiveItems.length > 0) &&
+            (canReveal ||
+              pin ||
+              update ||
+              items?.some((item) => !item.destructive) ||
+              hasSavedRunSettings) && <DropdownMenuSeparator />}
           {del && (
             <>
-              {(canReveal || pin || update || items?.length) && (
-                <DropdownMenuSeparator />
-              )}
               <DropdownMenuItem
                 variant="destructive"
                 disabled={del.disabled}
@@ -278,14 +361,28 @@ export function ModelRowMenu({
                 }}
               >
                 <HugeiconsIcon
-                  icon={Delete02Icon}
+                  icon={TrashIcon}
                   strokeWidth={1.75}
                   className="size-icon"
                 />
-                <span>Delete</span>
+                <span>{t("common.delete")}</span>
               </DropdownMenuItem>
             </>
           )}
+          {destructiveItems.map((item) => (
+            <DropdownMenuItem
+              key={item.key}
+              variant="destructive"
+              disabled={item.disabled}
+              onSelect={(e) => {
+                e.stopPropagation();
+                item.onSelect();
+              }}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </DropdownMenuItem>
+          ))}
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -304,7 +401,7 @@ export function ModelRowMenu({
             </>
           }
           deleting={deleting}
-          blocked={(deleteImpact?.blocked_by.length ?? 0) > 0}
+          {...deleteConfirmGate(deleteImpact)}
           onConfirm={() => void handleDeleteConfirm()}
         />
       )}

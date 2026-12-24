@@ -20,6 +20,7 @@ import { createCompareRun, gridParameters, gridRecipeFields, gridTitles, sliceCe
 import { joinAxisList, parseAxisValues, splitAxisList } from "../src/features/images/compare/compare-values.ts";
 import { drawCellsInTurn, gridInfotext, gridLayout, MAX_CANVAS_PIXELS, MAX_CANVAS_SIDE, withPngText, wrapText } from "../src/features/images/compare/compose-grid.ts";
 import { parseA1111Parameters, pngTextChunks } from "../src/features/images/lib/image-metadata.ts";
+import { newRecordProbeBaseline, recoveredGalleryItems } from "../src/lib/gallery-flags.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const values = (text: string, type: "int" | "float" | "str") => {
@@ -287,6 +288,13 @@ test("LoRA weight targets one row; 0 drops it; the prompt enhancer is off for ev
   const req = (i: number) =>
     buildCellRequest(p, i, base({ enhance_prompt: true }), ctx, { base: 1, keepRandom: false, seedFieldEmpty: false });
   assert.deepEqual(req(0).loras, [{ id: "a/style", weight: 1 }]);
+  // Every weight at 0 sends [] (none), not an omitted list, which the server reads as the load's adapters.
+  const one = sdxl({ loraCapable: true, loras: [{ id: "a/style", weight: 1, label: "style" }] });
+  const off = plan([{ axisId: "lora:0", text: "0, 1" }], one);
+  assert.deepEqual(
+    buildCellRequest(off, 0, base(), one, { base: 1, keepRandom: false, seedFieldEmpty: false }).loras,
+    [],
+  );
   assert.deepEqual(req(2).loras, [
     { id: "a/style", weight: 1 },
     { id: "b/detail", weight: 1 },
@@ -429,12 +437,23 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   assert.match(page, /^import ComparePanel from "\.\/compare\/compare-panel";$/m);
   // The panel and the rest of compare/ are reached only through the Images page, never from the startup graph.
   const root = readSrc("app/routes/__root.tsx");
-  assert.match(root, /lazy\(\(\) =>\s*import\("@\/features\/images"\)/);
+  assert.match(root, /lazy\(\(\) =>\s*loadImagesPage\(\)/);
+  const loaders = readSrc("app/media-page-loaders.ts");
+  assert.match(loaders, /once\(\(\) => import\("@\/features\/images"\)\)/);
   assert.match(page, /for \(let i = 0; i < runTotal; i\+\+\)/);
-  assert.match(page, /generateDiffusionImage\(compareRequest\(compare, i, baseSeed, \{/);
-  assert.match(page, /compare\?\.onImages\(i, res\.images\)/);
+  assert.match(page, /return compareRequest\(compare, i, baseSeed, \{/);
+  assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\)/);
+  assert.match(page, /compare\?\.onImages\(i, pending\.available\(res\.images\)\)/);
+  // An archive can finish during settlement, before the recovered cell is delivered.
+  const attached = page.indexOf("pendingGallery.current = pending");
+  const recovered = page.indexOf("compare?.onImages(i, gained)", attached);
+  const detached = page.indexOf("pendingGallery.current = null", attached);
+  assert.ok(attached >= 0 && recovered > attached && detached > recovered);
   // The lost-response branch also reports the cell, from the records the gallery gained.
-  assert.match(page, /compare\?\.onImages\(i, galleryCache\.images\.filter\(\(image\) => !knownIds\.has\(image\.id\)\)\)/);
+  assert.match(
+    page,
+    /const gained = recoveredGalleryItems\(probeBaseline, \[\.\.\.galleryCache\.images, \.\.\.pending\.archived\(\)\]\);\s+compare\?\.onImages\(i, gained\)/,
+  );
   assert.match(page, /workflow === "create"/);
 });
 
@@ -500,8 +519,8 @@ test("LoRA weight cells: every weighted cell runs before any adapter-free one, a
     ],
     ctx,
   );
-  const hasLora = p.order.map((i) =>
-    Boolean(buildCellRequest(p, i, base(), ctx, { base: 1, keepRandom: false, seedFieldEmpty: false }).loras),
+  const hasLora = p.order.map(
+    (i) => (buildCellRequest(p, i, base(), ctx, { base: 1, keepRandom: false, seedFieldEmpty: false }).loras?.length ?? 0) > 0,
   );
   const firstOff = hasLora.indexOf(false);
   assert.ok(firstOff > 0);
@@ -514,6 +533,21 @@ test("LoRA weight cells: every weighted cell runs before any adapter-free one, a
     if (!lora && !attached) compiled = true;
     attached = lora;
   }
+});
+
+test("older paged archives cannot claim a lost compare cell with the same seed", () => {
+  const p = plan([{ axisId: "seed", text: "11, 12" }]);
+  const run = createCompareRun(p, sdxl(), { keepRandomSeeds: false, seedFieldEmpty: false });
+  run.request(1, base(), 5);
+  const initial = [{ id: "known", created_at: 10 }];
+  const baseline = newRecordProbeBaseline(initial, true, new Set(["known"]));
+  const old = { id: "old", seed: 12, created_at: 5, order_at: 20 };
+  const fresh = { id: "fresh", seed: 12, created_at: 15, order_at: 4 };
+  const gained = recoveredGalleryItems(baseline, [old, fresh, fresh]);
+  assert.deepEqual(gained, [fresh]);
+  run.onImages(1, gained as never);
+  assert.equal(run.results[1]?.id, "fresh");
+  assert.deepEqual(recoveredGalleryItems(baseline, [old]), []);
 });
 
 test("a lost-response recovery hands the cell its own record, matched by seed", () => {
@@ -962,6 +996,22 @@ test("Hires CFG keeps the negative prompt on a CFG cell whose base guidance leav
   const off = plan([{ axisId: "steps", text: "10, 20" }], { ...sr, negativePrompt: "blurry" });
   assert.equal(gridNegativePrompt(off, { ...sr, negativePrompt: "blurry" }), undefined);
   assert.equal(gridNegativePrompt(off, { ...sr, negativePrompt: "blurry", hiresEngagesNegative: true }), "blurry");
+});
+
+test("Detailer CFG keeps the negative prompt on a CFG cell whose base guidance leaves it off, as Generate does", () => {
+  const detailer = { guidance: 7 } as never;
+  const g = plan([{ axisId: "guidance", text: "1, 7" }]);
+  const seeds = { base: 1, keepRandom: false, seedFieldEmpty: false };
+  const ctx = sdxl({ detailerEngagesNegative: true });
+  assert.equal(buildCellRequest(g, 0, base({ detailer }), ctx, seeds).negative_prompt, "blurry");
+  assert.equal(buildCellRequest(g, 1, base({ detailer }), ctx, seeds).negative_prompt, "blurry");
+  assert.equal(buildCellRequest(g, 0, base(), sdxl(), seeds).negative_prompt, undefined);
+  const sr = sdxl({ prompt: "a fox", negativePrompt: "red eyes", guidance: 1 });
+  assert.ok(planCompare([{ axisId: "prompt_sr", text: "red, blue" }], { ...sr, detailerEngagesNegative: true }).ok);
+  const off = plan([{ axisId: "steps", text: "10, 20" }], { ...sr, negativePrompt: "blurry" });
+  assert.equal(gridNegativePrompt(off, { ...sr, negativePrompt: "blurry", detailerEngagesNegative: true }), "blurry");
+  const page = readSrc("features/images/images-page.tsx");
+  assert.match(page, /detailerEngagesNegative: detailerEngagesNegative\(detailerOn, detailerReady, detailerOptions, negativeMinGuidance\),/);
 });
 
 test("grid metadata records the Hires fix every cell ran, in A1111 names, and drops it when cells differ", () => {

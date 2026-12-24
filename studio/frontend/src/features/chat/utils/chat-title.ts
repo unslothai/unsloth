@@ -5,12 +5,14 @@ import {
   buildExternalModelId,
   parseExternalModelId,
 } from "../external-providers";
+import { isNpuModelId } from "../../npu/api";
 import { encryptProviderApiKey } from "../api/providers-api";
 import {
   type CustomReasoningConfig,
   normalizeCustomReasoningConfig,
 } from "../custom-reasoning";
 import {
+  CLAUDE_AGENT_PROVIDER_TYPE,
   type ExternalProviderConfig,
   getExternalProviderApiKey,
   isCustomProviderType,
@@ -25,6 +27,7 @@ import {
   isGeminiCustomOpenAICompatBase,
 } from "../provider-capabilities";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
+import { revisionOf } from "./saved-context-usage";
 import type { MessageRecord, ThreadRecord } from "../types";
 import type {
   OpenAIChatChunk,
@@ -199,7 +202,9 @@ export interface ExternalRoutingFields {
   provider_base_url: string | null;
   provider_api_type: "chat_completions" | "responses";
   provider_reasoning_config?: CustomReasoningConfig;
+  provider_request_usage?: true;
   encrypted_api_key?: string;
+  extra_headers?: Record<string, string>;
 }
 
 export type ExternalRoutingUnavailableReason =
@@ -241,6 +246,7 @@ export function resolveExternalRouting(
   const keyOptional =
     Boolean(provider.hasApiKey) ||
     provider.authKind === "chatgpt_oauth" ||
+    provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE ||
     isCustomProviderType(provider.providerType) ||
     (provider.providerType === "gemini" &&
       isGeminiCustomOpenAICompatBase(provider.baseUrl));
@@ -269,12 +275,18 @@ export async function buildExternalRoutingFields(
     provider_base_url: provider.baseUrl || null,
     provider_api_type: provider.apiType ?? "chat_completions",
     ...(reasoningConfig?.enabled ? { provider_reasoning_config: reasoningConfig } : {}),
+    ...(provider.providerType === "custom" && provider.requestUsage === true
+      ? { provider_request_usage: true as const }
+      : {}),
     ...(apiKey
       ? {
           encrypted_api_key: await encryptProviderApiKey(
             apiKey,
             options.forceRefreshPublicKey ?? false,
           ),
+          ...(provider.extraHeaders && Object.keys(provider.extraHeaders).length
+            ? { extra_headers: provider.extraHeaders }
+            : {}),
         }
       : {}),
   };
@@ -311,9 +323,32 @@ export function titleCheckpoint(
   activeCheckpoint: string,
 ): string {
   if (parseExternalModelId(answeredWith) !== null) return answeredWith;
+  // A title request takes one of FastFlowLM's few conversation caches and can evict the chat's.
+  if (isNpuModelId(activeCheckpoint)) return "";
   return parseExternalModelId(activeCheckpoint) === null
     ? activeCheckpoint
     : "";
+}
+
+/** Newest stamped answer's model; an external one only if every turn up to it reached it unedited. */
+export function refreshTitleSource(
+  branch: readonly MessageRecord[],
+  activeCheckpoint: string,
+): { checkpoint: string; turns: readonly MessageRecord[] } {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    if (branch[i].role !== "assistant") continue;
+    const answeredWith = answeringCheckpoint(branch[i].metadata);
+    if (!answeredWith) continue;
+    const checkpoint = titleCheckpoint(answeredWith, activeCheckpoint);
+    if (parseExternalModelId(checkpoint) === null) return { checkpoint, turns: branch };
+    const turns = branch.slice(0, i + 1);
+    const reachedIt = (m: MessageRecord) =>
+      !revisionOf(m.metadata) &&
+      (m.role !== "assistant" || answeringCheckpoint(m.metadata) === checkpoint);
+    if (turns.every(reachedIt)) return { checkpoint, turns };
+    break;
+  }
+  return { checkpoint: titleCheckpoint("", activeCheckpoint), turns: branch };
 }
 
 const VERBATIM_EFFORT_PROVIDER_TYPES = new Set(["openai", "openai_codex"]);
@@ -326,6 +361,7 @@ type TitleReasoningFields = Pick<
 function titleReasoningCaps(connection: ResolvedExternalConnection) {
   const { provider, modelId } = connection;
   return getExternalReasoningCapabilities(provider.providerType, modelId, {
+    id: provider.id,
     isReasoningProvider: provider.isReasoningModel === true,
     baseUrl: provider.baseUrl ?? null,
     apiType: provider.apiType,
@@ -352,19 +388,24 @@ function titleReasoningFields(
   };
 }
 
-/** Forced reasoning counts toward the cap (Gemini 2.5 Pro forces 128), so add headroom. */
+/** Forced reasoning counts toward the cap (Gemini 2.5 Pro forces 128), so add headroom; a Custom
+ *  connection without a reasoning dialect cannot turn thinking off (#17332). */
 function titleMaxTokens(connection: ResolvedExternalConnection): number {
-  const floor = getExternalMinOutputTokens(connection.provider.providerType);
+  const { provider } = connection;
+  const floor = getExternalMinOutputTokens(provider.providerType);
   const caps = titleReasoningCaps(connection);
-  const forcedReasoning = caps.supportsReasoning && !caps.supportsReasoningOff;
+  const uncontrolled =
+    toExternalBackendProviderType(provider.providerType) === "custom" &&
+    provider.apiType !== "responses";
+  const forcedReasoning = (caps.supportsReasoning || uncontrolled) && !caps.supportsReasoningOff;
   return Math.max(24, floor, forcedReasoning ? 1024 : 0);
 }
 
 const TITLE_SYSTEM_PROMPT =
-  "Write 1 concise chat title summarizing the conversation topic, not the user's exact wording. Use the assistant reply as context when provided. Rules: 2-6 words, no quotes, no punctuation, ASCII only, do not echo input. Output title only.";
+  "Write 1 concise chat title summarizing the conversation topic, not the user's exact wording. Use the assistant reply as context when provided. Rules: 2-6 words, no quotes, no punctuation, do not echo input. Write the title in the same language as the conversation. Output title only.";
 
 const TITLE_REFRESH_SYSTEM_PROMPT =
-  "Write 1 concise chat title for what this conversation is about now. The excerpt holds its latest messages, oldest first; weight the newest most. Rules: 2-6 words, no quotes, no punctuation, ASCII only, do not echo input. Output title only.";
+  "Write 1 concise chat title for what this conversation is about now. The excerpt holds its latest messages, oldest first; weight the newest most. Rules: 2-6 words, no quotes, no punctuation, do not echo input. Write the title in the same language as the conversation. Output title only.";
 
 // About 250 tokens however long the chat: the last 2-3 turns, Open WebUI's {{MESSAGES:END:2}} window.
 const REFRESH_MESSAGE_CHARS = 300;
@@ -428,6 +469,14 @@ function isTitleWord(word: string): boolean {
   return word.length >= 3 && !TITLE_STOPWORDS.has(word.toLowerCase()) && !/^\d+$/.test(word);
 }
 
+const THANKS_WORDS = new Set("gracias merci danke dank obrigado obrigada grazie спасибо धन्यवाद शुक्रिया".split(" "));
+const THANKS_INTENSIFIERS = new Set("muchas muchísimas mil beaucoup vielen herzlichen muito mille большое огромное बहुत".split(" "));
+
+function isOnlyThanks(text: string): boolean {
+  const words = (text.match(TITLE_WORD) ?? []).map((w) => w.toLowerCase());
+  return words.some((w) => THANKS_WORDS.has(w)) && words.every((w) => THANKS_WORDS.has(w) || THANKS_INTENSIFIERS.has(w));
+}
+
 /** Title without a model: the newest real user message's phrase the latest turns keep repeating. Open WebUI
  *  uses the first message instead, the topic a drifted chat has left. */
 export function heuristicChatTitle(messages: readonly MessageRecord[]): string | null {
@@ -455,7 +504,8 @@ export function heuristicChatTitle(messages: readonly MessageRecord[]): string |
   });
   const users = turns.filter((t) => t.role === "user").reverse();
   const anchor =
-    users.find((t) => (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ?? users[0];
+    users.find((t) => !isOnlyThanks(t.text) && (t.text.match(TITLE_WORD) ?? []).filter(isTitleWord).length >= 2) ??
+    users[0];
   if (!anchor) return null;
   let best: { score: number; words: string[] } | null = null;
   for (const clause of anchor.text.split(/[.?!;:,\n()"“”]+/)) {
@@ -485,6 +535,25 @@ export function buildTitleRefreshRequest(
 }
 
 export async function buildTitleRequest(
+  checkpoint: string,
+  prompt: string,
+  systemPrompt: string = TITLE_SYSTEM_PROMPT,
+): Promise<OpenAIChatCompletionsRequest | null> {
+  const routing = resolveExternalRouting(checkpoint);
+  // Each request starts a whole Claude Code process, so its chats take the local title.
+  if (
+    routing.kind === "external" &&
+    routing.provider.providerType === CLAUDE_AGENT_PROVIDER_TYPE
+  ) {
+    return null;
+  }
+  const request = await buildShortRequest(checkpoint, prompt, systemPrompt);
+  if (request && routing.kind === "local") request.unsloth_background = true;
+  return request;
+}
+
+/** A short, tool-free completion request; Translate uses it for every connection. */
+export async function buildShortRequest(
   checkpoint: string,
   prompt: string,
   systemPrompt: string = TITLE_SYSTEM_PROMPT,
@@ -528,28 +597,54 @@ export async function buildTitleRequest(
   };
 }
 
+async function readTitle(
+  chunks: AsyncIterable<OpenAIChatChunk>,
+): Promise<{ title: string | null; thinkingCut: boolean }> {
+  let content = "";
+  let finishReason: string | null = null;
+  try {
+    for await (const chunk of chunks) {
+      const choice = chunk.choices?.[0];
+      content += extractDeltaText(choice?.delta?.content).text;
+      // A later usage chunk has no finish reason; it must not erase this one.
+      finishReason = choice?.finish_reason ?? finishReason;
+    }
+  } catch (error) {
+    // A reasoning-only length stop throws after its last chunk.
+    if (finishReason !== "length") throw error;
+  }
+
+  if (finishReason === "length") {
+    const thinkingCut = !content.replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").trim();
+    return { title: null, thinkingCut };
+  }
+  const visible = content.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  if (!visible || /<\/?think>/i.test(visible)) return { title: null, thinkingCut: false };
+  return { title: normalizeTitle(visible), thinkingCut: false };
+}
+
 export async function titleFromStream(
   chunks: AsyncIterable<OpenAIChatChunk>,
 ): Promise<string | null> {
-  let content = "";
-  let finishReason: string | null = null;
-  for await (const chunk of chunks) {
-    const choice = chunk.choices?.[0];
-    content += extractDeltaText(choice?.delta?.content).text;
-    // A later usage chunk has no finish reason; it must not erase this one.
-    finishReason = choice?.finish_reason ?? finishReason;
-  }
+  return (await readTitle(chunks)).title;
+}
 
-  if (finishReason === "length") return null;
-  const visible = content.replace(/<think>[\s\S]*?<\/think>/gi, "");
-  if (!visible || /<\/?think>/i.test(visible)) return null;
-  return normalizeTitle(visible);
+const TITLE_RETRY_MAX_TOKENS = 4096;
+
+export async function requestTitle(
+  request: OpenAIChatCompletionsRequest,
+  send: (request: OpenAIChatCompletionsRequest) => AsyncIterable<OpenAIChatChunk>,
+): Promise<string | null> {
+  const first = await readTitle(send(request));
+  if (!first.thinkingCut || (request.max_tokens ?? 0) >= TITLE_RETRY_MAX_TOKENS) return first.title;
+  return titleFromStream(send({ ...request, max_tokens: TITLE_RETRY_MAX_TOKENS }));
 }
 
 export function normalizeTitle(raw: string): string | null {
-  let title = raw.split(/\r?\n/, 1)[0] ?? "";
+  let title = raw.trimStart().split(/\r?\n/, 1)[0] ?? "";
   title = title.replace(/^\s*title\s*:\s*/i, "");
-  title = title.replace(/[^\x20-\x7E]+/g, " ");
+  // U+200C (ZWNJ) is part of Persian spelling.
+  title = title.replace(/[^\x20-\x7E\p{L}\p{M}\p{N}‌]+/gu, " ");
   title = title.replace(/["'`]+/g, "");
 
   // Echo fail-safe: reject leading role labels before punctuation strips the ":".
@@ -562,6 +657,6 @@ export function normalizeTitle(raw: string): string | null {
 
   const words = title.split(" ").filter(Boolean).slice(0, 6);
   const joined = words.join(" ").trim();
-  if (!joined) return null;
-  return joined.length > 60 ? joined.slice(0, 60).trimEnd() : joined;
+  const clipped = joined.length > 60 ? cutToUnits(joined, 60).trimEnd() : joined;
+  return /[^\p{M}\u200C\s]/u.test(clipped) ? clipped : null;
 }

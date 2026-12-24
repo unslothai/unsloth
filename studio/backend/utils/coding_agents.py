@@ -13,6 +13,7 @@ _DEEPSEEK_HARNESS_HELP_MARKER = "DeepSeek Harness"
 _DEEPSEEK_HARNESS_FILE_MARKERS = (
     b"deepseek harness",
     b"@deepseek-ai/dsh",
+    b"@deepseek-ai\\dsh",
     b"@deepseek-ai+dsh",
 )
 
@@ -29,10 +30,11 @@ CODING_AGENTS: tuple[str, ...] = (
     "openclaw",
     "pi",
     "vibe",
+    "antigravity",
 )
 
 # `unsloth start vscode` edits VS Code's settings; `code` is the launcher an install puts on PATH.
-_EXECUTABLES = {"vscode": "code"}
+_EXECUTABLES = {"vscode": "code", "antigravity": "agy"}
 
 
 def is_deepseek_harness_executable(executable: str, *, allow_execution: bool = True) -> bool:

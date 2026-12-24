@@ -94,6 +94,12 @@ _FIXTURE_WEIGHTS_MIB = 8_800
 _FIXTURE_SLOTS = 4
 
 
+@pytest.fixture(autouse = True)
+def _f16_kv(monkeypatch):
+    # These fixtures price slot reduction at f16; the KV step would buy the context instead.
+    monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
+
+
 def _plan(
     tmp_path,
     *,
@@ -113,6 +119,10 @@ def _plan(
     with ExitStack() as stack:
         # Never os.name: it swaps pathlib's flavour and the temp GGUF stops opening.
         stack.enter_context(patch.object(llama_mod.sys, "platform", sys_platform))
+        # A cpuset-limited runner would add its own --threads; this matrix grades an unrestricted host.
+        stack.enter_context(
+            patch.object(llama_mod, "_restricted_cpu_default_threads", lambda *_a: None)
+        )
         stack.enter_context(patch.object(_platform, "system", lambda: system))
         # The Metal budget selects the Apple arm; 0 elsewhere keeps it inert.
         stack.enter_context(
@@ -170,8 +180,7 @@ def _plan(
 
 class TestWhoTheRefitIsAllowedToTouch:
     def test_the_fixture_still_reaches_the_refit_at_this_fit_floor(self, tmp_path):
-        """If the nine cells fail with assert 0 > 0, the fixture no longer reaches the re-fit at
-        _FIT_MIN_CTX."""
+        """The fixture must reach the refit at _FIT_MIN_CTX, or the nine cells fail."""
         got, entries = _plan(tmp_path, os_key = "linux", vendor = "nvidia")
         assert entries > 0, (
             f"the shared fixture ({_FIXTURE_WEIGHTS_MIB} MiB of weights on a "

@@ -33,6 +33,7 @@ def _stub(
     upgrade = None,
     latest_tier = False,
     trust_remote_code = False,
+    tokenizer_only_remote_code = False,
     inspected = None,
 ):
     """Answers only the three preflights; inspected records each target, to check which copy was read."""
@@ -62,6 +63,11 @@ def _stub(
     )
     monkeypatch.setattr(latest_mod, "check_upgrade_for_model", _check_upgrade)
     monkeypatch.setattr(tv, "latest_tier_active_for", _latest_tier)
+    monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **kw: None)
+    config = {"model_type": "muse_glimmer", "num_experts": 64}
+    if trust_remote_code and not tokenizer_only_remote_code:
+        config["auto_map"] = {"AutoConfig": "configuration_muse.MuseConfig"}
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
     monkeypatch.setattr(
         "utils.models.model_config.get_base_model_from_lora_identifier", lambda *a, **k: None
     )
@@ -134,12 +140,86 @@ def test_supported_model_needs_nothing(monkeypatch):
 
 def test_custom_code_fallback_is_reported(monkeypatch):
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
-    assert _call(inf_mod).requires_trust_remote_code is True
+    response = _call(inf_mod)
+    assert response.requires_trust_remote_code is True
+    assert response.custom_code_fallback is True
+
+
+def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    response = _call(inf_mod)
+    assert response.requires_transformers_upgrade is True
+    assert response.custom_code_fallback is False
+    assert response.forces_16bit is True
+    assert response.requires_trust_remote_code is True
+
+
+def test_custom_config_on_a_sub_config_keeps_the_fallback(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    config = {
+        "model_type": "muse_glimmer",
+        "text_config": {"auto_map": {"AutoConfig": "configuration_muse.MuseTextConfig"}},
+    }
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
+    assert _call(inf_mod).custom_code_fallback is True
+
+
+def test_adapter_without_config_is_judged_by_its_base(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    base_config = {"model_type": "muse_glimmer"}
+    monkeypatch.setattr(
+        "utils.models.model_config.get_base_model_from_lora_identifier",
+        lambda *a, **k: "unsloth/Muse-Glimmer-30B",
+    )
+    monkeypatch.setattr(
+        tv,
+        "_load_config_json",
+        lambda target, *a, **kw: base_config if target == "unsloth/Muse-Glimmer-30B" else None,
+    )
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").custom_code_fallback is False
+
+
+def test_unreadable_base_config_keeps_the_fallback_for_an_adapter(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(
+        "utils.models.model_config.get_base_model_from_lora_identifier",
+        lambda *a, **k: "unsloth/Muse-Glimmer-30B",
+    )
+    monkeypatch.setattr(
+        tv,
+        "_load_config_json",
+        lambda target, *a, **kw: None
+        if target == "unsloth/Muse-Glimmer-30B"
+        else {"model_type": "muse_glimmer"},
+    )
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").custom_code_fallback is True
+
+
+def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
+    inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: None)
+    assert _call(inf_mod).custom_code_fallback is True
 
 
 def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkeypatch):
     # "Continue with custom code" installs nothing and loads bnb 4-bit; /validate exempts
-    # these too (_install_only_upgrade is gated on `not requires_trust_remote_code`).
+    # these too.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is True
@@ -147,8 +227,7 @@ def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkey
 
 
 def test_an_active_sidecar_forces_16bit_even_with_custom_code(monkeypatch):
-    # No install to decline: the sidecar already routes this model, and it trains 16-bit
-    # whatever the repo ships.
+    # An active sidecar already routes the model and trains 16-bit, whatever the repo ships.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True, latest_tier = True)
     assert _call(inf_mod).forces_16bit is True
 
@@ -208,8 +287,7 @@ def test_a_pinned_snapshot_is_what_gets_inspected(monkeypatch, tmp_path):
 
 
 def test_a_selected_cache_directory_resolves_to_its_snapshot(monkeypatch, tmp_path):
-    # prefer_local_cache without an exact pin, the second branch of the scan route's
-    # precedence: the selected cache directory resolves to the snapshot inside it.
+    # With prefer_local_cache and no exact pin, a cache directory resolves to its snapshot.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -288,8 +366,7 @@ def test_an_unresolvable_pin_falls_back_to_the_identifier(monkeypatch, tmp_path)
 
 
 def test_an_exact_4bit_resume_is_flagged_before_the_install_is_offered(monkeypatch):
-    # The sidecar is a persistent overlay; installing on the way into a resume strands the
-    # checkpoint, so the caller must know before the dialog.
+    # A sidecar install on resume strands the checkpoint, so flag it before the dialog.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     monkeypatch.setattr(
         "storage.studio_db.get_run",
@@ -365,8 +442,7 @@ def test_a_minimal_response_reads_as_the_pre_gate_behaviour():
 def test_forces_16bit_over_every_combination(
     monkeypatch, latest_tier, installable, custom_code, expected
 ):
-    # The preview draws its VRAM claim from this field, so a wrong cell is a wrong
-    # number in front of the user. Exhaustive rather than sampled.
+    # The preview's VRAM figure reads this field, so every combination is tested exhaustively.
     upgrade = None
     if installable or custom_code:
         upgrade = {
@@ -422,3 +498,53 @@ def test_the_route_is_behind_authentication():
         "current_subject"
     ]
     assert subject.default is not inspect.Parameter.empty
+
+
+def _validate_body():
+    src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
+    return src.split("async def validate_model", 1)[1].split("\nasync def ", 1)[0]
+
+
+def test_chat_validate_narrows_the_fallback_before_its_16bit_flip():
+    body = _validate_body()
+    call = body.index("_custom_code_can_stand_in(")
+    assert "security_targets" in body[call : call + 200]
+    assert body.index("_requires_trust_remote_code_for_model(_t") < call
+    assert call < body.index("Mirror /load's latest-sidecar 16-bit flip")
+    assert "custom_code_fallback = await _custom_code_can_stand_in(" in body
+    assert "requires_trust_remote_code = await _custom_code_can_stand_in(" not in body
+    flip = body.split("Mirror /load's latest-sidecar 16-bit flip", 1)[1]
+    assert "not custom_code_fallback" in flip.split("_guard_chat_load_against_training", 1)[0]
+    assert "requires_trust_remote_code = requires_trust_remote_code," in body
+    assert "custom_code_fallback = custom_code_fallback" in body
+
+
+def _stand_in(
+    monkeypatch,
+    configs,
+    requires = True,
+    upgrade = UPGRADE,
+    targets = (MODEL,),
+):
+    inf_mod = _route()
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(
+        inf_mod, "_hf_offline_if_unreachable", lambda: __import__("contextlib").nullcontext()
+    )
+    monkeypatch.setattr(tv, "_load_config_json", lambda target, *a, **kw: configs.get(target))
+    from models.inference import TransformersUpgradeInfo
+
+    info = TransformersUpgradeInfo(**upgrade) if upgrade else None
+    return asyncio.run(inf_mod._custom_code_can_stand_in(requires, info, list(targets), None))
+
+
+def test_chat_validate_tokenizer_only_auto_map_is_no_fallback(monkeypatch):
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "muse_glimmer"}}) is False
+
+
+def test_chat_validate_keeps_a_real_custom_config(monkeypatch):
+    config = {"model_type": "muse_glimmer", "auto_map": {"AutoConfig": "configuration_muse.C"}}
+    assert _stand_in(monkeypatch, {MODEL: config}) is True
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, upgrade = None) is True
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, requires = False) is False

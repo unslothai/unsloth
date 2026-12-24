@@ -9,18 +9,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import logging
 import copy
 
-from .loader import FastModel, DISABLE_SDPA_MODEL_NAMES
+from .loader import (
+    FastModel,
+    DISABLE_SDPA_MODEL_NAMES,
+    _refuse_network_share_raw_adapter_base,
+)
 from .loader_utils import (
     DEFAULT_DEVICE_MAP,
     _PLANNED_DEVICE_MAPS,
+    _tokenizer_revision,
+    _tokenizer_wants_local_only,
     is_distributed,
     requested_device_map,
     unmarked_device_map,
 )
 from ..device_type import DEVICE_TYPE, xpu_keeps_explicit_bf16
+from ..tokenizers_compat import has_rust_backend
 from ._utils import (
     config_return_dict,
     is_bfloat16_supported,
@@ -29,11 +37,16 @@ from ._utils import (
     maybe_prefetch_hf_snapshot,
     _mark_full_finetuning,
     check_mixed_gpu_placement,
+    _trainer_amp_bf16,
+    _trainer_replicas,
+    _gpu_lacks_bf16,
 )
 import inspect
 import json
 import os
 import posixpath
+import importlib.abc
+import sys
 import threading
 import types
 from huggingface_hub import hf_hub_download
@@ -49,8 +62,7 @@ import re
 from transformers import AutoModel, AutoConfig
 import tempfile
 from huggingface_hub import HfApi, get_token
-# Deferred: a module-scope bind from `unsloth.save` closes an import cycle
-# (tests/test_cold_import_order.py).
+# Deferred import to avoid an import cycle with unsloth.save (tests/test_cold_import_order.py).
 
 
 def unsloth_save_pretrained_torchao(*args, **kwargs):
@@ -104,6 +116,11 @@ def fsdp2_st_usage_snippet(model):
         print(f"Unsloth: FSDP2 save: model card usage snippet not computed ({exc}).")
     finally:
         model.__dict__.pop("to", None)
+        # Through train(), not only the flag: Int4PackedLinear syncs its quant_state there and
+        # PreTrainedModel re-kernelizes under use_kernels. modules() is parent-first, so the children's
+        # own calls undo each recursion; the flags then cover a child shared by two parents.
+        for module, training in modes:
+            module.train(training)
         for module, training in modes:
             module.training = training
     card.__dict__["run_usage_snippet"] = lambda *args, **kwargs: None
@@ -121,6 +138,95 @@ def _save_creates_model_card(save, model, args, kwargs):
     return bound.arguments.get("create_model_card", True) is not False
 
 
+# A model's own sentence_bert_config.json feeds model_args / config_args / tokenizer_args into
+# from_pretrained. These keys run code from the repo (an unrestricted torch.load of its pickle, a Hub
+# kernel import) or reach outside it, so the repo may not set them; the caller's kwargs still can.
+_ST_CONFIG_REFUSED_ARGS = frozenset(
+    {
+        "weights_only",
+        "allow_all_kernels",
+        "use_kernels",
+        "kernel_config",
+        "offload_folder",
+        "code_revision",
+    }
+)
+_ST_PLAIN_ATTN = re.compile(r"[A-Za-z0-9_|]+")
+
+
+def _st_config_path_escapes(value):
+    if not isinstance(value, str):
+        return False
+    norm = value.replace("\\", "/")
+    return (
+        norm.startswith("/") or re.match(r"[A-Za-z]:", norm) is not None or ".." in norm.split("/")
+    )
+
+
+def _scrub_st_config_load_args(config):
+    if not isinstance(config, dict):
+        return config
+    dropped = []
+    for section in ("model_args", "config_args", "tokenizer_args"):
+        args = config.get(section)
+        if not isinstance(args, dict):
+            continue
+        for key in list(args):
+            value = args[key]
+            if (
+                key in _ST_CONFIG_REFUSED_ARGS
+                or (key == "use_safetensors" and value is not True)
+                or (
+                    key in ("attn_implementation", "_attn_implementation")
+                    and not (isinstance(value, str) and _ST_PLAIN_ATTN.fullmatch(value))
+                )
+            ):
+                args.pop(key)
+                dropped.append(f"{section}.{key}")
+    if _st_config_path_escapes(config.get("tokenizer_name_or_path")):
+        config.pop("tokenizer_name_or_path")
+        dropped.append("tokenizer_name_or_path")
+    if dropped:
+        logging.getLogger(__name__).warning(
+            "Unsloth: ignoring loader arguments set by the model's own sentence-transformers config: %s",
+            ", ".join(dropped),
+        )
+    return config
+
+
+def _install_st_config_load_args_guard():
+    """Idempotent: wrap sentence-transformers' Transformer / MLMTransformer load_config so the arguments
+    a repo sets for itself are scrubbed (also when nested in a Router or a nested SentenceTransformer)."""
+    targets = []
+    for module_name, class_name in (
+        ("sentence_transformers.models", "Transformer"),
+        ("sentence_transformers.sparse_encoder.models", "MLMTransformer"),
+    ):
+        try:
+            targets.append(getattr(importlib.import_module(module_name), class_name))
+        except Exception:
+            continue
+    for cls in targets:
+        original = vars(cls).get("load_config")
+        if not isinstance(original, classmethod):
+            continue
+        func = original.__func__
+        if getattr(func, "_unsloth_scrubs_load_args", False):
+            continue
+
+        def load_config(
+            klass,
+            *args,
+            _original = func,
+            **kwargs,
+        ):
+            return _scrub_st_config_load_args(_original(klass, *args, **kwargs))
+
+        load_config._unsloth_scrubs_load_args = True
+        load_config.__wrapped__ = func
+        cls.load_config = classmethod(load_config)
+
+
 def _install_fsdp2_collective_st_save(SentenceTransformer):
     """Under native FSDP2 (UNSLOTH_FSDP2=1) the encoder's weights are DTensor shards, and ST's `save`
     (behind `save_pretrained` and the Trainer's `_save`) reads them directly, on every rank, into the
@@ -132,8 +238,7 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
         return
 
     def plainly_named(self, args, kwargs):
-        # The model card prints the architecture: name the modules as one process would, not
-        # FSDP2's FSDP<Name> subclasses.
+        # Card prints class names: use the plain ones, not FSDP2's FSDP<Name> subclasses.
         renamed = []
         for module in self.modules():
             cls = type(module)
@@ -154,8 +259,7 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
         if not fsdp2_units(self):
             return original(self, *args, **kwargs)
         if fsdp2_gather_active():
-            # The writer inside a gather already made (Trainer.save_model under native FSDP2, which
-            # also ran fsdp2_st_usage_snippet on every rank).
+            # Gather already made the writer; Trainer.save_model ran the snippet on each rank.
             return plainly_named(self, args, kwargs)
         # No card: skip the snippet's unshard + forward.
         snippet = (
@@ -163,8 +267,7 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
             if _save_creates_model_card(original, self, args, kwargs)
             else contextlib.nullcontext()
         )
-        # Every parameter, not just the trainable ones: ST writes its other modules (Dense, ...) too,
-        # and embedding models are small.
+        # All parameters, not only trainable ones: ST writes its other modules (Dense) too.
         with snippet, fsdp2_gathered(self) as writer:
             if writer is False:
                 return None
@@ -174,6 +277,58 @@ def _install_fsdp2_collective_st_save(SentenceTransformer):
     SentenceTransformer.save = save
 
 
+def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs):
+    """The padding side the tokenizer was saved with; its own source is tried before `model_name`, which can differ."""
+    from transformers.models.auto.tokenization_auto import get_tokenizer_config
+
+    # FastModel's offline window has closed; a cache-only load must not reach the Hub.
+    hub_kwargs["local_files_only"] = _tokenizer_wants_local_only(text_tokenizer)
+    # The ref FastModel loaded this tokenizer at (unstamped = default branch), not the weights' revision.
+    loaded = {**hub_kwargs, "revision": _tokenizer_revision(text_tokenizer)}
+    sources = []
+    source = getattr(text_tokenizer, "name_or_path", None)
+    if isinstance(source, (str, os.PathLike)) and str(source) and str(source) != str(model_name):
+        sources.append((str(source), "", loaded))
+        sources.append((model_name, subfolder, hub_kwargs))
+    else:
+        sources.append((model_name, subfolder, loaded))
+    default = getattr(type(text_tokenizer), "padding_side", None)
+    for name, folder, kwargs in sources:
+        try:
+            config = get_tokenizer_config(name, subfolder = folder, **kwargs)
+            side = config.get("padding_side")
+            if side is None and has_rust_backend(text_tokenizer):
+                side = _tokenizer_json_padding_side(name, folder, **kwargs)
+        except Exception as exception:
+            logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
+            continue
+        if side in ("left", "right"):
+            return side
+        if config or side == "":
+            # The tokenizer's own files set no side: like stock, its default applies, not the weights'.
+            return default
+    return default
+
+
+def _tokenizer_json_padding_side(name, subfolder, **hub_kwargs):
+    from transformers.utils import cached_file
+
+    path = cached_file(
+        name,
+        "tokenizer.json",
+        subfolder = subfolder,
+        _raise_exceptions_for_missing_entries = False,
+        _raise_exceptions_for_connection_errors = False,
+        **hub_kwargs,
+    )
+    if path is None:
+        return None
+    with open(path, encoding = "utf-8") as file:
+        padding = json.load(file).get("padding")
+    # "" = the file exists but serializes no direction.
+    return str(padding.get("direction") or "").lower() if isinstance(padding, dict) else ""
+
+
 def _ensure_sentence_attention_masks(model):
     """Match Gemma3's advertised backend to its patched SDPA implementation."""
     config = getattr(model, "config", None)
@@ -181,8 +336,7 @@ def _ensure_sentence_attention_masks(model):
         getattr(config, "_attn_implementation", "")
     ):
         return False
-    # Zoo's Gemma3 attention keeps FP32 Q/K but needs SDPA masks; with Flash, Transformers omits
-    # them and ST's flattened rows lose their sequence boundaries.
+    # Gemma3 keeps FP32 Q/K, needs SDPA masks; Flash omits them, so flattened rows lose bounds.
     patched = any(
         getattr(module.forward, "__module__", "").startswith("unsloth_zoo.temporary_patches.gemma")
         for module in model.modules()
@@ -231,7 +385,9 @@ def _maybe_upcast_force_float32_inference(st_model):
     if inner is None or not _is_force_float32_config(getattr(inner, "config", None)):
         return False
     params = list(st_model.parameters())
-    SUPPORTS_BFLOAT16 = is_bfloat16_supported()
+    SUPPORTS_BFLOAT16 = is_bfloat16_supported() and not any(
+        _gpu_lacks_bf16(p.device) for p in params
+    )
     if SUPPORTS_BFLOAT16:
         if any(p.dtype == torch.float16 for p in params):
             print(f"Unsloth: {inner.config.model_type} does not support float16. Using bfloat16.")
@@ -418,6 +574,260 @@ def _save_pretrained_torchao(
         pass
 
 
+def _reads_config_as_complete_model():
+    return Version(transformers.__version__) >= Version("5.4.0")
+
+
+def _is_adapter_only_folder(folder):
+    try:
+        files = os.listdir(folder)
+    except (OSError, TypeError, ValueError):
+        return False
+    return "adapter_config.json" in files and not any(
+        name.startswith(("model", "pytorch_model"))
+        and name.endswith((".safetensors", ".bin", ".index.json"))
+        for name in files
+    )
+
+
+def _adapter_base(config_file):
+    with open(config_file, "r", encoding = "utf-8") as f:
+        return json.load(f).get("base_model_name_or_path")
+
+
+def _adapter_repo_base(model_name, **hub_kwargs):
+    from transformers.utils import find_adapter_config_file
+
+    if os.path.isdir(model_name) and not _is_adapter_only_folder(model_name):
+        return None
+    _refuse_network_share_raw_adapter_base(model_name, **hub_kwargs)
+    config_file = find_adapter_config_file(model_name, **hub_kwargs)
+    return _adapter_base(config_file) if config_file else None
+
+
+# Overlapping loads would restore each other's patch and leave it installed.
+_ADAPTER_LOADER_LOCK = threading.RLock()
+
+
+@contextlib.contextmanager
+def _adapter_base_loader(
+    model_name,
+    trainable = False,
+    **hub_kwargs,
+):
+    from peft import PeftModel
+    from transformers.utils import find_adapter_config_file
+    with _ADAPTER_LOADER_LOCK:
+        original, left_out = AutoModel.from_pretrained, []
+        # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
+        drops_adapter = Version("5.0.0") <= Version(transformers.__version__) < Version("5.6.0")
+
+        owner = threading.get_ident()
+
+        def ours(name):
+            return name == model_name and threading.get_ident() == owner
+
+        def load(name, *args, **kwargs):
+            config_file = None
+            if ours(name):
+                if os.path.isdir(name):
+                    reads_folder = _reads_config_as_complete_model() and os.path.isfile(
+                        os.path.join(name, "config.json")
+                    )
+                    wanted = _is_adapter_only_folder(name) and (
+                        trainable or drops_adapter or reads_folder
+                    )
+                else:
+                    wanted = trainable or drops_adapter
+                config_file = find_adapter_config_file(name, **hub_kwargs) if wanted else None
+            base = _adapter_base(config_file) if config_file else None
+            if not base:
+                return original(name, *args, **kwargs)
+            kwargs.pop("revision", None)
+            model = original(base, *args, **kwargs)
+            if trainable:
+                left_out.append(name)
+            else:
+                # Injects in place; the encoder stays unwrapped, as AutoModel leaves it.
+                PeftModel.from_pretrained(model, name, autocast_adapter_dtype = False, **hub_kwargs)
+                model._hf_peft_config_loaded = True
+            return model
+
+        original_config = AutoConfig.from_pretrained
+
+        def load_config(name, *args, **kwargs):
+            try:
+                return original_config(name, *args, **kwargs)
+            except Exception:
+                base = _adapter_repo_base(name, **hub_kwargs) if ours(name) else None
+                if not base:
+                    raise
+                kwargs.pop("revision", None)
+                return original_config(base, *args, **kwargs)
+
+        AutoModel.from_pretrained, AutoConfig.from_pretrained = load, load_config
+        try:
+            yield left_out
+        finally:
+            AutoModel.from_pretrained, AutoConfig.from_pretrained = original, original_config
+
+
+def _set_encoder(transformer_module, model):
+    # sentence-transformers >= 5.4: auto_model is a read-only property over self.model.
+    if isinstance(getattr(type(transformer_module), "auto_model", None), property):
+        transformer_module.model = model
+    else:
+        transformer_module.auto_model = model
+
+
+def _apply_lean_lora(peft_model):
+    if os.environ.get("UNSLOTH_ST_LEAN_LORA", "1") != "0":
+        from ._lean_lora import apply_lean_lora
+        apply_lean_lora(peft_model)
+
+
+def _prepare_encoder_lora(peft_model):
+    from ._utils import _mark_unsloth_disable_data_parallel
+    from .llama import _unfreeze_modules_to_save
+
+    _apply_lean_lora(peft_model)
+    # float16 modules_to_save copies must train in float32 or GradScaler refuses to unscale them (#1200).
+    _unfreeze_modules_to_save(peft_model)
+    _mark_unsloth_disable_data_parallel(peft_model)
+
+
+def _attach_adapter(st_model, model_name, **hub_kwargs):
+    from peft import PeftModel
+
+    peft_model = PeftModel.from_pretrained(
+        st_model[0].auto_model, model_name, is_trainable = True, **hub_kwargs
+    )
+    _prepare_encoder_lora(peft_model)
+    _set_encoder(st_model[0], peft_model)
+
+
+def _bare_encoder(transformer_module):
+    from peft import PeftModel
+
+    encoder = getattr(transformer_module.auto_model, "_orig_mod", transformer_module.auto_model)
+    if isinstance(encoder, PeftModel):
+        encoder = encoder.unload()
+        encoder.__dict__.pop("peft_config", None)
+        _set_encoder(transformer_module, encoder)
+    return encoder
+
+
+def _lora_scaling(peft_model, adapter_name):
+    scaling = {n: getattr(m, "scaling", None) for n, m in peft_model.named_modules()}
+    return {
+        n: v[adapter_name] for n, v in scaling.items() if isinstance(v, dict) and adapter_name in v
+    }
+
+
+def _continue_from_adapter(get_peft_model):
+    signature = inspect.signature(get_peft_model)
+
+    @functools.wraps(get_peft_model)
+    def wrapper(*args, **kwargs):
+        from peft import PeftModel, get_peft_model_state_dict, set_peft_model_state_dict
+        from sentence_transformers import SentenceTransformer
+
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        wanted = bound.arguments
+        model = wanted["model"]
+        encoder = model[0].auto_model if isinstance(model, SentenceTransformer) else None
+        encoder = getattr(encoder, "_orig_mod", encoder)
+        if not isinstance(encoder, PeftModel):
+            return get_peft_model(*args, **kwargs)
+
+        name = encoder.active_adapter
+        if len(encoder.peft_config) != 1:
+            _refuse_other_lora(f"it holds several adapters, {list(encoder.peft_config)}")
+        config = copy.deepcopy(encoder.peft_config[name])
+        for key in ("r", "lora_alpha", "lora_dropout", "bias", "use_rslora", "use_dora"):
+            if (getattr(config, key, None) or None) != (wanted[key] or None):
+                _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
+        state = get_peft_model_state_dict(encoder, adapter_name = name)
+        state = {k: v.detach().clone() for k, v in state.items()}
+        scaling = _lora_scaling(encoder, name)
+        if any(getattr(m, "merged", False) is True for m in encoder.modules()):
+            encoder.unmerge_adapter()
+        # The other initializers would rewrite the base again; saves still need the original one and its factors.
+        initializer = config.init_lora_weights
+        initial = {
+            n: m._unsloth_initial_lora
+            for n, m in encoder.named_modules()
+            if hasattr(m, "_unsloth_initial_lora")
+        }
+        converts_on_save = getattr(encoder, "_unsloth_residual_save", False)
+
+        def restore(peft_model):
+            adapter_name = peft_model.active_adapter
+            set_peft_model_state_dict(peft_model, state, adapter_name = adapter_name)
+            peft_model.peft_config[adapter_name].init_lora_weights = initializer
+            for n, factors in initial.items():
+                peft_model.get_submodule(n)._unsloth_initial_lora = factors
+            if converts_on_save and not getattr(peft_model, "_unsloth_residual_save", False):
+                from ._utils import save_lora_relative_to_original_base
+                save_lora_relative_to_original_base(peft_model)
+
+        wanted["init_lora_weights"] = config.init_lora_weights = True
+        _bare_encoder(model[0])
+        try:
+            result = get_peft_model(*bound.args, **bound.kwargs)
+            fresh = get_peft_model_state_dict(model[0].auto_model)
+            if {k: v.shape for k, v in fresh.items()} != {k: v.shape for k, v in state.items()}:
+                _refuse_other_lora(
+                    f"other modules are targeted, for example {sorted(set(fresh) ^ set(state))[:2]}"
+                )
+            if _lora_scaling(model[0].auto_model, model[0].auto_model.active_adapter) != scaling:
+                _refuse_other_lora("alpha_pattern scales some modules differently")
+            restore(model[0].auto_model)
+        except BaseException:
+            # Inject into the old wrapper: a new one lacks the save methods the loader put on it.
+            encoder.peft_config[name] = config
+            encoder.base_model.inject_adapter(_bare_encoder(model[0]), name)
+            restore(encoder)
+            if getattr(model, "_unsloth_fast_encoder", False):
+                _prepare_encoder_lora(encoder)
+            _set_encoder(model[0], encoder)
+            raise
+        print("Unsloth: Already have LoRA adapters! Training continues from them.")
+        return result
+
+    return wrapper
+
+
+def _refuse_other_lora(reason):
+    raise TypeError(
+        f"Unsloth: Your model already has LoRA adapters. Your new parameters are different: {reason}. "
+        "Load the base model for new adapters."
+    )
+
+
+def _folder_file_stamps(folder):
+    stamps = {}
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            path = os.path.join(root, name)
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            rel = os.path.relpath(path, folder).replace(os.sep, "/")
+            stamps[rel] = (st.st_mtime_ns, st.st_size)
+    return stamps
+
+
+def _files_written_since(folder, before):
+    """Glob-escape paths: upload_folder allow_patterns are globs."""
+    import glob
+
+    after = _folder_file_stamps(folder)
+    return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
+
+
 def _save_pretrained_gguf(
     self,
     save_directory,
@@ -433,12 +843,20 @@ def _save_pretrained_gguf(
     **kwargs,
 ):
     """Saves the SentenceTransformer model to GGUF format by saving the inner transformer model, converting it, and placing the resulting GGUF files in the save directory."""
+    # save_directory is also the repo id: snapshot so earlier exports stay out of the push.
+    before_export = _folder_file_stamps(save_directory) if push_to_hub else None
     self.save_pretrained(save_directory)
 
     # Extract the inner transformer model; PEFT merge is handled by the gguf saver.
     inner_model = self[0].auto_model
     if hasattr(inner_model, "_orig_mod"):
         inner_model = inner_model._orig_mod
+    # The GGUF saver reads the load's remote-code consent off the model it converts.
+    if getattr(self, "_unsloth_trust_remote_code", False) is True:
+        try:
+            inner_model._unsloth_trust_remote_code = True
+        except Exception:
+            pass
 
     transformer_path = "0_Transformer"
     modules_path = os.path.join(save_directory, "modules.json")
@@ -527,10 +945,20 @@ def _save_pretrained_gguf(
         print(f"Unsloth: Uploading to {repo_id}...")
         try:
             api.create_repo(repo_id = repo_id, exist_ok = True, private = kwargs.get("private", False))
+        except Exception as e:
+            print(f"Unsloth: Upload failed: {e}")
+            return result
+        from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
+
+        # Outside the try below: a refusal must stop the upload, not print as a failed one.
+        _refuse_private_push_to_public_repo(repo_id, kwargs.get("private", False), api = api)
+        try:
             api.upload_folder(
                 folder_path = save_directory,
                 repo_id = repo_id,
                 commit_message = "Upload GGUF and SentenceTransformer model",
+                allow_patterns = _files_written_since(save_directory, before_export),
+                ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
             )
             print(f"Unsloth: Uploaded to https://huggingface.co/{repo_id}")
         except Exception as e:
@@ -589,7 +1017,7 @@ def _push_to_hub_gguf(
             * "q5_0"    : Higher accuracy, higher resource usage and slower inference.
             * "q5_1"    : Even higher accuracy, resource usage and slower inference.
             * "q5_k_s"  : Uses Q5_K for all tensors
-            * "q6_k"    : Uses Q8_K for all tensors
+            * "q6_k"    : Uses Q6_K for all tensors
         first_conversion (str, optional): The initial conversion format before quantization.
         token (str, optional): Hugging Face token. Uses cached token if not provided.
         private (bool, optional): Whether the repo should be private.
@@ -631,6 +1059,13 @@ def _push_to_hub_gguf(
         )
     except Exception as e:
         print(f"Unsloth Warning: Could not create repo: {e}")
+    from ..save import (
+        _hub_model_card_with,
+        _keep_hub_model_card,
+        _refuse_private_push_to_public_repo,
+    )
+
+    _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
 
     with tempfile.TemporaryDirectory(prefix = "unsloth_st_gguf_") as temp_dir:
         print(f"Unsloth: Converting SentenceTransformer to GGUF format...")
@@ -697,14 +1132,17 @@ def _push_to_hub_gguf(
             )
 
         gguf_basenames = [os.path.basename(f) for f in gguf_files if os.path.exists(f)]
+        if isinstance(tags, str):
+            tags = [tags]
+        card_tags = ["gguf", "llama.cpp", "llama-cpp", "unsloth", "sentence-transformers"]
+        if is_vlm:
+            card_tags.append("vision-language-model")
+        tags_yaml = "".join(
+            f"- {json.dumps(t)}\n" for t in dict.fromkeys(card_tags + list(tags or []))
+        )
         readme_content = f"""---
 tags:
-- gguf
-- llama.cpp
-- unsloth
-- sentence-transformers
-{"- vision-language-model" if is_vlm else ""}
----
+{tags_yaml}---
 
 # {model_name} - GGUF
 
@@ -730,32 +1168,18 @@ This sentence-transformers model was finetuned and converted to GGUF format usin
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
-        readme_path = os.path.join(temp_dir, "README.md")
-        with open(readme_path, "w", encoding = "utf-8") as f:
-            f.write(readme_content)
-
-        api.upload_file(
-            path_or_fileobj = readme_path,
-            path_in_repo = "README.md",
-            repo_id = full_repo_id,
-            repo_type = "model",
-            commit_message = "Add README",
-            create_pr = create_pr,
-            revision = revision,
-        )
-
-    all_tags = ["gguf", "llama-cpp", "unsloth", "sentence-transformers"]
-    if is_vlm:
-        all_tags.append("vision-language-model")
-    if tags is not None:
-        if isinstance(tags, (list, tuple)):
-            all_tags.extend(tags)
-        else:
-            all_tags.append(tags)
-    try:
-        api.add_tags(repo_id = full_repo_id, tags = all_tags, repo_type = "model")
-    except:
-        pass
+        if _keep_hub_model_card(api, full_repo_id, revision):
+            readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, None)
+        if readme_content is not None:
+            api.upload_file(
+                path_or_fileobj = readme_content.encode("utf-8"),
+                path_in_repo = "README.md",
+                repo_id = full_repo_id,
+                repo_type = "model",
+                commit_message = "Add README",
+                create_pr = create_pr,
+                revision = revision,
+            )
 
     print(f"Unsloth: Successfully uploaded GGUF to https://huggingface.co/{full_repo_id}")
     return full_repo_id
@@ -764,8 +1188,10 @@ This sentence-transformers model was finetuned and converted to GGUF format usin
 class FastSentenceTransformer(FastModel):
     @staticmethod
     def _save_base_config_for_processor_resume(config, output_path):
-        """sentence-transformers >= 5.4 reloads Transformer modules via AutoProcessor, which falls back to AutoConfig for tokenizer-only roots, so PEFT adapter checkpoints still need base config.json next to adapter_config.json."""
+        """Pre-5.4 Transformers needs base config.json beside adapter_config.json for AutoProcessor."""
         if config is None or not getattr(config, "model_type", None):
+            return
+        if _reads_config_as_complete_model() and _is_adapter_only_folder(output_path):
             return
         if hasattr(config, "save_pretrained"):
             config.save_pretrained(output_path)
@@ -1162,28 +1588,6 @@ class FastSentenceTransformer(FastModel):
         modeling_distilbert.DistilBertModel.forward = forward
 
     @staticmethod
-    def _add_unsloth_tags(
-        repo_id,
-        token,
-        tags = None,
-    ):
-        """Add Unsloth + sentence-transformers tags to the HF Hub repo."""
-        from huggingface_hub import HfApi
-
-        api = HfApi(token = token)
-        if tags is None:
-            tags = []
-        tags.extend(["unsloth", "sentence-transformers"])
-        try:
-            api.add_tags(
-                repo_id = repo_id,
-                tags = tags,
-                repo_type = "model",
-            )
-        except:
-            pass
-
-    @staticmethod
     def _add_unsloth_branding(save_directory):
         """Add Unsloth branding to the sentence-transformers-generated README.md."""
         readme_path = os.path.join(save_directory, "README.md")
@@ -1382,6 +1786,20 @@ class FastSentenceTransformer(FastModel):
             transformer_module.tokenizer = tokenizer
         transformer_module.do_lower_case = getattr(tokenizer, "do_lower_case", False)
 
+        # FastModel left-pads for generation; CLS pooling and absolute positions need the checkpoint's side.
+        text_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+        padding_side = _checkpoint_padding_side(
+            text_tokenizer,
+            model_name,
+            module_subfolder,
+            cache_dir = cache_dir,
+            token = token,
+            revision = revision,
+        )
+        if padding_side in ("left", "right"):
+            text_tokenizer.padding_side = padding_side
+            text_tokenizer._unsloth_keep_padding_side = True
+
         # sentence-transformers only passes along known keys to model.forward.
         preinit_model_forward_params = getattr(transformer_module, "model_forward_params", set())
         model_forward_params = list(inspect.signature(model.forward).parameters)
@@ -1486,8 +1904,7 @@ class FastSentenceTransformer(FastModel):
 
     @staticmethod
     def _import_sentence_transformers_class(class_ref, model_name):
-        """The prefix pins the import to the installed package, but not to a module class: the
-        same syntax names any attribute, and _load_modules then calls .load() on it."""
+        """Prefix pins the package, not the class: any attribute gets .load() called on it."""
         from sentence_transformers.util import import_from_string
 
         if not class_ref.split(".")[-1] or not all(
@@ -1513,8 +1930,7 @@ class FastSentenceTransformer(FastModel):
             )
         return resolved
 
-    # A whole model is not a module: its load() opens a modules.json of its own, which
-    # nothing here has read, and below 6.0 imports what that names from the folder.
+    # Whole models: their modules.json is unread here; below 6.0 load() imports what it names.
     _WHOLE_MODEL_CLASS_NAMES = frozenset(
         {"SentenceTransformer", "CrossEncoder", "SparseEncoder", "BaseModel"}
     )
@@ -1539,10 +1955,22 @@ class FastSentenceTransformer(FastModel):
     _MAX_SUB_MODULE_DEPTH = 8
 
     @staticmethod
+    def _folder_escapes_model(folder):
+        """Rooted, drive, UNC, or above-model folders escape the model once normalized."""
+        if not isinstance(folder, str):
+            return False
+        normalized = posixpath.normpath(folder.replace("\\", "/"))
+        return (
+            os.path.isabs(folder)
+            or folder.startswith(("/", "\\"))
+            or folder[1:2] == ":"
+            or normalized == ".."
+            or normalized.startswith("../")
+        )
+
+    @staticmethod
     def _is_transformer_module_ref(class_ref):
-        """Name ST's Transformer without importing anything, since importing to compare is the same
-        execution the gate refuses. Any other spelling (or a subclass) is caught by `issubclass` in
-        _load_modules, after gating; refusals all live in _resolve_module_class."""
+        """Matches by name: importing would run refused code; issubclass checks the rest."""
         if not isinstance(class_ref, str):
             return False
 
@@ -1678,9 +2106,18 @@ class FastSentenceTransformer(FastModel):
                 # their own.
                 FastSentenceTransformer._require_word_tokenizer(value, class_ref, model_name)
 
-        # Router.load runs the same unchecked loaders one folder down for each route, so
-        # each route is checked the way this module was, where the loader will read it.
+        # Router.load runs unchecked loaders per route; each route is checked where it is read.
+        try:
+            is_local = os.path.isdir(model_name)
+        except (OSError, TypeError, ValueError):
+            is_local = False
         for route, value in routes:
+            # A Hub repo's UNC / rooted route would reach a host the repo chose (SMB, NTLM on Windows).
+            if not is_local and FastSentenceTransformer._folder_escapes_model(route):
+                raise ValueError(
+                    f"Unsloth: {model_name} names the {class_ref} route folder {route!r}, which is "
+                    f"outside the model. Module folders must stay inside the model folder."
+                )
             if depth >= FastSentenceTransformer._MAX_SUB_MODULE_DEPTH:
                 raise ValueError(
                     f"Unsloth: The model {model_name} nests its {class_ref} modules more than "
@@ -1822,8 +2259,7 @@ class FastSentenceTransformer(FastModel):
             except Exception:
                 return None
 
-        # Not consulted before the download: a cached absence is keyed to a possibly stale branch ref.
-        # Still used offline (LocalEntryNotFoundError below).
+        # Cached absence may be stale: not checked before download, still used when offline.
         try:
             downloaded = hf_hub_download(
                 model_name,
@@ -1843,8 +2279,7 @@ class FastSentenceTransformer(FastModel):
                     resolved["revision"] = FastSentenceTransformer._snapshot_revision(cached)
                 return cached
             if cached is not None:
-                # Unreachable with a cached absence: pin the load to the cached snapshot's commit, since the load
-                # itself may reach a newer branch.
+                # Unreachable with cached absence: pin the cached commit, not a newer branch.
                 snapshot_commit = ""
                 for probe in (
                     "config.json",
@@ -2012,17 +2447,7 @@ class FastSentenceTransformer(FastModel):
             if not isinstance(module_config, dict):
                 continue
             folder = module_config.get("path")
-            # modules/../1_Pooling stays inside: only a folder that normalizes above the model escapes.
-            normalized = (
-                posixpath.normpath(folder.replace("\\", "/")) if isinstance(folder, str) else ""
-            )
-            if isinstance(folder, str) and (
-                os.path.isabs(folder)
-                or folder.startswith(("/", "\\"))
-                or folder[1:2] == ":"
-                or normalized == ".."
-                or normalized.startswith("../")
-            ):
+            if FastSentenceTransformer._folder_escapes_model(folder):
                 raise ValueError(
                     f"Unsloth: {model_name} names the module folder {folder!r}, which is "
                     f"outside the model. Module folders must stay inside the model folder."
@@ -2089,8 +2514,7 @@ class FastSentenceTransformer(FastModel):
         folder = module_config.get("path")
         if not isinstance(folder, str):
             return
-        # A rooted path is not a repository folder: Path(model, "/x") is "/x" to the
-        # loader, so that local folder is the one to check.
+        # A rooted path is a local folder (Path(model, "/x") is "/x"); check that folder.
         rooted = folder.startswith("/") or os.path.isabs(folder)
         # An empty path is the repository root, which sentence-transformers accepts and
         # loads the root config.json from. Skipping it left the whole check bypassable by
@@ -2172,8 +2596,7 @@ class FastSentenceTransformer(FastModel):
                     break
 
         def descend(route, sub_ref, sub_class, sub_depth):
-            # Router.load joins the route onto its own subfolder (Path(subfolder, route)),
-            # and fetches it from the same repository.
+            # Router.load joins routes onto the subfolder and fetches them from the same repo.
             sub_folder = (
                 route
                 if route.startswith("/") or os.path.isabs(route)
@@ -2279,6 +2702,10 @@ class FastSentenceTransformer(FastModel):
                                 revision = revision,
                             )
                         except Exception as e:
+                            # Hub repos hold no 2_Normalize folder, which sentence-transformers >= 6 reports as missing.
+                            if module_class is Normalize:
+                                modules[name] = Normalize()
+                                continue
                             print(f"Unsloth Warning: Could not download module {module_path}: {e}")
                             continue
 
@@ -2499,7 +2926,9 @@ class FastSentenceTransformer(FastModel):
         try:
             from sentence_transformers import SentenceTransformer
             from sentence_transformers.models import Transformer, Pooling, Normalize
+
             _install_fsdp2_collective_st_save(SentenceTransformer)
+            _install_st_config_load_args_guard()
         except ImportError:
             raise ImportError(
                 "Unsloth: To use `FastSentenceTransformer`, you must install `sentence-transformers`.\n"
@@ -2607,10 +3036,26 @@ class FastSentenceTransformer(FastModel):
             # pin the validated commit so a moving branch cannot change between checking and loading.
             if _validated:
                 st_kwargs["revision"] = _validated
-            st_model = SentenceTransformer(model_name, **st_kwargs)
-            check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
+            _adapter_kwargs = {
+                "token": token,
+                "revision": st_kwargs.get("revision"),
+                # hf_hub_download ignores SENTENCE_TRANSFORMERS_HOME; SentenceTransformer reads it.
+                "cache_dir": st_kwargs.get("cache_folder")
+                or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
+            }
+            _refuse_network_share_raw_adapter_base(model_name, **_adapter_kwargs)
+            with _adapter_base_loader(model_name, **_adapter_kwargs):
+                st_model = SentenceTransformer(model_name, **st_kwargs)
+                check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
             # unsupported GPUs emulate bfloat16 slowly; float16 can yield non-finite activations.
-            if (dtype is None and not SUPPORTS_BFLOAT16) or dtype == torch.float16:
+            # A model on a gfx10 card has no bf16 even when the current card does.
+            if (
+                dtype is None
+                and (
+                    not SUPPORTS_BFLOAT16
+                    or any(_gpu_lacks_bf16(p.device) for p in st_model.parameters())
+                )
+            ) or dtype == torch.float16:
                 _maybe_upcast_force_float32_inference(st_model)
             if _ensure_sentence_attention_masks(
                 getattr(st_model[0], "auto_model", None)
@@ -2644,7 +3089,11 @@ class FastSentenceTransformer(FastModel):
                 **config_kwargs,
             }
             try:
-                config = AutoConfig.from_pretrained(model_name, **_config_load_kwargs)
+                _hub_keys = ("token", "revision", "cache_dir", "local_files_only")
+                with _adapter_base_loader(
+                    model_name, **{k: _config_load_kwargs[k] for k in _hub_keys}
+                ):
+                    config = AutoConfig.from_pretrained(model_name, **_config_load_kwargs)
                 model_type = getattr(config, "model_type", "")
             except:
                 if config_kwargs:
@@ -2687,6 +3136,13 @@ class FastSentenceTransformer(FastModel):
                 disable_sdpa_model_names = DISABLE_SDPA_MODEL_NAMES,
                 **_remote_class_probe_kwargs,
             )
+            if (
+                encoder_attn_impl == "sdpa"
+                and model_type.lower() == "modernbert"
+                and Version(transformers.__version__).major < 5
+            ):
+                # transformers 4 ModernBERT self-selects FA2 and skips padding; forcing SDPA is slower.
+                encoder_attn_impl = None
             supports_sdpa = encoder_attn_impl == "sdpa"
             if encoder_attn_impl is not None:
                 model_kwargs["attn_implementation"] = encoder_attn_impl
@@ -2714,7 +3170,6 @@ class FastSentenceTransformer(FastModel):
                 model_kwargs["quantization_config"] = bnb_config
                 st_device = None
 
-            # Gradient checkpointing conflicts with torch.compile, so warn the user.
             _use_gc = use_gradient_checkpointing
             if _use_gc and _use_gc != False:
                 print("Unsloth Warning: Gradient checkpointing is incompatible with torch.compile.")
@@ -2736,19 +3191,29 @@ class FastSentenceTransformer(FastModel):
                 cache_dir = kwargs.get("cache_dir") or kwargs.get("cache_folder"),
                 revision = revision,
             )
-            # the delegated route has the same race and revision pin.
-            st_model = SentenceTransformer(
-                model_name,
-                device = st_device,
-                trust_remote_code = trust_remote_code,
-                token = token,
-                revision = _validated or revision,
-                model_kwargs = model_kwargs,
-                cache_folder = kwargs.get("cache_dir") or kwargs.get("cache_folder"),
-                **({"config_kwargs": config_kwargs} if config_kwargs else {}),
-            )
+            _adapter_kwargs = {
+                "token": token,
+                "revision": _validated or revision,
+                "cache_dir": kwargs.get("cache_dir")
+                or kwargs.get("cache_folder")
+                or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
+            }
+            _refuse_network_share_raw_adapter_base(model_name, **_adapter_kwargs)
+            with _adapter_base_loader(model_name, trainable = True, **_adapter_kwargs) as _adapter:
+                st_model = SentenceTransformer(
+                    model_name,
+                    device = st_device,
+                    trust_remote_code = trust_remote_code,
+                    token = token,
+                    revision = _validated or revision,
+                    model_kwargs = model_kwargs,
+                    cache_folder = kwargs.get("cache_dir") or kwargs.get("cache_folder"),
+                    **({"config_kwargs": config_kwargs} if config_kwargs else {}),
+                )
+                if _adapter:
+                    _attach_adapter(st_model, model_name, **_adapter_kwargs)
+                check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
 
-            check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
             st_model._unsloth_fast_encoder = True
             _apply_max_seq_length(st_model, max_seq_length)
             _mark_full_finetuning(st_model[0].auto_model, full_finetuning)
@@ -2816,13 +3281,18 @@ class FastSentenceTransformer(FastModel):
                     )
                 except:
                     pass
-                FastSentenceTransformer._add_unsloth_tags(repo_id, hub_token)
+                from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
+
+                _refuse_private_push_to_public_repo(repo_id, push_kwargs.get("private"), api = api)
                 with tempfile.TemporaryDirectory() as temp_dir:
                     self.save_pretrained_merged(temp_dir, **push_kwargs)
                     api.upload_folder(
                         folder_path = temp_dir,
                         repo_id = repo_id,
                         commit_message = push_kwargs.get("commit_message", "Upload model"),
+                        ignore_patterns = (
+                            ["README.md"] if _keep_hub_model_card(api, repo_id) else None
+                        ),
                     )
                 print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
 
@@ -2999,8 +3469,7 @@ class FastSentenceTransformer(FastModel):
                     f"so Unsloth falls back to merge_and_unload, which can only "
                     f"produce 'merged_16bit'."
                 )
-            # Imported here: a module-scope bind out of unsloth.save closes an import cycle
-            # (tests/test_cold_import_order.py).
+            # Imported here to avoid an import cycle (tests/test_cold_import_order.py).
             from ..save import _is_adapter_save_method
 
             if _is_adapter_save_method(save_method):
@@ -3090,8 +3559,9 @@ class FastSentenceTransformer(FastModel):
                 )
             except:
                 pass
+            from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
-            FastSentenceTransformer._add_unsloth_tags(repo_id, token)
+            _refuse_private_push_to_public_repo(repo_id, private, api = api)
 
             with tempfile.TemporaryDirectory() as temp_dir:
                 self.save_pretrained_merged(temp_dir, **kwargs)
@@ -3099,15 +3569,21 @@ class FastSentenceTransformer(FastModel):
                     folder_path = temp_dir,
                     repo_id = repo_id,
                     commit_message = commit_message,
+                    ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
                 )
             print(f"Unsloth: Successfully pushed merged model to https://huggingface.co/{repo_id}")
 
         st_model.push_to_hub_merged = types.MethodType(_push_to_hub_merged, st_model)
         st_model._unsloth_trust_remote_code = trust_remote_code
+        from ._sentence_transformer_unpadding import enable_sentence_transformer_decoder_packing
+
+        enable_sentence_transformer_decoder_packing(st_model)
         FastSentenceTransformer._enable_unpadding(st_model, use_unpadding)
         return st_model
 
     @staticmethod
+    @seed_default_lora_init
+    @_continue_from_adapter
     def get_peft_model(
         model,
         r = 16,
@@ -3123,7 +3599,8 @@ class FastSentenceTransformer(FastModel):
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = False,  # Changed default: conflicts with torch.compile
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,
         use_rslora = False,
         use_dora = False,
@@ -3147,6 +3624,10 @@ class FastSentenceTransformer(FastModel):
             if is_fast_encoder:
                 transformer_module = model[0]
                 inner_model = transformer_module.auto_model
+
+                from ._utils import reject_alora
+
+                reject_alora(inner_model, kwargs.get("alora_invocation_tokens"))
 
                 is_quantized = (
                     getattr(inner_model, "is_quantized", False)
@@ -3216,12 +3697,11 @@ class FastSentenceTransformer(FastModel):
                                     f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                                 )
 
-                # Seed the adapter init like FastModel.get_peft_model: random_state was ignored on this
-                # path, so the LoRA matrices depended on whatever ran before, and every torchrun rank
-                # drew its own.
-                from transformers import set_seed as transformers_set_seed
-
-                transformers_set_seed(random_state)
+                # Seed like FastModel.get_peft_model; an omitted seed arrives here as 3407 + call count.
+                if random_state is not None:
+                    from transformers import set_seed as transformers_set_seed
+                    transformers_set_seed(random_state)
+                lora_options = inspect.signature(LoraConfig).parameters
                 lora_config = LoraConfig(
                     r = r,
                     lora_alpha = lora_alpha,
@@ -3235,16 +3715,11 @@ class FastSentenceTransformer(FastModel):
                     modules_to_save = modules_to_save,
                     init_lora_weights = init_lora_weights,
                     loftq_config = loftq_config or {},
-                    task_type = kwargs.get("task_type", "FEATURE_EXTRACTION"),
+                    **{k: v for k, v in kwargs.items() if k in lora_options},
                 )
 
                 peft_model = peft_get_peft_model(inner_model, lora_config)
-                from ._utils import _mark_unsloth_disable_data_parallel
-                from .llama import _unfreeze_modules_to_save
-
-                # float16 modules_to_save copies must train in float32 or GradScaler refuses to unscale them (#1200).
-                _unfreeze_modules_to_save(peft_model)
-                _mark_unsloth_disable_data_parallel(peft_model)
+                _prepare_encoder_lora(peft_model)
 
                 qat_scheme = kwargs.get("qat_scheme", None)
                 if qat_scheme is not None:
@@ -3259,11 +3734,7 @@ class FastSentenceTransformer(FastModel):
                         "Unsloth: Re-enabling torch.compile since gradient checkpointing is not supported"
                     )
 
-                # Re-assign the peft model back to the transformer module; on sentence-transformers >= 5.4 auto_model is a read-only property backed by self.model, so write to the backing attribute there.
-                if isinstance(getattr(type(transformer_module), "auto_model", None), property):
-                    transformer_module.model = peft_model
-                else:
-                    transformer_module.auto_model = peft_model
+                _set_encoder(transformer_module, peft_model)
                 FastSentenceTransformer._patch_transformer_module_save_config(
                     transformer_module, getattr(inner_model, "config", None)
                 )
@@ -3316,11 +3787,7 @@ class FastSentenceTransformer(FastModel):
                 **kwargs,
             )
 
-            # Re-assign the peft model back to the transformer module; on sentence-transformers >= 5.4 auto_model is a read-only property backed by self.model, so write to the backing attribute there.
-            if isinstance(getattr(type(transformer_module), "auto_model", None), property):
-                transformer_module.model = peft_model
-            else:
-                transformer_module.auto_model = peft_model
+            _set_encoder(transformer_module, peft_model)
             FastSentenceTransformer._patch_transformer_module_save_config(
                 transformer_module, getattr(inner_model, "config", None)
             )
@@ -3365,9 +3832,15 @@ def _patch_sentence_transformer_trainer():
     def _check_live_placement(trainer):
         # A CPU-loaded model reaches its card only here: check before the deferred compile's first forward.
         try:
-            check_mixed_gpu_placement(getattr(trainer, "model", None), live = True)
-        except Exception:
-            pass
+            check_mixed_gpu_placement(
+                getattr(trainer, "model", None),
+                live = True,
+                amp_bf16 = _trainer_amp_bf16(trainer),
+                replicas = _trainer_replicas(trainer),
+            )
+        except Exception as e:
+            if type(e).__name__ == "UnsupportedBf16PlacementError":
+                raise
 
     @wraps(_original_init)
     def _patched_init(self, *args, **kwargs):
@@ -3417,8 +3890,11 @@ def _patch_sentence_transformer_trainer():
         _original_init(self, *args, **kwargs)
         _check_live_placement(self)
 
-        # Disable mixed precision when FORCE_FLOAT32 is active (matches rl.py behavior)
-        if os.environ.get("UNSLOTH_FORCE_FLOAT32", "0") == "1":
+        # Disable mixed precision for a forced float32 model (matches rl.py). Read from the model, not
+        # UNSLOTH_FORCE_FLOAT32: that is process wide, and the fast encoder route never resets it.
+        from ._utils import _model_forced_float32
+
+        if _model_forced_float32(getattr(self, "model", None)):
             if hasattr(self, "args") and self.args is not None:
                 if self.args.fp16 or self.args.bf16:
                     print(
@@ -3446,6 +3922,9 @@ def _patch_sentence_transformer_trainer():
     SentenceTransformerTrainer.__init__ = _patched_init
     SentenceTransformerTrainer.train = _patched_train
     SentenceTransformerTrainer._unsloth_auto_compile_patched = True
+    from ._sentence_transformer_prefetch import patch_train_dataloader
+
+    patch_train_dataloader(SentenceTransformerTrainer)
 
 
 def _patch_st_trainer_load_from_checkpoint():
@@ -3577,13 +4056,8 @@ def _patch_st_trainer_load_from_checkpoint():
 
 
 def _patch_pooling_float16_accumulation():
-    """Pool float16 token embeddings in float32.
-
-    Pooling sums token embeddings in their own dtype, so float16 (T4 / V100, or Unsloth's
-    float32-forced mode, which keeps float16 weights) overflows to inf once a long input's
-    sum passes 65504, and Normalize turns that into NaN. Models whose token embeddings reach a
-    few thousand hit this on inputs of a few thousand tokens. bfloat16 / float32 are left alone;
-    the pooled vector stays float32 so Normalize and the loss don't overflow either."""
+    """Pool float16 token embeddings in float32 (float16 sums pass 65504, go inf, then NaN in
+    Normalize); bf16 and fp32 are left alone; the pooled vector stays float32."""
     try:
         from sentence_transformers.models import Pooling
     except Exception:
@@ -3611,8 +4085,7 @@ def _patch_pooling_float16_accumulation():
 
 
 def _patch_dense_input_dtype():
-    """Cast Dense input to its weight dtype: the float32 pooled vector meets float16 Dense
-    weights (EmbeddingGemma on T4), which F.linear refuses without autocast."""
+    """Cast Dense input to weight dtype: F.linear rejects float32 input on float16 weights."""
     try:
         from sentence_transformers.models import Dense
     except Exception:
@@ -3645,7 +4118,79 @@ def _patch_dense_input_dtype():
     Dense._unsloth_input_dtype = True
 
 
-_patch_sentence_transformer_trainer()
-_patch_st_trainer_load_from_checkpoint()
-_patch_pooling_float16_accumulation()
-_patch_dense_input_dtype()
+def _apply_sentence_transformers_patches():
+    _patch_sentence_transformer_trainer()
+    _patch_st_trainer_load_from_checkpoint()
+    _patch_pooling_float16_accumulation()
+    _patch_dense_input_dtype()
+
+
+class _PatchAfterImportLoader(importlib.abc.Loader):
+    def __init__(self, loader):
+        self._loader = loader
+
+    def __getattr__(self, name):
+        # Resource / is_package lookups made while the package's __init__ runs.
+        if name == "_loader":  # copy / pickle build the object without __init__
+            raise AttributeError(name)
+        return getattr(self._loader, name)
+
+    def create_module(self, spec):
+        return self._loader.create_module(spec)
+
+    def exec_module(self, module):
+        self._loader.exec_module(module)
+        module.__loader__ = self._loader
+        if getattr(module, "__spec__", None) is not None:
+            module.__spec__.loader = self._loader
+        try:
+            _apply_sentence_transformers_patches()
+        except Exception as error:
+            # A failed patch must not make `import sentence_transformers` itself fail.
+            logging.getLogger(__name__).warning(
+                f"Unsloth: could not patch sentence_transformers: {error}"
+            )
+
+
+class _SentenceTransformersFinder(importlib.abc.MetaPathFinder):
+    # Found by marker, not isinstance: a re-executed module defines a new class.
+    _unsloth_st_finder = True
+
+    def __init__(self):
+        self._busy = threading.local()
+
+    def find_spec(
+        self,
+        fullname,
+        path,
+        target = None,
+    ):
+        if fullname != "sentence_transformers" or fullname in sys.modules:
+            return None
+        # Another finder that also walks sys.meta_path would otherwise call back into this one forever.
+        if getattr(self._busy, "active", False):
+            return None
+        self._busy.active = True
+        try:
+            for finder in sys.meta_path:
+                if finder is self or not hasattr(finder, "find_spec"):
+                    continue
+                try:
+                    spec = finder.find_spec(fullname, path, target)
+                except Exception:
+                    continue
+                if spec is None:
+                    continue
+                if spec.loader is not None and hasattr(spec.loader, "exec_module"):
+                    spec.loader = _PatchAfterImportLoader(spec.loader)
+                return spec
+            return None
+        finally:
+            self._busy.active = False
+
+
+# sentence_transformers is heavy and only embedding fine-tuning needs it: patch on first import.
+if "sentence_transformers" in sys.modules:
+    _apply_sentence_transformers_patches()
+elif not any(getattr(f, "_unsloth_st_finder", False) for f in sys.meta_path):
+    sys.meta_path.insert(0, _SentenceTransformersFinder())

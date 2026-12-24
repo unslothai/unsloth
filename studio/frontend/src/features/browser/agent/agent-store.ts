@@ -17,7 +17,7 @@ import {
   ruleFor,
 } from "./permissions";
 
-/** `always`: the bar offers Always allow, as the answer can be kept for this chat. */
+/** `always`: the bar offers Always allow: kept for this chat, or for a script as its site's Scripts rule. */
 export type AgentPrompt = Question & { id: number; always: boolean };
 /** `always`: allowed, and not asked again for this kind of action on this site in this chat. */
 export type Answer = false | "once" | "always";
@@ -40,7 +40,10 @@ export type AgentStep = {
     | "evaluate"
     | "history"
     | "move"
-    | "drag";
+    | "drag"
+    | "tabs"
+    | "readFile"
+    | "editFile";
   detail: string;
 };
 
@@ -123,7 +126,7 @@ export const useBrowserAgentStore = create<BrowserAgentState>()(
           enabled: saved.enabled === true,
           permissions: checkedPermissions(saved.permissions),
           historyAccess: saved.historyAccess === "allow" || saved.historyAccess === "never" ? saved.historyAccess : "ask",
-          scriptAccess: saved.scriptAccess === "never" ? "never" : "ask",
+          scriptAccess: saved.scriptAccess === "allow" || saved.scriptAccess === "never" ? saved.scriptAccess : "ask",
           showCursor: saved.showCursor !== false,
         };
       },
@@ -236,8 +239,7 @@ export function setActiveAction(chat: string, controller: AbortController | null
   else activeActions.delete(liveChat(chat));
 }
 
-// A download the agent started can be reported after its run ends (a slow response, a native
-// view's prompt), so the agent's rule outlasts the run by this much.
+// Grace period: a download can be reported after its run ends, so the rule outlasts the run.
 const DOWNLOAD_GRACE_MS = 120_000;
 
 const runEndListeners = new Set<(chat: string) => void>();

@@ -199,6 +199,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
                   ...status,
                   active_model: model,
                   gguf_variant: variant,
+                  engram_precision: null,
                 }),
                 gguf_variant: variant,
                 force_reload: true,

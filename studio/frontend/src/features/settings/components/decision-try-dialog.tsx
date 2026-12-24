@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
+import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import {
   Dialog,
   DialogContent,
@@ -28,10 +30,11 @@ import {
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import {
-  AlertCircleIcon,
+  Alert02Icon,
   BookOpen01Icon,
   Cancel01Icon,
   CodeIcon,
@@ -80,7 +83,10 @@ import {
   isClefDecisionModel,
 } from "../lib/decision-model-labels";
 import { isModEnter, modEnterLabel } from "../lib/keyboard-shortcuts";
-import { type LucideIcon, PlayIcon } from "lucide-react";
+import type { ExampleOs } from "./api-example-parts";
+import { buildDecisionCurl } from "./decision-api-snippets";
+import type { LucideIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const SHORTCUT = modEnterLabel();
 
@@ -206,19 +212,42 @@ function ViewToggle<T extends string>({
   );
 }
 
+function CopyText({
+  label,
+  text,
+}: {
+  label: string;
+  text: string;
+}): ReactElement {
+  const t = useT();
+  const { copied, copy } = useCopyFeedback(1800);
+  return (
+    <button
+      type="button"
+      onClick={() => void copy(text)}
+      className="shrink-0 rounded font-sans text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      {copied ? t("settings.apiKeys.copied") : label}
+    </button>
+  );
+}
+
 function CodeBlock({
   title,
   value,
   onChange,
+  actions,
 }: {
   title: string;
   value: string;
   onChange?: (value: string) => void;
+  actions?: ReactNode;
 }): ReactElement {
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-muted/40">
-      <div className="truncate border-b border-border/60 px-3.5 py-2 font-mono text-ui-11 text-muted-foreground">
-        {title}
+      <div className="flex items-center justify-between gap-3 border-b border-border/60 px-3.5 py-2 font-mono text-ui-11 text-muted-foreground">
+        <span className="truncate">{title}</span>
+        {actions}
       </div>
       {onChange ? (
         <textarea
@@ -672,7 +701,7 @@ function ErrorResult({
       className="flex gap-3 rounded-lg border border-red-500/25 bg-red-500/5 px-4 py-3.5"
     >
       <HugeiconsIcon
-        icon={AlertCircleIcon}
+        icon={Alert02Icon}
         strokeWidth={1.75}
         className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400"
       />
@@ -814,6 +843,7 @@ export function DecisionTryDialog({
   initialModel,
   settings,
   connections,
+  curlTarget,
   onRun,
 }: {
   open: boolean;
@@ -821,6 +851,7 @@ export function DecisionTryDialog({
   initialModel?: string;
   settings: SystemOneSettings;
   connections: SystemOneConnection[];
+  curlTarget: { base: string; apiKey: string; os: ExampleOs };
   onRun: () => void;
 }): ReactElement {
   const t = useT();
@@ -1183,12 +1214,27 @@ export function DecisionTryDialog({
                     title="POST /v1/systemone"
                     value={jsonText}
                     onChange={setJsonText}
+                    actions={
+                      <span className="flex shrink-0 items-center gap-3">
+                        <CopyText
+                          label={t("decisions.copyBody")}
+                          text={jsonText}
+                        />
+                        <CopyText
+                          label={t("decisions.copyCurl")}
+                          text={buildDecisionCurl({
+                            ...curlTarget,
+                            body: jsonText,
+                          })}
+                        />
+                      </span>
+                    }
                   />
                 </>
               )}
             </div>
 
-            <div className="z-10 flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-card px-4 py-3 max-lg:sticky max-lg:bottom-0 sm:px-6">
+            <div data-sticky-bar="" className="z-10 flex shrink-0 items-center justify-between gap-3 border-t border-border/70 bg-card px-4 py-3 max-lg:sticky max-lg:bottom-0 sm:px-6">
               <DropdownMenu>
                 <DropdownMenuTrigger asChild={true}>
                   <Button
@@ -1240,9 +1286,9 @@ export function DecisionTryDialog({
                   <PlayIcon strokeWidth={1.75} className="size-4" />
                 )}
                 {t("decisions.run")}
-                <kbd className="rounded-full bg-background/20 px-1.5 py-0.5 font-mono text-ui-10 text-background/90">
+                <ShortcutKbd className="bg-background/20 text-background/90">
                   {SHORTCUT}
-                </kbd>
+                </ShortcutKbd>
               </Button>
             </div>
           </div>

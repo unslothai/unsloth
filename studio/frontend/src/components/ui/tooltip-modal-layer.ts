@@ -2,8 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 /**
- * Whether a tooltip trigger sits below the active modal. Radix writes inline pointer-events on
- * layers; the nearest ancestor with one owns the trigger. The trigger's own style is skipped.
+ * Whether a trigger sits below the active modal, judged by the nearest ancestor's pointer-events.
  */
 export function isBlockedByActiveModal(element: HTMLElement): boolean {
   for (let node = element.parentElement; node; node = node.parentElement) {
@@ -14,8 +13,7 @@ export function isBlockedByActiveModal(element: HTMLElement): boolean {
   return false;
 }
 
-// While a modal is up a hovered trigger never gets pointerleave, so tooltips must close. Two
-// observers: one cheap body attribute check, and a subtree one only while a modal is up.
+// While a modal is up, hovered triggers get no pointerleave, so tooltips must close.
 let modalLayerUp = false;
 const modalLayerListeners = new Set<() => void>();
 let bodyLayerObserver: MutationObserver | null = null;

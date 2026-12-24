@@ -1,4 +1,9 @@
 import {
+  type ComposerModelPickerSource,
+  ComposerModelPickerContext,
+} from "@/components/assistant-ui/composer-model-picker/context";
+import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
+import {
   chatLocalModelOptions,
   isExternalModelId,
   type useChatModelRuntime,
@@ -8,6 +13,7 @@ import {
 import {
   DOWNLOAD_KIND,
   downloadManager,
+  ggufVariantsMatch,
   publicModelId,
   useDeviceInventorySources,
   useRepoDownload,
@@ -16,9 +22,9 @@ import {
   type LoraModelOption,
   type ModelConfigHandoffRequest,
   type ModelOption,
-  ModelSelector,
   type ModelSelectorChangeMeta,
   currentRuntimePerModelConfig,
+  resolvePickConfig,
   resolveResidentInitialConfig,
   useActiveModelConfig,
 } from "@/features/model-picker";
@@ -33,6 +39,7 @@ import {
   useState,
 } from "react";
 import { monitorSelection } from "../use-resident-run-target";
+import { ModelLoadError } from "./model-load-error";
 
 // A pick superseded by a newer one rejects too; the newer pick owns the outcome.
 function loadErrorMessage(err: unknown, fallback: string): string | null {
@@ -43,8 +50,7 @@ function loadErrorMessage(err: unknown, fallback: string): string | null {
   return err instanceof Error ? err.message : fallback;
 }
 
-// An uncached Hub pick downloads through the manager first, so the resident model keeps serving
-// the API until the download completes and the pick loads.
+// An uncached Hub pick downloads first, so the resident model keeps serving the API meanwhile.
 async function startStagedDownload(
   id: string,
   meta: ModelSelectorChangeMeta | undefined,
@@ -80,12 +86,22 @@ function localSelection(
   value: string,
   meta: ModelSelectorChangeMeta | undefined,
 ): SelectModelInput {
-  const remembered = resolveResidentInitialConfig(
-    value,
-    meta?.ggufVariant ?? null,
-  );
-  const config =
-    meta?.config ?? (remembered.remembered ? remembered.config : undefined);
+  const readLocal = () => {
+    const resolved = resolveResidentInitialConfig(
+      value,
+      meta?.ggufVariant ?? null,
+    );
+    return resolved.remembered ? resolved.config : null;
+  };
+  const saved = async () =>
+    meta?.nativePathToken
+      ? readLocal()
+      : resolvePickConfig(
+          meta?.loadId ?? value,
+          value,
+          meta?.ggufVariant,
+          readLocal,
+        );
   return {
     id: value,
     loadId: meta?.loadId,
@@ -98,9 +114,10 @@ function localSelection(
     isGguf: meta?.isGguf,
     isVision: meta?.isVision,
     isDiffusion: meta?.isDiffusion,
-    config,
+    config: meta?.config,
+    loadConfig: meta?.config ? undefined : saved,
     // As in Chat: a per-model config's speculative mode must not become the global preference.
-    keepSpeculative: config !== undefined,
+    keepSpeculative: meta?.config !== undefined,
     nativePathToken: meta?.nativePathToken,
     nativePathExpiresAtMs: meta?.nativePathExpiresAtMs,
     forceReload: meta?.forceReload,
@@ -159,6 +176,9 @@ function useLoadAfterDownload(
   }, [pending, setPending, onStartError]);
 }
 
+const NO_EXTERNAL_MODELS: ComposerModelPickerSource["externalModels"] = [];
+const NO_CONNECTIONS: ComposerModelPickerSource["externalConnections"] = [];
+
 function toModelOptions(
   models: {
     id: string;
@@ -201,16 +221,12 @@ export function ApiModelLoadControls({
   onLastLoadChanged?: () => void;
 }): ReactElement {
   const { selectModel, loadNpuModel, refresh, ejectModel } = runtime;
-  const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
-  const loadedNames = useMemo(
-    () =>
-      loadedModels.map((model) => model.id.split(/[\\/]/).pop() || model.id),
-    [loadedModels],
-  );
   const modelsFromStore = useChatRuntimeStore((s) => s.models);
   const lorasFromStore = useChatRuntimeStore((s) => s.loras);
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const loadedContextLength = useChatRuntimeStore((s) => s.loadedContextLength);
+  const runtimeVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
+  const residentCheckpoint = useChatRuntimeStore((s) => s.residentCheckpoint);
   const { checkpoint: runtimeCheckpoint, config: runtimeConfig } =
     useActiveModelConfig();
   const localModelInventory = useDeviceInventorySources(["localModels"]);
@@ -259,6 +275,7 @@ export function ApiModelLoadControls({
       updatedAt: lora.updatedAt,
       source: lora.source,
       exportType: lora.exportType,
+      ggufBase: lora.ggufBase,
     }));
     return [
       ...fromLoras,
@@ -285,7 +302,7 @@ export function ApiModelLoadControls({
       }
       setPendingDownload(null);
       if (meta?.source === "external" || isExternalModelId(value)) {
-        setActionError("External provider models are not served by the API.");
+        setActionError("Manage API access for external models under Connected models.");
         onSettled();
         return;
       }
@@ -348,52 +365,94 @@ export function ApiModelLoadControls({
   const runtimeIsResident =
     isLoaded &&
     runtimeCheckpoint != null &&
-    publicModelId(runtimeCheckpoint) === effectiveModel;
+    publicModelId(runtimeCheckpoint) === effectiveModel &&
+    (!(runtimeVariant && activeGgufVariant) ||
+      ggufVariantsMatch(runtimeVariant, activeGgufVariant));
+
+  const pickerSource = useMemo<ComposerModelPickerSource>(
+    () => ({
+      models,
+      loraModels,
+      externalModels: NO_EXTERNAL_MODELS,
+      onPick: (value, meta) => {
+        handlePick(value, meta);
+      },
+      // The page unload skips the runtime's load guard, so a replacement mid-load would land after it.
+      eject: (modelId) => {
+        if (!busy) {
+          handleEject(modelId);
+        }
+      },
+      ejectAll: () => {
+        if (!busy) {
+          onEjectAll?.();
+        }
+      },
+      externalConnections: NO_CONNECTIONS,
+      open: selectorOpen && !unloading,
+      onOpenChange: setSelectorOpen,
+      configRequest,
+      onConfigRequestAdopted: onConfigRequestAdopted ?? (() => undefined),
+      onFoldersChange: refreshLocalModels,
+      onModelsChange: () => {
+        refresh();
+        refreshLocalModels();
+      },
+      deleteDisabled: modelLoading,
+      activeModelConfig: runtimeIsResident ? runtimeConfig : null,
+      // Only the file the server holds: two files can share the monitor's stem.
+      activeModelCheckpoint:
+        runtimeIsResident && runtimeCheckpoint === residentCheckpoint
+          ? runtimeCheckpoint
+          : null,
+      loadedContextLength: runtimeIsResident ? loadedContextLength : null,
+      loaded: isLoaded,
+      connections: false,
+      selection: {
+        id: effectiveModel,
+        ggufVariant: isLoaded ? activeGgufVariant : null,
+        loaded: isLoaded && !busy,
+        loading: busy,
+        placeholder: "Load models",
+      },
+    }),
+    [
+      models,
+      loraModels,
+      handlePick,
+      busy,
+      handleEject,
+      onEjectAll,
+      selectorOpen,
+      unloading,
+      configRequest,
+      onConfigRequestAdopted,
+      refreshLocalModels,
+      refresh,
+      modelLoading,
+      runtimeIsResident,
+      runtimeConfig,
+      runtimeCheckpoint,
+      residentCheckpoint,
+      loadedContextLength,
+      isLoaded,
+      effectiveModel,
+      activeGgufVariant,
+    ],
+  );
 
   return (
     <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
-      <ModelSelector
-        models={models}
-        loraModels={loraModels}
-        value={effectiveModel}
-        loaded={isLoaded}
-        activeGgufVariant={isLoaded ? activeGgufVariant : null}
-        activeModelConfig={runtimeIsResident ? runtimeConfig : null}
-        activeLoadedContextLength={
-          runtimeIsResident ? loadedContextLength : null
-        }
-        configRequest={configRequest}
-        onConfigRequestAdopted={onConfigRequestAdopted}
-        onValueChange={(value, meta) => {
-          handlePick(value, meta);
-        }}
-        // The page unload skips the runtime's load guard, so a replacement mid-load would land after it.
-        onEject={busy ? undefined : handleEject}
-        onEjectAll={busy || !onEjectAll ? undefined : onEjectAll}
-        loadedCount={loadedModels.length}
-        loadedNames={loadedNames}
-        onFoldersChange={() => {
-          refreshLocalModels();
-        }}
-        onModelsChange={() => {
-          refresh();
-          refreshLocalModels();
-        }}
-        deleteDisabled={modelLoading}
-        variant="ghost"
-        placeholder="Load models"
-        open={selectorOpen && !unloading}
-        onOpenChange={setSelectorOpen}
-        className="ml-1.5 max-w-[62vw] !pl-2.5 !pr-1.5 md:max-w-none !h-[var(--studio-chat-control-height,34px)]"
-        contentClassName="max-sm:max-w-[calc(100vw-3rem)]"
-      />
+      <div className="ml-1.5 min-w-0 max-w-[62vw] md:max-w-none">
+        <ComposerModelPickerContext.Provider value={pickerSource}>
+          <ComposerModelPicker side="bottom" align="start" />
+        </ComposerModelPickerContext.Provider>
+      </div>
       {actionError ? (
-        <span
-          role="alert"
-          className="basis-full break-words text-ui-12 text-red-600 dark:text-red-400"
-        >
-          {actionError}
-        </span>
+        <ModelLoadError
+          message={actionError}
+          onDismiss={() => setActionError(null)}
+        />
       ) : null}
     </div>
   );

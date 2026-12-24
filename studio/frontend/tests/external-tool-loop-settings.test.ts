@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { readSrc } from "./helpers/kit.ts";
 
@@ -48,7 +48,7 @@ function toolsSection(): ts.JsxElement {
       node.openingElement.attributes.properties.some(
         (a) =>
           ts.isJsxAttribute(a) &&
-          a.name.getText() === "label" &&
+          a.name.getText() === "stateKey" &&
           a.initializer?.getText() === '"Tools"',
       ),
   );

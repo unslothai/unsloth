@@ -25,11 +25,11 @@ test("a card opens its page in a browser tab keyed by the artifact, so reopening
   assert.match(card, /key: artifact\.id,/);
 });
 
-test("a panel dragged shut closes the browser, not left at no width", () => {
+test("a panel dragged shut closes the browser (or floats it while the model works in it), not left at no width", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const remember = page.indexOf("const rememberArtifactPanelWidth");
   assert.ok(remember > 0);
-  const closeAt = page.indexOf("closeBrowser();", remember);
+  const closeAt = page.indexOf("closeOrFloatBrowser();", remember);
   const widthAt = page.indexOf("artifactPanelWidthRef.current = `", remember);
   assert.ok(closeAt > 0 && closeAt < widthAt, "a shut panel still records a width");
 });
@@ -56,7 +56,10 @@ test("the panel's resize handle opts out of the double-click reset", () => {
 test("HTML runs whole in the browser; only the source view is capped", () => {
   const view = read("../src/features/browser/file-view.tsx");
   assert.match(view, /const bytes = kind === "html" \? blob\.size : MAX_TEXT_BYTES;/);
-  assert.match(view, /<ArtifactHtmlFrame\s+code=\{text\}/);
+  assert.match(view, /embedSandboxImages\(text, origin, authFetch, \{ signal \}\)/);
+  assert.match(view, /<ArtifactHtmlFrame\s+code=\{previewHtml\}/);
+  assert.match(view, /const previewHtml = origin \? resolvedHtml : text;/);
+  assert.match(view, /const preview = truncateAttachmentPreviewText\(text\)/);
   assert.match(view, /<CodeSourceView code=\{preview\.text\}/);
 });
 
@@ -76,32 +79,35 @@ test("the browser over the chat is a modal: focus moves in, is trapped, and Esca
 
 test("compare's hidden base view leaves the browser to the overlay, so a page runs once", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  assert.match(page, /const showBrowserPanel = !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;/);
+  assert.match(page, /const showBrowserPanel = !isMobile && !browserOverlaid && browserOpen;/);
   assert.match(page, /<BrowserOverlaidContext\.Provider value=\{baseBackgrounded\}>/);
   assert.match(page, /const showBrowserOverlay =\s*active &&\s*browserOpen &&\s*\(view\.mode === "compare" \|\|\s*isMobile \|\|/);
 });
 
-test("a project has no side pane, so a browser opened from it shows over it, not one left open before", () => {
+test("the project overview only overlays tabs opened from the current project draft", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  assert.match(page, /setProjectBrowserBaseline\(projectViewId \? useBrowserStore\.getState\(\)\.openSequence : null\);/);
-  assert.match(page, /\(view\.mode === "project" &&\s*projectBrowserBaseline !== null &&\s*browserOpenSequence > projectBrowserBaseline\)/);
+  assert.match(page, /setProjectBrowserBaseline\(projectViewId \? useBrowserStore\.getState\(\)\.openSequence : null\);\s*\}, \[projectViewId, projectNewThreadNonce\]\)/);
+  assert.match(page, /const projectOverview = view\.mode === "project" && projectChatShownId === null;/);
+  assert.match(page, /\(projectOverview &&\s*projectBrowserBaseline !== null &&\s*browserOpenSequence > projectBrowserBaseline\)/);
 });
 
-test("a project hosts the browser like a chat, so Browser use and the header toggle work (#15046)", () => {
+test("the project overview hosts its modal and the conversation uses the single-chat layout", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const landing = page.slice(page.indexOf("function ProjectLanding"));
   assert.match(page, /function useBrowserChatHost\(active: boolean, overlay = false\): void \{/);
-  assert.match(page, /Project landing never mounts SingleContent/);
-  assert.match(landing, /useBrowserChatHost\(active, true\);/);
+  assert.match(landing, /const overviewActive = active && pendingNewThreadId === null;/);
+  assert.match(landing, /useBrowserChatHost\(overviewActive, true\);/);
+  assert.match(landing, /pendingNewThreadId \? \(\s*<SingleContent threadId=\{pendingNewThreadId\} \/>/);
   assert.match(page, /useBrowserChatHost\(chatActive\);/);
+  assert.match(page, /const hasConversationLayout = view\.mode === "single" \|\| projectChatShownId !== null;/);
   assert.match(
     page,
-    /\(view\.mode === "single" \|\| view\.mode === "project"\) && !isMobile \? \(\s*<BrowserToggleButton\s*active=\{active\}\s*hideWhenOpen=\{view\.mode === "single" \|\| showBrowserOverlay\}/,
+    /<BrowserToggleButton\s*active=\{active\}\s*besideChat=\{hasConversationLayout\}\s*overlaid=\{showBrowserOverlay\}/,
   );
   const toggle = read("../src/features/browser/browser-toggle.tsx");
-  assert.match(toggle, /hideWhenOpen = true,/);
-  assert.match(toggle, /if \(hideWhenOpen && open\) return null;/);
-  assert.match(toggle, /\{ enabled: active && !\(hideWhenOpen && open\) \}/);
+  assert.match(toggle, /if \(overlaid && open\) return null;/);
+  assert.match(toggle, /\{ enabled: active && besideChat && !panelOpen \}/);
+  assert.match(page, /<BrowserOverlay allowFullView=\{!projectOverview\} \/>/);
 });
 
 test("a project's modal overlay closes before Request edits or Attach hand off to its composer", () => {
@@ -118,10 +124,15 @@ test("a browser-use question re-opens the panel even when it is already open, so
   assert.match(executor, /if \(tabId\) store\.revealIn\(context\.session\.chat, tabId\);\s*(\/\/[^\n]*\n\s*)?if \(chatOnScreen\(context\)\) store\.openPanel\(\);/);
 });
 
-test("opening the browser closes Research, which would otherwise hide it in the side pane", () => {
+test("a desktop research run opens as a side panel tab beside the chat's pages, not in place of them", () => {
   const page = read("../src/features/chat/chat-page.tsx");
-  assert.match(page, /if \(handledBrowserOpenRef\.current === browserOpenSequence\) return;/);
-  assert.match(page, /if \(showResearchPanel && browserOpen && !browserOverlaid\) closeResearchPanel\(\);/);
+  assert.doesNotMatch(page, /showResearchPanel/);
+  assert.doesNotMatch(page, /showEditorPreview/);
+  assert.match(
+    page,
+    /if \(!researchMatchesThread \|\| !openResearchRunId \|\| isMobile \|\| browserOverlaid \|\| !chatActive\) return;\s*useBrowserStore\.getState\(\)\.openSurface\(\{ surface: "research", runId: openResearchRunId \}\);\s*closeResearchPanel\(\);/,
+  );
+  assert.match(page, /<ResearchActivitySheet\s+runId=\{openResearchRunId\}\s+open=\{chatActive && isMobile\}/);
 });
 
 test("Request edits stays in overlays, staging the prompt for the visible composer", () => {
@@ -136,8 +147,8 @@ test("Request edits stays in overlays, staging the prompt for the visible compos
 test("a project's browser overlay stages Request edits in the project composer", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const landing = page.slice(page.indexOf("function ProjectLanding"));
-  assert.match(landing, /useBrowserChatHost\(active, true\);/);
-  assert.match(landing, /useStagedFixPrompt\(\s*useChatArtifactsStore\(\(state\) => state\.pendingFixPrompt\),\s*active,\s*\);/);
+  assert.match(landing, /useBrowserChatHost\(overviewActive, true\);/);
+  assert.match(landing, /useStagedFixPrompt\(\s*useChatArtifactsStore\(\(state\) => state\.pendingFixPrompt\),\s*overviewActive,\s*\);/);
   assert.match(page, /useStagedFixPrompt\(pendingFixPrompt, chatActive\);/);
 });
 
@@ -170,7 +181,7 @@ test("Back and Forward cannot assign an outgoing local thread to an incoming new
 test("a chat switch removes stale pages before destination artifacts auto-open", () => {
   const page = read("../src/features/chat/chat-page.tsx");
   const cleanup = page.slice(page.indexOf("const shownChatKey ="), page.indexOf("const hasActiveModel"));
-  assert.match(cleanup, /useLayoutEffect\(\(\) => \{\s*useBrowserStore\.getState\(\)\.closeChatPages\(\);/);
+  assert.match(cleanup, /store\.adoptChat\(previous, shownChatKey\);\s*\} else \{\s*store\.closeChatPages\(\);\s*store\.showChat\(shownChatKey\);/);
   const card = read("../src/features/chat/artifacts/artifact-card.tsx");
   const autoOpen = card.slice(card.indexOf("const autoOpenAttemptedRef"), card.indexOf("const pageTitle"));
   assert.match(autoOpen, /useEffect\(\(\) => \{/);

@@ -7,6 +7,7 @@ isolated, opaque-origin shell that a page cannot navigate out from under the pro
 import asyncio
 import codecs
 import json
+import re
 import threading
 import time
 from email.message import Message
@@ -150,8 +151,7 @@ def test_the_shell_counts_the_pages_requests_and_maps_srcdoc_paths():
 
 
 def test_the_shells_base_follows_the_router_only_without_a_page_base():
-    # A real browser resolves against the document URL when the page has no <base>; checked in
-    # Chromium, as this suite has no browser to run the shell in.
+    # Without a page base, browsers resolve against the document URL (checked in Chromium).
     shell = browser_mod._FRAME_HTML
     assert "ownBase: data.ownBase === true" in shell
     assert "anyOrigin: data.anyOrigin === true" in shell
@@ -304,7 +304,10 @@ def test_a_clicked_link_is_followed_after_an_unfollowed_script_navigation():
 def test_annotate_code_is_sent_only_when_annotating():
     shell, code = browser_mod._FRAME_HTML, browser_mod._ANNOTATE_JS
     assert "const BLOCK =" in code and "const BLOCK =" not in shell
-    assert 'const value = node.type === "password" ? "" : node.value;' in code
+    assert (
+        len(re.findall(r"\.value\b", code)) == 1
+        and "(/^(button|submit|reset)$/i.test(field.type) && field.value)" in code
+    )
     assert code.rstrip().endswith("return { start, stop, forget, number, redraw };")
     assert 'if (data.command === "annotateInstall") install(data.code);' in shell
     assert 'if (annotation || typeof code !== "string"' in shell
@@ -483,8 +486,13 @@ def _fetch(
 
 
 class _Client:
-    def __init__(self, disconnected = False):
+    def __init__(
+        self,
+        disconnected = False,
+        headers = None,
+    ):
         self.disconnected = disconnected
+        self.headers = headers or {}
 
     async def is_disconnected(self):
         return self.disconnected
@@ -734,6 +742,52 @@ def test_fetch_arguments(monkeypatch):
         )
 
 
+_CHROME_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/160.0.0.0 Safari/537.36"
+)
+
+
+def test_pages_load_with_the_viewers_browser_user_agent(monkeypatch):
+    calls = _fetch(monkeypatch, (None, b"<html></html>", "text/html"))
+    _call(_Client(headers = {"user-agent": _CHROME_UA}))
+    assert calls[0]["extra_headers"]["User-Agent"] == _CHROME_UA
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0",
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 Safari/605.1.15",
+    ],
+)
+def test_other_browsers_send_their_own_user_agent(monkeypatch, agent):
+    calls = _fetch(monkeypatch, (None, b"<html></html>", "text/html"))
+    _call(_Client(headers = {"user-agent": agent}))
+    assert calls[0]["extra_headers"]["User-Agent"] == agent
+
+
+@pytest.mark.parametrize(
+    "agent",
+    [
+        None,
+        "curl/8.5.0",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko)",
+        "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/160.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (X11) Chrome/160\r\nX-Injected: 1",
+        "Mozilla/5.0 (X11) Chrome/160 " + "a" * 600,
+        "Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3 Mobile/15\u00c9148 Safari/604.1",
+    ],
+)
+def test_a_client_that_is_not_a_browser_gets_the_hosts_default_user_agent(monkeypatch, agent):
+    calls = _fetch(monkeypatch, (None, b"<html></html>", "text/html"))
+    _call(_Client(headers = {} if agent is None else {"user-agent": agent}))
+    assert calls[0]["extra_headers"]["User-Agent"] == browser_mod._DEFAULT_BROWSER_UA
+    assert browser_mod._HOST_UA_PLATFORM in browser_mod._DEFAULT_BROWSER_UA
+
+
 def test_only_unsloth_hosts_get_the_studio_header(monkeypatch):
     calls = _fetch(monkeypatch, (None, b"<html></html>", "text/html"))
     _call()
@@ -748,14 +802,15 @@ def test_only_unsloth_hosts_get_the_studio_header(monkeypatch):
     "result, detail",
     [
         (("Blocked: refusing to fetch non-public address 127.0.0.1.", "", ""), "non-public"),
-        ((None, b"x" * (browser_mod._MAX_BROWSER_HTML_BYTES + 1), "text/html"), "byte limit"),
+        (("(content exceeds the 1000 byte limit)", "", ""), "'sizeLimit': 1000}"),
+        ((None, b"x" * (10 * 1024 * 1024 + 1), "text/html"), "'sizeLimit': 10485760}"),
     ],
 )
 def test_refused_and_oversized_fetches_are_a_bad_gateway(monkeypatch, result, detail):
     _fetch(monkeypatch, result)
     with pytest.raises(HTTPException) as caught:
         _call()
-    assert caught.value.status_code == 502 and detail in caught.value.detail
+    assert caught.value.status_code == 502 and detail in str(caught.value.detail)
 
 
 def test_fetches_run_in_their_own_pool(monkeypatch):
@@ -772,9 +827,8 @@ def test_fetches_run_in_their_own_pool(monkeypatch):
 
 def test_a_closed_request_cancels_the_fetch(monkeypatch):
     seen = {}
-    # The route returns 499 without waiting for its pool task, so wait on the fetch itself. Draining
-    # the pool with no-ops was not enough: idle workers finish those while the fetch's own thread
-    # has not yet recorded what it saw, and a loaded CI worker read an empty dict (KeyError).
+    # The route returns 499 before its pool task ends, so wait on the fetch itself; draining with
+    # no-ops left a loaded CI worker reading an empty dict (KeyError).
     finished = threading.Event()
 
     def slow_fetch(url, **kwargs):
@@ -854,6 +908,44 @@ def _modules(
 
     monkeypatch.setattr(browser_mod, "_fetch_url_raw", fake_fetch)
     return fetched
+
+
+def test_inlined_modules_are_fetched_with_the_pages_user_agent(monkeypatch):
+    agents = []
+
+    def fake_fetch(url, **kwargs):
+        agents.append(kwargs["extra_headers"]["User-Agent"])
+        return None, b"ready()", "text/javascript"
+
+    monkeypatch.setattr(browser_mod, "_fetch_url_raw", fake_fetch)
+    page = '<script type="module" src="https://example.com/js/agent-check.js"></script>'
+    out = browser_mod._inline_module_scripts(page, "https://example.com/", None, _CHROME_UA)
+    assert "ready()" in out
+    assert agents == [_CHROME_UA]
+
+
+def test_a_cached_module_is_not_served_to_another_browser(monkeypatch):
+    firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:162.0) Gecko/20100101 Firefox/162.0"
+
+    agents = []
+
+    def fake_fetch(url, **kwargs):
+        agent = kwargs["extra_headers"]["User-Agent"]
+        agents.append(agent)
+        kwargs["meta_out"].update(cache_control = "max-age=600", age = None)
+        return None, f"built({agent.split()[-1]!r})".encode(), "text/javascript"
+
+    monkeypatch.setattr(browser_mod, "_fetch_url_raw", fake_fetch)
+    page = '<script type="module" src="https://example.com/js/per-browser.js"></script>'
+    chrome_out = browser_mod._inline_module_scripts(page, "https://example.com/", None, _CHROME_UA)
+    firefox_out = browser_mod._inline_module_scripts(page, "https://example.com/", None, firefox)
+    assert "Safari/537.36" in chrome_out
+    assert "Firefox/162.0" in firefox_out
+    assert (
+        browser_mod._inline_module_scripts(page, "https://example.com/", None, _CHROME_UA)
+        == chrome_out
+    )
+    assert agents == [_CHROME_UA, firefox]
 
 
 def test_self_contained_module_scripts_are_inlined(monkeypatch):
@@ -991,6 +1083,7 @@ def test_a_module_is_kept_only_while_fresh():
     assert browser_mod._fresh_for("public, max-age=60", "20") == 40
     assert browser_mod._fresh_for("max-age=60, s-maxage=5", None) == 5
     assert browser_mod._fresh_for("max-age=99999999", None) == browser_mod._MODULE_CACHE_TTL_S
+    assert browser_mod._fresh_for("max-age=" + "9" * 5000, None) == browser_mod._MODULE_CACHE_TTL_S
 
 
 def test_inlined_modules_stay_within_the_page_limit(monkeypatch):

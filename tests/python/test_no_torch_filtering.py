@@ -41,7 +41,6 @@ class TestFilterRequirements:
             timm>=1.0
             numpy
             torchcodec>=0.1
-            torch-c-dlpack-ext
         """,
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
@@ -251,16 +250,15 @@ class TestRealRequirementsFiltering:
             f"Extra: {set(filtered) - set(expected)}"
         )
 
-    def test_extras_no_deps_txt_torchcodec_and_dlpack_removed(self):
-        """extras-no-deps.txt: torchcodec and torch-c-dlpack-ext must be removed."""
+    def test_extras_no_deps_txt_torchcodec_removed(self):
+        """extras-no-deps.txt: torchcodec must be removed."""
         result = self._filter(EXTRAS_NO_DEPS_TXT, ips.NO_TORCH_SKIP_PACKAGES)
         filtered = self._non_blank_non_comment(Path(result))
         original = self._non_blank_non_comment(EXTRAS_NO_DEPS_TXT)
 
-        for pkg in ["torchcodec", "torch-c-dlpack-ext"]:
-            assert not any(
-                l.lower().startswith(pkg) for l in filtered
-            ), f"{pkg} should be removed from extras-no-deps.txt"
+        assert not any(
+            l.lower().startswith("torchcodec") for l in filtered
+        ), "torchcodec should be removed from extras-no-deps.txt"
 
         expected = [
             l
@@ -436,6 +434,10 @@ class TestInstallPythonStackSubprocessMock:
             mock.patch.object(ips, "_has_rocm_gpu", return_value = False),
             mock.patch("subprocess.run", side_effect = mock_run),
             mock.patch.object(ips, "_bootstrap_uv", return_value = True),
+            mock.patch.object(ips, "_torchcodec_blocker", return_value = None),
+            # The mocked subprocess writes no wheel metadata, so the no-torch pair probe (#16157)
+            # would find nothing; model a feed that serves a compatible Unsloth / Zoo pair.
+            mock.patch.object(ips, "_no_torch_pair", return_value = ("2026.11.1", "2026.11.1", 0)),
             mock.patch.object(ips, "LOCAL_DD_UNSTRUCTURED_PLUGIN", Path("/fake/plugin")),
             mock.patch("pathlib.Path.is_dir", return_value = True),
             mock.patch("pathlib.Path.is_file", return_value = True),
@@ -658,6 +660,16 @@ class TestInstallShNoTorchFlag:
         """CPU hint message must exist in install.sh."""
         assert "No GPU detected" in self.source, "CPU hint message not found in install.sh"
         assert "--no-torch" in self.source, "--no-torch suggestion not found in CPU hint"
+
+    def test_skip_torch_substep_names_the_chat_only_install(self):
+        """#21554: Desktop's Chat only box sets UNSLOTH_NO_TORCH; the substep must say so, not
+        "--no-torch or Intel Mac", and keep the Intel Mac wording for that case."""
+        assert "--no-torch or Intel Mac" not in self.source
+        assert 'substep "skipping PyTorch (Intel Mac x86_64)."' in self.source
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in self.source
+        ps1 = (self.install_sh.parent / "install.ps1").read_text(encoding = "utf-8")
+        assert "--no-torch flag set" not in ps1
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in ps1
 
     def test_no_torch_flag_parsing_subprocess(self):
         """--no-torch flag sets _NO_TORCH_FLAG=true (subprocess test)."""

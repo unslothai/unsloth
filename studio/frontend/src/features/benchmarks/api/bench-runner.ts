@@ -357,6 +357,7 @@ export async function runBenchmark(
             ...status,
             active_model: config.tuneModel,
             gguf_variant: config.tuneVariant ?? null,
+            engram_precision: null,
           }),
           // chatBaseLoad falls back to chat's quant, which belongs to another model here.
           gguf_variant: config.tuneVariant ?? null,

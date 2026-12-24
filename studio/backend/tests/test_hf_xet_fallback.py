@@ -36,6 +36,7 @@ import utils.hf_xet_fallback as xf
 import importlib
 import os
 import threading
+import time
 import types
 import utils.hf_xet_fallback as shim
 
@@ -119,7 +120,7 @@ def test_shim_injects_studio_prepare_on_http_retry(monkeypatch):
     monkeypatch.setattr(
         "hub.utils.download_registry.prepare_cache_for_transport",
         lambda repo_type, repo_id, mode, *a, **k: prepared.append(
-            (repo_type, repo_id, mode, k.get("root"))
+            (repo_type, repo_id, mode, k.get("root"), k.get("protect_recent_nonces"))
         ),
     )
 
@@ -133,7 +134,7 @@ def test_shim_injects_studio_prepare_on_http_retry(monkeypatch):
     assert out == "/cache/model.gguf"
     assert seen_disable_xet == [False, True]
     assert prepared == [
-        ("model", DL_REPO, "http", Path(selected_cache))
+        ("model", DL_REPO, "http", Path(selected_cache), True)
     ], "shim must prepare the cache captured by the download"
 
 
@@ -247,9 +248,7 @@ def test_degrades_gracefully_without_shared_helper(monkeypatch):
 
 
 def test_degrades_when_unsloth_zoo_entirely_absent():
-    """When unsloth_zoo is absent entirely, the import raises
-    ModuleNotFoundError(name='unsloth_zoo') (top-level package). Guard that the shim still
-    degrades and does not re-raise, breaking every Unsloth import that pulls it in."""
+    """A missing unsloth_zoo must degrade, not re-raise ModuleNotFoundError, or every import breaks."""
 
     class _BlockZoo:
         def find_spec(
@@ -391,6 +390,7 @@ def test_optional_loader_does_not_retry_under_light_gpu_init_on_an_accelerator_h
     """xet_health()'s retry under UNSLOTH_ZOO_DISABLE_GPU_INIT=1 leaves zoo's pass-through triton stub in sys.modules,
     breaking xformers ("'function' object has no attribute 'fn'"); like _load_shared it must not retry on a GPU host."""
     monkeypatch.delenv("UNSLOTH_ZOO_DISABLE_GPU_INIT", raising = False)
+    monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     real_triton = _types.ModuleType("triton")
     monkeypatch.setitem(sys.modules, "triton", real_triton)
     monkeypatch.setattr(shim, "_gpu_present", lambda: True)
@@ -634,9 +634,8 @@ def test_a_spawn_cannot_overlap_the_loader_env_override_window():
 
 
 def test_the_spawn_barrier_is_reentrant():
-    """child_environment_for_spawn nests (an inference respawn inside a training start), which its
-    RLock _spawn_env_lock allows, so the barrier it now takes alongside must be reentrant too or the
-    inner enter deadlocks. Bounded on purpose: a plain Lock hangs the suite rather than failing."""
+    """Nested spawns re-enter the barrier, so it must be an RLock or the inner enter deadlocks; the
+    bounded wait is on purpose since a plain Lock hangs the suite."""
     from utils.hf_cache_settings import child_environment_for_spawn
 
     done = threading.Event()
@@ -654,8 +653,7 @@ def test_the_spawn_barrier_is_reentrant():
 
 
 def test_an_operator_set_gpu_init_override_still_reaches_the_child(monkeypatch):
-    """Only the loader's own transient value is dropped. Someone who exported the flag themselves
-    on a GPU-less box meant it, and their children must keep it."""
+    """Only the loader's transient UNSLOTH_ZOO_DISABLE_GPU_INIT is dropped, not an operator's."""
     from utils.child_stdio import utf8_child_env
 
     monkeypatch.setenv("UNSLOTH_ZOO_DISABLE_GPU_INIT", "1")
@@ -959,8 +957,7 @@ def test_clamp_never_writes_a_key_the_user_set(monkeypatch):
 
 
 def test_clamp_stands_down_when_ram_cannot_be_measured(monkeypatch):
-    """No psutil, no cgroup, or a zoo too old to expose a profile: absence of evidence is not
-    evidence of pressure, so the download runs as before."""
+    """No psutil, cgroup, or zoo profile means no clamp: absence of evidence is not pressure."""
     sized = {_LIMIT: str(8 * _GB)}
 
     unmeasurable = _fake_tuning(0, 0)
@@ -979,8 +976,7 @@ def test_clamp_stands_down_when_ram_cannot_be_measured(monkeypatch):
 
 
 def test_clamp_holds_against_the_real_zoo_formulas():
-    """The fakes above pin the seam; this pins the arithmetic, so a zoo that changes how it sizes
-    cannot quietly reintroduce a budget bigger than free RAM."""
+    """A zoo changing its sizing must not quietly allow a clamp budget above free RAM."""
     tuning = pytest.importorskip("unsloth_zoo.hf_xet_tuning")
 
     idle = tuning.SystemProfile(
@@ -1056,8 +1052,7 @@ def test_free_ram_pressure_reason_applies_the_zoos_own_floor(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def clean_ledger():
-    """Autouse: sizing reserves RAM, so any clamp test leaves a reservation that would otherwise
-    follow the process into the next test and shrink its budget."""
+    """Autouse: a leftover RAM reservation would shrink the next test's budget."""
     shim._budget_reservations.clear()
     shim._pending_reservation.token = None
     yield shim
@@ -1193,14 +1188,18 @@ def test_the_ledger_reads_a_real_workers_rss(clean_ledger):
 
     shim = clean_ledger
     child = subprocess.Popen(
-        [sys.executable, "-c", "import sys; sys.stdin.read()"],
+        [sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()"],
         stdin = subprocess.PIPE,
+        stdout = subprocess.PIPE,
     )
     try:
+        # Popen returns before the interpreter has populated its resident pages.
+        assert child.stdout.readline().strip() == b"ready"
         rss = shim._worker_rss(child.pid)
         assert rss > 0, "a running interpreter reported no resident memory"
     finally:
         child.stdin.close()
+        child.stdout.close()
         child.wait(timeout = 30)
 
     assert shim._worker_rss(child.pid) == 0 or not shim._pid_alive(child.pid)
@@ -1286,8 +1285,7 @@ def test_the_ledgers_liveness_probe_never_signals_on_windows(clean_ledger, monke
 
 
 def test_a_running_worker_keeps_its_reservation_on_windows(clean_ledger, monkeypatch):
-    """The Windows probe must also answer correctly, or every reservation is pruned on sight and
-    concurrent workers go back to promising the same free RAM."""
+    """A wrong Windows probe prunes live reservations, so workers promise the same RAM again."""
     import ctypes
     import os as _os
 
@@ -1426,3 +1424,141 @@ def test_an_already_loaded_zoo_module_wins_over_the_light_package(monkeypatch, f
     monkeypatch.setitem(sys.modules, "unsloth_zoo.hf_xet_health", loaded)
     monkeypatch.setattr(shim, "_optional_modules", {})
     assert shim._load_optional("unsloth_zoo.hf_xet_health") is loaded
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason = "requires writer fd evidence")
+@pytest.mark.parametrize("protected", [False, True])
+@pytest.mark.parametrize("linked_cache", [False, True])
+def test_a_stopped_download_does_not_leave_its_partial_behind(
+    monkeypatch, tmp_path, protected, linked_cache
+):
+    import subprocess
+    from utils.process_lifetime import adopt_pid
+    from hub.utils import hf_cache_state
+
+    monkeypatch.setattr(hf_cache_state, "blob_download_lock_held", lambda *_: protected)
+    _requires_shared()
+    for var in ("UNSLOTH_DISABLE_XET", "UNSLOTH_STABLE_DOWNLOADS", "HF_HUB_DISABLE_XET"):
+        monkeypatch.delenv(var, raising = False)
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    cache = tmp_path / "cache"
+    if linked_cache:
+        target = tmp_path / "storage"
+        target.mkdir()
+        cache.symlink_to(target, target_is_directory = True)
+    blobs = cache / "models--ztest--xet-dl" / "blobs"
+    blobs.mkdir(parents = True)
+    earlier = blobs / f"{'b' * 64}.0badc0de.incomplete"
+    earlier.write_bytes(b"x" * 1024)
+    stopped = blobs / f"{'b' * 64}.5bb8dba8.incomplete"
+    peer = blobs / f"{'a' * 64}.abcd1234.incomplete"
+    resumable = blobs / f"{'c' * 64}.incomplete"
+    cancel_event = threading.Event()
+
+    def stopped_mid_transfer(repo_id, **kwargs):
+        peer.write_bytes(b"other transfer")
+        with subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import sys,time; files=[open(p,'wb') for p in sys.argv[1:]]; "
+                "print('ready',flush=True); time.sleep(30)",
+                str(stopped),
+                str(resumable),
+            ],
+            stdout = subprocess.PIPE,
+        ) as child:
+            try:
+                adopt_pid(child.pid)
+                assert child.stdout.readline().strip() == b"ready"
+                cancel_event.set()
+                assert kwargs["cancel_event"].is_set()
+            finally:
+                child.terminate()
+        return ("cancelled", None)
+
+    monkeypatch.setattr(shared, "_run_download_attempt", stopped_mid_transfer)
+
+    with pytest.raises(RuntimeError, match = "Cancelled"):
+        xf.hf_hub_download_with_xet_fallback(
+            DL_REPO,
+            FILE,
+            None,
+            cancel_event = cancel_event,
+            cache_dir = str(cache),
+        )
+    assert stopped.exists() == protected
+    assert earlier.exists() and peer.exists() and resumable.exists()
+
+
+def test_cancel_during_retry_backoff_preserves_unattributed_files(tmp_path):
+    cancel = threading.Event()
+    watch = shim._DownloadCancellation(cancel)
+    partial = tmp_path / "models--ztest--xet-dl" / "blobs" / f"{'a' * 64}.0badc0de.incomplete"
+    partial.parent.mkdir(parents = True)
+    partial.write_bytes(b"other writer")
+    assert not watch.wait(0)
+    cancel.set()
+    assert watch.wait(0) and watch.is_set()
+    watch.cleanup("model", DL_REPO, str(tmp_path))
+    assert partial.exists()
+
+
+def test_direct_http_preparation_spares_fresh_nonce_without_marker(tmp_path):
+    blobs = tmp_path / "models--ztest--xet-dl" / "blobs"
+    blobs.mkdir(parents = True)
+    nonce = blobs / f"{'a' * 64}.0badc0de.incomplete"
+    abandoned = blobs / f"{'b' * 64}.0badc0de.incomplete"
+    legacy = blobs / f"{'a' * 64}.incomplete"
+    nonce.write_bytes(b"busy")
+    abandoned.write_bytes(b"dead")
+    old = time.time() - 600
+    os.utime(abandoned, (old, old))
+    legacy.write_bytes(b"unknown transport")
+    shim._studio_prepare_for_http(
+        "model",
+        DL_REPO,
+        cache_dir = str(tmp_path),
+        protect_recent_nonces = True,
+    )
+    assert nonce.exists() and not legacy.exists() and not abandoned.exists()
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "darwin"), reason = "requires writer fd evidence")
+@pytest.mark.parametrize("case", ["not_our_child", "replaced"])
+def test_cancel_cleanup_keeps_files_it_cannot_prove_are_its_workers(tmp_path, case):
+    import subprocess
+    import psutil
+
+    partial = tmp_path / "models--ztest--xet-dl" / "blobs" / f"{'d' * 64}.0badc0de.incomplete"
+    partial.parent.mkdir(parents = True)
+    writer = "import sys,time; f=open(sys.argv[1],'wb'); print('ready',flush=True); time.sleep(30)"
+    # A grandchild is a live writer we did not spawn.
+    launcher = (
+        "import subprocess,sys; g=subprocess.Popen([sys.executable,'-c',sys.argv[1],sys.argv[2]],"
+        "stdout=subprocess.PIPE); g.stdout.readline(); print(g.pid,flush=True); g.wait()"
+    )
+    if case == "not_our_child":
+        args = [sys.executable, "-c", launcher, writer, str(partial)]
+    else:
+        args = [sys.executable, "-c", writer, str(partial)]
+    with subprocess.Popen(args, stdout = subprocess.PIPE) as child:
+        try:
+            line = child.stdout.readline().strip()
+            worker = psutil.Process(int(line) if case == "not_our_child" else child.pid)
+            cancel = threading.Event()
+            watch = shim._DownloadCancellation(cancel)
+            watch.adopted(worker.pid)
+            cancel.set()
+            assert watch.is_set()
+            worker.kill()
+            worker.wait(10)
+            if case == "replaced":
+                # Created before the old inode is freed, so its number cannot be reused.
+                later = partial.with_name("later")
+                later.write_bytes(b"a later download")
+                os.replace(later, partial)
+            watch.cleanup("model", DL_REPO, str(tmp_path))
+            assert partial.exists()
+        finally:
+            child.kill()

@@ -24,7 +24,7 @@ import { PauseIcon } from "@/lib/media-control-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { canCopyVideoFrame, copyVideoFrame, registerTabVideo } from "./video-registry";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 import { ContractArrowsIcon, ExpandArrowsIcon } from "@/lib/expand-icons";
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;

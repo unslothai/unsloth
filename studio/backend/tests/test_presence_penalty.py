@@ -244,9 +244,7 @@ def test_worker_forwards_all_sampling_params_to_backend():
 
 
 def test_orchestrator_cmd_carries_the_tool_protocol_flag():
-    """Unrestricted mode runs with an EMPTY tool list, so the worker cannot infer that the
-    tool protocol is live from ``tools`` alone. Without the flag it stripped the wrappers it
-    was about to parse and the markerless guard then read genuine calls as prose."""
+    """Unrestricted mode has an empty tool list, so the worker needs the flag to parse tool calls."""
     from core.inference.orchestrator import InferenceOrchestrator
 
     o = InferenceOrchestrator.__new__(InferenceOrchestrator)
@@ -288,9 +286,7 @@ def test_the_worker_gates_the_tool_protocol_flag_on_the_backend_signature():
 
 
 def test_the_mlx_backend_declares_the_tool_protocol_flag():
-    """The worker forwards this flag only to backends that declare it, so MLX not declaring
-    it meant the flag was silently dropped and the native token decoder stayed off in
-    unrestricted mode, stripping the wrappers the guard then rejected as prose."""
+    """MLX must declare the flag, since the worker forwards it only to backends that declare it."""
     import inspect
 
     from core.inference.mlx_inference import MLXInferenceBackend
@@ -323,9 +319,8 @@ def test_the_mlx_think_prefill_predicate_matches_the_decoder_it_describes():
 
 
 def test_the_mlx_vlm_decoder_survives_a_reasoning_only_request():
-    """mlx-vlm strips native reasoning controls from ``response.text``, so a no-tools request
-    whose delimiters are special ids needs the decoder too or the reasoning is rendered as
-    ordinary answer text."""
+    """mlx-vlm strips reasoning controls from response.text, so a no-tools request with special-id
+    delimiters needs the decoder or reasoning shows as answer text."""
     import inspect
 
     from core.inference.mlx_inference import MLXInferenceBackend
@@ -365,6 +360,11 @@ def test_a_video_clip_crosses_the_worker_boundary_only_to_a_backend_that_takes_i
         "r", None, messages = [{"role": "user", "content": "hi"}], videos_b64 = ["AAAA", "BBBB"]
     )
     assert cmd["videos_base64"] == ["AAAA", "BBBB"]
+    import numpy as np
+
+    heard = o._build_generate_cmd(
+        "r", None, messages = [], audios = [np.zeros(3), np.arange(2, dtype = np.float32)]
+    )
 
     class _FakeQueue:
         def __init__(self):
@@ -380,9 +380,10 @@ def test_a_video_clip_crosses_the_worker_boundary_only_to_a_backend_that_takes_i
         def generate_chat_response(
             self,
             videos = None,
+            audios = None,
             **kwargs,
         ):
-            self.received = videos
+            self.received = videos or [clip.tolist() for clip in audios]
             return iter(())
 
     class _TextBackend:
@@ -400,6 +401,10 @@ def test_a_video_clip_crosses_the_worker_boundary_only_to_a_backend_that_takes_i
     _handle_generate(refuses, cmd, queue, threading.Event())
     assert refuses.called is False
     assert [item["type"] for item in queue.items] == ["gen_error"]
+    _handle_generate(takes, heard, _FakeQueue(), threading.Event())
+    assert takes.received == [[0, 0, 0], [0, 1]]
+    _handle_generate(refuses, heard, queue := _FakeQueue(), threading.Event())
+    assert refuses.called is False and [item["type"] for item in queue.items] == ["gen_error"]
 
     assert _mirrored_model_entry({"has_video_input": True}, "m")["has_video_input"] is True
     assert _mirrored_model_entry({}, "m")["has_video_input"] is False
@@ -439,11 +444,12 @@ def test_both_orchestrator_entry_points_forward_the_clip_into_the_command():
 
     o._build_generate_cmd = _build
     turn = [{"role": "user", "content": "hi"}]
+    media = {"videos": ["AAAA"], "audios": ["pcm"]}
     with pytest.raises(_Built):
-        list(o.generate_chat_response(messages = turn, videos = ["AAAA"]))
+        list(o.generate_chat_response(messages = turn, **media))
     with pytest.raises(_Built):
-        list(o.generate_with_adapter_control(use_adapter = True, messages = turn, videos = ["AAAA"]))
-    assert [kw["videos_b64"] for kw in built] == [["AAAA"], ["AAAA"]]
+        list(o.generate_with_adapter_control(use_adapter = True, messages = turn, **media))
+    assert [(kw["videos_b64"], kw["audios"]) for kw in built] == [(["AAAA"], ["pcm"])] * 2
 
 
 def test_a_raw_completion_prompt_crosses_the_worker_only_to_a_backend_that_serves_it():

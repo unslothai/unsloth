@@ -16,33 +16,34 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { usePlatformStore } from "@/config/env";
 import { HfTokenIndicator } from "@/features/hub";
 import {
   DECISION_MODEL_LABELS,
   useSettingsDialogStore,
 } from "@/features/settings";
 import { TrainModelSelector } from "@/features/train-model-picker";
+import { usePlatformStore } from "@/config/env";
 import {
   type DecisionCheckpoint,
   TRAINING_METHOD_META,
   TRAINING_METHOD_ORDER,
-  isTrainingMethodSupportedOnDevice,
+  isGrpoSupported,
   useTrainingConfigStore,
 } from "@/features/training";
 import { useT } from "@/i18n";
-import { ChipIcon } from "@/lib/hugeicons-derived";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import type { TrainingMethod } from "@/types/training";
 import {
+  AiMagicIcon,
   Database02Icon,
-  PencilEdit01Icon,
-  Settings02Icon,
+  Edit03Icon,
 } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
 import { FieldHint } from "../sections/field-hint";
+import { GpusSection } from "../sections/gpus-section";
 import { ParamsSection } from "../sections/params-section";
 import { ConfigActions } from "./config-actions";
 import type { ParamMode } from "./training-param-mode";
@@ -108,6 +109,25 @@ function TrainingMethodSelect() {
       (s.decisionLayout === "clef" || s.decisionLayout === "llm"),
   );
   const deviceType = usePlatformStore((state) => state.deviceType);
+  const cpuTrainingHost = usePlatformStore((state) =>
+    state.isCpuTrainingHost(),
+  );
+  // GRPO trains text models on a GPU; the card stays listed while it is the selection.
+  const grpoAvailable = useTrainingConfigStore(
+    (s) =>
+      s.trainingMethod === "grpo" ||
+      (!cpuTrainingHost &&
+        s.modelFormat !== "gguf" &&
+        isGrpoSupported(s.modelType, deviceType, s)),
+  );
+  // DPO / ORPO / KTO share GRPO's scope: text models on a GPU.
+  const preferenceAvailable = useTrainingConfigStore(
+    (s) =>
+      s.trainingMethod === "preference" ||
+      (!cpuTrainingHost &&
+        s.modelFormat !== "gguf" &&
+        isGrpoSupported(s.modelType, deviceType, s)),
+  );
   const activeMeta = TRAINING_METHOD_META[trainingMethod];
   const activeLabel = activeMeta ? t(activeMeta.labelKey) : trainingMethod;
   return (
@@ -123,7 +143,7 @@ function TrainingMethodSelect() {
         )}
         data-tour="studio-method"
       >
-        <span className="flex items-center gap-1.5">
+        <span className="flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
             className={cn(
@@ -145,20 +165,19 @@ function TrainingMethodSelect() {
       >
         {TRAINING_METHOD_ORDER.filter(
           (method) =>
-            !isDecision ||
-            method === "lora" ||
-            method === "full" ||
-            (decisionTakesQlora && method === "qlora"),
+            (method !== "grpo" || (grpoAvailable && !isDecision)) &&
+            (method !== "preference" ||
+              (preferenceAvailable && !isDecision)) &&
+            (!isDecision ||
+              method === "lora" ||
+              method === "full" ||
+              (decisionTakesQlora && method === "qlora")),
         ).map((method) => {
           const meta = TRAINING_METHOD_META[method];
-          const unsupportedOnMlx = !isTrainingMethodSupportedOnDevice(
-            method,
-            deviceType,
-          );
           return (
             <Tooltip key={method} delayDuration={300}>
               <TooltipTrigger asChild={true} disableClickToggle={true}>
-                <SelectItem value={method} disabled={unsupportedOnMlx}>
+                <SelectItem value={method}>
                   <span className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
@@ -168,11 +187,6 @@ function TrainingMethodSelect() {
                       )}
                     />
                     {t(meta.labelKey)}
-                    {unsupportedOnMlx && (
-                      <span className="text-ui-10 text-muted-foreground">
-                        · {t("studio.params.notSupportedAppleSilicon")}
-                      </span>
-                    )}
                   </span>
                 </SelectItem>
               </TooltipTrigger>
@@ -181,9 +195,7 @@ function TrainingMethodSelect() {
                 sideOffset={10}
                 className="max-w-[calc(220px*var(--ui-space-scale,1))] text-ui-11p5 leading-snug"
               >
-                {unsupportedOnMlx
-                  ? t("studio.params.notSupportedAppleSilicon")
-                  : t(meta.hintKey)}
+                {t(meta.hintKey)}
               </TooltipContent>
             </Tooltip>
           );
@@ -356,7 +368,7 @@ export function TrainingWizard({
       <SectionBox
         title={t("studio.wizard.modelTitle")}
         description={t("studio.wizard.modelDescription")}
-        icon={ChipIcon}
+        icon={AiMagicIcon}
         chipTint="var(--chart-1)"
       >
         <ModelPanel />
@@ -376,7 +388,7 @@ export function TrainingWizard({
       <SectionBox
         title={t("studio.wizard.paramsTitle")}
         description={t("studio.wizard.paramsDescription")}
-        icon={Settings02Icon}
+        icon={Settings01Icon}
         chipTint="var(--chart-1)"
         dataTour="studio-params"
         titleAction={
@@ -386,10 +398,12 @@ export function TrainingWizard({
         <ParamsSection mode={paramMode} />
       </SectionBox>
 
+      <GpusSection />
+
       <SectionBox
         title={t("studio.wizard.configTitle")}
         description={t("studio.wizard.configDescription")}
-        icon={PencilEdit01Icon}
+        icon={Edit03Icon}
         chipTint="var(--chart-1)"
       >
         <ConfigActions />

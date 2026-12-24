@@ -8,6 +8,7 @@ import {
   loadWithStubs,
   stubJsxRuntime,
 } from "./helpers/module-stubs.ts";
+import { enText } from "./helpers/en-text.ts";
 
 type OutsideEvent = {
   target: { closest: (selector: string) => unknown };
@@ -29,11 +30,11 @@ function findByType(node: unknown, type: string): StubElement | null {
   return findByType((element.props ?? {}).children, type);
 }
 
-function outsideEvent(insideToaster: boolean): OutsideEvent {
+function outsideEvent(ancestor: string | null): OutsideEvent {
   return {
     target: {
       closest: (selector) =>
-        insideToaster && selector === "[data-sonner-toaster]" ? {} : null,
+        ancestor && selector.split(",").some((s) => s.trim() === ancestor) ? {} : null,
     },
     defaultPrevented: false,
     preventDefault() {
@@ -42,7 +43,7 @@ function outsideEvent(insideToaster: boolean): OutsideEvent {
   };
 }
 
-test("an interaction on a toast does not dismiss the dialog under it", () => {
+test("an interaction on a toast, a corner card or the titlebar does not dismiss the dialog under it", () => {
   const { DialogContent } = loadWithStubs<{
     DialogContent: (props: {
       onInteractOutside: (event: OutsideEvent) => void;
@@ -57,10 +58,17 @@ test("an interaction on a toast does not dismiss the dialog under it", () => {
       Dialog: new Proxy({}, { get: (_, part) => `Dialog.${String(part)}` }),
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
+    "@/components/tauri/modal-drag-strip": { ModalDragStrip: "ModalDragStrip" },
     "@/components/ui/button": { Button: "Button" },
+    "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {
       DropdownGlowContext: { Provider: "Provider" },
       dialogDropdownGlow: () => null,
+    },
+    "@/lib/surface-registry": {
+      MODAL_SURFACE: "modal",
+      useMergedRefs: () => undefined,
+      useSurfaceRef: () => undefined,
     },
     "@/lib/utils": { cn: (...classes: unknown[]) => classes.join(" ") },
     "@hugeicons/core-free-icons": { Cancel01Icon: {} },
@@ -78,17 +86,23 @@ test("an interaction on a toast does not dismiss the dialog under it", () => {
     event: OutsideEvent,
   ) => void;
 
-  const onToast = outsideEvent(true);
-  const elsewhere = outsideEvent(false);
+  const onToast = outsideEvent("[data-sonner-toaster]");
+  const onRail = outsideEvent("[data-overlay-rail]");
+  const onTitlebar = outsideEvent("[data-window-chrome]");
+  const elsewhere = outsideEvent(null);
   onInteractOutside(onToast);
+  onInteractOutside(onRail);
+  onInteractOutside(onTitlebar);
   onInteractOutside(elsewhere);
 
   assert.equal(onToast.defaultPrevented, true, "a toast click closed the dialog");
+  assert.equal(onRail.defaultPrevented, true, "a Downloads card click closed the dialog");
+  assert.equal(onTitlebar.defaultPrevented, true, "moving the window closed the dialog");
   assert.equal(elsewhere.defaultPrevented, false, "a real outside click must still dismiss");
-  assert.deepEqual(seen, [onToast, elsewhere], "the caller's handler was dropped");
+  assert.deepEqual(seen, [onToast, onRail, onTitlebar, elsewhere], "the caller's handler was dropped");
 });
 
-test("an interaction on a toast does not dismiss the sheet under it", () => {
+test("an interaction on a toast, a corner card or the titlebar does not dismiss the sheet under it", () => {
   const { SheetContent } = loadWithStubs<{
     SheetContent: (props: {
       onInteractOutside: (event: OutsideEvent) => void;
@@ -101,13 +115,20 @@ test("an interaction on a toast does not dismiss the sheet under it", () => {
       Dialog: new Proxy({}, { get: (_, part) => `Dialog.${String(part)}` }),
     },
     "@/components/app-readiness": { AppPortalGate: "AppPortalGate" },
+    "@/components/tauri/modal-drag-strip": { ModalDragStrip: "ModalDragStrip" },
     "@/components/ui/button": { Button: "Button" },
+    "@/i18n": { useT: () => enText },
     "@/components/ui/dropdown-glow": {
       DropdownGlowContext: { Provider: "Provider" },
       dialogDropdownGlow: () => null,
     },
     "@/components/ui/dialog": {
       DialogPortalContainerContext: { Provider: "Provider" },
+    },
+    "@/lib/surface-registry": {
+      MODAL_SURFACE: "modal",
+      useMergedRefs: () => undefined,
+      useSurfaceRef: () => undefined,
     },
     "@/lib/utils": { cn: (...classes: unknown[]) => classes.join(" ") },
     "@hugeicons/core-free-icons": { Cancel01Icon: {} },
@@ -128,12 +149,18 @@ test("an interaction on a toast does not dismiss the sheet under it", () => {
     event: OutsideEvent,
   ) => void;
 
-  const onToast = outsideEvent(true);
-  const elsewhere = outsideEvent(false);
+  const onToast = outsideEvent("[data-sonner-toaster]");
+  const onRail = outsideEvent("[data-overlay-rail]");
+  const onTitlebar = outsideEvent("[data-window-chrome]");
+  const elsewhere = outsideEvent(null);
   onInteractOutside(onToast);
+  onInteractOutside(onRail);
+  onInteractOutside(onTitlebar);
   onInteractOutside(elsewhere);
 
   assert.equal(onToast.defaultPrevented, true, "a toast click closed the sheet");
+  assert.equal(onRail.defaultPrevented, true, "a Downloads card click closed the sheet");
+  assert.equal(onTitlebar.defaultPrevented, true, "moving the window closed the sheet");
   assert.equal(elsewhere.defaultPrevented, false, "a real outside click must still dismiss");
-  assert.deepEqual(seen, [onToast, elsewhere], "the caller's handler was dropped");
+  assert.deepEqual(seen, [onToast, onRail, onTitlebar, elsewhere], "the caller's handler was dropped");
 });

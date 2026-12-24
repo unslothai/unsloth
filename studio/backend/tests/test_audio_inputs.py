@@ -183,6 +183,19 @@ def test_an_upload_with_a_damaged_frame_keeps_the_audio_after_it(client):
     assert response.json()["duration_s"] > 19
 
 
+@pytest.mark.parametrize("rate, layout", [(48000, "mono"), (44100, "stereo")])
+def test_an_mp3_that_changes_format_midstream_keeps_all_its_audio(client, rate, layout):
+    data = encode("mp3", "libmp3lame", 44100, "mono", 2.0) + encode(
+        "mp3", "libmp3lame", rate, layout, 2.0, freq = 880.0
+    )
+    response = _upload(client, data, "two-parts.mp3")
+    assert response.status_code == 201, response.text
+    assert response.json()["duration_s"] > 3.9
+    with wave.open(io.BytesIO(client.get(response.json()["url"]).content)) as w:
+        tail = np.frombuffer(w.readframes(w.getnframes()), dtype = np.int16)[-44100:]
+    assert abs(np.fft.rfftfreq(len(tail), 1 / 44100)[np.abs(np.fft.rfft(tail)).argmax()] - 880) < 5
+
+
 def test_an_oversize_body_is_refused_while_streaming():
     seen: list[int] = []
     with pytest.raises(audio_inputs.AudioInputError) as refused:
@@ -193,11 +206,72 @@ def test_an_oversize_body_is_refused_while_streaming():
     assert not list(audio_inputs.inputs_dir().iterdir())
 
 
+def _two_tracks(default: int) -> bytes:
+    buf = io.BytesIO()
+    tracks = [(440, "mono", 1), (880, "stereo", 2)]
+    with av.open(buf, mode = "w", format = "mp4") as out:
+        streams = [out.add_stream("aac", rate = 16000, layout = layout) for _, layout, _ in tracks]
+        for index, stream in enumerate(streams):
+            stream.disposition = av.stream.Disposition.default.value if index == default else 0
+        for stream, (freq, layout, seconds) in zip(streams, tracks):
+            count = 16000 * seconds
+            t = np.arange(count) / 16000
+            tone = (0.3 * np.sin(2 * math.pi * freq * t) * 32767).astype(np.int16)
+            channels = 2 if layout == "stereo" else 1
+            packed = np.repeat(tone, channels).reshape(1, -1)
+            for start in range(0, count, 1024):
+                chunk = np.ascontiguousarray(
+                    packed[:, start * channels : (start + 1024) * channels]
+                )
+                frame = av.AudioFrame.from_ndarray(chunk, format = "s16", layout = layout)
+                frame.sample_rate, frame.pts = 16000, start
+                for packet in stream.encode(frame):
+                    out.mux(packet)
+            for packet in stream.encode(None):
+                out.mux(packet)
+    return buf.getvalue()
+
+
+def _pitch(samples, rate) -> int:
+    window = np.asarray(samples[rate // 4 : rate * 3 // 4], dtype = np.float64)
+    return round(np.fft.rfftfreq(len(window), 1 / rate)[np.abs(np.fft.rfft(window)).argmax()])
+
+
+@pytest.mark.parametrize("default, freq, channels, seconds", [(0, 440, 1, 1), (1, 880, 2, 2)])
+def test_every_audio_decode_takes_the_default_track(
+    client, tmp_path, default, freq, channels, seconds
+):
+    from core.inference import stt_sidecar
+    from routes.inference import _decode_audio_mono_with_av, _probe_audio_with_av
+
+    data = _two_tracks(default)
+    record = _upload(client, data, "film.mp4").json()
+    assert (record["channels"], round(record["duration_s"])) == (channels, seconds)
+    with wave.open(io.BytesIO(client.get(record["url"]).content)) as w:
+        saved = np.frombuffer(w.readframes(w.getnframes()), np.int16)[:: w.getnchannels()]
+        assert _pitch(saved, w.getframerate()) == freq
+    assert _pitch(*_decode_audio_mono_with_av(data)) == freq
+    assert _pitch(stt_sidecar._decode_audio_bounded(data), 16000) == freq
+    (path := tmp_path / "film.mp4").write_bytes(data)
+    probed_channels, probed_seconds, _ = _probe_audio_with_av(path)
+    assert (probed_channels, round(probed_seconds)) == (channels, seconds)
+
+
 @pytest.mark.parametrize(
     "patches, make, status, detail",
     [
-        ({"AUDIO_INPUT_MAX_BYTES": 2048}, lambda: wav_bytes(2.0), 413, "Audio is too large."),
-        ({"MAX_SECONDS": 1}, lambda: wav_bytes(2.0), 413, "Audio is longer than 0 minutes."),
+        (
+            {"audio_input_max_bytes": lambda: 2048},
+            lambda: wav_bytes(2.0),
+            413,
+            "Audio is too large.",
+        ),
+        (
+            {"transcribe_max_seconds": lambda: 1},
+            lambda: wav_bytes(2.0),
+            413,
+            "Audio is longer than 0 minutes.",
+        ),
         ({}, lambda: b"", 400, "Audio is empty."),
         ({}, lambda: b"not audio " * 120, 400, "This file is not audio Unsloth can read."),
         ({}, _video_without_audio, 400, "This file has no audio stream."),
@@ -212,13 +286,128 @@ def test_bad_or_over_cap_uploads_are_refused(client, monkeypatch, patches, make,
     assert not list(audio_inputs.inputs_dir().glob("*.wav"))
 
 
-def test_the_body_middleware_passes_the_upload_through_at_its_own_cap():
+def test_the_body_middleware_passes_the_upload_through_at_its_own_cap(monkeypatch):
     import main
 
+    monkeypatch.delenv(limits.AUDIO_INPUT_MAX_UPLOAD_MB_ENV, raising = False)
     assert limits.AUDIO_INPUT_MAX_BYTES == 200 * 1024 * 1024
     for path in (INPUTS, f"{INPUTS}/"):
-        assert main._get_upload_passthrough_request_max_bytes(path) == limits.AUDIO_INPUT_MAX_BYTES
+        cap = main._get_upload_passthrough_request_max_bytes(path)
+        assert cap == limits.audio_input_max_bytes()
     assert f"{INPUTS}/x/transcribe" not in main._BODY_UPLOAD_PASSTHROUGH_EXACT_PATHS
+
+
+@pytest.fixture
+def kib_limits(monkeypatch):
+    """Upload limits in KiB rather than MiB, so a few seconds of WAV crosses them."""
+    monkeypatch.delenv(limits.AUDIO_INPUT_MAX_UPLOAD_MB_ENV, raising = False)
+    monkeypatch.setattr(limits, "_BYTES_PER_MB", 1024)
+    monkeypatch.setattr(limits, "AUDIO_INPUT_MAX_BYTES", 200 * 1024)
+    setting = {"mb": 300}
+    monkeypatch.setattr(limits, "get_upload_limit_mb", lambda: setting["mb"])
+    return setting
+
+
+@pytest.mark.parametrize("setting, cap", [(300, 300 * 1024), (100, 200 * 1024)])
+def test_the_audio_cap_follows_the_upload_setting_above_its_floor(client, kib_limits, setting, cap):
+    import main
+
+    kib_limits["mb"] = setting
+    assert limits.audio_input_max_bytes() == cap
+    assert main._get_upload_passthrough_request_max_bytes(INPUTS) == cap
+    fits, over_floor = wav_bytes(6.0), wav_bytes(9.0)  # ~188 KiB and ~281 KiB
+    assert len(fits) < 200 * 1024 < len(over_floor) < 300 * 1024
+    assert _upload(client, fits, "a.wav").status_code == 201
+    response = _upload(client, over_floor, "b.wav")
+    assert response.status_code == (201 if setting == 300 else 413), response.text
+    with pytest.raises(audio_inputs.AudioInputError) as refused:
+        asyncio.run(audio_inputs.save_stream(_chunks([b"\x00" * (cap + 1)]), "d.wav"))
+    assert (refused.value.status, refused.value.detail) == (413, "Audio is too large.")
+
+
+@pytest.mark.parametrize(
+    "env, cap",
+    [("0", None), ("2", 2 * 1024), ("abc", 300 * 1024), ("-1", 300 * 1024), ("", 300 * 1024)],
+)
+def test_the_audio_cap_env_overrides_the_setting_exactly(kib_limits, monkeypatch, env, cap):
+    import sys
+
+    import main
+    from routes.settings import _upload_limit_response
+
+    monkeypatch.setenv(limits.AUDIO_INPUT_MAX_UPLOAD_MB_ENV, env)
+    assert limits.audio_input_max_bytes() == cap
+    passthrough = main._get_upload_passthrough_request_max_bytes(INPUTS)
+    assert passthrough == (sys.maxsize if cap is None else cap)
+    assert _upload_limit_response(300).audio_input_max_bytes == cap
+
+
+def test_no_audio_cap_takes_any_size(client, kib_limits, monkeypatch):
+    monkeypatch.setenv(limits.AUDIO_INPUT_MAX_UPLOAD_MB_ENV, "0")
+    big = wav_bytes(20.0)
+    assert len(big) > 300 * 1024
+    assert _upload(client, big, "big.wav").status_code == 201
+
+
+def test_the_upload_limit_settings_name_the_audio_cap(monkeypatch):
+    from routes.settings import _upload_limit_response
+
+    monkeypatch.delenv(limits.AUDIO_INPUT_MAX_UPLOAD_MB_ENV, raising = False)
+    assert _upload_limit_response(1000).audio_input_max_bytes == 1000 * 1024 * 1024
+    assert _upload_limit_response(100).audio_input_max_bytes == 200 * 1024 * 1024
+
+
+@pytest.mark.parametrize(
+    "env, seconds", [("90", 5400), ("10", 1800), ("abc", 14400), ("0", 14400), ("-5", 14400)]
+)
+def test_the_longest_upload_reads_its_env_in_minutes(monkeypatch, env, seconds):
+    monkeypatch.setenv(audio_inputs.TRANSCRIBE_MAX_MINUTES_ENV, env)
+    assert audio_inputs.transcribe_max_seconds() == seconds
+
+
+@pytest.mark.parametrize(
+    "seconds, words",
+    [
+        (14400, "4 hours"),
+        (3600, "1 hour"),
+        (5400, "90 minutes"),
+        (1800, "30 minutes"),
+        (1, "0 minutes"),
+    ],
+)
+def test_lengths_read_in_hours_or_minutes(seconds, words):
+    assert audio_inputs.length_words(seconds) == words
+
+
+def test_an_upload_past_the_old_30_minutes_is_kept(client, monkeypatch):
+    monkeypatch.delenv(audio_inputs.TRANSCRIBE_MAX_MINUTES_ENV, raising = False)
+    monkeypatch.setattr(audio_inputs, "MAX_SECONDS", 1)
+    response = _upload(client, wav_bytes(2.0), "long.wav")
+    assert response.status_code == 201, response.text
+    assert response.json()["duration_s"] == pytest.approx(2.0)
+
+
+def test_an_upload_whose_wav_would_pass_the_store_cap_is_refused(client, monkeypatch):
+    monkeypatch.setattr(audio_inputs, "BYTE_CAP", 20000)
+    response = _upload(client, wav_bytes(1.0), "big.wav")
+    assert response.status_code == 413
+    assert response.json()["detail"].startswith("This audio is too long to keep: its WAV copy")
+    assert not list(audio_inputs.inputs_dir().iterdir())
+    monkeypatch.setattr(audio_inputs, "BYTE_CAP", 64000)
+    assert _upload(client, wav_bytes(1.0), "fits.wav").status_code == 201
+
+
+def test_the_store_cap_reads_in_gb():
+    assert audio_inputs._size_words(audio_inputs.BYTE_CAP) == "2 GB"
+
+
+def test_media_audio_keeps_the_30_minute_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(audio_inputs, "MAX_SECONDS", 1)
+    src = tmp_path / "clip.wav"
+    src.write_bytes(wav_bytes(2.0))
+    with pytest.raises(audio_inputs.AudioInputError) as refused:
+        audio_inputs.save_from_media(src, "clip")
+    assert refused.value.status == 413
 
 
 def test_the_sweep_drops_the_oldest_past_the_byte_cap_then_all_past_the_ttl(client, monkeypatch):
@@ -289,22 +478,62 @@ def test_unsafe_ids_resolve_to_nothing(client, bad):
         assert client.delete(f"{INPUTS}/{quote(bad, safe = '')}").status_code == 404
 
 
+@pytest.mark.parametrize(
+    "prompt, name",
+    [
+        ("", "Clip"),
+        ("  a   short\n prompt ", "a short prompt"),
+        ("x" * 60, "x" * 60),
+        ("word " * 11 + "y" * 10, ("word " * 11 + "y" * 10)[:59].rstrip() + "\u2026"),
+        ("ab " * 30, ("ab " * 30)[:59].rstrip() + "\u2026"),
+    ],
+)
+def test_a_clip_source_name_is_its_prompt_cut_with_an_ellipsis(prompt, name):
+    meta = {"prompt": prompt, "model": "m", "audio_type": "snac", "sample_rate": 16000}
+    clip = gallery.save(
+        wav_bytes(), meta | {"duration_s": 1.0, "created_at": "2026-10-02T00:00:00Z"}
+    )
+    source = audio_inputs.resolve_source({"clip_id": clip["id"]})
+    assert source.name == name
+    assert len(source.name) <= 60
+
+
 def test_transcribe_sends_a_16k_mono_copy_and_saves_nothing(client, monkeypatch):
     from routes import inference
 
     calls, model = [], "audio-cpp/audio.cpp-gguf/Qwen3-ASR-0.6B-GGUF"
 
-    async def fake_transcribe(raw, model, language, fast, engine, request, device):
+    async def fake_transcribe(
+        raw,
+        model,
+        language,
+        fast,
+        engine,
+        request,
+        device,
+        *,
+        context_length = 0,
+    ):
         with wave.open(io.BytesIO(raw)) as w:
-            calls.append((w.getframerate(), w.getnchannels(), model, language, engine, device))
+            calls.append(
+                (
+                    w.getframerate(),
+                    w.getnchannels(),
+                    model,
+                    language,
+                    engine,
+                    device,
+                    context_length,
+                )
+            )
         return {"text": " Okay, I'm Cemo. ", "language": "English"}
 
     monkeypatch.setattr(inference, "_transcribe_audio_result", fake_transcribe)
     record = _upload(client, encode("webm", "libopus", 48000, "stereo", 1.0), "r.webm").json()
     url = f"{INPUTS}/{record['id']}/transcribe"
-    response = client.post(url, json = {"model": model, "device": "cpu"})
+    response = client.post(url, json = {"model": model, "device": "cpu", "context_length": 4096})
     assert response.json() == {"text": "Okay, I'm Cemo.", "language": "English", "model": model}
-    assert calls == [(16000, 1, model, None, None, "cpu")]
+    assert calls == [(16000, 1, model, None, None, "cpu", 4096)]
     source, clip_q = f"{INPUTS}/source/transcribe", {"clip_id": _clip()["id"]}
     assert client.post(source, params = clip_q, json = {"model": "m"}).status_code == 200
     assert client.post(url, params = clip_q, json = {"model": "m"}).status_code == 400

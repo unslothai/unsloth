@@ -162,3 +162,79 @@ def test_legacy_database_gains_the_oauth_columns(tmp_path, monkeypatch):
         )
     mcp_servers_db.create_server(id = "cal", display_name = "C", url = URL, use_oauth = True, **CREDS)
     assert mcp_client.oauth_client_kwargs(mcp_servers_db.get_server("cal")) == CREDS
+
+
+def test_callback_host_default_choice_and_what_a_change_clears(db, monkeypatch):
+    cleared, _ = db
+    monkeypatch.setattr(mcp_client, "_oauth_token_store", None)
+    host = (
+        lambda row: mcp_client._oauth(  # noqa: E731
+            URL, **mcp_client.oauth_client_kwargs(row)
+        )
+        .context.client_metadata.redirect_uris[0]
+        .host
+    )
+    stored = lambda: mcp_servers_db.get_server("cal")["oauth_callback_host"]  # noqa: E731
+    assert stored() == host(mcp_servers_db.get_server("cal")) == "127.0.0.1"
+    _update(use_oauth = True, oauth_client_id = "client-id", oauth_callback_host = "127.0.0.1")
+    assert cleared == []
+    _update(use_oauth = True, oauth_client_id = "client-id", oauth_callback_host = "localhost")
+    assert cleared == [URL] and host(mcp_servers_db.get_server("cal")) == "localhost"
+    seen = {}
+    monkeypatch.setattr(
+        routes, "list_tools_async", lambda **kw: seen.update(kw) or asyncio.sleep(0, [])
+    )
+    request = McpServerTestRequest(
+        server_id = "cal", url = URL, use_oauth = True, oauth_client_id = "client-id"
+    )
+    asyncio.run(routes.test_mcp_server(request, current_subject = "u"))
+    assert seen["oauth_callback_host"] == "localhost" and "oauth_isolated" not in seen
+    request.oauth_callback_host = "127.0.0.1"
+    asyncio.run(routes.test_mcp_server(request, current_subject = "u"))
+    assert seen["oauth_isolated"] is True
+    assert (
+        mcp_client._oauth(URL, oauth_isolated = True)._token_storage is not mcp_client._oauth_store()
+    )
+    _update(use_oauth = False)
+    _update(oauth_callback_host = "localhost")
+    assert stored() is None
+    _update(use_oauth = True)
+    assert stored() == "127.0.0.1"
+    with pytest.raises(ValueError):
+        McpServerUpdate(oauth_callback_host = "example.com")
+
+
+def test_servers_signed_in_before_the_choice_keep_localhost_and_their_tokens(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(mcp_servers_db, "_schema_ready", set())
+    cleared = []
+    monkeypatch.setattr(
+        routes, "clear_oauth_tokens_async", lambda url: asyncio.sleep(0, cleared.append(url))
+    )
+    path = mcp_servers_db.studio_db_path()
+    path.parent.mkdir(parents = True, exist_ok = True)
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE mcp_servers (id TEXT PRIMARY KEY, display_name TEXT NOT NULL,"
+            " url TEXT NOT NULL, headers_json TEXT, is_enabled INTEGER NOT NULL DEFAULT 1,"
+            " use_oauth INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+        )
+        conn.executemany(
+            "INSERT INTO mcp_servers (id, display_name, url, use_oauth, created_at, updated_at)"
+            " VALUES (?, 'A', ?, ?, '', '')",
+            [("cal", URL, 1), ("plain", URL, 0)],
+        )
+    mcp_servers_db.list_servers()  # a read-only first touch must not lose the backfill
+    assert mcp_servers_db.get_server("plain")["oauth_callback_host"] is None
+    assert _update(display_name = "Renamed").oauth_callback_host == "localhost" and cleared == []
+
+
+def test_an_oauth_probe_timeout_points_at_the_callback_host():
+    hint = mcp_client.oauth_probe_error(
+        "An internal error occurred", TimeoutError(), use_oauth = True
+    )
+    assert hint.startswith("Timed out. ") and "callback host" in hint
+    assert mcp_client.oauth_probe_error("Wait expired.", TimeoutError("x"), True).startswith(
+        "Wait expired. If "
+    )
+    assert mcp_client.oauth_probe_error("x", TimeoutError(), use_oauth = False) == "x"

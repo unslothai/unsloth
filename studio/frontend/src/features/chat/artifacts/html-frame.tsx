@@ -9,6 +9,7 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/ui/alert";
+import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -24,9 +25,9 @@ import {
   Alert02Icon,
   Cancel01Icon,
   CancelCircleIcon,
+  UnavailableIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { BanIcon } from "lucide-react";
 import {
   type RefObject,
   useCallback,
@@ -57,7 +58,7 @@ const BLOCKED_HOSTS_SHOWN = 3;
 // The wrapper spans the canvas, so only the notice itself takes clicks.
 const NOTICE_WRAP = "pointer-events-none absolute inset-x-0 top-0 flex justify-center p-2";
 const NOTICE =
-  "pointer-events-auto max-w-[calc(460px*var(--ui-space-scale,1))] gap-y-0.5 rounded-lg border-transparent bg-popover py-3 ps-4.5 text-ui-13 leading-normal text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] has-data-[slot=alert-action]:pe-12 dark:bg-card dark:shadow-[0_2px_8px_-2px_var(--background)]";
+  "glass-card pointer-events-auto max-w-[calc(460px*var(--ui-space-scale,1))] gap-y-0.5 rounded-lg border-transparent bg-popover py-3 ps-4.5 text-ui-13 leading-normal text-popover-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.16)] has-data-[slot=alert-action]:pe-12 dark:bg-card dark:shadow-[0_2px_8px_-2px_var(--background)]";
 const NOTICE_BODY =
   "text-ui-13 leading-[1.4] text-muted-foreground [&_p:not(:last-child)]:mb-2.5";
 const NOTICE_BUTTON = "h-6 rounded-full px-2 text-ui-12 font-medium";
@@ -143,6 +144,7 @@ export function ArtifactHtmlFrame({
   onFixWithModel,
   onFrameReady,
   kind = "html",
+  chatPreview = false,
 }: {
   code: string;
   title?: string;
@@ -157,6 +159,7 @@ export function ArtifactHtmlFrame({
   onFixWithModel?: (prompt: string) => void;
   // A React preview runs compiled code, so its runtime line numbers aren't shown.
   kind?: "html" | "react";
+  chatPreview?: boolean;
   onFrameReady?: (frame: HTMLIFrameElement) => (() => void) | undefined;
 }) {
   const t = useT();
@@ -271,8 +274,7 @@ export function ArtifactHtmlFrame({
   useEffect(() => {
     if (iframeRef.current) return onFrameReady?.(iframeRef.current);
   }, [onFrameReady, src]);
-  // Feed only parent-initiated loads, so a self-navigated frame can't self-upgrade.
-  const pendingPostRef = useRef(false);
+  const pendingPostRef = useRef(true);
   useEffect(() => {
     pendingPostRef.current = true;
   }, [src]);
@@ -494,7 +496,12 @@ export function ArtifactHtmlFrame({
                   <Button
                     size="xs"
                     className={NOTICE_PRIMARY}
-                    onClick={() => onFixWithModel(buildCanvasFixPrompt(title, errors, kind))}
+                    onClick={() => {
+                      const preview = chatPreview
+                        ? browserAgentToolsForTurn().includes("browser_read_file") ? "browser" : "chat"
+                        : undefined;
+                      onFixWithModel(buildCanvasFixPrompt(title, errors, kind, preview));
+                    }}
                     title={t("settings.chat.artifacts.errorHint")}
                   >
                     {t("settings.chat.artifacts.errorBannerAction")}
@@ -548,7 +555,7 @@ export function ArtifactHtmlFrame({
                     setOutput(emptyCanvasConsole(code));
                   }}
                 >
-                  <BanIcon />
+                  <HugeiconsIcon icon={UnavailableIcon} strokeWidth={2} />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom" className="tooltip-compact">

@@ -46,6 +46,8 @@ MAC_64_WORKING_SET = 48 * GIB_MIB
 @pytest.fixture(autouse = True)
 def _no_env_override(monkeypatch):
     monkeypatch.delenv(UNIFIED_OVERSIZE_ENV, raising = False)
+    # A memory limit on the test run itself (a container, a CI job) must not cap the Mac these tests describe.
+    monkeypatch.setattr("utils.host_memory.cgroup_memory_budgets", lambda *_a, **_k: [])
 
 
 def _target(device: str = "mps") -> DiffusionDeviceTarget:
@@ -202,7 +204,7 @@ def test_default_still_refuses_with_a_coded_runtime_error():
     assert excinfo.value.code == UNIFIED_OVERSIZE_REFUSAL_CODE == "unified-memory-load"
     message = str(excinfo.value)
     assert "Load anyway" in message
-    assert "'Allow oversized model loads' in Settings > System > Model memory" in message
+    assert "'Allow oversized model loads' in Settings > System > Model loading" in message
     assert "allow_oversized_load" in message
     assert f"{UNIFIED_OVERSIZE_ENV}=1" in message
 

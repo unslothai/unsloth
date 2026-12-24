@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { splitMcpImages } from "../src/features/chat/api/mcp-images.ts";
 import {
@@ -16,6 +16,7 @@ import {
   toolApprovalScope,
   toolResultParams,
 } from "../src/features/chat/mcp-apps/mcp-ui.ts";
+import { stripBase64Runs } from "../src/features/chat/utils/chat-search-text.ts";
 import { splitMcpToolName } from "../src/features/chat/utils/mcp-tool-name.ts";
 
 const read = (path: string) =>
@@ -170,8 +171,9 @@ test("the search index keeps a widget's shown text, not its seed", () => {
   const searchableText = new Function(
     "splitMcpImages",
     "isMcpUiToolResult",
+    "stripBase64Runs",
     `${js}; return searchableText;`,
-  )(splitMcpImages, isMcpUiToolResult) as (
+  )(splitMcpImages, isMcpUiToolResult, stripBase64Runs) as (
     value: unknown,
     depth?: number,
     toolName?: string,

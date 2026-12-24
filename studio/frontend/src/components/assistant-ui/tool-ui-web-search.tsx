@@ -3,6 +3,7 @@
 
 "use client";
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { partsHaveNonEmptyText } from "@/components/assistant-ui/message-derived";
 import {
   type ToolCallMessagePartComponent,
@@ -92,6 +93,7 @@ function parseSearchResults(raw: string): ParsedSource[] {
 
 const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
   args,
+  argsText,
   result,
   status,
   toolCallId,
@@ -163,14 +165,19 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
     imageLabel,
   });
 
+  const target = isFindInPage ? pattern : isUrlFetch ? displayDomain : query || imageLabel;
+  const action = isFindInPage ? "Find in page" : isUrlFetch ? "Page request" : "Web search";
+
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       open={open}
       onOpenChange={setOpen}
       awaitingApproval={awaitingApproval}
     >
       <ToolFallbackTrigger
         toolName={toolName}
+        unapprovedName={target ? `${action} · ${target}` : action}
         status={status}
         icon={InternetGlyph}
       />
@@ -298,6 +305,20 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
               >
                 {resultText}
               </ScrollPane>
+            ) : null}
+            {/* The exact call the model sent, so an empty or odd card can be audited. Inert text: untrusted. */}
+            {argsText ? (
+              <details data-slot="tool-web-search-args" className="text-xs">
+                <DisclosureSummary className="w-fit select-none text-muted-foreground">
+                  Arguments
+                </DisclosureSummary>
+                <ScrollPane
+                  className="mt-1 rounded-lg bg-muted/50 px-2 py-1"
+                  scrollerClassName="max-h-40 overflow-auto whitespace-pre-wrap break-all text-foreground/85"
+                >
+                  <code dir="ltr">{escapeBidiControls(argsText)}</code>
+                </ScrollPane>
+              </details>
             ) : null}
           </div>
         )}
