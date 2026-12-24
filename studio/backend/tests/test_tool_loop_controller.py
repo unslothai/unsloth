@@ -1622,7 +1622,8 @@ def test_a_command_stuck_on_one_output_still_ends(tmp_path, outputs, saved):
 def test_a_command_that_runs_into_its_time_limit_did_not_wait(tool_clock):
     controller = ToolLoopController(tools = [_tool("terminal")])
     # The same text from a command that ends is another output.
-    assert [_run_command(controller, "ready") for _ in range(2)] == ["execute"] * 2
+    ended = lambda: _truncate("ready")
+    assert [_run_command(controller, ended) for _ in range(2)] == ["execute"] * 2
     stuck = lambda: _timed_out_result("ready", 300, None, None)
     actions = [_run_command(controller, stuck, clock = tool_clock) for _ in range(4)]
     assert actions == ["execute"] * 3 + ["duplicate"]
