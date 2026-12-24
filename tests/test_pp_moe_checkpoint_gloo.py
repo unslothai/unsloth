@@ -14,7 +14,7 @@ import pytest
 import torch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-FAMILIES = ("qwen3_moe",)
+FAMILIES = ("qwen3_moe", "mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe")
 ATTENTION = "q_proj,k_proj,v_proj,o_proj"
 CASES = {
     "lora_attention": dict(targets = ATTENTION),
@@ -113,6 +113,27 @@ def _checkpoint(
         "qwen3_moe": (
             "Qwen3Moe",
             dict(head_dim = 16, moe_intermediate_size = 32, num_experts = 4, num_experts_per_tok = 2),
+        ),
+        "mixtral": ("Mixtral", dict(head_dim = 16, num_local_experts = 4, num_experts_per_tok = 2)),
+        "olmoe": ("Olmoe", dict(num_experts = 4, num_experts_per_tok = 2)),
+        "qwen2_moe": (
+            "Qwen2Moe",
+            dict(
+                moe_intermediate_size = 32,
+                shared_expert_intermediate_size = 48,
+                num_experts = 4,
+                num_experts_per_tok = 2,
+            ),
+        ),
+        "ernie4_5_moe": (
+            "Ernie4_5_Moe",
+            dict(
+                moe_intermediate_size = 32,
+                moe_num_experts = 4,
+                moe_k = 2,
+                moe_num_shared_experts = 0,
+                moe_layer_start_index = 0,
+            ),
         ),
     }[family]
     torch.manual_seed(seed)
@@ -239,7 +260,7 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
         pytest.importorskip("bitsandbytes")
     path = str(tmp_path / "model")
     _checkpoint(family, path)
-    for aux in (True, False):
+    for aux in (True, False) if family == "qwen3_moe" else (True,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux)
         # Rows of different lengths per batch size: 4-bit experts round their products differently (1e-4).
@@ -290,7 +311,7 @@ def test_what_no_run_covers_stays_refused():
     for kw in (
         {"pp": 4},
         {"compile": "block"},
-        {"family": "mixtral"},
+        {"family": "glm4_moe"},
         {"mode": "full"},
         {"block_swap": True},
         {"packing": True},

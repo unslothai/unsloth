@@ -26,7 +26,7 @@ def test_pp2_moe_default_run_matches_one_gpu(family, case, tmp_path):
     four = CASES[case].get("four", 0)
     path = str(tmp_path / "model")
     _checkpoint(family, path)
-    for aux in (True, False):
+    for aux in (True, False) if family == "qwen3_moe" else (True,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, gpus = "0")
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, gpus = "0,1")
         # Measured on 2x RTX 3090: loss 1.6e-3, gradients 1.2e-2; one GPU with and without its defaults: 1.7e-3, 1.4e-2.
