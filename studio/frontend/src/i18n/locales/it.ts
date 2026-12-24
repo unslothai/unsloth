@@ -1286,6 +1286,11 @@ export const it = {
       failedToDeleteRun: "Eliminazione del run non riuscita",
       failedToRenameChat: "Impossibile rinominare la chat",
       failedToRenameRun: "Impossibile rinominare il run",
+      filesKept: "Non copiati: {names}",
+      filesKeptDescription: "Restano nella cartella precedente della chat, dove il modello non può più aprirli.",
+      filesKeptOwnFolder: "Questo progetto lavora nella tua cartella, quindi non vi è stato aggiunto nulla. I file restano nella cartella precedente della chat, dove il modello non può più aprirli.",
+      filesRenamed: "Copiati con un nuovo nome: {names}",
+      filesRenamedDescription: "Un altro file aveva già il vecchio nome.",
     },
   },
   settings: {

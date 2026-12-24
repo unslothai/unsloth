@@ -1542,6 +1542,11 @@ export const fr = {
       failedToDeleteRun: "Échec de la suppression de l'entraînement",
       failedToRenameChat: "Échec du renommage de la discussion",
       failedToRenameRun: "Échec du renommage de l'entraînement",
+      filesKept: "Non copiés : {names}",
+      filesKeptDescription: "Ils restent dans l'ancien dossier du chat, où le modèle ne peut plus les ouvrir.",
+      filesKeptOwnFolder: "Ce projet travaille dans votre propre dossier, rien n'y a donc été ajouté. Les fichiers restent dans l'ancien dossier du chat, où le modèle ne peut plus les ouvrir.",
+      filesRenamed: "Copiés sous un nouveau nom : {names}",
+      filesRenamedDescription: "Un autre fichier portait déjà l'ancien nom.",
     },
   },
   settings: {

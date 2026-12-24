@@ -1541,6 +1541,11 @@ export const es = {
       failedToDeleteRun: "No se pudo eliminar la ejecución",
       failedToRenameChat: "No se pudo renombrar el chat",
       failedToRenameRun: "No se pudo renombrar la ejecución",
+      filesKept: "No se han copiado: {names}",
+      filesKeptDescription: "Siguen en la carpeta anterior del chat, donde el modelo ya no puede abrirlos.",
+      filesKeptOwnFolder: "Este proyecto trabaja en tu propia carpeta, así que no se ha añadido nada en ella. Los archivos siguen en la carpeta anterior del chat, donde el modelo ya no puede abrirlos.",
+      filesRenamed: "Copiados con otro nombre: {names}",
+      filesRenamedDescription: "Otro archivo ya tenía el nombre anterior.",
     },
   },
   settings: {

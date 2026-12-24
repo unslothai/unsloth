@@ -1570,6 +1570,11 @@ export const he = {
       failedToDeleteRun: "מחיקת ההרצה נכשלה",
       failedToRenameChat: "שינוי שם הצ'אט נכשל",
       failedToRenameRun: "שינוי שם ההרצה נכשל",
+      filesKept: "לא הועתקו: {names}",
+      filesKeptDescription: "הם נשארים בתיקייה הקודמת של הצ'אט, והמודל כבר לא יכול לפתוח אותם שם.",
+      filesKeptOwnFolder: "הפרויקט הזה עובד בתיקייה שלך, ולכן לא נוסף אליה דבר. הקבצים נשארים בתיקייה הקודמת של הצ'אט, והמודל כבר לא יכול לפתוח אותם שם.",
+      filesRenamed: "הועתקו בשם חדש: {names}",
+      filesRenamedDescription: "לקובץ אחר כבר היה השם הקודם.",
     },
   },
   settings: {

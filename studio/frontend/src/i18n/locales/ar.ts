@@ -1535,6 +1535,11 @@ export const ar = {
       failedToDeleteRun: "فشل حذف العملية",
       failedToRenameChat: "فشلت إعادة تسمية المحادثة",
       failedToRenameRun: "فشلت إعادة تسمية العملية",
+      filesKept: "لم تُنسخ: {names}",
+      filesKeptDescription: "تبقى في مجلد المحادثة السابق، ولم يعد بإمكان النموذج فتحها هناك.",
+      filesKeptOwnFolder: "يعمل هذا المشروع في مجلدك الخاص، لذلك لم يُضف إليه شيء. تبقى الملفات في مجلد المحادثة السابق، ولم يعد بإمكان النموذج فتحها هناك.",
+      filesRenamed: "نُسخت باسم جديد: {names}",
+      filesRenamedDescription: "كان هناك ملف آخر بالاسم القديم.",
     },
   },
   settings: {
