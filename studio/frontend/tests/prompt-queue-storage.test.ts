@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { afterEach, test } from "node:test";
 import { readTextAttachmentOnce } from "../src/features/chat/text-attachment-accept.ts";
-import { draftFiles, keepDraftFiles } from "../src/features/chat/utils/draft-files.ts";
 import { createPastedTextFile, isPastedTextFile } from "../src/features/chat/utils/pasted-text.ts";
 import type { QueuedPrompt } from "../src/features/chat/utils/queued-text-attachments.ts";
 
@@ -38,10 +38,47 @@ const store: Record<string, string> = Object.create({
 });
 Object.assign(globalThis, { window: { localStorage: store }, BroadcastChannel: FakeChannel });
 
+type Row = { key: string; savedAt: number };
+const rows = new Map<string, Row>();
+/** The database all tabs share; each call lands a little later, as in IndexedDB. */
+class FakeDexie {
+  drafts = {
+    get: async (key: string) => (await landed(), rows.get(key)),
+    put: async (row: Row) => (await landed(), void rows.set(row.key, row)),
+    delete: async (key: string) => (await landed(), void rows.delete(key)),
+    bulkDelete: async (keys: string[]) => (await landed(), keys.forEach((key) => rows.delete(key))),
+    orderBy: () => ({ reverse: () => ({ primaryKeys: async () => (await landed(), [...rows.keys()].reverse()) }) }),
+    where: () => ({
+      below: (limit: number) => ({
+        primaryKeys: async () => (
+          await landed(), [...rows.values()].filter(({ savedAt }) => savedAt < limit).map(({ key }) => key)
+        ),
+      }),
+    }),
+  };
+  version = () => ({ stores: () => undefined });
+}
+const landed = () => new Promise((resolve) => setTimeout(resolve, 1));
+const settled = () => new Promise((resolve) => setTimeout(resolve, 150));
+const fileKeys = () => [...rows.keys()];
+Object.assign(globalThis, { FakeDexie });
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === "dexie") {
+      return { url: "data:text/javascript,export default globalThis.FakeDexie", shortCircuit: true };
+    }
+    const resolved = next(specifier, context);
+    const tab = context.parentURL?.match(/\?tab=\d+$/)?.[0];
+    return tab && resolved.url.endsWith("/draft-files.ts") ? { ...resolved, url: resolved.url + tab } : resolved;
+  },
+});
+
 let tabs = 0;
-/** A fresh module instance is a separate tab. */
+/** A fresh module instance, with its own draft file cache, is a separate tab. */
 const openTab = (): Promise<typeof import("../src/features/chat/utils/prompt-queue-storage.ts")> =>
   import(`../src/features/chat/utils/prompt-queue-storage.ts?tab=${(tabs += 1)}`);
+const draftFilesOf = (tab: number): Promise<typeof import("../src/features/chat/utils/draft-files.ts")> =>
+  import(`../src/features/chat/utils/draft-files.ts?tab=${tab}`);
 const queue = (threadId: string, ...prompts: string[]) =>
   new Map([[threadId, prompts.map((prompt) => ({ id: prompt, prompt }))]]);
 async function restore(tab: Awaited<ReturnType<typeof openTab>>, threadId: string) {
@@ -56,6 +93,7 @@ afterEach(() => {
   full = false;
   quota = Number.POSITIVE_INFINITY;
   channels.clear();
+  rows.clear();
   for (const key of Object.keys(store)) delete store[key];
 });
 
@@ -114,13 +152,15 @@ test("a file too large for localStorage comes back with the prompts around it, r
     const old = await openTab();
     old.savePromptQueues(new Map([["chat", [{ id: "x", prompt: "before" }, item, { id: "y", prompt: "after" }]]]));
     assert.ok(Object.values(store)[0].length < 1000);
+    await settled();
     channels.clear();
     const tab = await openTab();
     const prompts = await restore(tab, "chat");
     assert.deepEqual(prompts.map(({ prompt }) => prompt), ["before", "what failed", "after"]);
     assert.deepEqual(prompts[1].attachments, item.attachments);
     assert.equal(await prompts[1].attachmentFiles![0].text(), text);
-    assert.deepEqual([...(await draftFiles(item.id))], [], "the taken copy is gone");
+    await settled();
+    assert.deepEqual(fileKeys(), [], "the taken copy is gone");
     item = { ...item, ...prompts[1], id: `big-${reload}` } as typeof item;
   }
 });
@@ -131,6 +171,7 @@ test("small files move out of a localStorage that is full, and a paste stays a p
   const old = await openTab();
   old.savePromptQueues(new Map([["chat", [await queued("paste", "sum up", createPastedTextFile(text), text)]]]));
   assert.deepEqual(storedIds(), ["paste"]);
+  await settled();
   channels.clear();
   const [{ attachmentFiles }] = await restore(await openTab(), "chat");
   assert.deepEqual([isPastedTextFile(attachmentFiles![0]), await attachmentFiles![0].text()], [true, text]);
@@ -140,25 +181,92 @@ test("a stored file that is gone is named, and its prompt text still comes back"
   (await openTab()).savePromptQueues(
     new Map([["chat", [await queued("gone", "read it", new File(["x".repeat(200_000)], "server.log"))]]]),
   );
+  await settled();
   channels.clear();
-  await keepDraftFiles("gone", []);
+  rows.clear();
   assert.deepEqual(await restore(await openTab(), "chat"), [{ prompt: "read it", lostFiles: ["server.log"] }]);
 });
 
+const large = (id: string, size = 200_000) => queued(id, id, new File([id.padEnd(size, ".")], `${id}.log`));
+
 test("stored files go with their prompt when it is sent, removed or its chat is deleted", async () => {
-  const large = (id: string) => queued(id, id, new File([id.padEnd(200_000, ".")], `${id}.log`));
   const [sent, waiting] = [await large("sent"), await large("waiting")];
-  const kept = async () => Promise.all(["sent", "waiting"].map(async (id) => (await draftFiles(id)).length > 0));
   const tab = await openTab();
   tab.savePromptQueues(new Map([["chat", [sent, waiting]]]));
-  assert.deepEqual(await kept(), [true, true]);
+  await settled();
+  assert.deepEqual(fileKeys(), ["queued:sent", "queued:waiting"]);
   // The send prepared the files already and then failed: the stored copy still serves.
   const prepared = { ...waiting, prompt: "edited", attachmentFiles: undefined };
   tab.savePromptQueues(new Map([["chat", [prepared]]]));
-  assert.deepEqual([await kept(), storedIds()], [[false, true], ["waiting"]]);
+  await settled();
+  assert.deepEqual([fileKeys(), storedIds()], [["queued:waiting"], ["waiting"]]);
   channels.clear();
   (await openTab()).forgetPromptQueues(["chat"]);
-  assert.deepEqual([await kept(), Object.keys(store)], [[false, false], []]);
+  await settled();
+  assert.deepEqual([fileKeys(), Object.keys(store)], [[], []]);
+});
+
+test("a prompt sent while the files are still being written leaves no file behind", async () => {
+  const items = [await large("one"), await large("two")];
+  const tab = await openTab();
+  tab.savePromptQueues(new Map([["chat", items]]));
+  await landed();
+  tab.savePromptQueues(new Map([["chat", items.slice(1)]]));
+  await settled();
+  assert.deepEqual(fileKeys(), ["queued:two"]);
+});
+
+test("a chat deleted in another tab while its files are being written leaves none behind", async () => {
+  const [owner, other] = [await openTab(), await openTab()];
+  owner.savePromptQueues(new Map([["chat", [await large("one"), await large("two"), await large("three")]]]));
+  other.forgetPromptQueues(["chat"]);
+  await settled();
+  assert.deepEqual([fileKeys(), Object.keys(store)], [[], []]);
+});
+
+test("files that no saved queue names are removed at the next start, newer and used ones are not", async () => {
+  (await openTab()).savePromptQueues(new Map([["chat", [await large("used")]]]));
+  await settled();
+  rows.get("queued:used")!.savedAt = 0;
+  for (const [key, savedAt] of [["queued:orphan", 0], ["queued:new", Date.now()], ["draft", 0]] as const) {
+    rows.set(key, { key, savedAt });
+  }
+  await (await openTab()).findSavedPromptQueues();
+  await settled();
+  assert.deepEqual(fileKeys(), ["queued:used", "queued:new", "draft"]);
+});
+
+test("a queue localStorage cannot even refer to leaves no file behind", async () => {
+  quota = 10;
+  (await openTab()).savePromptQueues(new Map([["chat", [await large("one")]]]));
+  await settled();
+  assert.deepEqual([fileKeys(), Object.keys(store)], [[], []]);
+});
+
+test("a long queue with files pushes out neither an unsent draft nor its own files", async () => {
+  const tab = await openTab();
+  await (await draftFilesOf(tabs)).keepDraftFiles("draft", [new File(["kept"], "draft.txt")]);
+  const items = await Promise.all(Array.from({ length: 22 }, (_, index) => large(`${index}`, 100_001)));
+  tab.savePromptQueues(new Map([["chat", items]]));
+  await settled();
+  await settled();
+  assert.equal(fileKeys().length, 23);
+  assert.ok(rows.has("draft"));
+});
+
+test("a claim made before a file landed does not hide it from the next one", async () => {
+  const item = await large("late");
+  (await openTab()).savePromptQueues(new Map([["chat", [item]]]));
+  channels.clear();
+  await settled();
+  const row = rows.get("queued:late")!;
+  rows.clear();
+  const tab = await openTab();
+  await tab.claimPromptQueue("chat");
+  rows.set(row.key, row);
+  assert.equal((await restore(tab, "chat"))[0].attachmentFiles![0].size, 200_000);
+  await settled();
+  assert.deepEqual(fileKeys(), []);
 });
 
 test("two tabs queueing in one chat keep their own prompts", async () => {

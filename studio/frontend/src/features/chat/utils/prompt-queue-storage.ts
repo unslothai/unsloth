@@ -8,7 +8,12 @@ import {
   nonUtf8AttachmentBytes,
   rememberTextAttachment,
 } from "../text-attachment-accept.ts";
-import { draftFiles, keepDraftFiles } from "./draft-files.ts";
+import {
+  QUEUED_FILES_PREFIX,
+  dropUnusedQueuedFiles,
+  keepDraftFiles,
+  savedDraftFiles,
+} from "./draft-files.ts";
 import type { QueuedPrompt } from "./queued-text-attachments.ts";
 
 type QueueItem = QueuedPrompt & { id: string };
@@ -29,6 +34,8 @@ const KEY_PREFIX = "unsloth_prompt_queue:";
 const CLAIM_WAIT_MS = 200;
 // localStorage holds about 5 MB for the whole app, so larger files go to the drafts' file store.
 const MAX_INLINE_FILE_BYTES = 100_000;
+// Another tab's newest reference may not be visible in this one yet.
+const UNUSED_FILES_AGE_MS = 60_000;
 
 const tabId = `${Date.now()}-${Math.random()}`;
 const savedQueues = new Map<string, { signature: string; written: boolean }>();
@@ -110,14 +117,16 @@ function serializeFiles(files: File[] | undefined): StoredFile[] | undefined {
   });
 }
 
+const fileKey = (itemId: string) => `${QUEUED_FILES_PREFIX}${itemId}`;
+
 function dropStoredFiles(itemIds: Iterable<string>): void {
   for (const id of itemIds) {
     itemsInFileStore.delete(id);
-    void keepDraftFiles(id, []);
+    void keepDraftFiles(fileKey(id), []);
   }
 }
 
-function serializeItem(item: QueueItem, inline: boolean) {
+function serializeItem(threadId: string, item: QueueItem, inline: boolean) {
   const { id, prompt, attachments, attachmentFiles } = item;
   if (!attachmentFiles?.length && !itemsInFileStore.has(id)) {
     return { prompt, attachments };
@@ -134,7 +143,10 @@ function serializeItem(item: QueueItem, inline: boolean) {
   if (attachmentFiles?.length) {
     itemsInFileStore.add(id);
     const content = new File([JSON.stringify(attachments)], "attachments.json", { lastModified: 0 });
-    void keepDraftFiles(id, [...attachmentFiles, content]);
+    void keepDraftFiles(fileKey(id), [...attachmentFiles, content]).then(() => {
+      // Another tab deleted the chat before this write landed.
+      if (isPromptQueueTakenOver(threadId)) dropStoredFiles([id]);
+    });
   }
   return { prompt, storedFiles: { id, names: attachments?.map(({ name }) => name) ?? [] } };
 }
@@ -169,7 +181,7 @@ function storedFileIds(keys: readonly string[]): string[] {
 async function loadStoredFiles(keys: readonly string[]) {
   const loaded = new Map<string, QueuedPrompt>();
   for (const id of storedFileIds(keys)) {
-    const files = [...(await draftFiles(id))];
+    const files = await savedDraftFiles(fileKey(id));
     try {
       const attachments = JSON.parse((await files.pop()?.text()) ?? "");
       if (attachments.length === files.length) {
@@ -211,10 +223,11 @@ export function savePromptQueues(
     const write = (inline: boolean) =>
       writeStorage(
         ownKey(threadId),
-        JSON.stringify(items.map((item) => serializeItem(item, inline))),
+        JSON.stringify(items.map((item) => serializeItem(threadId, item, inline))),
       );
     const written = write(true) || write(false);
     savedQueues.set(threadId, { signature, written });
+    if (!written) dropStoredFiles(items.map(({ id }) => id).filter((id) => itemsInFileStore.has(id)));
   }
   for (const threadId of [...savedQueues.keys()]) {
     if (queues.has(threadId)) continue;
@@ -251,6 +264,10 @@ async function abandonedKeys(threadId?: string) {
 
 /** Asks without claiming, so a tab opening the chat still wins. */
 export async function findSavedPromptQueues(): Promise<string[]> {
+  void dropUnusedQueuedFiles(
+    Date.now() - UNUSED_FILES_AGE_MS,
+    () => new Set(storedFileIds(savedKeys().map(({ key }) => key)).map(fileKey)),
+  );
   return [...new Set((await abandonedKeys()).map(({ threadId }) => threadId))];
 }
 
