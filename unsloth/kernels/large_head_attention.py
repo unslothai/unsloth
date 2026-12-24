@@ -744,6 +744,9 @@ _TILES = {
         "sm80": {"fwd": (64, 32, 4, 2), "dq": (64, 64, 4, 2), "dkdv": (64, 64, 8, 1)},
         "sm12x": {"fwd": (32, 32, 4, 3), "dq": (32, 32, 4, 3), "dkdv": (16, 64, 8, 3)},
     },
+    # Radeon 8060S at Qwen3 / Llama shapes, 800 and 2048 tokens (rocm_attention.py).
+    128: {"rdna": {"fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
+    64: {"rdna": {"fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
 }  # fmt: skip
 _TILE_CLASS = {}
 
@@ -757,7 +760,10 @@ def _tiles(device, head_dim = 512):
         props = torch.cuda.get_device_properties(index)
         smem = getattr(props, "shared_memory_per_block_optin", 0)
         name = None
-        if props.major == 8:
+        if _is_rocm_torch(torch):
+            # HIP reports the gfx major here: 12 is an RX 9000 card, not sm12x.
+            name = "rdna" if props.major in (10, 11, 12) else None
+        elif props.major == 8:
             name = "sm80" if smem >= 160 * 1024 else ("sm8x_101k" if smem >= 99 * 1024 else None)
         elif props.major == 12 and smem >= 99 * 1024:
             name = "sm12x"

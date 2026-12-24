@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Radeon: causal attention through Unsloth's tiled kernels (unsloth/kernels/rocm_attention.py)."""
+
+import pytest
+import torch
+
+import unsloth  # noqa: F401
+from unsloth.utils import attention_dispatch as ad
+
+ra = pytest.importorskip("unsloth.kernels.rocm_attention")
+
+
+def _keep(lengths, window = None):
+    total = sum(lengths)
+    rows = torch.arange(total)
+    document = torch.repeat_interleave(torch.arange(len(lengths)), torch.tensor(lengths))
+    keep = (document[:, None] == document[None, :]) & (rows[None, :] <= rows[:, None])
+    return keep if window is None else keep & (rows[None, :] > rows[:, None] - window)
+
+
+def _reference(
+    q,
+    k,
+    v,
+    keep,
+    scale = None,
+):
+    groups = q.shape[1] // k.shape[1]
+    scores = q @ k.repeat_interleave(groups, 1).transpose(-1, -2)
+    scores = scores * (q.shape[-1] ** -0.5 if scale is None else scale)
+    weights = scores.masked_fill(~keep, float("-inf")).softmax(-1)
+    return (weights @ v.repeat_interleave(groups, 1)).transpose(1, 2)
+
+
+@pytest.mark.parametrize("lengths", [(40,), (5, 1, 34), (7, 0, 33)])
+@pytest.mark.parametrize("window", [None, 1, 6])
+def test_packed_intervals_are_the_block_mask(lengths, window):
+    cu = torch.tensor([0, *lengths], dtype = torch.int32).cumsum(0).to(torch.int32)
+    lo, hi = ra._packed_intervals(cu, 40, window)
+    cols = torch.arange(40)
+    got = (cols[None, :] >= lo[0][:, None]) & (cols[None, :] <= hi[0][:, None])
+    assert torch.equal(got, _keep(lengths, window))
+    assert (lo[0].diff() >= 0).all()  # the kernels need non-decreasing ends
+    again = ra._packed_intervals(cu, 40, window)
+    assert again[0] is lo
+    cu[1:-1] += 1  # changed in place: not the kept answer
+    assert ra._packed_intervals(cu, 40, window)[0] is not lo
+
+
+@pytest.mark.parametrize("window", [None, 6])
+def test_dense_intervals_are_the_causal_mask(window):
+    lo, hi = ra._dense_intervals(2, 40, window, "cpu")
+    cols = torch.arange(40)
+    for row in range(2):
+        got = (cols[None, :] >= lo[row][:, None]) & (cols[None, :] <= hi[row][:, None])
+        assert torch.equal(got, _keep((40,), window))
+
+
+def _call(Q, K, V, **changes):
+    config = {"backend": ad.SDPA, "n_kv_heads": K.shape[1], "n_groups": Q.shape[1] // K.shape[1]}
+    config.update({k: changes.pop(k) for k in ("sdpa_kwargs",) if k in changes})
+    context = dict(
+        bsz = Q.shape[0],
+        q_len = Q.shape[2],
+        kv_seq_len = K.shape[2],
+        n_heads = Q.shape[1],
+        head_dim = Q.shape[3],
+        requires_grad = Q.requires_grad,
+        seq_info = None,
+        attention_mask = None,
+        causal_mask = None,
+        training = True,
+    )
+    context.update(changes)
+    return ad.run_attention(
+        config = ad.AttentionConfig(**config), context = ad.AttentionContext(**context), Q = Q, K = K, V = V
+    )
+
+
+def _seq_info(lengths, device = "cpu"):
+    lengths = torch.tensor(lengths, dtype = torch.int32, device = device)
+    cu = torch.cat([lengths.new_zeros(1), lengths.cumsum(0).to(torch.int32)])
+    return lengths, cu, int(lengths.max())
+
+
+def _qkv(
+    total = 40,
+    batch = 1,
+    dtype = torch.float32,
+    device = "cpu",
+    head_dim = 64,
+    heads = (4, 2),
+):
+    gen = torch.Generator().manual_seed(0)
+    return [
+        torch.randn(batch, h, total, head_dim, generator = gen).to(device, dtype).requires_grad_()
+        for h in (heads[0], heads[1], heads[1])
+    ]
+
+
+def test_route_is_rocm_only_and_only_for_calls_it_can_serve(monkeypatch):
+    seen = []
+
+    def fake(Q, K, V, *, cu_seqlens, sliding_window, scale):
+        seen.append((cu_seqlens, sliding_window, scale))
+        return "tiled"
+
+    monkeypatch.setattr(ra, "rocm_tiled_attention", fake)
+    q, k, v = _qkv()
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", False)
+    _call(q, k, v)
+    assert seen == []  # not a ROCm torch: never asked
+
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True)
+    assert _call(q, k, v) == "tiled"
+    assert _call(q, k, v, seq_info = _seq_info((25, 15)), sliding_window = 8) == "tiled"
+    assert seen[-1][0].tolist() == [0, 25, 40] and seen[-1][1] == 8
+    assert _call(q, k, v, seq_info = _seq_info((25, 10))) == "tiled"
+    assert seen[-1][0].tolist() == [0, 25, 35, 40]  # the pad tail is its own document
+    assert _call(q, k, v, sdpa_kwargs = {"scale": 0.5}) == "tiled" and seen[-1][2] == 0.5
+
+    count = len(seen)
+    assert _call(q, k, v, attention_mask = torch.ones(1, 40)) != "tiled"
+    assert _call(q, k, v, is_causal = False) != "tiled"
+    assert _call(q, k, v, sdpa_kwargs = {"dropout_p": 0.1}) != "tiled"
+    monkeypatch.setattr(ad, "_compiling", lambda: True)
+    assert _call(q, k, v) != "tiled"
+    assert len(seen) == count
+
+
+def test_a_refused_call_runs_as_before(monkeypatch):
+    q, k, v = _qkv()
+    want = _call(q, k, v, seq_info = _seq_info((25, 15)))
+    monkeypatch.setattr(ad, "_ROCM_SDPA_GUARD", True)  # CPU tensors: the kernel declines
+    assert torch.equal(_call(q, k, v, seq_info = _seq_info((25, 15))), want)
+
+
+@pytest.mark.parametrize(
+    "setting, arch, want",
+    [
+        (None, "gfx1151", True),
+        (None, "gfx1201", False),
+        ("all", "gfx1201", True),
+        ("all", "gfx90a", False),
+        ("0", "gfx1151", False),
+    ],
+)
+def test_arch_gate(monkeypatch, setting, arch, want):
+    monkeypatch.setattr(ra, "_ARCH_OK", {})
+    props = type("P", (), {"gcnArchName": arch + ":sramecc+"})()
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    monkeypatch.delenv(ra._ENV, raising = False)
+    if setting is not None:
+        monkeypatch.setenv(ra._ENV, setting)
+    assert ra._arch_ok(0) is want
+
+
+gpu = pytest.mark.skipif(
+    not (torch.cuda.is_available() and torch.version.hip and ra._arch_ok(0)),
+    reason = "needs a Radeon card this kernel is on for",
+)
+
+
+@gpu
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("head_dim, heads", [(64, (32, 8)), (128, (16, 8)), (128, (4, 4))])
+@pytest.mark.parametrize("lengths", [(300,), (173, 5, 122, 33), (64, 64, 64), (1100, 950)])
+@pytest.mark.parametrize("window", [None, 50])
+def test_output_and_gradients_match_fp32(dtype, head_dim, heads, lengths, window):
+    total = sum(lengths)
+    q, k, v = _qkv(total, 1, dtype, "cuda", head_dim, heads)
+    grad = torch.randn(1, total, heads[0], head_dim, device = "cuda", dtype = dtype)
+    before = dict(ra.ROCM_TILED_STATS)
+    out = _call(q, k, v, seq_info = _seq_info(lengths, "cuda"), sliding_window = window)
+    got = (out, *torch.autograd.grad(out, (q, k, v), grad))
+    assert ra.ROCM_TILED_STATS["calls"] == before["calls"] + 1
+    assert ra.ROCM_TILED_STATS["fallback"] == before["fallback"]
+    qf, kf, vf = (x.detach().float().requires_grad_() for x in (q, k, v))
+    ref = _reference(qf, kf, vf, _keep(lengths, window).cuda())
+    want = (ref, *torch.autograd.grad(ref, (qf, kf, vf), grad.float()))
+    for a, b in zip(got, want):
+        assert torch.isfinite(a).all()
+        assert (a.float() - b).norm() <= 0.01 * b.norm()
+
+
+@gpu
+def test_batched_dense_rows_and_the_switch(monkeypatch):
+    q, k, v = _qkv(500, 3, torch.bfloat16, "cuda", 128, (16, 8))
+    before = ra.ROCM_TILED_STATS["calls"]
+    out = _call(q, k, v)
+    assert ra.ROCM_TILED_STATS["calls"] == before + 1
+    ref = _reference(q.float(), k.float(), v.float(), _keep((500,)).cuda())
+    assert (out.float() - ref).norm() <= 0.01 * ref.norm()
+    monkeypatch.setenv(ra._ENV, "0")
+    _call(q, k, v)
+    assert ra.ROCM_TILED_STATS["calls"] == before + 1
