@@ -17,6 +17,7 @@ torch = pytest.importorskip("torch")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_video_backend as tvb  # noqa: E402
+from _sparse_file import extend_sparse  # noqa: E402
 from test_video_backend import fake_runtime  # noqa: E402,F401
 
 # unsloth/LTX-2.5-GGUF distilled UD-Q4_K_XL, the default pick (14.00 GB).
@@ -74,7 +75,7 @@ def _load(monkeypatch, tmp_path, total_gib, **kwargs):
     )
     gguf = tmp_path / "model.gguf"
     with open(gguf, "wb") as fh:
-        fh.truncate(_GGUF_BYTES)  # sparse
+        extend_sparse(fh, _GGUF_BYTES)
     status = tvb.VideoBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "model.gguf",

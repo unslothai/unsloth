@@ -456,6 +456,10 @@ PROFILES["fit_draft_dflash"] = {**_FIT_DRAFT, "spec": "dflash"}
 PROFILES["fit_draft_nospec"] = {**_FIT_DRAFT, "spec": "off"}
 PROFILES["fit_draft_user_spec"] = {**_FIT_DRAFT, "extra_args": ("--spec-type", "ngram-mod")}
 PROFILES["fit_draft_user_batch"] = {**_FIT_DRAFT, "extra_args": ("--batch-size", "1024")}
+PROFILES["fit_draft_user_headroom"] = {
+    **_FIT_DRAFT,
+    "env": {"GGML_SCHED_PREFETCH_HEADROOM_MIB": "700"},
+}
 PROFILES["fit_draft_user_ngl"] = {**_FIT_DRAFT, "extra_args": ("--gpu-layers", "20")}
 PROFILES["fit_draft_rtx5070"] = {
     **_FIT_DRAFT,
