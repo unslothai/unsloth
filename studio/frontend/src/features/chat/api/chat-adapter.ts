@@ -2616,10 +2616,15 @@ async function localCountChatInstructions(
   return withProjectInstructions(threadId, safeSystemPrompt, undefined, { agentsMd: true, clock });
 }
 
-function turnReasoning(enabled: boolean): boolean {
+/** The side chat never takes part in voice mode, which is global. */
+function voiceShapesRun(sideChat = false): boolean {
+  return !sideChat && getVoiceMode() === "active";
+}
+
+function turnReasoning(enabled: boolean, sideChat = false): boolean {
   return reasoningForTurn({
     enabled,
-    voiceModeOn: getVoiceMode() === "active",
+    voiceModeOn: voiceShapesRun(sideChat),
     voiceThinking: useVoiceSettingsStore.getState().voiceThinking,
   });
 }
@@ -2892,7 +2897,7 @@ export async function resolveChatInstructions(
   systemVariables: unknown,
   readThreadRecord?: ThreadRecordReader,
   // AGENTS.md and the global prompt go only to the model, never into copies or exports.
-  opts?: { agentsMd?: boolean },
+  opts?: { agentsMd?: boolean; sideChat?: boolean },
 ): Promise<string> {
   const clock = systemPromptClock(threadId);
   const safeSystemPrompt =
@@ -2941,14 +2946,14 @@ async function withProjectInstructions(
   systemPrompt: string,
   readThreadRecord?: ThreadRecordReader,
   // clock: the instant the system prompt was resolved with, so the global prompt matches it.
-  opts?: { agentsMd?: boolean; clock?: Date },
+  opts?: { agentsMd?: boolean; clock?: Date; sideChat?: boolean },
 ): Promise<string> {
   const instructions = composeChatInstructions({
     ...(await instructionParts(threadId, readThreadRecord, opts)),
     systemPrompt,
   });
   // Model-bound only, like AGENTS.md; copies and exports keep the chat's own.
-  return opts?.agentsMd ? await withVoiceReplyShaping(instructions) : instructions;
+  return opts?.agentsMd && voiceShapesRun(opts.sideChat) ? await withVoiceReplyShaping(instructions) : instructions;
 }
 
 async function instructionParts(
@@ -2974,19 +2979,18 @@ async function instructionParts(
 /** Goes last, in what is sent and in the token count alike. */
 // Loaded on use: only a voice turn needs the reply instructions.
 async function withVoiceReplyShaping(instructions: string): Promise<string> {
-  if (getVoiceMode() !== "active") return instructions;
   const { replyInstruction, replyInstructionCustom } = useVoiceSettingsStore.getState();
   const { withReplyInstruction } = await import("../voice/voice-instruction");
   return withReplyInstruction(instructions, replyInstruction, replyInstructionCustom);
 }
 
-function shouldShapeVoiceReply(): boolean {
-  return getVoiceMode() === "active" && useVoiceSettingsStore.getState().replyInstruction !== "none";
+function shouldShapeVoiceReply(sideChat: boolean): boolean {
+  return voiceShapesRun(sideChat) && useVoiceSettingsStore.getState().replyInstruction !== "none";
 }
 
 // Speech waits for the first non-thinking token, so use the lowest level unless voice thinking is on.
-function requestReasoningEffort<T extends string>(effort: T, levels: readonly T[]): T {
-  const clamp = shouldShapeVoiceReply() && !useVoiceSettingsStore.getState().voiceThinking;
+function requestReasoningEffort<T extends string>(effort: T, levels: readonly T[], sideChat = false): T {
+  const clamp = shouldShapeVoiceReply(sideChat) && !useVoiceSettingsStore.getState().voiceThinking;
   return clamp && levels.length > 0 ? levels[0] : effort;
 }
 
@@ -5222,6 +5226,7 @@ export function createOpenAIStreamAdapter(
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const sideContext = options.side?.context() ?? [];
+      const sideChat = options.side !== undefined;
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
         ? readThreadCreationClaim(unstable_threadId)
@@ -6260,13 +6265,14 @@ export function createOpenAIStreamAdapter(
       const combinedSystemPrompt = characterRun
         ? await withProjectInstructions(resolvedThreadId, characterRun.system, readThreadRecord, {
             agentsMd: true,
+            sideChat,
           })
         : await resolveChatInstructions(
             resolvedThreadId,
             params.systemPrompt,
             params.systemVariables,
             readThreadRecord,
-            { agentsMd: true },
+            { agentsMd: true, sideChat },
           );
       if (combinedSystemPrompt) {
         prependSystemPrompt(outboundMessages, combinedSystemPrompt);
@@ -7229,7 +7235,7 @@ export function createOpenAIStreamAdapter(
         reasoningEffortLevels,
         reasoningEffortDefault,
       } = runtime;
-      const reasoningEnabled = turnReasoning(thinkingSetting);
+      const reasoningEnabled = turnReasoning(thinkingSetting, sideChat);
       const externalReasoningCaps: ReturnType<
         typeof getExternalReasoningCapabilities
       > =
@@ -7266,13 +7272,13 @@ export function createOpenAIStreamAdapter(
         .reasoningEffortLevels[0] ?? "low") as RequestReasoningEffort;
       const selectedExternalEffort: RequestReasoningEffort =
         clampReasoningEffortToLevels(
-          requestReasoningEffort(reasoningEffort, externalReasoningCaps.reasoningEffortLevels),
+          requestReasoningEffort(reasoningEffort, externalReasoningCaps.reasoningEffortLevels, sideChat),
           externalReasoningCaps.reasoningEffortLevels,
           externalReasoningCaps.fallbackEffort,
         ) as RequestReasoningEffort;
       // Clamp stale values to supported levels (gpt-oss low|medium|high, GLM high|max).
       const localReasoningEffort = clampReasoningEffortToLevels(
-        requestReasoningEffort(reasoningEffort, reasoningEffortLevels),
+        requestReasoningEffort(reasoningEffort, reasoningEffortLevels, sideChat),
         reasoningEffortLevels,
         reasoningEffortDefault,
       );
@@ -7934,7 +7940,7 @@ export function createOpenAIStreamAdapter(
             deepResearch: deepResearchArmed,
             turnTools: localMediaTools.length > 0 || skillTools.length > 0 || stepwiseTools,
           });
-          const voiceTurnAsText = getVoiceMode() === "active" && toolLoopOn;
+          const voiceTurnAsText = voiceShapesRun(sideChat) && toolLoopOn;
           const turnAudioBase64 = findLatestUserAudioBase64(
             currentTurnMessages,
             !queuedRunSettings && !continuation,
@@ -7972,7 +7978,7 @@ export function createOpenAIStreamAdapter(
             // Omit when unset (server draws a seed) or unread, so a stale GGUF pin is never sent.
             // Voice omits it too: a fixed seed turns llama.cpp's prompt cache off.
             ...(params.seed == null ||
-            getVoiceMode() === "active" ||
+            voiceShapesRun(sideChat) ||
             !modelReadsSamplingSeed(activeModel, runtime.loadedEngine)
               ? {}
               : { seed: params.seed }),
@@ -8092,7 +8098,7 @@ export function createOpenAIStreamAdapter(
               if (characterRun && !characterRun.assistant) {
                 requestPayload = { ...requestPayload, stop: characterRun.stop, nudge_tool_calls: false };
               }
-              const voiceModeOn = getVoiceMode() === "active";
+              const voiceModeOn = voiceShapesRun(sideChat);
               if (
                 wantsSpokenReply({
                   speaks: Boolean(activeModel?.speaks),

@@ -65,7 +65,7 @@ test("where chat hears clips, only a turn with one clip and no tools, image, vid
 
 test("where chat cannot hear clips (Transformers), tools and stop strings do not turn a question into a transcription", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  const start = adapter.indexOf('const voiceModeOn = getVoiceMode() === "active";');
+  const start = adapter.indexOf('const voiceModeOn = voiceShapesRun(sideChat);');
   const body = adapter.slice(start, adapter.indexOf("} catch (error) {", start));
   const js = ts.transpile(`let replyReader = null; ${body}; return { requestPayload, replyReader };`, {
     target: ts.ScriptTarget.ES2022,
@@ -78,7 +78,8 @@ test("where chat cannot hear clips (Transformers), tools and stop strings do not
           "requestPayload",
           "canSpeakReplyDirectly",
           "wantsSpokenReply",
-          "getVoiceMode",
+          "voiceShapesRun",
+          "sideChat",
           "useChatRuntimeStore",
           js,
         )(
@@ -86,7 +87,8 @@ test("where chat cannot hear clips (Transformers), tools and stop strings do not
           { model: "lfm3", audio_base64: "UklGRg==", ...extra },
           canSpeakReplyDirectly,
           wantsSpokenReply,
-          () => voice.mode,
+          (side: boolean) => !side && voice.mode === "active",
+          false,
           { getState: () => ({ selectedVoiceModelId: voice.model }) },
         ),
       ),

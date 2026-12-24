@@ -85,7 +85,7 @@ test("only requests sent to the model ask for AGENTS.md; copies and exports do n
     ADAPTER.match(/await resolveChatInstructions\([\s\S]*?\);/g) ?? [];
   assert.equal(calls.length, 2, "chat send and deep research");
   for (const call of calls) {
-    assert.match(call, /\{ agentsMd: true \}/);
+    assert.match(call, /\{ agentsMd: true(, sideChat)? \}/);
   }
   assert.doesNotMatch(DIALOG, /agentsMd/);
   // The background token recount must measure the prompt the send will use.
@@ -105,7 +105,7 @@ test("only requests sent to the model ask for AGENTS.md; copies and exports do n
 test("a character chat in a project keeps the project's instructions and AGENTS.md, on the send and the recount", () => {
   assert.match(
     ADAPTER,
-    /characterRun\s*\? await withProjectInstructions\(resolvedThreadId, characterRun\.system, readThreadRecord, \{\s*agentsMd: true,\s*\}\)/,
+    /characterRun\s*\? await withProjectInstructions\(resolvedThreadId, characterRun\.system, readThreadRecord, \{\s*agentsMd: true,\s*sideChat,\s*\}\)/,
   );
   assert.match(
     ADAPTER,
