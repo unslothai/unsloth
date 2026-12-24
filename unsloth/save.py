@@ -10760,10 +10760,29 @@ def _restore_model_after_quantize_subprocess(model, restore_token) -> None:
         )
 
 
+def _lora_factors_for_rounding(model, folder):
+    """Path of the LoRA's factors, written to `folder` for the quantizer that runs after the 16-bit merge, or None: no
+    plain LoRA, or UNSLOTH_MERGE_ROUNDING = nearest. A failure only costs the rounding, never the export."""
+    try:
+        from .models._qat_lora_merged import is_qat_lora_merged
+        from .models.lora_rounding import keep_lora_enabled
+        from .utils.lora_quant_survival import write_lora_factors
+
+        # Merged QAT-LoRA trained on the round-to-nearest merge.
+        if not keep_lora_enabled() or any(is_qat_lora_merged(m) for m in model.modules()):
+            return None
+        path = os.path.join(folder, "lora_factors.safetensors")
+        return path if write_lora_factors(model, path) else None
+    except Exception as error:
+        logger.warning_once(f"Unsloth: exporting with round to nearest ({error!r}).")
+        return None
+
+
 def _report_lora_quant_survival(model, scheme, ignore_patterns):
     """Log how much of a LoRA update the quantized export keeps; a diagnostic that never fails the export.
     `ignore_patterns` are the modules the export leaves 16-bit."""
     try:
+        from .models.lora_rounding import keep_lora_enabled
         from .utils.lora_quant_survival import report_lora_quant_survival
         report_lora_quant_survival(
             model,
@@ -10771,6 +10790,7 @@ def _report_lora_quant_survival(model, scheme, ignore_patterns):
             log = print,
             warn = logger.warning,
             skip = lambda name, module: _matches_ignore_pattern(name, module, ignore_patterns),
+            keeps_on_grid = keep_lora_enabled(),
         )
     except Exception:
         pass
@@ -10841,7 +10861,7 @@ def _unsloth_save_compressed_tensors(
             )
 
     # Pick the local working dir: on a hub push save_directory is a repo id, so merge and quantize inside a temp dir rather than writing ./<repo_id> into the cwd.
-    repo_id, work_tmp, calib_tmp, model_restore = None, None, None, None
+    repo_id, work_tmp, calib_tmp, model_restore, lora_tmp = None, None, None, None, None
     if push_to_hub:
         repo_id = os.fspath(save_directory)
         work_tmp = tempfile.mkdtemp(prefix = "unsloth-compressed-")
@@ -10976,6 +10996,10 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--trust-remote-code-tokenizer")
         if variant:
             cmd += ["--variant", variant]
+        lora_tmp = tempfile.mkdtemp(prefix = "unsloth-lora-")
+        lora_factors = _lora_factors_for_rounding(model, lora_tmp)
+        if lora_factors is not None:
+            cmd += ["--lora", lora_factors]
 
         # Free the in-memory model's CUDA memory before the subprocess loads its own copy, so the GPUs need not hold both. Best-effort, restored in finally.
         model_restore = _offload_model_for_quantize_subprocess(model)
@@ -11047,6 +11071,8 @@ def _unsloth_save_compressed_tensors(
         _restore_model_after_quantize_subprocess(model, model_restore)
         if calib_tmp is not None and os.path.isdir(calib_tmp):
             shutil.rmtree(calib_tmp, ignore_errors = True)
+        if lora_tmp is not None:
+            shutil.rmtree(lora_tmp, ignore_errors = True)
         if work_tmp is not None:
             shutil.rmtree(work_tmp, ignore_errors = True)
         _collect_garbage(after = clean_gpu_cache)
@@ -11148,6 +11174,7 @@ def _unsloth_save_torchao(
             )
         )
         unsloth_generic_save(**merge_args)
+        lora_factors = _lora_factors_for_rounding(model, work_tmp)
 
         # Detect VLM and reload class: a bare *ForConditionalGeneration also matches text seq2seq, so key off vision_config or a vision-named architecture only.
         is_vlm = False
@@ -11198,6 +11225,21 @@ def _unsloth_save_torchao(
             )
         # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
         _finite_float8_zero_scales(quantized_model)
+        if lora_factors is not None:
+            try:
+                from .models.lora_rounding import keep_lora_in_torchao
+                kept = keep_lora_in_torchao(quantized_model, staging, lora_factors)
+            except Exception as error:
+                kept = 0
+                logger.warning_once(
+                    f"Unsloth: could not round for the LoRA ({error!r}); a small LoRA can be rounded away when the "
+                    "model was trained on weights of this same format."
+                )
+            if kept:
+                print(
+                    f"Unsloth: {kept} layers already were in this format before training; rounded them so that the "
+                    "LoRA is kept."
+                )
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)

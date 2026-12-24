@@ -102,7 +102,8 @@ class _Call(threading.Thread):
 def _wait(check, seconds = 20):
     end = time.monotonic() + seconds
     while not check():
-        assert time.monotonic() < end, "timed out"
+        if time.monotonic() > end:
+            pytest.fail("timed out")
         time.sleep(0.01)
 
 

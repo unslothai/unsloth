@@ -9,6 +9,7 @@ works, neither changes anything."""
 
 import atexit
 import functools
+import importlib.metadata
 import inspect
 import os
 import sys
@@ -118,6 +119,23 @@ def _go_around_refused_helper():
             pass  # _driver_ready asks again and reports it
 
 
+def _too_old_for_smart_app_control():
+    from .import_fixes import _smart_app_control_is_on
+
+    if not _smart_app_control_is_on():
+        return None
+    try:
+        version = importlib.metadata.version("triton-windows")
+        if tuple(map(int, version.split(".")[:2])) >= (3, 7):
+            return None
+    except Exception:
+        return None
+    return (
+        f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "
+        "them. PyTorch 2.12 or newer with triton-windows 3.7 or newer works."
+    )
+
+
 def _say_refused(error):
     logger.warning(
         "Unsloth: Triton cannot load, so PyTorch's standard kernels are used instead (same maths, slower, also "
@@ -132,22 +150,26 @@ def switch_off():
     global IS_OFF
     if IS_OFF or os.environ.get("TRITON_INTERPRET", "0") == "1" or not _real_card():
         return IS_OFF
-    try:
-        import triton  # noqa: F401
-    except Exception as error:
-        if not came_from_refusal(error):
-            # Not installed or broken: the rest of `import unsloth` handles and reports it.
-            return False
-        _say_refused(error)
+    too_old = _too_old_for_smart_app_control()
+    if too_old:
+        _say_refused(too_old)
     else:
-        if _libcuda_is_linked_later():
-            return False
-        _go_around_refused_helper()
-        if _driver_ready():
-            error = _compiler_refused()
-            if error is None:
+        try:
+            import triton  # noqa: F401
+        except Exception as error:
+            if not came_from_refusal(error):
+                # Not installed or broken: the rest of `import unsloth` handles and reports it.
                 return False
             _say_refused(error)
+        else:
+            if _libcuda_is_linked_later():
+                return False
+            _go_around_refused_helper()
+            if _driver_ready():
+                error = _compiler_refused()
+                if error is None:
+                    return False
+                _say_refused(error)
     IS_OFF = True
     os.environ.update(_SWITCHES)
     if "torch._dynamo" in sys.modules:

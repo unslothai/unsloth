@@ -4,6 +4,7 @@
 import functools
 import inspect
 import os
+import sys
 import time
 
 import torch
@@ -371,9 +372,13 @@ def before_cache_growth(model, layers, swapper, kv_len, past_key_values):
 
 
 def _expert_cache_on():
-    """Off unless UNSLOTH_DECODE_EXPERT_CACHE=1: a training step after such a generate once had wrong gradients."""
-    value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "0").strip().lower()
-    return value in ("1", "true", "yes", "on")
+    """UNSLOTH_DECODE_EXPERT_CACHE; unset: Linux with an NVIDIA card, where it is measured (Windows and AMD are not)."""
+    value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    if value in ("1", "true", "yes", "on"):
+        return True
+    return sys.platform.startswith("linux") and getattr(torch.version, "hip", None) is None
 
 
 def _lift_experts(swapper, budgets):
