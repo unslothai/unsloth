@@ -4,7 +4,13 @@
 import type { GgufVariantDetail } from "@/features/hub/inventory";
 import { formatBytes } from "@/features/hub/lib/format";
 import { ggufVariantsMatch } from "@/features/hub/lib/model-identity";
-import { type GgufFitInput, classifyGgufVariantFit } from "@/lib/gguf-fit";
+import {
+  type GgufFitInput,
+  classifyGgufFit,
+  classifyGgufVariantFit,
+  ggufVariantFitSizeBytes,
+  ggufVariantLookupTableBytes,
+} from "@/lib/gguf-fit";
 
 export function ggufVariantDisplayLabel(
   variant: Pick<GgufVariantDetail, "display_label" | "quant">,
@@ -41,7 +47,15 @@ export function ggufVariantFitRank(
   variant: GgufVariantDetail,
   resources: GgufFitInput,
 ): number {
-  switch (classifyGgufVariantFit(variant, resources)) {
+  let fit = classifyGgufVariantFit(variant, resources);
+  if (fit === "streamed" && resources.unifiedLoadBudgetGb != null) {
+    // Shared memory keeps each quant's large table on disk, so rank by the rest.
+    fit = classifyGgufFit(
+      ggufVariantFitSizeBytes(variant) - ggufVariantLookupTableBytes(variant),
+      resources,
+    );
+  }
+  switch (fit) {
     case "fits":
       return 0;
     case "marginal":

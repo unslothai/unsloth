@@ -82,6 +82,7 @@ test("a connection chat lets the backend size memory like the chat request", asy
 test("distinguishes why a chat has no memory", async () => {
   for (const status of [
     "settings_disabled",
+    "project_disabled",
     "thread_disabled",
     "missing_thread",
   ]) {
@@ -106,6 +107,25 @@ test("settings can read the original memory response", async () => {
       message: "localized error",
     },
   );
+});
+
+test("memory settings carry the project's memory mode when the server sends it", async () => {
+  const base = {
+    enabled: true,
+    thread_enabled: true,
+    revision: 0,
+    used_bytes: 0,
+    max_bytes: 2048,
+    entries: {},
+  };
+  for (const mode of ["default", "project_only", "off"]) {
+    const { api } = memoryApi({ ...base, project_mode: mode });
+    assert.equal((await api.requestLearnedMemory("thread_id=t")).project_mode, mode);
+  }
+  for (const body of [base, { ...base, project_mode: "personal" }]) {
+    const { api } = memoryApi(body);
+    assert.equal((await api.requestLearnedMemory("")).project_mode, undefined);
+  }
 });
 
 test("a standalone consumer renders its own categories and memory without a chat runtime", () => {

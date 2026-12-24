@@ -29,6 +29,11 @@ export function isStackEngine(value: unknown): boolean {
   return typeof value === "string" && STACK_ENGINES.includes(value);
 }
 
+/** Strata loads GGUF files in its own server, so the backend reports `is_gguf: false` for them. */
+export function isGgufEngine(value: unknown): boolean {
+  return value === "strata";
+}
+
 type EngineNameRow = { engine: string; name?: string | null };
 let knownEngines: readonly EngineNameRow[] = [];
 

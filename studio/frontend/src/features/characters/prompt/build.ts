@@ -57,6 +57,7 @@ export interface BuildInput {
   /** The turn asks for the user's line: no post-history instructions, no character nudge at the end. */
   forUser?: boolean;
   options?: CharacterPromptOptions;
+  model?: string;
 }
 
 export type PromptSource =
@@ -432,6 +433,7 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
       group: names,
       original: options.original,
       random: seededRandom(`${seed}\u0001${options.turn ? history.length : "system"}\u0001${value}`),
+      model: input.model,
     });
 
   const assistant = !group && Boolean(speaker.assistant);

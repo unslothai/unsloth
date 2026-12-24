@@ -98,13 +98,15 @@ def _system_memory() -> Optional[tuple[int, int]]:
 
 def checkpoint_bytes(shard: Any) -> int:
     """Bytes of every ``.safetensors`` file in the checkpoint holding ``shard``: the snapshot root (the dir with
-    ``model_index.json`` above a component dir) or the shard's own dir. Variants count too (errs towards pread)."""
+    ``model_index.json`` or ``modular_model_index.json`` above a component dir) or the shard's own dir. Variants count (errs towards pread)."""
     from pathlib import Path
 
     path = Path(shard)
     root = path.parent
     patterns = ["*.safetensors"]
-    if (root.parent / "model_index.json").exists():
+    if any(
+        (root.parent / index).exists() for index in ("model_index.json", "modular_model_index.json")
+    ):
         root = root.parent
         patterns.append(
             "*/*.safetensors"

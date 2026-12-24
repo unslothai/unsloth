@@ -891,3 +891,47 @@ def test_streamed_onload_of_a_compiled_wrapper_weight_does_not_swap(monkeypatch)
         got = compiled(x)
     assert torch.equal(got, torch.nn.functional.linear(x, two.TwoTensor(w + 1, w + 2), lin.bias))
     torch._dynamo.reset()
+
+
+def test_a_forward_that_raises_keeps_the_order_of_the_one_before():
+    """Kept as the order, the groups an aborted forward reached would leave the next one without prefetch."""
+    whole, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    _forward(whole, groups)
+    whole.stats["prefetched"] = 0
+    _forward(whole, groups)
+    pf, groups, log = _cpu_prefetcher("abcdef", depth = 2)
+    _forward(pf, groups)
+    order = list(pf.order)
+    pf.begin()
+    for g in groups[:2]:
+        pf.onload(g)
+    pf.end(aborted = True)
+    assert pf.order == order and not pf.ready and pf.inflight_bytes == 0
+    pf.stats["prefetched"] = 0
+    _forward(pf, groups)
+    assert pf.stats["prefetched"] == whole.stats["prefetched"] == 6
+    fresh, groups, _log = _cpu_prefetcher("abcdef", depth = 2)
+    fresh.begin()
+    fresh.onload(groups[0])
+    fresh.end(aborted = True)
+    assert fresh.order == []  # nothing to go by yet: the next forward records one
+
+
+def test_the_hook_of_a_stream_tells_a_raise_from_an_end():
+    """torch hands an always-called hook None when the forward raised, and also when the module returns None."""
+    seen = []
+
+    class Net(torch.nn.Module):
+        def forward(self, x):
+            if x is not None and x.sum() < 0:
+                raise ValueError
+            return x
+
+    net = Net()
+    hook = torch.compiler.disable(lambda _m, _a, out: seen.append(op.forward_raised(out)))
+    net.register_forward_hook(hook, always_call = True)
+    net(torch.ones(1))
+    with pytest.raises(ValueError):
+        net(-torch.ones(1))
+    assert net(None) is None
+    assert seen == [False, True, False]

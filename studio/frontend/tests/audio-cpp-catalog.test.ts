@@ -838,7 +838,8 @@ test("pickers, toasts, downloads and loaded models show no engine name", () => {
   assert.match(sources, /audiocpp: "GGUF"/);
   const panel = readSrc("features/hub/download-manager/download-manager-panel.tsx");
   assert.match(panel, /isAudioCppFolderId\(repoId\) \? audioCppDisplayName\(repoId\) : repoId/);
-  assert.match(panel, /\{job\.presentation\?\.label \?\? repoLabel\(job\.repoId\)\}/);
+  assert.match(panel, /const label = job\.presentation\?\.label \?\?/);
+  assert.match(panel, /\{label \?\? repoLabel\(job\.repoId\)\}/);
 });
 
 test("an Audio GGUF pick downloads its quant as the standard variant job", () => {

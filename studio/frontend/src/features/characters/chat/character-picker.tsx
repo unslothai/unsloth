@@ -119,6 +119,24 @@ export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose,
   }
 
   const empty = status === "ready" && order.length === 0 && !assistantsOnly;
+  const newButton = (
+    <Button
+      variant="dark"
+      size="sm"
+      onClick={() => {
+        onClose();
+        void navigate({
+          to: "/characters/$characterId/edit",
+          params: { characterId: "new" },
+          search: assistantsOnly ? { assistant: true } : {},
+        });
+      }}
+    >
+      <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
+      {t("characters.picker.new")}
+    </Button>
+  );
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="flex max-h-[min(720px,88dvh)] flex-col gap-4 sm:max-w-xl">
@@ -140,18 +158,21 @@ export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose,
           <p className="py-6 text-center text-ui-15 text-muted-foreground">{t("characters.picker.empty")}</p>
         ) : (
           <>
-            <div className="relative">
-              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
-                <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className="size-4" />
-              </span>
-              <Input
-                value={query}
-                autoFocus={true}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder={assistantsOnly ? t("characters.assistants.search") : t("characters.search")}
-                aria-label={assistantsOnly ? t("characters.assistants.search") : t("characters.search")}
-                className="h-control rounded-full border-none bg-muted pl-10 shadow-none dark:bg-card"
-              />
+            <div className="flex items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground">
+                  <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} className="size-4" />
+                </span>
+                <Input
+                  value={query}
+                  autoFocus={true}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder={assistantsOnly ? t("characters.assistants.search") : t("characters.search")}
+                  aria-label={assistantsOnly ? t("characters.assistants.search") : t("characters.search")}
+                  className="h-control rounded-full border-none bg-muted pl-10 shadow-none dark:bg-card"
+                />
+              </div>
+              {newButton}
             </div>
             {hasBoth && !only ? (
               <Tabs value={kind} onValueChange={(value) => setKind(value as typeof kind)}>
@@ -176,7 +197,7 @@ export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose,
             <ul
               ref={fades.attach}
               onScroll={fades.onScroll}
-              className={cn("panel-scroll-fade-action -mx-2 min-h-0 flex-1 overflow-y-auto px-2", fades.className)}
+              className={cn("panel-scroll-fade-action -mx-2 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2", fades.className)}
               data-testid="character-picker-list"
             >
               {status === "error" && order.length === 0 ? (
@@ -195,8 +216,8 @@ export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose,
                         onClick={() => choose(character.id)}
                         aria-pressed={multiSelect ? selected : undefined}
                         className={cn(
-                          "flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-muted dark:hover:bg-card",
-                          selected && "bg-primary/10 hover:bg-primary/15",
+                          "flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-muted dark:hover:bg-card",
+                          selected && "bg-muted dark:bg-card",
                         )}
                       >
                         <Portrait
@@ -233,7 +254,7 @@ export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose,
                     type="button"
                     disabled={adding !== null}
                     onClick={() => void addTemplate(template)}
-                    className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-muted disabled:cursor-default disabled:opacity-60 dark:hover:bg-card"
+                    className="flex w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-muted disabled:cursor-default disabled:opacity-60 dark:hover:bg-card"
                     data-picker-template={template.id}
                   >
                     <Portrait
@@ -267,21 +288,7 @@ export function CharacterPickerDialog({ open, mode, exclude = [], only, onClose,
                 {t("characters.picker.import")}
               </Button>
             )}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                onClose();
-                void navigate({
-                  to: "/characters/$characterId/edit",
-                  params: { characterId: "new" },
-                  search: assistantsOnly ? { assistant: true } : {},
-                });
-              }}
-            >
-              <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-icon" />
-              {assistantsOnly ? t("characters.assistants.new") : t("characters.newCharacter")}
-            </Button>
+            {empty ? newButton : null}
           </div>
           {multiSelect ? (
             <Button

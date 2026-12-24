@@ -37,6 +37,7 @@ const TAURI_FETCH_RETRY_DELAYS_MS = [250, 750, 1500, 3000, 5000] as const;
 // Retrying a committed POST duplicates it, so non-idempotent methods keep a shorter ladder.
 const TAURI_FETCH_RETRY_DELAYS_UNSAFE_MS = [250, 750, 1500] as const;
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+const BROWSER_READ_DELAYS_MS = [250, 750] as const;
 
 function retryDelaysFor(
   input: RequestInfo | URL,
@@ -48,6 +49,12 @@ function retryDelaysFor(
       ? input.method
       : "GET")
   ).toUpperCase();
+  if (!isTauri) {
+    // The sidebar sends its read filters as JSON, including long lists of IDs.
+    const read = method === "GET" || method === "HEAD" || method === "OPTIONS" ||
+      (method === "POST" && input === apiUrl("/api/chat/sidebar/rows"));
+    return read ? BROWSER_READ_DELAYS_MS : [];
+  }
   return IDEMPOTENT_METHODS.has(method)
     ? TAURI_FETCH_RETRY_DELAYS_MS
     : TAURI_FETCH_RETRY_DELAYS_UNSAFE_MS;
@@ -76,7 +83,7 @@ function clearAuthTokensIfCurrent(refreshToken: string | null): void {
   if (!refreshToken || getRefreshToken() === refreshToken) clearAuthTokens();
 }
 
-async function fetchWithTauriNetworkRetry(
+async function fetchWithNetworkRetry(
   input: RequestInfo | URL,
   init?: RequestInit,
   retryNetworkErrors = true,
@@ -88,16 +95,19 @@ async function fetchWithTauriNetworkRetry(
       return await fetch(input, init);
     } catch (error) {
       if (
-        !isTauri ||
         !retryNetworkErrors ||
         !(error instanceof TypeError) ||
         attempt >= delays.length
       ) {
         throw error;
       }
-      // Ask the native side once on the first failure: fetch cannot tell refused from silent.
       if (attempt === 0 && (await nativeBackendIsGone())) throw error;
+      const signal = init?.signal ??
+        (typeof Request !== "undefined" && input instanceof Request ? input.signal : null);
+      signal?.throwIfAborted();
       await wait(delays[attempt]);
+      signal?.throwIfAborted();
+      if (!isTauri && accountTransitionPending()) throw error;
       beforeRetry?.();
     }
   }
@@ -244,19 +254,12 @@ async function nativeBackendIsGone(): Promise<boolean> {
 }
 
 async function asTransportFailure(err: unknown): Promise<unknown> {
-  // TypeError means the request never reached the backend; Tauri asks the launcher first.
   if (!(err instanceof TypeError)) return err;
-  if (
-    !isTauri &&
-    typeof navigator !== "undefined" &&
-    navigator.onLine === false
-  ) {
-    return Object.assign(
-      new Error(
-        "You appear to be offline. Check your network connection and try again.",
-      ),
-      { unslothTransportFailure: true },
-    );
+  if (!isTauri) {
+    const message = typeof navigator !== "undefined" && navigator.onLine === false
+      ? "You appear to be offline. Check your network connection and try again."
+      : "The connection to Unsloth was interrupted. Check your connection and try again.";
+    return Object.assign(new Error(message), { unslothTransportFailure: true });
   }
   // A failed webview fetch does not prove the backend died; relaunching would kill its work.
   if (await nativeBackendIsAlive()) {
@@ -283,7 +286,7 @@ async function retryWithCurrentToken(
   if (token) retryHeaders.set("Authorization", `Bearer ${token}`);
   // Retries are tagged like the first attempt; an untagged TypeError reads as a rejection.
   try {
-    return await fetchWithTauriNetworkRetry(
+    return await fetchWithNetworkRetry(
       input,
       { ...init, headers: retryHeaders },
       retryNetworkErrors,
@@ -370,7 +373,7 @@ async function runRefresh(
   for (let attempt = 1; ; attempt++) {
     let response: Response;
     try {
-      response = await fetchWithTauriNetworkRetry(apiUrl("/api/auth/refresh"), {
+      response = await fetchWithNetworkRetry(apiUrl("/api/auth/refresh"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refresh_token: refreshToken }),
@@ -498,7 +501,7 @@ export async function authFetch(
 
   let response: Response;
   try {
-    response = await fetchWithTauriNetworkRetry(
+    response = await fetchWithNetworkRetry(
       resolvedInput,
       {
         ...init,
@@ -574,7 +577,7 @@ async function postLogout(
   accessToken: string | null,
 ): Promise<Response | null> {
   try {
-    return await fetchWithTauriNetworkRetry(apiUrl("/api/auth/logout"), {
+    return await fetchWithNetworkRetry(apiUrl("/api/auth/logout"), {
       method: "POST",
       headers: accessToken
         ? { Authorization: `Bearer ${accessToken}` }

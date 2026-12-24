@@ -153,6 +153,33 @@ class TestTheCharacterCapHonoursIt:
 
 
 class TestPagingTheRest:
+    def test_failed_build_keeps_a_short_error_between_progress_and_cleanup(self):
+        text = "Exit code 1:\n" + "building\n" * 500
+        text += "error[E0425]: cannot find value total\n" + "cleaning\n" * 500 + "cleanup complete"
+        out = tools._truncate(text, 768, failed_command = True)
+        preview = out.split("\n\n... (truncated")[0]
+        assert preview.startswith("Exit code 1:\nbuilding")
+        assert "cannot find value total" in preview
+        assert preview.endswith("cleanup complete") and len(preview) <= 768
+
+    def test_failure_pages_from_the_first_hidden_line(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(tools, "_posix_tools_available", lambda: True)
+        text = "Exit code 1:\n" + "compiling\n" * 900 + "error: unknown field"
+        out = tools._truncate(text, 512, workdir = str(tmp_path), failed_command = True)
+        prefix = out.split("\n... [output omitted]")[0]
+        first = len(prefix.splitlines()) + 1
+        assert "unknown field" in out and f"sed -n '{first}," in out
+        assert (tmp_path / _spill_path(out)).read_bytes() == text.encode()
+
+    def test_dense_failure_tail_cannot_overrun_the_room(self, monkeypatch):
+        _window(monkeypatch, 4096)
+        _room(480)
+        monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: None)
+        text = "Exit code 2:\n" + "building\n" * 900 + "漢" * 2000
+        out = tools._truncate(text, 2048, failed_command = True)
+        assert out.startswith("Exit code 2:\nbuilding")
+        assert tools._model_text_fits(out)
+
     def test_the_hint_names_a_range_that_resumes_where_the_head_stopped(self, tmp_path):
         """The hint must name the line after the last one shown; off by one repeats or loses a line."""
         text = "\n".join(f"line {i}" for i in range(1, 501))

@@ -1391,10 +1391,13 @@ export interface OffloadFitTier {
   requiresDenseQuant?: boolean;
 }
 
+// Cards report slightly under their nominal size: 23.99 GiB on an RTX 4090, 47.99 on an RTX 6000 Ada.
+const CARD_SIZE_SLACK_GB = 0.1;
+
 function offloadTierMet(tier: OffloadFitTier, budget: DeviceBudget): boolean {
   if (tier.requiresQuantisedStreaming && budget.quantisedStreaming !== true) return false;
   if (tier.requiresDenseQuant && !budget.denseQuantSchemes?.length) return false;
-  return budget.gpuGb >= tier.gpuGb && budget.systemRamGb >= tier.systemRamGb;
+  return budget.gpuGb + CARD_SIZE_SLACK_GB >= tier.gpuGb && budget.systemRamGb >= tier.systemRamGb;
 }
 
 export interface DeviceBudget {
@@ -1405,13 +1408,12 @@ export interface DeviceBudget {
   budgetFraction?: number;
   /** GPUs gpuGb sums, for the loader's per-card VRAM reserve. Absent means one. */
   gpuCount?: number;
-  /** Apple MLX loader budget (`GpuInfo.unifiedLoadBudgetGb`); past it a GGUF reads `marginal`. */
   unifiedLoadBudgetGb?: number | null;
   /** Dense quant schemes this host runs, best first; empty keeps the bf16 sizing rule. */
   denseQuantSchemes?: readonly string[];
   /** Group offload can stream torchao weights; absent = unknown, so streamed tiers are not offered. */
   quantisedStreaming?: boolean;
-  /** Backend extra tiers by lower-cased repo id; only widen catalog tiers, ignored elsewhere. */
+  /** Backend extra tiers by lower-cased repo id; they only widen a row's own rule. */
   extraOffloadFitTiers?: Readonly<Record<string, readonly OffloadFitTier[]>>;
 }
 
@@ -1423,6 +1425,16 @@ function artifactOffloadTiers(
   if (!own.length) return own;
   const extra = budget.extraOffloadFitTiers?.[artifact.repoId.trim().toLowerCase()];
   return extra?.length ? [...own, ...extra] : own;
+}
+
+/** Least free RAM among the measured tiers this device meets; undefined when it meets none. */
+export function metOffloadTierRamGb(
+  artifact: ModelArtifact,
+  budget: DeviceBudget,
+): number | undefined {
+  const extra = budget.extraOffloadFitTiers?.[artifact.repoId.trim().toLowerCase()] ?? [];
+  const met = [...(artifact.offloadFitTiers ?? []), ...extra].filter((tier) => offloadTierMet(tier, budget));
+  return met.length ? Math.min(...met.map((tier) => tier.systemRamGb)) : undefined;
 }
 
 /** GGUF fit, delegated to the formula the Hub badge uses. */
@@ -1509,12 +1521,13 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
 
 /** With a repo default, keep it wherever it loads, else the largest smaller quant that runs.
  *  Without one, the largest comfortable quant, else the largest that runs, else the smallest.
- *  Null when nothing is sized. */
+ *  Null when nothing is sized. ``tablesStream``: on shared memory, lookup tables stay on disk, so `streamed` quants rank like the rest. */
 export function recommendedQuantForDevice<T extends GgufVariantSizes>(
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
   preferred: T | null = null,
   gpuGb = 0,
+  tablesStream = false,
 ): T | null {
   // Judged on the download footprint, which includes companion GGUFs (mmproj, drafter).
   // A `streamed` quant (tables left on disk) runs but never outranks one that fits fully resident.
@@ -1547,7 +1560,7 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
     candidates.find((variant) => {
       const fit = fitOfVariant(variant);
       return hasDefault
-        ? fit !== "oom" && fit !== "streamed"
+        ? fit !== "oom" && (tablesStream || fit !== "streamed")
         : ggufFitIsComfortable(fit);
     }) ??
     candidates.find((variant) => fitOfVariant(variant) !== "oom") ??

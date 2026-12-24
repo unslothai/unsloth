@@ -61,13 +61,19 @@ def test_router_bias_stays_fp32(helpers, target):
     state_dict = model.state_dict()
     biases = [k for k in state_dict if k.endswith("e_score_correction_bias")]
     assert biases and all(state_dict[k].dtype == torch.float32 for k in biases)
+    # Everything transformers loaded in fp32 (_keep_in_fp32_modules_strict): the bias, and from 5.27 on
+    # also the router's gate.weight.
+    kept = [k for k, v in state_dict.items() if v.dtype == torch.float32]
+    assert set(biases) <= set(kept)
     with torch.no_grad():
-        for k in biases:
-            state_dict[k].copy_(torch.linspace(-1, 1, state_dict[k].numel()) / 3)
+        for k in kept:
+            state_dict[k].copy_(
+                (torch.linspace(-1, 1, state_dict[k].numel()) / 3).view_as(state_dict[k])
+            )
     out = helpers["_cast_state_dict_16bit"](model, state_dict, target)
-    for k in biases:
+    for k in kept:
         assert out[k].dtype == torch.float32 and torch.equal(out[k], state_dict[k])
-    others = [k for k, v in out.items() if v.is_floating_point() and k not in biases]
+    others = [k for k, v in out.items() if v.is_floating_point() and k not in kept]
     assert others and all(out[k].dtype == target for k in others)
 
 

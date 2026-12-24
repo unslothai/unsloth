@@ -15,7 +15,7 @@ import {
 
 interface ExternalProvidersState {
   providers: ExternalProviderConfig[];
-  /** Switched off in Settings > Connections: listed there, offered nowhere else. Every sync refills it; persisted so the rows' browser-only options outlive a reload. */
+  /** Switched off in Settings > Model providers: listed there, offered nowhere else. Every sync refills it; persisted so the rows' browser-only options outlive a reload. */
   disabledProviders: ExternalProviderConfig[];
   connectionsEnabled: boolean;
   chatModelRequest: { checkpoint: string; newChat: string } | null;

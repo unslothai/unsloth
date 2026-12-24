@@ -36,6 +36,12 @@ export function formatMcpToolName(
     : null;
 }
 
+export function autoMatchedMcpTools(provenance: unknown, result: unknown): string | null {
+  if ((provenance as { auto?: unknown } | null | undefined)?.auto !== true || typeof result !== "string") return null;
+  const names = Array.from(result.matchAll(/^- (mcp__\S+?): /gm), (match) => splitMcpToolName(match[1])?.tool ?? match[1]);
+  return names.length > 0 ? names.join(", ") : null;
+}
+
 export function splitMcpToolName(
   toolName: string,
 ): { serverId: string; tool: string } | null {

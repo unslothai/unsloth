@@ -239,6 +239,14 @@ _KAPPA_HEADROOM = 64.0
 _KAPPA_SATURATION = 1.25  # bound on the iterate's spectral norm once a singular value has saturated
 
 
+def _unscale(Y, kappa, dtype):
+    """Y.to(dtype) * (1 / _GRAM_SCALE) / kappa, one rounding; the float32 scale keeps the multiply out of float16."""
+    scale = ((1.0 / _GRAM_SCALE) / kappa).to(torch.float32)
+    if scale.dim() == 0:
+        scale = scale.reshape(1)  # a 0-dim tensor would not promote the float16 operand
+    return torch.mul(Y, scale, out = torch.empty(Y.shape, dtype = dtype, device = Y.device))
+
+
 def _kappa(X, growth = 1.0):
     """(B, 1, 1) float32 powers of two, 1 for a normalized matrix, up to 2^_KAPPA_LOG2_MAX for a near-zero one.
     growth: the iteration's gain on a tiny singular value (|a| ** steps)."""
@@ -335,7 +343,7 @@ def gram_newton_schulz_sym(
         # Out of memory, or a later specialization (the two-operand product) failing to compile or launch.
         failure = (isinstance(exc, torch.cuda.OutOfMemoryError), repr(exc))
     else:
-        return Y.to(dtype).mul_((1.0 / _GRAM_SCALE) / kappa)
+        return _unscale(Y, kappa, dtype)
     # Out of the handler, so its traceback no longer holds the failed products' operands. In the first block Y is still
     # the input: hand it back (exact from the scaled float16 copy down to ~1e-7 of the normalized stack) so
     # the caller falls back to the direct iteration.

@@ -203,7 +203,11 @@ def _ademamix_flat_absmax(device_type):
         flat = opt.state[p]["absmax1"].reshape(-1).float().cpu()
         return bool(flat[3] == 0 and flat[2] != 0)
     except Exception:
+        _ADEMAMIX_PROBE_FAILED.add(device_type)
         return True
+
+
+_ADEMAMIX_PROBE_FAILED = set()
 
 
 def _ademamix_second_offset(n, blocks, device):
@@ -213,15 +217,60 @@ def _ademamix_second_offset(n, blocks, device):
     return n // _BLOCKSIZE
 
 
+ADEMAMIX_FLAT_KEY = "unsloth_ademamix_absmax1_flat"
+
+
+def ademamix_layout_hook(optimizer, state_dict):
+    if getattr(optimizer, "optimizer_name", None) != "ademamix":
+        return state_dict
+    kinds = {
+        getattr(p, "_local_tensor", p).device.type
+        for g in optimizer.param_groups
+        for p in g["params"]
+    }
+    flat = {bool(_ademamix_flat_absmax(kind)) for kind in kinds}
+    if kinds & _ADEMAMIX_PROBE_FAILED:
+        return state_dict
+    if len(flat) == 1:
+        state_dict[ADEMAMIX_FLAT_KEY] = flat.pop()
+    return state_dict
+
+
 def _ademamix_saved_offset(absmax, n, device):
-    """Second EMA's first slot in a saved absmax1 (2, blocks), by `device`'s kernel layout. A nonzero last slot proves
-    the row layout (flat never writes it); a zero one proves nothing, as the row layout can zero it too."""
     blocks = absmax.shape[1]
     if n % _BLOCKSIZE == 0:
         return blocks
+    if device in ("flat", "row"):
+        # Recorded wins: the flat kernel never writes the last slot, so a row-era value can linger there.
+        return n // _BLOCKSIZE if device == "flat" else blocks
     if absmax.reshape(-1)[2 * blocks - 1].item() != 0:
         return blocks
     return _ademamix_second_offset(n, blocks, device)
+
+
+def relayout_ademamix_state1(
+    raw,
+    device,
+    recorded = None,
+):
+    codes, absmax = raw.get("state1"), raw.get("absmax1")
+    if recorded is None or not torch.is_tensor(absmax) or absmax.dim() != 2 or "qmap1" not in raw:
+        return None
+    n, blocks = codes[0].numel(), absmax.shape[1]
+    if n == 0 or n % _BLOCKSIZE == 0:
+        return None
+    source = _ademamix_saved_offset(absmax, n, recorded)
+    target = _ademamix_second_offset(n, blocks, device)
+    if source == target:
+        return None
+    flat = absmax.reshape(-1)
+    if target == blocks:
+        return dict(raw, absmax1 = torch.stack((flat[:blocks], flat[source : source + blocks])))
+    # Row to flat: the kernel shares one slot between the EMAs, so requantize.
+    dense = _dequantize(raw, "state1", codes.device, stepped_on = "row")
+    out_codes, out_absmax = torch.empty_like(codes), torch.empty_like(absmax)
+    _quantize_into(dense, raw["qmap1"], out_codes, out_absmax, device = device)
+    return dict(raw, state1 = out_codes, absmax1 = out_absmax)
 
 
 def _dequantize(
@@ -724,7 +773,15 @@ class _LocalShardMixin:
             out[key] = full.view(p.shape)
         return out
 
-    def _import_state(self, group, p, gindex, pindex, saved):
+    def _import_state(
+        self,
+        group,
+        p,
+        gindex,
+        pindex,
+        saved,
+        move_to_device = True,
+    ):
         DTensor = _dtensor_class()
         self.state[p] = {}
         self.init_state(group, p, gindex, pindex)
@@ -773,8 +830,23 @@ class _LocalShardMixin:
             # An all-zero history is no history (torch's load template and early saves hand back zeros): seed it.
             if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
+        if not move_to_device:
+            # Free this parameter's device state before the next init_state allocates.
+            for key, value in raw.items():
+                if (
+                    torch.is_tensor(value)
+                    and value.device.type != "cpu"
+                    and not getattr(value, "is_paged", False)
+                ):
+                    raw[key] = value.cpu()
 
-    def load_state_dict(self, state_dict, *args, **kwargs):
+    def load_state_dict(
+        self,
+        state_dict,
+        *args,
+        move_to_device = True,
+        **kwargs,
+    ):
         """Inverse of state_dict(); also reads exp_avg / exp_avg_sq (a torch Adam checkpoint)."""
         saved_groups = state_dict["param_groups"]
         torch.optim.Optimizer.load_state_dict(self, {"state": {}, "param_groups": saved_groups})
@@ -791,7 +863,7 @@ class _LocalShardMixin:
         with torch.no_grad():
             for saved_id, saved in state_dict["state"].items():
                 if saved_id in slot_of:
-                    self._import_state(*slot_of[saved_id], saved)
+                    self._import_state(*slot_of[saved_id], saved, move_to_device = move_to_device)
 
 
 # Module functions, not methods: portable_resume imports state into a plain (not localized) bitsandbytes optimizer

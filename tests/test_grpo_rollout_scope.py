@@ -31,7 +31,14 @@ NAMES = (
 def _load():
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"))
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
-    namespace = {"re": re, "os": os, "textwrap": textwrap, "ast": ast}
+    # The per-rollout sleep scope has its own tests and imports the unsloth package: a no-op keeps these CPU only.
+    namespace = {
+        "re": re,
+        "os": os,
+        "textwrap": textwrap,
+        "ast": ast,
+        "_unsloth_rollout_sleep_scope": lambda trainer: contextlib.nullcontext(),
+    }
     exec(compile(ast.Module(body = nodes, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return namespace
 

@@ -412,6 +412,8 @@ def _loaded_moment(value, p, param_id, state_dict, key):
 
 
 class AdamWBF16(torch.optim.Optimizer):
+    _unsloth_rounds_bf16 = True
+
     def __init__(
         self,
         params,

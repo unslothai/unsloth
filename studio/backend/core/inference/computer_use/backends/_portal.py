@@ -5,8 +5,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import os
 import secrets
+import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -27,6 +31,8 @@ CURSOR_HIDDEN, CURSOR_EMBEDDED, CURSOR_METADATA = 1, 2, 4
 PERSIST_UNTIL_REVOKED = 2
 _CALL_TIMEOUT_S = 10.0
 _PROBE_TIMEOUT_S = 5.0
+_PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 3, 4
+_dumpable_lock = threading.Lock()
 
 _NO_PORTAL = (
     "This is a Wayland session, and computer use there needs the desktop's remote desktop "
@@ -112,6 +118,26 @@ def _desktop_name() -> str:
     return name or "this desktop"
 
 
+@contextlib.contextmanager
+def _identifiable():
+    """Lift PR_SET_DUMPABLE (tools.py clears it) so the portal can read /proc/<pid>/root; it caches that per connection."""
+    with _dumpable_lock:
+        try:
+            prctl = ctypes.CDLL(None).prctl if sys.platform == "linux" else None
+        except (OSError, AttributeError):
+            prctl = None
+        lifted = (
+            prctl is not None
+            and prctl(_PR_GET_DUMPABLE, 0, 0, 0, 0) == 0
+            and prctl(_PR_SET_DUMPABLE, 1, 0, 0, 0) == 0
+        )
+        try:
+            yield
+        finally:
+            if lifted:
+                prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0)
+
+
 def _sender_path(unique_name: str) -> str:
     return unique_name.lstrip(":").replace(".", "_")
 
@@ -129,6 +155,7 @@ class PortalSession:
         self._token_path = token_path
         self._answer_timeout = answer_timeout
         self._conn: Any = None
+        self._identified = False
         self._closed_filter: Any = None
         self.handle = ""
         self.streams: list[Stream] = []
@@ -162,7 +189,13 @@ class PortalSession:
         jeepney, _ = _jeepney()
         address = jeepney.DBusAddress(path, bus_name = _BUS_NAME, interface = interface)
         message = jeepney.new_method_call(address, method, signature, body)
-        return _check(self._conn.send_and_get_reply(message, timeout = _CALL_TIMEOUT_S))
+        if self._identified:
+            return _check(self._conn.send_and_get_reply(message, timeout = _CALL_TIMEOUT_S))
+        with _identifiable():
+            reply = self._conn.send_and_get_reply(message, timeout = _CALL_TIMEOUT_S)
+        result = _check(reply)
+        self._identified = True
+        return result
 
     def _bus_call(self, method: str, rule: Any) -> None:
         jeepney, _ = _jeepney()
@@ -229,6 +262,7 @@ class PortalSession:
     def start(self) -> list[Stream]:
         jeepney, open_dbus_connection = _jeepney()
         self._conn = open_dbus_connection(bus = "SESSION", enable_fds = True)
+        self._identified = False
         try:
             created = self._request(
                 _REMOTE,

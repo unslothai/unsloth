@@ -1331,3 +1331,103 @@ def test_buffered_range_copy_reuses_one_buffer(tmp_path, monkeypatch, partial):
     with open(source, "rb") as src, open(tmp_path / "short.bin", "wb") as dst:
         with pytest.raises(sm.StreamMergeFallback, match = "ended early"):
             sm._copy_range(src, dst, 0, len(data) + 1)
+
+
+def _default_device_probe():
+    # torch.set_default_device("cuda") places every device-less factory call on the card. The merge's CPU tensors
+    # (row permutations, llama3 RoPE factors) then met card tensors and the GGUF export aborted. Records those
+    # calls made in the merge and its requant / dequant helpers while everything still runs on the CPU.
+    import sys
+    from torch.overrides import TorchFunctionMode
+    from torch.utils._device import _device_constructors
+
+    class DefaultDeviceProbe(TorchFunctionMode):
+        def __init__(self):
+            super().__init__()
+            self.hits = []
+
+        def __torch_function__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            kwargs = kwargs or {}
+            if func in _device_constructors() and kwargs.get("device") is None:
+                code = sys._getframe(1).f_code
+                if code.co_filename in (sm.__file__, rq.__file__, ref.__file__):
+                    self.hits.append(f"{code.co_name}: {func.__name__}")
+            return func(*args, **kwargs)
+
+    return DefaultDeviceProbe()
+
+
+def test_rotary_merge_names_its_devices_under_a_default_device(tmp_path, monkeypatch):
+    orders = []
+    eliminate = sm._eliminate_row_orders
+    monkeypatch.setattr(
+        sm, "_eliminate_row_orders", lambda *a, **k: orders.append(eliminate(*a, **k)) or orders[-1]
+    )
+    model = _packed_lora(tmp_path)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    plain = _write(plan, tmp_path / "plain.gguf")
+    # An empty table cache, so the dequant lookup tables are built under the probe too.
+    monkeypatch.setattr(ref, "_TABLES", {})
+    probe = _default_device_probe()
+    with probe:
+        probed_plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+        assert probed_plan is not None, reason
+        probed = _write(probed_plan, tmp_path / "probed.gguf")
+    assert any(order is not None for order in orders), "no permuted rotary tensor was merged"
+    assert probe.hits == [], probe.hits
+    assert probed == plain
+
+
+def test_llama3_rope_check_names_its_device_under_a_default_device():
+    llama3 = {"rope_type": "llama3", "factor": 8.0, "original_max_position_embeddings": 64}
+    probe = _default_device_probe()
+    with probe:
+        factors = sm._llama3_rope_factors(llama3, 10000.0, _HEAD_DIM)
+        orders = sm._llama_row_orders(
+            _HIDDEN, SimpleNamespace(num_attention_heads = 4, num_key_value_heads = 2)
+        )
+    assert factors.device.type == "cpu" and len(orders) > 1
+    assert probe.hits == [], probe.hits
+
+
+def test_merged_16bit_save_moves_an_earlier_adapter_aside(tmp_path, monkeypatch):
+    save = pytest.importorskip("unsloth.save")
+    from transformers import AutoModelForCausalLM
+
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *args, **kwargs: "cpu")
+    model = _packed_lora(tmp_path)
+    assert any(bool(p.abs().sum()) for n, p in model.named_parameters() if "lora_B" in n)
+    ids = torch.tensor([[3, 4, 5, 6]])
+    with torch.no_grad():
+        live = model(input_ids = ids).logits
+    reused, fresh = tmp_path / "reused", tmp_path / "fresh"
+    model.save_pretrained(reused)
+    adapter = (reused / "adapter_model.safetensors").read_bytes()
+    for folder in (reused, fresh):
+        save.unsloth_generic_save(model, None, str(folder), save_method = "merged_16bit")
+    logits = []
+    for folder in (reused, fresh):
+        merged = AutoModelForCausalLM.from_pretrained(
+            folder, dtype = torch.float32, local_files_only = True
+        )
+        assert not getattr(merged, "_hf_peft_config_loaded", False)
+        with torch.no_grad():
+            logits.append(merged(input_ids = ids).logits)
+    assert torch.equal(logits[0], logits[1])
+    torch.testing.assert_close(logits[0], live, rtol = 1e-4, atol = 1e-4)
+    assert not (reused / "adapter_config.json").exists()
+    assert not (reused / "adapter_model.safetensors").exists()
+    assert (
+        reused / "lora_adapter_before_merge" / "adapter_model.safetensors"
+    ).read_bytes() == adapter
+    model.save_pretrained(fresh)
+    save.unsloth_generic_save(model, None, str(fresh), save_method = "lora")
+    assert (fresh / "adapter_config.json").is_file()
+    assert not (fresh / "lora_adapter_before_merge").exists()

@@ -885,7 +885,7 @@ def run() -> dict:
                 lambda route: route.fulfill(
                     status = 200,
                     content_type = "application/json",
-                    body = "{}",
+                    body = "[]" if "/api/mcp/servers" in route.request.url else "{}",
                 ),
             )
             for size in SIZES:

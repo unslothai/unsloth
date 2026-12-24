@@ -160,7 +160,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-2025, windows-2025-vs2026, windows-11-arm, windows-11-vs2026-arm]
+        # Image names, not aliases: windows-latest and windows-2025 are now this same Server 2025 image
+        # and windows-11-arm is this same ARM one, so each alias repeated a leg (up to 9 minutes).
+        os: [windows-2025-vs2026, windows-11-vs2026-arm]
         unavailable: ['']
         include:
           # Server 2022 (build 20348) is below MXC's 26100 minimum; suites run, no live pass is required.
@@ -202,8 +204,10 @@ jobs:
           $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'windows-arm64' } else { 'windows-x86_64' }
           $dir = Join-Path $studioHome "mxc-runtime\$arch"
           $env:UNSLOTH_STUDIO_HOME = $studioHome
+          $clock = [Diagnostics.Stopwatch]::StartNew()
           python studio/install_mxc_prebuilt.py --install-dir $dir
           if ($LASTEXITCODE -ne 0) { Write-Host "::error::MXC install failed ($LASTEXITCODE)"; exit 1 }
+          Write-Host ("MXC install took {0:N1} s" -f $clock.Elapsed.TotalSeconds)
           if (Test-Path -LiteralPath (Join-Path $dir 'wxc-host-prep.exe')) {
             # No built-in container (Server, or an older 26100 UBR): MXC 1.0.1 needs its AppContainer tier and opt-in.
             python studio/install_mxc_prebuilt.py --install-dir $dir --prepare-host

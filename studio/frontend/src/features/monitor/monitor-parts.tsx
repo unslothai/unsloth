@@ -13,6 +13,8 @@ import {
 import type { MonitorSample } from "./live-history";
 import { type ChartSeries, TimeSeriesChart } from "./time-series";
 
+/** `/page` is the nearest card's width, `/monitor` the whole view's: under 5xl everything is denser. */
+export const MONITOR_ROOT = "[container:page_monitor/inline-size]";
 export const SURFACE = "elevated-card bg-card";
 export const DIVIDER = "glass-divider border-border/60 dark:border-background";
 export const COLORS = {
@@ -68,7 +70,7 @@ export function IconChip({
 }: { icon: IconSvgElement; tint: string }): ReactElement {
   return (
     <span
-      className="train-section-chip inline-flex size-7 shrink-0 items-center justify-center rounded-full"
+      className="train-section-chip inline-flex size-7 shrink-0 items-center justify-center rounded-full @max-5xl/monitor:size-6"
       style={{ "--chip-tint": tint } as CSSProperties}
     >
       <HugeiconsIcon
@@ -141,7 +143,7 @@ export function MetricCard({
         className,
       )}
     >
-      <div className="flex items-center gap-2.5 px-4 pt-4">
+      <div className="flex items-center gap-2.5 px-4 pt-4 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3">
         <IconChip icon={icon} tint={COLORS.primary} />
         <h2 className="min-w-0 truncate text-ui-13 font-medium text-foreground">
           {title}
@@ -152,43 +154,45 @@ export function MetricCard({
           </span>
         )}
       </div>
-      {value !== undefined && (
-        <div className="flex items-baseline gap-1 px-4 pt-3">
-          <span
-            className={cn(
-              "font-heading text-ui-30 font-semibold leading-none tracking-[-0.03em] tabular-nums",
-              muted ? "text-muted-foreground/60" : "text-foreground",
+      <div className="flex min-w-0 flex-col @2xs/page:@max-5xl/monitor:flex-row @2xs/page:@max-5xl/monitor:items-baseline @2xs/page:@max-5xl/monitor:justify-between">
+        {value !== undefined && (
+          <div className="flex items-baseline gap-1 px-4 pt-3 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-2">
+            <span
+              className={cn(
+                "font-heading text-ui-30 @max-5xl/monitor:text-ui-21 font-semibold leading-none tracking-[-0.03em] tabular-nums",
+                muted ? "text-muted-foreground/60" : "text-foreground",
+              )}
+            >
+              {value}
+            </span>
+            {unit && !muted && (
+              <span className="text-ui-13 text-muted-foreground">{unit}</span>
             )}
-          >
-            {value}
-          </span>
-          {unit && !muted && (
-            <span className="text-ui-13 text-muted-foreground">{unit}</span>
-          )}
-        </div>
-      )}
-      {caption && (
-        <div className="min-h-[1lh] truncate px-4 pt-1.5 text-ui-12 text-muted-foreground">
-          {Array.isArray(caption)
-            ? caption.map((part, index) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional.
-                <Fragment key={index}>
-                  {index > 0 && " · "}
-                  {part}
-                </Fragment>
-              ))
-            : caption}
-        </div>
-      )}
+          </div>
+        )}
+        {caption && (
+          <div className="min-h-[1lh] truncate px-4 pt-1.5 text-ui-12 text-muted-foreground @max-5xl/monitor:px-3 @max-5xl/monitor:pt-1 @max-5xl/monitor:text-ui-11">
+            {Array.isArray(caption)
+              ? caption.map((part, index) => (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: parts are positional.
+                  <Fragment key={index}>
+                    {index > 0 && " · "}
+                    {part}
+                  </Fragment>
+                ))
+              : caption}
+          </div>
+        )}
+      </div>
       {children && (
-        <div className="flex flex-col gap-2.5 px-4 pt-3.5">{children}</div>
+        <div className="flex flex-col gap-2.5 px-4 pt-3.5 @max-5xl/monitor:gap-2 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-2">{children}</div>
       )}
       {chart ? (
-        <div className="mt-auto flex min-h-14 flex-1 flex-col pt-3">
+        <div className="mt-auto flex min-h-14 flex-1 flex-col pt-3 @max-5xl/monitor:min-h-8 @max-5xl/monitor:pt-2">
           {chart}
         </div>
       ) : (
-        <div className="pb-4" />
+        <div className="pb-4 @max-5xl/monitor:pb-3" />
       )}
     </section>
   );
@@ -244,7 +248,7 @@ export function CardChart({
   return (
     <TimeSeriesChart
       ariaLabel={label}
-      className="min-h-14 w-full flex-1"
+      className="min-h-14 w-full flex-1 @max-5xl/monitor:min-h-8"
       times={samples.map((sample) => sample.t)}
       series={series}
       windowMs={windowMs}

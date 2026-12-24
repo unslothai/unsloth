@@ -56,6 +56,7 @@ import {
   audioModelToReplace,
   audioRestoreRequest,
   canTransitionAudioMode,
+  chatModelReadsAloud,
   exactGgufLoadSelector,
   expectedGgufDownloadBytes,
   isGgufTtsTarget,
@@ -99,6 +100,10 @@ import type { SttSidecar } from "./use-stt-sidecar";
 
 const STT_STATUS_POLL_MS = 30_000;
 
+function hasBundledSpeechDecoder(meta: ModelSelectorChangeMeta): boolean {
+  return meta.isDownloaded === true && meta.audioType === "audio_vlm";
+}
+
 /** Offered after a speech load replaced the chat model under Off. */
 async function keepBothLoaded(): Promise<void> {
   try {
@@ -127,6 +132,7 @@ export type AudioLoadFailureHandlers = Pick<
 > & { selectCpuDevice: () => void };
 
 export function useAudioModelSlot({
+  selectedSpeaker,
   active,
   activeRef,
   busy,
@@ -159,7 +165,7 @@ export function useAudioModelSlot({
   selectedSttRepo,
   sttReady,
   sttStatusRefreshGeneration,
-}: Pick<
+}: { selectedSpeaker: React.RefObject<string | null> } & Pick<
   AudioHostState,
   | "active"
   | "activeRef"
@@ -444,7 +450,7 @@ export function useAudioModelSlot({
           },
         });
         if (!isCurrent()) return;
-        if (res.is_audio && isTtsAudioType(res.audio_type)) {
+        if ((res.is_audio && isTtsAudioType(res.audio_type)) || chatModelReadsAloud(res)) {
           dismissLoadFailureToasts();
           const offloadNotice = offloadWarning(offloadCountsFrom(res));
           const showToast = offloadNotice ? toast.warning : toast.success;
@@ -466,6 +472,7 @@ export function useAudioModelSlot({
           );
           resyncEvicted(evicted, "audio");
           // Only on success: a failed attempt leaves the previous model resident.
+          selectedSpeaker.current = chatModelReadsAloud(res) ? res.model || request.model_path : null;
           lastTtsLoad.current = retryLoad;
           lastTtsLoadRequest.current = request;
           useSpeechModelLoadsStore.getState().record(request);
@@ -576,7 +583,7 @@ export function useAudioModelSlot({
         if (activeRef.current) replayQueuedTtsPick();
       }
     },
-    [refreshStatus, audioDevice],
+    [refreshStatus, audioDevice, selectedSpeaker],
   );
 
   const loadTtsModelRef = useRef(loadTtsModel);
@@ -802,7 +809,7 @@ export function useAudioModelSlot({
       }
 
       // Native models can need a second codec repo, so the backend plan owns every missing file.
-      if (meta.source === "hub" && !ggufFilename) {
+      if (meta.source === "hub" && !ggufFilename && !hasBundledSpeechDecoder(meta)) {
         let plan;
         try {
           plan = await getAudioDownloadPlan(
@@ -1044,6 +1051,7 @@ export function useAudioModelSlot({
         isGguf,
         ggufSibling,
         nativeRuntime,
+        mlxSpeech: hasBundledSpeechDecoder(meta),
       });
       if (macAction === "reject") {
         toast.error(
@@ -1056,7 +1064,7 @@ export function useAudioModelSlot({
       }
       if (macAction === "use-gguf-sibling" && ggufSibling) {
         toast.info(
-          `Loading the GGUF build of ${id}. MLX has no text-to-speech decoder, so the safetensors build cannot generate on this Mac.`,
+          `Loading the GGUF build of ${id}. The safetensors build of this model cannot generate speech on this Mac.`,
           { duration: 7000 },
         );
         ttsInspectionGeneration.current = selectionGeneration;
@@ -1225,6 +1233,7 @@ export function useAudioModelSlot({
             force_cancel_active: stopDecision.forceCancelActive,
           });
           if (!slotEject) requestLocalPromptQueueStop();
+          selectedSpeaker.current = null;
           await refreshStatus();
           toast.success("Model unloaded", { id: toastId, duration: 1200 });
         } catch (error) {
@@ -1247,6 +1256,7 @@ export function useAudioModelSlot({
     releaseTranscribeSelection,
     selectedSttRepo,
     invalidatePendingStagedTts,
+    selectedSpeaker,
     stageTtsDownload,
     status?.active_model,
     sttReady,

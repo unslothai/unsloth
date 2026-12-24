@@ -130,6 +130,22 @@ export function restoredAssistantStatus(
   return { type: "incomplete", reason: STATUS_REASON[incomplete.reason] };
 }
 
+/** Only the generic error for a confirmed stream interruption can yield to Resume. */
+export function isInterruptedGeneration(
+  metadata: unknown,
+  status: import("@assistant-ui/react").MessageStatus | undefined,
+): boolean {
+  const custom = (metadata as { custom?: Record<string, unknown> } | undefined)?.custom;
+  return (
+    status?.type === "incomplete" &&
+    status.reason === "error" &&
+    status.error == null &&
+    custom?.generationStatus === "failed" &&
+    custom.generationInterrupted === true &&
+    readIncompleteInfo(metadata)?.reason === "interrupted"
+  );
+}
+
 const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   length: "Response hit the Max Tokens limit",
   cancelled: "Response stopped",
@@ -354,6 +370,7 @@ const PREFILL_REJECTING_PROVIDERS = new Set([
   "gemini",
   "mistral",
   "github_copilot",
+  "claude_agent",
 ]);
 
 export function rejectsAssistantPrefill(
@@ -540,11 +557,13 @@ export function shouldAutoContinue(
   key: string | null | undefined,
   {
     limit = AUTO_CONTINUE_LIMIT,
+    reasoningCheckpoint,
     fits,
     partialTokens,
     promptTarget,
   }: {
     limit?: number;
+    reasoningCheckpoint?: boolean;
     fits?: boolean;
     partialTokens?: number;
     promptTarget?: number;
@@ -553,8 +572,10 @@ export function shouldAutoContinue(
   if (reason !== "length" || !key) {
     return false;
   }
+  if (typeof reasoningCheckpoint === "boolean") {
+    return reasoningCheckpoint && (spent.get(key) ?? 0) < limit;
+  }
   if (fits === false) {
-    // A `fits: false` turn cannot be resumed: nothing is left to evict and continuing needs more.
     return false;
   }
   if (

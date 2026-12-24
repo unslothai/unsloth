@@ -30,6 +30,7 @@ from .diffusion_probe_cache import (
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
 ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
+# "0": streamed (offloaded, uncompiled) denoisers keep the stock row ops instead of the fused ones under the hooks.
 ROW_MOD_STREAMED_ENV = "UNSLOTH_H3_ROW_MOD_STREAMED"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
 _HOOK_TARGET_ATTR = "_unsloth_h3_row_mod_hook"

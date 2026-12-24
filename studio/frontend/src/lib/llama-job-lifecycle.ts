@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { UNSLOTH_LLAMA_CPP_NAME } from "./llama-cpp-name.ts";
+
 export type LlamaJobState = "idle" | "running" | "success" | "error";
 export type LlamaJobOperation = "update" | "switch" | null;
 
@@ -128,13 +130,18 @@ export function heldJobRows<T>(
   return held ?? (live.length > 0 ? live : null);
 }
 
+export function updateComponentName(component: UpdateComponent): string {
+  return component === "llama.cpp" ? UNSLOTH_LLAMA_CPP_NAME : component;
+}
+
 export function updateComponentsLabel(
   components: readonly UpdateComponent[],
 ): string {
-  if (components.length <= 1) {
-    return components[0] ?? "llama.cpp";
+  const names = components.map(updateComponentName);
+  if (names.length <= 1) {
+    return names[0] ?? UNSLOTH_LLAMA_CPP_NAME;
   }
-  return `${components.slice(0, -1).join(", ")} and ${components[components.length - 1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
 
 /** non-llama offers use their advertised tag because job `to_tag` always identifies llama.cpp. */

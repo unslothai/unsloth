@@ -42,6 +42,7 @@ _NS = _functions(
         "_unsloth_dpo_copy_policy_into_reference",
         "_unsloth_complete_reference_adapter",
         "_unsloth_resize_reference_vocab",
+        "_unsloth_sync_reference_rope",
         "dpo_trainer_reference_snapshot",
         "preference_trainer_complete_reference_adapter",
     },
@@ -179,7 +180,10 @@ def test_resized_dense_reference_follows_the_policy():
         assert torch.equal(ref.state_dict()[name], value), name
     ids = torch.tensor([[1, 70, 71, 2]])  # new token ids
     with torch.no_grad():
-        assert torch.equal(ref(input_ids = ids).logits, policy(input_ids = ids).logits)
+        # Separately built models may round apart in the last bits; the weights above are compared exactly.
+        torch.testing.assert_close(
+            ref(input_ids = ids).logits, policy(input_ids = ids).logits, rtol = 0, atol = 1e-4
+        )
 
 
 def test_resize_leaves_other_mismatches_alone():

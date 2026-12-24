@@ -237,6 +237,44 @@ def _count_route_strips(monkeypatch):
     return calls
 
 
+def _scan_fast(monkeypatch, on: bool = True):
+    """UNSLOTH_STUDIO_STREAM_SCAN_FAST is read once at import; flip both modules that hold it."""
+    monkeypatch.setattr(parser, "_STREAM_SCAN_FAST", on)
+    monkeypatch.setattr(inference, "_STREAM_SCAN_FAST", on)
+
+
+def test_stream_function_word_continuation(monkeypatch):
+    _scan_fast(monkeypatch)
+    calls = _count_route_strips(monkeypatch)
+    prep = StreamingMarkupStripper(ENABLED)
+    display = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = ENABLED)
+    text = "```cpp\n#include <functional>\nstd::function<int()> f;\n```\n"
+    for i in range(1, len(text) + 1):
+        assert prep.strip(text[:i]) == text[:i]
+        assert display.strip(text[:i]) == text[:i]
+    assert calls == [0]
+    assert prep._first == -1
+    assert not display._marked
+
+
+@pytest.mark.parametrize(
+    "sep", ["=python", ' name="python"', '\tname="python"', '\u2003name="python"']
+)
+def test_stream_function_real_tag_after_word(monkeypatch, sep):
+    _scan_fast(monkeypatch)
+    source = "#include <functional>\n<function" + sep + "><parameter=code>1</parameter></function>"
+    prep = StreamingMarkupStripper(ENABLED)
+    display = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = ENABLED)
+    for i in range(1, len(source) + 1):
+        text = source[:i]
+        assert prep.strip(text) == prep._full_strip(text)
+        assert display.strip(text) == _strip_tool_xml_for_display(
+            text, auto_heal_tool_calls = True, enabled_tool_names = ENABLED
+        )
+    assert "<parameter" not in prep.strip(source)
+    assert "<parameter" not in display.strip(source)
+
+
 def _write_file_stream(tokens: int, prefix: str = "I'll write it.\n\n"):
     text = prefix + "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
     text += "<parameter=content>\n" + _CODE * (tokens // 20 + 1)
@@ -375,3 +413,34 @@ def test_gemma_scan_finds_what_finditer_finds():
             assert parser._promotable_gemma_call_pos(text, start, names) == _reference(
                 text, start, names
             ), (text, start)
+
+
+def test_stream_gemma_prefix_prose(monkeypatch):
+    _scan_fast(monkeypatch)
+    calls = _count_route_strips(monkeypatch)
+    strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = ENABLED)
+    text = ""
+    parts = ["def f(c", "all", ": ", "di", "ct", ") -> str:\n", "    # API call: ", "a ", "test\n"]
+    for part in parts + [_CODE] * 50:
+        text += part
+        assert strip.strip(text) == text
+    assert calls[0] == 0
+
+
+def test_stream_gemma_prefix_split_and_reset(monkeypatch):
+    _scan_fast(monkeypatch)
+    for names in NAME_GATES:
+        strip = _StreamingDisplayStrip(auto_heal_tool_calls = True, enabled_tool_names = names)
+        for text in (
+            "call \n : \tweb_search \n {q:1}",
+            "call:call:web_search{q:1}",
+            "call:\u00e9.x-y\u2000{q:1}",
+            "call: dict) prose\n<tool_call>abc</tool_call>Done",
+            "call: example\n<think>x</think>call:web_search{q:1}",
+            "call:python{code:1} call:web_search{q:2}",
+        ):
+            for end in range(1, len(text) + 1):
+                prefix = text[:end]
+                assert strip.strip(prefix) == _strip_tool_xml_for_display(
+                    prefix, auto_heal_tool_calls = True, enabled_tool_names = names
+                ), (text, end)

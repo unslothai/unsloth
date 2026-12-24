@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+#
+# Docker shim selfcheck against the pinned and the newest uv; `latest` is advisory on PRs.
+
+name: Docker uv pin check
+
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'docker/Dockerfile'
+      - 'docker/Dockerfile.rocm'
+      - 'docker/unsloth_pip_shim.py'
+      - 'tests/python/test_unsloth_pip_shim.py'
+      - '.github/workflows/docker-uv-pin-check.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  selfcheck:
+    name: shim selfcheck (uv ${{ matrix.uv }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: ${{ matrix.uv == 'latest' && github.event_name == 'pull_request' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        uv: [pinned, latest]
+    steps:
+      - name: Harden runner (egress block)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        with:
+          egress-policy: block
+          disable-sudo: true
+          allowed-endpoints: >
+            api.github.com:443
+            github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install pip, pytest and uv
+        env:
+          UV_LEG: ${{ matrix.uv }}
+        run: |
+          set -euo pipefail
+          if [ "$UV_LEG" = pinned ]; then
+            UV_SPEC="$(grep -o '"uv==[0-9.]*"' docker/Dockerfile | tr -d '"')"
+            test -n "$UV_SPEC"
+          else
+            UV_SPEC=uv
+          fi
+          python -m pip install -U "pip>=26.2.2" pytest "$UV_SPEC"
+          uv --version
+
+      - name: Shim selfcheck and uv pin
+        env:
+          UNSLOTH_SHIM_FLAG_DRIFT_CHECK: '1'
+        run: >
+          python -m pytest -q -p no:cacheprovider -o addopts=
+          tests/python/test_unsloth_pip_shim.py
