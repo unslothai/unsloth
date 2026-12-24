@@ -821,7 +821,9 @@ def fit_checkpoint_context(
         exchanges: Optional[int] = None,
     ) -> tuple[list[dict], str, int, int, int]:
         projected, block = _project(kept, with_block = with_block)
-        tokens = count_tokens(projected)
+        tokens = next((known for rows, known in probed if rows == projected), None)
+        if tokens is None:
+            tokens = count_tokens(projected)
         spans = _recap_turns(messages, kept, checkpoint_source) if restate else []
         if recovering_thought and force_reset and not restate:
             users = (i for i in reversed(range(len(messages))) if messages[i].get("role") == "user")
@@ -901,6 +903,67 @@ def fit_checkpoint_context(
                 else:
                     high = mid
         return *settled, retained
+
+    # Counts `_first_worth_settling` made, so the loop does not repeat the one it stops at.
+    probed: list[tuple[list[dict], int]] = []
+    settle_from: Optional[int] = None
+
+    def _first_worth_settling(kept: list[dict], live: list[list[dict]], first: int) -> int:
+        """The first release from ``first`` on that can reach the headroom line; ``kept`` is what ``first`` keeps.
+
+        Each release only takes one more exchange out, so the count only falls: search for the crossing and
+        check the release before it, instead of counting the whole prompt once per exchange."""
+        low, high = first, len(live)
+        if low >= high or (recovering_thought and force_reset):
+            return first
+        line = hold_target
+        if restate:
+            # A recap turn can take its own words, and a filler, back out: their bytes bound their tokens.
+            block = _project(kept)[1]
+            line += len(block.encode("utf-8", "surrogatepass")) + len(_OMITTED_TOOL_EXCHANGE)
+        pinned = protected_message_ids or set()
+        groups = [
+            [] if any(id(message) in pinned for message in group) else group
+            for group in live[first:]
+        ]
+
+        def count(released: int) -> int:
+            gone = {id(message) for group in groups[: released - first] for message in group}
+            rows = _project([message for message in kept if id(message) not in gone])[0]
+            tokens = count_tokens(rows)
+            probed.append((rows, tokens))
+            return tokens
+
+        # Counted first, as it holds every message the later ones do: what the template refuses still raises.
+        opening = low_tokens = count(low)
+        if low_tokens <= line:
+            return low
+        freed = [0]
+        for group in groups:
+            freed.append(freed[-1] + sum(estimate_message(message) for message in group))
+        rate = opening / max(1, sum(estimate_message(message) for message in kept))
+        high_tokens = 0
+        for attempt in range(high - low):
+            if high - low <= 1:
+                break
+            middle = (low + high) // 2
+            if attempt < 4 and rate > 0:
+                need = freed[low - first] + (low_tokens - line) / rate
+                guess = next((i for i, size in enumerate(freed) if size >= need), len(groups))
+                middle = min(max(first + guess, low + 1), high - 1)
+            try:
+                tokens = count(middle)
+            except Exception:  # noqa: BLE001 -- the loop may stop before this one, so count in order
+                return low + 1
+            if not high_tokens <= tokens <= low_tokens:
+                # A template that renders more for fewer exchanges: the first fit can be anywhere.
+                return first
+            rate = (opening - tokens) / max(1, freed[middle - first])
+            if tokens <= line:
+                high, high_tokens = middle, tokens
+            else:
+                low, low_tokens = middle, tokens
+        return high
 
     def _opening_overflows(kept: list[dict], block: str) -> bool:
         """Whether X with the epoch's opening (pins included) overflows, as when the epoch began
@@ -1000,6 +1063,10 @@ def fit_checkpoint_context(
                 estimate_message = estimate_message,
             )
             if not reset_dropped:
+                continue
+            if settle_from is None:
+                settle_from = _first_worth_settling(candidate, live, released)
+            if released < settle_from:
                 continue
             fitted = candidate
             dropped = reset_dropped
