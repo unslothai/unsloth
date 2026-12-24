@@ -516,7 +516,9 @@ jobs:
       - name: Join the shards' records
         run: python3 .github/scripts/distributed_ci_plan.py merge ran core-ran.json.gz
 
+      # Pull requests read the copy of main only.
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: github.ref == 'refs/heads/main'
         with:
           path: core-ran.json.gz
           key: core-ran-${{ github.run_id }}-${{ github.run_attempt }}
