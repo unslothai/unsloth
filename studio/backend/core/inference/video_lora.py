@@ -813,6 +813,7 @@ def read_deltas(
     *,
     family: Optional[str] = None,
     as_stored: bool = False,
+    keep_zero: bool = False,
 ) -> dict:
     """``{module path: [(A, B, scale * weight), ...]}`` for ``[(path, weight), ...]`` diffusers / PEFT LoRA files.
     Scale is ``lora_alpha / r`` from the file's adapter config (``/ sqrt(r)`` under rsLoRA), else from ``.alpha``
@@ -824,7 +825,7 @@ def read_deltas(
     out: dict = {}
     ltx2 = ltx2_lora_keys_enabled(family)
     for path, weight in files:
-        if not float(weight):
+        if not float(weight) and not keep_zero:
             continue
         state = load_file(str(path))
         meta = _file_metadata(str(path))
@@ -1009,6 +1010,8 @@ def bake_into_module_(
 SIDE_BRANCH_ENV = "UNSLOTH_VIDEO_LORA_SIDE_BRANCH"
 SIDE_BRANCH_ADAPTER = "unsloth_video_lora"
 SIDE_BRANCH_ATTR = "_unsloth_lora_side_branch"
+# On the pipe: every LoRA of the build with its strength, those set to 0 included.
+SIDE_BRANCH_SPECS_ATTR = "_unsloth_side_branch_specs"
 
 
 def side_branch_enabled(fam: Any = None) -> bool:
@@ -1027,7 +1030,12 @@ def side_branch_enabled(fam: Any = None) -> bool:
 
 
 def _side_branch_factors(
-    module: Any, files: Iterable[tuple[str, float]], *, label: str, family: Optional[str]
+    module: Any,
+    files: Iterable[tuple[str, float]],
+    *,
+    label: str,
+    family: Optional[str],
+    keep_zero: bool = False,
 ) -> tuple[dict, set]:
     """``({layer: (A, B)}, native int8 layer types)`` of ``files``, stacked along the rank, each file's ``scale *
     weight`` in ``B``. Validates every layer."""
@@ -1038,7 +1046,7 @@ def _side_branch_factors(
     modules = dict(module.named_modules())
     deltas = {}
     native_types: set = set()
-    for m, terms in read_deltas(files, family = family).items():
+    for m, terms in read_deltas(files, family = family, keep_zero = keep_zero).items():
         layer = modules.get(m)
         # a small-M int8 layer sits inside a row-padding wrapper (diffusion_quant_pad.PadToMinM): adapt its Linear
         while (
@@ -1137,38 +1145,49 @@ def attach_side_branch_(
 
 
 STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
-# On the pipe: (what the load asked for, the adapter files its side branch was built from).
+# On the pipe of an attached side branch: (what the load asked for, ((id, path, size, time), ...) in stacking order).
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
 
 
-def file_marks(baked: tuple) -> tuple:
-    """Path, size and time of every adapter file, in stacking order."""
-    out = []
-    for _name, path, _weight, _path_2 in baked:
+def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tuple:
+    marks = []
+    for (lora_id, _weight), path in zip(active_specs(specs), paths):
         st = Path(str(path)).stat()
-        out.append((str(path), st.st_size, st.st_mtime_ns))
-    return tuple(out)
+        marks.append((lora_id, str(path), st.st_size, st.st_mtime_ns))
+    return (request, tuple(marks))
 
 
-def strength_only_change(pipe: Any, request: tuple, baked: tuple, specs: Any) -> bool:
-    """Whether a load asks for the resident side-branch build again with nothing but other strengths."""
+def names_side_branch(pipe: Any, loras: Any) -> bool:
+    """Whether ``loras`` lists the adapters of the attached side branch, whatever their strengths (0 included)."""
     import os
 
     source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None)
-    if (
-        not baked
-        or source is None
-        or (os.environ.get(STRENGTH_IN_PLACE_ENV) or "").strip().lower()
-        in ("0", "off", "false", "no")
-    ):
-        return False
-    held, asked = list(getattr(pipe, BAKED_SPECS_ATTR, ()) or ()), active_specs(specs)
-    if held == asked or [i for i, _w in held] != [i for i, _w in asked]:
-        return False
+    switch = (os.environ.get(STRENGTH_IN_PLACE_ENV) or "").strip().lower()
+    return (
+        source is not None
+        and switch not in ("0", "off", "false", "no")
+        and [mark[0] for mark in source[1]] == [i for i, _w in normalize_specs(loras)]
+    )
+
+
+def strength_change_files(
+    pipe: Any, request: tuple, loras: Any, baked: tuple
+) -> Optional[list[tuple[str, float]]]:
+    """``[(path, new strength), ...]`` when a load asks for the resident side-branch build with nothing but other
+    strengths, else None. ``baked``: the adapters above 0 as this load resolved them."""
+    specs = normalize_specs(loras)
+    if not names_side_branch(pipe, loras) or specs == getattr(pipe, SIDE_BRANCH_SPECS_ATTR, None):
+        return None
+    source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)
+    paths = [mark[1] for mark in source[1]]
+    if [str(e[1]) for e in baked] != [p for p, (_i, w) in zip(paths, specs) if w != 0]:
+        return None
     try:
-        return source == (request, file_marks(baked))
+        if source != side_branch_source(request, [(i, 1.0) for i, _w in specs], paths):
+            return None
     except OSError:
-        return False
+        return None
+    return [(path, w) for path, (_i, w) in zip(paths, specs)]
 
 
 def rescale_side_branch_(
@@ -1180,14 +1199,16 @@ def rescale_side_branch_(
 ) -> int:
     """Give an attached side branch the strengths in ``files``, whose order must be the attached one: every ``B`` is
     rewritten in its own storage with the values ``attach_side_branch_`` would build, on the device and in the host
-    copies streamed blocks are read from. Compiled code and shapes stay. Not while a render runs. Raises before the
-    first write when the layers do not match."""
+    copies streamed blocks are read from. Compiled code and shapes stay; strength 0 leaves zeros. Not while a render
+    runs. Raises before the first write when the layers do not match."""
     import torch
 
     from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
-    factors, _native = _side_branch_factors(module, files, label = label, family = family)
+    factors, _native = _side_branch_factors(
+        module, files, label = label, family = family, keep_zero = True
+    )
     if not factors or len(factors) != getattr(module, SIDE_BRANCH_ATTR, 0):
         raise ValueError(f"the {label}'s LoRA layers are not the ones of this selection")
     modules = dict(module.named_modules())
@@ -1221,6 +1242,7 @@ def rescale_side_branch_(
 
 
 def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:
+    setattr(pipe, SIDE_BRANCH_SPECS_ATTR, normalize_specs(specs))
     setattr(pipe, LORAS_ATTR, tuple(baked))
     setattr(pipe, LORAS_BAKED_ATTR, bool(baked))
     setattr(pipe, BAKED_SPECS_ATTR, tuple(active_specs(specs)) if baked else ())
@@ -1241,6 +1263,8 @@ def baked_lora_names(pipe: Any) -> list[str]:
 
 
 def baked_lora_specs(pipe: Any) -> list[dict]:
+    if pipe is not None and getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None) is not None:
+        return [{"id": i, "weight": w} for (i, w) in getattr(pipe, SIDE_BRANCH_SPECS_ATTR, ())]
     if pipe is None or not getattr(pipe, LORAS_BAKED_ATTR, False):
         return []
     return [{"id": i, "weight": w} for (i, w) in getattr(pipe, BAKED_SPECS_ATTR, ()) or ()]
@@ -1258,6 +1282,8 @@ def _has_side_branch(pipe: Any) -> bool:
 
 def lora_fuse_status(pipe: Any) -> Optional[str]:
     try:
+        if getattr(pipe, SIDE_BRANCH_SOURCE_ATTR, None) is not None:
+            return LORA_FUSE_SIDE_BRANCH
         if not baked_lora_names(pipe):
             return None
         return LORA_FUSE_SIDE_BRANCH if _has_side_branch(pipe) else LORA_FUSE_BAKED

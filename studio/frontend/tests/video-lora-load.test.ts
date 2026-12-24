@@ -9,6 +9,7 @@ import test from "node:test";
 
 import {
   bakedVideoLoraSpecs,
+  heldVideoLoraSpecs,
   MAX_VIDEO_LORAS,
   trainedLoraId,
   videoLoraCapable,
@@ -101,8 +102,14 @@ test("only another strength of an unmerged LoRA is applied without a reload", ()
   ];
   assert.equal(videoLoraStrengthOnly(pick(0.7), side), true);
   assert.equal(videoLoraStrengthOnly(held, side), false);
-  // 0 takes the LoRA out, which is another build, as is another set.
-  assert.equal(videoLoraStrengthOnly(pick(0), side), false);
+  // 0 compares with and without, and stays in the picker for the way back; another set is another build.
+  assert.equal(videoLoraStrengthOnly(pick(0), side), true);
+  assert.equal(videoLoraStrengthOnly(pick(0, 0), side), true);
+  const off = status({ baked_lora_specs: pick(0, 0), lora_fuse: "side_branch" });
+  assert.deepEqual(heldVideoLoraSpecs(off), pick(0, 0));
+  assert.deepEqual(bakedVideoLoraSpecs(off), []);
+  assert.equal(videoLoraReloadNeeded(pick(0, 0), off), false);
+  assert.equal(videoLoraStrengthOnly(held, off), true);
   assert.equal(videoLoraStrengthOnly([{ id: "a", weight: 0.7 }], side), false);
   assert.equal(videoLoraStrengthOnly(pick(0.7), status({ baked_lora_specs: held, lora_fuse: "baked" })), false);
 });
@@ -135,18 +142,18 @@ test("the video load and Reapply carry the selection; GGUF and single-file loads
   const load = page.slice(page.indexOf("const startRequest = loadVideoModel({"));
   assert.match(
     load.slice(0, 1500),
-    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),/,
+    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),/,
   );
   // The hub pick's download plan sees the same selection, so a LoRA load never stages a hosted quantized denoiser.
   const plan = page.slice(page.indexOf("const plan = await getVideoDownloadPlan({\n          model_path: opts.displayRepoId ?? repoId,"));
   assert.match(
     plan.slice(0, 1400),
-    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),\n        \}\);/,
+    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras, true\) \? \{ loras: videoLoraSpecs\(opts\.loras, true\) \} : \{\}\),\n        \}\);/,
   );
   const reapply = page.slice(page.indexOf("const handleReapply = useCallback("));
   assert.match(
-    reapply.slice(0, 900),
-    /loras: l\.kind === "pipeline" \? videoLoraSpecs\(loraSelection\) : undefined,[\s\S]*?\}, \[handleLoad, loraSelection\]\);/,
+    reapply.slice(0, 1000),
+    /l\.kind === "pipeline"\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[handleLoad, loraSelection, status\]\);/,
   );
 });
 

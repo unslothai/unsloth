@@ -9534,7 +9534,7 @@ class VideoBackend:
                 _gpu_ordinals = gpu_ordinals,
                 _nvfp4_route = nvfp4_route,
                 # Only when sent, so a plain load runs exactly as before.
-                **({"loras": loras} if video_lora.has_active(loras) else {}),
+                **({"loras": loras} if self._keeps_loras(loras) else {}),
             ),
             daemon = True,
         ).start()
@@ -9661,7 +9661,7 @@ class VideoBackend:
                     local_files_only = local_files_only,
                     cancel_event = cancel_event,
                 )
-            else:
+            elif not self._keeps_loras(kwargs.get("loras")):
                 kwargs.pop("loras", None)
             ltx25_dev = _ltx25_dev_load(
                 fam,
@@ -13838,7 +13838,7 @@ class VideoBackend:
         # tables key on; a predownload's exact-name choice wins so assembly reads what it staged.
         fetch_base = _base_fetch_repo or _video_fetch_repo(base, hf_token) or base
 
-        if self._change_lora_strength(lora_request, baked_loras, lora_specs, _load_token):
+        if self._change_lora_strength(lora_request, loras, baked_loras, _load_token):
             return self.status()
         with self._lock:
             if _load_token is not None and _load_token != self._load_token:
@@ -16910,13 +16910,20 @@ class VideoBackend:
         raise_on_unified_memory_shortfall(plan, family = family, logger = logger)
         return bool(from_file)
 
+    def _keeps_loras(self, loras: Any) -> bool:
+        """A load without a LoRA above 0 is a plain one, unless it sets the resident build's to 0."""
+        return video_lora.has_active(loras) or video_lora.names_side_branch(
+            getattr(self._state, "pipe", None), loras
+        )
+
     def _change_lora_strength(
-        self, request: tuple, baked: tuple, specs: list, token: Optional[int]
+        self, request: tuple, loras: Any, baked: tuple, token: Optional[int]
     ) -> bool:
         """Apply a load that differs from the resident MiniMax-H3 build only in its LoRA strengths without loading
         anything. False: load as usual."""
         state = self._state
-        if state is None or not video_lora.strength_only_change(state.pipe, request, baked, specs):
+        files = state and video_lora.strength_change_files(state.pipe, request, loras, baked)
+        if not files:
             return False
         with self._lock:
             if token is not None and token != self._load_token:
@@ -16936,16 +16943,16 @@ class VideoBackend:
                 try:
                     layers = video_lora.rescale_side_branch_(
                         getattr(state.pipe, h3_denoiser_component(state.h3_task)),
-                        [(path, weight) for _name, path, weight, _path_2 in baked],
+                        files,
                         family = state.family.name,
                     )
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
                     logger.warning("video.lora_strength: loading the model instead: %s", exc)
                     return False
-                video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), specs)
+                video_lora.mark_baked(state.pipe, tuple(e[:3] for e in baked), loras)
             logger.info(
                 "video.lora_strength: %d adapter(s) on %d layer(s) changed in place in %.2f s",
-                len(baked),
+                len(files),
                 layers,
                 time.monotonic() - start,
             )
@@ -17528,7 +17535,9 @@ class VideoBackend:
             setattr(
                 pipe,
                 video_lora.SIDE_BRANCH_SOURCE_ATTR,
-                (lora_request, video_lora.file_marks(baked_loras)),
+                video_lora.side_branch_source(
+                    lora_request, lora_specs, [e[1] for e in baked_loras]
+                ),
             )
             logger.info(
                 "video.lora_side_branch: %d adapter(s) on %d layer(s) of the %s denoiser, weights unmerged",

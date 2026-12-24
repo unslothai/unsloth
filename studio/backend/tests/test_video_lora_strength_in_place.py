@@ -52,18 +52,17 @@ def _pipe(
     request = REQUEST,
 ):
     pipe = types.SimpleNamespace(transformer = net)
-    baked = tuple((f"l{i}", path, w, None) for i, (path, w) in enumerate(files))
-    video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), _specs(files))
-    setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, (request, video_lora.file_marks(baked)))
+    specs, baked = _asked(files)
+    video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+    source = video_lora.side_branch_source(request, specs, [e[1] for e in baked])
+    setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
     return pipe
 
 
-def _specs(files):
-    return [(f"id{i}", w) for i, (_path, w) in enumerate(files)]
-
-
 def _asked(files):
-    return tuple((f"l{i}", path, w, None) for i, (path, w) in enumerate(files)), _specs(files)
+    """What a load gets: every LoRA with its strength, and the ones above 0 resolved."""
+    specs = [(f"id{i}", w) for i, (_path, w) in enumerate(files)]
+    return specs, tuple((f"l{i}", path, w, None) for i, (path, w) in enumerate(files) if w)
 
 
 @pytest.fixture
@@ -119,6 +118,16 @@ def test_the_ram_copy_of_a_streamed_block_changes_too(files, monkeypatch):
     assert all(torch.equal(a, b) for a, b in zip((q, k, v), want))
 
 
+def test_strength_0_is_the_model_without_the_lora_and_comes_back(files):
+    start = [(files[0], 0.6), (files[1], 1.0)]
+    net = _fresh(start)
+    before = [p.clone() for p in _b(net)]
+    video_lora.rescale_side_branch_(net, [(files[0], 0.0), (files[1], 0.0)], family = H3)
+    assert all(torch.equal(a, b) for a, b in zip(_out(net), _out(_net())))
+    video_lora.rescale_side_branch_(net, start, family = H3)
+    assert all(torch.equal(a, b) for a, b in zip(_b(net), before))
+
+
 def test_another_lora_is_refused_before_a_write(files, tmp_path):
     net = _fresh([(files[0], 1.0)])
     before = [p.clone() for p in _b(net)]
@@ -131,27 +140,27 @@ def test_only_a_strength_counts_as_a_strength_change(files, monkeypatch):
     held = [(files[0], 1.0), (files[1], 0.8)]
     pipe = _pipe(_fresh(held), held)
 
-    def same(new, request = REQUEST):
-        return video_lora.strength_only_change(pipe, request, *_asked(new))
+    def change(new, request = REQUEST):
+        return video_lora.strength_change_files(pipe, request, *_asked(new))
 
-    new = [(files[0], 0.5), (files[1], 0.8)]
-    assert same(new)
+    new = [(files[0], 0.5), (files[1], 0.0)]
+    assert change(new) == new
     # An unchanged load is a real reload; so is another setting, set, order or file.
-    assert not same(held)
-    assert not same(new, ("MiniMaxAI/MiniMax-H3", "low_vram"))
-    assert not same(new[:1])
-    assert not same([])
-    baked, specs = _asked(new)
-    assert not video_lora.strength_only_change(pipe, REQUEST, baked[::-1], specs[::-1])
+    assert change(held) is None
+    assert change(new, ("MiniMaxAI/MiniMax-H3", "low_vram")) is None
+    assert change(new[:1]) is None
+    assert change([]) is None
+    specs, baked = _asked([(files[0], 0.5), (files[1], 0.7)])
+    assert video_lora.strength_change_files(pipe, REQUEST, specs[::-1], baked[::-1]) is None
+    assert video_lora.strength_change_files(pipe, REQUEST, specs, baked[::-1]) is None
     with monkeypatch.context() as m:
         m.setenv(video_lora.STRENGTH_IN_PLACE_ENV, "0")
-        assert not same(new)
+        assert change(new) is None
     os.utime(files[1], ns = (1, 1))
-    assert not same(new)
+    assert change(new) is None
     # A merged LoRA has no side branch to change.
-    assert not video_lora.strength_only_change(
-        types.SimpleNamespace(transformer = _net()), REQUEST, baked, specs
-    )
+    merged = types.SimpleNamespace(transformer = _net())
+    assert video_lora.strength_change_files(merged, REQUEST, specs, baked) is None
 
 
 def _backend(pipe):
@@ -187,6 +196,26 @@ def test_the_backend_changes_it_after_the_running_clip(files):
     assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.3}]
 
 
+def test_the_status_keeps_a_lora_at_0(files):
+    held = [(files[0], 1.0)]
+    pipe = _pipe(_fresh(held), held)
+    backend = _backend(pipe)
+    # Only the build that has the LoRA attached takes a load with nothing above 0.
+    assert backend._keeps_loras([{"id": "id0", "weight": 0}])
+    assert not backend._keeps_loras([{"id": "other", "weight": 0}])
+    assert not backend._keeps_loras([])
+    assert not vid.VideoBackend()._keeps_loras([{"id": "id0", "weight": 0}])
+    assert backend._change_lora_strength(REQUEST, *_asked([(files[0], 0.0)]), None)
+    assert video_lora.baked_lora_specs(pipe) == [{"id": "id0", "weight": 0.0}]
+    assert video_lora.lora_fuse_status(pipe) == video_lora.LORA_FUSE_SIDE_BRANCH
+    # A clip made now had no LoRA, and the cache writers still see an adapted denoiser.
+    assert video_lora.baked_lora_names(pipe) == []
+    assert getattr(pipe.transformer, video_lora.LORAS_BAKED_ATTR) is True
+    assert backend._change_lora_strength(REQUEST, *_asked(held), None)
+    assert video_lora.baked_lora_names(pipe) == ["l0"]
+    assert all(torch.equal(a, b) for a, b in zip(_b(pipe.transformer), _b(_fresh(held))))
+
+
 def test_a_failed_change_loads_the_model(files, monkeypatch):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held)
@@ -215,7 +244,7 @@ def test_the_load_route_ends_there(files, monkeypatch):
     backend = vid.VideoBackend()
     monkeypatch.setattr(vid, "refuse_without_guardrail_access", lambda *a, **k: None)
     monkeypatch.setattr(
-        video_lora, "resolve", lambda specs, **_k: _asked([(files[0], specs[0][1])])[0]
+        video_lora, "resolve", lambda specs, **_k: _asked([(files[0], specs[0][1])])[1]
     )
     monkeypatch.setattr(video_lora, "side_branch_transformer_quant", lambda _f, quant, _b: quant)
     monkeypatch.setattr(backend, "status", lambda: {"loaded": True})
@@ -228,7 +257,7 @@ def test_the_load_route_ends_there(files, monkeypatch):
             **more,
         )
 
-    def first(request, baked, specs, token):
+    def first(request, loras, baked, token):
         asked.append(request)
         return True
 
@@ -241,6 +270,10 @@ def test_the_load_route_ends_there(files, monkeypatch):
     held = [(files[0], 1.0)]
     pipe = _pipe(_fresh(held), held, request = asked[0])
     backend._state = _backend(pipe)._state
+    assert load(0.3) == {"loaded": True}
+    # Nothing above 0, then back.
+    assert load(0.0) == {"loaded": True}
+    assert not _b(pipe.transformer)[0].any()
     assert load(0.3) == {"loaded": True}
     assert backend._state.pipe is pipe
     assert all(
