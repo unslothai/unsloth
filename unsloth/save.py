@@ -7858,6 +7858,34 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
     return out_dir
 
 
+def _newer_lora_gguf_converter(converter, base_config_dir, model):
+    try:
+        from unsloth_zoo.llama_cpp import _newer_converter_for
+    except ImportError:
+        return converter  # older unsloth_zoo
+    config = {}
+    if base_config_dir is not None:
+        try:
+            with open(os.path.join(base_config_dir, "config.json"), encoding = "utf-8") as f:
+                config = json.load(f)
+        except (OSError, ValueError):
+            pass
+    live = getattr(model, "config", None)
+    architectures = config.get("architectures") or getattr(live, "architectures", None)
+    # The converter prefers text_config's own architecture for all but a few models.
+    text_config = config.get("text_config") or getattr(live, "text_config", None)
+    if not isinstance(text_config, dict):
+        text_config = getattr(text_config, "__dict__", {})
+    installed = os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
+    for names in (text_config.get("architectures"), architectures):
+        newer = _newer_converter_for(names[0], installed) if names else None
+        if newer is not None:
+            newer_converter = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
+            if os.path.isfile(newer_converter):
+                return newer_converter
+    return converter
+
+
 @_model_parallel_refuses_save("save_pretrained_gguf")
 def _unsloth_save_lora_gguf(
     model,
@@ -8027,6 +8055,7 @@ def _unsloth_save_lora_gguf(
                 cmd += ["--base-model-id", base_model_id]
             if loaded_via_remote_code:
                 cmd.append("--trust-remote-code")
+            converter = cmd[1] = _newer_lora_gguf_converter(converter, local_base, model)
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)

@@ -17,6 +17,7 @@ GIB = 2**30
 
 @pytest.fixture
 def mod(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "1")  # unset: only Linux with an NVIDIA card
     spec = importlib.util.spec_from_file_location("decode_promote_under_test", PATH)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -759,3 +760,171 @@ def test_the_swap_a_trainer_re_plan_installed_is_the_one_used(mod, monkeypatch):
         assert log == [4]
         mod.demote_for_training(model)
         assert not any(live.card)
+
+
+class _Experts:
+    spare = prompt_peak = 0
+
+    def __init__(self):
+        self.prompts = []
+
+    def prepare(self, tokens):
+        self.prompts.append(tokens)
+
+
+class _ExpertSwapper(_LiftSwapper):
+    """MoE layers: when they do not all fit, a generate reads the routed experts only."""
+
+    _experts = None
+    has_stacks = True
+
+    def lift_experts(self, budgets):
+        if not self.has_stacks or self._experts is not None:
+            return 0
+        self._experts = _Experts()
+        return len(self.card)
+
+    def unlift(self):
+        if self._experts is None:
+            return super().unlift()
+        self._experts = None
+        return len(self.card)
+
+
+def test_routed_experts_are_read_until_training_when_the_layers_do_not_all_fit(mod, capsys):
+    sw = _ExpertSwapper(layers = 12)
+    model, seen = _Model(sw), []
+    gen = mod.generate_with_decode_promote(
+        lambda self, *a, **k: seen.append(sw._experts) or "tokens"
+    )
+    for length in (10, 300):
+        assert (
+            gen(model, input_ids = torch.zeros(2, length, dtype = torch.long), max_new_tokens = 32)
+            == "tokens"
+        )
+    # One reader serves both generates: it is told the next prompt's size and what the cache may take beside the KV cache.
+    assert seen[0] is seen[1] is sw._experts and seen[0].prompts == [600]
+    assert callable(seen[0].spare) and not sw.lifted and sw.budgets == []
+    assert mod.caches_experts(model)
+    model.train()
+    assert sw._experts is None and not mod.caches_experts(model)
+    assert (
+        capsys.readouterr().out.count("experts each token is routed to in 12 offloaded layers") == 1
+    )
+
+
+@pytest.mark.parametrize(
+    "platform, hip, value, on",
+    [
+        ("linux", None, None, True),
+        ("linux", None, "0", False),
+        ("linux", "7.2", None, False),
+        ("win32", None, None, False),
+        ("win32", None, "1", True),
+        ("linux", "7.2", "1", True),
+    ],
+)
+def test_the_expert_cache_is_on_by_default_only_where_it_is_measured(
+    mod, monkeypatch, platform, hip, value, on
+):
+    monkeypatch.setattr(mod.sys, "platform", platform)
+    monkeypatch.setattr(mod.torch.version, "hip", hip, raising = False)
+    if value is None:
+        monkeypatch.delenv("UNSLOTH_DECODE_EXPERT_CACHE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", value)
+    assert mod._expert_cache_on() is on
+
+
+@pytest.mark.parametrize("off", ["env", "no stacks", "all fit"])
+def test_whole_layers_serve_the_generate_otherwise(mod, monkeypatch, off):
+    sw = _ExpertSwapper(layers = 8 if off == "all fit" else 12)
+    sw.has_stacks = off != "no stacks"
+    if off == "env":
+        monkeypatch.setenv("UNSLOTH_DECODE_EXPERT_CACHE", "0")
+    model, seen = _Model(sw), []
+    gen = mod.generate_with_decode_promote(
+        lambda self, *a, **k: seen.append(sw._experts) or "tokens"
+    )
+    gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 32)
+    assert (
+        seen == [None]
+        and sw.lifted is (off == "all fit")
+        and (sw.budgets != []) is (off != "all fit")
+    )
+
+
+def test_a_larger_generate_takes_the_cache_first(mod, monkeypatch):
+    sw = _ExpertSwapper(layers = 12)
+    model = _Model(sw)
+    gen = mod.generate_with_decode_promote(lambda self, *a, **k: "tokens")
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    reader, dropped, usable = sw._experts, [], mod._usable_bytes
+    reader.drop_cache = lambda: dropped.append(1)
+    # The cache holds the card; without it the generate fits again.
+    monkeypatch.setattr(mod, "_usable_bytes", lambda *a: usable(*a) if dropped else 0)
+    gen(model, input_ids = ids, max_new_tokens = 32)
+    assert dropped == [1] and sw._experts is reader
+
+
+def test_a_generate_that_runs_out_of_memory_beside_the_experts_runs_again_without_them(mod):
+    sw = _ExpertSwapper(layers = 12)
+    model, seen = _Model(sw), []
+
+    def generate(self, *args, **kwargs):
+        seen.append(sw._experts is not None)
+        if seen[-1]:
+            raise torch.OutOfMemoryError("card full")
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
+    assert seen == [True, False] and sw._experts is None
+
+
+def test_a_model_that_runs_its_experts_past_their_module_generates_again_with_whole_layers(
+    mod, capsys
+):
+    sw = _ExpertSwapper(layers = 12)
+    model, seen = _Model(sw), []
+
+    def generate(self, *args, **kwargs):
+        seen.append(sw._experts is not None)
+        if seen[-1]:
+            sw.has_stacks = False  # BlockSwap declines from here on
+            error = RuntimeError("past the module")
+            error._unsloth_needs_whole_layers = True
+            raise error
+        return "tokens"
+
+    gen = mod.generate_with_decode_promote(generate)
+    ids = torch.zeros(1, 10, dtype = torch.long)
+    for _ in range(2):
+        assert gen(model, input_ids = ids, max_new_tokens = 32) == "tokens"
+    assert seen == [True, False, False]
+    # Not an out-of-memory: moving layers into spare memory stays on, with its usual margin.
+    assert not mod._DISABLED[0] and "_unsloth_decode_floor" not in sw.__dict__
+    assert "with whole layers" in capsys.readouterr().out
+
+
+def test_other_errors_beside_the_experts_are_raised(mod):
+    sw = _ExpertSwapper(layers = 12)
+
+    def generate(self, *args, **kwargs):
+        raise RuntimeError("something else")
+
+    with pytest.raises(RuntimeError, match = "something else"):
+        mod.generate_with_decode_promote(generate)(
+            _Model(sw), input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 32
+        )
+
+
+def test_decode_graphs_decline_a_step_that_copies_experts():
+    from unsloth.models import _generic_decode_graphs as GG
+
+    model = torch.nn.Module()
+    model._unsloth_block_swap = types.SimpleNamespace(blocks = [0], _experts = object())
+    state = GG._State()
+    assert GG._fingerprint(model, state) is None and "routed experts" in state.fp_reason
