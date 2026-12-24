@@ -18,11 +18,9 @@ from utils.paths.path_utils import is_appledouble_metadata
 # Control map types. "passthrough": the supplied image IS the control map. "canny": derive an edge map here.
 CONTROL_TYPES = ("passthrough", "canny")
 
-# =0: ControlNet only on 16-bit and bitsandbytes 4-bit loads, as before.
 QUANTIZED_ENV = "UNSLOTH_DIFFUSION_QUANT_CONTROLNET"
-# A ControlNet is a 16-bit model of its own; its outputs are added between the blocks, whatever the layers hold.
+# A ControlNet is 16-bit whatever the base layers hold; its outputs are added between the blocks.
 _QUANTIZED_FAMILIES = ("flux.1", "qwen-image")
-# Not tested with a ControlNet yet.
 _DIFFUSERS_BLOCKED_QUANT = ("nvfp4", "mxfp8")
 _WEIGHT_FILE = re.compile(r"diffusion_pytorch_model(-\d+-of-\d+)?\.(safetensors|bin)")
 
@@ -39,7 +37,7 @@ class ControlNetCatalogEntry:
     local_path: Optional[str] = None
     control_types: tuple[str, ...] = ("passthrough",)
     is_union: bool = False
-    size_bytes: Optional[int] = None  # the weights of a hub entry
+    size_bytes: Optional[int] = None
 
 
 @dataclass(frozen = True)
@@ -192,7 +190,7 @@ def is_downloaded(entry: ControlNetCatalogEntry) -> bool:
 
 
 def weights_mib(resolved: ResolvedControlNet, hf_token: Optional[str] = None) -> Optional[int]:
-    """Size of the weights at 16 bits, asked before any download; None when it cannot be told."""
+    """Size of the weights at 16 bits, asked before any download; None when unknown."""
     if resolved.size_bytes:
         return resolved.size_bytes >> 20
     from . import diffusion_component_sizes as sizes
@@ -227,10 +225,9 @@ def weights_mib(resolved: ResolvedControlNet, hf_token: Optional[str] = None) ->
                 for s in info.siblings or ()
                 if _WEIGHT_FILE.fullmatch(s.rfilename) and s.rfilename.endswith(".safetensors")
             ]
-        # many are stored at 32 bits and load at 16
         size = sizes._accumulate("controlnet", headers)
         return size.resident_bytes() >> 20 or None if size else None
-    except Exception:  # noqa: BLE001 - an unknown size plans as before
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -297,7 +294,7 @@ def supports_controlnet(
     model_kind: Optional[str],
     transformer_quant: Optional[str],
 ) -> bool:
-    """GGUF, INT8 and FP8 only for the families compared with 16 bits (an SDXL GGUF is a whole pipeline)."""
+    """GGUF, INT8 and FP8 only for _QUANTIZED_FAMILIES; an SDXL GGUF is a whole pipeline."""
     if not family or not has_controlnet_pipeline:
         return False
     if engine != "diffusers":

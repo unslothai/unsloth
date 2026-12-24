@@ -542,7 +542,6 @@ def _cn_backend(
     ram_mib,
     needed_mib = 3000,
 ):
-    """A model resident on a CUDA card with ``free_mib`` left; returns the backend, its state and the streamed list."""
     from core.inference import diffusion as d
     from core.inference import diffusion_memory as dm
 
@@ -575,7 +574,7 @@ def test_a_controlnet_streams_when_a_resident_model_leaves_no_room(monkeypatch):
     first = go()
     assert streamed == [] and first.controlnet.device == "cpu"
     assert go() is first
-    card["free"] = 1500  # resident already, and now too little is left for the request
+    card["free"] = 1500
     second = go()
     assert streamed == [second.controlnet] and second is not first
     assert go() is second and len(streamed) == 1
@@ -601,7 +600,6 @@ def test_a_controlnet_the_ram_cannot_hold_is_refused_before_the_download(monkeyp
 
 
 def test_a_16_bit_load_is_never_refused_for_system_memory(monkeypatch):
-    """main serves these: resident where the card holds the weights, else streamed."""
     import threading
 
     cn = dc.resolve_controlnet("flux-union-pro", family = "flux.1")

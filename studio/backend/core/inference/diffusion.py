@@ -4074,8 +4074,7 @@ def _controlnet_streams(state: Any) -> bool:
 
 
 def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tuple) -> bool:
-    """Whether ``size_mib`` of ControlNet weights stay on the card beside the resident model and this request's working
-    memory. Unknown memory, unified memory (nothing to stream to) and a U-Net (its estimate is too coarse) answer yes."""
+    """Whether ``size_mib`` of ControlNet weights fit beside the model and request. Unknown, unified or U-Net: yes."""
     from .diffusion_memory import _resident_only_hint, cuda_graph_held_bytes
     try:
         if _resident_only_hint(getattr(state, "variant_hint", None)):
@@ -4085,7 +4084,7 @@ def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tup
             return True
         width, height, batch = request
         vae = getattr(state.pipe, "vae", None)
-        # what the step graphs hold serves this request too, or a second picture would find less room than the first
+        # the step graphs' held memory serves this request too, else a second picture finds less room
         free = memory.free_mib + (cuda_graph_held_bytes(_peak_device_index(state)) >> 20) - size_mib
         call = dict(
             device_memory = replace(memory, free_mib = max(0, free)),
@@ -4101,19 +4100,17 @@ def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tup
         needs = [n for n in (plan.needed_mib, plan.tiled_needed_mib) if n is not None]
         if needs and plan.budget_mib is not None and min(needs) > plan.budget_mib:
             return False
-        # what the generate guard would refuse with the ControlNet resident
         quadratic = _quadratic_attention(
             target, getattr(state, "attention_backend", None), state.pipe
         )
         guard = image_activation_verdict(**call, quadratic_attention = quadratic)
         return guard.action != ACTIVATION_REFUSE
-    except Exception:  # noqa: BLE001 - a failed reading keeps the placement of the base model
+    except Exception:  # noqa: BLE001
         return True
 
 
 def _controlnet_window_mib(pipe: Any) -> int:
-    """Card memory a streamed ControlNet holds at once: its prefetcher's window, else its two largest
-    neighbouring blocks (one runs, one arrives)."""
+    """Streamed ControlNet's card memory: its prefetcher's window, else its largest adjacent block pair (one runs, one arrives)."""
     from .diffusion_offload_prefetch import PREFETCHER_ATTR
     try:
         prefetcher = getattr(pipe.controlnet, PREFETCHER_ATTR, None)
@@ -4126,20 +4123,18 @@ def _controlnet_window_mib(pipe: Any) -> int:
             for block in blocks
         ]
         return max((sum(sizes[i : i + 2]) for i in range(len(sizes))), default = 0) >> 20
-    except Exception:  # noqa: BLE001 - a U-Net ControlNet has no such list
+    except Exception:  # noqa: BLE001
         return 0
 
 
 def _controlnet_ram_short(size_mib: Optional[int]) -> Optional[int]:
-    """Free system memory in MiB when it cannot hold ``size_mib`` and 1 GB more, else None."""
     from .diffusion_memory import _available_system_memory_mib
-
     for retry in (True, False):
         free = _available_system_memory_mib() if size_mib else None
         if free is None or size_mib + 1024 <= free:
             return None
         if retry:
-            # cached card memory is system memory on a unified machine, and freed pinned pages stay cached
+            # on unified memory cached card memory is system memory too, so release it and re-read
             _release_failed_load_memory()
     return free
 
@@ -6821,7 +6816,7 @@ class DiffusionBackend:
         # Loaded ControlNets and their from_pipe pipelines, reusing resident modules
         self._cn_models: dict[str, Any] = {}
         self._cn_pipes: dict[tuple[str, str], Any] = {}
-        self._cn_streams = False  # the loaded ControlNet streams from system memory
+        self._cn_streams = False
 
     @property
     def is_loaded(self) -> bool:
@@ -19875,8 +19870,7 @@ class DiffusionBackend:
         cancel: threading.Event,
         request: Optional[tuple] = None,
     ) -> Any:
-        """Built from resident pipe, no recast; ValueError if family lacks ControlNet classes. ``request``: (width,
-        height, images), which decides whether the ControlNet stays on the card beside a resident model."""
+        """Built from the resident pipe, no recast; ``request`` (width, height, images) decides whether it streams."""
         fam = state.family
         pipe_cls_name = getattr(fam, "controlnet_pipeline_class", None)
         model_cls_name = getattr(fam, "controlnet_model_class", None)
@@ -19890,7 +19884,7 @@ class DiffusionBackend:
         streams = _controlnet_streams(state)
         resident = cn_model is not None
         if not resident and (self._cn_models or self._cn_pipes) and not cancel.is_set():
-            self._drop_controlnet()  # one at a time, and gone before the memory is read
+            self._drop_controlnet()  # gone before the memory is read, or its weights count against this one
         target = self._state_device_target(state) if request is not None else None
         if request is not None and not (
             resident
