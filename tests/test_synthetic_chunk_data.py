@@ -190,6 +190,7 @@ def test_chunk_data_cuts_between_characters():
         end = 0
         for content in contents:
             assert "\ufffd" not in content, (overlap, pad, content)
+            assert len(content.encode("utf-8")) <= 40 + max(0, 3 - overlap), (overlap, pad, content)
             start = document.find(content)
             assert 0 <= start <= end, f"text lost between chunks: {(overlap, pad, content)}"
             end = start + len(content)

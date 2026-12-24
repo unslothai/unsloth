@@ -552,7 +552,8 @@ class SyntheticDataKit:
             previous_right = 0
             for window in boundaries:
                 left = _character_cut(self.tokenizer, input_ids, window[0], 1)
-                # A small overlap must not skip the character the previous window gave up.
+                # A small overlap must not skip the character the previous window gave up. Below 3 it can
+                # go 3 - overlap tokens over max_tokens, inside the 128 held back.
                 window[0] = min(left, previous_right)
                 window[1] = previous_right = _character_cut(self.tokenizer, input_ids, window[1])
 
