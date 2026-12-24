@@ -8,6 +8,7 @@ process. CPU gloo, fp32, tiny random checkpoints."""
 import os
 import subprocess
 import sys
+import time
 
 import pytest
 import torch
@@ -251,7 +252,13 @@ def _train(
             )
         )
     try:
-        codes = [p.wait(600) for p in procs]
+        # A rank that stopped leaves the others waiting for it: end the run then, with every log in the message.
+        deadline = time.monotonic() + 600
+        while None in [p.poll() for p in procs] and time.monotonic() < deadline:
+            if any(p.returncode for p in procs):
+                deadline = min(deadline, time.monotonic() + 20)
+            time.sleep(0.2)
+        codes = [p.poll() for p in procs]
     finally:
         for p in procs:
             if p.poll() is None:
