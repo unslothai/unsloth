@@ -46,6 +46,7 @@ for (const [relativePath, functionName] of [
   ["features/export/api/export-api.ts", "streamExportLogs"],
   ["features/rag/api/rag-api.ts", "openEventStream"],
   ["features/recipe-studio/api/index.ts", "streamRecipeJobEvents"],
+  ["features/claw/store.ts", "followClawEvents"],
 ] as const) {
   test(`${functionName} opens its event stream through openStreamResponse`, async () => {
     const source = await readFile(

@@ -23,6 +23,7 @@ const { useClawStore, refreshClawStatus } = loadWithStubs<Store>(
       authFetch: () => Promise.reject(new Error("offline")),
       getAuthSessionEpoch: () => epoch,
     },
+    "@/lib/open-stream-response": { openStreamResponse: () => undefined },
     "@/lib/sse-json-events": { readSseJsonEvents: () => undefined },
     "@/lib/thread-open-prefetch": { expectThreadOpen: () => undefined },
     "./api": {

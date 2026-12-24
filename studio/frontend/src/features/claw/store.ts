@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
+import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import { expectThreadOpen } from "@/lib/thread-open-prefetch";
 import { CLAW_API, getClawStatus } from "./api";
@@ -317,7 +318,7 @@ export async function followClawEvents(signal: AbortSignal): Promise<void> {
       if (!fresh) again = cursor.align(now.events_seq) || again;
       fresh = false;
       try {
-        const response = await authFetch(`${CLAW_API}/events?after=${cursor.seq}`, {
+        const response = await openStreamResponse(authFetch, `${CLAW_API}/events?after=${cursor.seq}`, {
           headers: { Accept: "text/event-stream" },
           signal: stop,
         });

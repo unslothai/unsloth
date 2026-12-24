@@ -414,3 +414,11 @@ def test_delete_leaves_nothing_of_the_agent(api, client, monkeypatch):
     assert again["running"] and again["thread_id"] != started["thread_id"]
     assert again["timezone"] == "UTC"
     assert "private" not in (Path(again["workspace"]) / "MEMORY.md").read_text(encoding = "utf-8")
+
+
+def test_the_event_stream_opens_with_post_and_get():
+    methods = set()
+    for route in claw_router.routes:
+        if isinstance(route, APIRoute) and route.path == "/events":
+            methods |= route.methods
+    assert methods == {"GET", "POST"}
