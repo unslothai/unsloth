@@ -119,6 +119,7 @@ def pc(monkeypatch, tmp_path):
     monkeypatch.delenv(SWITCH, raising = False)
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
     monkeypatch.setattr(mem, "registered_pinned_empty", ring)
+    monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 1024)
     monkeypatch.setattr(h3i, "_pinned_bytes", ring)
     real_to = prefetch._to_device
     monkeypatch.setattr(
@@ -210,10 +211,7 @@ def test_the_disk_is_measured_once_per_load(pc):
 
 def test_the_page_locked_ring_stays_under_128_mib():
     from core.inference import diffusion_minimax_h3_image_te_read as te_read
-
-    # torch's own allocator (WSL2) rounds up to a power of two
-    pages = (te_read.CHUNK_BYTES + 2 * te_read._PAGE) * te_read.CHUNKS + te_read._PAGE
-    assert pages <= 128 << 20
+    assert te_read._ring_bytes() <= 128 << 20
 
 
 def test_a_second_forward_starts_over(pc):
@@ -226,12 +224,7 @@ def test_a_second_forward_starts_over(pc):
 @pytest.mark.parametrize("how", ["replaced", "disk error", "no pinned memory", "written"])
 def test_the_mapping_serves_what_the_file_cannot(pc, monkeypatch, how):
     if how == "no pinned memory":
-
-        def refuse(_size):
-            raise RuntimeError("pin limit")
-
         monkeypatch.setattr(mem, "registered_pinned_empty", lambda _size: None)
-        monkeypatch.setattr(h3i, "_pinned_bytes", refuse)
     if how == "disk error":
         from core.inference import pinned_file_read
         def broken(*_a):
@@ -265,7 +258,16 @@ def test_the_mapping_serves_what_the_file_cannot(pc, monkeypatch, how):
 
 
 @pytest.mark.parametrize(
-    "why", ["switch", "all cached", "rocm", "no direct reads", "slow with them"]
+    "why",
+    [
+        "switch",
+        "all cached",
+        "rocm",
+        "no direct reads",
+        "slow with them",
+        "little RAM",
+        "RAM unknown",
+    ],
 )
 def test_who_keeps_the_old_way(pc, monkeypatch, why):
     if why == "switch":
@@ -275,6 +277,10 @@ def test_who_keeps_the_old_way(pc, monkeypatch, why):
     elif why == "no direct reads":
         from core.inference.pinned_file_read import PinnedFileReader
         monkeypatch.setattr(PinnedFileReader, "reads_direct", lambda *_a: False)
+    elif why in ("little RAM", "RAM unknown"):
+        left = 1 if why == "little RAM" else None
+        monkeypatch.setattr(mem, "_pin_budget_mib", lambda: left)
+        monkeypatch.setattr(mem, "registered_pinned_empty", lambda _n: pytest.fail("pinned"))
     elif why == "slow with them":
         from core.inference import pinned_file_read
         monkeypatch.setattr(pinned_file_read._Pace, "keeps_mapping", True)
@@ -293,9 +299,80 @@ def test_only_nvidia_cards_that_may_pin(monkeypatch):
     from core.inference import host_pinning
 
     monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda *_a, **_k: True)
+    monkeypatch.setattr(mem, "_is_wsl2", lambda: False)
     assert te_read.wanted("cuda") and not te_read.wanted("cpu") and not te_read.wanted("mps")
+    monkeypatch.setattr(mem, "_is_wsl2", lambda: True)
+    assert not te_read.wanted("cuda")
+    monkeypatch.setattr(mem, "_is_wsl2", lambda: False)
     monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda *_a, **_k: False)
     assert not te_read.wanted("cuda")
+
+
+def test_waiting_prompts_run_on_the_same_upload(pc):
+    from core.inference import diffusion_minimax_h3_image_shared_encode as shared
+
+    encoder = pc.pipe._enter("text_encoder")
+    layers, seen = encoder.model.language_model.layers, []
+    for i, layer in enumerate(layers):
+
+        def forward(
+            x,
+            i = i,
+            layer = layer,
+        ):
+            seen.append((i, torch.equal(layer.codes, pc.want[i])))
+            return x
+
+        layer.forward = forward
+    together = types.SimpleNamespace(
+        peers = [types.SimpleNamespace(hidden = torch.zeros(1), args = (), kwargs = {})]
+    )
+    for layer in layers:
+        layer.register_forward_hook(
+            lambda *a: shared.SharedEncode._run_layer(together, *a), prepend = True
+        )
+    for layer in layers:
+        layer(torch.zeros(1))
+    streamer = pc.streamers[-1].stager
+    assert streamer.read_bytes == LAYERS * LAYER  # one pass over the file for both prompts
+    pc.pipe._leave("text_encoder")
+    assert seen == [(i, True) for i in range(LAYERS) for _ in range(2)]
+
+
+def test_a_forward_that_starts_over_in_the_middle(pc):
+    encoder = pc.pipe._enter("text_encoder")
+    layers = encoder.model.language_model.layers
+    for stop in (1, 3, 2):
+        for layer in layers[:stop]:
+            layer(torch.zeros(1))
+    _encode(pc, encoder)
+    pc.pipe._leave("text_encoder")
+    assert max(pc.direct) < LAYER
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
+def test_a_copy_that_broke_off_inside_a_tensor_starts_over(pc, monkeypatch, error):
+    encoder = pc.pipe._enter("text_encoder")
+    stager, calls = pc.streamers[-1].stager, []
+    layers, take = encoder.model.language_model.layers, type(stager)._take
+    layers[0](torch.zeros(1))
+
+    def broken(self, index):
+        calls.append(index)
+        if len(calls) == 2:
+            raise error
+        return take(self, index)
+
+    monkeypatch.setattr(type(stager), "_take", broken)
+    with pytest.raises(error):
+        layers[1](torch.zeros(1))
+    done = []
+    again = threading.Thread(target = lambda: done.append(layers[1](torch.zeros(1))), daemon = True)
+    again.start()
+    again.join(20)
+    assert done
+    _encode(pc, encoder)
+    pc.pipe._leave("text_encoder")
 
 
 def test_a_full_card_fails_as_any_upload_does(pc, monkeypatch):
@@ -371,6 +448,7 @@ def test_a_loaded_model_encodes_and_renders_the_same(monkeypatch, tmp_path):
     monkeypatch.setattr(h3i, "plan_placement", low_ram)
     monkeypatch.setattr(h3i, "load_h3_image_text_encoder", mapped_encoder)
     monkeypatch.setattr(mem, "registered_pinned_empty", lambda n: torch.empty(n, dtype = torch.uint8))
+    monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 1024)
     monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda _torch: False)
     monkeypatch.setattr(te_read, "wanted", lambda _device: True)
     monkeypatch.setattr(pinned_file_read, "_MIN_BYTES", 1)

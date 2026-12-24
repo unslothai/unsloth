@@ -21,6 +21,10 @@ PACE_ATTR = "_unsloth_h3_te_read_pace"
 _PAGE = 4096
 
 
+def _ring_bytes() -> int:
+    return (CHUNK_BYTES + 2 * _PAGE) * CHUNKS + _PAGE
+
+
 class EncoderReadAhead:
     """``copy(host)`` in the order the layers run: the tensor on the device, or None for the copy out of the mapping.
     A forward that starts over (another prompt, a negative one) starts the reading over."""
@@ -63,15 +67,13 @@ class EncoderReadAhead:
         import torch
 
         from . import diffusion_memory
-        from .diffusion_minimax_h3_image import _pinned_bytes
 
         stride = CHUNK_BYTES + 2 * _PAGE
-        size = stride * CHUNKS + _PAGE
         # an inference tensor could not be written by the reader threads
         with torch.inference_mode(False):
-            ring = diffusion_memory.registered_pinned_empty(size)
-            if ring is None:  # WSL2
-                ring = _pinned_bytes(size)
+            ring = diffusion_memory.registered_pinned_empty(_ring_bytes())
+            if ring is None:
+                raise RuntimeError("no page-locked memory")
             at = -int(ring.data_ptr()) % _PAGE  # direct reads need whole pages
             self._slots = list(ring[at : at + stride * CHUNKS].split(stride))
 
@@ -135,7 +137,8 @@ class EncoderReadAhead:
         # out of memory here is the caller's, as for any upload
         out = torch.empty(host.shape, dtype = host.dtype, device = self.device)
         try:
-            if tensor != self._next_tensor:
+            follows, self._next_tensor = tensor == self._next_tensor, -1
+            if not follows:
                 self._start(tensor)
             flat, at = out.view(-1).view(torch.uint8), 0
             for index in range(self._first[tensor], self._first[tensor + 1]):
@@ -144,8 +147,8 @@ class EncoderReadAhead:
                 flat[at : at + data.numel()].copy_(data, non_blocking = True)
                 at += data.numel()
                 if self.device.type == "cuda":
-                    self._events[slot] = torch.cuda.Event()
-                    self._events[slot].record()
+                    # not the current device's stream: the copy runs on this card's
+                    self._events[slot] = torch.cuda.current_stream(self.device).record_event()
                 with self._cond:
                     self._free.append(slot)
                     self._cond.notify_all()
@@ -169,6 +172,9 @@ class EncoderReadAhead:
     def close(self) -> None:
         """No thread, page-locked memory or view of the mapping stays; every later ``copy`` is None."""
         self._join()
+        for event in self._events:
+            if event is not None:
+                event.synchronize()
         if self._index and self.read_bytes:
             logger.info(
                 "diffusion.minimax_h3_image: %.1f GB of encoder layers read from the file ahead of the card (%s)",
@@ -184,17 +190,24 @@ class EncoderReadAhead:
 def wanted(device: Any) -> bool:
     import torch
 
+    from .diffusion_memory import _is_wsl2
     from .host_pinning import host_pinning_allowed
-    return torch.device(device).type == "cuda" and host_pinning_allowed(device)
+
+    # WSL2 is unmeasured
+    return torch.device(device).type == "cuda" and not _is_wsl2() and host_pinning_allowed(device)
 
 
 def encoder_read_ahead(
     pipe: Any, streamer: Any, layers: Sequence[Any], head: int, device: Any
 ) -> Optional[EncoderReadAhead]:
     """For a streamed encoder of which ``layers[head:]`` leave the page cache after use; None keeps the copies out of the mapping."""
+    from . import diffusion_memory
     from .pinned_file_read import _Pace, pinned_file_reader
 
     if not wanted(device):
+        return None
+    budget = diffusion_memory._pin_budget_mib()
+    if budget is None or budget << 20 < _ring_bytes():
         return None
     hosts = [
         (entry[4], i >= head)
