@@ -26,6 +26,14 @@ export function moveWindowDraft(from: string, to: string): void {
   setWindowDraft(from, null);
 }
 
+/** For a box beside the window: typing there is newer than what the window kept. */
+export function dropFromWindowDraft(key: string, name: string): void {
+  const draft = readWindowDraft<Record<string, unknown>>(key);
+  if (draft?.[name] === undefined) return;
+  const rest = { ...draft, [name]: undefined };
+  setWindowDraft(key, Object.values(rest).some((value) => value !== undefined) ? rest : null);
+}
+
 export function useWindowDraft<T extends object>(key: string): T | null {
   return useWindowDraftsStore((drafts) => (drafts[key] as T | undefined) ?? null);
 }
@@ -44,8 +52,9 @@ const onto = <V>(saved: V, change: V): V =>
 
 // Only what differs from `saved` is kept, also inside a group of settings, so an untouched field
 // follows a change made elsewhere.
-// A null key is a closed window.
-export function useWindowForm<T extends object>(key: string | null, saved: () => T) {
+// A null key is a closed window. `isNew`: nothing is saved yet, and the defaults may depend on the
+// day, so a group is kept as it was on screen.
+export function useWindowForm<T extends object>(key: string | null, saved: () => T, isNew = false) {
   const open = () => ({
     key,
     saved: saved(),
@@ -66,7 +75,7 @@ export function useWindowForm<T extends object>(key: string | null, saved: () =>
     const value =
       typeof next === "function" ? (next as (current: T[K]) => T[K])(current) : next;
     if (same(value, form.saved[name])) delete changes[name];
-    else changes[name] = changedIn(form.saved[name], value);
+    else changes[name] = isNew ? value : changedIn(form.saved[name], value);
     setWindowDraft(key, Object.keys(changes).length > 0 ? changes : null);
     setForm({ ...form, changes });
   }

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import assert from "node:assert/strict";
-import { beforeEach, test } from "node:test";
+import { beforeEach, mock, test } from "node:test";
 
 import * as draftPick from "../src/features/chat/utils/draft-project-pick.ts";
 import * as schedule from "../src/features/scheduled-tasks/schedule.ts";
@@ -163,6 +163,7 @@ function makeWorld() {
     const prompt = prompts[id] ?? "saved";
     return [
       { type: "Button", props: { children: "open", onClick: () => { draft.open(); setShown(true); } } },
+      { type: "Button", props: { children: "type beside", onClick: () => { prompts[id] = "beside"; draft.typedBeside(); } } },
       { type: SystemPromptEditorDialog, props: {
         open: shown, onOpenChange: setShown, systemPrompt: prompt, systemVariables: "", canClearDefault: true,
         draft: draft.draft, onDraftChange: draft.keep,
@@ -331,6 +332,41 @@ test("a task window keeps its whole form, and opens Advanced on what was set the
   view = await show("a");
   await pick(/-repeat"/, "daily", "onValueChange");
   assert.equal(view.box().value, "", "a created task leaves the next one empty");
+});
+
+test("a new task kept overnight still runs on the day it showed", async () => {
+  const { show } = CASES["new task from a chat"];
+  mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 21, 12) });
+  try {
+    let view = await show("a");
+    const repeat = view.find("Select").find((e) => /-repeat"/.test(JSON.stringify(e.props.children ?? "")))!;
+    repeat.props.onValueChange("weekly");
+    await view.type("typed");
+    await view.esc();
+    mock.timers.setTime(new Date(2026, 11, 22, 12).getTime());
+    view = await show("a");
+    await view.save();
+  } finally {
+    mock.timers.reset();
+  }
+  assert.deepEqual(writes[0].schedule.days, [1]);
+});
+
+test("typing in the box beside the prompt window outdates what the window kept", async () => {
+  let view = await CASES["model default prompt"].show("a");
+  await view.type("in the window");
+  await view.esc();
+  view.find("Textarea")[0].props.onChange({ target: { value: "beside" } });
+  await view.settle();
+  await edit(view);
+  assert.equal(view.box().value, "beside");
+
+  view = await CASES["chat system prompt"].show("a");
+  await view.type("in the window");
+  await view.esc();
+  await view.click("type beside");
+  await view.click("open");
+  assert.equal(view.box().value, "beside");
 });
 
 test("a kept task edit saves only what was typed, not what changed elsewhere since", async () => {

@@ -41,7 +41,7 @@ import {
 import { useT } from "@/i18n";
 import { fetchTemplateReasoningSupport } from "../api/templates";
 import { toast } from "@/lib/toast";
-import { setWindowDraft, useWindowDraft } from "@/stores/window-drafts";
+import { dropFromWindowDraft, setWindowDraft, useWindowDraft } from "@/stores/window-drafts";
 import { useEffect, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 
@@ -340,7 +340,10 @@ export function ModelGenerationDefaults({
           disabled={!loaded || busy}
           placeholder="Example: You are a concise, friendly assistant. Answer in plain language and say when you are unsure."
           className="max-h-48 min-h-[calc(3em+1.25rem)] flex-1 overflow-y-auto rounded-lg px-3 py-2.5"
-          onChange={(event) => setPrompt(event.target.value)}
+          onChange={(event) => {
+            setPrompt(event.target.value);
+            dropFromWindowDraft(promptDraftKey, "systemPrompt");
+          }}
         />
         <Button
           type="button"

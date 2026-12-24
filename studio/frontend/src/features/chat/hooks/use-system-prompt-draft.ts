@@ -3,6 +3,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 import {
+  dropFromWindowDraft,
   moveWindowDraft,
   readWindowDraft,
   setWindowDraft,
@@ -40,6 +41,7 @@ export function useSystemPromptDraft(chatKey: string) {
   return {
     draft,
     keep: (next: SystemPromptEditorDraft | null) => setWindowDraft(openKey, next),
+    typedBeside: () => dropFromWindowDraft(key, "systemPrompt"),
     open: () => {
       const kept = readWindowDraft<SystemPromptEditorDraft>(key);
       // The tick to clear new chats too was for the prompt shown back then.

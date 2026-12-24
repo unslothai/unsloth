@@ -1657,7 +1657,10 @@ export function ChatSettingsPanel({
             <textarea
               ref={attachPromptBox}
               value={currentSystemPrompt}
-              onChange={(e) => set("systemPrompt")(e.target.value)}
+              onChange={(e) => {
+                set("systemPrompt")(e.target.value);
+                systemPromptDraft.typedBeside();
+              }}
               rows={2}
               placeholder={t("runSettings.systemPrompt.placeholder")}
               aria-label={t("runSettings.systemPrompt.label")}

@@ -529,7 +529,7 @@ export function TaskDialog({
     projectId: task?.projectId ?? initialProjectId,
     effort: task?.reasoningEffort ?? null,
     timezone: task?.timezone ?? browserTimeZone(),
-  }));
+  }), !task);
   const [title, setTitle] = field("title");
   const [prompt, setPrompt] = field("prompt");
   const [form, setForm] = field("form");
