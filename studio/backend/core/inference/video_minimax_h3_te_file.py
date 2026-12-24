@@ -97,15 +97,10 @@ class _Files:
             raise
 
     def read(self, offset: int, view: memoryview) -> None:
+        from .diffusion_fast_load import read_exactly
         handle = self._idle.get()
         try:
-            handle.seek(offset)
-            done = 0
-            while done < len(view):
-                got = handle.readinto(view[done:])
-                if not got:
-                    raise OSError("the file ends before its last tensor")
-                done += got
+            read_exactly(handle, offset, view)
         finally:
             self._idle.put(handle)
 

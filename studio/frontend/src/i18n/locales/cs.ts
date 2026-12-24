@@ -9480,6 +9480,7 @@ export const cs = {
       codexFastHint: "Rychlý režim vyčerpá limit předplatného rychleji",
       fastMode: "Rychlý režim",
       effort: "Úroveň uvažování",
+      inklingTools: "Se zapnutými nástroji může Inkling 2 stále krátce přemýšlet.",
     },
     toasts: {
       notAudioModel: "{model} zatím není zvukový model, který Unsloth umí spustit. Podporované rodiny najdete na stránce Zvuk.",

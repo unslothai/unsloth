@@ -11,12 +11,14 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import os
 from functools import lru_cache
 from typing import Any, NamedTuple, Optional
 from . import diffusion_int8_attention as _i8
 from .diffusion_batched import is_oom_error
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_probe_cache import CardStore, race_clear
 from .rocm_bf16 import is_rocm_torch
 
 STRIDED_ATTN_ENV = "UNSLOTH_H3_STRIDED_ATTN"
@@ -579,8 +581,68 @@ def _video_check_passed(check: dict, index: int) -> bool:
 
 def _video_race_won(ms: dict, flash: bool) -> bool:
     # The ROCm flash guard can reroute a length to native. Beat both when it can.
-    incumbent = min(ms["native"], ms["flash"]) if flash else ms["native"]
-    return 0 < ms["int8"] < 0.85 * incumbent
+    return 0 < ms["int8"] < _video_race_limit(ms, flash)
+
+
+def _video_race_limit(ms: dict, flash: bool) -> float:
+    return 0.85 * (min(ms["native"], ms["flash"]) if flash else ms["native"])
+
+
+# Two halves of one race agree within this factor: the card was at its working clocks and not shared.
+_VIDEO_RACE_STEADY = 1.15
+
+
+def _video_race_ms(arms: dict) -> tuple[dict, bool]:
+    """Best ms per arm, and whether both halves of the race agree. Each half keeps the card busy for about half a
+    second, its two warm-up calls first; a half timed at idle clocks or beside another program does not agree."""
+    halves = [_i8._median_ms(arms, rounds = 3) for _ in range(2)]
+    ms = {name: round(min(half[name] for half in halves), 4) for name in arms}
+    steady = all(
+        max(half[name] for half in halves)
+        <= _VIDEO_RACE_STEADY * min(half[name] for half in halves)
+        for name in arms
+    )
+    return ms, steady
+
+
+def _video_race_extra() -> dict:
+    """What the timings depend on beyond the card, driver, torch and the source files. The card is keyed by its own id,
+    so the variables that only renumber cards or move a cache are left out."""
+    from .diffusion_attention import _ROCM_FLASH_ENV_PREFIXES
+    from .diffusion_probe_cache import _version
+
+    return {
+        "diffusers": _version("diffusers"),
+        "flash_attn": _version("flash_attn"),
+        "env": {
+            k: v
+            for k, v in os.environ.items()
+            if k.startswith((*_ROCM_FLASH_ENV_PREFIXES, "AMD_"))
+            and not k.endswith(("_VISIBLE_DEVICES", "_CACHE_DIR"))
+        },
+    }
+
+
+_VIDEO_RACE_STORE = CardStore(
+    "h3_rocm_video_attn",
+    ("video_minimax_h3_attn.py", "diffusion_attention.py", *_i8.PERSIST_SOURCES),
+    extra = _video_race_extra,
+)
+
+
+def _video_race_slot(key: tuple, dtype: Any) -> str:
+    return "|".join(str(part) for part in (dtype, _GFX1151_VIDEO_ROWS, *key[1:]))
+
+
+def _stored_video_race(key: tuple, dtype: Any, flash: bool) -> Optional[dict]:
+    """The stored timings of this race, or None: missing, unreadable, or too close to call."""
+    ms = _VIDEO_RACE_STORE.get(key[0], _video_race_slot(key, dtype))
+    arms = {"native", "int8", "flash"} if flash else {"native", "int8"}
+    if not isinstance(ms, dict) or set(ms) != arms:
+        return None
+    if not all(type(v) is float and 0 < v < math.inf for v in ms.values()):
+        return None
+    return ms if race_clear(ms["int8"], _video_race_limit(ms, flash)) else None
 
 
 _GFX1151_STOCK_ATTR = "_unsloth_gfx1151_stock_processors"
@@ -657,6 +719,16 @@ def install_gfx1151_video_auto(
                     logger.info("video.h3_attn: INT8 attention failed its check on this %s", arch)
                     return 0
                 if key not in _GFX1151_VIDEO_RACES:
+                    ms = _stored_video_race(key, dtype, flash)
+                    if ms is not None:
+                        _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                        logger.info(
+                            "video.h3_attn: %s video %d rows, stored ms=%s",
+                            arch,
+                            _GFX1151_VIDEO_ROWS,
+                            ms,
+                        )
+                if key not in _GFX1151_VIDEO_RACES:
                     q, k, v = _i8.probe_inputs(dev, dtype, _GFX1151_VIDEO_ROWS, 56, 128)
                     arms = {
                         "native": lambda: _video_dispatch(q, k, v, native),
@@ -664,11 +736,20 @@ def install_gfx1151_video_auto(
                     }
                     if flash:
                         arms["flash"] = lambda: _video_dispatch(q, k, v, "flash")
-                    ms = _i8._median_ms(arms)
+                    ms, steady = _video_race_ms(arms)
                     q = k = v = arms = None
                     _GFX1151_VIDEO_RACES[key] = _video_race_won(ms, flash)
+                    stored = (
+                        steady
+                        and race_clear(ms["int8"], _video_race_limit(ms, flash))
+                        and _VIDEO_RACE_STORE.put(index, _video_race_slot(key, dtype), ms)
+                    )
                     logger.info(
-                        "video.h3_attn: %s video %d rows, ms=%s", arch, _GFX1151_VIDEO_ROWS, ms
+                        "video.h3_attn: %s video %d rows, ms=%s (%s)",
+                        arch,
+                        _GFX1151_VIDEO_ROWS,
+                        ms,
+                        "stored" if stored else "timed again at the next start",
                     )
             if not _GFX1151_VIDEO_RACES[key]:
                 return 0

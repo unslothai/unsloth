@@ -12,6 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from ._sparse_file import extend_sparse
+
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
@@ -43,7 +45,7 @@ def _sparse(path: Path, header: bytes, size: int) -> str:
     path.parent.mkdir(parents = True, exist_ok = True)
     with path.open("wb") as f:
         f.write(header)
-        f.truncate(size)
+        extend_sparse(f, size)
     return str(path)
 
 

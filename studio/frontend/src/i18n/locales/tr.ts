@@ -9457,6 +9457,7 @@ export const tr = {
       codexFastHint: "Hızlı mod abonelik kotanızdan daha fazla harcar",
       fastMode: "Hızlı mod",
       effort: "Çaba",
+      inklingTools: "Araçlar açıkken Inkling 2 yine de kısa süre düşünebilir.",
     },
     toasts: {
       notAudioModel: "{model}, Unsloth'un henüz çalıştırabildiği bir ses modeli değil. Ses sayfası desteklenen aileleri listeler.",

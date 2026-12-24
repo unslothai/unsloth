@@ -405,6 +405,110 @@ def test_the_switch_on_point_is_past_the_measured_one(monkeypatch):
         assert 1.2 * 4 * 120 < passes < 2 * 4 * 120
 
 
+# Seconds of a timed forward (launch, GPU) and what a graphed block then saved per pass: 24 blocks, Qwen3 MoE LoRA.
+_MEASURED = {
+    "RTX 3090, 16-bit": (2.115e-3, 0.541e-3, 2.15e-3),
+    "RTX 3090, 4-bit": (2.524e-3, 0.848e-3, 2.67e-3),
+    "RTX 3060, 16-bit": (1.986e-3, 1.077e-3, 0.69e-3),
+}
+
+
+def _decided(
+    monkeypatch,
+    cap,
+    launch,
+    gpu,
+    left,
+    recomputed = 0,
+    moe = True,
+    packed_recompute = False,
+    shapes = 11,
+):
+    """_auto_decide with these timings on a card of capability `cap`, then the verdict for `left` passes."""
+    layers = [torch.nn.Linear(1, 1) for _ in range(24)]
+    for i, layer in enumerate(layers):
+        layer.gradient_checkpointing = i < recomputed
+    monkeypatch.setattr(bc, "_CUDAGRAPH_STATE", bc._new_cudagraph_state())
+    monkeypatch.setattr(bc, "_moe_layer", lambda layer: moe)
+    monkeypatch.setattr(bc, "_graphs_per_block", lambda layer: 2)
+    monkeypatch.setattr(bc, "_forwards_left", lambda: left)
+    monkeypatch.setattr(bc, "_auto_settle", lambda auto: None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: cap)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (20 * 2**30, 24 * 2**30))
+    uses = {(2, n, 1024): 3 for n in _lengths(shapes)}
+    plan, auto = bc._CUDAGRAPH_STATE["plan"], bc._CUDAGRAPH_STATE["auto"]
+    plan.update(uses = uses, seen = sum(uses.values()), first = dict.fromkeys(uses, lambda: layers[-1]))
+    plan["layers"].update(layers)
+    auto.update(moe = moe, packed_recompute = packed_recompute)
+    auto["host"].extend([launch] * 4)
+    auto["gpu"].extend([gpu] * 4)
+    bc._auto_decide(auto, torch.device("cuda", 0))
+    return auto["phase"] != "off" and bc._run_pays_for_graphs()
+
+
+def _verdict_without_the_second_estimate(launch, gpu, left, moe, packed_recompute, shapes):
+    """The rule of the cards that had graphs before RTX 30, written out: 24 blocks, each batch length seen 3 times."""
+    if launch / gpu < 1.0:
+        return False
+    uses = left * 2.5 / (3 * shapes)
+    gain = shapes * max(0.0, uses - 2) * 24 * 1.2 * max(0.0, launch - gpu)
+    each = 10 * launch if moe else 0.012
+    recording, compiling = shapes * 2 * 24 * each, 0.6 * FIRST_COMPILE
+    if moe:
+        compiling = max(compiling, 4500 * launch) * (2 if packed_recompute else 1)
+    return gain > 1.3 * recording + compiling
+
+
+@pytest.mark.parametrize("cap", [(8, 0), (8, 9), (12, 0)])
+@pytest.mark.parametrize("moe", [True, False])
+@pytest.mark.parametrize("recomputed", [0, 9, 24])
+def test_cards_that_had_graphs_keep_their_rule(monkeypatch, cap, moe, recomputed):
+    monkeypatch.setitem(bc._GRAPH_SECONDS, bc._FAST_RECORD, 0.012)
+    verdicts = set()
+    for steps in (20, 60, 100, 140, 180, 220, 260, 300, 400, 600, 1000, 3000, 10000):
+        for launch in (0.8e-3, 1.6e-3, 3.2e-3, 5.8e-3):
+            for ratio in (0.9, 1.1, 1.3, 1.8, 2.5, 4.0, 8.0):
+                for packed_recompute in (False, True):
+                    case = launch, launch / ratio, 4 * steps
+                    want = _verdict_without_the_second_estimate(*case, moe, packed_recompute, 11)
+                    got = _decided(monkeypatch, cap, *case, recomputed, moe, packed_recompute)
+                    assert got == want, (steps, launch, ratio, packed_recompute)
+                    assert bc._CUDAGRAPH_STATE["auto"].get("careful") is None
+                    verdicts.add(got)
+    assert verdicts == {True, False}
+
+
+def test_rtx_30_moe_needs_both_estimates(monkeypatch):
+    stricter = 0
+    for steps in (100, 200, 300, 400, 700, 1000, 3000):
+        for ratio in (0.9, 1.1, 1.4, 1.8, 2.5, 4.0, 8.0):
+            for recomputed in (0, 9, 24):
+                case = 2e-3, 2e-3 / ratio, 4 * steps, recomputed
+                listed, new = (_decided(monkeypatch, cap, *case) for cap in ((8, 9), (8, 6)))
+                assert listed or not new
+                stricter += listed and not new
+    assert stricter
+
+
+@pytest.mark.parametrize("card", _MEASURED)
+def test_rtx_30_saving_is_near_and_not_above_the_measured_one(card):
+    launch, gpu, saved = _MEASURED[card]
+    estimate = 1.2 * (launch - gpu) * bc._careful_share(launch, gpu)
+    assert 0.7 * saved < estimate <= saved
+
+
+@pytest.mark.parametrize(
+    "card, recomputed, graphs",
+    [("RTX 3090, 16-bit", 0, True), ("RTX 3060, 16-bit", 0, False), ("RTX 3060, 16-bit", 9, False)],
+)
+def test_400_steps_pay_on_a_3090_and_not_on_a_3060_with_a_fast_cpu(
+    monkeypatch, card, recomputed, graphs
+):
+    launch, gpu, _ = _MEASURED[card]
+    left = 1600 - bc._SHORT_RUN_PASSES
+    assert _decided(monkeypatch, (8, 6), launch, gpu, left, recomputed) is graphs
+
+
 def test_the_trainer_knows_its_length_before_the_first_batch(tmp_path, monkeypatch):
     transformers = pytest.importorskip("transformers")
     left = []

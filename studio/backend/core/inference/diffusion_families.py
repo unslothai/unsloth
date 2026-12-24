@@ -601,6 +601,16 @@ _FLUX2_KLEIN_CONVROT_SUFFIXES = (
     "attn.to_qkv_mlp_proj",
     "attn.to_out",
 )
+_KREA2_CONVROT_SUFFIXES = (
+    "attn.to_q",
+    "attn.to_k",
+    "attn.to_v",
+    "attn.to_gate",
+    "attn.to_out.0",
+    "ff.gate",
+    "ff.up",
+    "ff.down",
+)
 _FLUX3_CONVROT_SUFFIXES = (
     "attn.to_q",
     "attn.to_k",
@@ -1416,6 +1426,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # No te_quant_auto: 3 of 4 ComfyUI templates keep this encoder bf16; int8/fp8 explicit.
         # Measured closer to fp32 encode; not FLUX.3 klein base or Krea 2.
         te_fp32_compute = True,
+        te_fp16_weights = (2560,),
         aliases = ("zimage", "z_image"),
         # LoRA training via the DiT trainer (bf16); defaults to the prequant nf4 repo for QLoRA
         trainable = True,
@@ -1452,6 +1463,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         profile = FamilyProfile(
             rdna_explicit_w8a8 = _KREA2_RDNA_EXPLICIT_W8A8,
             rdna_auto_w8a8 = _KREA2_RDNA_AUTO_W8A8,
+            # ff.gate / ff.up do not change the pictures (0.080 without them) but are faster rotated.
+            int8_rotate_hosted = _KREA2_CONVROT_SUFFIXES,
+            int8_hosted_weight_only = ("text_fusion.", "txt_in."),
         ),
         pipeline_class = "Krea2Pipeline",
         # Every arch: a cold compile cache benchmarks near-tied reduction configs and keeps the winner, so fresh Studio
@@ -3880,6 +3894,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
         import numpy as np
         from gguf import GGUFReader
 
+        from utils.gguf_dims import drop_padded_dims
+
         class _HeaderOnlyGGUFReader(GGUFReader):  # type: ignore[misc, valid-type]
             """``GGUFReader`` over a file that holds only the header."""
 
@@ -3897,7 +3913,8 @@ def _gguf_header_tensors(header: bytes) -> Optional[list]:
 
             def _build_tensors(self, start_offs, fields):
                 # Belt and braces over the refusing _get: data_offset marks where the table ends, so a table past the prefix gives no shape; header-only files lack padding
-                self.tensors = [_HeaderTensor(field.name, field.parts[3]) for field in fields]
+                shapes = drop_padded_dims([field.parts[3] for field in fields])
+                self.tensors = [_HeaderTensor(f.name, shape) for f, shape in zip(fields, shapes)]
 
         # GGUFReader memory-maps a path, so the prefix must land on disk.
         fd, tmp_path = tempfile.mkstemp(suffix = ".gguf-header")
