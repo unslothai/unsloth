@@ -2308,7 +2308,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
     def _cached_forward(self, input_ids, inputs_embeds, attention_mask, cache):
         """The prompt (cache None) or one more token per row with a DeepseekV41Cache; None when the cache cannot
         serve this call (right padding, packed rows, no token ids)."""
-        from .decode_cache import DeepseekV41Cache
+        from .decode_cache import DeepseekV41Cache, one_token_step
 
         if input_ids is None or (cache is None and any(l.training for l in self.layers)):
             return None
@@ -2348,19 +2348,20 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             cache.begin_step(input_ids)
         positions = torch.arange(seqlen, device = device)
         engram_rows = self.engram_rows(input_ids, token_mask, left_context)
-        h, pre_mix = self.stream_from_embeddings(inputs_embeds)
-        shared = _SharedState()
-        for layer in self.layers:
-            h, pre_mix = layer(
-                h,
-                pre_mix,
-                positions = positions,
-                shared = shared,
-                engram_rows = engram_rows.get(layer.layer_idx),
-                engram_mask = token_mask,
-                decode_cache = cache,
-            )
-        h = self.norm(hc_pre(h, pre_mix))
+        with contextlib.nullcontext() if cache.prefilling else one_token_step():
+            h, pre_mix = self.stream_from_embeddings(inputs_embeds)
+            shared = _SharedState()
+            for layer in self.layers:
+                h, pre_mix = layer(
+                    h,
+                    pre_mix,
+                    positions = positions,
+                    shared = shared,
+                    engram_rows = engram_rows.get(layer.layer_idx),
+                    engram_mask = token_mask,
+                    decode_cache = cache,
+                )
+            h = self.norm(hc_pre(h, pre_mix))
         if cache.prefilling:
             cache.prefilling = False
         else:

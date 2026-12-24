@@ -21,17 +21,52 @@ indexer's picks and the candidate blocks belong to one forward and are not kept.
 Rows are stored left aligned, so a left-padded batch keeps one length per row. The prompt runs through the usual
 forward (`capture` keeps its state), each later token through `attend`."""
 
+import contextlib
 import os
+import threading
 
 import torch
 
 from .indexer_score import lowest_index_topk, select_candidate_blocks
 
-__all__ = ["DeepseekV41Cache", "cache_enabled"]
+__all__ = ["DeepseekV41Cache", "cache_enabled", "one_token_step"]
 
 
 def cache_enabled():
     return os.environ.get("UNSLOTH_DSV41_KV_CACHE", "1") != "0"
+
+
+_EAGER_LOCK = threading.Lock()
+_EAGER = {"users": 0, "stance": None}
+
+
+@contextlib.contextmanager
+def one_token_step():
+    """Run the modules' torch.compile regions eagerly for one new token. One row and one token are sizes torch.compile
+    never treats as dynamic, so each would build its own set of graphs (about 25 each) for a step that is a few small
+    kernels per layer. UNSLOTH_DSV41_COMPILE_NEW_TOKENS=1 keeps them compiled."""
+    set_stance = getattr(torch.compiler, "set_stance", None)  # torch >= 2.6
+    if (
+        set_stance is None
+        or os.environ.get("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", "0") == "1"
+        or torch.compiler.is_compiling()
+    ):
+        yield
+        return
+    # The stance is one per process: with two models generating at once, the last step restores it.
+    with _EAGER_LOCK:
+        if not _EAGER["users"]:
+            _EAGER["stance"] = set_stance("force_eager")
+            _EAGER["stance"].__enter__()
+        _EAGER["users"] += 1
+    try:
+        yield
+    finally:
+        with _EAGER_LOCK:
+            _EAGER["users"] -= 1
+            if not _EAGER["users"]:
+                _EAGER.pop("stance").__exit__(None, None, None)
+                _EAGER["stance"] = None
 
 
 def _take_rows(x, columns):

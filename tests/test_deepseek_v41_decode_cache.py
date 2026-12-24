@@ -132,3 +132,43 @@ def test_a_cache_that_does_not_fit_the_call_is_refused():
             model(input_ids = ids[:, :2], past_key_values = cache, use_cache = True)
     with pytest.raises(NotImplementedError, match = "assisted"):
         cache.crop(3)
+
+
+@pytest.mark.skipif(not hasattr(torch.compiler, "set_stance"), reason = "torch >= 2.6")
+@pytest.mark.parametrize("flag, new_graphs", [("0", False), ("1", True)])
+def test_new_tokens_build_no_graph_of_their_own(monkeypatch, flag, new_graphs):
+    from torch._dynamo.utils import counters
+
+    monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_NEW_TOKENS", flag)
+    torch._dynamo.reset()  # no graph of an earlier test
+    counters.clear()
+    model = _model()
+    norm = model.model.layers[0].post_attention_layernorm
+    norm.forward = torch.compile(norm.forward, dynamic = True, backend = "eager")
+    ids, mask = _batch((9, 9))
+    with torch.no_grad():
+        cache = model(input_ids = ids[:, :-1], use_cache = True).past_key_values
+        before = counters["stats"]["unique_graphs"]
+        assert before > 0
+        model(input_ids = ids[:, -1:], past_key_values = cache, use_cache = True)
+    assert (counters["stats"]["unique_graphs"] > before) is new_graphs
+    # The stance is back: other lengths still compile.
+    before = counters["stats"]["unique_graphs"]
+    torch.compile(lambda x: x * 2, backend = "eager")(torch.ones(3))
+    assert counters["stats"]["unique_graphs"] > before
+
+
+def test_overlapping_steps_restore_the_compile_stance():
+    from torch._dynamo import eval_frame
+
+    from unsloth.models.deepseek_v41.decode_cache import one_token_step
+
+    if not hasattr(torch.compiler, "set_stance"):
+        pytest.skip("torch >= 2.6")
+    first, second = one_token_step(), one_token_step()
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    assert eval_frame._stance.stance == "force_eager"
+    second.__exit__(None, None, None)
+    assert eval_frame._stance.stance == "default"
