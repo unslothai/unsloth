@@ -300,6 +300,34 @@ def _import_without_triton(module, stub_models = False):
     return importlib.import_module(name)
 
 
+def _patch_cpu_lora_merge():
+    """merge_and_unload rounds as on a GPU, so that a small LoRA is kept. The patch is loaded by the first merge."""
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+    except Exception:
+        return
+    original = BaseTuner._unload_and_optionally_merge
+    if getattr(original, "_unsloth_lora_merge_patched", False):
+        return
+
+    @functools.wraps(original)
+    def unload(self, *args, **kwargs):
+        if BaseTuner._unload_and_optionally_merge is not unload:
+            return original(self, *args, **kwargs)
+        BaseTuner._unload_and_optionally_merge = original
+        try:
+            _import_without_triton("models.lora_merge", stub_models = True).patch_peft_lora_merge()
+        except Exception as error:
+            print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+        return BaseTuner._unload_and_optionally_merge(self, *args, **kwargs)
+
+    unload._unsloth_lora_merge_patched = True
+    BaseTuner._unload_and_optionally_merge = unload
+
+
+_patch_cpu_lora_merge()
+
+
 def _gguf_packed_module():
     return _import_without_triton("models.gguf_packed")
 
