@@ -1212,9 +1212,11 @@ def download_resumable(
     partial = _PartialFile(url, destination)
     attempt, furthest = 1, partial.size()
     joined = furthest > 0
+    from_zero = False
     try:
         while True:
-            offset = partial.size()
+            offset = 0 if from_zero else partial.size()
+            from_zero = False
             if partial.total is not None and offset >= partial.total > 0:
                 if offset == partial.total:
                     break
@@ -1239,7 +1241,8 @@ def download_resumable(
                     ) == (None, offset):
                         break  # nothing left to send: the file is complete
                     log(f"cannot resume {destination.name} ({exc}); starting again")
-                    partial.discard()
+                    # Not discarded: a proxy or an outage may refuse the plain request as well.
+                    from_zero = True
                     continue
                 if not is_retryable(exc):
                     raise

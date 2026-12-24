@@ -321,6 +321,23 @@ def test_an_answer_that_does_not_continue_the_file_starts_it_again(tmp_path, ans
     assert [p.name for p in destination.parent.iterdir()] == [NAME]
 
 
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_refusal_that_is_not_about_the_range_keeps_the_part(tmp_path, status):
+    def refuse(handler, index, _asked):
+        if index < 2:
+            handler.reply(status, b"", {})
+        return index < 2
+
+    destination = _destination(tmp_path)
+    with _Server(answer = refuse) as srv:
+        _leave_partial(srv.url, destination, PAYLOAD[:MIB])
+        with pytest.raises(CORE.urllib.error.HTTPError):
+            _verified(srv, destination)
+        _verified(srv, destination)
+    assert srv.ranges == [f"bytes={MIB}-", None, f"bytes={MIB}-"]
+    assert destination.read_bytes() == PAYLOAD
+
+
 def test_a_changed_file_is_sent_whole(tmp_path):
     destination = _destination(tmp_path)
     with _Server(etag = '"v2"') as srv:
