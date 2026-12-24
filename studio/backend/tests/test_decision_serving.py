@@ -1220,7 +1220,6 @@ def test_a_d1_fine_tune_does_not_move_the_device(home, client, clef):
         json.dumps({"architectures": ["D1Model"]}), encoding = "utf-8"
     )
     assert catalog.fine_tune(served).backend == "mlx"
-    # Only MLX serves a d1, so the PyTorch Clef device rule neither refuses nor moves it.
     assert _put(client, enabled = True, model = served, device = "cpu").status_code == 200
     assert _put(client, enabled = True, model = served).status_code == 200
     assert client.get("/api/settings/systemone").json()["device"] == "cpu"

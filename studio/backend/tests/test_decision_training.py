@@ -991,7 +991,6 @@ def test_a_new_best_step_frees_the_old_copy_before_copying(monkeypatch):
     monkeypatch.setattr(torch.Tensor, "to", tracking_to)
     for step, loss in ((1, 1.0), (2, 0.4)):
         keep.on_evaluate(None, SimpleNamespace(global_step = step), None, metrics = {"eval_loss": loss})
-    # Each snapshot is taken with no earlier snapshot still alive.
     assert held and not any(held)
     assert keep.step == 2 and keep.best == 0.4
 
@@ -1012,7 +1011,6 @@ def test_the_best_held_out_step_is_kept_on_mlx(monkeypatch):
         keep.on_evaluate(None, SimpleNamespace(global_step = step), None, metrics = {"eval_loss": loss})
     assert keep.restore(3) == 2
     assert model.weight.tolist() == [[2.0, 2.0]]
-    # Frozen weights are neither copied nor restored.
     assert model.bias.tolist() == [3.0] and list(keep.weights) == ["weight"]
 
 
