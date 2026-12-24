@@ -70,7 +70,8 @@ class Record(TrainerCallback):
         grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
-rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7) % 20)) for i in range(14)]
+first = os.environ.get("TEST_LONGEST_FIRST") == "1"  # the run starts with a micro-batch that has no padding, so no mask
+rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7 + 19 * first) % 20)) for i in range(14)]
 args = SFTConfig(
     output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 4,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
@@ -83,6 +84,8 @@ if "router_aux_loss_coef" not in SFTConfig.__dataclass_fields__ and hasattr(mode
 trainer = SFTTrainer(
     model = model, processing_class = tok, args = args, train_dataset = Dataset.from_list(rows), callbacks = [Record()]
 )
+if first:
+    trainer._get_train_sampler = lambda *_: torch.utils.data.SequentialSampler(trainer.train_dataset)
 if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
@@ -305,8 +308,8 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
 @pytest.mark.parametrize("case", list(CASES))
 @pytest.mark.parametrize("family", ("qwen3", *FAMILIES))
 def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
-    """Rows with and without padding in one step (the micro-batches of a stage run forward before the first one's
-    recompute) and router logits recorded inside the compiled block: both ended in a CheckpointError."""
+    """A first micro-batch without padding, so without a mask, then padded ones (a stage runs them all forward before
+    the first one's recompute), and router logits recorded inside the compiled block: both ended in a CheckpointError."""
     pytest.importorskip("torch.distributed.pipelining")
     trl = pytest.importorskip("trl")
     from packaging.version import Version
@@ -325,10 +328,10 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
     # An older TRL checkpoints reentrantly, where the split refuses the router loss: those families train without it.
     no_aux |= "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {})
     for aux in (True, False) if family == "qwen3_moe" and not no_aux else (not no_aux,):
-        [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
-        two = _train(
-            str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, TEST_BLOCK_COMPILE = "1"
-        )
+        extra = {"TEST_LONGEST_FIRST": "1"}
+        [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, **extra)
+        extra["TEST_BLOCK_COMPILE"] = "1"
+        two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, **extra)
         for res in two:
             assert res["memory"] == "gc" and res["compiled"] == "block"
             assert (res["packed"] > 0) == (bool(four) and family != "qwen3")  # really 4-bit experts
