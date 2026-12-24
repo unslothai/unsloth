@@ -180,6 +180,7 @@ const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
 function renderProjectChat(
   model: { checkpoint: string; supportsTools: boolean },
   ragEnabled = false,
+  chat: Parameters<typeof ThreadDocumentsBar>[0] = { threadId: null },
 ) {
   runtime = {
     ragEnabled,
@@ -195,7 +196,7 @@ function renderProjectChat(
     React.createElement(
       Passthrough,
       null,
-      React.createElement(ThreadDocumentsBar, { threadId: null }),
+      React.createElement(ThreadDocumentsBar, chat),
     ),
   );
 }
@@ -222,6 +223,14 @@ test("a model with tool calling still shows the project's sources as in effect",
   assert.match(html, /handbook\.pdf/);
   assert.match(html, /This chat retrieves from its project/);
   assert.doesNotMatch(html, /not used/);
+});
+
+test("a side chat shows the sources of the project it sits in, or none outside a project", () => {
+  const model = { checkpoint: "unsloth/Qwen3-4B-GGUF", supportsTools: true };
+  const strip = (besideProjectId: string | null) =>
+    renderProjectChat(model, false, { threadId: "side-thread", besideProjectId });
+  assert.match(strip("project-1"), /handbook\.pdf/);
+  assert.equal(strip(null), "");
 });
 
 test("with Docs on, a model without tool calling dims the files it will not search", () => {

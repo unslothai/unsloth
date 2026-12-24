@@ -6613,10 +6613,11 @@ const Composer: FC<{
     () => (
       <ThreadDocumentsBar
         threadId={referenceThreadId}
+        besideProjectId={detached ? projectScope : undefined}
         onIndexingChange={handleIndexingChange}
       />
     ),
-    [referenceThreadId, handleIndexingChange],
+    [referenceThreadId, detached, projectScope, handleIndexingChange],
   );
   const researchWebsiteAccessDialog = useMemo(
     () => (
@@ -9823,6 +9824,7 @@ const AssistantActionBar: FC = () => {
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   const inSideChat = useInDetachedChat();
+  const projectScope = useChatProjectScope();
   // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
   const reloadButton = (
@@ -9934,9 +9936,11 @@ const AssistantActionBar: FC = () => {
                       state.remoteId ||
                       useChatRuntimeStore.getState().activeThreadId;
                     void (async () => {
-                      const thread = remoteId
-                        ? await getStoredChatThread(remoteId).catch(() => null)
-                        : null;
+                      const thread = inSideChat
+                        ? { projectId: projectScope }
+                        : remoteId
+                          ? await getStoredChatThread(remoteId).catch(() => null)
+                          : null;
                       if (!thread?.projectId) {
                         toast.info(translate("messageActions.toast.notInProject"));
                         return;

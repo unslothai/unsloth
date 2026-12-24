@@ -503,7 +503,7 @@ function SideChatView({ active, tabId, chat }: { active: boolean; tabId: string;
   );
 }
 
-function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string; active: boolean }) {
+function SideChatInstance({ tabId, chat, projectId, active }: { tabId: string; chat: string; projectId?: string | null; active: boolean }) {
   const slot = useSideChatSlots((state) => state.slots[tabId]);
   const chatRef = useRef(chat);
   chatRef.current = chat;
@@ -522,6 +522,7 @@ function SideChatInstance({ tabId, chat, active }: { tabId: string; chat: string
   return (
     <ChatRuntimeProvider
       modelType="base"
+      projectId={projectId}
       detached={true}
       side={side}
       syncActiveThreadId={false}
@@ -547,7 +548,7 @@ const sideChatTabs = (state: ReturnType<typeof useBrowserStore.getState>) =>
     })
     .join("\u0000");
 
-export function SideChatHost({ active }: { active: boolean }) {
+export function SideChatHost({ active, projectId }: { active: boolean; projectId?: string | null }) {
   const tabs = useBrowserStore(sideChatTabs);
   const ready = useSideChatHistory((state) => state.ready);
   return (
@@ -555,7 +556,7 @@ export function SideChatHost({ active }: { active: boolean }) {
       {tabs && ready
         ? tabs.split("\u0000").map((pair) => {
             const [tabId, chat = ""] = pair.split("\u0001");
-            return <SideChatInstance key={tabId} tabId={tabId} chat={chat} active={active} />;
+            return <SideChatInstance key={tabId} tabId={tabId} chat={chat} projectId={projectId} active={active} />;
           })
         : null}
     </>

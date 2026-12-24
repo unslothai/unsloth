@@ -272,6 +272,19 @@ test("model-bound instructions keep project instructions and AGENTS.md when the 
   assert.deepEqual(requests, ["/api/chat/projects/billing"]);
 });
 
+test("a side chat sends the instructions of the project it sits in, and an ordinary temporary chat sends none", async () => {
+  const { resolveChatInstructions } = loadExporters([], [], [], {
+    isThreadIncognito: () => true,
+    getStoredChatThread: async () => undefined,
+    projectBySideThread: new Map([["side", "billing"]]),
+  });
+  assert.equal(
+    await resolveChatInstructions("side", "Be brief.", ""),
+    "<project_instructions>\nCite the refund policy.\n</project_instructions>\n\nBe brief.",
+  );
+  assert.equal(await resolveChatInstructions("temporary", "Be brief.", ""), "Be brief.");
+});
+
 test("exports and copy keep saved project instructions when its workspace is unavailable", async () => {
   const downloads: string[] = [];
   const requests: string[] = [];

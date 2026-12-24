@@ -38,6 +38,8 @@ test("a side chat knows attached files and tool results, and which folders tools
   const ran = "(Used terminal: pytest\nOutput: KeyError)";
   assert.deepEqual(sideChatHistory(messages).map(({ content }) => content), ["(Attached file plan.md:\nFriday)\n\nCheck", `${ran}\n\n${ran}`]);
   assert.deepEqual(sideChatFileSessions({ messages: messages.map((message) => ({ message })) }), ["s1"]);
+  const inProject = { message: { content: [{ ...tool, result: { text: "", sessionId: "project-p1" } }] } };
+  assert.deepEqual(sideChatFileSessions({ messages: [inProject] }), []);
   assert.match(readSrc("features/chat/components/chat-files-menu.tsx"), /\[sessionKey, leftKey, running, uploads, sideSessions\]/);
 });
 
@@ -63,6 +65,7 @@ test("a side chat reads only its own chat, once, and is never saved or published
   const snapshot = run.indexOf("const sideContext = options.side?.context() ?? [];");
   assert.ok(snapshot > 0 && snapshot < run.indexOf("await "));
   assert.match(panel, /\.chat === chatRef\.current\s*\? sideChatHistory\(mainThreadMessages\(\)\)\s*: \[\]/);
+  assert.match(run, /composerProjectId: besideProjectIdAtSend[\s\S]*const readThreadRecord = /);
   assert.match(panel, /detached=\{true\}\s+side=\{side\}\s+syncActiveThreadId=\{false\}\s+listThreads=\{false\}/);
   assert.match(panel, /if \(tab\) titled = tab\.customTitle;/);
   assert.match(panel, /shareLevelWithSideChat\(\(\) =>\s*shown\(\) \? aui\.threadListItem\(\)\.getState\(\)\.remoteId : undefined,?\s*\)/);

@@ -112,6 +112,7 @@ import { taskListTools } from "../lib/task-list";
 import { computerUseAsk } from "@/features/computer-use/summary";
 import { sandboxPathsFrom } from "../utils/sandbox-paths";
 import { computerUseToolsForTurn } from "@/features/computer-use/tools";
+import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import {
@@ -2931,6 +2932,8 @@ function rememberComposerProjectForRun(
   }
 }
 
+const projectBySideThread = new Map<string, string | null>();
+
 export async function resolveProjectId(
   threadId: string | undefined,
   readThreadRecord?: ThreadRecordReader,
@@ -2957,7 +2960,7 @@ export async function resolveProjectId(
     }
     // initialize() does not await the row write; incognito threads are never persisted.
     if (isThreadIncognito(threadId)) {
-      return null;
+      return projectBySideThread.get(threadId) ?? null;
     }
     const pending = composerProjectByPendingThread.get(threadId);
     if (pending !== undefined) {
@@ -5143,6 +5146,10 @@ export function createOpenAIStreamAdapter(
       const runModelIntentAtStart = persistChatModelSelection.intent();
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
+      const besideProjectIdAtSend =
+        options.side?.chat() === shownBrowserChat()
+          ? useChatRuntimeStore.getState().activeProjectId
+          : null;
       const sideContext = options.side?.context() ?? [];
       // Read before the first await: later awaits make the store unreliable for the project.
       const creationClaim = unstable_threadId
@@ -5185,6 +5192,13 @@ export function createOpenAIStreamAdapter(
         : runtime.incognito;
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
+        if (options.side) {
+          const beside = threadOfChatKey(options.side.chat()) ?? undefined;
+          projectBySideThread.set(
+            resolvedThreadId,
+            await resolveProjectId(beside, undefined, { composerProjectId: besideProjectIdAtSend }),
+          );
+        }
       }
       const sharedThreadRecordRead = resolvedThreadId
         ? createRetryableSharedRead(
