@@ -8286,7 +8286,8 @@ class VideoLoadRequest(BaseModel):
         description = "LoRA adapters to BAKE into the denoiser at load time, by discovery id (the same "
         "catalog the Images load reads, family-gated by the adapter's sidecar). Each is merged into the "
         "dense bfloat16 DiT before any quantisation, compile or offload, so changing the set or a weight "
-        "needs a reload. Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
+        "needs a reload (on MiniMax-H3 a load that only changes weights is applied to the loaded model). "
+        "Needs a full diffusers pipeline load (no gguf_filename); skips any hosted "
         "pre-quantized denoiser (the dense load peak is paid) and, on MiniMax-H3, pins the released "
         "bfloat16 denoiser. null / empty / all weights 0 = a plain load.",
     )
@@ -9069,7 +9070,11 @@ class VideoStatusResponse(BaseModel):
     lora_fuse: Optional[str] = Field(
         None,
         description = "Whether the load's LoRA set is folded into the denoiser weights, as the images status reports "
-        "it: baked (merged into the bf16 denoiser at load, the only video LoRA path); null without LoRAs",
+        "it: baked (merged into the bf16 denoiser at load) or side_branch (kept beside the weights); null without LoRAs",
+    )
+    lora_strength_in_place: bool = Field(
+        False,
+        description = "Whether a load that only changes LoRA weights is applied to this build without a reload",
     )
     lora_refusal: Optional[str] = Field(
         None,

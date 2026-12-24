@@ -1230,6 +1230,33 @@ def test_two_pages_with_the_same_value_are_both_quoted():
     assert [text.count(f"Revenue: {value} million") for value in (401, 438, 475)] == [2, 2, 1]
 
 
+def test_the_record_does_not_repeat_the_notes_of_a_cut_thought():
+    from core.inference.tool_call_parser import continue_after_length_message
+
+    said = "The plant in Kiel closed for good."
+    pages = [
+        call(
+            i,
+            body = f"{said if i == 2 else 'It rained.'}\nReport {i}.\n" + "y " * 400,
+            query = f"plant {i}",
+        )
+        for i in range(6)
+    ]
+    request = [{"role": "user", "content": "Which plant in Kiel closed?"}]
+    notes = {"role": "assistant", "content": f"{said}\nI go on."}
+    for newest, times in (
+        ([], 1),
+        ([notes, {"role": "user", "content": continue_after_length_message()}], 1),
+    ):
+        kept = [*request, *pages[-1], *newest]
+        branch = [*request, *(message for page in pages for message in page), *newest]
+        draft = TurnRecord(lambda: branch).open(branch, request)
+        prompt, _ = draft.attach(
+            kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True
+        )
+        assert json.dumps(prompt).count(said) == times
+
+
 def test_one_very_long_line_does_not_slow_the_record_down():
     rows = "\n".join(f"{k} row {k * 7}" for k in range(3000))
     heading = "# " + "ab " * 100_000
@@ -1360,6 +1387,22 @@ def test_without_a_reset_the_record_replaces_the_results_that_went():
     assert "Harbour fee: 412 euros" in left(record, messages)
     assert [m["tool_call_id"] for m in results(record, messages)] == ["call_5", "call_6"]
     assert messages[-1] is branch[-1]
+
+
+@pytest.mark.parametrize("older, goes", [(1800, True), (20, False)], ids = ["much", "little"])
+def test_without_a_reset_a_newest_step_over_the_line_takes_the_older_ones_room(older, goes):
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    old = call(0, body = "Harbour fee: 412 euros\n\n" + "y" * older, query = "fees")
+    messages = [question, *old, *call(1, body = "z" * 12_600, query = "all")]
+    assert 3072 < count([question, *messages[3:]]) < count(messages) < 4096
+    fitted = without_reset(messages, TurnRecord(lambda: messages))
+    if not goes:
+        assert fitted is None
+        return
+    fitted, report = fitted
+    assert fitted[-2:] == messages[-2:] and old[1] not in fitted
+    assert report["fits"] and count(fitted) < count(messages)
+    assert "Harbour fee: 412 euros" in json.dumps(fitted)
 
 
 def test_without_a_reset_a_long_history_is_never_counted_whole():

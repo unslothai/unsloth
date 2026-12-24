@@ -21,10 +21,12 @@ from typing import NamedTuple, Optional
 from core.inference import instruction_pin
 from core.inference.checkpoint import _followup_index, _text_of
 from core.inference.context_window import (
+    _reply_floor,
     _reply_shows_execution,
     compact_completed_tool_arguments,
     compact_refused_tool_arguments,
 )
+from core.inference.cut_thought import notes_alone
 from core.inference.instruction_pin import _FUNCTION_WORDS, LATIN, UNSPACED
 from core.inference.message_content import is_injected
 from core.inference.tool_loop_controller import is_tool_error
@@ -242,9 +244,15 @@ def _exchanges(turn: list[dict]) -> list[_Exchange]:
     """The turn's calls and results, oldest first; a rewritten copy replaces its original."""
     calls: dict[str, tuple[dict, str]] = {}
     found: dict[tuple[str, str], tuple[dict, str, str]] = {}
+    said = ""
     for message in turn:
         if message.get("role") == "assistant":
             note = _text_of(message).strip()
+            if not message.get("tool_calls"):
+                # The notes of a cut thought, when the model goes on from them to a call.
+                said = notes_alone(note)
+            elif said:
+                note, said = f"{said}\n\n{note}".strip(), ""
             for call in message.get("tool_calls") or ():
                 if isinstance(call, dict) and isinstance(call.get("id"), str):
                     calls[call["id"]] = (call, note)
@@ -367,10 +375,13 @@ def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
     lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
     if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
         return "", ""
-    first, last = _shape(lines[0]), _shape(lines[-1])
-    like_last = (line for line in reversed(lines) if _same_kind(_shape(line), last))
-    alike = len([*islice(like_last, _ALIKE_RUN)]) == _ALIKE_RUN and not any(
-        _same_kind(_shape(line), first) for line in lines[1:]
+    # One line can be a whole result, so each is read once, and only when enough of them could be alike.
+    shape = lru_cache(None)(_shape)
+    like_last = (line for line in reversed(lines) if _same_kind(shape(line), shape(lines[-1])))
+    alike = (
+        len(lines) >= _ALIKE_RUN
+        and len([*islice(like_last, _ALIKE_RUN)]) == _ALIKE_RUN
+        and not any(_same_kind(shape(line), shape(lines[0])) for line in lines[1:])
     )
     return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
 
@@ -1141,6 +1152,8 @@ class _Draft:
         notes = _Notes(dropped, live, searchable)
         lines, source_of = notes.lines, notes.source_of
         visible = Counter(line for m in live for line in _lines([m.body, m.note]))
+        # What the model said in the messages that stay is in the prompt too. Its notes are counted above.
+        visible |= Counter(_lines(_text_of(m) for m in kept if m.get("role") == "assistant"))
         once = self.record.once
         units = _units(dropped, source_of, self.wanted, visible, once[_features])
         ranked, leads = _ranked(units, self.items, once[_extra_words])
@@ -1303,8 +1316,13 @@ def fit_without_reset(
             kept, tokens, high = trial[0], trial[1], middle
         else:
             low = middle + 1
-    if tokens > prompt_target or len(kept) == len(messages):
+    if len(kept) == len(messages):
         return None
+    if tokens > prompt_target:
+        # As at a reset, the older ones go only if that gives the reply a good part more room.
+        room = context_length - before
+        if before - tokens < room // 4 or tokens + _reply_floor(context_length) > context_length:
+            return None
     if on_evict is not None:
         on_evict()
     projected, tokens = draft.attach(
@@ -1314,7 +1332,9 @@ def fit_without_reset(
         room = room_for(
             prompt_target,
             tokens = tokens,
-            left = prompt_target - prompt_target // 16 - tokens,
+            left = prompt_target - prompt_target // 16 - tokens
+            if tokens <= prompt_target
+            else min(context_length - tokens, before - tokens) // 4,
             free = hold_target - tokens,
         ),
         most = room_for_every_call(prompt_target, tokens),
