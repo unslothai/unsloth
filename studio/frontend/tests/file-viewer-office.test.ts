@@ -461,6 +461,57 @@ test("pptx attachments keep hidden slides and the deck's slide numbers", async (
   );
 });
 
+test("pptx: lists keep the numbers and letters PowerPoint draws", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const ns =
+    'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+  const p = (text: string, bullet = "", level = 0) =>
+    `<a:p><a:pPr lvl="${level}">${bullet}</a:pPr>${text && `<a:r><a:t>${text}</a:t></a:r>`}</a:p>`;
+  const auto = (type = "arabicPeriod", start = 1) => `<a:buAutoNum type="${type}"${start > 1 ? ` startAt="${start}"` : ""}/>`;
+  const box = (...paragraphs: string[]) => `<p:sp><p:txBody>${paragraphs.join("")}</p:txBody></p:sp>`;
+  const dash = '<a:buChar char="-"/>';
+  const cell = (...paragraphs: string[]) => `<a:tc><a:txBody>${paragraphs.join("")}</a:txBody></a:tc>`;
+  const zip = zipSync({
+    "ppt/presentation.xml": strToU8(
+      `<p:presentation ${ns} xmlns:r="${REL}"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+    ),
+    "ppt/_rels/presentation.xml.rels": rels(`<Relationship Id="rId1" Type="${REL}/slide" Target="slides/slide1.xml"/>`),
+    "ppt/slides/slide1.xml": strToU8(
+      `<p:sld ${ns}><p:cSld><p:spTree>` +
+        box(p("Goals"), p("five", auto("arabicPeriod", 5)), p("six", auto("arabicPeriod", 5))) +
+        box(p("yes", auto("alphaUcParenR")), p("no", auto("alphaUcParenR"))) +
+        box(
+          p("one", auto()), p("deeper", dash, 1), p("inner", auto("alphaLcPeriod"), 1), p(""), p("two", auto()),
+          p("inner again", auto("alphaLcPeriod"), 1), p("a plain line"), p("one again", auto()),
+        ) +
+        box(...["i", "ii", "iii", "iv"].map((text) => p(text, auto("romanLcParenBoth"))), p("bare", auto("arabicPlain"))) +
+        box(...Array.from({ length: 27 }, (_, i) => p(`letter ${i + 1}`, auto("alphaLcPeriod")))) +
+        `<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>${cell(p("first", auto()), p("second", auto()))}${cell(p("other", auto()))}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>` +
+        `</p:spTree></p:cSld></p:sld>`,
+    ),
+    "ppt/slides/_rels/slide1.xml.rels": rels(
+      `<Relationship Id="rId2" Type="${REL}/notesSlide" Target="../notesSlides/notesSlide1.xml"/>`,
+    ),
+    "ppt/notesSlides/notesSlide1.xml": strToU8(
+      `<p:notes ${ns}><p:cSld><p:spTree>${box(p("say", auto("arabicParenR", 3)), p("then", auto("arabicParenR", 3)))}</p:spTree></p:cSld></p:notes>`,
+    ),
+  });
+  const boxes = readPptx(zip).slides[0]!.boxes;
+  const numbers = boxes.slice(0, 4).map((b) => b.paragraphs!.map((q) => q.number));
+  assert.deepEqual(numbers, [
+    [undefined, "5.", "6."],
+    ["A)", "B)"],
+    ["1.", undefined, "a.", "2.", "a.", undefined, "1."],
+    ["(i)", "(ii)", "(iii)", "(iv)", "1"],
+  ]);
+  assert.deepEqual(boxes[2]!.paragraphs!.map((q) => q.bullet), [true, true, true, true, true, false, true]);
+  assert.deepEqual(boxes[4]!.paragraphs!.slice(24).map((q) => q.number), ["y.", "z.", "aa."]);
+  assert.deepEqual(boxes[5]!.table, [["1. first\n2. second", "1. other"]]);
+  const text = await extractOfficeAttachmentText(new File([zip as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX");
+  assert.ok(text.startsWith("Slide 1\nGoals\n5. five\n6. six\nA) yes\nB) no\n1. one\ndeeper\na. inner\n2. two\n"), text);
+  assert.ok(text.endsWith("1. first\n2. second\t1. other\nNotes:\n3) say\n4) then"), text);
+});
+
 test("pptx: scatter series keep their own X values in the viewer and in chat text", async () => {
   const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
   const P = "http://schemas.openxmlformats.org/presentationml/2006/main";

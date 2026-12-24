@@ -36,6 +36,7 @@ import {
   isDocxPlaceholder,
 } from "../../lib/office-math";
 import { pdfDataOptions } from "../../lib/pdf-data";
+import { listNumber, romanNumeral } from "../../lib/list-number";
 
 export type AttachmentTextLabel =
   | "PDF"
@@ -1125,26 +1126,6 @@ function writeDocxTableRowParts(select: DocxPartSelect): Record<string, Uint8Arr
   return Object.keys(rewritten).length ? rewritten : null;
 }
 
-function listNumber(n: number, format: string | undefined): string {
-  if (format === "none") return "";
-  if (format === "ordinal" && Number.isSafeInteger(n) && n >= 1) {
-    const suffix = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
-    return `${n}${suffix}`;
-  }
-  const lower = format?.startsWith("lower");
-  // Out-of-range counters read as decimals, like CSS (roman stops at 3999); this also bounds the loops below.
-  const limit = format?.endsWith("Roman") ? 3999 : format?.endsWith("Alpha") ? Number.MAX_SAFE_INTEGER : 26 * 256;
-  if (n < 1 || n > limit || !Number.isInteger(n) || !(lower || format?.startsWith("upper"))) {
-    return format === "decimalZero" && n >= 0 && n < 10 ? `0${n}` : String(n);
-  }
-  let text = "";
-  if (format!.endsWith("Roman")) text = romanNumeral(n);
-  // CSS lower-alpha is bijective (z, aa, ab); Word's lowerLetter repeats the letter (z, aa, bb).
-  else if (format!.endsWith("Alpha")) for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) text = String.fromCharCode(97 + ((k - 1) % 26)) + text;
-  else text = String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
-  return lower ? text : text.toUpperCase();
-}
-
 function wordValue(node: Element | undefined, name: string): string | undefined {
   const ns = node?.namespaceURI ?? "";
   return (node && childElements(node, ns, name)[0]?.getAttributeNS(ns, "val")) || undefined;
@@ -1365,29 +1346,6 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
 const DOCX_NOTE_REFERENCE_RE =
   /<(?:([\w.-]+):)?(footnote|endnote)Reference\b([^>]*?)(\/?)>(\s*<\/(?:[\w.-]+:)?\2Reference\s*>)?/g;
 const DOCX_NOTE_ID_RE = /(?:^|\s)(?:[\w.-]+:)?id\s*=\s*["']([^"']*)["']/;
-
-function romanNumeral(n: number): string {
-  let out = "";
-  for (const [value, digits] of [
-    [1000, "m"],
-    [900, "cm"],
-    [500, "d"],
-    [400, "cd"],
-    [100, "c"],
-    [90, "xc"],
-    [50, "l"],
-    [40, "xl"],
-    [10, "x"],
-    [9, "ix"],
-    [5, "v"],
-    [4, "iv"],
-    [1, "i"],
-  ] as const) {
-    for (; n >= value; n -= value) out += digits;
-  }
-  return out;
-}
-
 
 /** Sentinels after note references; `label` numbers those extractRawText kept (1, 2 / i, ii) and appends the notes. */
 export function markDocxNotes(archive: Uint8Array): {
@@ -2441,7 +2399,7 @@ export async function extractOfficeAttachmentText(
       if (budget.cut) break;
       const lines = [budget.take(`Slide ${slide.number}`)];
       for (const box of slide.boxes) {
-        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.text));
+        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.number ? `${p.number} ${p.text}` : p.text));
         if (box.caption) lines.push(budget.take(box.caption));
         for (const row of box.table ?? []) lines.push(row.map((cell) => budget.take(cell)).join("\t"));
       }

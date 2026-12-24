@@ -1649,6 +1649,74 @@ def test_msg_reads_a_string_html_body(tmp_path, plain):
     assert _text(path).strip() == "Café zebramarker"
 
 
+def test_pptx_lists_keep_their_numbers_and_letters(tmp_path):
+    def p(
+        text,
+        bullet = "",
+        level = 0,
+    ):
+        run = f"<a:r><a:t>{text}</a:t></a:r>" if text else ""
+        return f'<a:p><a:pPr lvl="{level}">{bullet}</a:pPr>{run}</a:p>'
+
+    def auto(kind = "arabicPeriod", start = None):
+        return f'<a:buAutoNum type="{kind}"' + (f' startAt="{start}"/>' if start else "/>")
+
+    box = lambda *paragraphs: f"<p:sp><p:txBody>{''.join(paragraphs)}</p:txBody></p:sp>"
+    cell = lambda *paragraphs: f"<a:tc><a:txBody>{''.join(paragraphs)}</a:txBody></a:tc>"
+    dash = '<a:buChar char="-"/>'
+    slide = (
+        box(p("Goals"), p("five", auto(start = 5)), p("six", auto(start = 5)))
+        + box(p("yes", auto("alphaUcParenR")), p("no", auto("alphaUcParenR")))
+        + box(
+            p("one", auto()),
+            p("deeper", dash, 1),
+            p("inner", auto("alphaLcPeriod"), 1),
+            p(""),
+            p("two", auto()),
+            p("inner again", auto("alphaLcPeriod"), 1),
+            p("a plain line"),
+            p("one again", auto()),
+        )
+        + box(
+            *(p(text, auto("romanLcParenBoth")) for text in ("x", "y")), p("z", auto("arabicPlain"))
+        )
+        + "<p:graphicFrame><a:graphic><a:graphicData><a:tbl><a:tr>"
+        + cell(p("first", auto()), p("second", auto()))
+        + cell(p("other", auto()))
+        + "</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>"
+    )
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    members["ppt/slides/slide1.xml"] = (
+        f"<p:sld {P}><p:cSld><p:spTree>{slide}</p:spTree></p:cSld></p:sld>"
+    )
+    notes = box(p("say", auto("arabicParenR", 3)), p("then", auto("arabicParenR", 3)))
+    members["ppt/notesSlides/notesSlide1.xml"] = (
+        f"<p:notes {P}><p:cSld><p:spTree>{notes}</p:spTree></p:cSld></p:notes>"
+    )
+    assert _text(_zip(tmp_path / "lists.pptx", members)).split("\n") == [
+        "Goals",
+        "5. five",
+        "6. six",
+        "A) yes",
+        "B) no",
+        "1. one",
+        "deeper",
+        "a. inner",
+        "2. two",
+        "a. inner again",
+        "a plain line",
+        "1. one again",
+        "(i) x",
+        "(ii) y",
+        "1 z",
+        "1. first 2. second | 1. other",
+        "Notes:",
+        "3) say",
+        "4) then",
+    ]
+
+
 def test_pptx_reads_smartart_labels(tmp_path):
     members = {}
     with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:

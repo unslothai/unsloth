@@ -19,6 +19,7 @@ import zipfile
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
+from . import parsers
 from .cfb import CompoundFile, CompoundFileError
 from .parsers import _docx_math_text
 
@@ -704,6 +705,7 @@ def xlsx(path: str) -> list[Section]:
 def _drawing_lines(root: ET.Element) -> list[str]:
     """Paragraphs of a DrawingML part in document order; table rows as one line each."""
     lines: list[str] = []
+    lists: dict[int, tuple[str, int, int]] = {}
     in_table: set[ET.Element] = set()
     repeats: set[ET.Element] = set()
     for node in root.iter():
@@ -721,17 +723,52 @@ def _drawing_lines(root: ET.Element) -> list[str]:
             for tr in node.iter(_q("a", "tr")):
                 cells = []
                 for tc in tr.findall(_q("a", "tc")):
-                    texts = (_drawing_paragraph(p) for p in tc.iter(_q("a", "p")))
+                    cell_lists = {}
+                    texts = (_numbered_paragraph(p, cell_lists) for p in tc.iter(_q("a", "p")))
                     cells.append(" ".join(t for t in texts if t.strip()))
                 line = _row(cells)
                 if line:
                     lines.append(line)
             in_table.update(node.iter(_q("a", "p")))
         elif node.tag == _q("a", "p") and node not in in_table:
-            text = _drawing_paragraph(node)
+            text = _numbered_paragraph(node, lists)
             if text.strip():
                 lines.append(text)
+        elif node.find(_q("a", "p")) is not None:
+            lists = {}
     return lines
+
+
+def _auto_number(kind: str, n: int) -> str:
+    letters = re.match(r"(alpha|roman)([LU])c", kind)
+    fmt = letters and (
+        ("lower" if letters[2] == "L" else "upper")
+        + ("Letter" if letters[1] == "alpha" else "Roman")
+    )
+    number = parsers._list_number(n, fmt)
+    if kind.endswith("ParenBoth"):
+        return f"({number})"
+    return number + (")" if kind.endswith("ParenR") else "" if kind.endswith("Plain") else ".")
+
+
+def _numbered_paragraph(p: ET.Element, lists: dict[int, tuple[str, int, int]]) -> str:
+    text = _drawing_paragraph(p)
+    # Blank and deeper paragraphs keep a list going; a plain one at its level ends it.
+    if not text.strip():
+        return text
+    pr = p.find(_q("a", "pPr"))
+    level = int(pr.get("lvl") or 0) if pr is not None else 0
+    auto = p.find(f"{_q('a', 'pPr')}/{_q('a', 'buAutoNum')}")
+    for deeper in [key for key in lists if key > level]:
+        del lists[deeper]
+    if auto is None:
+        lists.pop(level, None)
+        return text
+    kind, start = auto.get("type", "arabicPeriod"), int(auto.get("startAt") or 1)
+    seen = lists.get(level)
+    n = seen[2] + 1 if seen and seen[:2] == (kind, start) else start
+    lists[level] = (kind, start, n)
+    return f"{_auto_number(kind, n)} {text}"
 
 
 def _drawing_paragraph(p: ET.Element) -> str:

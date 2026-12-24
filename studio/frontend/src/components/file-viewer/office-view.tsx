@@ -592,7 +592,7 @@ function SlideText({ box, widthPt }: { box: SlideBox; widthPt: number }) {
             marginBottom: "0.3em",
           }}
         >
-          {p.bullet && "• "}
+          {p.bullet && `${p.number ?? "•"} `}
           {p.text}
         </p>
       ))}
@@ -707,7 +707,7 @@ const SLIDE_GAP = 24;
 const SLIDE_LABEL = 26;
 
 function slideText({ boxes }: Slide): string {
-  const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `• ${p.text}` : p.text));
+  const paragraphs = ({ paragraphs = [] }: SlideBox) => paragraphs.map((p) => (p.bullet ? `${p.number ?? "•"} ${p.text}` : p.text));
   const flow = boxes.filter((box) => !box.frame && box.paragraphs);
   const isTitle = (box: SlideBox) => TITLES.has(box.placeholder ?? "");
   return [

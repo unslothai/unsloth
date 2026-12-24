@@ -4,6 +4,7 @@
 import { docxMathText } from "../../lib/office-math.ts";
 import { Inflate, type Unzipped, inflateSync, strFromU8, unzipSync } from "fflate";
 
+import { listNumber } from "../../lib/list-number.ts";
 
 const MAX_UNPACKED_BYTES = 200 * 1024 * 1024;
 const MAX_XML_PART_BYTES = 10 * 1024 * 1024;
@@ -1303,7 +1304,7 @@ export interface SlideBox {
     flipV?: boolean;
   };
   placeholder?: string;
-  paragraphs?: { text: string; size?: number; bold?: boolean; align?: string; bullet?: boolean }[];
+  paragraphs?: { text: string; size?: number; bold?: boolean; align?: string; bullet?: boolean; number?: string }[];
   image?: Blob;
   crop?: { l: number; t: number; r: number; b: number };
   table?: string[][];
@@ -1410,7 +1411,7 @@ export function picturePixels(bytes: Uint8Array): number | undefined {
 
 function boxText(box: SlideBox): number {
   let n = box.caption?.length ?? 0;
-  for (const p of box.paragraphs ?? []) n += p.text.length;
+  for (const p of box.paragraphs ?? []) n += p.text.length + (p.number?.length ?? 0);
   for (const row of box.table ?? []) for (const cell of row) n += cell.length;
   return n;
 }
@@ -1431,7 +1432,7 @@ function readTable(tbl: Element, limit: number): string[][] {
       break;
     }
     cells += row.length;
-    table.push(row.map((tc) => clip(all(tc, "p").map(paragraphText).join("\n"))));
+    table.push(row.map((tc) => clip(numberedTexts(all(tc, "p")).join("\n"))));
   }
   if (cut) table.push(["…"]);
   return table;
@@ -1444,7 +1445,7 @@ function readDiagram(doc: Document, limit: number): NonNullable<SlideBox["paragr
   for (const pt of all(doc, "pt")) {
     const type = pt.getAttribute("type");
     if (type && type !== "node") continue;
-    const text = clip(all(pt, "p").map(paragraphText).join("\n"));
+    const text = clip(numberedTexts(all(pt, "p")).join("\n"));
     if (!text.trim()) continue;
     if (paragraphs.length >= Math.min(limit, MAX_DIAGRAM_NODES)) {
       paragraphs.push({ text: "…" });
@@ -1566,6 +1567,46 @@ function paragraphText(p: Element): string {
             : "",
     )
     .join(""));
+}
+
+function autoNumber(type: string, n: number): string {
+  const [, letters, size] = /^(alpha|roman)([LU])c/.exec(type) ?? [];
+  const number = listNumber(n, letters && `${size === "L" ? "lower" : "upper"}${letters === "alpha" ? "Letter" : "Roman"}`);
+  if (type.endsWith("ParenBoth")) return `(${number})`;
+  return number + (type.endsWith("ParenR") ? ")" : type.endsWith("Plain") ? "" : ".");
+}
+
+function paragraphNumbers(): (p: Element, text: string) => string | undefined {
+  let body: Node | null = null;
+  let lists: { key: string; n: number }[] = [];
+  return (p, text) => {
+    if (p.parentNode !== body) [body, lists] = [p.parentNode, []];
+    // Blank and deeper paragraphs keep a list going; a plain one at its level ends it.
+    if (!text.trim()) return undefined;
+    const pPr = children(p, "pPr")[0];
+    const level = Math.min(Number(pPr?.getAttribute("lvl")) || 0, 8);
+    lists.length = Math.min(lists.length, level + 1);
+    const auto = pPr && children(pPr, "buAutoNum")[0];
+    if (!auto) {
+      delete lists[level];
+      return undefined;
+    }
+    const type = auto.getAttribute("type") ?? "arabicPeriod";
+    const start = Number(auto.getAttribute("startAt")) || 1;
+    const key = `${type} ${start}`;
+    const n = lists[level]?.key === key ? lists[level].n + 1 : start;
+    lists[level] = { key, n };
+    return autoNumber(type, n);
+  };
+}
+
+function numberedTexts(paragraphs: Element[]): string[] {
+  const numberOf = paragraphNumbers();
+  return paragraphs.map((p) => {
+    const text = paragraphText(p);
+    const number = numberOf(p, text);
+    return number ? `${number} ${text}` : text;
+  });
 }
 
 function point(xfrm: Element | undefined, name: string, a: string, b: string): [number, number] | undefined {
@@ -1708,8 +1749,10 @@ export function readPptx(
       if (left <= 0) return (cut = true);
       const paragraphs: NonNullable<SlideBox["paragraphs"]> = [];
       const list = body.getElementsByTagNameNS("*", "p");
+      const numberOf = paragraphNumbers();
       for (let i = 0, p = list.item(0); p; p = list.item(++i)) {
         const text = paragraphText(p);
+        const number = numberOf(p, text);
         if (!text.trim()) continue;
         if (paragraphs.length === left) {
           cut = true;
@@ -1725,6 +1768,7 @@ export function readPptx(
           bold: isTrue(rPr?.getAttribute("b") ?? null),
           align: pPr?.getAttribute("algn") ?? undefined,
           bullet: Boolean(pPr && (first(pPr, "buChar") || first(pPr, "buAutoNum"))),
+          number,
         });
       }
       if (!paragraphs.length) return false;
@@ -1822,10 +1866,9 @@ export function readPptx(
         .filter((sp) => first(sp, "ph")?.getAttribute("type") === "sldNum")
         .flatMap((sp) => all(sp, "p")),
     );
-    const noteLines = (notesDoc ? all(notesDoc, "p") : [])
-      .filter((p) => !slideNumber.has(p))
-      .map(paragraphText)
-      .filter((text) => text.trim());
+    const noteLines = numberedTexts((notesDoc ? all(notesDoc, "p") : []).filter((p) => !slideNumber.has(p))).filter((text) =>
+      text.trim(),
+    );
     textLeft -= noteLines.reduce((n, text) => n + text.length, 0);
     if (cut) boxes.push({ paragraphs: [{ text: "…" }] });
     slides.push({ number: index + 1, boxes, ...(noteLines.length > 0 && { notes: noteLines }) });
