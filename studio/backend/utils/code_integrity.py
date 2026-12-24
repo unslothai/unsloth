@@ -52,6 +52,19 @@ def is_bad_image_text(error: object) -> bool:
     return bool(text) and _BAD_IMAGE_RE.search(text) is not None
 
 
+def smart_app_control_is_on() -> bool:
+    """Reads one registry value; no program is started for it."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+        key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
+        return False
+
+
 @functools.lru_cache(maxsize = 1)
 def _local_violation_text() -> str:
     """Windows' own words for error 4551. A failed import carries only this translated text, no code."""
