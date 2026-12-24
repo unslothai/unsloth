@@ -4100,7 +4100,8 @@ def _controlnet_fits_beside(state: Any, target: Any, size_mib: int, request: tup
         needs = [n for n in (plan.needed_mib, plan.tiled_needed_mib) if n is not None]
         if not needs or plan.budget_mib is None:
             return True
-        return min(needs) <= plan.budget_mib
+        # a refusal here is one the generate guard would give with the ControlNet resident
+        return min(needs) <= plan.budget_mib and plan.action != ACTIVATION_REFUSE
     except Exception:  # noqa: BLE001 - a failed reading keeps the placement of the base model
         return True
 
@@ -21309,8 +21310,9 @@ class DiffusionBackend:
                         except FileNotFoundError as exc:
                             # An unknown CN id -> 400, not 500 (the route maps ValueError).
                             raise ValueError(str(exc)) from exc
+                        cn_batch = _activation_guard_batch(chunk_jobs(jobs, batch_size))
                         pipe = self._controlnet_pipe(
-                            state, resolved_cn, cancel, (width, height, len(jobs))
+                            state, resolved_cn, cancel, (width, height, cn_batch)
                         )
                         workflow = "controlnet"
                         cn_scale, cn_gstart, cn_gend = cn_strength, cn_gs, cn_ge

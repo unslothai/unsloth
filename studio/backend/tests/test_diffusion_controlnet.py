@@ -617,6 +617,23 @@ def test_a_16_bit_load_is_never_refused_for_system_memory(monkeypatch):
     assert streamed == []
 
 
+def test_a_larger_picture_the_guard_would_refuse_streams_the_controlnet(monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_memory as dm
+
+    _, st, _, card = _cn_backend(monkeypatch, free_mib = 0, ram_mib = 32000)
+    monkeypatch.setattr(
+        dm,
+        "estimate_image_runtime_mib",
+        lambda *, width = None, **k: 6000 if (width or 1024) > 1024 else 3000,
+    )
+    size, reserve = 6000, 2048
+    for width, need in ((1024, 3000), (2048, 6000 + dm.DEFAULT_BASE_OVERHEAD_MIB)):
+        for spare in (0, -200):
+            card["free"] = size + reserve + need + spare
+            assert d._controlnet_fits_beside(st, object(), size, (width, width, 1)) is (spare == 0)
+
+
 def test_memory_held_by_step_graphs_counts_as_room(monkeypatch):
     import threading
 
