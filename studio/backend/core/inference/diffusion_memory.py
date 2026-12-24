@@ -3347,6 +3347,12 @@ def _unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     return capacity
 
 
+CLIP_NEED_ESTIMATE = "clip_need_mib"  # what one default clip takes beside the weights
+INT8_FITS_ESTIMATE = (
+    "int8_fits_mib"  # what the load needs with its hosted int8 denoiser, set only when that fits
+)
+
+
 def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional[str]:
     """Ignores the overrides."""
     try:
@@ -3364,7 +3370,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         return None
     if budget is None or weights is None:
         return None
-    required = int(weights) + int(overhead or 0)
+    # Set for a video model under WINDOWS_CARD_LIMIT: the clip runs out in the driver, not in torch, and ends the process.
+    clip = int(estimates.get(CLIP_NEED_ESTIMATE) or 0) if free is not None else 0
+    if clip:
+        budget = int(free)
+    required = int(weights) + int(overhead or 0) + clip
     if required <= int(budget):
         return None
     what = f"'{family}'" if family else "This model"
@@ -3391,8 +3401,13 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
             "operating system"
         )
     # The text encoders and VAE load dense whatever quant the main model is, so past this floor no quant of it fits.
-    floor = int(companions or 0) + int(overhead or 0)
-    if companions and floor > int(budget):
+    floor = int(companions or 0) + int(overhead or 0) + clip
+    if clip and estimates.get(INT8_FITS_ESTIMATE):
+        advice = (
+            "Choose INT8 as the Precision, or leave it on Auto: with INT8 this model needs about "
+            f"{int(estimates[INT8_FITS_ESTIMATE]) / 1024:.0f} GB and fits."
+        )
+    elif companions and floor > int(budget):
         advice = (
             f"Its text encoders and VAE alone need about {floor / 1024:.0f} GB, so a lower quant of "
             "the main model will not fit either. Use a smaller model, or free memory by closing "
@@ -3414,7 +3429,7 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     # One decimal when whole GB would print the same number twice ("needs about 14 GB, only about 14 GB usable").
     digits = 1 if f"{required / 1024:.0f}" == f"{int(budget) / 1024:.0f}" else 0
     return (
-        f"{what} needs about {required / 1024:.{digits}f} GB of memory for its weights, but only "
+        f"{what} needs about {required / 1024:.{digits}f} GB of memory for its weights{' and one clip' if clip else ''}, but only "
         f"about {int(budget) / 1024:.{digits}f} GB is usable on this device ({free_note}). This device "
         "has unified memory, so the CPU and GPU share one pool: offloading weights to the CPU "
         "frees nothing, and the operating system stops an oversized load outright instead of "

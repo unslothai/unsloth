@@ -6956,7 +6956,14 @@ def _video_seed_plan(
         text_encoder_dense_mib = int(text_encoder_gb * mib_per_gb),
         requested_mode = normalize_memory_mode(memory_mode),
     )
-    return planned
+    return _video_with_clip_need(
+        planned,
+        fam,
+        target = target,
+        kind = "pipeline",
+        denoiser_mib = int(denoiser_gb * mib_per_gb),
+        source_dir = base_repo,
+    )
 
 
 # 0 restores the refusal: an explicit fp8 pipeline load whose plan moves the DiT keeps the dense shards and is declined.
@@ -7322,6 +7329,48 @@ def _video_denoise_phase_headroom_mib(plan: Any) -> int:
     except (TypeError, ValueError):
         runtime = 0
     return min(runtime, _VIDEO_DENOISE_ACTIVATION_MIB) + DEFAULT_BASE_OVERHEAD_MIB
+
+
+def _video_with_clip_need(
+    plan: Any,
+    fam: Any,
+    *,
+    target: Any,
+    kind: str,
+    denoiser_mib: Optional[int],
+    source_dir: Optional[str],
+) -> Any:
+    """``plan`` with the default clip's own need in the unified-memory check, where the card has a hard limit
+    (``WINDOWS_CARD_LIMIT``) and the hosted int8 denoiser fits clip and all. Without that way out the weights alone
+    decide, as before: the clip need is an estimate, and a decode can still take smaller tiles."""
+    from .diffusion_memory import CLIP_NEED_ESTIMATE, INT8_FITS_ESTIMATE, WINDOWS_CARD_LIMIT
+
+    memory = getattr(plan, "device_memory", None)
+    if getattr(memory, "credit_basis", None) != WINDOWS_CARD_LIMIT or memory.free_mib is None:
+        return plan
+    estimates = dict(plan.estimates)
+    clip = estimates.get("runtime_headroom_mib")
+    weights = estimates.get("model_dense_mib")
+    if not clip or weights is None:
+        return plan
+    int8_gb = None
+    if denoiser_mib is not None:
+        int8_gb = _video_hosted_read_dit_gb(
+            fam,
+            target = target,
+            transformer_quant = TQ_INT8,
+            kind = kind,
+            native_hosted_planned = TQ_INT8,
+            source_dir = source_dir,
+        )
+    if int8_gb is not None:
+        int8_mib = int(int8_gb * 1000.0**3 / (1024.0 * 1024.0))
+        need = int(weights) - int(denoiser_mib) + int8_mib
+        need += int(estimates.get("base_overhead_mib") or 0) + int(clip)
+        if int8_mib < int(denoiser_mib) and need <= int(memory.free_mib):
+            estimates[INT8_FITS_ESTIMATE] = need
+            estimates[CLIP_NEED_ESTIMATE] = int(clip)
+    return dataclasses.replace(plan, estimates = estimates)
 
 
 def _video_prefer_whole_module(
@@ -14334,6 +14383,15 @@ class VideoBackend:
                             )
                         planned = replanned
                         replanned_for_quant = True
+            planned = _video_with_clip_need(
+                planned,
+                fam,
+                target = target,
+                kind = kind,
+                # an int8 pick that prices dense shards has no hosted file to point to
+                denoiser_mib = None if requested_scheme == TQ_INT8 else dit_mib,
+                source_dir = _base_local_dir or repo_id,
+            )
             # a sidecar-encoder family (LTX-2.5) keeps one card: a split cannot move its encoder
             return (
                 _video_sidecar_balanced_fit(

@@ -12,6 +12,8 @@ torch = pytest.importorskip("torch")
 
 import core.inference.diffusion_memory as dm
 import core.inference.video as V
+import core.inference.video_families as VF
+from core.inference.diffusion_device import DiffusionDeviceTarget
 from core.inference.diffusion_memory import plan_diffusion_memory, unified_memory_shortfall_message
 from utils import host_memory
 from utils.hardware import hardware as hw
@@ -76,6 +78,38 @@ def _refusal(weights_mib):
     return unified_memory_shortfall_message(plan, family = "ltx-2.5")
 
 
+BF16_TARGET = DiffusionDeviceTarget(
+    device = "cuda",
+    dtype = torch.bfloat16,
+    backend = "cuda",
+    vendor = "amd",
+    supports_model_cpu_offload = True,
+    supports_default_torch_compile = True,
+    supports_pinned_transfer = True,
+)
+
+
+def _video_refusal(
+    monkeypatch,
+    family,
+    scheme,
+    int8_gb = 25.11,
+):
+    """What the load and the download plan ask, for one default clip of ``family``."""
+    fam = next(f for f in VF._FAMILIES if f.name == family)
+    monkeypatch.setattr(V, "_video_hosted_read_dit_gb", lambda *a, **k: int8_gb)
+    plan = V._video_seed_plan(
+        fam,
+        target = BF16_TARGET,
+        scheme = scheme,
+        memory_mode = None,
+        text_encoder_quant = "int8" if family == "ltx-2.5" else None,
+        base_repo = "unsloth/LTX-2.5-FP8" if family == "ltx-2.5" else None,
+        device_memory_reader = lambda: dm.snapshot_device_memory(TARGET),
+    )
+    return unified_memory_shortfall_message(plan, family = family)
+
+
 def test_the_planner_sees_the_limit_and_not_hips_total(card):
     memory = dm.snapshot_device_memory(TARGET)
     assert memory.credit_basis == dm.WINDOWS_CARD_LIMIT
@@ -136,6 +170,47 @@ def test_a_clip_request_reads_the_real_room(card):
     # a card already past the limit is full, not unreadable
     card.used = USABLE + 1
     assert V._request_available_bytes(device, torch.cuda) == 0
+
+
+def test_16_bit_ltx25_is_refused_for_its_clip_and_int8_is_the_way_out(card, monkeypatch):
+    message = _video_refusal(monkeypatch, "ltx-2.5", None)
+    assert "for its weights and one clip" in message
+    assert "Choose INT8 as the Precision" in message and "Load anyway" in message
+    # about 72 of 65.6 GiB: not a matter of a few hundred MiB
+    card.used = 0
+    assert _video_refusal(monkeypatch, "ltx-2.5", None) is not None
+    # another copy of the model, or offline without the file: the weights alone decide, as before
+    message = _video_refusal(monkeypatch, "ltx-2.5", None, int8_gb = None)
+    assert "one clip" not in message and "Choose INT8" not in message
+
+
+@pytest.mark.parametrize(
+    "family, scheme",
+    [("ltx-2.5", "int8"), ("wan2.2-ti2v-5b", None), ("wan2.2-ti2v-5b", "int8")],
+)
+@pytest.mark.parametrize("others_gib", [0.3, 4, 9])
+def test_clips_that_finish_today_still_load(card, monkeypatch, family, scheme, others_gib):
+    """128 GB: LTX-2.5 INT8 finishes with 65.3 GiB in use at its peak, Wan 2.2 5B with 42.8."""
+    card.used = int(others_gib * 1024) * MIB
+    assert _video_refusal(monkeypatch, family, scheme) is None
+
+
+def test_a_model_without_a_smaller_version_is_not_refused_for_an_estimate(card, monkeypatch):
+    """Wan 2.1 1.3B INT8 on a 32 GB PC: weights fit, weights plus the estimated clip would not."""
+    monkeypatch.setattr(
+        hw,
+        "_windows_amd_adapter_records_by_luid",
+        lambda *a, **k: {
+            LUID: {"dedicated_memory_bytes": DEDICATED, "shared_memory_bytes": 25 * 2**30}
+        },
+    )
+    assert _video_refusal(monkeypatch, "wan2.1-t2v-1.3b", "int8", int8_gb = None) is None
+
+
+def test_the_clip_need_is_for_these_cards_only(card, monkeypatch):
+    monkeypatch.setenv(hw.WINDOWS_HIP_SHARED_CAP_ENV, "off")
+    message = _video_refusal(monkeypatch, "ltx-2.5", None)
+    assert "one clip" not in message and "Choose INT8" not in message
 
 
 @pytest.mark.parametrize("ram_gib", [31.2, 63.2, 95.2, 127.15])
