@@ -17,9 +17,10 @@ _MIN_LIMIT = 16
 
 _HR = "──────────"
 _MARKDOWN = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
-_THINK_PAIR = re.compile(r"<think>.*?</think>", re.S | re.I)
-_THINK_CLOSE = re.compile(r"</think>", re.I)
-_THINK_OPEN = re.compile(r"<think>", re.I)
+# A tag inside code is one the reply talks about.
+_CODE = r"(?P<code>```.*?```|~~~.*?~~~|`[^`\n]+`)"
+_THINK = re.compile(_CODE + r"|<think>.*?(?:</think>|\Z)", re.S | re.I)
+_THINK_CLOSE = re.compile(_CODE + r"|</think>", re.S | re.I)
 _CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _LANG = re.compile(r"^[A-Za-z0-9_+#.-]{1,32}$")
 _SAFE_URL = re.compile(r"^(?:https?://|tg://|mailto:)[^\s<>]*$", re.I)
@@ -39,14 +40,9 @@ def utf16_len(text: str) -> int:
 
 
 def _strip_think(text: str) -> str:
-    text = _THINK_PAIR.sub("", text)
-    closes = list(_THINK_CLOSE.finditer(text))
-    if closes:
-        text = text[closes[-1].end() :]
-    opened = _THINK_OPEN.search(text)
-    if opened:
-        text = text[: opened.start()]
-    return text
+    text = _THINK.sub(lambda found: found["code"] or "", text)
+    closes = [found.end() for found in _THINK_CLOSE.finditer(text) if not found["code"]]
+    return text[closes[-1] :] if closes else text
 
 
 def _clean(text: str) -> str:

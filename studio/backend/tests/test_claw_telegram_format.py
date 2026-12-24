@@ -65,6 +65,13 @@ def chunks_of(md: str, limit: int = 4096) -> list[str]:
         ("<https://e.com>", '<a href="https://e.com">https://e.com</a>'),
         ("[**bold** `code`](https://e.com)", '<a href="https://e.com"><b>bold</b> code</a>'),
         ("![alt text](https://e.com/p.png)", '<a href="https://e.com/p.png">alt text</a>'),
+        (
+            "Use `<think>` and `</think>`.",
+            "Use <code>&lt;think&gt;</code> and <code>&lt;/think&gt;</code>.",
+        ),
+        ("<think>a ``` b</think>\n\nDone.", "Done."),
+        ("a `b` c</think>Done.", "Done."),
+        ("Done. <think>still", "Done."),
     ],
 )
 def test_markdown_to_html(md, expected):

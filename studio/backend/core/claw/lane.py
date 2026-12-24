@@ -545,8 +545,13 @@ def _without_echoed_time(parts: list[dict]) -> list[dict]:
     ]
 
 
+def _kept_code(found: re.Match) -> str:
+    return found[0] if found[1] else ""
+
+
 def final_text(text: str) -> str:
-    text = re.sub(r"<think>.*?</think>", "", text or "", flags = re.DOTALL)
+    # A tag inside code is one the reply talks about.
+    text = re.sub(r"(`+).*?\1|<think>.*?</think>", _kept_code, text or "", flags = re.DOTALL)
     return prompt.strip_tool_notes(text)
 
 
