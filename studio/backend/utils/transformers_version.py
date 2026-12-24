@@ -330,6 +330,13 @@ _TRANSFORMERS_510_MODEL_TYPES: set[str] = {
     "gemma4_unified_assistant",
 }
 
+# Custom code known to break below a release; a saving version alone does not prove that. LFM3 fails to build on 5.17.
+_REMOTE_CODE_MIN_TRANSFORMERS: dict[str, str] = {
+    "lfm3": "5.18.0",
+    "lfm3_vl": "5.18.0",
+    "lfm3_omni": "5.18.0",
+}
+
 # DeepSeek-OCR needs 4.57.x: code subclasses 4.x DeepseekV2 modules; config fails 5.x (#8732).
 _TRANSFORMERS_457_ARCHITECTURES: frozenset[str] = frozenset(
     {"DeepseekOCRForCausalLM", "DeepseekOCR2ForCausalLM"}
@@ -1369,9 +1376,13 @@ def _remote_code_tier(cfg: dict | None) -> str | None:
     return min(fits)[3] if fits else None
 
 
-def remote_code_outruns_every_tier(cfg: dict | None) -> bool:
-    """Custom code saved by a transformers newer than the default and every available sidecar."""
-    return _remote_code_min_version(cfg) is not None and _remote_code_tier(cfg) is None
+def remote_code_breaks_on_installed_tiers(cfg: dict | None) -> bool:
+    """Custom code known to fail on the tier ``_route_remote_code`` falls back to when none is new enough."""
+    if _remote_code_min_version(cfg) is None or _remote_code_tier(cfg) is not None:
+        return False
+    needed = _release_tuple(_REMOTE_CODE_MIN_TRANSFORMERS.get(cfg.get("model_type")))
+    latest = None if _latest_tier_disabled() else latest_venv_pinned_version()
+    return needed is not None and _release_tuple(latest or TRANSFORMERS_510_VERSION) < needed
 
 
 def _route_remote_code(

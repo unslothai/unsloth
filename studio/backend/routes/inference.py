@@ -24601,14 +24601,14 @@ async def _custom_code_can_stand_in(
     requires_trust_remote_code, transformers_upgrade, targets, hf_token
 ):
     """The last target is the base (an adapter has no config.json); an unreadable base keeps the fallback.
-    Code saved by a transformers newer than every tier is no fallback: the load would put it on an older one."""
+    Custom code known to fail on the tier it would load on is no fallback either."""
     if not requires_trust_remote_code or transformers_upgrade is None or not targets:
         return requires_trust_remote_code
     try:
         from utils.transformers_version import (
             _load_config_json,
             config_maps_custom_config,
-            remote_code_outruns_every_tier,
+            remote_code_breaks_on_installed_tiers,
         )
 
         configs = await asyncio.to_thread(
@@ -24621,7 +24621,7 @@ async def _custom_code_can_stand_in(
             config_maps_custom_config(cfg) for cfg in readable
         ):
             return False
-        if any(remote_code_outruns_every_tier(cfg) for cfg in readable):
+        if any(remote_code_breaks_on_installed_tiers(cfg) for cfg in readable):
             return False
     except Exception as exc:
         logger.debug("Custom-config check failed for %s: %s", targets, exc)
