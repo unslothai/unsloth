@@ -329,6 +329,77 @@ def test_a_clips_decode_gets_the_whole_card_from_the_second_one_on(card):
         assert card.fraction == 1.0 and not R.lift_for_decode(state)
 
 
+def _start_16gb(card, native = 241):
+    """RX 9060 XT, a later start: PyTorch holds the loaded model, ``native`` MiB are in use outside it."""
+    card.total, card.used, card.cached, card.native = 16_304, 7_192, 694, native
+    return SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+
+
+@pytest.mark.parametrize("desktop", [0, 300])
+def test_the_first_clips_decode_leaves_room_after_its_own_kernels(card, desktop):
+    """1,022 MiB came between the start of the first clip and its decode: more than the room. The card ran full and the
+    next kernel ended the server."""
+    state = _start_16gb(card, 241 + desktop)
+    with R.render_room(state, clip = True):
+        assert round(card.fraction * card.total) == 15_295 - desktop
+        card.native += 1_022
+        assert not R.lift_for_decode(state)
+        card.fill()
+        assert abs(card.free - R.DECODE_ROOM_MIB) <= 1
+        # LTX-2.5's largest request there; refused, its decode takes minutes
+        assert desktop or card.fraction * card.total >= 14_753
+        assert (
+            R.give_up("cuda") and card.fraction == 1.0
+        )  # the slower routes still get the whole card
+    assert card.fraction == 1.0 and not R._LIMITED
+
+
+def test_the_first_clips_decode_never_raises_the_limit(card):
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        limit = card.fraction
+        card.native += 500  # the room is not used up
+        assert not R.lift_for_decode(state) and card.fraction == limit
+        card.native -= 400
+        assert not R.lift_for_decode(state) and card.fraction == limit
+
+
+def test_memory_given_back_before_the_first_decode_does_not_lower_the_limit(card):
+    """The driver still counts what the denoiser gave back a moment ago."""
+    card.late_s = 0.6
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        card.fill()
+        card.native += 1_022
+        card._empty()
+        assert not R.lift_for_decode(state)
+        assert round(card.fraction * card.total) == card.total - card.native - R.DECODE_ROOM_MIB
+
+
+def test_a_first_clip_whose_card_cannot_be_read_keeps_its_limit(card, monkeypatch):
+    state = _start_16gb(card)
+
+    def fail(index):
+        raise RuntimeError("unreadable")
+
+    with R.render_room(state, clip = True):
+        limit = card.fraction
+        monkeypatch.setattr(hardware, "trusted_mem_get_info", fail)
+        with pytest.raises(RuntimeError):  # the clip logs it and decodes under the limit
+            R.lift_for_decode(state)
+        assert card.fraction == limit
+    assert card.fraction == 1.0 and not R._LIMITED
+
+
+def test_the_next_clip_of_a_full_16gb_card_still_gets_the_whole_card(card):
+    state = _start_16gb(card)
+    with R.render_room(state, clip = True):
+        card.native += 1_022
+        R.lift_for_decode(state)
+    with R.render_room(state, clip = True):
+        assert R.lift_for_decode(state) and card.fraction == 1.0
+
+
 def test_a_decode_that_runs_out_on_the_whole_card_takes_the_slower_routes(card):
     state = _second_clip(card)
     with R.render_room(state):
