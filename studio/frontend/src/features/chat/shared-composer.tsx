@@ -32,6 +32,7 @@ import {
   composerSubmitIntent,
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
 } from "./utils/composer-preferences";
 import { Button } from "@/components/ui/button";
@@ -2379,18 +2380,19 @@ export function SharedComposer({
       ) {
         composingRef.current = true;
         refreshStuckImeTimer();
+        if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
     }
-    // Non-IME key while composingRef is stuck; mirrors the fix in thread.tsx.
+    // Mirrors thread.tsx: Enter is swallowed once per composition, any other key releases the ref.
     if (composingRef.current) {
-      // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-      if (e.key === "Enter") {
+      if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
         if (!e.shiftKey) {
           e.preventDefault();
         }
         refreshStuckImeTimer();
+        imeSessionOpenRef.current = false;
         return;
       }
       setCompositionState(false);
@@ -3190,6 +3192,7 @@ export function SharedComposer({
                   setCompositionState(true);
                 }}
                 onCompositionUpdate={() => {
+                  imeSessionOpenRef.current = true;
                   refreshStuckImeTimer();
                 }}
                 onCompositionEnd={(e: CompositionEvent<HTMLTextAreaElement>) => {

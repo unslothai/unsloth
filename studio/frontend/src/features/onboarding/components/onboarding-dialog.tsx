@@ -364,7 +364,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
             variant="primary"
             className={cn(
               PILL,
-              "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 min-w-36 gap-2 pr-5 pl-6",
+              "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 min-w-36 gap-2 pr-5 pl-6 max-sm:min-w-0 max-sm:pr-4 max-sm:pl-5",
             )}
             onClick={next}
           >

@@ -768,9 +768,7 @@ function parsedRecord(
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;
   const baseTs = Number.isNaN(createdAt)
     ? Date.now()
-    : createdAt < 1e12
-      ? createdAt * 1000
-      : createdAt;
+    : Math.round(createdAt < 1e12 ? createdAt * 1000 : createdAt);
 
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {
@@ -797,6 +795,12 @@ function parsedRecord(
     messages,
     ...(!Number.isNaN(createdAt) && { thread: { createdAt: baseTs } }),
   };
+}
+
+// Qwen Chat's account export wraps its chats: `{success, data: [chats]}`.
+function wrappedChats(record: unknown): unknown[] {
+  const chats = (record as { data?: unknown } | null)?.data;
+  return Array.isArray(chats) && chats.some(isOpenWebUIRecord) ? chats : [record];
 }
 
 export function parseImportText(
@@ -839,10 +843,12 @@ export function parseImportText(
       messageRecords.push(record);
       continue;
     }
-    const chat = llamaCpp.read(record);
-    if (chat === null) continue;
-    const parsed = recordToConversation(chat ?? record, `${basename} ${index}`);
-    if (parsed) results.push(parsed);
+    const llamaCppChat = llamaCpp.read(record);
+    if (llamaCppChat === null) continue;
+    for (const chat of wrappedChats(llamaCppChat ?? record)) {
+      const parsed = recordToConversation(chat, `${basename} ${index}`);
+      if (parsed) results.push(parsed);
+    }
   }
   const messageConversation =
     messageJsonlConversationRecord(messageRecords) ?? llamaCpp.end();
@@ -1097,7 +1103,9 @@ export async function importConversationsFromSource(
               ? await restoreBackupProjects(record).catch(() => new Set<string>())
               : undefined,
           )
-        : [recordToConversation(chat ?? record, `${basename} ${index}`)];
+        : wrappedChats(chat ?? record).map((wrapped) =>
+            recordToConversation(wrapped, `${basename} ${index}`),
+          );
 
       for (const conversation of conversations) {
         if (!conversation) continue;

@@ -410,6 +410,35 @@ function filesToParts(files: unknown): { parts: unknown[]; attachments: unknown[
   return { parts, attachments };
 }
 
+const QWEN_REASONING_PHASES = new Set(["think", "thinking_summary", "ResearchPlanning"]);
+
+function qwenSummaryText(extra: unknown): string {
+  const lines = (summary: unknown): unknown[] =>
+    isDict(summary) && Array.isArray(summary.content) ? summary.content : [];
+  if (!isDict(extra)) return "";
+  const thoughts = lines(extra.summary_thought);
+  return lines(extra.summary_title)
+    .flatMap((title, index) => [title, thoughts[index]])
+    .filter((line) => typeof line === "string" && line.trim())
+    .join("\n\n");
+}
+
+// Qwen Chat writes this layout too, with an answer's phases in `content_list` and an empty `content`.
+function qwenContentToParts(list: unknown[]): unknown[] {
+  const parts: unknown[] = [];
+  for (const item of list) {
+    if (!isDict(item)) continue;
+    const text = str(item.content) ?? "";
+    if (item.phase === "answer") {
+      pushText(parts, text);
+    } else if (QWEN_REASONING_PHASES.has(item.phase as string)) {
+      const reasoning = text.trim() || qwenSummaryText(item.extra);
+      if (reasoning) parts.push({ type: "reasoning", text: reasoning });
+    }
+  }
+  return parts;
+}
+
 function arrayContentToParts(raw: unknown[]): unknown[] {
   return raw.flatMap((entry): unknown[] => {
     if (!isDict(entry)) return [];
@@ -442,6 +471,9 @@ function messageParts(
   }
 
   const content = typeof message.content === "string" ? message.content : "";
+  if (!content && Array.isArray(message.content_list)) {
+    parts.push(...qwenContentToParts(message.content_list));
+  }
   // Use `content` only when no output message item produced the answer.
   if (content && !sawMessage) {
     if (role === "assistant") parts.push(...contentWithDetailsToParts(content));

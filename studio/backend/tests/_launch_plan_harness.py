@@ -389,6 +389,13 @@ PROFILES = {
         "nemochonk_rollback_lib": True,
         "env": {"UNSLOTH_SPILL_MTP_CACHE_ALL": "0"},
     },
+    "nemo_shared": {
+        "prebuilt": True,
+        "release_tag": "b13171-mix-036ab38",
+        "nemochonk_rollback_lib": True,
+        "hip_auto_lib": True,
+        "pin_oi_lib": True,
+    },
     # UNSLOTH_MMPROJ_DRAFTER_FLOOR: the projector priced at the Auto drafter's context floor (Muse Glimmer
     # default: the Q8_0 projector on the GPU); "0" is the stock plan, no Q8_0 file or a user --mmproj too.
     "mmfloor": {"env": {"UNSLOTH_MMPROJ_DRAFTER_FLOOR": "1"}},
@@ -563,6 +570,12 @@ PROFILES["gfx1151_torch"] = {
     **PROFILES["gfx1151_hip"],
     "rocm_torch": "gfx1151",
     "apu_pool_mib": (100418, 100575),
+}
+for _n in ("gfx1151_hip", "gfx1151_torch"):
+    PROFILES[_n + "_pk"] = {**PROFILES[_n], "prompt_kernel_lib": True}
+PROFILES["gfx1151_torch_pk_off"] = {
+    **PROFILES["gfx1151_torch_pk"],
+    "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
@@ -784,6 +797,8 @@ def cells(full = None):
     add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 16, 4, 64, "pin_oi_lib")
     for profile in ("pin_oi_lib", "pin_oi_lib_nomark", "pin_oi_lib_off"):
         add("cuda-linux", "nemochonk_95b_a7b_q4kxl", 24, 4, 128, profile)
+    for group, ram in (("cuda-win", 64), ("cuda-win", 128), ("cuda-linux", 64)):
+        add(group, "nemochonk_95b_a7b_q4kxl", 32, 4, ram, "nemo_shared")
     for profile in ("pin_oi_lib_nomark", "pin_oi_lib_no_keep"):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 12, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
@@ -1025,6 +1040,16 @@ def cells(full = None):
     for model in ("qwen4_35b_a3b_q4kxl", "nemochonk_95b_a7b_q4kxl"):
         for profile in ("gfx1151_hip", "gfx1151_hip_off"):
             add("rocm-win", model, 100, 4, 128, profile)
+    for group in ("rocm-linux", "rocm-win"):
+        for profile in ("gfx1151_hip_pk", "gfx1151_torch", "gfx1151_torch_pk"):
+            add(group, "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
+        add("rocm-win", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -1054,6 +1079,10 @@ def cells(full = None):
             add(group, model, 4, 3, 64, "cpu_build_64g")
     for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
+    # Unused MTP head in the file: whole model on 24 GB, experts in RAM on 16 GB.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (16, 24):
+            add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -2191,7 +2220,8 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     if prof.get("ink_banded_lib"):
         _ink_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
-            name == "LLAMA_INKLING_BANDED_CAUSAL" or _ink_reads(d, g, name, *a, **k)
+            name in ("LLAMA_INKLING_BANDED_CAUSAL", "LLAMA_INKLING_ROCM_DENSE_NMIN")
+            or _ink_reads(d, g, name, *a, **k)
         )
         for _probe in (
             "_gpu_lib_has_banded_quant_kv",
@@ -2232,6 +2262,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
             d, g, name, *a, **k
+        )
+    # The disk of the machine that plans must not decide.
+    from core.inference import page_read_ahead
+
+    page_read_ahead._drive_is_fast = lambda _path: not prof.get("hard_disk")
+    if prof.get("no_lazy_mode"):
+        _lz_caps = B.probe_server_capabilities
+        B.probe_server_capabilities = staticmethod(
+            lambda *a, **k: {**_lz_caps(*a, **k), "supports_lazy_mode": False}
         )
     if prof.get("cpu_quota"):
         L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
@@ -2332,6 +2371,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _pk_names = frozenset(
             {
                 *L._HIP_QWEN4_PROMPT_KERNELS,
+                "GGML_HIP_PROMPT_GFX11",
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
                 "GGML_HIP_FA_512_GROUP",

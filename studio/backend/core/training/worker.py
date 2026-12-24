@@ -3140,7 +3140,7 @@ def _prepare_mlx_output_dir(
     )
 
 
-def _setup_mlx_tracking(trainer, config, output_dir, send):
+def _setup_mlx_tracking(trainer, config, send):
     wandb_run = None
     tb_writer = None
     if config.get("enable_wandb", False):
@@ -3181,8 +3181,8 @@ def _setup_mlx_tracking(trainer, config, output_dir, send):
                 )
                 return None
             try:
-                tb_dir = config.get("tensorboard_dir") or f"{output_dir}/runs"
-                return SummaryWriter(log_dir = tb_dir)
+                from core.training.training import tensorboard_run_dir
+                return SummaryWriter(log_dir = str(tensorboard_run_dir(config)))
             except Exception as e:
                 send("status", status_message = f"tensorboard init failed: {e}")
                 return None
@@ -4213,7 +4213,7 @@ def _run_mlx_training(
                 ),
             )
 
-    wandb_run, tb_writer = _setup_mlx_tracking(trainer, config, output_dir, _send)
+    wandb_run, tb_writer = _setup_mlx_tracking(trainer, config, _send)
 
     _send("status", status_message = f"Training {model_name}...")
 
