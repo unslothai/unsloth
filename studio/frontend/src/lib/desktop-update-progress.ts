@@ -3,8 +3,7 @@
 
 import { parseBackendDownloadProgress } from "@/components/tauri/backend-download-progress";
 
-// Where each part ends on the one bar, from the timings of real updates: the server part takes
-// 20 to 90 seconds, the app itself is a 25 MB download.
+// Percent at which each part ends, from the timings of real updates.
 const BACKEND_START = 2;
 const DEPS_START = 5;
 const DEPS_END = 38;
@@ -12,8 +11,7 @@ const BACKEND_END = 78;
 const DOWNLOAD_END = 95;
 const INSTALLING = 97;
 
-/** What `unsloth studio update` prints on finishing a stage, in the order setup.sh and setup.ps1
- *  both run them. Stages one of them runs earlier (python, gpu) would make the bar jump. */
+// Only stages setup.sh and setup.ps1 run in the same order.
 const STAGES: readonly [string, number][] = [
   ["node", 3],
   ["transformers", 42],
@@ -22,7 +20,6 @@ const STAGES: readonly [string, number][] = [
   ["audio.cpp", BACKEND_END],
 ];
 const STAGE_LINE = /^ {2}(\S+) {2,}\S/;
-// install_python_stack.py redraws this in place, so one line can hold several counts.
 const DEPS_COUNT = /\] +(\d+)\/(\d+) /g;
 
 function reachedBy(line: string): number {
@@ -40,7 +37,7 @@ function reachedBy(line: string): number {
 function backendPercent(logs: readonly string[]): number {
   let reached = BACKEND_START;
   let shown = BACKEND_START;
-  // Setup can start over with a newer copy of itself, so a repeated stage must not move it back.
+  // Setup can restart itself, so a repeated stage must not move the bar back.
   for (const line of logs) {
     reached = Math.max(reached, reachedBy(line));
     const file = parseBackendDownloadProgress(line)?.percent;
@@ -53,7 +50,6 @@ function backendPercent(logs: readonly string[]): number {
   return shown;
 }
 
-/** How far the whole update is, 0 to 100. The app restarts before it would read 100. */
 export function desktopUpdatePercent(
   status: string,
   logs: readonly string[],
@@ -76,7 +72,6 @@ export function desktopUpdatePercent(
 const COUNT_LINE = /^ {2}\S+ +\[[=-]+\] +(\d+\/\d+) +(.*)$/;
 const STAGE_TEXT = /^ {2}(\S+) {2,}(\S.*)$/;
 
-/** The installer's output without its terminal layout: drawn bars, columns, and a line per download tick. */
 export function readableUpdateLog(logs: readonly string[]): string[] {
   const shown: string[] = [];
   let file: string | null = null;

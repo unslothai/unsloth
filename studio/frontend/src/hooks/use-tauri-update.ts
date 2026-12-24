@@ -125,7 +125,6 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   const [phase, setPhase] = useState<UpdatePhase | null>(null);
   const phaseRef = useRef<UpdatePhase | null>(null);
   const [dismissed, setDismissed] = useState(false);
-  // Asked for from the sidebar, so the reminder frequency does not apply.
   const [reopened, setReopened] = useState(false);
   // An engine update was already installing when this app update started.
   const [withEngines, setWithEngines] = useState(false);

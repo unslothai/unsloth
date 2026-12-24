@@ -148,8 +148,7 @@ fn spawn_update(
 }
 
 
-/// A lone `\r` ends a line too: the dependency step redraws its count in place, and the update's
-/// progress bar would otherwise get every count at once when that step is over.
+/// A lone `\r` ends a line too, so in-place redraws arrive as they happen.
 fn read_lossy_lines<R: std::io::Read>(
     stream: R,
     mut on_line: impl FnMut(String),

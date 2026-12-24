@@ -34,7 +34,6 @@ interface UpdatePopupProps {
   status: UpdateStatus;
   logs: string[];
   progress: number;
-  // An engine update is installing alongside this one.
   withEngines?: boolean;
   error: string | null;
   onRetry: () => void;
@@ -42,7 +41,6 @@ interface UpdatePopupProps {
   onCopyDiagnostics: () => Promise<CopySupportDiagnosticsResult>;
 }
 
-/** Stays on the newest line until scrolled up. */
 function LogTail({ text, className }: { text: string; className: string }) {
   const log = useRef<HTMLPreElement>(null);
   const following = useRef(true);
@@ -58,7 +56,6 @@ function LogTail({ text, className }: { text: string; className: string }) {
       }}
       className={cn(
         "log-details-log max-h-40 overflow-auto whitespace-pre-wrap wrap-anywhere px-4 pt-3 font-sans leading-relaxed text-muted-foreground",
-        // Lines fade out under the panel's edge rather than being cut by it.
         "mask-[linear-gradient(to_bottom,transparent,black_20px)]",
         className,
       )}
@@ -68,7 +65,6 @@ function LogTail({ text, className }: { text: string; className: string }) {
   );
 }
 
-/** The server is stopped, so the page behind is only to look at. */
 export function UpdatePopup({
   status,
   logs,
@@ -82,8 +78,7 @@ export function UpdatePopup({
   const t = useT();
   const popup = useRef<HTMLDivElement>(null);
   const interrupted = useRef<HTMLElement | null>(null);
-  // A click on the page behind takes focus from the popup, and a shortcut pressed then would open
-  // its window underneath. F11 only toggles full screen.
+  // A click outside takes focus, and a shortcut would then open its window underneath.
   useEffect(() => {
     const keepKeys = (event: KeyboardEvent) => {
       if (event.key === "F11" || popup.current?.contains(event.target as Node))
@@ -103,7 +98,6 @@ export function UpdatePopup({
       <AlertDialogContent
         ref={popup}
         data-testid="tauri-update-popup"
-        // Above a window the update started over, which stays open with its text.
         overlayClassName="z-60"
         className="z-60 gap-0 rounded-[28px] p-6 sm:p-9 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.32)] dark:bg-card dark:shadow-[0_24px_64px_-12px_rgba(0,0,0,0.8)] sm:max-w-[calc(460px*var(--ui-space-scale,1))]!"
         onEscapeKeyDown={(event) => event.preventDefault()}
@@ -115,7 +109,6 @@ export function UpdatePopup({
           event.preventDefault();
           (event.currentTarget as HTMLElement).focus();
         }}
-        // Radix returns focus only to a trigger, and this has none.
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           interrupted.current?.focus();
@@ -149,7 +142,6 @@ export function UpdatePopup({
             aria-label={t("desktopUpdate.installing")}
             style={{ "--filled": `${percent}%` } as CSSProperties}
             className="mt-6 h-2 bg-[color-mix(in_oklab,var(--foreground)_calc(12%*var(--contrast-wash-gain,1)),transparent)]"
-            // Sized, not slid into view as the shared bar is, so the whole gradient shows at any percent.
             indicatorClassName="w-(--filled)! flex-none transform-none! rounded-full bg-primary supports-[color:oklch(from_white_l_c_h)]:bg-[linear-gradient(90deg_in_oklch,oklch(from_var(--primary)_calc(l-0.04)_c_h),oklch(from_var(--primary)_calc(l+0.11)_calc(c*1.1)_calc(h-12)))] transition-[width] duration-500 ease-out motion-reduce:transition-none"
           />
         )}
@@ -200,7 +192,6 @@ export function UpdatePopup({
             {logs.length > 0 && (
               <LogTail
                 text={(failed ? logs : readableUpdateLog(logs)).join("\n")}
-                // A failure is read for its exact output.
                 className={
                   failed ? "font-mono text-ui-10" : "text-ui-11p5 tabular-nums"
                 }

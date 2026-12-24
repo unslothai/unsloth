@@ -25,7 +25,6 @@ const progress = loadWithStubs<typeof Progress>(
 );
 const { desktopUpdatePercent } = progress;
 
-// Printed by an update of 2026.12.14 to 2026.12.15 on a Mac, in this order.
 const REAL_UPDATE = [
   "",
   "  🦥 Unsloth Studio Setup",
@@ -298,7 +297,6 @@ test("the sidebar button stays until the update is installed", () => {
     sidebar,
     /webUpdate\?\.latestVersion \?\? desktopUpdate\?\.info\?\.version/,
   );
-  // Offered before the dismissal check, so closing the card for good keeps the button.
   assert.match(
     readSrc("hooks/use-web-update-check.ts"),
     /setState\(\{ offer: next \}\);\s*if \(next && !isDismissed\(next\)\) setStatus\(next\);/,
