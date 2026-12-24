@@ -178,7 +178,6 @@ def render_chat_pdf(
     """The archive contains only bundled fonts; no filesystem directory is exposed."""
     import pymupdf
 
-    # Story draws no form controls.
     body_html = _CHECKBOX.sub(lambda box: "\u2611" if " checked" in box[0] else "\u2610", body_html)
     heading = html.escape(" ".join(title.split()) or "Conversation")
     model_label = f"Model: {html.escape(model)}" if model else ""

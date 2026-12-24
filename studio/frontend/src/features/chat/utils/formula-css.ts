@@ -5,14 +5,12 @@ import { blobToDataUrl } from "../../../lib/image-fit.ts";
 
 const FONT_FACE_PATTERN = /@font-face\{[^}]*\}/g;
 
-/** KaTeX's stylesheet with the fonts `body` uses embedded and the others left out. */
 export async function formulaCss(body: string): Promise<string> {
   const { default: css } = await import("katex/dist/katex.min.css?inline");
   return embedFormulaFonts(css, body, fontDataUrl);
 }
 
 async function fontDataUrl(url: string): Promise<string> {
-  // Vite inlines the smallest fonts, and the page's CSP refuses fetch() on data: URLs.
   if (url.startsWith("data:")) return url;
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Could not load ${url}`);

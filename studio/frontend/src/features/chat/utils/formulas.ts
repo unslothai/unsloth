@@ -24,9 +24,7 @@ const CONTAINER_PREFIX_RE = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \
 export type Formula = {
   readonly start: number;
   readonly end: number;
-  /** As written, less the quote or list prefix its later lines repeat. */
   readonly source: string;
-  /** Null when the chat's parser got only part of the source. */
   readonly tex: string | null;
   readonly display: boolean;
 };
@@ -35,7 +33,6 @@ type Drawn = Omit<Formula, "source">;
 
 const squash = (text: string) => text.replace(/[\s>]+/g, "");
 
-/** The formulas the chat draws in `markdown`, whose line ends must be `\n`. */
 export function findFormulas(markdown: string): Formula[] {
   const escapeEdits: TextEdit[] = [];
   const passes = [escapeEdits];
@@ -81,7 +78,6 @@ function collectFormulas(text: string, offset: number, out: Drawn[]): void {
   }
 }
 
-/** False when the rest of the block has been collected already. */
 function collectFromNode(
   node: Nodes,
   block: string,

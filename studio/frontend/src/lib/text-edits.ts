@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** `[start, end)` of the source became `length` characters. Ascending, never overlapping. */
 export type TextEdit = readonly [start: number, end: number, length: number];
 
-/** Where ascending `spans` of the rewritten text came from. A bound inside an edit takes all of it. */
 export function spansBeforeEdits(
   spans: ReadonlyArray<readonly [number, number]>,
   edits: readonly TextEdit[],
