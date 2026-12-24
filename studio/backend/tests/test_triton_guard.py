@@ -344,7 +344,6 @@ out(verdict = guard.ensure_triton_builds(), warnings = records)
     ],
 )
 def test_smart_app_control_keeps_a_triton_off_that_compiles_per_kernel(enforced, version, off):
-    """Its helper may load, but Windows refuses some of the libraries that Triton 3.6 compiles for its kernels."""
     got = _run(
         _STUB_TRITON
         + f"""

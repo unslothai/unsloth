@@ -181,8 +181,7 @@ def _switch_off(reason: str) -> None:
 
 
 def _too_old_for_smart_app_control() -> str | None:
-    """The same rule as in unsloth/_triton_off.py, which this process never imports. Picture training does not ask:
-    on NVIDIA, PyTorch starts its compiled kernels without Triton's launcher."""
+    """Same rule as unsloth/_triton_off.py, which this process never imports."""
     from utils.code_integrity import smart_app_control_is_on  # noqa: PLC0415
 
     if not smart_app_control_is_on():
@@ -191,7 +190,7 @@ def _too_old_for_smart_app_control() -> str | None:
         version = importlib.metadata.version("triton-windows")
         if tuple(map(int, version.split(".")[:2])) >= (3, 7):
             return None
-    except Exception:  # noqa: BLE001 - not installed, or a broken record of it
+    except Exception:  # noqa: BLE001
         return None
     return (
         f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "

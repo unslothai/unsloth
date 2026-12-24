@@ -107,8 +107,6 @@ def _compiler_refused():
 
 
 def _too_old_for_smart_app_control():
-    """Triton before 3.7 compiles one more library on the PC for each kind of kernel. Smart App Control refuses some of
-    these new files, each with a notification, and that stopped the training inside its first step."""
     from .import_fixes import _smart_app_control_is_on
 
     if not _smart_app_control_is_on():
@@ -117,7 +115,7 @@ def _too_old_for_smart_app_control():
         version = importlib.metadata.version("triton-windows")
         if tuple(map(int, version.split(".")[:2])) >= (3, 7):
             return None
-    except Exception:  # not installed, or a broken record of it
+    except Exception:
         return None
     return (
         f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "
@@ -147,7 +145,6 @@ def switch_off():
             import triton  # noqa: F401
         except Exception as error:
             if not came_from_refusal(error):
-                # Not installed or broken: the rest of `import unsloth` handles and reports it.
                 return False
             _say_refused(error)
         else:
