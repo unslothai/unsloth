@@ -1142,3 +1142,10 @@ test("running out of system RAM is not running out of VRAM", () => {
   assert.equal(looksOutOfVram("cudaMalloc failed: out of memory"), true);
   assert.equal(looksOutOfVram("Chat completion answered 400: model not loaded"), false);
 });
+
+test("a sweep that holds chat's own --spec-type leaves it alone", () => {
+  const base = { max_seq_length: 8192, llama_extra_args: ["--spec-type", "draft-mtp", "--spec-type", "ngram-mod"] };
+  const served = { speculative_type: null, speculative_type_served: "draft-mtp,ngram-mod", spec_draft_n_max_served: 3 };
+  assert.deepEqual(pinFromServed("kv", base, served), {});
+  assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, served).speculative_type, "mtp+ngram");
+});

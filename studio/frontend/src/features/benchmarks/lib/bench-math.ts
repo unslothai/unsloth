@@ -732,8 +732,12 @@ export function pinFromServed(
     served.speculative_type_served == null && typeof served.spec_fallback_reason === "string" && served.spec_fallback_reason
       ? "none"
       : served.speculative_type_served;
+  // Chat's own --spec-type stays on every row, so there is nothing for Auto to change.
+  const extras = base.llama_extra_args ?? [];
+  const extrasSetSpec = stripFlags(extras, SPEC_MODE_VALUE_FLAGS, SPEC_MODE_BOOL_FLAGS).length !== extras.length;
   if (
     !SPEC_SWEEPS.has(sweep) &&
+    !extrasSetSpec &&
     canonicalSpec(served.speculative_type as string | null) === "auto" &&
     typeof ran === "string" &&
     ran !== "default"
