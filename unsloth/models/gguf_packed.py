@@ -5556,8 +5556,7 @@ def gguf_layer_bytes(
     scaled = {
         name
         for name, info in _weight_scale_tensors(header).items()
-        if len(shapes[name]) == 2
-        and not _native_nvfp4_scale(types_of[name], math.prod(info.shape))
+        if len(shapes[name]) == 2 and not _native_nvfp4_scale(types_of[name], math.prod(info.shape))
     }
     dense = _dequantized_tensor_names(header, config) | scaled
     padded = _padded_half_bytes(header, config)
@@ -6460,6 +6459,25 @@ def _nvfp4_layout_of_gguf(packed):
     return (even | (odd << 4)).reshape(rows, -1).contiguous(), scale.contiguous()
 
 
+def _is_native_nvfp4(module):
+    """A Linear `_native_nvfp4_linear` made that is still packed (a merge turns it into a plain nn.Linear)."""
+    return (
+        module.__dict__.get("_unsloth_gguf_native_nvfp4", False)
+        and module._parameters.get("weight_packed") is not None
+    )
+
+
+def _dense_native_nvfp4(module, dtype):
+    from ..kernels.nvfp4 import nvfp4_dequantize
+    with torch.no_grad():
+        return nvfp4_dequantize(
+            module.weight_packed,
+            module.weight_scale,
+            module.weight_global_scale,
+            dtype or module._unsloth_nvfp4_dtype,
+        )
+
+
 def _native_nvfp4_linear(module, weight_scale, bias, dtype):
     """The Linear of an NVFP4 GGUF weight that has a per-tensor scale, on Unsloth's NVFP4 kernels (they carry that
     scale; the GGUF ones do not), or None when it has to become dense."""
@@ -6498,6 +6516,7 @@ def _native_nvfp4_linear(module, weight_scale, bias, dtype):
     new.forward = forward.__get__(new)
     new.dequantize_ = _dequantize_onthefly_.__get__(new)
     new._unsloth_onthefly_fp4 = True
+    new._unsloth_gguf_native_nvfp4 = True
     new._register_state_dict_hook(_dense_state_dict_hook)
     return new
 
@@ -6563,7 +6582,9 @@ def convert_gguf_packed_model(model, dtype = None):
                 )
                 continue
             is_head = module is output_embeddings or name.endswith("lm_head")
-            native = None if is_head else _native_nvfp4_linear(module, weight_scale, module.bias, dtype)
+            native = (
+                None if is_head else _native_nvfp4_linear(module, weight_scale, module.bias, dtype)
+            )
             if native is not None:
                 model.set_submodule(name, native)
                 module.weight = None  # the blocks go now, not when the whole model is converted
@@ -6683,7 +6704,6 @@ def convert_gguf_packed_model(model, dtype = None):
             pass
     if census.get("native_nvfp4"):
         from .onthefly_quant import _routed_linear_parts
-
         _routed_linear_parts()[1]()
     _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
@@ -6763,6 +6783,7 @@ def is_gguf_packed_model(model):
         or bool(_merge_densified_expert_params(model))
         or any(
             isinstance(module, UnslothGGUFLinear)
+            or _is_native_nvfp4(module)
             or any(getattr(p, "packed_format", None) == "gguf" for p in module._parameters.values())
             for module in model.modules()
         )
@@ -6784,6 +6805,12 @@ def densify_gguf_packed_model(model, dtype = None):
             if module.bias is not None:
                 dense.bias = module.bias
             model.set_submodule(name, dense)
+            count += 1
+            continue
+        if _is_native_nvfp4(module):
+            weight = _dense_native_nvfp4(module, dtype)
+            module.dequantize_()
+            module.weight = nn.Parameter(weight, requires_grad = False)
             count += 1
             continue
         for param_name, param in list(module._parameters.items()):
@@ -6851,6 +6878,7 @@ def _densify_packed_for_training(module):
         return 0
     has_packed = any(
         isinstance(sub, UnslothGGUFLinear)
+        or _is_native_nvfp4(sub)
         or any(getattr(p, "packed_format", None) == "gguf" for p in sub._parameters.values())
         for sub in module.modules()
     )
@@ -6864,6 +6892,10 @@ def _densify_packed_for_training(module):
                 _gguf_packed_head().densify_packed_output_head(sub)
             else:
                 _densify_in_place(sub, stash_packed = False)
+            count += 1
+            continue
+        if _is_native_nvfp4(sub):
+            sub.dequantize_()
             count += 1
             continue
         for param_name, param in list(sub._parameters.items()):
@@ -7155,7 +7187,9 @@ def _refuse_densify_offloaded(model):
         p
         for m in model.modules()
         for p in m._parameters.values()
-        if getattr(p, "packed_format", None) == "gguf" or isinstance(m, UnslothGGUFLinear)
+        if getattr(p, "packed_format", None) == "gguf"
+        or isinstance(m, UnslothGGUFLinear)
+        or _is_native_nvfp4(m)
     ]
     try:
         from unsloth_zoo.block_swap import _swapped_blocks_of
@@ -7222,6 +7256,10 @@ def _base_state_items_of(base, dtype, resident):
                 tensor = live
         if leaf == "weight_packed" and isinstance(owner, UnslothGGUFLinear):
             name, value = name[: -len("_packed")], owner.dequantize_weight(dtype)
+        elif owner is not None and _is_native_nvfp4(owner) and leaf != "bias":
+            if leaf != "weight_packed":
+                continue  # the scales are part of the decoded weight
+            name, value = name[: -len("_packed")], _dense_native_nvfp4(owner, dtype)
         elif leaf == "weight" and id(owner) in densified:
             # merge_adapter() densified this base in place: the merge adds the adapter itself, so write the base.
             value = _unmerged_packed_weight(owner, dtype)
@@ -7467,6 +7505,10 @@ def _write_gguf_dense_base(
         dtype = (
             next(
                 (m.compute_dtype for m in base.modules() if isinstance(m, UnslothGGUFLinear)),
+                None,
+            )
+            or next(
+                (m._unsloth_nvfp4_dtype for m in base.modules() if _is_native_nvfp4(m)),
                 None,
             )
             or next(
