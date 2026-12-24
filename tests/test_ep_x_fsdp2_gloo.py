@@ -78,6 +78,7 @@ if rank == 0:
     (out / f"{name}.json").write_text(json.dumps(dict(
         loss = [float(h["loss"]) for h in logs], norm = [float(h["grad_norm"]) for h in logs],
         kinds = {k: sorted(v) for k, v in kinds.items()}, shapes = seen, kept = ep_native.EP_KEPT_STATS,
+        optim = type(getattr(trainer.optimizer, "optimizer", trainer.optimizer)).__name__.lower(),
     )))
 """
 
@@ -274,7 +275,8 @@ def test_replica_groups(work):
 def test_optimizers_that_read_the_whole_weight(work, optim):
     """The experts are plain slices and the rest DTensors, in one optimizer."""
     reference = _run(work, f"one_{optim}", 1, accumulate = 2, optim = optim)
-    run = _run(work, f"both_{optim}", 2, "ep=2,fsdp=1", optim = optim, resume = "-")
+    run = _run(work, f"both_{optim}", 2, "ep=2,fsdp=1", optim = optim)
+    assert optim in reference["optim"] and optim in run["optim"], (reference["optim"], run["optim"])
     assert run["loss"] == pytest.approx(reference["loss"], abs = 2e-4)
     _same_adapter(work, f"one_{optim}", f"both_{optim}")
     resumed = _run(
