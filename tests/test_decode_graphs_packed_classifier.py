@@ -35,6 +35,8 @@ def rocm(monkeypatch):
     monkeypatch.setattr(G, "ENABLED", None)
     monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS", raising = False)
     monkeypatch.setattr(torch.version, "hip", "7.1.0", raising = False)
+    monkeypatch.setattr(G, "_rocm_16bit_ok", lambda: True)
+    monkeypatch.setattr(G, "_rocm_nf4_ok", lambda: True)
     return monkeypatch
 
 

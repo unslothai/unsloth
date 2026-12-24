@@ -108,8 +108,8 @@ def enabled():
 
 
 def _default_ok():
-    # RL default is NVIDIA CUDA and gfx1151 ROCm with skinny linear on (measured token-equal and
-    # faster); other HIP archs unverified (=1 still forces); XPU, MPS, CPU never use graphs.
+    # RL default is NVIDIA CUDA and the ROCm cards where a one-launch decode linear is on (measured
+    # token-equal and faster); others unverified (=1 still forces); XPU, MPS, CPU never use graphs.
     try:
         if not torch.cuda.is_available():
             return False
@@ -121,6 +121,18 @@ def _default_ok():
 
 
 def _rocm_default_ok():
+    return _rocm_16bit_ok() or _rocm_nf4_ok()
+
+
+def _rocm_nf4_ok():
+    try:
+        from ..kernels import nf4_lora_rows_hip
+    except Exception:
+        return False
+    return nf4_lora_rows_hip.on_every_card()
+
+
+def _rocm_16bit_ok():
     if os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") == "0":
         return False
     from ..kernels import rocm_skinny_linear
@@ -173,10 +185,10 @@ def _fma_gguf_experts(model):
 
 
 def default_covers(model):
-    """Whether graph decode chosen by the unset default was measured for this model. On ROCm (gfx1151) it was
-    measured with 16-bit projection weights only, the ones the skinny decode linear takes: a 4-bit / 8-bit /
-    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. On NVIDIA CUDA a packed GGUF MoE below
-    sm80 decodes eagerly too (_fma_gguf_experts)."""
+    """Whether graph decode chosen by the unset default was measured for this model. On ROCm that is a model whose
+    projections run as one launch each: 16-bit weights (rocm_skinny_linear), or NF4 weights with LoRA, where a few
+    layers may be 16-bit (nf4_lora_rows_hip). The rest decodes eagerly there unless UNSLOTH_DECODE_CUDA_GRAPHS=1.
+    On NVIDIA CUDA a packed GGUF MoE below sm80 decodes eagerly too (_fma_gguf_experts)."""
     if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
@@ -186,32 +198,40 @@ def default_covers(model):
     d = getattr(model, "__dict__", None)
     if d is None:
         return True
-    ok = d.get(_MEASURED_WEIGHTS)
-    if ok is None:
-        ok = d[_MEASURED_WEIGHTS] = _plain_16bit_projections(model)
-    return ok
+    kind = d.get(_MEASURED_WEIGHTS)
+    if kind is None:
+        kind = d[_MEASURED_WEIGHTS] = _projection_kind(model)
+    if kind == "nf4":
+        return _rocm_nf4_ok() and hasattr(next(_projections(model)), "base_layer")
+    return kind == "16bit" and _rocm_16bit_ok()
 
 
-def _plain_16bit_projections(model):
-    for name, module in model.named_modules():
-        if name.rsplit(".", 1)[-1] not in _PROJ_NAMES:
-            continue
-        base = module
+def _projections(model):
+    return (m for name, m in model.named_modules() if name.rsplit(".", 1)[-1] in _PROJ_NAMES)
+
+
+def _projection_kind(model):
+    """ "16bit": all projections hold plain 16-bit weights, "nf4": bitsandbytes NF4 ones too, "other": anything else."""
+    kind = "16bit"
+    for base in _projections(model):
         while hasattr(base, "base_layer"):
             base = base.base_layer
         # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
         if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
             getattr(type(base), "weight", None), property
         ):
-            return False
+            return "other"
         weight = getattr(base, "weight", None)
-        if (
+        state = getattr(weight, "quant_state", None)
+        if state is not None and getattr(state, "quant_type", None) == "nf4":
+            kind = "nf4"
+        elif (
             type(weight) not in (torch.Tensor, torch.nn.Parameter)
             or weight.dtype not in (torch.float16, torch.bfloat16)
-            or getattr(weight, "quant_state", None) is not None
+            or state is not None
         ):
-            return False
-    return True
+            return "other"
+    return kind
 
 
 class rl_generation:

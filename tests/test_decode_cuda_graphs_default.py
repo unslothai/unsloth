@@ -70,6 +70,7 @@ def test_rl_default_rocm_only_gfx1151_with_skinny_linear(runtime):
     from unsloth.kernels import rocm_skinny_linear as S
 
     runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
+    runtime.setattr(G, "_rocm_nf4_ok", lambda: False)  # 4-bit has its own rule
     runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
     runtime.setattr(torch.cuda, "is_available", lambda: True)
     runtime.setattr(torch.cuda, "current_device", lambda: 0)
@@ -107,6 +108,7 @@ def test_rl_default_rocm_needs_every_visible_gpu_measured(runtime):
     from unsloth.kernels import rocm_skinny_linear as S
 
     runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
+    runtime.setattr(G, "_rocm_nf4_ok", lambda: False)  # 4-bit has its own rule
     runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
     runtime.setattr(torch.cuda, "is_available", lambda: True)
     runtime.setattr(torch.cuda, "current_device", lambda: 0)
@@ -452,38 +454,72 @@ def test_short_calls_decode_eagerly_and_keep_the_kept_graph(runtime):
     assert _Stats(model)()["captures"] == before["captures"], (before, _Stats(model)())
 
 
-def test_rocm_default_skips_unmeasured_quantized_models(runtime):
-    """gfx1151 graph replay was measured with 16-bit projections only: under the unset default a quantized model
-    there decodes eagerly (UNSLOTH_DECODE_CUDA_GRAPHS=1 or ENABLED still force graphs); NVIDIA is unchanged."""
+def test_rocm_default_follows_the_one_launch_kernels(runtime):
+    """Under the unset default a ROCm model decodes with graphs where its projections run as one launch each: 16-bit
+    weights with the skinny linear, NF4 weights with LoRA with their own kernel; =1 or ENABLED force graphs, NVIDIA is
+    unchanged."""
 
     class Params4bit(torch.nn.Parameter):
         pass
 
-    def model(quantized):
+    def model(quantized, lora = True):
         m = torch.nn.Module()
-        m.config = type("C", (), {"model_type": "qwen3"})()
-        lora = torch.nn.Module()
-        lora.base_layer = torch.nn.Linear(8, 8, bias = False).to(torch.bfloat16)
+        base = torch.nn.Linear(8, 8, bias = False).to(torch.bfloat16)
         if quantized:
             w = Params4bit(torch.zeros(32, 1, dtype = torch.uint8), requires_grad = False)
-            w.quant_state = object()
-            lora.base_layer.weight = w
+            w.quant_state = type("Q", (), {"quant_type": quantized})()
+            base.weight = w
+        if lora:
+            wrapper = torch.nn.Module()
+            wrapper.base_layer = base
+            base = wrapper
         m.layers = torch.nn.ModuleList([torch.nn.Module()])
-        m.layers[0].q_proj = lora
+        m.layers[0].q_proj = base
         m.layers[0].o_proj = torch.nn.Linear(8, 8, bias = False).to(torch.float16)
         return m
 
     runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
-    assert G.default_covers(model(False)) is True
-    assert G.default_covers(model(True)) is False
+    for skinny, nf4 in ((True, True), (True, False), (False, True), (False, False)):
+        runtime.setattr(G, "_rocm_16bit_ok", lambda on = skinny: on)
+        runtime.setattr(G, "_rocm_nf4_ok", lambda on = nf4: on)
+        assert G._rocm_default_ok() is (skinny or nf4)
+        assert G.default_covers(model(None)) is skinny
+        assert G.default_covers(model("nf4")) is nf4
+        assert G.default_covers(model("nf4", lora = False)) is False
+        assert G.default_covers(model("fp4")) is False
     runtime.setenv(ENV, "1")
-    assert G.default_covers(model(True)) is True
+    assert G.default_covers(model("fp4")) is True
     runtime.delenv(ENV)
     runtime.setattr(G, "ENABLED", True)
-    assert G.default_covers(model(True)) is True
+    assert G.default_covers(model("fp4")) is True
     runtime.setattr(G, "ENABLED", None)
     runtime.setattr(torch.version, "hip", None, raising = False)
-    assert G.default_covers(model(True)) is True
+    assert G.default_covers(model("fp4")) is True
+
+
+def test_nf4_default_needs_the_kernel_on_every_card(runtime):
+    from unsloth.kernels import nf4_lora_rows_hip as L
+
+    runtime.setattr(L, "_ENV", "1")
+    runtime.setattr(L, "_FAILED", [])
+    runtime.setattr(L, "is_rocm_torch", lambda torch: True)
+    for archs, want in (
+        (("gfx1151",), True),
+        (("gfx1201", "gfx1151"), True),
+        (("gfx1201", "gfx1030"), False),
+        ((), False),
+    ):
+        runtime.setattr(torch.cuda, "device_count", lambda n = len(archs): n)
+        runtime.setattr(L.H, "arch", lambda i, a = archs: a[i])
+        assert G._rocm_nf4_ok() is want, archs
+    runtime.setattr(torch.cuda, "device_count", lambda: 1)
+    runtime.setattr(L.H, "arch", lambda i: "gfx1201")
+    assert G._rocm_nf4_ok() is True
+    runtime.setattr(L, "_FAILED", ["no compiler"])
+    assert G._rocm_nf4_ok() is False
+    runtime.setattr(L, "_FAILED", [])
+    runtime.setattr(L, "_ENV", "0")
+    assert G._rocm_nf4_ok() is False
 
 
 def test_generate_applies_the_rocm_default_coverage_before_planning():

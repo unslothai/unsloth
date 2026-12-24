@@ -194,6 +194,12 @@ def _takes(index):
     return H.arch(index).startswith(_FAMILIES if _ENV == "all" else _MEASURED)
 
 
+def on_every_card():
+    """Whether every visible card runs the kernel: generation may use any of them."""
+    count = 0 if _FAILED or _ENV == "0" or not is_rocm_torch(torch) else torch.cuda.device_count()
+    return count > 0 and all(_takes(index) for index in range(count))
+
+
 def _on_this_card(device):
     return device.type == "cuda" and _takes(device.index)
 
