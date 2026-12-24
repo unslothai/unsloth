@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 from core.inference import external_provider as ep_mod
-from core.inference import passthrough_healing
+from core.inference import passthrough_healing, task_list
 from core.inference.external_provider import ExternalProviderClient
 from core.inference.external_tool_transport import OAICompatTransport
 from core.inference import studio_tool_loop as loop_mod
@@ -1656,12 +1656,17 @@ def test_a_finished_reply_with_a_promise_is_not_answered_again(executed, reply):
     assert len(transport.requests) == 1
 
 
+def _todos(*statuses):
+    return {"todos": [{"step": "fix", "status": status} for status in statuses]}
+
+
 @pytest.mark.parametrize(
     "reply, tool, result, requests",
     [
         ("Fixed the loop in app.py, all tests pass.", "edit_file", "Edited notes.md", 2),
-        ("The job is done.", "update_todos", "Task list updated: 1 of 1 done.", 2),
+        ("The job is done.", "update_todos", task_list.execute(_todos("completed")), 2),
         # Still unfinished, so the thought-only turn is asked for its answer.
+        ("a.py is fixed.", "update_todos", task_list.execute(_todos("completed", "pending")), 3),
         ("", "edit_file", "Edited notes.md", 3),
         ("I'll fix the loop now.", "edit_file", "Edited app.py", 3),
         ("Fixing the loop in app.py now.", "edit_file", "Edited app.py", 3),

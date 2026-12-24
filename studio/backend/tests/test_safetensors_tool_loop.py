@@ -3412,6 +3412,7 @@ class TestGGUFSafetensorsHealingParity:
             "The file is written. Next time I'll run the tools first.",
             "Understood. I'll keep the answers short in future replies.",
             "Fixed. Now I have both files in sync.",
+            "Now I have the search results. The capital of Japan is Tokyo.",
         ):
             assert not shared_fn(promise), f"nudged a finished reply: {promise!r}"
 
@@ -3426,6 +3427,15 @@ class TestGGUFSafetensorsHealingParity:
             'I\'ll search for "Next Time I Fall" lyrics.',
             "Now I have to call web_search",
             "Now I have the results, so I'll check the second page.",
+            "Now I have enough information to write the report.",
+            "Now I have all the details.",
+            "Now I have the search results.",
+            "Now I have everything I need to answer.",
+            "I'll save that to memory so I can use it in future chats.",
+            "I'll save this preference so it applies from now on.",
+            "From now on I'll use tabs, saving that to memory.",
+            "I'll update the config to use tabs going forward.",
+            "I'll look up the next time the ISS passes over London.",
         ):
             assert shared_fn(plan), f"missed the plan in {plan!r}"
 

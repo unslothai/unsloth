@@ -79,6 +79,7 @@
       "_KIMI_ID_RE",
       "_KIMI_SECTION_BEGIN",
       "_KIMI_SECTION_END",
+      "_LATER",
       "_LEADING_JSON_FENCE_RE",
       "_LENGTH_PROGRESS_TAIL_CHARS",
       "_LFM_CALL_END",

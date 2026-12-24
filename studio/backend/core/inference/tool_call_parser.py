@@ -185,7 +185,10 @@ INTENT_SIGNAL = re.compile(
     r"|"
     r"\bhere['\u2019]?s (?:my |the |a )?(?:plan|approach)"
     r"|"
-    r"\b(?:now i|next i)\b(?!\s+have\b(?!\s+to\b))"
+    # "Now I have both files in sync." is a result; "Now I have the search results." as the last words is not.
+    r"\b(?:now i|next i)\b(?!\s+have\b(?!\s+to\b)(?!\s+(?:enough|sufficient|everything|what|all\s+the"
+    r"|a\s+(?:clear|good|full|complete|better)|the\s+(?:\w+\s+)?(?:results?|info(?:rmation)?|data|details|contents?|context|output))"
+    r"\b[^.!?\n]*[.!:…\s]*\Z))"
     r")"
 )
 # Matches the GGUF default of 3 re-prompts; the safetensors and MLX loops inherit this cap from here.
@@ -247,12 +250,21 @@ def _mask_quote(match: re.Match) -> str:
 
 
 # A promise about later replies ("I'll remember that", "from now on I'll ...") is not work left in this one.
+# "I'll save that for future chats" is, so after the promise's verb only habits ("keep", "be", ...) count.
+_LATER = (
+    r"\b(?:from\s+now\s+on|going\s+forward|(?<!the\s)next\s+time"
+    r"|in\s+(?:all\s+|any\s+)?future\s+(?:repl(?:y|ies)|answers?|messages?|sessions?|chats?|turns?))\b"
+)
 _STANDING_PROMISE = re.compile(
     r"(?i)\b(?:i['’]ll|i\s+will)\s+(?:(?:also|always|definitely)\s+)?"
     r"(?:remember\b(?!\s+to\b)|(?:keep|bear)\s+(?:that|this|it|them|these|those)\s+in\s+mind\b)"
     r"(?![^.!?\n]*\b(?:and|then|by|let me|now)\b(?!\s+on\b))"
-    r"|(?<![^.!?\n])(?![^.!?\n]*\b(?:let me|now)\b(?!\s+on\b))[^.!?\n\"`“]*\b(?:from\s+now\s+on|going\s+forward|next\s+time"
-    r"|in\s+(?:all\s+|any\s+)?future\s+(?:repl(?:y|ies)|answers?|messages?|sessions?|chats?|turns?))\b[^.!?\n]*"
+    r"|(?<![^.!?\n])(?![^.!?\n]*\b(?:let me|now|sav(?:e|ing)|stor(?:e|ing)|memory)\b(?!\s+on\b))"
+    r"(?:(?!\bi(?:['’]ll|\s+will|['’]m|\s+am)\b)[^.!?\n\"`“])*"
+    r"(?:\bi(?:['’]ll|\s+will)\s+(?:(?:also|always|definitely)\s+)?"
+    r"(?:keep(?!\s+an?\b)|be|avoid|stick|follow|do|answer|reply|respond)\b[^.!?\n\"`“]*)?"
+    + _LATER
+    + r"[^.!?\n]*"
 )
 
 
@@ -303,7 +315,10 @@ def answered_before_tools(conversation, reply: str | None = None) -> bool:
     index = len(conversation)
     while index and conversation[index - 1].get("role") == "tool":
         index -= 1
-        if str(conversation[index].get("content") or "").startswith(TOOL_ERROR_PREFIXES):
+        result = str(conversation[index].get("content") or "").lstrip()
+        if result.startswith(TOOL_ERROR_PREFIXES):
+            return False
+        if result.startswith("Task list updated:") and "All steps are done." not in result:
             return False
     if index in (0, len(conversation)):
         return False
