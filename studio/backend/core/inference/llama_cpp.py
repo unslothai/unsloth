@@ -538,8 +538,19 @@ def _fit_with_instruction_pins(
             window, kwargs.get("max_tokens"), percent
         )
         fitted, truncation = _fit_pinned(messages, anchor_ids, limited)
-        if not truncation or truncation.get("fits") or kwargs.get("replay_only"):
+        if not truncation or truncation.get("fits"):
             return fitted, truncation
+        if kwargs.get("replay_only"):
+            from core.inference.context_window import truncate_oldest_messages
+
+            # Generation refits only when even the deepest cut is over budget.
+            shortest, _ = truncate_oldest_messages(
+                messages, 0.0, protected_message_ids = set(anchor_ids or ())
+            )
+            if kwargs["count_tokens"](shortest) <= prompt_budget(
+                limited["context_length"], limited["max_tokens"]
+            ):
+                return fitted, truncation
     fitted, truncation = _fit_pinned(messages, anchor_ids, kwargs)
     if (
         continue_final_message
@@ -67535,6 +67546,12 @@ class LlamaCppBackend:
         if context_overflow == "truncate_oldest" and self._effective_context_length:
             try:
                 _before_fit = openai_messages
+
+                def _count_fitted(fitted):
+                    return self._count_prompt(
+                        fitted, None, _reasoning_kw, continue_final_message, cancel_event
+                    )
+
                 # Same value for boundary read and fit, so they agree on epochs.
                 _can_reset = _can_reset_epoch(
                     thread_id,
@@ -67557,17 +67574,7 @@ class LlamaCppBackend:
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
                     max_tokens = payload["max_tokens"],
-                    count_tokens = lambda fitted: self.count_chat_tokens(
-                        neutralize_control_markup_in_messages(
-                            self._countable_messages(fitted), None, self.markup_profile
-                        ),
-                        None,
-                        None,
-                        strict = True,
-                        chat_template_kwargs = _reasoning_kw,
-                        continue_final_message = continue_final_message,
-                        should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
-                    ),
+                    count_tokens = _count_fitted,
                     estimate_message = self._estimate_countable_message,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _sticky,
@@ -67602,18 +67609,7 @@ class LlamaCppBackend:
                             payload["max_tokens"],
                             truncation.get("prompt_tokens_after") or 0,
                         ),
-                        count_tokens = lambda fitted: self.count_chat_tokens(
-                            neutralize_control_markup_in_messages(
-                                self._countable_messages(fitted),
-                                None,
-                                self.markup_profile,
-                            ),
-                            None,
-                            None,
-                            strict = True,
-                            chat_template_kwargs = _reasoning_kw,
-                            continue_final_message = continue_final_message,
-                        ),
+                        count_tokens = _count_fitted,
                         cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                         background = True,
                     )
@@ -68080,14 +68076,8 @@ class LlamaCppBackend:
                 self._effective_context_length, prompt_tokens, max_tokens, requested
             )
         try:
-            prompt = self.count_chat_tokens(
-                self._countable_messages(messages),
-                None,
-                tools,
-                strict = True,
-                chat_template_kwargs = chat_template_kwargs,
-                continue_final_message = continue_final_message,
-                should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
+            prompt = self._count_prompt(
+                messages, tools, chat_template_kwargs, continue_final_message, cancel_event
             )
         except Exception:
             try:
@@ -68806,17 +68796,8 @@ class LlamaCppBackend:
                     max_tokens = max(
                         int(max_tokens or 0), _reply_floor(self._effective_context_length)
                     ),
-                    count_tokens = lambda fitted: self.count_chat_tokens(
-                        neutralize_control_markup_in_messages(
-                            self._countable_messages(fitted),
-                            _markup_cache,
-                            self.markup_profile,
-                        ),
-                        None,
-                        tools,
-                        strict = True,
-                        chat_template_kwargs = reasoning_kw,
-                        continue_final_message = continue_flag,
+                    count_tokens = lambda fitted: self._count_prompt(
+                        fitted, tools, reasoning_kw, continue_flag
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = (_rolling_anchor_ids | protect) if protect else _rolling_anchor_ids,
@@ -68845,19 +68826,7 @@ class LlamaCppBackend:
             if not self._effective_context_length:
                 return True
             try:
-                _tokens = self.count_chat_tokens(
-                    neutralize_control_markup_in_messages(
-                        self._countable_messages(candidate),
-                        _markup_cache,
-                        self.markup_profile,
-                    ),
-                    None,
-                    tools,
-                    strict = True,
-                    chat_template_kwargs = reasoning_kw,
-                    # continue_final_message renders differently; price the request actually sent.
-                    continue_final_message = continue_flag,
-                )
+                _tokens = self._count_prompt(candidate, tools, reasoning_kw, continue_flag)
             except Exception:
                 logger.debug("in-loop continuation: prompt count failed", exc_info = True)
                 return True
@@ -68934,22 +68903,33 @@ class LlamaCppBackend:
             )
 
         def _fit_count_tokens(fitted, safe_tools, reasoning_kw):
-            from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
-            return self.count_chat_tokens(
-                neutralize_control_markup_in_messages(
-                    self._countable_messages(fitted),
-                    _markup_cache,
-                    self.markup_profile,
-                ),
-                None,
+            return self._count_prompt(
+                fitted,
                 safe_tools,
-                strict = True,
-                chat_template_kwargs = reasoning_kw,
-                continue_final_message = bool(
-                    continue_final_message and trailing_assistant_resume_kind(fitted) is not None
-                ),
-                should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
+                reasoning_kw,
+                bool(continue_final_message and trailing_assistant_resume_kind(fitted) is not None),
+                cancel_event,
             )
+
+        def _unapplied_boundary(can_reset) -> dict:
+            """Fit arguments replaying the saved boundary, which applies once, to the first fit that succeeds."""
+            if _sticky_boundary_applied:
+                return {}
+            recap = {}
+            dropped, is_checkpoint, manual = _sticky_compaction_details(
+                thread_id,
+                _request_branch,
+                context_policy = context_policy,
+                can_reset = can_reset,
+                recap = recap,
+                compaction_headroom_ratio = compaction_headroom_ratio,
+            )
+            return {
+                "sticky_dropped": dropped,
+                "sticky_is_checkpoint": is_checkpoint,
+                "sticky_manual": manual,
+                **recap,
+            }
 
         def _prefetch_fit_count(round_conversation, round_limit):
             if (
@@ -69056,22 +69036,9 @@ class LlamaCppBackend:
                         _backend_supports_tools(self),
                         tools_withheld = _memory_tool_withheld(thread_id, tools),
                     )
-                    # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
                     _archive_health = {}
-                    _recap = {}
-                    _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
-                        (0, True, False)
-                        if _sticky_boundary_applied
-                        else _sticky_compaction_details(
-                            thread_id,
-                            _request_branch,
-                            context_policy = context_policy,
-                            can_reset = _iteration_can_reset,
-                            recap = _recap,
-                            compaction_headroom_ratio = compaction_headroom_ratio,
-                        )
-                    )
+                    _boundary = _unapplied_boundary(_iteration_can_reset)
                     # Join before the fit: it cuts oversized attachments in place.
                     if _fit_count_prefetch is not None:
                         _fit_count_prefetch.join()
@@ -69094,10 +69061,7 @@ class LlamaCppBackend:
                         can_reset = _iteration_can_reset,
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
                         reserve_tokens = _conversation_recall_reserve(thread_id),
-                        sticky_dropped = _iteration_sticky,
-                        sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
-                        sticky_manual = _iteration_sticky_manual,
-                        **_recap,
+                        **_boundary,
                         force_reset = _iteration_force_reset,
                         recovering_thought = recovering_thought,
                         archive_health = _archive_health,
@@ -69254,16 +69218,8 @@ class LlamaCppBackend:
                                 if _recall_released
                                 else float("inf"),
                             ),
-                            count_tokens = lambda fitted: self.count_chat_tokens(
-                                neutralize_control_markup_in_messages(
-                                    self._countable_messages(fitted),
-                                    _markup_cache,
-                                    self.markup_profile,
-                                ),
-                                None,
-                                safe_tools,
-                                strict = True,
-                                chat_template_kwargs = _reasoning_kw,
+                            count_tokens = lambda fitted: _fit_count_tokens(
+                                fitted, safe_tools, _reasoning_kw
                             ),
                             cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                             background = True,
@@ -69401,7 +69357,7 @@ class LlamaCppBackend:
             _respawn_truncations: list[dict] = []
 
             def _refit_iteration_after_respawn() -> None:
-                nonlocal conversation, _loop_cut, _full_reply
+                nonlocal conversation, _loop_cut, _full_reply, _sticky_boundary_applied
                 _before_respawn_fit = conversation
                 if (
                     _preflight_context_length is None
@@ -69415,27 +69371,19 @@ class LlamaCppBackend:
                 if max_tokens is None:
                     payload["max_tokens"] = self._effective_context_length
                 try:
+                    _can_reset = _can_reset_epoch(
+                        thread_id,
+                        _backend_supports_tools(self),
+                        tools_withheld = _memory_tool_withheld(thread_id, tools),
+                    )
                     conversation, truncation = _fit_with_instruction_pins(
                         conversation,
                         continue_final_message = continue_final_message,
                         on_compacting = _compaction_reporter(perf_callback),
                         context_length = self._effective_context_length,
                         max_tokens = _iteration_max_tokens,
-                        count_tokens = lambda fitted: self.count_chat_tokens(
-                            neutralize_control_markup_in_messages(
-                                self._countable_messages(fitted),
-                                _markup_cache,
-                                self.markup_profile,
-                            ),
-                            None,
-                            safe_tools,
-                            strict = True,
-                            chat_template_kwargs = _reasoning_kw,
-                            continue_final_message = bool(
-                                continue_final_message
-                                and trailing_assistant_resume_kind(fitted) is not None
-                            ),
-                            should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
+                        count_tokens = lambda fitted: _fit_count_tokens(
+                            fitted, safe_tools, _reasoning_kw
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
@@ -69444,11 +69392,10 @@ class LlamaCppBackend:
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
-                        can_reset = _can_reset_epoch(
-                            thread_id,
-                            _backend_supports_tools(self),
-                            tools_withheld = _memory_tool_withheld(thread_id, tools),
-                        ),
+                        can_reset = _can_reset,
+                        **_unapplied_boundary(_can_reset),
+                        force_reset = compact_context and not _sticky_boundary_applied,
+                        recovering_thought = recovering_thought,
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
                         **_compaction_fit_kwargs(
                             context_policy, compaction_headroom_ratio, compaction_percent
@@ -69462,6 +69409,7 @@ class LlamaCppBackend:
                     ):
                         conversation = _before_respawn_fit
                         raise _RespawnNeedsFinalPass
+                    _sticky_boundary_applied = True
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
                     _release_recalled(conversation, truncation)
                     # Record here: the reopened stream raises before forwarding sees the refusal.
@@ -69569,17 +69517,7 @@ class LlamaCppBackend:
                         > 0.7 * _receipts_past
                     ):
                         try:
-                            _prompt_now = self.count_chat_tokens(
-                                neutralize_control_markup_in_messages(
-                                    self._countable_messages(conversation),
-                                    _markup_cache,
-                                    self.markup_profile,
-                                ),
-                                None,
-                                safe_tools,
-                                strict = True,
-                                chat_template_kwargs = _reasoning_kw,
-                            )
+                            _prompt_now = _fit_count_tokens(conversation, safe_tools, _reasoning_kw)
                         except Exception:
                             logger.debug("reply-room fit: prompt count failed", exc_info = True)
                             _prompt_now = None
@@ -71499,18 +71437,8 @@ class LlamaCppBackend:
                             _compacted_calls = 0
                             for _attempt in range(2):
                                 try:
-                                    _turn_tokens = self.count_chat_tokens(
-                                        neutralize_control_markup_in_messages(
-                                            self._countable_messages(
-                                                [*conversation, _probe_message]
-                                            ),
-                                            _markup_cache,
-                                            self.markup_profile,
-                                        ),
-                                        None,
-                                        safe_tools,
-                                        strict = True,
-                                        chat_template_kwargs = _reasoning_kw,
+                                    _turn_tokens = self._count_prompt(
+                                        [*conversation, _probe_message], safe_tools, _reasoning_kw
                                     )
                                 except Exception:
                                     # Count failed: run it and let llama-server decide.
@@ -71582,16 +71510,8 @@ class LlamaCppBackend:
                                         decision.tool_call_id,
                                     )
                                     try:
-                                        _after_tokens = self.count_chat_tokens(
-                                            neutralize_control_markup_in_messages(
-                                                self._countable_messages(_as_if_run),
-                                                _markup_cache,
-                                                self.markup_profile,
-                                            ),
-                                            None,
-                                            safe_tools,
-                                            strict = True,
-                                            chat_template_kwargs = _reasoning_kw,
+                                        _after_tokens = self._count_prompt(
+                                            _as_if_run, safe_tools, _reasoning_kw
                                         )
                                     except Exception:
                                         _after_tokens = None
@@ -71755,16 +71675,8 @@ class LlamaCppBackend:
                             if decision.tool_call_id:
                                 _size_probe["tool_call_id"] = decision.tool_call_id
                             try:
-                                _exact_prompt_tokens = self.count_chat_tokens(
-                                    neutralize_control_markup_in_messages(
-                                        self._countable_messages([*conversation, _size_probe]),
-                                        _markup_cache,
-                                        self.markup_profile,
-                                    ),
-                                    None,
-                                    safe_tools,
-                                    strict = True,
-                                    chat_template_kwargs = _reasoning_kw,
+                                _exact_prompt_tokens = self._count_prompt(
+                                    [*conversation, _size_probe], safe_tools, _reasoning_kw
                                 )
                             except Exception:
                                 logger.debug(
@@ -72504,6 +72416,12 @@ class LlamaCppBackend:
         )
         _final_preflight_context_length = None
         _final_preflight_succeeded = False
+
+        def _count_final(fitted):
+            return self._count_prompt(
+                fitted, _final_tools, _reasoning_kw, cancel_event = cancel_event
+            )
+
         if context_overflow == "truncate_oldest" and self._effective_context_length:
             _final_preflight_context_length = self._effective_context_length
             try:
@@ -72511,33 +72429,11 @@ class LlamaCppBackend:
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
-                _recap = {}
-                _final_sticky, _final_sticky_is_checkpoint, _ = (
-                    (0, True, False)
-                    if _sticky_boundary_applied
-                    else _sticky_compaction_details(
-                        thread_id,
-                        _request_branch,
-                        context_policy = context_policy,
-                        can_reset = _final_can_reset,
-                        recap = _recap,
-                        compaction_headroom_ratio = compaction_headroom_ratio,
-                    )
-                )
                 final_fit = dict(
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
                     max_tokens = _final_max_tokens,
-                    count_tokens = lambda fitted: self.count_chat_tokens(
-                        neutralize_control_markup_in_messages(
-                            self._countable_messages(fitted), None, self.markup_profile
-                        ),
-                        None,
-                        _final_tools,
-                        strict = True,
-                        chat_template_kwargs = _reasoning_kw,
-                        should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
-                    ),
+                    count_tokens = _count_final,
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
                     recalled_message_ids = _epoch_recall_ids,
@@ -72547,9 +72443,7 @@ class LlamaCppBackend:
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
                     can_reset = _final_can_reset,
                     reserve_tokens = _conversation_recall_reserve(thread_id),
-                    sticky_dropped = _final_sticky,
-                    **_recap,
-                    sticky_is_checkpoint = _final_sticky_is_checkpoint,
+                    **_unapplied_boundary(_final_can_reset),
                     **_compaction_fit_kwargs(
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
@@ -72584,17 +72478,7 @@ class LlamaCppBackend:
                             max_tokens,
                             truncation.get("prompt_tokens_after") or 0,
                         ),
-                        count_tokens = lambda fitted: self.count_chat_tokens(
-                            neutralize_control_markup_in_messages(
-                                self._countable_messages(fitted),
-                                None,
-                                self.markup_profile,
-                            ),
-                            None,
-                            _final_tools,
-                            strict = True,
-                            chat_template_kwargs = _reasoning_kw,
-                        ),
+                        count_tokens = _count_final,
                         cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                         background = True,
                     )
@@ -72695,7 +72579,7 @@ class LlamaCppBackend:
                 _refit_tail_merged = True
 
         def _refit_final_after_respawn() -> None:
-            nonlocal conversation, _final_tools
+            nonlocal conversation, _final_tools, _sticky_boundary_applied
             _before_respawn_fit = conversation
             if (
                 _final_preflight_context_length is None
@@ -72709,20 +72593,16 @@ class LlamaCppBackend:
             if max_tokens is None:
                 stream_payload["max_tokens"] = self._effective_context_length
             try:
+                _can_reset = _can_reset_epoch(
+                    thread_id,
+                    _backend_supports_tools(self),
+                    tools_withheld = True,
+                )
                 retry_fit = dict(
                     on_compacting = _compaction_reporter(perf_callback),
                     context_length = self._effective_context_length,
                     max_tokens = max_tokens,
-                    count_tokens = lambda fitted: self.count_chat_tokens(
-                        neutralize_control_markup_in_messages(
-                            self._countable_messages(fitted), None, self.markup_profile
-                        ),
-                        None,
-                        _final_tools,
-                        strict = True,
-                        chat_template_kwargs = _reasoning_kw,
-                        should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
-                    ),
+                    count_tokens = _count_final,
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
                     recalled_message_ids = _epoch_recall_ids,
@@ -72730,12 +72610,8 @@ class LlamaCppBackend:
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
-                    can_reset = _can_reset_epoch(
-                        thread_id,
-                        _backend_supports_tools(self),
-                        # The final pass again, so again tool_choice is "none".
-                        tools_withheld = True,
-                    ),
+                    can_reset = _can_reset,
+                    **_unapplied_boundary(_can_reset),
                     **_compaction_fit_kwargs(
                         context_policy, compaction_headroom_ratio, compaction_percent
                     ),
@@ -72748,6 +72624,7 @@ class LlamaCppBackend:
                     conversation, truncation = _fit_with_instruction_pins(
                         _before_respawn_fit, **retry_fit
                     )
+                _sticky_boundary_applied = True
                 if truncation:
                     truncation.update(
                         _archive_and_recall(
@@ -72873,17 +72750,13 @@ class LlamaCppBackend:
             if not self._effective_context_length:
                 return True
             try:
-                _tokens = self.count_chat_tokens(
-                    self._countable_messages(candidate_messages),
-                    None,
+                _tokens = self._count_prompt(
+                    candidate_messages,
                     _final_tools,
-                    strict = True,
-                    chat_template_kwargs = (
-                        stream_payload.get("chat_template_kwargs")
-                        if reasoning_kw is _UNSET
-                        else reasoning_kw
-                    ),
-                    continue_final_message = continue_flag,
+                    stream_payload.get("chat_template_kwargs")
+                    if reasoning_kw is _UNSET
+                    else reasoning_kw,
+                    continue_flag,
                 )
             except Exception:
                 logger.debug("final continuation: prompt count failed", exc_info = True)
@@ -73440,6 +73313,25 @@ class LlamaCppBackend:
                 raise
 
     # ── Prompt token counting ──────────────────────────────────
+
+    def _count_prompt(
+        self,
+        messages,
+        tools,
+        reasoning_kw,
+        continue_final_message = False,
+        cancel_event = None,
+    ) -> int:
+        """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
+        return self.count_chat_tokens(
+            self._countable_messages(messages),
+            None,
+            tools,
+            strict = True,
+            chat_template_kwargs = reasoning_kw,
+            continue_final_message = continue_final_message,
+            should_abort = lambda: bool(cancel_event and cancel_event.is_set()),
+        )
 
     def count_chat_tokens(
         self,
