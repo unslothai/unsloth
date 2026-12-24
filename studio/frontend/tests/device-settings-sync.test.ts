@@ -257,7 +257,7 @@ test("plus menu items hidden here stay hidden after a reload, here and in a new 
       const { pins } = usePlusMenuPrefsStore.getState();
       assert.equal(pins.mcp, false, `record ${JSON.stringify(record)}, new browser ${newBrowser}`);
       assert.equal(pins.exportChat, false);
-      assert.equal(pins.skills, true);
+      assert.equal(pins.memory, true);
     }
   }
 });

@@ -32,6 +32,10 @@ NAMES = (
     "checkpoint_skip_pending",
     "_retry_step_on_oom",
     "_give_back_after_oom",
+    "_rows_alone_after_oom",
+    "_checkpoint_calls_start_over",
+    "_step_draws_random",
+    "_before_oom_retry",
     "_drop_partial_grads",
     "_oom_retry_covers",
     "_step_runs_once",
@@ -87,6 +91,7 @@ def _load():
         "logger": logging.getLogger("test_gc_skip_auto"),
         "find_decoder_layers": lambda m: list(_base(m).model.layers),
         "_vllm_engine_loaded": _vllm_engine_loaded(),
+        "is_rocm_torch": lambda torch_mod: "rocm" in str(torch.version.__version__),
     }
     found = set()
     for n in ast.parse(src).body:
@@ -676,6 +681,99 @@ def test_auto_does_not_fill_a_card_that_never_reports_out_of_memory(monkeypatch,
         monkeypatch.setattr(sys, "platform", "win32")
     _, planner = _hybrid_planned(monkeypatch, ns, 7, 20, [0], 2, any_host = False)
     assert planner.sizing["full"] is None and len(planner.kept) == 5
+    monkeypatch.undo()
+
+
+def _gpu(
+    monkeypatch,
+    total,
+    hip = None,
+    carveout = None,
+    system = "linux",
+    version = "2.10.0",
+    **props,
+):
+    """A faked torch.cuda device 0 for the real _shares_host_memory and unsloth_zoo.integrated_device."""
+    import platform, sys
+    from unsloth_zoo import integrated_device
+
+    release = "6.6.87.2-microsoft-standard-WSL2" if system == "wsl" else "6.14.0-1015-nvidia"
+    monkeypatch.setattr(sys, "platform", "win32" if system == "win32" else "linux")
+    monkeypatch.setattr(platform, "release", lambda: release)
+    monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    monkeypatch.setattr(torch.version, "__version__", version)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    for name in ("_amdgpu_sysfs_vram_total", "_windows_hidden_memory"):
+        monkeypatch.setattr(integrated_device, name, lambda *a, **k: carveout)
+    found = type("Props", (), {"total_memory": total, **props})()
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: found)
+
+
+GIB = 1 << 30
+SPARK = {"name": "NVIDIA GB10", "is_integrated": 1}
+APU = {"gcnArchName": "gfx1151", "is_integrated": 1}
+
+
+@pytest.mark.parametrize(
+    "gpu, shared",
+    [
+        (dict(SPARK), True),
+        (dict(name = "NVIDIA Jetson AGX Orin"), True),  # a wheel without the flag
+        # Half the RAM is the GPU's own there, and host programs do not lower CUDA's free memory.
+        (dict(SPARK, name = "NVIDIA RTX Spark N1X", system = "win32", carveout = 64 * GIB), False),
+        (dict(SPARK, name = "NVIDIA RTX Spark N1X", system = "wsl"), False),
+        (dict(name = "NVIDIA GeForce RTX 5090", is_integrated = 0), False),
+        (dict(name = "NVIDIA H100 80GB HBM3", is_integrated = 0), False),
+        (dict(APU, hip = "7.2", carveout = 2 * GIB), True),
+        (dict(APU, hip = "7.2", carveout = 2 * GIB, system = "win32"), True),
+        (dict(APU, hip = "7.2", carveout = 96 * GIB), False),
+        (dict(APU, hip = "7.2"), False),
+        (dict(APU, version = "2.9.1+rocm7.10.0"), False),
+        (dict(gcnArchName = "gfx1201", is_integrated = 0, hip = "7.2"), False),
+    ],
+)
+def test_shares_host_memory_on_each_kind_of_gpu(monkeypatch, gpu, shared):
+    ns, _ = _load()
+    _gpu(monkeypatch, 120 * GIB, **gpu)
+    assert ns["_shares_host_memory"](torch.device("cuda", 0)) is shared
+    assert ns["_shares_host_memory"](torch.device("cuda")) is shared
+    assert ns["_shares_host_memory"](torch.device("cpu")) is False
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("spark, kept", [(True, 5), (False, 6)])
+def test_auto_leaves_room_on_a_dgx_spark_and_still_fills_a_discrete_card(monkeypatch, spark, kept):
+    ns, _ = _load()
+    real, cuda = ns["_shares_host_memory"], torch.device("cuda", 0)
+    ns["_shares_host_memory"] = lambda device: real(cuda)  # the fake model's tensors are on the CPU
+    memory = _fake_cuda(monkeypatch, ns, usable = 7 * GIB)
+    _fake_card(monkeypatch, 20 * GIB, [0])
+    _gpu(monkeypatch, 20 * GIB, **dict(SPARK, is_integrated = int(spark)))
+    model = _FakeModel([0], memory)
+    costs = (1, 8, 8, 8) * 2
+    model.model.layers = torch.nn.ModuleList(
+        _HybridLayer(c * GIB // 8, memory, c, "block_type") for c in costs
+    )
+    for layer, c in zip(model.model.layers, costs):
+        layer.block_type = f"kind_{c}"
+        layer.adapter = torch.nn.Parameter(torch.zeros(1))
+    ns["skip_checkpointing"](model, "auto")
+    planner, hidden = model._unsloth_auto_skip, torch.zeros(1, 16, 4)
+    planner.retries = 2
+    model(hidden)
+    for layer in model.model.layers:
+        layer(hidden)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: memory["allocated"])
+    model(hidden)
+    assert len(planner.kept) == kept and planner.shared_host is spark
+    # A dataset, a browser or the page cache taking 2 GiB of RAM is not another program on the GPU.
+    foreign = [2 * GIB]
+    ns["_foreign_cuda_bytes"] = lambda device: foreign[0]
+    optimizer = torch.optim.SGD([model.model.layers[0].adapter], lr = 0.0)
+    _backward(model)
+    optimizer.step()
+    model(hidden)
+    assert (len(planner.kept) > 0) is spark and (planner.sizing is not None) is spark
     monkeypatch.undo()
 
 

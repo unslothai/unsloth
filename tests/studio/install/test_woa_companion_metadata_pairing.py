@@ -221,8 +221,8 @@ class TestTheRecordedIndexPairsTheNewestTorch:
     def test_unreadable_metadata_falls_back_to_the_offset_rule(self, tmp_path):
         out = _native({NV_GA: "stable"}, _stable_wheels(tmp_path), fail = True)
         assert out["HTTP"], "the metadata read was never attempted"
-        # Offset: torch 2.15 wants torchvision 0.30, absent, so the walk ends at 2.14 / 0.29.
-        assert (out["TORCH"], out["VISION"]) == ("2.14.0+cu134", "0.29.2+cu134"), out["MSG"]
+        # torchvision 0.29.2 is the build for torch 2.15 and later, so the pair is found without its metadata.
+        assert (out["TORCH"], out["VISION"]) == ("2.15.0+cu135", "0.29.2+cu135"), out["MSG"]
 
 
 @requires_pwsh
@@ -319,7 +319,7 @@ def test_the_torch_requirement_is_read_from_the_header(metadata, expected):
     [
         ("2.15.0+cu135", "0.29.2+cu135", ">=2.14.0", True),
         ("2.15.0+cu135", "0.29.2+cu134", ">=2.14.0", False),
-        ("2.15.0+cu135", "0.29.2+cu135", "", False),
+        ("2.15.0+cu135", "0.29.2+cu135", "", True),
         ("2.14.0+cu134", "0.29.0+cu134", "", True),
         ("2.15.0+cu135", "0.29.2+cu135", "<2.15,>=2.14.0", False),
         ("2.15.0+cu135", "0.29.2+cu135", "==2.15.*", True),
@@ -328,7 +328,7 @@ def test_the_torch_requirement_is_read_from_the_header(metadata, expected):
         ("2.15.0+cu135", "0.30.0+cu135", "!=2.15.0", False),
         # A clause this cannot read falls back to the offset rule rather than guessing.
         ("2.14.0+cu134", "0.29.0+cu134", ">=2.14.0rc1", True),
-        ("2.15.0+cu135", "0.29.2+cu135", ">=2.14.0rc1", False),
+        ("2.15.0+cu135", "0.29.2+cu135", ">=2.14.0rc1", True),
         # Nightlies keep the stamp rule whatever the metadata says.
         ("2.16.0.dev20261127+cu135", "0.30.0.dev20261127+cu135", "==9.9", True),
         ("2.16.0.dev20261127+cu135", "0.30.0.dev20261126+cu135", ">=2.0", False),
@@ -489,3 +489,31 @@ def test_the_update_path_in_setup_picks_the_same_torch(tmp_path, index, folder, 
     )
     out = _ps_kv(script.replace("torch==$", "torch:$"))
     assert (out["SPEC"], out["VISION"]) == (f"torch:{expected[0]}", expected[1])
+
+
+@requires_pwsh
+@pytest.mark.parametrize(
+    "source, name",
+    [
+        (INSTALL_SRC, "Test-WoaWheelPairsWithTorch"),
+        (SETUP_SRC, "Test-WoaPairsWithTorchParity"),
+    ],
+    ids = ["install.ps1", "setup.ps1"],
+)
+def test_unread_metadata_pairs_torch_215_and_216_with_torchvision_0_29_2(source, name):
+    cases = [
+        ("2.14.0", "0.29.0", True),
+        ("2.14.1", "0.28.0", False),
+        ("2.15.0", "0.29.2", True),
+        ("2.16.0", "0.29.2", True),
+        ("2.16.0", "0.29.3", True),
+        ("2.15.0", "0.29.1", False),
+        ("2.15.0", "0.30.0", False),
+        ("2.16.0", "0.31.0", False),
+    ]
+    call = "; ".join(
+        f"{name} -TorchVersion '{t}+cu135' -OtherVersion '{o}+cu135' -Project 'torchvision'"
+        for t, o, _ in cases
+    )
+    out = _ps_last(_script(_function_source(source, name), f"Write-Output (@({call}) -join ',')"))
+    assert out.split(",") == [str(ok) for _, _, ok in cases]

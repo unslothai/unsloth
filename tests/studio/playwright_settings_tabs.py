@@ -742,15 +742,18 @@ def run_search_reuse(page, query: str, first_label: str) -> None:
 def run_connector_navigation(page) -> None:
     search = page.locator("[data-connectors-page] [data-connector-search]")
     search.fill("workspace")
-    custom = page.locator('[data-connector-tile="custom"]')
-    custom.click()
+    add = page.locator("[data-add-menu]")
+    add.click()
+    page.get_by_role("menuitem", name = "Add MCP server").click()
+    page.locator("[data-add-by-hand]").click()
+    page.get_by_text("Remote address", exact = True).click()
     panel = page.locator('[data-connector-connect="custom"]')
     panel.locator("#connector-url").fill("invalid")
     panel.locator("#connector-name").focus()
     if panel.locator("#connector-url").get_attribute("aria-invalid") != "true":
         fail("connectors: invalid server URL was not flagged")
     panel.locator("header button").click()
-    if search.input_value() != "workspace" or not custom.evaluate(
+    if search.input_value() != "workspace" or not add.evaluate(
         "el => el === document.activeElement"
     ):
         fail("connectors: Back lost the query or keyboard focus")

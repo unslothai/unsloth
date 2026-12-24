@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import {
   AUDIO_ATTACHMENT_ACCEPT,
   fileToBase64,
@@ -58,7 +59,7 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
     const state = useChatRuntimeStore.getState();
     const checkpoint = state.params.checkpoint;
     const activeModel = state.models.find((m) => m.id === checkpoint);
-    const modelLoaded = !!checkpoint && !state.modelLoading;
+    const modelLoaded = !!checkpoint && !state.modelLoading && !characterModelAnswers(state);
     let unavailableReason: string | null = null;
     if (modelLoaded && !activeModel?.hasAudioInput) {
       // Provider models have no `models` row, so parse the id instead of showing external:: raw.

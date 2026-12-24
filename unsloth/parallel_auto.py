@@ -1036,8 +1036,9 @@ def _describe(
 
 
 _DTYPE_BYTES = {
-    "F64": 8, "I64": 8, "U64": 8, "F32": 4, "I32": 4, "U32": 4, "F16": 2, "BF16": 2, "I16": 2, "U16": 2,
-    "F8_E4M3": 1, "F8_E5M2": 1, "I8": 1, "U8": 1, "BOOL": 1,
+    "F64": 8, "I64": 8, "U64": 8, "C64": 8, "F32": 4, "I32": 4, "U32": 4, "F16": 2, "BF16": 2, "I16": 2, "U16": 2,
+    "F8_E4M3": 1, "F8_E5M2": 1, "F8_E4M3FNUZ": 1, "F8_E5M2FNUZ": 1, "F8_E8M0": 1, "I8": 1, "U8": 1, "BOOL": 1,
+    "F6_E2M3": 0.75, "F6_E3M2": 0.75, "F4": 0.5,
 }  # fmt: skip
 _PACKED = ("U8", "I8")
 
@@ -1342,14 +1343,29 @@ def _loader_precision():
 
 def _config(name, call, revision):
     from transformers import AutoConfig
-    return AutoConfig.from_pretrained(
+
+    from .models.modelopt_fp8 import attach_hf_quant_config
+
+    hub_kwargs = {
+        "local_files_only": call.get("local_files_only", False),
+        "cache_dir": call.get("cache_dir", None),
+    }
+    config = AutoConfig.from_pretrained(
         name,
         token = call.get("token"),
         revision = revision,
         trust_remote_code = bool(call.get("trust_remote_code")),
-        local_files_only = call.get("local_files_only", False),
-        cache_dir = call.get("cache_dir", None),
+        **hub_kwargs,
     )
+    # Mirrors the loader: ModelOpt checkpoints may declare their format only in hf_quant_config.json.
+    attach_hf_quant_config(
+        config,
+        token = call.get("token"),
+        model_name = name,
+        revision = revision,
+        hub_kwargs = hub_kwargs,
+    )
+    return config
 
 
 def _model_types(name, call, revision):

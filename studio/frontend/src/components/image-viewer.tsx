@@ -114,7 +114,12 @@ function RoundButton({
           <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-5" />
         </button>
       </TooltipTrigger>
-      <TooltipContent side="bottom" className="tooltip-compact">
+      {/* An open tooltip is the top layer, so it gets Escape instead of the dialog. */}
+      <TooltipContent
+        side="bottom"
+        className="tooltip-compact"
+        onEscapeKeyDown={() => useImageViewerStore.getState().close()}
+      >
         {label}
       </TooltipContent>
     </Tooltip>
@@ -277,7 +282,7 @@ function ViewerBody() {
       </DialogPrimitive.Description>
       <div
         ref={stageRef}
-        className="absolute inset-x-[calc(6rem*var(--ui-space-scale,1))] top-[calc(5.5rem*var(--ui-space-scale,1))] bottom-[calc(6rem*var(--ui-space-scale,1))] flex overflow-auto"
+        className="absolute inset-x-[calc(6rem*var(--ui-space-scale,1))] top-[calc(5.5rem*var(--ui-space-scale,1)+var(--studio-window-chrome-top,0px))] bottom-[calc(6rem*var(--ui-space-scale,1))] flex overflow-auto"
         onClick={(event) => event.target === event.currentTarget && close()}
       >
         {loaded && "failed" in loaded ? (
@@ -314,7 +319,7 @@ function ViewerBody() {
           <Spinner className="m-auto size-7 text-white" />
         )}
       </div>
-      <div className="absolute top-4 right-4 flex items-center gap-3">
+      <div className="absolute top-[calc(1rem+var(--studio-window-chrome-top,0px))] right-4 flex items-center gap-3">
         {image?.source ? (
           <RoundButton
             label={t("imageViewer.openSource")}
@@ -391,6 +396,8 @@ function ViewerBody() {
 
 export function ImageViewer() {
   const open = useImageViewerStore((state) => state.open);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const openerRingRef = useRef(false);
   return (
     <DialogPrimitive.Root
       open={open}
@@ -401,6 +408,21 @@ export function ImageViewer() {
         <DialogPrimitive.Overlay className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 bg-black/80 duration-150" />
         <DialogPrimitive.Content
           className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 fixed inset-0 z-50 outline-none duration-150"
+          onOpenAutoFocus={() => {
+            openerRef.current = document.activeElement as HTMLElement | null;
+            openerRingRef.current = openerRef.current?.matches(":focus-visible") ?? false;
+          }}
+          // Radix returns focus only to a Dialog.Trigger, and the viewer has none. A toast's action may have moved it already.
+          // Escape would ring the clicked image's whole message, so the ring shows only if it did before.
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (document.activeElement === document.body)
+              openerRef.current?.focus({
+                preventScroll: true,
+                focusVisible: openerRingRef.current,
+              } as FocusOptions);
+            openerRef.current = null;
+          }}
           onInteractOutside={(event) => {
             // As in DialogContent: these render above the viewer, so using one must not close it.
             // A toast's action can open another chat, which the viewer would cover.

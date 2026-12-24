@@ -208,7 +208,8 @@ import {
   regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
-import { EditProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { ProjectSettingsDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import {
   showForkCreatedToast,
   showForkFailedToast,
@@ -4251,9 +4252,6 @@ export function AppSidebar() {
     | { mode: "rename"; section: SidebarCustomSection }
     | null
   >(null);
-  const [editingProject, setEditingProject] = useState<ProjectRecord | null>(
-    null,
-  );
   const [projectCreateMoveTarget, setProjectCreateMoveTarget] =
     useState<SidebarItem | null>(null);
   const renameTrimmed = renameDraft.trim();
@@ -6325,7 +6323,7 @@ export function AppSidebar() {
             <HugeiconsIcon icon={isProjectPinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
             <span>{isProjectPinned ? "Unpin" : "Pin"}</span>
           </P.Item>
-          <P.Item onSelect={() => setEditingProject(project)}>
+          <P.Item onSelect={() => openProjectSettings(project.id)}>
             <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />
             <span>Edit</span>
           </P.Item>
@@ -6992,7 +6990,7 @@ export function AppSidebar() {
                     </Tooltip>
                     <DropdownMenuContent
                       ref={moreContentRef}
-                      side="right"
+                      side={isMobile ? "bottom" : "right"}
                       align="start"
                       sideOffset={6}
                       className="sidebar-more-menu w-max min-w-48 max-w-72 p-1 [--icon-dot-ring:var(--popover)] dark:[--icon-dot-ring:var(--sidebar)]"
@@ -7934,13 +7932,7 @@ export function AppSidebar() {
         );
       }}
     />
-    <EditProjectDialog
-      project={editingProject}
-      onOpenChange={(open) => {
-        if (!open) setEditingProject(null);
-      }}
-      onDelete={(project) => openDeleteDialog({ kind: "project", project })}
-    />
+    <ProjectSettingsDialog onDelete={(project) => openDeleteDialog({ kind: "project", project })} />
     </>
   );
 }

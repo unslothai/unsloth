@@ -3,7 +3,7 @@
 
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
-import { useRunSettingsDock } from "./stores/run-settings-dock";
+import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
@@ -1182,6 +1182,15 @@ export function ChatSettingsPanel({
     setSystemPromptEditorOpen(true);
   }
 
+  const instructionsAsked = useInstructionsRequest((state) => state.asked);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a request opens it
+  useEffect(() => {
+    if (!instructionsAsked) return;
+    useInstructionsRequest.setState({ asked: false });
+    if (isCompact) onOpenChange?.(true);
+    openSystemPromptEditor();
+  }, [instructionsAsked]);
+
   async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
     const context = editorContext.current;
     function currentParams() {
@@ -1890,7 +1899,7 @@ export function ChatSettingsPanel({
   if (isCompact) {
     return (
       <Sheet open={open} onOpenChange={onOpenChange}>
-        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] p-0 font-heading">
+        <SheetContent side="right" data-chat-settings-sheet="" className="w-[min(calc(18rem*var(--ui-space-scale,1)),100vw)] max-sm:data-[side=right]:w-[min(calc(24rem*var(--ui-space-scale,1)),90vw)] p-0 font-heading *:data-[slot=sheet-close]:top-2.5">
           <SheetHeader className="sr-only">
             <SheetTitle>{t("runSettings.title")}</SheetTitle>
             <SheetDescription>{t("runSettings.description")}</SheetDescription>

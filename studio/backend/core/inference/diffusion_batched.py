@@ -146,3 +146,43 @@ def is_host_memory_error(exc: BaseException) -> bool:
             return True
         cur = cur.__cause__ or cur.__context__
     return False
+
+
+class HostMemoryLoadError(RuntimeError):
+    """A quantised part ran out of system memory: raised instead of a miss, since the full-size fallback needs more."""
+
+
+def host_memory_load_error(
+    model: Any,
+    part: str,
+    exc: BaseException,
+    dense_gb: Optional[float] = None,
+) -> HostMemoryLoadError:
+    """``model``: a name or a family."""
+    from utils.native_path_leases import redact_native_paths
+
+    name = getattr(model, "label", None) or getattr(model, "name", None) or model
+    size = f" ({dense_gb:.0f} GB)" if dense_gb else ""
+    return HostMemoryLoadError(
+        f"{name} was not loaded because system memory (RAM plus page file) ran out while reading the quantized {part} "
+        f"({redact_native_paths(str(exc)) or type(exc).__name__}): close other programs, enlarge the page file on "
+        f"Windows, or pick a smaller model, then load it again. The full-size {part}{size} needs even more memory, so it "
+        "was not downloaded or loaded instead."
+    )
+
+
+def card_memory_load_error(model: Any, part: str) -> RuntimeError:
+    """For a user who chose Fast (no offloading): neither offloaded nor swapped for the full-size download."""
+    name = getattr(model, "label", None) or getattr(model, "name", None) or model
+    return RuntimeError(
+        f"{name} was not loaded because the graphics card ran out of memory while reading the quantized {part}, and "
+        "Memory is set to Fast, which keeps the whole model on the card: close other programs that use the card, or set "
+        f"Memory to Auto, then load it again. The full-size {part} is even larger, so it was not downloaded."
+    )
+
+
+def raise_if_host_memory_error(exc: BaseException, model: Any, part: str) -> None:
+    if isinstance(exc, HostMemoryLoadError):
+        raise exc
+    if is_host_memory_error(exc):
+        raise host_memory_load_error(model, part, exc) from exc

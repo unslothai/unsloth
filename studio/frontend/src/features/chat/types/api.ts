@@ -332,6 +332,7 @@ export interface LoadModelResponse {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
   gpu_backend_unavailable?: boolean | null;
@@ -505,6 +506,7 @@ export interface InferenceStatusResponse {
   overflow_layers?: number | null;
   gpu_weights_mib?: number | null;
   host_weights_mib?: number | null;
+  disk_table_mib?: number | null;
   /** --moe-cache-mib auto: every routed expert in RAM, this many MiB cached on the GPU. */
   expert_cache_mib?: number | null;
   offload_overridden?: boolean | null;
@@ -711,6 +713,7 @@ export interface OpenAIChatCompletionsRequest {
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
+  modalities?: ("text" | "audio")[];
   video_base64?: string;
   use_adapter?: boolean | string | null;
   enable_thinking?: boolean | null;

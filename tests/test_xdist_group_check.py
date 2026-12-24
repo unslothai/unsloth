@@ -117,6 +117,9 @@ def test_both_suites_run_the_check_after_xdist_tags_groups(conftest):
     "workflow, pin, unpinned",
     [
         (".github/workflows/studio-backend-ci.yml", "'pytest<9.2'", " pytest pytest-"),
+        (".github/workflows/studio-contract-tests-ci.yml", "'pytest<9.2'", " pytest pytest-"),
+        (".github/workflows/studio-cross-tests-ci.yml", "'pytest<9.2'", " pytest pytest-"),
+        (".github/workflows/studio-installer-tests-ci.yml", "'pytest<9.2'", " pytest pytest-"),
         (".github/workflows/version-compat-ci.yml", "'pytest>=8,<9.2'", "'pytest>=8'"),
     ],
 )

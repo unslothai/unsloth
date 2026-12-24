@@ -596,8 +596,9 @@ LORA_RELOAD_OPENAI_CODE = "lora_reload_required"
 
 LORA_RELOAD_REMEDY = (
     "Reload the model with the LoRA selection: on the Images page click Reapply (Generate and this error offer "
-    'the same reload), or send the adapters as "loras" in POST /api/inference/images/load. The reload rebuilds '
-    "the transformer from its full-precision weights, which may download them first."
+    'the same reload), or send the adapters as "loras" in POST /api/inference/images/load. Without an '
+    "int8 file that takes LoRAs, the reload rebuilds the transformer from its full-precision weights, which may "
+    "download them first."
 )
 
 
@@ -694,6 +695,80 @@ def lora_plan_files(
             if name and name not in names:
                 names.append(name)
     return files
+
+
+def lora_sources(
+    loras: Any, *, family: Optional[str], hf_token: Optional[str]
+) -> list[tuple[str, str] | str]:
+    """The files a load of ``loras`` opens, nothing downloaded: a Hub file as (repo, name), else a path on disk.
+    ``loras``: the plan route's LoraSpec objects or the load's (id, weight) pairs. Raises why one has no file."""
+    hf_token = (hf_token or "").strip() or None
+    out: list[tuple[str, str] | str] = []
+    for lora in loras:
+        spec = (lora.id, lora.weight) if hasattr(lora, "id") else tuple(lora)
+        if spec[1] == 0:
+            continue
+        hub_error: Optional[Exception] = None
+        try:
+            files = lora_plan_files([spec], family = family, hf_token = hf_token)
+        except Exception as exc:  # noqa: BLE001 - the Hub did not answer: a cached copy decides
+            files, hub_error = {}, exc
+        if files:
+            out += [(repo, name) for repo, names in files.items() for name in names]
+            continue
+        try:
+            resolved = resolve_specs([spec], family = family, local_files_only = True)
+        except Exception as exc:  # noqa: BLE001
+            raise hub_error or exc
+        out += [r.path for r in resolved]
+    return out
+
+
+def lora_file_keys(source: tuple[str, str] | str, hf_token: Optional[str] = None) -> list[str]:
+    """The tensor names of one ``lora_sources`` entry; of a Hub file only the header is read."""
+    hf_token = (hf_token or "").strip() or None
+    if isinstance(source, tuple):
+        from huggingface_hub import HfApi
+        try:
+            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token)
+            return list(meta.tensors)
+        except Exception as hub_error:  # noqa: BLE001 - offline
+            from utils import hf_xet_fallback
+            try:
+                source = hf_xet_fallback.hf_hub_download_with_xet_fallback(
+                    *source, hf_token, local_files_only = True, reuse_other_cache_root = True
+                )
+            except Exception:  # noqa: BLE001 - not cached either
+                raise hub_error
+    from safetensors import safe_open
+
+    with safe_open(str(source), framework = "pt", device = "cpu") as f:
+        return list(f.keys())
+
+
+def lora_refusal(exc: BaseException) -> Optional[LoraSelectionError]:
+    """``exc`` as the caller's error (URL scrubbed) when the adapter does not exist or may not be read, else None."""
+    from huggingface_hub.errors import (
+        EntryNotFoundError,
+        GatedRepoError,
+        RepositoryNotFoundError,
+        RevisionNotFoundError,
+    )
+
+    if isinstance(exc, LoraSelectionError):
+        return exc
+    if isinstance(
+        exc,
+        (
+            FileNotFoundError,
+            RepositoryNotFoundError,
+            RevisionNotFoundError,
+            EntryNotFoundError,
+            GatedRepoError,
+        ),
+    ):
+        return LoraSelectionError(_scrub_hub_url(str(exc)))
+    return None
 
 
 def resolve_one(
@@ -808,13 +883,7 @@ def resolve_specs(
     local_files_only: bool = False,
 ) -> list[ResolvedLora]:
     """Maps not-found and gated Hub errors to 400 (URL scrubbed), not base HfHubHTTPError so a Hub 5xx stays 500; mid-download cancel is 409."""
-    from huggingface_hub.errors import (
-        EntryNotFoundError,
-        GatedRepoError,
-        RepositoryNotFoundError,
-        LocalEntryNotFoundError,
-        RevisionNotFoundError,
-    )
+    from huggingface_hub.errors import LocalEntryNotFoundError
 
     cache_only = _CACHE_ONLY.get()
     local_files_only = local_files_only or cache_only
@@ -840,18 +909,15 @@ def resolve_specs(
                     raise
                 raise LoraSelectionError(_not_cached_message(spec_id)) from exc
             out.append(resolved)
-    except (
-        FileNotFoundError,
-        RepositoryNotFoundError,
-        RevisionNotFoundError,
-        EntryNotFoundError,
-        GatedRepoError,
-    ) as exc:
-        raise LoraSelectionError(_scrub_hub_url(str(exc))) from exc
     except RuntimeError as exc:
         if str(exc) == "Cancelled":
             raise RuntimeError(DIFFUSION_CANCELLED_MSG) from exc
         raise
+    except Exception as exc:
+        refusal = lora_refusal(exc)
+        if refusal is None or refusal is exc:
+            raise
+        raise refusal from exc
     return out
 
 
@@ -868,8 +934,8 @@ _FLUX1_SPLIT_KEY_RE = re.compile(
     r"(?P<mod>attn\.to_[qkv]|attn\.add_[qkv]_proj|proj_mlp|proj\.[qkv])\.lora_(?P<ab>[AB])\.weight$"
 )
 _SAFETENSORS_DTYPE_BYTES = {
-    "F64": 8, "F32": 4, "F16": 2, "BF16": 2, "F8_E4M3": 1, "F8_E5M2": 1,
-    "I64": 8, "I32": 4, "I16": 2, "I8": 1, "U8": 1, "BOOL": 1,
+    "F64": 8, "F32": 4, "F16": 2, "BF16": 2, "F8_E4M3": 1, "F8_E5M2": 1, "F8_E8M0": 1,
+    "I64": 8, "U64": 8, "I32": 4, "U32": 4, "I16": 2, "U16": 2, "I8": 1, "U8": 1, "BOOL": 1,
 }  # fmt: skip
 _FLUX1_MLP_RATIO = 4
 # Real FLUX.1 pieces (hidden 3072, rank 1) total under 1 MiB; a bigger header is not padded.

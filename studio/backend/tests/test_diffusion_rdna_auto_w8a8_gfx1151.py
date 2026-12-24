@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""AUTO picks the int8 W8A8 transformer for FLUX.3 Klein and Z-Image on gfx1151 only (rdna_auto_w8a8); Krea-2's row
-also needs the resident build cache (test_diffusion_rdna_auto_w8a8_krea2_cached.py).
+"""AUTO picks the int8 W8A8 transformer for FLUX.3 Klein (also gfx1200) and Z-Image on gfx1151 (rdna_auto_w8a8);
+Krea-2's row also needs the resident build cache (test_diffusion_rdna_auto_w8a8_krea2_cached.py).
 
 AMD CI measured the explicit int8 W8A8 build faster than AUTO's bf16 transformer on gfx1151 Linux and Windows for both
-families. Every other arch, every other family and every non-ROCm host must resolve exactly as before. CPU only:
-ROCm, the card's gfx arch and the kernel readiness are monkeypatched."""
+families; FLUX.3 Klein also takes it on the RX 9060 XT. Every other arch, every other family and every non-ROCm host
+must resolve exactly as before. CPU only: ROCm, the card's gfx arch and the kernel readiness are monkeypatched."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import core.inference.diffusion_native_quant as nq
 import core.inference.diffusion_transformer_quant as tq
 import core.inference.rocm_bf16 as rocm_bf16
 
-NEW = ("flux.3-klein", "z-image")
+NEW = ("flux.3-klein", "moss-image", "moss-image-base", "z-image")
 # families whose AUTO answer must not move anywhere
 UNCHANGED_NONE = (
     "flux.3-klein-base",
@@ -60,8 +60,10 @@ def test_gfx1151_auto_picks_w8a8_for_klein(monkeypatch, platform, family):
     _rocm(monkeypatch, platform = platform)
     reason = tq.rdna_auto_w8a8_reason(_target(), family)
     assert reason is not None and "gfx1151" in reason
-    # the same build an explicit int8 request takes there (W8A8, compiled tier)
-    assert tq.rdna_explicit_w8a8_reason(_target(), family) is not None
+    # Auto = the explicit int8 build (W8A8, compiled); MOSS-Image has no explicit row, its hosted file reads through it.
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) == (
+        not family.startswith("moss-image")
+    )
 
 
 @pytest.mark.parametrize("family", NEW)
@@ -74,7 +76,27 @@ def test_family_names_are_normalised(monkeypatch, family):
 @pytest.mark.parametrize("family", NEW)
 def test_other_rocm_archs_keep_bf16_for_the_new_rows(monkeypatch, arch, family):
     _rocm(monkeypatch, arch = arch)
-    assert tq.rdna_auto_w8a8_reason(_target(), family) is None
+    # FLUX.3 Klein takes it on the RX 9060 XT too, on the compiled tier.
+    takes = family == "flux.3-klein" and arch == "gfx1200"
+    assert (tq.rdna_auto_w8a8_reason(_target(), family) is not None) is takes
+    # an int8 picked by hand reads Klein's hosted file on the R9700 too; its AUTO keeps bf16
+    picked = takes or (family == "flux.3-klein" and arch == "gfx1201")
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is picked
+    monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda _t: True)
+    monkeypatch.setattr(tq._sys, "platform", "win32")
+    assert tq.rdna_eager_w8a8_reason(_target(), family) is None
+
+
+@pytest.mark.parametrize("arch, at_load_w8a8", [("gfx1200", False), ("gfx1151", True)])
+def test_hosted_switch_off_keeps_the_old_at_load_build(monkeypatch, arch, at_load_w8a8):
+    from core.inference import diffusion as D
+
+    _rocm(monkeypatch, arch = arch)
+    build = dict(rdna_auto_w8a8 = None, rdna_explicit_int8 = "compiled")
+    assert D._native_build_act_int8(_target(), tq.TQ_INT8, "flux.3-klein", **build) is True
+    monkeypatch.setenv("UNSLOTH_ROCM_IMAGE_HOSTED_INT8", "0")
+    act = D._native_build_act_int8(_target(), tq.TQ_INT8, "flux.3-klein", **build)
+    assert act is at_load_w8a8
 
 
 def test_unreadable_arch_keeps_bf16(monkeypatch):
@@ -152,6 +174,8 @@ def test_auto_table_is_the_measured_set():
         "qwen-image",
         "qwen-image-2.1",
         "flux.3-klein",
+        "moss-image",
+        "moss-image-base",
         "z-image",
         "krea-2",
     }

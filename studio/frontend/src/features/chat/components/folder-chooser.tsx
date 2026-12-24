@@ -10,6 +10,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import {
   listChatProjects,
+  setChatProjectWorkingFolder,
   setChatProjectWorkingFolderPath,
 } from "../api/chat-api";
 import {
@@ -62,6 +63,67 @@ export async function projectForFolder(
     );
     throw error;
   }
+}
+
+export function MissingProjectFolder({ project }: { project: ProjectRecord }) {
+  const t = useT();
+  const { available, picking, change, browser } = useFolderChoice({
+    onChange: async (selection) => {
+      if (selection && "serverPath" in selection)
+        await setChatProjectWorkingFolderPath(project.id, selection.serverPath);
+      else
+        await setChatProjectWorkingFolder(project.id, selection?.token ?? null);
+    },
+  });
+  return (
+    <div
+      role="alert"
+      data-folder-missing=""
+      className="flex flex-col items-center px-6 py-10 text-center"
+    >
+      <HugeiconsIcon
+        icon={Folder02Icon}
+        strokeWidth={1.5}
+        className="size-7 text-amber-600 dark:text-amber-400"
+      />
+      <p className="mt-4 text-sm text-foreground">
+        {t("chatComposer.workspace.folderMissing")}
+      </p>
+      <p
+        dir="ltr"
+        className="mt-1 max-w-full truncate font-mono text-ui-12 text-muted-foreground"
+        title={project.workingFolder ?? undefined}
+      >
+        {project.workingFolderDisplay ?? project.workingFolder}
+      </p>
+      <p className="mt-1.5 max-w-[calc(280px*var(--ui-space-scale,1))] text-balance text-ui-13 text-muted-foreground">
+        {t("projectDialog.workingFolder.missingHint")}
+      </p>
+      <div className="mt-4 flex flex-wrap justify-center gap-2">
+        {available ? (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={picking}
+            onClick={() => void change(true)}
+          >
+            {t("projectDialog.workingFolder.choose")}
+          </Button>
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={picking}
+          onClick={() => void change(false)}
+        >
+          {t("projectDialog.workingFolder.useManaged")}
+        </Button>
+      </div>
+      {browser}
+    </div>
+  );
 }
 
 /** Keeps an unsent chat's files when its composer moves it to a project. */

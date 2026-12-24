@@ -1196,6 +1196,8 @@ def _scan(
     excluded = set() if excluded is None else excluded
     found: dict[str, dict] = {}
     mount_points = _mount_points()
+    # Linked before its location was denied: keep scanning it, or its indexed sub-folders fail every sync.
+    root_denied = is_denied_system_path(root)
     root_identities = frozenset({identity}) if identity[1] not in (None, 0) else frozenset()
     pending = [(root, frozenset({_path_key(root)}), root_identities, 0, (), None)]
     # Collect past the cap so the kept set is the sorted first FOLDER_MAX_FILES, stable across scans.
@@ -1227,11 +1229,12 @@ def _scan(
                         excluded.add(rel)
                         continue
                     resolved = os.path.realpath(full)
-                    if (
-                        not _is_within(root, resolved)
-                        or contains_sensitive_path_component(os.path.relpath(resolved, root))
-                        or is_denied_system_path(resolved)
+                    if not _is_within(root, resolved) or contains_sensitive_path_component(
+                        os.path.relpath(resolved, root)
                     ):
+                        continue
+                    if not root_denied and is_denied_system_path(resolved):
+                        excluded.add(rel)
                         continue
                     resolved_key = _path_key(resolved)
                     if resolved_key in ancestor_paths:

@@ -71,9 +71,12 @@ def hidream_te4_kwargs(
             fp8_engages = hosted_int8 = False
 
     if (fp8_engages or hosted_int8) and fam is not None:
+        import functools
+
         from .diffusion_te_prequant import (
             load_prequant_text_encoder,
             te_prequant_sources_for_base,
+            unless_full_size_cached,
         )
 
         source = te_prequant_sources_for_base(
@@ -103,6 +106,9 @@ def hidream_te4_kwargs(
                     "output_attentions": True,
                 },
                 local_files_only = local_files_only,
+                on_host_memory_error = functools.partial(
+                    unless_full_size_cached, fam, "text encoder", HIDREAM_LLAMA_REPO, ""
+                ),
             )
             if encoder is not None:
                 return {"text_encoder_4": encoder, "tokenizer_4": tokenizer_4}

@@ -24,6 +24,8 @@ from core.inference.llama_cpp import (
     _pick_dspark,
 )
 
+from ._sparse_file import extend_sparse
+
 B = L.LlamaCppBackend
 CAPS = {
     "supports_dspark": True,
@@ -142,7 +144,7 @@ def _sidecars(
         (tmp_path / _INKLING_DSPARK_OLD).write_bytes(b"GGUF")
     if main:
         with open(tmp_path / _INKLING_DSPARK_MAINLINE, "wb") as f:
-            f.truncate(main_size)
+            extend_sparse(f, main_size)
     return str(tmp_path / _INKLING_DSPARK_OLD)
 
 
