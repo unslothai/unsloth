@@ -43,6 +43,16 @@ def test_auto_mode_keeps_graphs_off_for_an_8bit_block(make):
     assert bc._auto_call_reason(layer, hidden, (), {}) == "8-bit layer"
 
 
+def test_a_tensor_parallel_block_never_takes_graphs(monkeypatch):
+    layer = _Layer(torch.nn.Linear(8, 8))
+    layer.mlp._unsloth_tp_kind = "mlp"  # what apply_tensor_parallel leaves on a split module
+    assert bc._auto_call_reason(layer, torch.zeros(1, 4, 8), (), {}) == "tensor parallel"
+    seen = []
+    monkeypatch.setattr(bc, "_rank0_note", lambda key, message: seen.append(message))
+    assert bc._graphs_unsafe_tensor_parallel(layer)  # UNSLOTH_BLOCK_CUDAGRAPHS=1 asks for them
+    assert len(seen) == 1 and "UNSLOTH_BLOCK_CUDAGRAPHS=1 is ignored" in seen[0]
+
+
 def test_a_16bit_block_may_still_take_graphs():
     layer = _Layer(torch.nn.Linear(8, 8))
     hidden = torch.zeros(1, 4, 8)
