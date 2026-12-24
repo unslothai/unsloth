@@ -16871,6 +16871,22 @@ def _several_slots(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (_extra_args_n_parallel(cmd, env) or 1) > 1
 
 
+def _linux_not_wsl() -> bool:
+    return sys.platform.startswith("linux") and not _is_wsl()
+
+
+def _qwen35_4b_9b_on_gpu(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Qwen3.5-4B or 9B with every layer and the KV cache on the card, without an MTP drafter."""
+    if not _argv_fully_gpu_resident(cmd, env) or _extra_args_requests_mtp(cmd, env):
+        return False
+    return any(
+        _argv_gguf_ints_match(
+            cmd, env, {"qwen35.embedding_length": n_embd, "qwen35.block_count": 32}
+        )
+        for n_embd in (2560, 4096)
+    )
+
+
 _PIN_OPT_INS = (
     # unslothai/llama.cpp#643: radix index over vocab pieces for full grammar masks. Studio Auto argv, one RTX 5090,
     # greedy JSON-schema decode: Gemma-4-26B-A4B +4.3%, Qwen4-35B-A3B +1.5% (sampled +4.1% / +6.8%), tool calls flat,
@@ -17035,6 +17051,19 @@ _PIN_OPT_INS = (
         "UNSLOTH_Q35_ORDER",
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
+    ),
+    # llama.cpp keeps the buffer plans of the last graphs: without it, each prompt step after the first prompt is planned again.
+    # RTX 4090, b13683-mix-ca6b126, 4 slots, prompts of 8K to 32K tokens: Qwen3.5-9B +3%, 4B +5%, decode flat, same text.
+    # Not with an MTP drafter (Gemma-4-26B: prompts +3.6 to +6.7%, but decode -0.4%), not with a MoE cache (no gain, and its
+    # extra CUDA graphs take up to 200 MiB), not on ROCm (+0.4% on an R9700).
+    _PinOptIn(
+        "GGML_ALLOC_PLANS",
+        "UNSLOTH_ALLOC_PLANS",
+        _GGML_BASE_LIB_GLOBS,
+        frozenset({"qwen35"}),
+        when = _qwen35_4b_9b_on_gpu,
+        host = _linux_not_wsl,
+        gpu_only = True,
     ),
     # MTP drafts of a dense Qwen read the frequent tokens' rows in place. The copy takes 394 MiB (Qwen3.8-27B): beside a long
     # context on 24 GB cards b13559 leaves it out, every step reads the full head and takes 6% longer (RTX 3090, 4090).
