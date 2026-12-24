@@ -29,6 +29,7 @@ import pytest  # noqa: E402
 
 from core.inference import llama_cpp, tools as tools_module  # noqa: E402
 from core.inference.context_window import _reply_floor  # noqa: E402
+from core.inference.turn_record import TurnRecord  # noqa: E402
 from test_no_progress_tool_results import (  # noqa: E402
     _WEB_SEARCH_TOOL,
     _done,
@@ -335,11 +336,21 @@ def _long_loop(
 def test_a_long_loop_compacts_and_never_shows_a_placeholder(
     monkeypatch, mode, ctx, percent, tool, per_turn
 ):
+    notes = set()
+    keep = TurnRecord._keep
+    monkeypatch.setattr(
+        TurnRecord,
+        "_keep",
+        lambda self, made: (notes.update(m["content"] for m in made), keep(self, made))[1],
+    )
     sent, budgets, compactions = _long_loop(
         monkeypatch, mode = mode, ctx = ctx, percent = percent, tool = tool, per_turn = per_turn
     )
 
-    assert "elided to save room" not in json.dumps(sent)
+    # Notes of removed results name their calls in short; a call that is still there is whole.
+    for messages in sent:
+        for message, reply in zip(messages, messages[1:]):
+            assert "elided to save room" not in json.dumps(message) or reply["content"] in notes
     assert min(budgets) >= llama_cpp._MIN_USEFUL_RESULT_TOKENS
     assert max(map(_count, sent)) <= ctx * min(percent or 75, 90) // 100
     # Only a compaction rewrites sent messages, so the live count is the count of the saved chat.

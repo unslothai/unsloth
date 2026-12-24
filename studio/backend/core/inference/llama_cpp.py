@@ -354,6 +354,8 @@ def _fit_context(messages, **kwargs):
     checkpoint_source = kwargs.pop("checkpoint_source", None)
     retain_tool_receipts = kwargs.pop("retain_tool_receipts", False)
     replay_only = bool(kwargs.pop("replay_only", False))
+    recalled_message_ids = kwargs.pop("recalled_message_ids", None)
+    turn_record = kwargs.pop("turn_record", None)
     attachment_window = kwargs.pop("attachment_window", None) or (
         kwargs.get("context_length"),
         kwargs.get("max_tokens"),
@@ -427,6 +429,8 @@ def _fit_context(messages, **kwargs):
             fitted, truncation = checkpoint.fit_checkpoint_context(
                 messages,
                 can_reset = lambda: not _is_degraded(),
+                recalled_message_ids = recalled_message_ids,
+                turn_record = turn_record,
                 retain_tool_receipts = retain_tool_receipts,
                 searchable = lambda: recall_offered and not _is_degraded(),
                 force_reset = force_reset,
@@ -661,6 +665,7 @@ from core.inference.mcp_images import (
 )
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
+from core.inference.turn_record import TurnRecord, recall_budget as later_recall_budget
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     RagSearchProgress,
@@ -2783,10 +2788,12 @@ def _archive_and_recall(
     query_messages: Optional[list[dict]] = None,
     keep_sent: bool = False,
     replacement_budget_tokens: Optional[int] = None,
+    turn_record: Optional[TurnRecord] = None,
 ) -> dict:
     """Never raises: any failure falls back to the plain fitted messages. Recall runs at most once per request or refits stack recall blocks.
     ``query_messages`` is the client's transcript: a tool loop's live branch ends on its own notices, not the user's question.
-    ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room."""
+    ``keep_sent``: the caller priced sent blocks (`_sent_recall_blocks`); the budget is new room.
+    ``turn_record``: its stand-ins are never archived, and while it is shown recall skips the turn it covers."""
     result = {
         "conversation": conversation,
         "events": [],
@@ -2802,11 +2809,12 @@ def _archive_and_recall(
         if not conversation_archive.enabled():
             return result
 
+        fitted = conversation
+        if turn_record is not None:
+            before, fitted = turn_record.originals(before), turn_record.originals(conversation)
         # A refit can evict a turn still carrying a kept block: archive the client's wording.
         prefixes = _stored_recall_prefixes(thread_id)
-        gone = [
-            _without_recall(message, prefixes) for message in evicted_messages(before, conversation)
-        ]
+        gone = [_without_recall(message, prefixes) for message in evicted_messages(before, fitted)]
         if background:
             # llama.cpp only: its streams gate the idle-gap worker (`inference_running`).
             conversation_archive.note_branch(thread_id, before, cancel_check)
@@ -2817,8 +2825,8 @@ def _archive_and_recall(
             conversation_archive.archive_turns(
                 thread_id,
                 gone,
-                live = conversation,
-                branch = branch_messages or conversation,
+                live = fitted,
+                branch = branch_messages or fitted,
                 cancel_check = cancel_check,
             )
             if gone
@@ -2836,6 +2844,12 @@ def _archive_and_recall(
             result["counts"] = counts
             return result
 
+        if turn_record is not None and turn_record.shown_in(conversation):
+            # The record quotes this turn's own results; only earlier turns are left to recall.
+            branch_messages = query_messages
+            if sum(message.get("role") == "user" for message in query_messages or ()) < 2:
+                result["counts"] = counts
+                return result
         head, keys, attached, blocks = _sticky_recall_state(thread_id, conversation)
         newest = max(keys, default = None)
         budget = max(0, int(recall_budget_tokens or 0))
@@ -2992,6 +3006,10 @@ def _search_recall(
 
     attempts = []
     attempt_k = top_k
+    if count_tokens is not None and budget_tokens > 0:
+        # Most turns are far shorter than a full chunk. With one passage alone, a turn came back
+        # without the later one that corrects it.
+        attempt_k = _recall_top_k(1 << 30)
     while True:
         attempts.append(attempt_k)
         if attempt_k <= 1:
@@ -3034,7 +3052,7 @@ def _search_recall(
                     continue
                 logger.info("conversation_recall.dropped_over_budget budget=%s", budget_tokens)
                 return None
-            return candidate, recall, grew, index > 0
+            return candidate, recall, grew, k < top_k
     return None
 
 
@@ -15791,6 +15809,8 @@ def _rocm_lend_fit_target_argv(
 
 _GGML_BASE_LIB_GLOBS = ("libggml-base.so*", "ggml-base.dll", "llama-server")
 _NEMOCHONK_ARCHS = frozenset({"nemochonk"})
+# Planned free MiB of a 32 GB card, the only class the grouped prompts were timed on.
+_NEMOCHONK_PROMPT_GROUPS_FREE_MIB = (28672, 33280)
 
 # GGMLQuantizationType.NVFP4 (gguf-py); MXFP4 is 39.
 _GGML_TYPE_NVFP4 = 40
@@ -16229,6 +16249,30 @@ def _moe_cache_on_mtp(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return _moe_cache_on(cmd, env) and _extra_args_requests_mtp(cmd, env)
 
 
+def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Auto expert cache with a micro-batch that does not divide the batch: llama.cpp then reads prompts ungrouped."""
+    if (
+        not _argv_moe_cache_auto(cmd)
+        or _moe_switch(_MOE_GROUPS_ENV) == "off"
+        or any(
+            k.startswith("LLAMA_MOE_LAYER_MAJOR") and k != "LLAMA_MOE_LAYER_MAJOR_LOG" for k in env
+        )
+    ):
+        return False
+    batch = _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or env.get("LLAMA_ARG_BATCH") or 2048
+    ubatch = _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or env.get("LLAMA_ARG_UBATCH") or 512
+    batch, ubatch = int(str(batch)), int(str(ubatch))  # ValueError: _pin_opt_in_env skips the row
+    return batch > ubatch > 0 and batch % ubatch != 0
+
+
+def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
+    return _moe_cache_on_mtp(cmd, env) and (
+        env.get("LLAMA_MOE_CACHE_INGRAPH_MAPPED") == "1"
+        or (_argv_moe_cache_auto(cmd) and _argv_loads_pinned(cmd, env))
+    )
+
+
 def _x86_64_linux() -> bool:
     return sys.platform.startswith("linux") and _x86_64_linux_or_windows()
 
@@ -16642,18 +16686,30 @@ _PIN_OPT_INS = (
         requires = ("GGML_ALLOC_NEMO_PAIR",),
         when = _moe_cache_on,
     ),
-    # unslothai/llama.cpp#780. Measured only on the Windows 32 GB, 64 GB RAM plan (experts mapped); 128 GB and Linux stay off.
+    # unslothai/llama.cpp#780. Measured on the Windows 32 GB plans for 64 GB (experts mapped) and 128 GB of RAM; Linux stays off.
     _PinOptIn(
         "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
         "UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD",
         _LLAMA_LIB_GLOBS,
         _NEMOCHONK_ARCHS,
-        requires = ("LLAMA_MOE_CACHE_INGRAPH_MAPPED", _SHARE_COMPUTE_BUFFERS_ENV),
-        when = _extra_args_requests_mtp,
+        requires = (_SHARE_COMPUTE_BUFFERS_ENV,),
+        when = _nemochonk_draft_head_plan,
         host = lambda: sys.platform == "win32",
         sets = (("LLAMA_MTP_DRAFT_HEAD_EXTRA", "512"),),
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
+    ),
+    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
+    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
+    _PinOptIn(
+        "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+        "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _uneven_prompt_batch,
+        host = lambda: sys.platform == "win32",
+        free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
+        sets = ((_LM_BATCH_ENV, "8192"),),
     ),
     _PinOptIn(
         "LLAMA_Q35_ORDER",
@@ -68063,8 +68119,10 @@ class LlamaCppBackend:
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
-        # Recall once per request, or each refit stacks more recalled turns.
+        # Recall once per request, or refits stack more; a reset drops the last, so it may recall again.
         _conversation_recall_done = False
+        _epoch_recall_ids: set[int] = set()
+        _recall_released = False
         # Apply the sticky boundary once; refits run on already-fitted history.
         _sticky_boundary_applied = False
         # Later fits run on the cut history, so the cut stays put even without a saved thread.
@@ -68083,12 +68141,42 @@ class LlamaCppBackend:
         _live_branch_ids: set[int] = {id(message) for message in conversation}
         _projected = {}
 
+        def _new_to_branch(current: list[dict]) -> list[dict]:
+            return [
+                message
+                for message in current
+                if id(message) not in _live_branch_ids
+                and id(message) not in _projected
+                and not _turn_record.owns(message)
+            ]
+
         def _extend_live_branch(current: list[dict]) -> list[dict]:
-            for message in current:
-                if id(message) not in _live_branch_ids and id(message) not in _projected:
-                    _live_branch_ids.add(id(message))
-                    _live_branch.append(message)
+            for message in _new_to_branch(current):
+                _live_branch_ids.add(id(message))
+                _live_branch.append(message)
             return _live_branch
+
+        # Read only when a fit resets, which is before the branch gets the messages it drops.
+        _turn_record = TurnRecord(lambda: [*_live_branch, *_new_to_branch(conversation)])
+
+        def _keep_recalled(anchored: list[dict]) -> None:
+            nonlocal _conversation_recall_done
+            _conversation_recall_done = True
+            for message in anchored:
+                _rolling_anchor_ids.add(id(message))
+                # Inline recall rewrites the user's own turn, which no reset may drop.
+                if message.get("role") != "user":
+                    _epoch_recall_ids.add(id(message))
+
+        def _release_recalled(fitted: list[dict], truncation: Optional[dict]) -> None:
+            nonlocal _conversation_recall_done, _recall_released
+            if not (truncation and truncation.get("checkpoint_started") and _epoch_recall_ids):
+                return
+            gone = _epoch_recall_ids.difference(map(id, fitted))
+            if gone:
+                _epoch_recall_ids.difference_update(gone)
+                _rolling_anchor_ids.difference_update(gone)
+                _conversation_recall_done, _recall_released = False, True
 
         for message in reversed(conversation):
             if message.get("role") == "user":
@@ -68821,6 +68909,8 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
+                        recalled_message_ids = _epoch_recall_ids,
+                        turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -68851,6 +68941,7 @@ class LlamaCppBackend:
                     if truncation and truncation.get("dropped_messages"):
                         _loop_cut = True
                         _turn_rescued[0] = None
+                    _release_recalled(conversation, truncation)
                     _fit_recall_cap = float("inf")
                     if (
                         _retry_whole_document
@@ -68955,6 +69046,7 @@ class LlamaCppBackend:
                             _before_fit,
                             branch_messages = _live_branch,
                             query_messages = _request_branch,
+                            turn_record = _turn_record,
                             thread_id = thread_id,
                             # Forge a tool exchange only when search_conversation is advertised.
                             style = (
@@ -68976,6 +69068,14 @@ class LlamaCppBackend:
                                     reply_returns = True,
                                 ),
                                 _fit_recall_cap,
+                                # Later recalls are budgeted, or each would bring on the next reset.
+                                later_recall_budget(
+                                    prompt_budget(
+                                        self._effective_context_length, _iteration_max_tokens
+                                    )
+                                )
+                                if _recall_released
+                                else float("inf"),
                             ),
                             count_tokens = lambda fitted: self.count_chat_tokens(
                                 neutralize_control_markup_in_messages(
@@ -68994,10 +69094,8 @@ class LlamaCppBackend:
                         conversation = _recalled["conversation"]
                         truncation = {**truncation, **_recalled["counts"]}
                         if _recalled["recalled"]:
-                            _conversation_recall_done = True
                             # Anchor exactly what the injection added, not the last two messages.
-                            for _message in _recalled["anchored"]:
-                                _rolling_anchor_ids.add(id(_message))
+                            _keep_recalled(_recalled["anchored"])
                             for _ev in _recalled["events"]:
                                 yield _ev
                     if (
@@ -69164,6 +69262,8 @@ class LlamaCppBackend:
                         ),
                         estimate_message = self._estimate_countable_message,
                         anchor_ids = _round_anchors,
+                        recalled_message_ids = _epoch_recall_ids,
+                        turn_record = _turn_record,
                         checkpoint_source = _request_branch,
                         retain_tool_receipts = True,
                         keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -69186,6 +69286,7 @@ class LlamaCppBackend:
                         conversation = _before_respawn_fit
                         raise _RespawnNeedsFinalPass
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
+                    _release_recalled(conversation, truncation)
                     # Record here: the reopened stream raises before forwarding sees the refusal.
                     from core.inference import context_refusal  # noqa: PLC0415
 
@@ -69204,6 +69305,7 @@ class LlamaCppBackend:
                                 thread_id = thread_id,
                                 style = "inline",
                                 recall_done = True,
+                                turn_record = _turn_record,
                                 branch_messages = _extend_live_branch(conversation),
                                 cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                                 background = True,
@@ -71108,6 +71210,9 @@ class LlamaCppBackend:
                                         fitted, safe_tools, _reasoning_kw
                                     ),
                                     protected_message_ids = _rolling_anchor_ids,
+                                    recalled_message_ids = _epoch_recall_ids,
+                                    turn_record = _turn_record.preview(),
+                                    checkpoint_source = _request_branch,
                                     can_reset = True,
                                     searchable = "search_conversation" in _enabled_tool_names,
                                     estimate_message = self._estimate_countable_message,
@@ -72170,6 +72275,8 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -72190,6 +72297,7 @@ class LlamaCppBackend:
                         _before_final_fit, **final_fit
                     )
                 _sticky_boundary_applied = True
+                _release_recalled(conversation, truncation)
                 if truncation:
                     _recalled = _archive_and_recall(
                         conversation,
@@ -72197,6 +72305,7 @@ class LlamaCppBackend:
                         branch_messages = _extend_live_branch(_before_final_fit),
                         # The budget nudge and loop notices are user turns; search for the user's question.
                         query_messages = _request_branch,
+                        turn_record = _turn_record,
                         thread_id = thread_id,
                         # Inline: under tool_choice "none" a forged tool role breaks strict templates.
                         style = "inline",
@@ -72227,9 +72336,7 @@ class LlamaCppBackend:
                     conversation = _recalled["conversation"]
                     truncation = {**truncation, **_recalled["counts"]}
                     if _recalled["recalled"]:
-                        _conversation_recall_done = True
-                        for _message in _recalled["anchored"]:
-                            _rolling_anchor_ids.add(id(_message))
+                        _keep_recalled(_recalled["anchored"])
                         for _ev in _recalled["events"]:
                             yield _ev
                 if truncation and _records_boundary(truncation):
@@ -72353,6 +72460,8 @@ class LlamaCppBackend:
                     ),
                     estimate_message = self._estimate_countable_message,
                     anchor_ids = _rolling_anchor_ids,
+                    recalled_message_ids = _epoch_recall_ids,
+                    turn_record = _turn_record,
                     checkpoint_source = _request_branch,
                     retain_tool_receipts = True,
                     keeps_boundary = _loop_cut or _keeps_compaction_boundary(thread_id),
@@ -72382,6 +72491,7 @@ class LlamaCppBackend:
                             thread_id = thread_id,
                             style = "inline",
                             recall_done = True,
+                            turn_record = _turn_record,
                             branch_messages = _extend_live_branch(conversation),
                             cancel_check = lambda: bool(cancel_event and cancel_event.is_set()),
                             background = True,
