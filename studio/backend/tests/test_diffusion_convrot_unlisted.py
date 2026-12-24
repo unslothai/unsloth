@@ -388,3 +388,89 @@ def test_failed_swiglu_probe_keeps_rotq_h16(monkeypatch):
     monkeypatch.setattr(cq, "_swiglu_probe", boom)
     assert cq.unlisted_device_ok(0)
     assert cq._H16_DEVICE[0] == "ieee" and cq._SWIGLU_DEVICE[0] is False
+
+
+def _new_process(monkeypatch):
+    for name in (
+        "_ROTQ_DEVICE",
+        "_ROTQ_DEVICE_K",
+        "_H16_DEVICE",
+        "_SWIGLU_DEVICE",
+        "_PRODUCER_DEVICE",
+    ):
+        monkeypatch.setattr(cq, name, {})
+    for name in ("_UNLISTED_DEVICE", "_UNLISTED_TIMING", "_UNLISTED_PROBE", "_UNLISTED_SWIGLU"):
+        monkeypatch.setattr(cq, name, {})
+    for name in ("_ROTQ_HANDLE", "_SWIGLU_HANDLE", "_PRODUCER_HANDLE"):
+        monkeypatch.setattr(cq, name, None)
+
+
+def _start(monkeypatch, timing = None):
+    """One server start on an RTX 30: what is still pending, then every probe the load runs."""
+    runs = []
+    _new_process(monkeypatch)
+    _fake_device(monkeypatch, (8, 6))
+    timing = timing or {"h16": 10.0, "stock": 20.0}
+    monkeypatch.setattr(cq, "_h16_probe", lambda index: runs.append("h16") or "ieee")
+    monkeypatch.setattr(
+        cq,
+        "_unlisted_latency",
+        lambda index, tf32x3, stock = None: runs.append("latency") or timing,
+    )
+    monkeypatch.setattr(cq, "_swiglu_op", lambda: "swiglu")
+    monkeypatch.setattr(cq, "_swiglu_probe", lambda index: runs.append("swiglu") or True)
+    monkeypatch.setattr(cq, "_producer_op", lambda: "producer")
+    monkeypatch.setattr(cq, "_producer_probe", lambda index: runs.append("producer") or True)
+    pending = cq.rotq_probes_pending(0), cq.producer_probe_pending(0)
+    assert cq.rotquant_device_config(0) is None  # no dense tile, stored result or not
+    armed = cq.unlisted_device_ok(0)
+    cq._arm_producer(0)
+    return pending, runs, armed
+
+
+@pytest.fixture
+def _saved(monkeypatch, tmp_path):
+    fp = {"torch": "x", "driver": "1", "triton": "3.8", "convrot_source": "a"}
+
+    def slot(index):
+        import json
+        return tmp_path / cq._VERDICT_FILE, json.dumps(fp, sort_keys = True), dict(fp)
+
+    monkeypatch.setattr(cq, "_verdict_slot", slot)
+    return fp
+
+
+def test_a_later_start_reuses_the_saved_result(monkeypatch, _saved):
+    pending, runs, armed = _start(monkeypatch)
+    assert pending == (True, True) and armed
+    assert runs == ["h16", "latency", "swiglu", "producer"]
+    pending, runs, armed = _start(monkeypatch)
+    assert pending == (False, False)  # nothing for the warm-up to compile
+    assert runs == [] and armed
+    assert cq._H16_DEVICE[0] == "ieee" and cq._SWIGLU_DEVICE[0] and cq._PRODUCER_DEVICE[0]
+    assert (cq._ROTQ_HANDLE, cq._SWIGLU_HANDLE, cq._PRODUCER_HANDLE) == ("op", "swiglu", "producer")
+
+
+@pytest.mark.parametrize("field", ["torch", "driver", "triton", "convrot_source"])
+def test_a_changed_toolchain_probes_again(monkeypatch, _saved, field):
+    _start(monkeypatch)
+    assert _start(monkeypatch)[1] == []
+    _saved[field] = "changed"
+    pending, runs, armed = _start(monkeypatch)
+    assert pending == (True, True) and armed
+    assert runs == ["h16", "latency", "swiglu", "producer"]
+
+
+def test_a_card_the_latency_check_rejects_is_checked_again(monkeypatch, _saved):
+    slow = {"h16": 30.0, "stock": 20.0}
+    for _ in range(2):
+        pending, runs, armed = _start(monkeypatch, slow)
+        assert pending == (True, True) and not armed
+        assert runs == ["h16", "latency"]
+    assert _start(monkeypatch)[2]
+    assert _start(monkeypatch, slow)[1] == []
+
+
+def test_a_saved_unlisted_result_is_no_dense_tile(monkeypatch, _saved):
+    _start(monkeypatch)
+    assert cq._verdict_load(0) is None and cq._unlisted_verdict(0)["unlisted_h16"] == "ieee"

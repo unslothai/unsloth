@@ -1840,18 +1840,30 @@ def _verdict_read(path: Any) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _verdict_load(index: int) -> Optional[dict]:
+def _verdict_entry(index: int) -> dict:
     slot = _verdict_slot(index)
     if slot is None:
-        return None
+        return {}
     path, key, fp = slot
     entry = _verdict_read(path).get(key)
     if not isinstance(entry, dict) or entry.get("fingerprint") != fp:
-        return None
+        return {}
     v = entry.get("verdicts")
-    if not isinstance(v, dict) or not isinstance(v.get("cfg"), list) or len(v["cfg"]) != 4:
+    return v if isinstance(v, dict) else {}
+
+
+def _verdict_load(index: int) -> Optional[dict]:
+    v = _verdict_entry(index)
+    if not isinstance(v.get("cfg"), list) or len(v["cfg"]) != 4:
         return None
     return v
+
+
+def _unlisted_verdict(index: int) -> Optional[dict]:
+    """The persisted pass of ``rotq_h16`` (probe and latency check) on an unlisted card, or None: such a card has no
+    ``cfg`` for ``_verdict_load``, so without this it probes in every process."""
+    v = _verdict_entry(index)
+    return v if v.get("unlisted_h16") in ("ieee", "tf32x3") else None
 
 
 def _verdict_store(index: int, update: dict) -> None:
@@ -2109,7 +2121,7 @@ def _arm_producer(index: int) -> bool:
         except Exception:  # noqa: BLE001 - the stock producer stays
             ok = False
         _PRODUCER_DEVICE[index] = ok
-        if ok and _ROTQ_DEVICE.get(index) is not None:
+        if ok and (_ROTQ_DEVICE.get(index) is not None or _unlisted_verdict(index)):
             _verdict_store(index, {"producer": True})
     if _PRODUCER_DEVICE[index]:
         _PRODUCER_HANDLE = _producer_op()
@@ -2131,14 +2143,18 @@ def probe_prewarm_enabled() -> bool:
 
 def rotq_probes_pending(index: int) -> bool:
     """``rotquant_device_config`` would probe card ``index`` (no verdict in this process nor on disk)."""
-    return index not in _ROTQ_DEVICE and _verdict_load(index) is None
+    return (
+        index not in _ROTQ_DEVICE
+        and _verdict_load(index) is None
+        and _unlisted_verdict(index) is None
+    )
 
 
 def producer_probe_pending(index: int) -> bool:
     """``_arm_producer`` would probe card ``index`` (no in-process verdict and none persisted)."""
     if index in _PRODUCER_DEVICE:
         return False
-    stored = _verdict_load(index)
+    stored = _verdict_load(index) or _unlisted_verdict(index)
     return not (isinstance(stored, dict) and isinstance(stored.get("producer"), bool))
 
 
@@ -2816,6 +2832,7 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
     if mode == "off":  # read per load: the switches act without a restart
         return False
     key = (index, mode)
+    fresh = False
     if key not in _UNLISTED_DEVICE:
         ok = False
         try:
@@ -2828,17 +2845,26 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
                 and _kernels() is not None
                 and _rotq_op() is not None
             ):
-                if index not in _UNLISTED_PROBE:
+                hit = _unlisted_verdict(index)
+                if hit is not None:
+                    _UNLISTED_PROBE[index] = hit["unlisted_h16"]
+                    if hit.get("swiglu") is True:
+                        _UNLISTED_SWIGLU[index] = True
+                    if hit.get("producer") is True:
+                        _PRODUCER_DEVICE[index] = True
+                elif index not in _UNLISTED_PROBE:
                     _UNLISTED_PROBE[index] = _h16_probe(index)
                 h16 = _UNLISTED_PROBE[index]
-                if h16:
+                if hit is not None:
                     ok = True
+                elif h16:
+                    ok = fresh = True
                     if mode != "force":
                         timing = _unlisted_latency(index, h16 == "tf32x3", stock_quant)
                         _UNLISTED_TIMING[index] = {k: round(v, 2) for k, v in timing.items()}
-                        ok = timing["h16"] <= timing["stock"]
+                        ok = fresh = timing["h16"] <= timing["stock"]
         except Exception:  # noqa: BLE001 - main's path stays
-            ok = False
+            ok = fresh = False
         _UNLISTED_DEVICE[key] = ok
     ok = _UNLISTED_DEVICE[key]
     h16 = _UNLISTED_PROBE.get(index)
@@ -2857,6 +2883,8 @@ def unlisted_device_ok(index: int, stock_quant: Any = None) -> bool:
         _SWIGLU_DEVICE[index] = sw
         if sw:
             _SWIGLU_HANDLE = _swiglu_op()
+        if fresh:
+            _verdict_store(index, {"unlisted_h16": h16, **({"swiglu": True} if sw else {})})
     elif h16:  # probed unlisted card the latency check now rejects: drop a verdict a forced load left behind
         _H16_DEVICE.pop(index, None)
         _SWIGLU_DEVICE.pop(index, None)
