@@ -129,3 +129,29 @@ def test_studio_and_unsloth_run_it_before_torch():
     )
     body = compat[compat.index("def survive_refused_windows_libraries") :]
     assert '"_onednn_amx_env"' in body and "module.install()" in body
+
+
+def test_eval_with_the_hf_backend_runs_it_before_lm_eval(monkeypatch):
+    pytest.importorskip("typer")
+    import importlib.util as util
+    import unsloth_cli.commands.eval as evalmod
+
+    ran = []
+
+    def load(name, path):
+        spec = util.spec_from_file_location(name, path)
+        run = spec.loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            module.install = lambda: ran.append(Path(path))
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+    monkeypatch.setattr(evalmod, "spec_from_file_location", load)
+    monkeypatch.setattr(evalmod.sys, "platform", "win32")
+    evalmod._keep_onednn_off_broken_amx()
+    assert ran == [MODULE]
+    text = Path(evalmod.__file__).read_text(encoding = "utf-8")
+    assert text.index("    _keep_onednn_off_broken_amx()\n") < text.index("    import lm_eval\n")
