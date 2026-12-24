@@ -7189,7 +7189,6 @@ def test_chat_count_tokens_prices_saved_boundary_without_enforcing_reply_budget(
         final = counted[1]
         assert "Passage 0" not in json.dumps(final)
         if percent:
-            # The last count asks whether the newest turn alone fits the percentage.
             assert "Passage 1" not in json.dumps(counted.pop())
         # A checkpoint replay also prices restating the compacted turn, which does not fit here.
         assert len(counted) == (3 if checkpoint_boundary else 2)

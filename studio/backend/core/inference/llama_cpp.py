@@ -510,7 +510,7 @@ def _fit_with_instruction_pins(
         if kwargs.get("replay_only"):
             from core.inference.context_window import truncate_oldest_messages
 
-            # Generation refits against the window only when its deepest cut is still over the limit.
+            # Generation refits only when even the deepest cut is over budget.
             shortest, _ = truncate_oldest_messages(
                 messages, 0.0, protected_message_ids = set(anchor_ids or ())
             )
@@ -68431,7 +68431,6 @@ class LlamaCppBackend:
             if not self._effective_context_length:
                 return True
             try:
-                # continue_final_message renders differently; price the request actually sent.
                 _tokens = self._count_prompt(candidate, tools, reasoning_kw, continue_flag)
             except Exception:
                 logger.debug("in-loop continuation: prompt count failed", exc_info = True)
@@ -68518,7 +68517,7 @@ class LlamaCppBackend:
             )
 
         def _unapplied_boundary(can_reset) -> dict:
-            """Fit arguments replaying the saved boundary, which applies once, to the first fit that succeeds."""
+            """Boundary fit args, empty once a successful fit has applied them."""
             if _sticky_boundary_applied:
                 return {}
             recap = {}
@@ -68642,7 +68641,6 @@ class LlamaCppBackend:
                         _backend_supports_tools(self),
                         tools_withheld = _memory_tool_withheld(thread_id, tools),
                     )
-                    # Like the saved boundary, /compact applies once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
                     _archive_health = {}
                     _boundary = _unapplied_boundary(_iteration_can_reset)
@@ -72096,7 +72094,6 @@ class LlamaCppBackend:
                 _can_reset = _can_reset_epoch(
                     thread_id,
                     _backend_supports_tools(self),
-                    # The final pass again, so again tool_choice is "none".
                     tools_withheld = True,
                 )
                 retry_fit = dict(
@@ -72820,7 +72817,6 @@ class LlamaCppBackend:
         continue_final_message = False,
         cancel_event = None,
     ) -> int:
-        """The prompt size every fit, recall and size probe uses; raises when it cannot be counted."""
         return self.count_chat_tokens(
             self._countable_messages(messages),
             None,

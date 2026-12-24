@@ -688,7 +688,7 @@ def test_a_resumed_thought_keeps_its_request_after_a_respawn(monkeypatch, persis
 
     from core.inference import llama_cpp
     from routes import inference
-    from test_llama_cpp_tool_loop import _make_backend  # Its streams can raise.
+    from test_llama_cpp_tool_loop import _make_backend
 
     monkeypatch.setattr(llama_cpp, "_archive_is_degraded", lambda: False)
     monkeypatch.setattr(llama_cpp, "_can_reset_epoch", lambda *a, **kw: True)
