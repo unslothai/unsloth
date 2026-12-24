@@ -1097,3 +1097,20 @@ def test_a_page_that_never_rests_is_measured_at_the_limit():
     # A decoration's steady few ms per sample is rest; endless work is not, and must not hang the gate.
     assert _quiet_after([8] * 100) == (True, am.QUIET_SAMPLES)
     assert _quiet_after([200] * 1000) == (False, am.QUIET_LIMIT_MS // am.QUIET_SAMPLE_MS)
+
+
+def test_a_page_measured_while_busy_is_named_in_the_log():
+    glass = next(m for m in am.app_modes() if m["name"] == "frosted")
+    _LosesData.losses, said = 0, []
+    for quiet in (True, False):
+        factory = type("_Quiet", (_LosesData,), {"quiet": quiet})
+        am._run_jobs(
+            None,
+            [(am.SHORT, glass, ["type"])],
+            "http://x",
+            {},
+            lambda line, **k: said.append(line),
+            0.0,
+            page_factory = factory,
+        )
+    assert ["still busy" in line for line in said] == [False, True]

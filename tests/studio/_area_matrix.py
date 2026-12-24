@@ -107,10 +107,8 @@ _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
 
-# A page is measured once its own startup work is over. For about 3 s after it loads the app warms up what
-# it may need next (Settings panels, menus, code highlighting, the holiday frost: 0.5-0.9 s of CPU in every
-# look), with pauses in between. A recheck runs a failing area first on a fresh page, so that work was
-# billed to the area and a recheck could not clear an unusually high first reading.
+# For seconds after a load the app warms up what it may need next, with pauses. A recheck runs the failing
+# area first on a fresh page, so without this wait that work is billed to the area.
 # Quiet: QUIET_SAMPLES readings in a row with less than QUIET_SCRIPT_MS of page script each.
 QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
 QUIET_LIMIT_MS = 20_000
@@ -1191,8 +1189,7 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
 
 
 def wait_quiet(script_ms, wait) -> bool:
-    """Wait until the page has nothing left to do by itself; False if it is still busy at QUIET_LIMIT_MS.
-    `script_ms()` is the page's script time so far, `wait(ms)` lets it run on."""
+    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
     last, calm = script_ms(), 0
     for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
         wait(QUIET_SAMPLE_MS)
@@ -1793,7 +1790,15 @@ def _run_jobs(
                 page.close()
             except Exception:  # noqa: BLE001 - the error above is the one to report
                 pass
-        log(f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s)", flush = True)
+        busy = (
+            ""
+            if getattr(page, "quiet", True)
+            else f", still busy {QUIET_LIMIT_MS // 1000} s after loading"
+        )
+        log(
+            f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s{busy})",
+            flush = True,
+        )
 
 
 def _worker(
