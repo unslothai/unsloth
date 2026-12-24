@@ -1224,7 +1224,12 @@ def test_a_quote_cannot_pose_as_a_line_of_the_list():
 
 def test_two_pages_with_the_same_value_are_both_quoted():
     values = [401, 438, 475, 438, 512, 549, 586, 401]
-    pages = [report(i, value, "Revenue: {} million") for i, value in enumerate(values)]
+    # No heading: with one, no two passages are the same.
+    rest = "\n\nReport status: final\n\n" + "The board met and closed the books as usual.\n" * 50
+    pages = [
+        call(i, body = f"Revenue: {value} million{rest}", url = f"https://example.org/report-{i}")
+        for i, value in enumerate(values)
+    ]
     # The last page is still there, and says the same as the first.
     text = attached("List the revenue of every plant.", pages[:-1], pages[-1])
     assert [text.count(f"Revenue: {value} million") for value in (401, 438, 475)] == [2, 2, 1]
