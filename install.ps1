@@ -1365,16 +1365,20 @@ function Install-UnslothStudio {
             $verdict = & $admits $TorchVersion $TorchRequirement
             if ($null -ne $verdict) { return [bool]$verdict }
         }
-        # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M.
+        # Unread metadata: stable releases share an empty stamp, so they pair by offset: torchvision 0.(M+15) to 2.M,
+        # and 0.29.2 or a later 0.29 to every torch from 2.15 on (there is no 0.30).
         $rel = {
             param($v)
-            $m = [regex]::Match($v, '^(\d+)\.(\d+)')
-            if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value) } else { return $null }
+            $m = [regex]::Match($v, '^(\d+)\.(\d+)(?:\.(\d+))?')
+            if ($m.Success) { return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]("0" + $m.Groups[3].Value)) } else { return $null }
         }
         $t = & $rel $TorchVersion; $o = & $rel $OtherVersion
         if (-not $t -or -not $o) { return $false }
         switch (($Project -replace '[-_.]+', '-').ToLowerInvariant()) {
-            "torchvision" { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15))) }
+            "torchvision" {
+                if ($t[1] -ge 15) { return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq 29) -and ($o[2] -ge 2)) }
+                return (($t[0] -eq 2) -and ($o[0] -eq 0) -and ($o[1] -eq ($t[1] + 15)))
+            }
             "torchaudio"  { return (($o[0] -eq $t[0]) -and ($o[1] -eq $t[1])) }
             default       { return $true }
         }
@@ -1612,7 +1616,7 @@ function Install-UnslothStudio {
         if ([string]::IsNullOrWhiteSpace($TorchIndexUrl)) { return "none" }
         # Drop query/fragment first so a token-authenticated pin classifies by family.
         $leaf = (($TorchIndexUrl -split '[?#]', 2)[0].TrimEnd('/') -split '/')[-1].ToLowerInvariant()
-        if (@("cpu", "xpu", "cu118", "cu124", "cu126", "cu128", "cu130") -contains $leaf) { return $leaf }
+        if (@("cpu", "xpu", "cu118", "cu124", "cu126", "cu128", "cu130", "cu132", "cu134") -contains $leaf) { return $leaf }
         if ($leaf -match '^rocm[0-9]+\.[0-9]+$') { return $leaf }
         return "auto"
     }
@@ -7284,6 +7288,7 @@ exit 0
     $script:StudioVenvRollbackPartial = $false
     # Reset per run: under `irm | iex` the script scope IS the caller's session.
     $script:PrevTorchVer = ""
+    $script:PrevTorchFallbackIndexUrl = $null
     $script:PrevTorchPin = $null
     $script:ExistingInstall = $false
     # The release being replaced, shown next to the new one at the end (#9910).
@@ -10135,7 +10140,8 @@ main()
         return [pscustomobject]@{
             Release    = $release
             TorchSpec  = "torch==$($release.PublicBase)"
-            VisionSpec = "torchvision==0.$visionMinor.*"
+            # torchvision 0.29.2 is the build for every torch from 2.15 on; there is no 0.30.
+            VisionSpec = if ($release.Minor -ge 15) { "torchvision>=0.29.2,<0.30.0" } else { "torchvision==0.$visionMinor.*" }
             # torchaudio 2.11 is the last release (stable ABI), so newer torch minors pair with it.
             AudioSpec  = "torchaudio==2.$([Math]::Min($release.Minor, 11)).*"
         }
@@ -10146,6 +10152,44 @@ main()
     $script:Cu130NewInstallTorchSpec = "torch>=2.14.0,<2.15.0"
     $script:Cu130NewInstallVisionSpec = "torchvision>=0.29.0,<0.30.0"
     $script:Cu130NewInstallFloor = "2.14.0"
+
+    # Mirrors install.sh's _KEPT_TORCH_CEILING and _newer_torch_index: torch 2.15 / 2.16
+    # are never picked for a new home, but a home that runs one keeps it, and cu134 has nothing older.
+    $script:KeptNewerTorchWindow = "torch>=2.15.0,<2.17.0"
+
+    # The index a resident 2.15 / 2.16 reinstalls from, else $null. cu130 stops at 2.14.
+    function Get-NewerTorchIndexUrl {
+        param([string]$TorchVersion, [string]$IndexUrl, [bool]$IndexPinned)
+        if ((Get-HostMachineArch) -ne "x86_64") { return $null }
+        $release = ConvertTo-TorchNumericRelease $TorchVersion
+        if (-not $release -or -not (Test-TorchReleaseInWindow -Release $release -Constraint $script:KeptNewerTorchWindow)) { return $null }
+        $leaf = Get-TorchIndexLeafName $IndexUrl
+        if ($leaf -eq "cpu") {
+            if ($TorchVersion -match '\+cpu\s*$') { return $IndexUrl }
+            return $null
+        }
+        if ($TorchVersion -notmatch '\+(cu13[245])\s*$') { return $null }
+        # cu135 has no torchaudio; cu134 has the same torch release.
+        $tag = if ($Matches[1] -eq "cu135") { "cu134" } else { $Matches[1] }
+        if (@("cu132", "cu134") -contains $leaf) { return $IndexUrl }
+        # An index the user named is not swapped for another one.
+        if ($leaf -ne "cu130" -or $IndexPinned) { return $null }
+        return ($IndexUrl -replace '/cu130/?$', "/$tag")
+    }
+
+    # Specs of a CUDA 13 index with nothing below torch 2.12, else $null.
+    function Get-NewerCudaIndexSpecs {
+        param([string]$IndexUrl)
+        switch (Get-TorchIndexLeafName $IndexUrl) {
+            "cu132" { return [pscustomobject]@{ Torch = $script:Cu130NewInstallTorchSpec; Vision = $script:Cu130NewInstallVisionSpec; Preserve = "torch>=2.12.0,<2.17.0" } }
+            "cu134" { return [pscustomobject]@{ Torch = $script:KeptNewerTorchWindow; Vision = "torchvision>=0.29.2,<0.30.0"; Preserve = $script:KeptNewerTorchWindow } }
+            "cu135" {
+                substep "[WARN] PyTorch publishes no torchaudio for cu135, so this install can fail: set UNSLOTH_TORCH_INDEX_FAMILY=cu134 for the same PyTorch" "Yellow"
+                return [pscustomobject]@{ Torch = $script:KeptNewerTorchWindow; Vision = "torchvision>=0.29.2,<0.30.0"; Preserve = $script:KeptNewerTorchWindow }
+            }
+        }
+        return $null
+    }
 
     # Local facts only: decides the keep window, so a PyPI outage cannot shrink it.
     function Test-Cu130Torch213Platform {
@@ -10535,8 +10579,8 @@ main()
 
     $_desktopMinVer = if ($env:UNSLOTH_DESKTOP_BACKEND_VERSION) { $env:UNSLOTH_DESKTOP_BACKEND_VERSION.Trim() } else { "" }
     $_unslothDesktopInstallSpec = if ($_desktopMinVer) { "unsloth>=$_desktopMinVer" } else { $null }
-    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.14" }
-    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.11"
+    $_unslothReleaseInstallSpec = if ($_unslothDesktopInstallSpec) { $_unslothDesktopInstallSpec } else { "unsloth>=2026.12.15" }
+    $_unslothZooInstallSpec = "unsloth-zoo>=2026.12.12"
     # typer 0.29 imports pydantic, so `unsloth studio setup` would hold pydantic_core's .pyd open while
     # the Studio requirements re-pin pydantic, and Windows refuses to replace a loaded .pyd.
     $_typerCapSpec = "typer<0.29"
@@ -10735,7 +10779,9 @@ print(*pair)
             $_migTorchVer = Get-InstalledTorchVersionRaw -PythonExe $VenvPython
             if ($_migTorchVer -and -not $ROCmIndexUrl -and ((Get-TorchIndexLeafName $TorchIndexUrl) -match '^cu\d+$')) {
                 $_migWindow = if (Test-Cu130Torch213Platform -IndexUrl $TorchIndexUrl -PythonExe $VenvPython) { "torch>=2.4,<$($script:Cu130TorchCeiling)" } else { "torch>=2.4,<2.12.0" }
-                $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $_migTorchVer -Constraint $_migWindow
+                $_migNewerUrl = Get-NewerTorchIndexUrl -TorchVersion $_migTorchVer -IndexUrl $TorchIndexUrl -IndexPinned $TorchIndexPinned
+                if ($_migNewerUrl) { $script:PrevTorchFallbackIndexUrl = $TorchIndexUrl; $TorchIndexUrl = $_migNewerUrl; $_migWindow = $script:KeptNewerTorchWindow }
+                $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $_migTorchVer -Constraint $_migWindow -Keep:([bool]$_migNewerUrl)
                 if ($script:PrevTorchPin) { $env:UNSLOTH_KEPT_TORCH = $script:PrevTorchPin.Release.PublicBase }
             }
         }
@@ -10771,6 +10817,13 @@ print(*pair)
             $_preserveTorchSpec = $_cu130Route.PreserveSpec
             $_cu130NewInstallRoute = $_cu130Route.NewInstall
         }
+        $script:PrevTorchFallbackIndexUrl = $null
+        if (-not $SkipTorch -and -not $ROCmIndexUrl -and -not $script:WoaNativeCudaTorch) {
+            $_newerSpecs = Get-NewerCudaIndexSpecs -IndexUrl $TorchIndexUrl
+            if ($_newerSpecs) {
+                $_pinTorchSpec = $_newerSpecs.Torch; $_pinVisionSpec = $_newerSpecs.Vision; $_preserveTorchSpec = $_newerSpecs.Preserve
+            }
+        }
         # Release preservation, after every floor choice. Exported as UNSLOTH_KEPT_TORCH.
         $script:PrevTorchPin = $null
         # An interrupted run leaks a stale pin, so clear before deciding.
@@ -10780,7 +10833,13 @@ print(*pair)
             # Vet the kept release against the XPU window, or a kept 2.5 becomes an unsatisfiable pin.
             if ((Get-TorchIndexLeafName $TorchIndexUrl) -eq "xpu") { $_routeWindow = (Get-XpuTorchSpecs -Platform (Get-VenvPlatformTag -PythonExe $VenvPython))[0] }
             if ($ROCmIndexUrl -and $ROCmTorchFloor) { $_routeWindow = $ROCmTorchFloor }
-            $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $script:PrevTorchVer -Constraint $_routeWindow
+            $_newerUrl = if ($ROCmIndexUrl) { $null } else { Get-NewerTorchIndexUrl -TorchVersion $script:PrevTorchVer -IndexUrl $TorchIndexUrl -IndexPinned $TorchIndexPinned }
+            if ($_newerUrl) {
+                $script:PrevTorchFallbackIndexUrl = $TorchIndexUrl
+                $TorchIndexUrl = $_newerUrl
+                $_routeWindow = $script:KeptNewerTorchWindow
+            }
+            $script:PrevTorchPin = Get-PreviousTorchPin -TorchVersion $script:PrevTorchVer -Constraint $_routeWindow -Keep:([bool]$_newerUrl)
             if (-not $script:PrevTorchPin -and $_routeWindow -eq $_preserveTorchSpec) {
                 $script:PrevTorchPin = Get-UpgradeKeptTorchPin -TorchVersion $script:PrevTorchVer `
                     -DefaultSpec $_pinTorchSpec -PreserveSpec $_preserveTorchSpec -NewInstallRoute $_cu130NewInstallRoute
@@ -10937,6 +10996,7 @@ print(*pair)
                 if ($torchInstallExit -ne 0) {
                     substep "[WARN] $_keptTorch is not installable from $(Remove-IndexUrlCredentials $TorchIndexUrl) -- installing the newest supported release instead" "Yellow"
                     $script:PrevTorchPin = $null
+                    if ($script:PrevTorchFallbackIndexUrl) { $TorchIndexUrl = $script:PrevTorchFallbackIndexUrl }
                     Remove-Item Env:UNSLOTH_KEPT_TORCH -ErrorAction SilentlyContinue
                 }
             }
@@ -11155,6 +11215,8 @@ sys.exit(2 if conflict else (0 if installed else 1))
                     $installedTorchTag = Get-InstalledTorchTag -PythonExe $VenvPython
                 } elseif ($expectedTorchTag -ne 'rocm') {
                     $_fixTorchSpec = "torch>=2.4,<2.12.0"; $_fixVisionSpec = "torchvision>=0.19,<0.27.0"; $_fixAudioSpec = "torchaudio>=2.4,<2.12.0"
+                    $_newerSpecs = Get-NewerCudaIndexSpecs -IndexUrl $(if ($script:PrevTorchFallbackIndexUrl) { $script:PrevTorchFallbackIndexUrl } else { $TorchIndexUrl })
+                    if ($_newerSpecs) { $_fixTorchSpec = $_newerSpecs.Torch; $_fixVisionSpec = $_newerSpecs.Vision }
                     $_cudaKept = $false
                     if ($script:PrevTorchPin) {
                         $_origFixTorchSpec = $_fixTorchSpec; $_origFixVisionSpec = $_fixVisionSpec; $_origFixAudioSpec = $_fixAudioSpec
@@ -11178,6 +11240,7 @@ sys.exit(2 if conflict else (0 if installed else 1))
                         substep "[WARN] $_fixTorchSpec is not installable from $(Remove-IndexUrlCredentials $TorchIndexUrl) -- installing the newest supported release instead" "Yellow"
                         $_fixTorchSpec = $_origFixTorchSpec; $_fixVisionSpec = $_origFixVisionSpec; $_fixAudioSpec = $_origFixAudioSpec
                         $_fixSpecs = $_origFixSpecs
+                        if ($script:PrevTorchFallbackIndexUrl) { $TorchIndexUrl = $script:PrevTorchFallbackIndexUrl }
                         $script:PrevTorchPin = $null
                         Remove-Item Env:UNSLOTH_KEPT_TORCH -ErrorAction SilentlyContinue
                         $torchFixExit = Invoke-InstallCommand -Label "reinstall PyTorch ($expectedTorchTag)" { & $script:UvExe pip install --python $VenvPython @_fixSpecs --default-index $TorchIndexUrl --reinstall-package torch --reinstall-package torchvision --reinstall-package torchaudio }

@@ -144,7 +144,7 @@ test("pointer-events-auto restorations go inert in a lower modal layer, not in t
     ':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"])[data-modal-lock-lower] .pointer-events-auto:not([data-radix-popper-content-wrapper] *)';
   assert.match(rule(css, lower), /pointer-events: none !important;/);
   // The Skills rows (the confirmed case) restore pointer-events with exactly this class.
-  assert.match(readSrc("features/chat/components/chat-skills-dialog.tsx"), /className="pointer-events-auto absolute inset-0/);
+  assert.match(readSrc("features/chat/components/skills-section.tsx"), /className="pointer-events-auto absolute inset-0/);
   // No page-wide rule: dialogs portaled into the page (Recipe Studio) host live comboboxes there.
   assert.doesNotMatch(css, /\[data-slot="sidebar-inset"\] \.pointer-events-auto/);
   // Page restorations (toolbars) go inert under the body lock, with one rule:

@@ -1943,6 +1943,43 @@ def test_gguf_variants_route_scopes_local_probe_to_selected_cache(monkeypatch, t
     assert result.context_length == 8192
 
 
+def test_gguf_variants_route_keeps_every_hub_field(monkeypatch):
+    """The Images picker sizes companion files per dependency_key; without it both rows share one."""
+    from hub.schemas.inventory import EngramTableDetail, GgufVariantDetail, GgufVariantsResponse
+
+    listing = GgufVariantsResponse(
+        repo_id = "org/repo",
+        variants = [
+            GgufVariantDetail(
+                # In folders, as root files with one quant label are listed as a single row.
+                filename = f"{size}/klein-{size}-Q4_K_M.gguf",
+                quant = f"{size}/klein-{size}-Q4_K_M",
+                display_label = f"Q4_K_M · {size}",
+                size_bytes = 10,
+                download_size_bytes = 20,
+                partial = True,
+                partial_resumable = True,
+                dependency_key = f"flux.2-klein:{size}",
+            )
+            for size in ("4b", "9b")
+        ],
+        engram_tables = [EngramTableDetail(precision = "Q8_0", filename = "t", deletable = True)],
+    )
+
+    async def answer(repo_id, **kwargs):
+        return GV.VariantsAnswer(listing, None)
+
+    monkeypatch.setattr(GV, "get_gguf_variants_answer", answer)
+    monkeypatch.setattr(
+        models_route, "_read_native_context_length", lambda model, *, is_local: 8192
+    )
+
+    expected = listing.model_dump()
+    for row in (expected, *expected["variants"]):
+        row["context_length"] = 8192
+    assert _variants().model_dump() == expected
+
+
 def test_gguf_variants_route_reads_context_from_the_pinned_snapshot(monkeypatch, tmp_path):
     """Read context from the pinned snapshot, or the dialog offers a length it cannot serve."""
     snapshot = tmp_path / "active" / "models--org--repo" / "snapshots" / "rev"

@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import os
+import sys
 import threading
 import types
 from functools import lru_cache, partial
@@ -52,7 +53,11 @@ _FF_MARK = "_unsloth_i8_gemm_swiglu_prev"
 # fp16 input runs the sm75 prebuilt kernel
 _F16 = "_unsloth_i8_gemm_f16"
 _OP16_NAME = "int8_mm_dequant_f16"
-_SWIGLU_FF_CLASSES = ("QwenImage21SwiGLUFeedForward",)
+# class -> its (gate, value, down) Linears
+_SWIGLU_FF_CLASSES = {
+    "QwenImage21SwiGLUFeedForward": ("gate_layer", "proj", "out"),
+    "Krea2SwiGLU": ("gate", "up", "down"),
+}
 _NO_PREV = object()
 _LOCK = threading.Lock()
 _OP_HANDLE: Any = None
@@ -3537,6 +3542,19 @@ def _unlisted_race(index: int, cfgs: tuple) -> dict:
     return _graph_latency(index, fns, _UNLISTED_RACE_SHAPES, hold_s = _RACE_HOLD_S)
 
 
+def random_int8(rows: int, cols: int, g: Any) -> Any:
+    import torch
+
+    from .diffusion_triton_build import stop_point
+
+    parts, step = [], max(1, (8 << 20) // cols)
+    for at in range(0, rows, step):
+        stop_point()
+        shape = (min(step, rows - at), cols)
+        parts.append(torch.randint(-127, 128, shape, generator = g, dtype = torch.int8))
+    return torch.cat(parts)
+
+
 def _graph_latency(
     index: int,
     fns: dict,
@@ -3546,13 +3564,13 @@ def _graph_latency(
     """{name: us} per CUDA-graph arm: best of seven interleaved rounds, or held ``hold_s`` then timed ``hold_s``."""
     import torch
     from .diffusion_cuda_graph import _capturing, card_graph, synchronize_outside_capture
+    from .diffusion_triton_build import stop_point
 
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(5)
     ops = []
     for m, n, k in shapes:
-        a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
-        w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
+        a, w = random_int8(m, k, g).to(dev), random_int8(n, k, g).to(dev)
         xs = torch.full((m,), 1e-3, device = dev, dtype = torch.bfloat16)
         ws = torch.full((n,), 1e-3, device = dev, dtype = torch.bfloat16)
         ops.append((a, w, xs, ws))
@@ -3564,10 +3582,12 @@ def _graph_latency(
         with torch.cuda.stream(side):
             for fn in fns.values():
                 for op in ops:
+                    stop_point()
                     fn(*op)  # compile / autotune outside the capture
         torch.cuda.current_stream(dev).wait_stream(side)
         synchronize_outside_capture(dev)
         for name, fn in fns.items():
+            stop_point()
             graph = torch.cuda.CUDAGraph()
             # This card's own capture stream: a bare torch.cuda.graph on a second card records an empty graph.
             with _capturing(index), card_graph(graph, index):
@@ -3586,6 +3606,7 @@ def _graph_latency(
             del graphs
             return best
         for _ in range(7):
+            stop_point()
             for name, graph in graphs.items():
                 start.record()
                 graph.replay()
@@ -3600,11 +3621,14 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
     """us per replay of ``graph`` after ``hold_s`` of back-to-back replays, averaged over ``hold_s`` more."""
     import time
 
+    from .diffusion_triton_build import stop_point
+
     t0 = time.perf_counter()
     while time.perf_counter() - t0 < hold_s:
         graph.replay()
         end.record()
         end.synchronize()
+        stop_point()
     n = 0
     start.record()
     t0 = time.perf_counter()
@@ -3614,6 +3638,7 @@ def _held_us(graph: Any, hold_s: float, start: Any, end: Any) -> float:
         if n % 2 == 0:
             end.record()
             end.synchronize()
+            stop_point()
     end.record()
     end.synchronize()
     return start.elapsed_time(end) * 1000.0 / n
@@ -3839,11 +3864,14 @@ def _probe(
 ) -> bool:
     import torch
 
+    from .diffusion_triton_build import stop_point
+
     launch = _launch_tma if tma else _launch
     dev = torch.device("cuda", index)
     g = torch.Generator(device = "cpu").manual_seed(0)
     try:
         for m, n, k, bias, xs32 in _PROBE_SHAPES:
+            stop_point()
             a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8).to(dev)
             w = torch.randint(-127, 128, (n, k), generator = g, dtype = torch.int8).to(dev)
             xs = (torch.rand(m, generator = g) * 0.02 + 1e-4).to(torch.bfloat16)
@@ -4457,6 +4485,8 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
         d = m.__dict__
         if "_diffusers_hook" in d or "_hf_hook" in d:
             return None
+        if m.weight_q.device != x.device:
+            return None
     from . import diffusion_native_w8a8_rdna as rdna
 
     # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
@@ -4827,6 +4857,20 @@ def _swiglu_ff_forward(self: Any, hidden_states: Any) -> Any:
     return y
 
 
+def _krea2_ff_forward(self: Any, hidden_states: Any) -> Any:
+    from torch.nn.functional import silu
+
+    pair = shared_rotq_linears(hidden_states, (self.gate, self.up))
+    if pair is None:
+        gate, value = self.gate(hidden_states), self.up(hidden_states)
+    else:
+        gate, value = pair
+    y = _swiglu_down(self.down, gate, value)
+    if y is None:
+        return self.down(silu(gate) * value)
+    return y
+
+
 def _swiglu_on(index: int) -> bool:
     from .diffusion_convrot_quant import _SWIGLU_DEVICE, rotquant_swiglu_enabled
     return rotquant_swiglu_enabled() and bool(_SWIGLU_DEVICE.get(index))
@@ -4835,9 +4879,15 @@ def _swiglu_on(index: int) -> bool:
 def _swiglu_ff_eligible(module: Any) -> bool:
     from torch import nn
 
-    if type(module).__name__ not in _SWIGLU_FF_CLASSES or "forward" in module.__dict__:
+    names = _SWIGLU_FF_CLASSES.get(type(module).__name__)
+    if names is None or "forward" in module.__dict__:
         return False
-    parts = [getattr(module, n, None) for n in ("gate_layer", "proj", "out")]
+    krea2 = names[0] == "gate"
+    if krea2:
+        from .diffusion_krea2_prefix_kv import cuda_shared_swiglu_ok
+        if not cuda_shared_swiglu_ok(type(module)):
+            return False
+    parts = [getattr(module, n, None) for n in names]
     if any(p is None for p in parts):
         return False
     # a baked LoRA's PEFT layers by their swapped base Linears: the forward adds the adapters (shared_rotq_linears) and
@@ -4848,9 +4898,10 @@ def _swiglu_ff_eligible(module: Any) -> bool:
     bases = [sp[0] for sp in splits]
     if any(_REC not in b.__dict__ for b in bases):
         return False
-    act = getattr(module, "activation_fn", None)
-    if type(act) is not nn.SiLU or "forward" in act.__dict__:
-        return False
+    if not krea2:
+        act = getattr(module, "activation_fn", None)
+        if type(act) is not nn.SiLU or "forward" in act.__dict__:
+            return False
     # only a rotated down projection on the fused rotation kernel gains (its input is the product)
     return bool(bases[2].__dict__[_REC][2])
 
@@ -4868,11 +4919,13 @@ def _install_swiglu_ff(
             continue
         if not _swiglu_ff_eligible(module):
             continue
-        card = _weight_card(module.out)
+        names = _SWIGLU_FF_CLASSES.get(type(module).__name__, ("gate_layer", "proj", "out"))
+        card = _weight_card(getattr(module, names[2]))
         if card != index and not (streamed and card is None):
             continue
         module.__dict__[_FF_MARK] = True
-        module.forward = types.MethodType(_swiglu_ff_forward, module)
+        forward = _krea2_ff_forward if names[0] == "gate" else _swiglu_ff_forward
+        module.forward = types.MethodType(forward, module)
         count += 1
     return count
 
@@ -4998,6 +5051,7 @@ ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
         "Flux2Transformer2DModel",
         "QwenImage21Transformer2DModel",
         "MiniMaxH3Transformer3DModel",
+        "Krea2Transformer2DModel",
     }
 )
 
@@ -5255,11 +5309,16 @@ def _stored_verdict(index: int, slot: str) -> Any:
         return None
 
 
-def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
+def _unlisted_probe_jobs(
+    index: int,
+    cap: tuple,
+    settled: bool = True,
+) -> list:
     """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
     stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
     thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
-    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own."""
+    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own.
+    ``settled`` False: ``native_config``'s race, which also runs where a settled CUTLASS tile is taken."""
     from functools import partial
 
     mode = unlisted_mode()
@@ -5271,7 +5330,9 @@ def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
     jobs: list = []
     if not isinstance(fallback, bool):
         jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
-    if mode == "force" or not race_enabled() or _cutlass_settled(index, probe = False):
+    if mode == "force" or not race_enabled():
+        return jobs
+    if settled and _cutlass_settled(index, probe = False):
         return jobs
     cached = _race_cache_load(_race_key(index))
     if cached is None:
@@ -5450,6 +5511,9 @@ def stop_early_probe_prewarm() -> None:
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    native = sys.modules.get(f"{__package__}.diffusion_native_w8a8_cuda")
+    if native is not None:
+        native.join_prebuild(index)
     with _EARLY_LOCK:
         if not _EARLY_PREWARM:
             return  # nothing started: no torch import, no CUDA query
@@ -5817,7 +5881,7 @@ def uninstall(transformer: Any = None) -> None:
         for module in transformer.modules():
             if module.__dict__.pop(_FF_MARK, None) is not None:
                 fwd = module.__dict__.get("forward")
-                if getattr(fwd, "__func__", None) is _swiglu_ff_forward:
+                if getattr(fwd, "__func__", None) in (_swiglu_ff_forward, _krea2_ff_forward):
                     module.__dict__.pop("forward", None)
             module.__dict__.pop(_F16, None)
             module.__dict__.pop(_EXACT, None)

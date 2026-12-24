@@ -69,7 +69,6 @@ _TORCHAO_MIN = 4096
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
 
-# nn.Embedding keeps float32 states under 8-bit (the Trainer's 32-bit override).
 _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
@@ -95,10 +94,26 @@ def bnb_layout(label):
     return None
 
 
-def _bnb_embedding_ids(model):
+def _bnb_embedding_ids(
+    model,
+    own_adam = False,
+    device = None,
+):
+    """ids of nn.Embedding weights kept float32 by the Trainer's 32-bit override. own_adam: unpaged 8-bit Adam/AdamW."""
     if model is None:
         return set()
-    return {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Embedding)}
+    # Only GPU init loads own_8bit. By name: fsdp2_perf loads this file by path.
+    own = sys.modules.get("unsloth.optimizers.own_8bit") if own_adam else None
+    return {
+        id(m.weight)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Embedding)
+        and (
+            own is None
+            or type(m).__name__ == "StableEmbedding"
+            or not own.plans_embedding_state_8bit(m.weight, device)
+        )
+    }
 
 
 def resolve_optim_name(args):
@@ -219,7 +234,8 @@ def state_bytes_fn(
             eight = True
         paged = paged or bool(options.get("is_paged", False))
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
-        embeddings = _bnb_embedding_ids(model) if eight else set()
+        own_adam = states == 2 and not paged and not options.get("skip_zeros", False)
+        embeddings = _bnb_embedding_ids(model, own_adam, device) if eight else set()
 
         # As fsdp2_bnb_optim does: ragged AdEMAMix 8-bit shards stay float32 where absmax1 is flat (CUDA, XPU).
         ragged_fp32 = "ademamix" in name and (sharded or world > 1)

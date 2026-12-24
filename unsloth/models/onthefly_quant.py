@@ -268,7 +268,15 @@ def _int8_auto_config_reason(
             config = read(True)
         except Exception:
             return "its config could not be read"
-    if getattr(config, "quantization_config", None) is not None:
+    from .modelopt_fp8 import attach_hf_quant_config
+
+    if getattr(config, "quantization_config", None) is not None or attach_hf_quant_config(
+        config,
+        token = arguments.get("token", None),
+        model_name = name,
+        revision = arguments.get("revision", None),
+        hub_kwargs = dict(options, local_files_only = True) if offline else options,
+    ):
         return "the checkpoint is pre-quantized"
     try:
         # FastModel routes text-diffusion models to FastDiffusionModel, which has no int8 / fp8 LoRA base.

@@ -103,7 +103,7 @@ const MIME_ARM_EXTENSION_RE =
   /^\s*((?:"[^"]+"\s*\|?\s*)+)=>\s*Some\("image\//gm;
 const COMPOSER_IMAGE_ACCEPT_RE = /accept=\{CHAT_IMAGE_ACCEPT\}/;
 const IMAGE_DRAIN_CONVERTS_PER_FILE_RE =
-  /const drainPendingImages[\s\S]*?try \{[^}]*?file = await normalizeChatImage\(\s*await nativeAttachmentIntentToFile\(intent\),?\s*\);\s*\} catch \(error\) \{\s*\/\/[^\n]*\n[^\n]*\n\s*readFailures \+= 1;\s*lastReadError = error;\s*continue;/;
+  /useNativeAttachmentDrain\(\s*"Image",\s*nativeDrop,\s*normalizeChatImage,?\s*\)/;
 const VISION_ADAPTER_ACCEPT_RE =
   /class VisionImageAdapter[^{]*\{\s*accept = CHAT_IMAGE_ACCEPT;/;
 const OPEN_DOCUMENT_EXTENSION_RE = /\.ods/;
@@ -124,7 +124,7 @@ const OPEN_DOCUMENT_BACKEND_GATE_RE =
 const OPEN_DOCUMENT_CHAT_QUEUE_RE =
   /const handleNativeDocumentDrop = useCallback\([\s\S]*?addOpenDocumentAttachments\(nativeAttachmentTargetKey, intents\)[\s\S]*?onAttachDocuments: handleNativeDocumentDrop/;
 const OPEN_DOCUMENT_DRAIN_RE =
-  /takeOpenDocumentAttachments\(targetKey\)[\s\S]*?nativeAttachmentIntentToFile\(intent\)[\s\S]*?await aui\.composer\(\)\.addAttachment\(file\)/;
+  /useNativeAttachmentDrain\(\s*"OpenDocument",\s*nativeDrop,?\s*\)/;
 
 function attachmentIntent(id: string): NativeIntent {
   return {

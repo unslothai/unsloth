@@ -358,6 +358,7 @@ def stream_encoder_layers(
         if pinned is not None:
             streamer = h3i.SplitListStreamer(pinned, streamer)
     streamer._unsloth_role = "text_encoder"
+    streamer._unsloth_host_copies = layers[resident : resident + pins + copies]
     pipe._unsloth_h3_streamers.append(streamer)
     logger.info(
         "diffusion.minimax_h3_image: text encoder on %s: %d layers stay there, %d stream from pinned and %d from plain "

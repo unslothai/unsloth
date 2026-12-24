@@ -119,8 +119,6 @@ test("a matched decision still resolves true", async () => {
   assert.match(requests[0]!.url, /tool-confirm/);
 });
 
-// No DOM in this suite, so these read the source.
-
 const CONTROLS = await import("node:fs").then((fs) =>
   fs.readFileSync(
     new URL(
@@ -142,7 +140,7 @@ test("the gone case gets its own copy and does not tell the user to retry", () =
 
 test("a decision that is gone disables the buttons instead of inviting another 404", () => {
   const disabled = CONTROLS.match(/disabled=\{pending !== null[^}]*\}/g) ?? [];
-  assert.equal(disabled.length, 6, "approval buttons, the Allow menu and its items share the gone gate");
+  assert.equal(disabled.length, 5, "approval buttons, the Full Access menu and its item share the gone gate");
   for (const expr of disabled) {
     assert.match(
       expr,
@@ -153,7 +151,6 @@ test("a decision that is gone disables the buttons instead of inviting another 4
 });
 
 test("Always allow records its session grant only after the backend takes the decision", () => {
-  // allowToolAlways must run after a successful post, not in the onClick.
   assert.doesNotMatch(
     CONTROLS,
     /onClick=\{\(\) => \{\s*if \(autoAllowKey\) allowToolAlways/,
@@ -162,7 +159,7 @@ test("Always allow records its session grant only after the backend takes the de
   assert.match(CONTROLS, /if \(alsoAlways && autoAllowKey\) allowToolAlways\(/);
   assert.match(
     CONTROLS,
-    /onClick=\{\(\) => void resolve\("allow", true\)\}/,
+    /onClick=\{\(\) => void resolve\("allow", !alwaysApp, false, alwaysApp \?\? ""\)\}/,
     "Always allow must route through resolve so the grant follows the backend's answer",
   );
 });
