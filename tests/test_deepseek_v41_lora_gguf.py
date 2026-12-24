@@ -144,3 +144,15 @@ def test_a_merged_gguf_is_refused_only_with_an_adapter():
         lora_gguf.refuse_merged_deepseek_v41_gguf(model)
     model.config = types.SimpleNamespace(model_type = "llama")
     lora_gguf.refuse_merged_deepseek_v41_gguf(model)
+
+
+def test_a_refused_merge_leaves_a_saved_adapter_in_place(tmp_path):
+    save = pytest.importorskip("unsloth.save")
+    _adapter(tmp_path)
+    model = torch.nn.Linear(2, 2)
+    model.config = types.SimpleNamespace(model_type = "deepseek_v41_text", _name_or_path = "a/b")
+    model.peft_config = {"default": object()}
+    before = sorted(p.name for p in tmp_path.iterdir())
+    with pytest.raises(NotImplementedError, match = 'save_method = "lora"'):
+        save.unsloth_save_pretrained_gguf(model, str(tmp_path), tokenizer = object())
+    assert sorted(p.name for p in tmp_path.iterdir()) == before

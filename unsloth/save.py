@@ -5849,6 +5849,9 @@ def unsloth_save_pretrained_gguf(
             "Unsloth: Please use .push_to_hub_gguf() instead of .save_pretrained_gguf() with push_to_hub=True"
         )
 
+    # Before the move below; a packed GGUF base may still stream its merge.
+    _refuse_merged_deepseek_v41(self, unless_packed = True)
+
     # The merged export writes a full model's config (and any 16-bit merge) into save_directory; before a byte is
     # written, an adapter saved there earlier moves to a subfolder so a reload does not apply it a second time.
     # FSDP1 brings every rank here; only the main one writes, so only it moves the files.
@@ -5884,10 +5887,7 @@ def unsloth_save_pretrained_gguf(
             return streamed
         # `arguments` snapshots locals() as save kwargs, so drop `streamed` first.
         del streamed
-    from .models.deepseek_v41.lora_gguf import refuse_merged_deepseek_v41_gguf
-
-    refuse_merged_deepseek_v41_gguf(self)
-    del refuse_merged_deepseek_v41_gguf
+    _refuse_merged_deepseek_v41(self)
 
     # Will this fit? Ask before the merge. Runs here because `arguments` below snapshots locals(), so a redirected save_directory must be in place first. gpt-oss takes the mxfp4 route, not the merge/convert/quantize one this sizes.
     _gguf_prewarm_ok = True
@@ -6285,6 +6285,21 @@ def _move_aside_lora_adapter(save_directory):
         f"merged weights. Moved it to {target}."
     )
     return target
+
+
+def _refuse_merged_deepseek_v41(model, unless_packed = False):
+    from .models.deepseek_v41.lora_gguf import (
+        is_deepseek_v41_config,
+        refuse_merged_deepseek_v41_gguf,
+    )
+
+    if not is_deepseek_v41_config(getattr(model, "config", None)):
+        return
+    if unless_packed:
+        from .models.gguf_packed import is_gguf_packed_model
+        if is_gguf_packed_model(model):
+            return
+    refuse_merged_deepseek_v41_gguf(model)
 
 
 def _stream_merged_gguf_export(
