@@ -14,6 +14,9 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Studio on Windows is installed without SciPy, scikit-learn, Numba and librosa. The stand-ins for the packages that
+import them give the numbers of the real ones, and what does without them never notices."""
+
 import importlib
 import importlib.util
 import subprocess
@@ -26,6 +29,7 @@ import pytest
 
 MODULE = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_without_scipy.py"
 
+# The three packages are absent, as after an install on Windows.
 WITHOUT = f"""
     import importlib.machinery, importlib.util, sys
     find = importlib.machinery.PathFinder.find_spec

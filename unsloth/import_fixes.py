@@ -10826,7 +10826,8 @@ def _smart_app_control_is_on():
 
 
 def _torchcodec_would_only_be_refused():
-    """Torchcodec would only be refused, with a Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    """Torchcodec would only be refused, with a Windows notification.
+    Keep identical to studio/backend/utils/datasets/audio_decode.py."""
     if sys.platform != "win32" or "torchcodec" in sys.modules:
         return False
     return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
@@ -11105,7 +11106,7 @@ def _audio_resample_filter(rate, target):
 
 def _audio_resample(array, rate, target):
     """As librosa.resample calls soxr; needs no Numba, SciPy or scikit-learn.
-    Kept identical to studio/backend/utils/datasets/audio_decode.py (a test checks it)."""
+    Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import numpy as np
 
     if not np.isfinite(array).all():
