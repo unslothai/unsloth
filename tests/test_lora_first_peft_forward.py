@@ -377,6 +377,27 @@ def _run_compiled(layer, backend):
     return y.detach(), x.grad, grads
 
 
+@pytest.mark.skipif(
+    not FL.TRACE_LORA_FUNCTIONS, reason = "PEFT's forward runs while compiling before torch 2.11"
+)
+@pytest.mark.parametrize("shape", [(64,), (2, 32)])
+@pytest.mark.parametrize(
+    "config",
+    [{}, {"lora_dropout": 0.25}, {"lora_bias": True}, {"lora_dropout": 0.25, "lora_bias": True}],
+)
+def test_dynamic_shapes_compile_without_falling_back_to_eager(config, shape):
+    """Vision blocks compile with dynamic = True: a layer that cannot be traced would run eager, and slower."""
+    _, layer = _model(size = 0.05, **config)
+    layer.train()
+    torch._dynamo.reset()
+    compiled = torch.compile(layer, backend = "aot_eager", dynamic = True, fullgraph = True)
+    FL.LORA_FIRST_PEFT_STATS.clear()
+    for scale in (1, 2):
+        y = compiled(_x(shape[0] * scale, *shape[1:]).requires_grad_(True))
+        y.sum().backward()
+    assert not FL.LORA_FIRST_PEFT_STATS  # counts eager calls only
+
+
 def test_merge_copy_and_state_dict_are_as_before():
     marked, plain = _model(size = 0.05)[0], _model(size = 0.05, enable = False)[0]
     assert list(marked.state_dict()) == list(plain.state_dict())

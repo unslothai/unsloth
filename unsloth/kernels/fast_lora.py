@@ -368,8 +368,9 @@ def _dropout_replay(
 
 
 def _lora_XA(X, A):
-    # X @ A.t() as rows, in X's dtype (an autocast to another dtype would return its own).
-    XA = torch.matmul(X.reshape(-1, X.shape[-1]), A.to(X.dtype).t())
+    # X @ A.t() as rows, in X's dtype (an autocast to another dtype would return its own). The width comes from A:
+    # under torch.compile(dynamic = True) torch 2.11 cannot trace a size read from a dropped out X and runs eager.
+    XA = torch.matmul(X.reshape(-1, A.shape[1]), A.to(X.dtype).t())
     return XA if XA.dtype is X.dtype else XA.to(X.dtype)
 
 
@@ -393,7 +394,7 @@ def _lora_first_ext(X, XA, W, W_quant, A, B, S, bias):
             out = out.to(dtype)
     else:
         out = out.addmm_(X2d, W.t())
-    return out if X.dim() == 2 else out.view(*X.shape[:-1], out.shape[-1])
+    return out if X.dim() == 2 else out.view(*X.shape[:-1], B.shape[0])
 
 
 def _matmul_lora_ext(X, X_lora, W, W_quant, A, B, S, bias):
