@@ -733,9 +733,35 @@ def resolve_for_request(
     return accel, repo, release, chosen
 
 
-def _download(url: str, dest: Path) -> None:
+def _download(url: str, dest: Path) -> bool:
     """Retried, progress-reporting download (prebuilt_core's), written atomically to ``dest``."""
-    core.download_file(_OPS, url, dest)
+    return core.download_file(_OPS, url, dest)
+
+
+def _fetch_asset(
+    cache: core.DownloadCache, staging: Path, name: str, url: str, expected: Optional[str]
+) -> tuple[Path, str]:
+    """(archive, sha256) of a release asset, resumed or reused from an interrupted run if possible."""
+    dest = cache.destination(name, expected, staging)
+    if dest.is_file():
+        try:
+            return dest, _verify(dest, expected)
+        except RuntimeError:
+            dest.unlink()
+    resumed = _download(url, dest) is True
+    try:
+        return dest, _verify(dest, expected)
+    except RuntimeError:
+        dest.unlink()
+        if not resumed:
+            raise
+    print(f"audio.cpp: {name} was wrong after a resume; downloading it again", flush = True)
+    _download(url, dest)
+    try:
+        return dest, _verify(dest, expected)
+    except RuntimeError:
+        dest.unlink()
+        raise
 
 
 def _verify(path: Path, expected_sha256: Optional[str]) -> str:
@@ -1542,15 +1568,16 @@ def _install_locked(
         raise PermissionError(f"audiocpp_server in {target} is running")
     target.parent.mkdir(parents = True, exist_ok = True)
     staging = core.make_staging_dir(target.parent, ".audio.cpp-staging-")
+    cache = core.DownloadCache(target, core.INSTALL_STAGING_ROOT_NAME, log)
+    cache.begin(tag)
     try:
-        archive = staging / chosen
         print(f"audio.cpp: downloading {chosen} from {repo} {tag}", flush = True)
-        _download(asset["browser_download_url"], archive)
-        digest = _verify(archive, expected)
+        archive, digest = _fetch_asset(
+            cache, staging, chosen, asset["browser_download_url"], expected
+        )
         tree = staging / "tree"
         tree.mkdir()
         _extract(archive, tree)
-        archive.unlink()
         server = _locate_server(tree)
         if server is None:
             raise RuntimeError(f"{chosen} contains no {SERVER_NAME}")
@@ -1558,12 +1585,15 @@ def _install_locked(
 
         def fetch_runtime(name: str) -> None:
             print(f"audio.cpp: downloading CUDA runtime {name}", flush = True)
-            rt_archive = staging / name
-            _download(assets[name]["browser_download_url"], rt_archive)
-            _verify(rt_archive, _expected_sha256(release, assets[name]))
+            rt_archive, _ = _fetch_asset(
+                cache,
+                staging,
+                name,
+                assets[name]["browser_download_url"],
+                _expected_sha256(release, assets[name]),
+            )
             with zipfile.ZipFile(rt_archive) as zf:
                 _safe_extractall(zf, server.parent)
-            rt_archive.unlink()
 
         linked: list[Path] = []
         if (cudart or shared_dlls) and not torch_runtime:
@@ -1647,10 +1677,12 @@ def _install_locked(
             if retired is not None:
                 os.replace(retired, target)
             raise
+        cache.finish()
         if retired is not None:
             shutil.rmtree(retired, ignore_errors = True)
     finally:
         shutil.rmtree(staging, ignore_errors = True)
+        cache.close()
     installed = target / record["server_relpath"]
     print(f"audio.cpp: installed {installed}", flush = True)
     return installed

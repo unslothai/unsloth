@@ -39,8 +39,10 @@ if _STUDIO_DIR not in sys.path:
     sys.path.insert(0, _STUDIO_DIR)
 
 from prebuilt_core import (  # noqa: E402
+    DownloadCache,
     DownloadProgress,
-    copy_response_body,
+    download_resumable,
+    fetch_with_digest,
     make_staging_dir,
     remove_stale_install_staging,
 )
@@ -292,50 +294,32 @@ def atomic_replace_from_tempfile(tmp_path: Path, destination: Path) -> None:
     _replace_with_retry(tmp_path, destination)
 
 
-def download_file(url: str, destination: Path) -> None:
-    destination.parent.mkdir(parents = True, exist_ok = True)
-    last_exc: Exception | None = None
-    for attempt in range(1, HTTP_FETCH_ATTEMPTS + 1):
-        tmp_path: Path | None = None
-        try:
-            request = urllib.request.Request(url, headers = _auth_headers())
-            with tempfile.NamedTemporaryFile(
-                prefix = destination.name + ".tmp-",
-                dir = destination.parent,
-                delete = False,
-            ) as handle:
-                tmp_path = Path(handle.name)
-                with urllib.request.urlopen(request, timeout = 120) as response:
-                    content_length = response.headers.get("Content-Length")
-                    total_bytes = (
-                        int(content_length) if content_length and content_length.isdigit() else None
-                    )
-                    progress = DownloadProgress(f"Downloading {destination.name}", total_bytes)
-                    if _LOG_TO_STDOUT:
-                        progress.stream = sys.stdout
-                        progress.is_tty = progress.is_tty and sys.stdout.isatty()
-                    copy_response_body(
-                        response, handle.write, total_bytes = total_bytes, progress = progress
-                    )
-                handle.flush()
-                os.fsync(handle.fileno())
-            if not tmp_path.exists() or tmp_path.stat().st_size == 0:
-                raise RuntimeError(f"downloaded empty file from {url}")
-            atomic_replace_from_tempfile(tmp_path, destination)
-            return
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
-            if tmp_path is not None:
-                try:
-                    tmp_path.unlink(missing_ok = True)
-                except Exception:  # noqa: BLE001
-                    pass
-            if attempt >= HTTP_FETCH_ATTEMPTS or not is_retryable_url_error(exc):
-                raise
-            log(f"download failed ({attempt}/{HTTP_FETCH_ATTEMPTS}) for {url}: {exc}; retrying")
-            sleep_backoff(attempt)
-    assert last_exc is not None
-    raise last_exc
+def download_file(url: str, destination: Path) -> bool:
+    """See ``prebuilt_core.download_resumable`` for the return value."""
+
+    def open_url(extra: dict[str, str]):
+        request = urllib.request.Request(url, headers = {**_auth_headers(), **extra})
+        return urllib.request.urlopen(request, timeout = 120)
+
+    def make_progress(total_bytes: int | None, initial_bytes: int) -> DownloadProgress:
+        progress = DownloadProgress(
+            f"Downloading {destination.name}", total_bytes, initial_bytes = initial_bytes
+        )
+        if _LOG_TO_STDOUT:
+            progress.stream = sys.stdout
+            progress.is_tty = progress.is_tty and sys.stdout.isatty()
+        return progress
+
+    return download_resumable(
+        url,
+        destination,
+        open_url = open_url,
+        attempts = HTTP_FETCH_ATTEMPTS,
+        is_retryable = is_retryable_url_error,
+        backoff = lambda attempt, _exc: sleep_backoff(attempt),
+        make_progress = make_progress,
+        log = log,
+    )
 
 
 def sha256_file(path: Path) -> str:
@@ -349,16 +333,16 @@ def sha256_file(path: Path) -> str:
 def download_file_verified(
     url: str, destination: Path, *, expected_sha256: str, label: str
 ) -> None:
-    for attempt in range(1, 3):
-        download_file(url, destination)
-        actual = sha256_file(destination)
-        if actual == expected_sha256:
-            log(f"verified {label} sha256={actual}")
-            return
-        log(f"{label} checksum mismatch {attempt}/2: expected={expected_sha256} actual={actual}")
-        destination.unlink(missing_ok = True)
-        if attempt == 2:
-            raise PrebuiltFallback(f"{label} checksum mismatch after retry")
+    actual = fetch_with_digest(
+        lambda: download_file(url, destination),
+        sha256_file,
+        destination,
+        expected_sha256,
+        label,
+        log,
+    )
+    if actual is not None:
+        raise PrebuiltFallback(f"{label} checksum mismatch after retry")
 
 
 # ── Pinned digest manifest (trust anchor) ──
@@ -919,8 +903,11 @@ def pin_to_keep(pins: dict, version: str, asset: str, install_dir: Path) -> str 
     return pinned_sha256(pins, version, asset)
 
 
-def _download_asset(staging: Path, version: str, asset: str, expected_sha: str) -> Path:
-    archive_path = staging / asset
+def _download_asset(
+    cache: DownloadCache, staging: Path, version: str, asset: str, expected_sha: str
+) -> Path:
+    cache.begin(f"v{version}")
+    archive_path = cache.destination(asset, expected_sha, staging)
     log(f"downloading {node_download_url(version, asset)}")
     download_file_verified(
         node_download_url(version, asset),
@@ -1149,9 +1136,10 @@ def install_prebuilt(install_dir: Path, *, channel: str, min_major: int, force: 
             staging_root = install_dir.parent / INSTALL_STAGING_ROOT_NAME
             staging_root.mkdir(parents = True, exist_ok = True)
             staging = make_staging_dir(staging_root, f"{install_dir.name}.staging-")
+            cache = DownloadCache(install_dir, INSTALL_STAGING_ROOT_NAME, log)
             try:
                 try:
-                    archive_path = _download_asset(staging, version, asset, expected_sha)
+                    archive_path = _download_asset(cache, staging, version, asset, expected_sha)
                 except Exception as exc:  # noqa: BLE001
                     # A mirror may carry only .tar.gz.
                     if gzip_alternative(asset) == asset:
@@ -1161,7 +1149,7 @@ def install_prebuilt(install_dir: Path, *, channel: str, min_major: int, force: 
                     expected_sha = resolve_expected_sha256(
                         pins, version, asset, allow_unverified = allow_unverified
                     )
-                    archive_path = _download_asset(staging, version, asset, expected_sha)
+                    archive_path = _download_asset(cache, staging, version, asset, expected_sha)
                 extract_dir = staging / "extracted"
                 extract_archive(archive_path, extract_dir)
 
@@ -1173,12 +1161,10 @@ def install_prebuilt(install_dir: Path, *, channel: str, min_major: int, force: 
                 _ensure_npm_floor(extracted_root, host)
                 write_metadata(extracted_root, version = version, asset = asset, sha256 = expected_sha)
                 _swap_into_place(extracted_root, install_dir)
+                cache.finish()
             finally:
                 shutil.rmtree(staging, ignore_errors = True)
-                try:
-                    staging_root.rmdir()
-                except OSError:
-                    pass
+                cache.close()
         except UnpinnedNodeRefused:
             # A policy refusal: fail closed, never keep-existing.
             raise
