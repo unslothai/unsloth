@@ -1,0 +1,636 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { create } from "zustand";
+import { shallow } from "zustand/shallow";
+import { forgetThreadReads } from "../api/thread-read-cache";
+import { isExternalModelId } from "../external-providers";
+import { normalizeSavedMinP } from "../lib/min-p-policy";
+import { REMEMBERED_MAX_TOKENS_MAX } from "../lib/per-model-params";
+import {
+  BUILTIN_PRESETS,
+  type Preset,
+  type PresetOwnedParams,
+  RECOMMENDED_SAMPLING_KEYS,
+  type RecommendedSamplingKey,
+  applyPresetForProvider,
+  getPresetOwnedParams,
+  getPresetSource,
+  isSamePresetConfig,
+} from "../presets/preset-policy";
+import { DEFAULT_INFERENCE_PARAMS, type InferenceParams } from "../types/runtime";
+import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
+import {
+  THREAD_SAMPLING_EDIT_MARKERS,
+  THREAD_SCOPED_PARAM_KEYS,
+  type ThreadScopedSettings,
+  normalizeSavedThreadScopedSettings,
+} from "../utils/thread-scoped-settings";
+import {
+  awaitThreadScopedSettingsWrite,
+  capParamsToLoadedContext,
+  inheritedSystemPrompt as newChatInheritedSystemPrompt,
+  mergeThreadScopedSettingsIntoRow,
+  sendThreadScopedSettingsBeacon,
+  settleThreadScopedSettingsForCopy as settleChatSettingsForCopy,
+  threadScopedDefault,
+  useChatRuntimeStore,
+} from "./chat-runtime-store";
+import { type ComparePaneKey, withComparePaneReasoning } from "./compare-reasoning-store";
+
+type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
+type Values = Partial<PresetOwnedParams>;
+
+/** Settings, and the ones that follow the running model's recommendation instead. */
+interface Settings {
+  values: Values;
+  recommended: readonly RecommendedSamplingKey[];
+}
+
+/** New chat when the Compare was first changed: what is changed there later stays there. */
+interface NewChat extends Settings {
+  preset: string;
+  byModel: Record<string, Values>;
+}
+
+/** One changed Compare; an unchanged one runs with New chat's settings. */
+interface CompareSettings extends Settings {
+  preset: string;
+  /** What was not changed here, as each model last ran with it. */
+  models: Record<string, Settings>;
+  newChat?: NewChat;
+}
+
+interface Change {
+  preset?: string;
+  set?: Values;
+  recommend?: readonly RecommendedSamplingKey[];
+  /** Back to each model's own. */
+  undo?: readonly RecommendedSamplingKey[];
+  /** Everything else goes: a preset was picked. */
+  pick?: boolean;
+}
+
+/** Changes made while the saved Compare is still being read. */
+interface Waiting {
+  newChat?: NewChat;
+  changes: readonly Change[];
+}
+
+/** A pane's row holds what its model last ran with, as a chat's row does, and which of it is the Compare's. */
+interface CompareRow extends ThreadScopedSettings {
+  maxTokens?: number | null;
+  compare?: { preset: string; changed?: string[]; recommended?: string[]; model?: string } | null;
+}
+
+interface CompareSettingsState {
+  openId: string | null;
+  /** The pane that ran last, whose model is the loaded one. */
+  pane?: ComparePaneKey;
+  byPair: Record<string, CompareSettings | undefined>;
+  waiting: Record<string, Waiting | undefined>;
+  /** Max Tokens is every chat's, except in a chat forked from a Compare that changed it. */
+  maxTokensByChat: Record<string, number | undefined>;
+}
+
+const useCompareSettingsStore = create<CompareSettingsState>(() => ({
+  openId: null,
+  byPair: {},
+  waiting: {},
+  maxTokensByChat: {},
+}));
+
+const OWNED_KEYS = Object.keys(getPresetOwnedParams(DEFAULT_INFERENCE_PARAMS)) as (keyof PresetOwnedParams)[];
+
+function pick<T extends object, K extends keyof T>(from: T, keys: readonly K[]): Pick<T, K> {
+  return Object.fromEntries(keys.filter((key) => key in from).map((key) => [key, from[key]])) as Pick<T, K>;
+}
+
+function without(values: Values, keys: readonly RecommendedSamplingKey[]): Values {
+  return Object.fromEntries(Object.entries(values).filter(([key]) => !(keys as readonly string[]).includes(key)));
+}
+
+function recommendation(state: ChatRuntime): InferenceParams {
+  const { checkpoint } = state.params;
+  if (isExternalModelId(checkpoint)) return DEFAULT_INFERENCE_PARAMS;
+  return {
+    ...DEFAULT_INFERENCE_PARAMS,
+    ...state.loadedSampling,
+    maxTokens: REMEMBERED_MAX_TOKENS_MAX,
+    ...thinkingSampling(state),
+  };
+}
+
+function thinkingSampling(state: ChatRuntime) {
+  if (!state.supportsReasoning) return null;
+  const thinking = state.reasoningAlwaysOn || state.reasoningEnabled;
+  return resolveQwenThinkingParams(state.params.checkpoint, thinking, state.activeGgufVariant);
+}
+
+/** A Compare can open while the chat left for it still shows its own settings. */
+function newChatParams(state: ChatRuntime): InferenceParams {
+  const defaults = THREAD_SCOPED_PARAM_KEYS.map((key) => [key, threadScopedDefault(key)]);
+  return { ...state.params, ...Object.fromEntries(defaults.filter(([, value]) => value !== undefined)) };
+}
+
+function newChatNow(state: ChatRuntime): NewChat {
+  const held =
+    getPresetSource(state.activePreset) === "custom" ? RECOMMENDED_SAMPLING_KEYS : state.presetEditedKeys;
+  return {
+    preset: state.activePreset,
+    values: ownedParams(state, newChatParams(state)),
+    recommended: RECOMMENDED_SAMPLING_KEYS.filter((key) => !held.includes(key)),
+    byModel: state.rememberParamsPerModel
+      ? Object.fromEntries(
+          Object.entries(state.paramsByModel).map(([model, params]) => [
+            model,
+            pick<Values, keyof Values>(normalizeSavedMinP(params), OWNED_KEYS),
+          ]),
+        )
+      : {},
+  };
+}
+
+/** For a model this Compare has not run: New chat's settings, unless New chat went to another preset. */
+function settingsForNewModel(state: ChatRuntime, own: CompareSettings): NewChat {
+  if (own.newChat) return own.newChat;
+  const now = newChatNow(state);
+  const preset = state.customPresets.find(({ name }) => name === own.preset);
+  if (preset) return { ...now, values: getPresetOwnedParams(preset.params), recommended: [], byModel: {} };
+  return getPresetSource(state.activePreset) === "custom"
+    ? { ...now, values: getPresetOwnedParams(DEFAULT_INFERENCE_PARAMS), recommended: RECOMMENDED_SAMPLING_KEYS }
+    : now;
+}
+
+function modelSettings(state: ChatRuntime, own: CompareSettings): Settings {
+  const { checkpoint } = state.params;
+  const ran = own.models[checkpoint] ?? { values: {}, recommended: [] };
+  const { values, recommended, byModel } = settingsForNewModel(state, own);
+  const remembered = byModel[checkpoint] ?? {};
+  const follows = recommended.filter(
+    (key) =>
+      !(key in ran.values) &&
+      // A connected model has no load to recommend anything: it keeps what New chat shows.
+      !isExternalModelId(checkpoint) &&
+      (remembered[key] === undefined || key in (thinkingSampling(state) ?? {})),
+  );
+  return {
+    values: without({ ...values, ...remembered, ...ran.values }, [...follows, ...ran.recommended]),
+    recommended: [...new Set([...follows, ...ran.recommended])],
+  };
+}
+
+function effective(state: ChatRuntime, own: CompareSettings): InferenceParams {
+  const model = recommendation(state);
+  const { values, recommended } = modelSettings(state, own);
+  return {
+    ...state.params,
+    ...values,
+    ...pick(model, [...recommended, ...own.recommended]),
+    ...own.values,
+  };
+}
+
+function paramsIn(state: ChatRuntime, own: CompareSettings | undefined): InferenceParams {
+  return capParamsToLoadedContext(state, own ? effective(state, own) : state.params);
+}
+
+function presetIn(
+  state: ChatRuntime,
+  own: CompareSettings | undefined,
+): Pick<ChatRuntime, "activePreset" | "activePresetSource"> {
+  if (!own) return { activePreset: state.activePreset, activePresetSource: state.activePresetSource };
+  const custom = getPresetSource(own.preset) === "custom";
+  const preset = custom ? state.customPresets.find(({ name }) => name === own.preset) : BUILTIN_PRESETS[0];
+  // Deleted since: its values stay, under no saved name.
+  if (!preset) return { activePreset: BUILTIN_PRESETS[0].name, activePresetSource: "modified" };
+  const same = custom
+    ? isSamePresetConfig(capParamsToLoadedContext(state, preset.params), paramsIn(state, own))
+    : isSamePresetConfig(preset.params, { ...preset.params, ...own.values, minPMode: preset.params.minPMode }) &&
+      !RECOMMENDED_SAMPLING_KEYS.some((key) => key in own.values);
+  return { activePreset: preset.name, activePresetSource: same ? getPresetSource(preset.name) : "modified" };
+}
+
+export function withChatMaxTokens<T extends ChatRuntime>(state: T, threadId: string | null | undefined): T {
+  const maxTokens = threadId ? useCompareSettingsStore.getState().maxTokensByChat[threadId] : undefined;
+  if (maxTokens === undefined) return state;
+  return { ...state, params: capParamsToLoadedContext(state, { ...state.params, maxTokens }) };
+}
+
+/** Runs with its Compare's settings, also after that was left for another page. */
+export function withCompareSettings<T extends ChatRuntime>(
+  run: T,
+  pairId: string | undefined,
+  pane: ComparePaneKey | undefined,
+  threadId: string | undefined,
+): T {
+  if (!pairId) return withChatMaxTokens(run, threadId);
+  const { openId, byPair } = useCompareSettingsStore.getState();
+  if (pairId === openId) useCompareSettingsStore.setState({ pane });
+  const own = byPair[pairId];
+  const ran = { ...run, params: paramsIn(run, own) };
+  if (threadId !== undefined) rows.get(pairId)?.set(threadId, run.params.checkpoint);
+  if (own) noteRun(run, pairId, own);
+  return ran;
+}
+
+function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings): void {
+  const { checkpoint } = run.params;
+  const model = recommendation(run);
+  const { values, recommended } = modelSettings(run, own);
+  const follows = isExternalModelId(checkpoint)
+    ? recommended
+    : RECOMMENDED_SAMPLING_KEYS.filter((key) => recommended.includes(key) || values[key] === model[key]);
+  recommendedByModel.set(checkpoint, pick(model, RECOMMENDED_SAMPLING_KEYS));
+  put(pairId, {
+    ...own,
+    models: { ...own.models, [checkpoint]: { values: without(values, follows), recommended: follows } },
+  });
+  keep(pairId);
+}
+
+const SAVE_DELAY_MS = 400;
+// One slot: an unsent Compare's id is minted per visit, and the next one replaces it.
+const UNSAVED_KEY = "chat-draft-compare-settings";
+/** Per Compare, its rows and the model each ran last. Absent until they were read. */
+const rows = new Map<string, Map<string, string | undefined>>();
+const recommendedByModel = new Map<string, Values>();
+const savedRows = new Map<string, string>();
+const unsaved = new Set<string>();
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let edits = 0;
+
+function modelByRow(pairId: string): Map<string, string | undefined> {
+  let found = rows.get(pairId);
+  if (!found) rows.set(pairId, (found = new Map()));
+  return found;
+}
+
+function toRow(own: CompareSettings, model: string | undefined): CompareRow {
+  const ran = model === undefined ? undefined : own.models[model];
+  const recommended = RECOMMENDED_SAMPLING_KEYS.filter(
+    (key) => !(key in own.values) && (own.recommended.includes(key) || ran?.recommended.includes(key)),
+  );
+  const values: Values = {
+    ...ran?.values,
+    ...pick((model !== undefined && recommendedByModel.get(model)) || {}, recommended),
+    ...own.values,
+  };
+  const row: Record<string, unknown> = {};
+  // null takes back what an earlier save wrote.
+  for (const key of OWNED_KEYS) row[key] = values[key] ?? null;
+  for (const [key, marker] of Object.entries(THREAD_SAMPLING_EDIT_MARKERS)) {
+    row[marker] = row[key] === null ? null : !(recommended as readonly string[]).includes(key);
+  }
+  row.compare = {
+    preset: own.preset,
+    changed: OWNED_KEYS.filter((key) => key in own.values || (own.recommended as readonly string[]).includes(key)),
+    recommended,
+    ...(ran && { model }),
+  };
+  return row;
+}
+
+function fromRows(saved: readonly (ThreadScopedSettings | null | undefined)[]): CompareSettings | undefined {
+  let own: CompareSettings | undefined;
+  for (const row of saved as readonly (CompareRow | null | undefined)[]) {
+    if (!row?.compare) continue;
+    const { preset, changed = [], recommended: follows = [], model } = row.compare;
+    const values: Record<string, unknown> = { ...normalizeSavedThreadScopedSettings(row) };
+    if (typeof row.maxTokens === "number") values.maxTokens = row.maxTokens;
+    const recommended = RECOMMENDED_SAMPLING_KEYS.filter((key) => follows.includes(key));
+    const split = (here: boolean): Settings => ({
+      values: pick(
+        values as Values,
+        OWNED_KEYS.filter((key) => changed.includes(key) === here && !follows.includes(key)),
+      ),
+      recommended: recommended.filter((key) => changed.includes(key) === here),
+    });
+    own ??= { preset, ...split(true), models: {} };
+    if (model !== undefined) own.models[model] = split(false);
+  }
+  return own;
+}
+
+interface Slot {
+  pairId: string;
+  own?: CompareSettings;
+  waiting?: Waiting;
+}
+
+function readSlot(pairId: string): Slot | undefined {
+  try {
+    const slot: Slot | null = JSON.parse(sessionStorage.getItem(UNSAVED_KEY) ?? "null");
+    return slot?.pairId === pairId ? slot : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeSlot(slot: Slot): void {
+  try {
+    if (slot.own || slot.waiting) sessionStorage.setItem(UNSAVED_KEY, JSON.stringify(slot));
+    else if (readSlot(slot.pairId)) sessionStorage.removeItem(UNSAVED_KEY);
+  } catch {
+    // Storage is full or off: the settings last until the page goes.
+  }
+}
+
+function saveNow(leaving = false): void {
+  clearTimeout(saveTimer);
+  for (const pairId of unsaved) {
+    const own = useCompareSettingsStore.getState().byPair[pairId];
+    if (!own) continue;
+    for (const [id, model] of modelByRow(pairId)) {
+      const row = toRow(own, model);
+      const json = JSON.stringify(row);
+      if (savedRows.get(id) === json) continue;
+      savedRows.set(id, json);
+      if (leaving) sendThreadScopedSettingsBeacon(id, row, true);
+      else mergeThreadScopedSettingsIntoRow(id, row).catch(() => savedRows.delete(id));
+    }
+  }
+  unsaved.clear();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("beforeunload", () => saveNow(true));
+  window.addEventListener("pagehide", () => saveNow(true));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") saveNow(true);
+  });
+}
+
+function put(pairId: string, own: CompareSettings): void {
+  useCompareSettingsStore.setState(({ byPair }) => ({ byPair: { ...byPair, [pairId]: own } }));
+}
+
+/** On its rows, or in this tab until its first question makes them. */
+function keep(pairId: string): void {
+  if (modelByRow(pairId).size === 0) {
+    writeSlot({ pairId, own: useCompareSettingsStore.getState().byPair[pairId] });
+    return;
+  }
+  clearTimeout(saveTimer);
+  unsaved.add(pairId);
+  saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+}
+
+/** Its rows were read. What is already on this page is newer. */
+export function adoptCompareSettings(
+  pairId: string,
+  read: readonly { id: string; modelId?: string; settings?: ThreadScopedSettings | null }[],
+): void {
+  const models = modelByRow(pairId);
+  for (const { id, modelId, settings } of read) {
+    if (!models.has(id)) models.set(id, (settings as CompareRow | null | undefined)?.compare?.model ?? modelId);
+  }
+  const slot = readSlot(pairId);
+  if (!useCompareSettingsStore.getState().byPair[pairId]) {
+    const own = fromRows(read.map(({ settings }) => settings)) ?? slot?.own;
+    if (own) put(pairId, own);
+  }
+  if (slot?.waiting && !useCompareSettingsStore.getState().waiting[pairId]) {
+    useCompareSettingsStore.setState(({ waiting }) => ({ waiting: { ...waiting, [pairId]: slot.waiting } }));
+  }
+  settleCompareSettings(pairId);
+}
+
+/** Lays what was changed while the Compare was loading over what it had saved. */
+export function settleCompareSettings(pairId: string): void {
+  const state = useChatRuntimeStore.getState();
+  const { byPair, waiting } = useCompareSettingsStore.getState();
+  const held = waiting[pairId];
+  if (!held || !rows.has(pairId) || !state.settingsHydrated) return;
+  useCompareSettingsStore.setState({ waiting: { ...waiting, [pairId]: undefined } });
+  const own = held.changes.reduce(withChange, byPair[pairId] ?? unchanged(held.newChat ?? newChatNow(state)));
+  put(pairId, withRowModels(state, pairId, own));
+  writeSlot({ pairId });
+  keep(pairId);
+}
+
+/** For a row made by its first question, which ends the copy in this tab. */
+export function compareSettingsForRow(pairId: string, rowId: string): ThreadScopedSettings | undefined {
+  adoptCompareSettings(pairId, [{ id: rowId }]);
+  writeSlot({ pairId });
+  const own = useCompareSettingsStore.getState().byPair[pairId];
+  return own && toRow(own, undefined);
+}
+
+/** It may have been changed in another tab. */
+export async function refreshCompareSettings(pairId: string): Promise<void> {
+  saveNow();
+  const ids = [...modelByRow(pairId).keys()];
+  const before = edits;
+  await Promise.all(ids.map(awaitThreadScopedSettingsWrite));
+  forgetThreadReads(ids);
+  const { getStoredChatThread } = await import("../utils/chat-history-storage");
+  const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
+  const own = fromRows(read.map((row) => row?.settings));
+  if (!own || edits !== before) return;
+  for (const id of ids) savedRows.delete(id);
+  const here = useCompareSettingsStore.getState().byPair[pairId];
+  put(pairId, { ...own, newChat: here?.newChat, models: { ...here?.models, ...own.models } });
+}
+
+export function openCompareSettings(pairId: string): void {
+  useCompareSettingsStore.setState({ openId: pairId, pane: undefined });
+}
+
+export function closeCompareSettings(): void {
+  saveNow();
+  useCompareSettingsStore.setState({ openId: null });
+}
+
+/** A copy of a pane's row needs its last changes too. */
+export async function settleThreadScopedSettingsForCopy(threadId: string): Promise<void> {
+  saveNow();
+  await settleChatSettingsForCopy(threadId);
+}
+
+function unchanged(newChat: NewChat): CompareSettings {
+  return { preset: newChat.preset, values: {}, recommended: [], models: {}, newChat };
+}
+
+function withChange(
+  own: CompareSettings,
+  { preset, set, recommend = [], undo = [], pick: picked }: Change,
+): CompareSettings {
+  const values = picked ? {} : without(own.values, [...recommend, ...undo]);
+  return {
+    ...own,
+    preset: preset ?? own.preset,
+    values: { ...values, ...set },
+    recommended: [...new Set([...(picked ? [] : own.recommended), ...recommend])],
+  };
+}
+
+function change(next: Change): void {
+  const state = useChatRuntimeStore.getState();
+  const { openId, byPair, waiting } = useCompareSettingsStore.getState();
+  if (openId === null) return;
+  edits += 1;
+  const own = byPair[openId];
+  if (!own && (!rows.has(openId) || !state.settingsHydrated)) {
+    const held: Waiting = {
+      newChat: waiting[openId]?.newChat ?? (state.settingsHydrated ? newChatNow(state) : undefined),
+      changes: [...(waiting[openId]?.changes ?? []), next],
+    };
+    useCompareSettingsStore.setState({ waiting: { ...waiting, [openId]: held } });
+    writeSlot({ pairId: openId, waiting: held });
+    return;
+  }
+  put(openId, withRowModels(state, openId, withChange(own ?? unchanged(newChatNow(state)), next)));
+  keep(openId);
+}
+
+/** Its rows then keep what their models had when it was changed, asked again or not. */
+function withRowModels(state: ChatRuntime, pairId: string, own: CompareSettings): CompareSettings {
+  const models = { ...own.models };
+  for (const checkpoint of modelByRow(pairId).values()) {
+    if (!checkpoint || checkpoint in models) continue;
+    const loaded = checkpoint === state.params.checkpoint;
+    models[checkpoint] = modelSettings(
+      // Whether another model thinks is not known here, only that its table would then decide.
+      loaded ? state : { ...state, supportsReasoning: true, params: { ...state.params, checkpoint } },
+      own,
+    );
+  }
+  return { ...own, models };
+}
+
+/** Max Tokens at the top means each model's own window. */
+function ownedParams(state: ChatRuntime, params: InferenceParams): PresetOwnedParams {
+  const owned = getPresetOwnedParams(params);
+  const top = capParamsToLoadedContext(state, { ...state.params, maxTokens: Number.POSITIVE_INFINITY }).maxTokens;
+  return owned.maxTokens >= top ? { ...owned, maxTokens: REMEMBERED_MAX_TOKENS_MAX } : owned;
+}
+
+const setParams: ChatRuntime["setParams"] = (params, options) => {
+  const state = useChatRuntimeStore.getState();
+  const next = ownedParams(state, params);
+  const others = (Object.keys(params) as (keyof InferenceParams)[]).filter(
+    (key) => !(key in next) && params[key] !== state.params[key],
+  );
+  if (others.length > 0) state.setParams({ ...state.params, ...pick(params, others) });
+  if (options?.fromPreset) {
+    const picked = getPresetOwnedParams(params);
+    change(
+      options.pinsSampling
+        ? { pick: true, set: picked }
+        : { pick: true, set: without(picked, RECOMMENDED_SAMPLING_KEYS), recommend: RECOMMENDED_SAMPLING_KEYS },
+    );
+    return;
+  }
+  const shown = ownedParams(state, shownState(state).params);
+  const moved = new Set(OWNED_KEYS.filter((key) => next[key] !== shown[key]));
+  // The number and who picks it are one choice.
+  if (moved.has("minP") || moved.has("minPMode")) moved.add("minP").add("minPMode");
+  if (moved.size > 0) change({ set: pick(next, [...moved]) });
+};
+
+const setActivePreset: ChatRuntime["setActivePreset"] = (preset) => change({ preset });
+
+const setActivePresetSource: ChatRuntime["setActivePresetSource"] = (source) => {
+  const { openId, byPair, waiting } = useCompareSettingsStore.getState();
+  // Its sliders are back where they were, so each model has its own again.
+  if (source === "builtin-default" && openId !== null && (byPair[openId] || waiting[openId])) {
+    change({ undo: RECOMMENDED_SAMPLING_KEYS });
+  }
+};
+
+const releasePresetEditedKeys: ChatRuntime["releasePresetEditedKeys"] = (keys) =>
+  change({ recommend: RECOMMENDED_SAMPLING_KEYS.filter((key) => keys.includes(key)) });
+
+const setCustomPresets: ChatRuntime["setCustomPresets"] = (presets) => {
+  const state = useChatRuntimeStore.getState();
+  state.setCustomPresets(presets);
+  const before = state.customPresets.find(({ name }) => name === state.activePreset);
+  if (!before) return;
+  const after = presets.find(({ name }) => name === before.name);
+  // New chat is on the preset that was saved over or deleted here.
+  if (!after) pickInNewChat(BUILTIN_PRESETS[0]);
+  else if (after !== before && state.activePresetSource === "custom") pickInNewChat(after);
+};
+
+function pickInNewChat(preset: Preset): void {
+  const state = useChatRuntimeStore.getState();
+  const source = getPresetSource(preset.name);
+  state.setParams(applyPresetForProvider(state.params, preset, null), {
+    minPChoiceEdited: true,
+    fromPreset: true,
+    pinsSampling: source === "custom",
+  });
+  state.setActivePreset(preset.name);
+  state.setActivePresetSource(source);
+}
+
+/** The row of the chat being opened was read. */
+export function adoptChatMaxTokens(threadId: string, settings: ThreadScopedSettings | null | undefined): void {
+  const row = settings as CompareRow | null | undefined;
+  const own = row?.compare?.changed?.includes("maxTokens") ? (row.maxTokens ?? undefined) : undefined;
+  if (useCompareSettingsStore.getState().maxTokensByChat[threadId] !== own) putChatMaxTokens(threadId, own);
+}
+
+function putChatMaxTokens(threadId: string, maxTokens: number | undefined): void {
+  useCompareSettingsStore.setState(({ maxTokensByChat }) => ({
+    maxTokensByChat: { ...maxTokensByChat, [threadId]: maxTokens },
+  }));
+}
+
+/** Changed in the chat, Max Tokens is every chat's again, as in any other. */
+const setChatParams: ChatRuntime["setParams"] = (params, options) => {
+  const state = useChatRuntimeStore.getState();
+  const threadId = state.activeThreadId;
+  if (threadId !== null && (options?.fromPreset || params.maxTokens !== shownState(state).params.maxTokens)) {
+    putChatMaxTokens(threadId, undefined);
+    void mergeThreadScopedSettingsIntoRow(threadId, { maxTokens: null } as CompareRow).catch(() => undefined);
+    state.setParams(params, options);
+    return;
+  }
+  state.setParams({ ...params, maxTokens: state.params.maxTokens }, options);
+};
+
+let last: { state: ChatRuntime; compare: CompareSettingsState; shown: ChatRuntime } | null = null;
+
+function shownState(state: ChatRuntime): ChatRuntime {
+  const compare = useCompareSettingsStore.getState();
+  if (last?.state === state && last.compare === compare) return last.shown;
+  const shown = compare.openId === null ? shownChat(state) : shownCompare(state, compare, compare.openId);
+  if (shown !== state && last && shallow(last.shown.params, shown.params)) shown.params = last.shown.params;
+  last = { state, compare, shown };
+  return shown;
+}
+
+function shownChat(state: ChatRuntime): ChatRuntime {
+  const shown = withChatMaxTokens(state, state.activeThreadId);
+  return shown === state ? state : { ...shown, setParams: setChatParams };
+}
+
+function shownCompare(state: ChatRuntime, { byPair, waiting, pane }: CompareSettingsState, pairId: string): ChatRuntime {
+  const held = byPair[pairId] ? undefined : waiting[pairId];
+  const own = held ? held.changes.reduce(withChange, unchanged(held.newChat ?? newChatNow(state))) : byPair[pairId];
+  const model = withComparePaneReasoning(state, pane);
+  return {
+    ...state,
+    ...presetIn(model, own),
+    params: paramsIn(model, own),
+    setParams,
+    setActivePreset,
+    setActivePresetSource,
+    releasePresetEditedKeys,
+    setCustomPresets,
+  };
+}
+
+/** The chat store as Run settings shows it: an open Compare's own values are read and changed. */
+export function useRunSettingsStore<T>(selector: (state: ChatRuntime) => T): T {
+  useCompareSettingsStore();
+  return useChatRuntimeStore((state) => selector(shownState(state)));
+}
+useRunSettingsStore.getState = () => shownState(useChatRuntimeStore.getState());
+
+export function inheritedSystemPrompt(): string | undefined {
+  const prompt = newChatInheritedSystemPrompt();
+  return prompt === useRunSettingsStore.getState().params.systemPrompt ? prompt : undefined;
+}

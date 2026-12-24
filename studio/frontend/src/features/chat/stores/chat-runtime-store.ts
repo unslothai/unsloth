@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { SAVED_SAMPLING_KEYS } from "../lib/sampling-memory";
+import { SAVED_SAMPLING_KEYS, type SavedSampling } from "../lib/sampling-memory";
 import { authFetch } from "@/features/auth";
 import {
   type InferenceEngineId,
@@ -2122,7 +2122,7 @@ function saveChatAutoCompactPercent(threadId: string, percent: number | null): v
   });
 }
 
-function sendThreadScopedSettingsBeacon(
+export function sendThreadScopedSettingsBeacon(
   threadId: string,
   snapshot: ThreadScopedSettings | null,
   merge = false,
@@ -2538,7 +2538,7 @@ function heldThreadScopedChanges(
 }
 
 /** `supersede: false` queues behind this chat's pending writes instead of cancelling them. */
-async function mergeThreadScopedSettingsIntoRow(
+export async function mergeThreadScopedSettingsIntoRow(
   threadId: string,
   changes: ThreadScopedSettings,
   supersede = true,
@@ -3295,6 +3295,8 @@ type ChatRuntimeStore = {
   residentCheckpoint: string | null | undefined;
   loadedModels: LoadedModelSummary[];
   activeModelIsLocal: boolean;
+  /** The loaded model's recommendation, whichever preset is on. */
+  loadedSampling: SavedSampling | null;
   loadedContextLength: number | null;
   maxContextLength: number | null;
   nativeContextLength: number | null;
@@ -4556,7 +4558,7 @@ function rememberedWindow(checkpoint: string): number | null {
   return isExternalModelId(checkpoint) ? null : loadedContextFor(checkpoint);
 }
 
-function capParamsToLoadedContext(
+export function capParamsToLoadedContext(
   state: ChatRuntimeStore,
   params: InferenceParams,
 ): InferenceParams {
@@ -5471,6 +5473,7 @@ function unloadedModelState() {
     activeLoadId: null,
     activeNativePathToken: null,
     activeNativePathExpiresAtMs: null,
+    loadedSampling: null,
     ...loadedContextFields(null),
     loadedEngine: "auto",
     loadedEnginePrecision: "auto",

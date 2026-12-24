@@ -382,9 +382,9 @@ import { PermissionModeComposerPill } from "@/features/chat/permission-mode-sele
 import {
   chatOwnedSamplingKeys,
   codeToolsOn,
-  settleThreadScopedSettingsForCopy,
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
+import { settleThreadScopedSettingsForCopy } from "@/features/chat/stores/compare-settings-store";
 import {
   forkBoundaryAnchor,
   setForkBoundaryAnchor,

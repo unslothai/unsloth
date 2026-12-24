@@ -42,7 +42,10 @@ SETTINGS = {
     "reasoningEffort": "high",
     "temperature": 0.7,
     "temperatureEdited": True,
+    "topP": None,
     "topPEdited": False,
+    "maxTokens": 512,
+    "compare": {"preset": "Creative", "changed": ["maxTokens"], "recommended": ["topP"], "model": "org/a"},
 }
 
 

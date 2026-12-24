@@ -154,6 +154,17 @@ class ChatRagKnowledgeBaseSource(BaseModel):
     kbId: str = Field(min_length = 1, max_length = 256)
 
 
+class ChatCompareSettings(BaseModel):
+    """Which of a pane's settings its Compare set for both models, and which follow its model."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    preset: str
+    changed: Optional[list[str]] = None
+    recommended: Optional[list[str]] = None
+    model: Optional[str] = None
+
+
 class ChatThreadSettings(BaseModel):
     """The chat settings captured per thread; a thread storing none uses the global ones."""
 
@@ -208,6 +219,9 @@ class ChatThreadSettings(BaseModel):
     # Not length-capped: truncating would silently change the chat's prompt.
     systemPrompt: Optional[str] = None
     systemVariables: Optional[str] = None
+    # Only a Compare's rows carry these two, and a chat forked from one.
+    maxTokens: Optional[int] = Field(default = None, ge = 1)
+    compare: Optional[ChatCompareSettings] = None
 
 
 class ChatThread(BaseModel):

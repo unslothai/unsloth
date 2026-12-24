@@ -39,6 +39,9 @@ const RESTORABLE_SETTING_KEYS = new Set<string>([
   "repetitionPenalty",
   "presencePenalty",
   "seed",
+  // A Compare's own: a number, and the names of a preset, settings and a model.
+  "maxTokens",
+  "compare",
   "reasoningEnabled",
   "reasoningEffort",
 ]);

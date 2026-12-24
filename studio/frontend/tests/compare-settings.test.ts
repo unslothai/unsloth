@@ -1,0 +1,894 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
+
+const browser = installLocalStorageFake();
+browser.store.set("unsloth_chat_settings_imported_to_studio_db", "true");
+const session = new Map<string, string>();
+Object.assign(globalThis, {
+  sessionStorage: {
+    getItem: (key: string) => session.get(key) ?? null,
+    setItem: (key: string, value: string) => void session.set(key, value),
+    removeItem: (key: string) => void session.delete(key),
+  },
+});
+register("./thread-sampling-resolver.mjs", import.meta.url);
+const { settingsHttp, deepMerge } = await import("./helpers/store-stubs/settings-http.ts");
+const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
+const {
+  applyPresetForProvider,
+  BUILTIN_PRESETS,
+  editedSamplingKey,
+  getPresetSource,
+  isSamePresetConfig,
+  mergeBackendRecommendedInference,
+  toPresetParams,
+} = await import("../src/features/chat/presets/preset-policy.ts");
+const { resolveQwenThinkingParams } = await import("../src/features/chat/utils/qwen-sampling-table.ts");
+const { useCompareReasoningStore, withComparePaneReasoning } = await import(
+  "../src/features/chat/stores/compare-reasoning-store.ts"
+);
+const { studioBackupToConversations } = await import("../src/features/chat/utils/studio-backup-import.ts");
+const { sanitizeThreadScopedSettings } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
+const { loadedModelState } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
+const STORES = new URL("../src/features/chat/stores/", import.meta.url).href;
+// biome-ignore format: a trailing comma inside typeof import() does not parse.
+type Chat = typeof import("../src/features/chat/stores/chat-runtime-store.ts");
+// biome-ignore format: as above
+type Compare = typeof import("../src/features/chat/stores/compare-settings-store.ts");
+type Params = ReturnType<Chat["useChatRuntimeStore"]["getState"]>["params"];
+
+const A = "unsloth/model-a-GGUF";
+const B = "unsloth/model-b-GGUF";
+const RECOMMENDED: Record<string, number> = { [A]: 0.7, [B]: 1 };
+const TOP_K: Record<string, number> = { [A]: 20, [B]: 64 };
+const WINDOW: Record<string, number> = { [A]: 4096, [B]: 8192 };
+const FRENCH = "Answer only in French.";
+const PANES = ["pane-1", "pane-2"];
+const runtimes: Chat[] = [];
+const elapse = mockElapsedTime(() =>
+  Promise.all(runtimes.map((runtime) => runtime.awaitStartedThreadScopedSettingsWrites())),
+);
+const settle = () => elapse(900);
+type Saved = ReturnType<typeof JSON.parse>;
+const saved = () => {
+  const { editCustomPresets, ...settings } = settingsHttp.puts.reduce(
+    (all, put) => deepMerge(all, put),
+    settingsHttp.settings,
+  ) as Saved;
+  if (editCustomPresets) settings.customPresets = Object.values(editCustomPresets).filter(Boolean);
+  return settings;
+};
+
+async function start(scenario: string) {
+  // The last test's page may still be saving.
+  await settle();
+  settingsHttp.settings = { inferenceParams: { systemPrompt: "house rules" } };
+  settingsHttp.puts.length = 0;
+  threadRows.reset();
+  session.clear();
+  return open(scenario);
+}
+
+async function open(scenario: string) {
+  settingsHttp.settings = saved();
+  settingsHttp.puts.length = 0;
+  const chat = (await import(`${STORES}chat-runtime-store.ts?scenario=${scenario}`)) as Chat;
+  const compare = (await import(`${STORES}compare-settings-store.ts?scenario=${scenario}`)) as Compare;
+  runtimes.push(chat);
+  const newChat = () => chat.useChatRuntimeStore.getState();
+  const panel = () => compare.useRunSettingsStore.getState();
+  await newChat().hydratePersistedSettings();
+  newChat().setActiveThreadId(null);
+  newChat().applyThreadScopedSettings(null, null);
+  let baseline = panel().params;
+  const follow = () => {
+    if (panel().activePresetSource !== "modified") baseline = panel().params;
+  };
+
+  const load = (model: string) => {
+    const response = {
+      model, is_gguf: true, context_length: WINDOW[model],
+      inference: { temperature: RECOMMENDED[model], top_p: 0.9, top_k: TOP_K[model] },
+    };
+    newChat().setCheckpoint(model, "Q4_K_M", { maxTokensCap: WINDOW[model] });
+    newChat().setParams(
+      mergeBackendRecommendedInference({
+        current: newChat().params,
+        response,
+        modelId: model,
+        presetSource: newChat().activePresetSource,
+        presetEditedKeys: newChat().presetEditedKeys,
+        loadedContextLength: WINDOW[model],
+      }),
+      { fromModelDefaults: true, maxTokensCap: WINDOW[model] },
+    );
+    chat.useChatRuntimeStore.setState(loadedModelState(response as never) as never);
+    follow();
+  };
+  // What chat-settings-sheet's set(), applyPreset(), savePresetWithName(), deletePreset() and the footer's Reset call.
+  const slide = <K extends keyof Params>(key: K, value: Params[K]) => {
+    const next = { ...panel().params, [key]: value };
+    const back = isSamePresetConfig(baseline, next);
+    panel().setActivePresetSource(back ? getPresetSource(panel().activePreset) : "modified", editedSamplingKey(key));
+    panel().setParams(next, { minPChoiceEdited: key === "minP" || key === "minPMode" });
+    follow();
+  };
+  const show = (name: string, params: Params, custom: boolean, minPChoiceEdited = true) => {
+    panel().setParams(params, { ...(minPChoiceEdited && { minPChoiceEdited }), fromPreset: true, pinsSampling: custom });
+    panel().setActivePreset(name);
+    panel().setActivePresetSource(getPresetSource(name));
+    follow();
+  };
+  const pick = (name: string) => {
+    const preset = [...BUILTIN_PRESETS, ...panel().customPresets].find((entry) => entry.name === name);
+    assert.ok(preset, name);
+    show(name, applyPresetForProvider(panel().params, preset, null), name !== "Default");
+  };
+  const save = (name: string) => {
+    const { params, customPresets } = panel();
+    panel().setCustomPresets([
+      ...customPresets.filter((preset) => preset.name !== name),
+      { name, params: toPresetParams(params) },
+    ]);
+    show(name, params, true, false);
+  };
+  const remove = (name: string) => {
+    panel().setCustomPresets(panel().customPresets.filter((preset) => preset.name !== name));
+    pick("Default");
+  };
+  const reset = () => {
+    const { checkpoint } = panel().params;
+    const recommended = { temperature: RECOMMENDED[checkpoint], topP: 0.9, topK: TOP_K[checkpoint], minP: 0.01, repetitionPenalty: 1, presencePenalty: 0 };
+    panel().setParams({ ...panel().params, ...recommended });
+    panel().releasePresetEditedKeys(Object.keys(recommended));
+    follow();
+  };
+
+  const brief = ({ systemPrompt, temperature }: Params) => [systemPrompt, temperature];
+  const shown = () => brief(panel().params);
+  const runs = (pairId: string) => {
+    const pane = newChat().params.checkpoint === B ? 1 : 0;
+    return compare.withCompareSettings(newChat(), pairId, pane ? "model2" : "model1", PANES[pane]).params;
+  };
+  const sent = (pairId: string) => brief(runs(pairId));
+  const preset = () => [panel().activePreset, panel().activePresetSource];
+  const makeRows = (pairId: string) => {
+    for (const id of PANES) threadRows.rows.set(id, { ...compare.compareSettingsForRow(pairId, id) });
+  };
+  const readRows = (pairId: string) =>
+    compare.adoptCompareSettings(pairId, PANES.flatMap((id) => {
+      const settings = pairId === "pair" && threadRows.rows.get(id);
+      return settings ? [{ id, modelId: id === PANES[0] ? A : B, settings }] : [];
+    }));
+  load(A);
+  await settle();
+  settingsHttp.settings = saved();
+  settingsHttp.puts.length = 0;
+  return {
+    chat, compare, newChat, panel, load, slide, pick, save, remove, reset, shown, runs, sent, preset, makeRows, readRows,
+    startOpening: (pairId: string) => compare.openCompareSettings(pairId),
+    openCompare: (pairId: string) => {
+      compare.openCompareSettings(pairId);
+      readRows(pairId);
+      compare.settleCompareSettings(pairId);
+      follow();
+    },
+    closeCompare: () => { compare.closeCompareSettings(); follow(); },
+    type: (prompt: string) => slide("systemPrompt", prompt),
+    heat: (temperature: number) => slide("temperature", temperature),
+  };
+}
+type Page = Awaited<ReturnType<typeof open>>;
+
+const written = () => JSON.stringify([settingsHttp.puts, [...browser.store]]);
+const CREATIVE = { temperature: 1.3, topP: 0.5, maxTokens: 512, systemPrompt: "Write like a poet." };
+function makeCreative(page: Page) {
+  page.panel().setCustomPresets([
+    ...page.panel().customPresets,
+    { name: "Creative", params: toPresetParams({ ...page.panel().params, ...CREATIVE }) },
+  ]);
+}
+
+test("both models answer with the prompt and temperature set in the Compare", async () => {
+  const page = await start("compare-both-models");
+  page.openCompare("pair");
+  page.load(B);
+  page.type(FRENCH);
+  page.heat(0.2);
+  for (const model of [A, B, A]) {
+    page.load(model);
+    assert.deepEqual(page.shown(), [FRENCH, 0.2], model);
+    assert.deepEqual(page.sent("pair"), [FRENCH, 0.2], model);
+  }
+});
+
+test("each model keeps its own sampling and prompt until the Compare changes it", async () => {
+  const page = await start("compare-own-sampling");
+  page.type("only for A");
+  page.load(B);
+  page.type("");
+  page.openCompare("pair");
+  page.load(A);
+  assert.deepEqual(page.sent("pair"), ["only for A", 0.7]);
+  page.load(B);
+  assert.deepEqual(page.sent("pair"), ["", 1]);
+  page.heat(0.2);
+  page.load(A);
+  assert.deepEqual(page.sent("pair"), ["only for A", 0.2]);
+});
+
+test("a slider put back where it was leaves each model its own again", async () => {
+  const page = await start("compare-put-back");
+  page.openCompare("pair");
+  page.makeRows("pair");
+  page.heat(0.2);
+  await settle();
+  page.heat(0.7);
+  assert.deepEqual(page.preset(), ["Default", "builtin-default"]);
+  page.load(B);
+  assert.equal(page.sent("pair")[1], 1);
+  await settle();
+  const reloaded = await open("compare-put-back-later");
+  reloaded.readRows("pair");
+  assert.equal(reloaded.sent("pair")[1], 0.7);
+});
+
+test("nothing set in a Compare reaches new chats, the defaults or a model's memory", async () => {
+  const page = await start("compare-leak");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.heat(0.2);
+  page.slide("maxTokens", 300);
+  assert.equal(page.chat.threadScopedDefault("systemPrompt"), "house rules");
+  page.load(B);
+  page.load(A);
+  page.load(B);
+  await settle();
+  page.closeCompare();
+  assert.deepEqual(page.shown(), ["house rules", 1]);
+  assert.equal(page.panel().params.maxTokens, WINDOW[B]);
+  assert.deepEqual(page.preset(), ["Default", "builtin-default"]);
+  page.load(A);
+  assert.deepEqual(page.shown(), ["house rules", 0.7]);
+  await settle();
+  assert.ok(!written().includes(FRENCH));
+  const models: Saved[] = Object.values(saved().inferenceParamsByModel ?? {});
+  assert.ok(models.every(({ temperature, maxTokens }) => temperature !== 0.2 && maxTokens !== 300));
+});
+
+test("a model whose recommendation equals the Compare's value keeps its own after it", async () => {
+  const page = await start("compare-equal-recommendation");
+  page.openCompare("pair");
+  page.heat(RECOMMENDED[B]);
+  page.load(B);
+  page.closeCompare();
+  assert.equal(page.shown()[1], RECOMMENDED[B]);
+  page.load(A);
+  page.load(B);
+  assert.equal(page.shown()[1], RECOMMENDED[B]);
+});
+
+test("a Compare has its settings back when it is opened again, also after a reload", async () => {
+  const page = await start("compare-reopened");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.makeRows("pair");
+  page.heat(0.2);
+  await settle();
+  page.closeCompare();
+  page.openCompare("pair");
+  assert.deepEqual(page.shown(), [FRENCH, 0.2]);
+  for (const pane of PANES) {
+    const { systemPrompt, temperature, temperatureEdited, topP } = threadRows.rows.get(pane) ?? {};
+    assert.deepEqual([systemPrompt, temperature, temperatureEdited, topP ?? null], [FRENCH, 0.2, true, null], pane);
+  }
+
+  const reloaded = await open("compare-reopened-later");
+  reloaded.readRows("pair");
+  assert.deepEqual(reloaded.shown(), ["house rules", 0.7]);
+  assert.deepEqual(reloaded.sent("pair"), [FRENCH, 0.2], "a run can start before the settings are on screen");
+  reloaded.openCompare("pair");
+  assert.deepEqual(reloaded.shown(), [FRENCH, 0.2]);
+  reloaded.load(B);
+  assert.deepEqual(reloaded.shown(), [FRENCH, 0.2]);
+  reloaded.heat(0.7);
+  await settle();
+  const again = await open("compare-reopened-put-back");
+  again.readRows("pair");
+  again.openCompare("pair");
+  assert.deepEqual(again.shown(), [FRENCH, 0.7]);
+});
+
+test("a Compare saved without settings starts on the defaults", async () => {
+  const page = await start("compare-saved-before");
+  for (const pane of PANES) threadRows.rows.set(pane, {});
+  page.readRows("pair");
+  page.openCompare("pair");
+  assert.deepEqual(page.shown(), ["house rules", 0.7]);
+  page.type(FRENCH);
+  await settle();
+  assert.deepEqual(PANES.map((pane) => threadRows.rows.get(pane)?.systemPrompt), [FRENCH, FRENCH]);
+});
+
+test("a Compare open in another tab follows a change saved there, but not over a newer one here", async () => {
+  const page = await start("compare-two-tabs");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.heat(0.2);
+  await page.compare.refreshCompareSettings("pair");
+  assert.deepEqual(page.shown(), [FRENCH, 0.2], "nothing is saved before the first question");
+  page.makeRows("pair");
+  await settle();
+  const saveElsewhere = (settings: Record<string, unknown>) => {
+    for (const pane of PANES) threadRows.rows.set(pane, { ...threadRows.rows.get(pane), ...settings });
+  };
+  saveElsewhere({ systemPrompt: "Answer in Welsh.", temperature: null, temperatureEdited: false });
+  await page.compare.refreshCompareSettings("pair");
+  assert.deepEqual(page.shown(), ["Answer in Welsh.", 0.7]);
+  assert.deepEqual(page.sent("pair"), ["Answer in Welsh.", 0.7]);
+
+  saveElsewhere({ systemPrompt: "older" });
+  const reading = page.compare.refreshCompareSettings("pair");
+  page.type("typed here meanwhile");
+  await reading;
+  assert.equal(page.shown()[0], "typed here meanwhile");
+  await settle();
+  assert.equal(threadRows.rows.get(PANES[0])?.systemPrompt, "typed here meanwhile");
+});
+
+test("leaving a Compare for a chat, another Compare or a new chat leaves its settings behind", async () => {
+  const page = await start("compare-left");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.heat(0.2);
+  page.openCompare("other");
+  assert.deepEqual(page.shown(), ["house rules", 0.7]);
+  page.openCompare("pair");
+  assert.deepEqual(page.shown(), [FRENCH, 0.2]);
+  page.newChat().setActiveThreadId("chat");
+  page.chat.beginThreadScopedPairing("chat");
+  page.newChat().applyThreadScopedSettings("chat", { systemPrompt: "its own" });
+  page.closeCompare();
+  assert.deepEqual(page.shown(), ["its own", 0.7]);
+  page.newChat().setActiveThreadId(null);
+  page.newChat().applyThreadScopedSettings(null, null);
+  assert.deepEqual(page.shown(), ["house rules", 0.7]);
+});
+
+test("a preset picked in a Compare is that Compare's, by name and by value, also after a reload", async () => {
+  const page = await start("compare-preset");
+  makeCreative(page);
+  await settle();
+  page.openCompare("pair");
+  page.pick("Creative");
+  page.makeRows("pair");
+  for (const model of [B, A, B]) {
+    page.load(model);
+    const { topP, topK, maxTokens } = page.runs("pair");
+    assert.deepEqual([...page.sent("pair"), topP, topK, maxTokens], ["Write like a poet.", 1.3, 0.5, TOP_K[A], 512], model);
+  }
+  assert.deepEqual(page.preset(), ["Creative", "custom"]);
+  await settle();
+  page.closeCompare();
+  const own = () => [...page.preset(), ...page.shown(), page.panel().params.topK, page.panel().params.maxTokens];
+  assert.deepEqual(own(), ["Default", "builtin-default", "house rules", 1, TOP_K[B], WINDOW[B]]);
+
+  const reloaded = await open("compare-preset-later");
+  assert.deepEqual([...reloaded.preset(), ...reloaded.shown()], ["Default", "builtin-default", "house rules", 0.7]);
+  reloaded.readRows("pair");
+  reloaded.openCompare("pair");
+  assert.deepEqual([...reloaded.preset(), ...reloaded.shown()], ["Creative", "custom", "Write like a poet.", 1.3]);
+  assert.equal(reloaded.panel().params.maxTokens, 512);
+  reloaded.heat(0.2);
+  assert.deepEqual(reloaded.preset(), ["Creative", "modified"]);
+  await settle();
+  const later = await open("compare-preset-changed");
+  later.readRows("pair");
+  later.openCompare("pair");
+  assert.deepEqual([...later.preset(), ...later.shown()], ["Creative", "modified", "Write like a poet.", 0.2]);
+  assert.equal(later.panel().customPresets[0].params.temperature, 1.3, "only Save changes a preset");
+});
+
+test("Default picked in a Compare gives each model its own there and leaves New chat on its preset", async () => {
+  const page = await start("compare-default");
+  makeCreative(page);
+  page.pick("Creative");
+  page.openCompare("pair");
+  assert.deepEqual([...page.preset(), ...page.sent("pair")], ["Creative", "custom", "Write like a poet.", 1.3]);
+  page.pick("Default");
+  page.makeRows("pair");
+  for (const model of [A, B, A, B]) {
+    if (model !== page.newChat().params.checkpoint) page.load(model);
+    assert.deepEqual(page.shown(), ["", RECOMMENDED[model]], model);
+    assert.deepEqual(page.sent("pair"), ["", RECOMMENDED[model]], model);
+    assert.deepEqual([page.runs("pair").topK, page.runs("pair").maxTokens], [TOP_K[model], WINDOW[model]], model);
+  }
+  assert.deepEqual(page.preset(), ["Default", "builtin-default"]);
+  await settle();
+  page.closeCompare();
+  assert.deepEqual([...page.preset(), ...page.shown()], ["Creative", "custom", "Write like a poet.", 1.3]);
+
+  const reloaded = await open("compare-default-later");
+  assert.deepEqual([...reloaded.preset(), ...reloaded.shown()], ["Creative", "custom", "Write like a poet.", 1.3]);
+  reloaded.readRows("pair");
+  reloaded.openCompare("pair");
+  reloaded.load(B);
+  assert.deepEqual([...reloaded.preset(), ...reloaded.sent("pair")], ["Default", "builtin-default", "", 1]);
+});
+
+test("a Compare on New chat's preset keeps that preset once something is changed in it", async () => {
+  const page = await start("compare-inherited-preset");
+  makeCreative(page);
+  page.pick("Creative");
+  page.openCompare("pair");
+  page.openCompare("untouched");
+  page.openCompare("pair");
+  page.heat(0.9);
+  page.closeCompare();
+  assert.deepEqual([...page.preset(), page.shown()[1]], ["Creative", "custom", 1.3]);
+  page.pick("Default");
+  page.openCompare("pair");
+  assert.deepEqual([...page.preset(), ...page.shown()], ["Creative", "modified", "Write like a poet.", 0.9]);
+  page.openCompare("untouched");
+  assert.equal(page.preset()[0], "Default");
+});
+
+test("a preset saved in a Compare is listed everywhere and moves only chats that are on it", async () => {
+  const page = await start("compare-save");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.heat(0.2);
+  page.save("French");
+  assert.deepEqual(page.preset(), ["French", "custom"]);
+  page.closeCompare();
+  assert.deepEqual([...page.preset(), ...page.shown()], ["Default", "builtin-default", "house rules", 0.7]);
+  assert.deepEqual(page.panel().customPresets.map(({ name }) => name), ["French"]);
+
+  page.pick("French");
+  page.openCompare("pair");
+  page.heat(0.4);
+  page.closeCompare();
+  assert.deepEqual([...page.preset(), page.shown()[1]], ["French", "custom", 0.2]);
+  page.openCompare("pair");
+  page.save("French");
+  page.closeCompare();
+  assert.deepEqual([...page.preset(), page.shown()[1]], ["French", "custom", 0.4], "New chat is on the preset saved over");
+
+  page.openCompare("pair");
+  page.remove("French");
+  assert.deepEqual([...page.preset(), page.shown()[1]], ["Default", "builtin-default", 0.7]);
+  page.closeCompare();
+  assert.equal(page.preset()[0], "Default");
+  assert.notEqual(page.shown()[0], FRENCH);
+});
+
+test("Reset in a Compare gives each model its recommendation, whatever New chat holds", async () => {
+  const page = await start("compare-reset");
+  page.heat(1.4);
+  page.load(B);
+  page.heat(1.5);
+  page.load(A);
+  page.openCompare("pair");
+  page.heat(0.13);
+  page.makeRows("pair");
+  page.load(B);
+  assert.equal(page.sent("pair")[1], 0.13);
+  page.reset();
+  for (const model of [B, A, B]) {
+    if (model !== page.newChat().params.checkpoint) page.load(model);
+    assert.equal(page.shown()[1], RECOMMENDED[model], model);
+    assert.equal(page.sent("pair")[1], RECOMMENDED[model], model);
+  }
+  await settle();
+  page.closeCompare();
+  assert.equal(page.shown()[1], 1.5, "New chat keeps what was set by hand");
+  const reloaded = await open("compare-reset-later");
+  reloaded.readRows("pair");
+  reloaded.openCompare("pair");
+  assert.equal(reloaded.sent("pair")[1], RECOMMENDED[A]);
+});
+
+test("after Reset the panel shows what the pane that ran last was sent, with that pane's Think", async () => {
+  const page = await start("compare-reset-think");
+  const qwen = "unsloth/Qwen3.5-0.8B-GGUF";
+  RECOMMENDED[qwen] = 0.6;
+  page.heat(1.4);
+  page.openCompare("pair");
+  page.load(qwen);
+  page.chat.useChatRuntimeStore.setState({ supportsReasoning: true, reasoningEnabled: true });
+  useCompareReasoningStore.getState().setChoice("model2", { enabled: false });
+  page.reset();
+  for (const pane of ["model1", "model2"] as const) {
+    const run = withComparePaneReasoning(page.newChat(), pane);
+    const { params } = page.compare.withCompareSettings(run, "pair", pane, `row-${pane}`);
+    assert.equal(params.temperature, resolveQwenThinkingParams(qwen, pane === "model1")?.temperature, pane);
+    assert.equal(page.shown()[1], params.temperature, pane);
+  }
+});
+
+test("what is set before the first question survives a reload, for that Compare only", async () => {
+  const page = await start("compare-unsent");
+  page.openCompare("pair");
+  assert.equal(session.size, 0, "a Compare nobody changed leaves nothing");
+  page.type(FRENCH);
+  page.heat(0.25);
+
+  const reloaded = await open("compare-unsent-later");
+  reloaded.readRows("other");
+  reloaded.openCompare("other");
+  assert.deepEqual(reloaded.shown(), ["house rules", 0.7]);
+  reloaded.readRows("pair");
+  reloaded.openCompare("pair");
+  assert.deepEqual(reloaded.shown(), [FRENCH, 0.25]);
+  assert.deepEqual(reloaded.sent("pair"), [FRENCH, 0.25]);
+  reloaded.closeCompare();
+  assert.deepEqual(reloaded.shown(), ["house rules", 0.7]);
+  await settle();
+  assert.ok(!written().includes(FRENCH), "only this tab's session holds it");
+  assert.equal(session.size, 1);
+
+  reloaded.openCompare("pair");
+  reloaded.makeRows("pair");
+  assert.equal(session.size, 0, "its rows keep it from the first question on");
+  assert.equal(threadRows.rows.get(PANES[1])?.systemPrompt, FRENCH);
+});
+
+const everything = (page: Page) => {
+  const { temperature, topP, topK, minP, repetitionPenalty, presencePenalty, seed, systemPrompt, systemVariables, maxTokens } =
+    page.runs("pair");
+  assert.deepEqual(
+    [page.panel().params.temperature, page.panel().params.topK, page.panel().params.systemPrompt, page.panel().params.maxTokens],
+    [temperature, topK, systemPrompt, maxTokens],
+    "the panel shows what is sent",
+  );
+  return { temperature, topP, topK, minP, repetitionPenalty, presencePenalty, seed, systemPrompt, systemVariables, maxTokens };
+};
+const CHANGES: [string, (page: Page) => void][] = [
+  ["a slider", (page) => page.heat(0.2)],
+  ["the prompt", (page) => page.type(FRENCH)],
+  ["the seed", (page) => page.slide("seed", 7)],
+  ["Max Tokens", (page) => page.slide("maxTokens", 512)],
+  ["Default", (page) => page.pick("Default")],
+  ["Reset", (page) => page.reset()],
+];
+
+for (const [what, set] of CHANGES) {
+  test(`after ${what} in a Compare, a preset or edit in New chat does not reach it`, async () => {
+    const page = await start(`compare-later-preset-${what}`);
+    page.type("only for A");
+    page.load(B);
+    page.heat(1.5);
+    page.type("");
+    page.load(A);
+    await settle();
+    page.openCompare("pair");
+    set(page);
+    const lastUsed: Record<string, unknown> = {};
+    for (const model of [A, B]) {
+      page.load(model);
+      lastUsed[model] = everything(page);
+    }
+    page.makeRows("pair");
+    page.load(A);
+    everything(page);
+    page.load(B);
+    everything(page);
+    const name = page.preset();
+    page.closeCompare();
+    makeCreative(page);
+    page.pick("Creative");
+    page.load(A);
+    page.slide("topK", 7);
+    page.slide("maxTokens", 99);
+    await settle();
+    const newChat = [...page.preset(), page.panel().params.topK];
+
+    const reloaded = await open(`compare-later-preset-${what}-reloaded`);
+    for (const [where, now] of [["here", page], ["after a reload", reloaded]] as const) {
+      now.openCompare("pair");
+      for (const model of [B, A]) {
+        now.load(model);
+        assert.deepEqual(everything(now), lastUsed[model], `${model} ${where}`);
+      }
+      assert.deepEqual(now.preset(), name, where);
+      now.closeCompare();
+      assert.deepEqual([...now.preset(), now.panel().params.topK], newChat, where);
+    }
+  });
+}
+
+test("a Compare changed but not asked yet does not take on a preset picked in New chat either", async () => {
+  const page = await start("compare-later-preset-unasked");
+  page.type("only for A");
+  page.openCompare("pair");
+  page.heat(0.2);
+  page.closeCompare();
+  makeCreative(page);
+  page.pick("Creative");
+  await settle();
+  const reloaded = await open("compare-later-preset-unasked-reloaded");
+  for (const now of [page, reloaded]) {
+    now.openCompare("pair");
+    for (const model of [A, B]) {
+      now.load(model);
+      assert.deepEqual(now.sent("pair"), ["only for A", 0.2], model);
+      assert.equal(now.runs("pair").topK, TOP_K[model]);
+    }
+    assert.equal(now.preset()[0], "Default");
+  }
+});
+
+test("a Compare changed after it ran, but not asked again, keeps the rest as it was then", async () => {
+  const page = await start("compare-changed-later");
+  page.type("only for A");
+  page.load(B);
+  page.type("only for B");
+  page.load(A);
+  page.openCompare("pair");
+  page.makeRows("pair");
+  for (const model of [B, A]) {
+    page.load(model);
+    page.runs("pair");
+  }
+  page.heat(0.2);
+  await settle();
+  page.closeCompare();
+  page.type("typed later in New chat");
+  page.slide("topK", 7);
+  page.load(B);
+  page.type("later for B too");
+  await settle();
+  const reloaded = await open("compare-changed-later-reloaded");
+  for (const now of [page, reloaded]) {
+    now.openCompare("pair");
+    for (const [model, prompt] of [[A, "only for A"], [B, "only for B"]] as const) {
+      now.load(model);
+      assert.deepEqual([...now.sent("pair"), now.runs("pair").topK], [prompt, 0.2, TOP_K[model]]);
+    }
+  }
+});
+
+test("a model new to a changed Compare gets its own settings, not another preset's", async () => {
+  const page = await start("compare-new-model");
+  page.openCompare("pair");
+  page.heat(0.2);
+  page.makeRows("pair");
+  page.runs("pair");
+  await settle();
+  page.closeCompare();
+  makeCreative(page);
+  page.pick("Creative");
+  await settle();
+  const reloaded = await open("compare-new-model-reloaded");
+  reloaded.openCompare("pair");
+  reloaded.load(B);
+  assert.deepEqual([...reloaded.sent("pair"), reloaded.runs("pair").topK], ["", 0.2, TOP_K[B]]);
+});
+
+test("two connected models keep what they last ran with", async () => {
+  const page = await start("compare-connected");
+  const [ONE, TWO] = ["external::box::one", "external::box::two"];
+  const go = (model: string) => page.newChat().setCheckpoint(model, null);
+  go(ONE);
+  page.type("for one");
+  page.openCompare("pair");
+  page.slide("seed", 7);
+  const ran: Record<string, unknown> = {};
+  for (const model of [ONE, TWO]) {
+    go(model);
+    ran[model] = everything(page);
+  }
+  page.closeCompare();
+  makeCreative(page);
+  page.pick("Creative");
+  page.openCompare("pair");
+  for (const model of [ONE, TWO]) {
+    go(model);
+    assert.deepEqual(everything(page), ran[model], model);
+  }
+});
+
+const saveElsewhereFirst = async (scenario: string) => {
+  const before = await start(`${scenario}-before`);
+  before.openCompare("pair");
+  before.type(FRENCH);
+  before.heat(0.2);
+  before.makeRows("pair");
+  before.runs("pair");
+  await settle();
+  before.closeCompare();
+  return open(scenario);
+};
+const finishOpening = (page: Page) => {
+  page.readRows("pair");
+  page.compare.settleCompareSettings?.("pair");
+};
+
+test("a change made while a saved Compare is still loading is that Compare's", async () => {
+  const page = await saveElsewhereFirst("compare-loading");
+  page.startOpening("pair");
+  page.heat(0.55);
+  assert.equal(page.shown()[1], 0.55);
+  assert.equal(page.newChat().params.temperature, 0.7, "not New chat's");
+  finishOpening(page);
+  assert.deepEqual(page.shown(), [FRENCH, 0.55]);
+  assert.deepEqual(page.sent("pair"), [FRENCH, 0.55]);
+  await settle();
+  assert.equal(threadRows.rows.get(PANES[1])?.temperature, 0.55);
+  page.closeCompare();
+  assert.deepEqual(page.shown(), ["house rules", 0.7]);
+  assert.notEqual(saved().inferenceParams?.temperature, 0.55, "nor the saved defaults'");
+});
+
+test("so is one made when the Compare is left or reloaded before it has loaded", async () => {
+  const left = await saveElsewhereFirst("compare-loading-left");
+  left.startOpening("pair");
+  left.heat(0.55);
+  left.closeCompare();
+  finishOpening(left);
+  await settle();
+  assert.equal(threadRows.rows.get(PANES[0])?.temperature, 0.55);
+  assert.deepEqual(left.shown(), ["house rules", 0.7]);
+
+  left.startOpening("pair");
+  const reloading = await saveElsewhereFirst("compare-loading-reload");
+  reloading.startOpening("pair");
+  reloading.type("typed early");
+  const reloaded = await open("compare-loading-reloaded");
+  reloaded.openCompare("pair");
+  assert.deepEqual(reloaded.shown(), ["typed early", 0.2]);
+  assert.equal(session.size, 0);
+});
+
+test("a change made while a Compare opens from a chat does not bring that chat's settings along", async () => {
+  const page = await start("compare-loading-from-chat");
+  for (const pane of PANES) threadRows.rows.set(pane, {});
+  page.newChat().setActiveThreadId("chat");
+  page.chat.beginThreadScopedPairing("chat");
+  page.newChat().applyThreadScopedSettings("chat", { systemPrompt: "the chat's", topK: 3, seed: 9 });
+  page.startOpening("pair");
+  page.heat(0.55);
+  finishOpening(page);
+  page.newChat().setActiveThreadId(null);
+  page.newChat().applyThreadScopedSettings(null, null);
+  const { topK, seed } = page.runs("pair");
+  assert.deepEqual([...page.sent("pair"), topK, seed ?? null], ["house rules", 0.55, TOP_K[A], null]);
+});
+
+test("a preset or Reset during loading counts as well, and the rest stays as saved", async () => {
+  const page = await saveElsewhereFirst("compare-loading-preset");
+  makeCreative(page);
+  page.startOpening("pair");
+  page.pick("Creative");
+  finishOpening(page);
+  assert.deepEqual([...page.preset(), ...page.shown()], ["Creative", "custom", CREATIVE.systemPrompt, 1.3]);
+  page.closeCompare();
+  assert.deepEqual([...page.preset(), ...page.shown()], ["Default", "builtin-default", "house rules", 0.7]);
+
+  const reset = await saveElsewhereFirst("compare-loading-reset");
+  reset.startOpening("pair");
+  reset.reset();
+  finishOpening(reset);
+  assert.deepEqual(reset.shown(), [FRENCH, 0.7]);
+});
+
+const openFork = (page: Page, from: string) => {
+  const row = structuredClone(threadRows.rows.get(from) ?? {});
+  threadRows.rows.set("fork", row);
+  page.newChat().setActiveThreadId("fork");
+  page.chat.beginThreadScopedPairing("fork");
+  page.compare.adoptChatMaxTokens?.("fork", row);
+  page.newChat().applyThreadScopedSettings("fork", sanitizeThreadScopedSettings(row));
+  return () => page.compare.withCompareSettings(page.newChat(), undefined, undefined, "fork").params;
+};
+
+test("a chat forked from either pane has every setting the Compare ran with, Max Tokens too", async () => {
+  const page = await start("compare-fork");
+  page.openCompare("pair");
+  page.makeRows("pair");
+  page.type(FRENCH);
+  const set = { temperature: 0.2, topP: 0.4, topK: 11, minP: 0.2, repetitionPenalty: 1.2, presencePenalty: 0.6, seed: 7, maxTokens: 512 };
+  for (const [key, value] of Object.entries(set)) page.slide(key as keyof Params, value);
+  for (const model of [A, B]) {
+    page.load(model);
+    page.runs("pair");
+  }
+  await page.compare.settleThreadScopedSettingsForCopy(PANES[1]);
+  page.closeCompare();
+  for (const pane of PANES) {
+    const sent = openFork(page, pane);
+    const { params } = page.panel();
+    for (const [key, value] of Object.entries({ ...set, systemPrompt: FRENCH })) {
+      assert.equal(sent()[key as keyof Params], value, `${pane} sends ${key}`);
+      assert.equal(params[key as keyof Params], value, `${pane} shows ${key}`);
+    }
+    page.newChat().setActiveThreadId(null);
+    page.newChat().applyThreadScopedSettings(null, null);
+    assert.deepEqual([...page.shown(), page.panel().params.maxTokens], ["house rules", 1, WINDOW[B]], "New chat keeps its own");
+  }
+
+  const sent = openFork(page, PANES[0]);
+  page.slide("topP", 0.3);
+  assert.equal(sent().maxTokens, 512);
+  assert.equal(page.newChat().params.maxTokens, WINDOW[B], "another slider does not move New chat's Max Tokens");
+  page.slide("maxTokens", 700);
+  assert.deepEqual([sent().maxTokens, page.panel().params.maxTokens], [700, 700]);
+  await settle();
+  assert.equal(threadRows.rows.get("fork")?.maxTokens, null);
+});
+
+test("a fork leaves alone what the Compare did not change, and copies a change made just before it", async () => {
+  const page = await start("compare-fork-rest");
+  page.openCompare("pair");
+  page.makeRows("pair");
+  page.heat(0.2);
+  page.runs("pair");
+  await page.compare.settleThreadScopedSettingsForCopy(PANES[0]);
+  page.closeCompare();
+  assert.equal(threadRows.rows.get(PANES[0])?.temperature, 0.2, "without waiting for the save");
+  page.slide("maxTokens", 99);
+  const sent = openFork(page, PANES[0]);
+  assert.deepEqual([sent().temperature, sent().maxTokens], [0.2, 99]);
+});
+
+test("a Compare restored from an export has its settings back, without its prompt", async () => {
+  const page = await start("compare-import");
+  page.openCompare("pair");
+  page.type(FRENCH);
+  page.heat(0.2);
+  page.slide("seed", 7);
+  page.slide("maxTokens", 512);
+  page.makeRows("pair");
+  const ran: Record<string, number | undefined> = {};
+  for (const model of [A, B]) {
+    page.load(model);
+    ran[model] = page.runs("pair").topK;
+  }
+  await settle();
+  const restored = studioBackupToConversations(
+    {
+      version: 1,
+      messages: [],
+      threads: PANES.map((id, index) => ({
+        id, title: "pair", modelType: `model${index + 1}`, pairId: "pair", settings: threadRows.rows.get(id),
+      })),
+    },
+    "Imported",
+  );
+  threadRows.rows.clear();
+  restored.forEach(({ thread }, index) => threadRows.rows.set(PANES[index], { ...thread?.settings }));
+  const imported = await open("compare-imported");
+  imported.openCompare("pair");
+  for (const model of [A, B]) {
+    imported.load(model);
+    const { temperature, seed, maxTokens, topK, systemPrompt } = imported.runs("pair");
+    assert.deepEqual([temperature, seed, maxTokens, topK, systemPrompt], [0.2, 7, 512, ran[model], "house rules"], model);
+    assert.equal(imported.shown()[1], 0.2);
+  }
+});
+
+test("Search, Tools and the approval level set in a Compare still move the defaults", async () => {
+  const page = await start("compare-pills");
+  page.openCompare("pair");
+  page.panel().setToolsEnabled(false);
+  page.panel().setPermissionMode("ask");
+  page.closeCompare();
+  assert.deepEqual([page.panel().toolsEnabled, page.panel().permissionMode], [false, "ask"]);
+  await settle();
+  assert.ok(settingsHttp.puts.some((put) => put.toolsEnabled === false));
+});
+
+test("Run settings, a Compare's rows and its runs all use its settings", () => {
+  assert.match(readSrc("features/chat/chat-settings-sheet.tsx"), /useRunSettingsStore as useChatRuntimeStore/);
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  assert.match(provider, /settings \?\? \(pairId \? compareSettingsForRow\(pairId, threadId\) : undefined\)/);
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /withComparePaneQwenSampling\([^;]*;\s*runtime = withCompareSettings\(runtime, options\.pairId, comparePane, resolvedThreadId\);/);
+});

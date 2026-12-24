@@ -316,6 +316,10 @@ export function recommendedValuesForPick(
 ): any {
   return null;
 }
+export function recommendedSampling(_inference: any, defaults: any): any {
+  return defaults;
+}
+const DEFAULT_INFERENCE_PARAMS = {};
 export function resolveQwenThinkingParams(
   _checkpoint: string,
   _thinkingOn: boolean,
