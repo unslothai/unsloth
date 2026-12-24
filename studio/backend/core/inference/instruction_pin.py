@@ -71,6 +71,12 @@ what when where which while who whom whose why will with would you your yours
 """.split()
 )
 
+# For character classes: scripts written without spaces between words, and the Latin letters.
+UNSPACED = (
+    "\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
+)
+LATIN = "A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02c1\u1e00-\u1eff"
+
 
 def _text_of(message: dict) -> str:
     # without Studio's date note: it pads a short first turn past the bar and is no instruction.
