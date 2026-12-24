@@ -148,7 +148,6 @@ fn spawn_update(
 }
 
 
-/// A lone `\r` ends a line too, so in-place redraws arrive as they happen.
 fn read_lossy_lines<R: std::io::Read>(
     stream: R,
     mut on_line: impl FnMut(String),

@@ -81,7 +81,6 @@ export function UpdatePopup({
   const t = useT();
   const popup = useRef<HTMLDivElement>(null);
   const interrupted = useRef<HTMLElement | null>(null);
-  // A click outside takes focus, and a shortcut would then open its window underneath.
   useEffect(() => {
     const keepKeys = (event: KeyboardEvent) => {
       if (event.key === "F11" || popup.current?.contains(event.target as Node))

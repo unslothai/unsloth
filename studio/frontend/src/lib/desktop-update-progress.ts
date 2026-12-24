@@ -3,7 +3,6 @@
 
 import { parseBackendDownloadProgress } from "@/components/tauri/backend-download-progress";
 
-// Percent at which each part ends, from the timings of real updates.
 const BACKEND_START = 2;
 const DEPS_START = 5;
 const DEPS_END = 38;
@@ -11,7 +10,6 @@ const BACKEND_END = 78;
 const DOWNLOAD_END = 95;
 const INSTALLING = 97;
 
-// Only stages setup.sh and setup.ps1 run in the same order.
 const STAGES: readonly [string, number][] = [
   ["node", 3],
   ["transformers", 42],
@@ -43,7 +41,7 @@ export const BACKEND_NOT_STARTED: BackendProgress = {
   shown: BACKEND_START,
 };
 
-// Not read from the log, which drops old lines. Setup can restart itself, so this only moves forward.
+// Not derived from the log, which drops old lines.
 export function advanceBackend(
   progress: BackendProgress,
   line: string,
