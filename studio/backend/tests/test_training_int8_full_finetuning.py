@@ -204,9 +204,10 @@ def test_core_detection_is_a_file_check(tmp_path, monkeypatch):
 
 def _smi(
     monkeypatch,
-    stdout: str,
+    caps: str,
     returncode: int = 0,
 ):
+    stdout = "".join(f"{i}, {cap}\n" for i, cap in enumerate(caps.splitlines()))
     monkeypatch.setattr(
         nvidia.gpu_query,
         "run_nvidia_smi",

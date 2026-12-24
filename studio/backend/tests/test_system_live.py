@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -13,6 +15,7 @@ import routes.system_live as system_live
 from auth.authentication import get_current_subject
 from core.inference.api_monitor import ApiMonitor
 from routes.system_live import _Process, _Sample, build_reading
+from utils.hardware import nvidia
 
 
 def _sample(
@@ -95,11 +98,40 @@ def test_software_versions_are_cached(monkeypatch):
     calls = []
     monkeypatch.setattr(system_live, "_software", None)
     monkeypatch.setattr(system_live, "_llama_cpp_version", lambda: calls.append(1) or "b9585")
-    monkeypatch.setattr(system_live, "_nvidia_versions", lambda: ("595.112.07", "13.2"))
+    monkeypatch.setattr(nvidia, "driver_versions", lambda: ("595.112.07", "13.2"))
     first = system_live.software_versions()
     assert first["llama_cpp"] == "b9585"
     assert system_live.software_versions() is first
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("header", "driver", "cuda"),
+    [
+        ("Driver Version: 576.88   CUDA Version: 12.9", "576.88", "12.9"),
+        # Newer drivers rename both labels, and some print only the CUDA one under its new name.
+        ("KMD Version: 616.56        CUDA UMD Version: 13.4", "616.56", "13.4"),
+        ("Driver Version: 610.47   CUDA UMD Version: 13.3", "610.47", "13.3"),
+        ("no version here", None, None),
+        (None, None, None),  # no nvidia-smi
+    ],
+)
+def test_software_versions_read_every_driver_header(monkeypatch, header, driver, cuda):
+    def run(argv, **_kwargs):
+        if header is None:
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, stdout = f"| NVIDIA-SMI 1.2   {header} |\n")
+
+    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+    monkeypatch.setattr(system_live, "_software", None)
+    monkeypatch.setattr(system_live, "_llama_cpp_version", lambda: None)
+    monkeypatch.setattr(system_live.sys, "platform", "linux")
+    nvidia.driver_versions.cache_clear()
+    try:
+        versions = system_live.software_versions()
+    finally:
+        nvidia.driver_versions.cache_clear()
+    assert (versions["nvidia_driver"], versions["cuda"]) == (driver, cuda)
 
 
 def test_a_counter_reset_reads_zero_not_negative():

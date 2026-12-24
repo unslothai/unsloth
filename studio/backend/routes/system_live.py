@@ -241,34 +241,6 @@ def _cached_cpu_temperature() -> Optional[float]:
 
 
 @functools.cache
-def _nvidia_versions() -> tuple[Optional[str], Optional[str]]:
-    try:
-        from utils.hardware import gpu_query
-        from utils.hardware.nvidia import _nvidia_smi_executable
-        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
-
-        executable = _nvidia_smi_executable()
-        if not os.path.isfile(executable):
-            return None, None
-        result = gpu_query.run_nvidia_smi(
-            [executable],
-            timeout = 10,
-            kind = gpu_query.STATIC,
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            **windows_hidden_subprocess_kwargs(),
-        )
-    except Exception as e:
-        logger.debug("nvidia-smi versions unavailable: %s", e)
-        return None, None
-    driver = re.search(r"Driver Version:\s*([\d.]+)", result.stdout or "")
-    cuda = re.search(r"CUDA Version:\s*([\d.]+)", result.stdout or "")
-    return (driver.group(1) if driver else None, cuda.group(1) if cuda else None)
-
-
-@functools.cache
 def _rocm_version() -> Optional[str]:
     try:
         with open("/opt/rocm/.info/version", encoding = "utf-8") as handle:
@@ -303,7 +275,9 @@ def software_versions() -> dict[str, Optional[str]]:
     with _software_lock:
         if _software is not None and time.monotonic() - _software[0] < SOFTWARE_TTL_S:
             return _software[1]
-        driver, cuda = (None, None) if sys.platform == "darwin" else _nvidia_versions()
+        from utils.hardware.nvidia import driver_versions
+
+        driver, cuda = (None, None) if sys.platform == "darwin" else driver_versions()
         versions = {
             "studio": _studio_version(),
             "llama_cpp": _llama_cpp_version(),

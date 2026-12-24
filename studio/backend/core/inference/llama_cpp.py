@@ -25407,71 +25407,19 @@ class LlamaCppBackend:
         except Exception:
             return False
 
-    @staticmethod
-    def _nvidia_host_link() -> Optional[tuple[float, int]]:
-        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
-        try:
-            from utils.hardware import gpu_query
-            result = gpu_query.run_nvidia_smi(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
-        except Exception as e:
-            logger.debug("PCIe link query failed: %s", e)
-            return None
-        if result.returncode != 0:
-            return None
-        best: Optional[tuple[float, int]] = None
-        for line in (result.stdout or "").strip().splitlines():
-            parts = [p.strip() for p in line.split(",")]
-            try:
-                lanes = int(parts[1])
-                if len(parts) > 2 and parts[2].isdigit() and 0 < int(parts[2]) < lanes:
-                    lanes = int(parts[2])
-                gen = int(parts[0])
-                gbps = _PCIE_LANE_GBPS[gen] * lanes
-            except (IndexError, KeyError, ValueError):
-                return None
-            best = (gbps, gen) if best is None else max(best, (gbps, gen))
-        return best
+    @classmethod
+    def _nvidia_host_link(cls) -> Optional[float]:
+        """Fastest host link (GB/s) among the NVIDIA GPUs; None when none is readable."""
+        return max(cls._nvidia_host_links().values(), default = None)
 
     @staticmethod
     def _nvidia_host_links() -> dict[int, float]:
-        """GB/s of each NVIDIA GPU's host link by nvidia-smi index, read as _nvidia_host_link reads it."""
-        try:
-            from utils.hardware import gpu_query
-            result = gpu_query.run_nvidia_smi(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
-        except Exception as e:
-            logger.debug("PCIe link query failed: %s", e)
-            return {}
-        if result.returncode != 0:
-            return {}
+        """GB/s of each NVIDIA GPU's host link by nvidia-smi index: max gen (current drops at idle), current width (width.max reads x16 on x8)."""
+        from utils.hardware import nvidia
+
+        fields = "index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current"
         links: dict[int, float] = {}
-        for line in (result.stdout or "").strip().splitlines():
-            parts = [p.strip() for p in line.split(",")]
+        for parts in nvidia.query_rows(fields, timeout = 10) or ():
             try:
                 lanes = int(parts[2])
                 if len(parts) > 3 and parts[3].isdigit() and 0 < int(parts[3]) < lanes:
@@ -26594,19 +26542,9 @@ class LlamaCppBackend:
     def _probe_nvlink_topology() -> Optional[dict]:
         """Keyed by nvidia-smi PCI index, not CUDA ordinal; only GPU<n> rows and columns are read; None when the topology cannot be established."""
         try:
-            from utils.hardware import gpu_query
+            from utils.hardware import nvidia
 
-            result = gpu_query.run_nvidia_smi(
-                ["nvidia-smi", "topo", "-m"],
-                cache = False,
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
+            result = nvidia.run_smi("topo", "-m", timeout = 10, cache = False)
             if result.returncode != 0:
                 return None
             columns: list[int] = []
@@ -27155,38 +27093,17 @@ class LlamaCppBackend:
                     pass
             return caps
         try:
-            from utils.hardware import gpu_query
+            from utils.hardware import nvidia
 
-            result = gpu_query.run_nvidia_smi(
-                ["nvidia-smi", "--query-gpu=index,compute_cap", "--format=csv,noheader"],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
-            if result.returncode != 0:
-                return {}
             allowed = LlamaCppBackend._visible_devices_mask("CUDA_VISIBLE_DEVICES")
             if allowed is not None and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID":
                 # Numeric mask entries are CUDA ordinals, not PCI indices; without a shared order, fail open.
                 return {}
             caps = {}
-            for line in result.stdout.strip().splitlines():
-                parts = [p.strip() for p in line.split(",")]
-                if len(parts) < 2:
-                    continue
-                try:
-                    idx = int(parts[0])
-                    major, minor = parts[1].split(".")
-                    sm = int(major) * 10 + int(minor)
-                except ValueError:
-                    continue
-                if allowed is not None and idx not in allowed:
-                    continue
-                caps[idx] = sm
+            for parts in nvidia.query_rows("index,compute_cap", timeout = 10) or ():
+                cap = nvidia.parse_compute_cap(parts[-1])
+                if cap and parts[0].isdigit() and (allowed is None or int(parts[0]) in allowed):
+                    caps[int(parts[0])] = cap[0] * 10 + cap[1]
             return caps
         except Exception as e:
             logger.debug(f"compute_cap probe failed: {e}")
@@ -28530,35 +28447,18 @@ class LlamaCppBackend:
         unsized_ids: list[int] = []
         mig_card_rows: list[tuple[int, int, int]] = []
         try:
-            from utils.hardware import gpu_query
+            from utils.hardware import nvidia
 
-            # Placement / fit: never a cached reading. A hung CLI raises so the MIG-aware NVML branch runs.
-            result = gpu_query.run_nvidia_smi(
-                [
-                    "nvidia-smi",
-                    # uuid in the same call: a whole-GPU uuid mask resolves without
-                    # CUDA_DEVICE_ORDER or a second query.
-                    "--query-gpu=index,memory.free,memory.total,uuid",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 10,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
-            if result.returncode == 0:
-                from utils.hardware import nvidia
-
+            # Placement / fit: never a cached reading. A hung CLI answers None so the MIG-aware NVML branch runs.
+            # uuid in the same call: a whole-GPU uuid mask resolves without CUDA_DEVICE_ORDER or a second query.
+            smi_rows = nvidia.query_rows("index,memory.free,memory.total,uuid", timeout = 10)
+            if smi_rows is not None:
                 allowed = LlamaCppBackend._visible_devices_mask("CUDA_VISIBLE_DEVICES")
                 _cvd = (os.environ.get("CUDA_VISIBLE_DEVICES") or "").strip()
                 rows: list[tuple[int, int, int]] = []
                 unsized_rows: list[int] = []
                 uuid_rows: list[tuple[int, str]] = []
-                for line in result.stdout.strip().splitlines():
-                    parts = [p.strip() for p in line.split(",")]
+                for parts in smi_rows:
                     if len(parts) < 2:
                         continue
                     if len(parts) >= 4 and parts[0].isdigit() and parts[3]:
@@ -33424,7 +33324,7 @@ class LlamaCppBackend:
         ):
             return False
         link = self._nvidia_host_link()
-        return link is not None and 0 < link[0] <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
+        return link is not None and 0 < link <= _MOE_CACHE_WEAK_LINK_MAX_GBPS
 
     def _moe_cache_weak_link_max_share(
         self, model_path: Optional[str], *, drafter: bool
@@ -53418,7 +53318,7 @@ class LlamaCppBackend:
                             and not self._llama_server_runs_on_rocm(binary)
                             and _moe_cache_loses_to_cpu_experts(
                                 _moe_share,
-                                (self._nvidia_host_link() or (None, None))[0],
+                                self._nvidia_host_link(),
                                 _spilled_decode_threads(n_threads, extra_args),
                                 max_share = _weak_link_max,
                             )
@@ -56898,7 +56798,7 @@ class LlamaCppBackend:
                     )
                     and _qwen4_thin_cache_cpu(
                         _moe_share,
-                        (self._nvidia_host_link() or (None, None))[0],
+                        self._nvidia_host_link(),
                         _spilled_decode_threads(n_threads, extra_args),
                         _detected_gpus[0][1],
                     )
@@ -56965,7 +56865,7 @@ class LlamaCppBackend:
                             # The link query last: only a priced thin cache pays for nvidia-smi.
                             and _thin_cache_takes_cpu_share(
                                 _moe_share,
-                                (self._nvidia_host_link() or (None, None))[0],
+                                self._nvidia_host_link(),
                                 _spilled_decode_threads(n_threads, extra_args),
                                 _thin_max,
                             )

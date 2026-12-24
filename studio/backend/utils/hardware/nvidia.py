@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import functools
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
@@ -94,27 +96,11 @@ def resolve_uuid_mask(parent_cuda_visible_devices: str) -> Optional[list[int]]:
 
 
 def _query_uuid_mask(parent_cuda_visible_devices: str) -> Optional[list[int]]:
-    try:
-        result = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable(), "--query-gpu=index,uuid", "--format=csv,noheader"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        logger.warning("nvidia-smi query failed while resolving a UUID mask: %s", e)
-        return None
-    if result.returncode != 0:
-        return None
-    gpu_rows = []
-    for line in result.stdout.strip().splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) == 2 and parts[0].isdecimal():
-            gpu_rows.append((int(parts[0]), parts[1]))
+    gpu_rows = [
+        (int(row[0]), row[1])
+        for row in query_rows("index,uuid") or ()
+        if len(row) == 2 and row[0].isdecimal()
+    ]
     visible_ordinals = _uuid_visible_ordinal_map(parent_cuda_visible_devices, gpu_rows)
     if visible_ordinals is None:
         return None
@@ -126,16 +112,7 @@ def get_physical_gpu_count(gpu_rows_only: bool = False) -> Optional[int]:
     probe = _mig_probe_start()
     published = False
     try:
-        result = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable(), "-L"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
+        result = run_smi("-L", timeout = 5)
         # Same listing get_mig_gpu_indices parses: publish it so memory polls reuse it.
         published = True
         _mig_finish(probe, result)
@@ -252,34 +229,9 @@ def get_mig_mode_gpu_indices_or_none() -> Optional[set[int]]:
         ):
             return None if entry[2] is None else set(entry[2])
     gen, indices = gpu_query._static_gen, None
-    try:
-        result = gpu_query.run_nvidia_smi(
-            [
-                _nvidia_smi_executable(),
-                "--query-gpu=index,mig.mode.current",
-                "--format=csv,noheader",
-            ],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-        stdout = getattr(result, "stdout", None)
-        if getattr(result, "returncode", 1) == 0 and isinstance(stdout, str) and stdout.strip():
-            found: set[int] = set()
-            for line in stdout.splitlines():
-                parts = [part.strip() for part in line.split(",")]
-                if len(parts) != 2 or not parts[0].isdecimal():
-                    found = None
-                    break
-                if parts[1].lower() == "enabled":
-                    found.add(int(parts[0]))
-            indices = None if found is None else frozenset(found)
-    except Exception:
-        indices = None
+    rows = query_rows("index,mig.mode.current")
+    if rows and all(len(row) == 2 and row[0].isdecimal() for row in rows):
+        indices = frozenset(int(index) for index, mode in rows if mode.lower() == "enabled")
     _mig_mode_entry = (gen, time.monotonic(), indices)
     return None if indices is None else set(indices)
 
@@ -311,47 +263,18 @@ def _mig_gpu_lookup() -> Optional[frozenset[int]]:
 def _run_mig_listing() -> Any:
     """``nvidia-smi -L`` through gpu_query, or None when it raised."""
     try:
-        return gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable(), "-L"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
+        return run_smi("-L", timeout = 5)
     except Exception:
         return None
 
 
 def get_primary_gpu_utilization() -> dict[str, Any]:
-    try:
-        result = gpu_query.run_nvidia_smi(
-            [
-                _nvidia_smi_executable(),
-                "--query-gpu=utilization.gpu,temperature.gpu,"
-                "memory.used,memory.total,power.draw,power.limit",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired) as e:
-        logger.warning("nvidia-smi query failed in get_primary_gpu_utilization: %s", e)
+    rows = query_rows(
+        "utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,power.limit"
+    )
+    if not rows or len(rows[0]) < 6:
         return {"available": False}
-    if result.returncode != 0 or not result.stdout.strip():
-        return {"available": False}
-
-    first_line = result.stdout.strip().splitlines()[0]
-    parts = [p.strip() for p in first_line.split(",")]
-    if len(parts) < 6:
-        return {"available": False}
+    parts = rows[0]
 
     return _build_gpu_metrics(
         vram_used_mb = _parse_smi_value(parts[2]),
@@ -379,20 +302,7 @@ def get_visible_gpu_utilization(
         # Use max link gen, not current: the current gen downshifts at idle.
         extended_fields = query_fields + ",memory.free,pcie.link.width.current,pcie.link.gen.max"
         for fields in (extended_fields, query_fields):
-            result = gpu_query.run_nvidia_smi(
-                [
-                    _nvidia_smi_executable(),
-                    f"--query-gpu={fields}",
-                    "--format=csv,noheader,nounits",
-                ],
-                capture_output = True,
-                text = True,
-                encoding = "utf-8",
-                errors = "replace",
-                timeout = 5,
-                env = child_env_without_native_path_secret(),
-                **_windows_hidden_subprocess_kwargs(),
-            )
+            result = run_smi(f"--query-gpu={fields}", "--format=csv,noheader,nounits", timeout = 5)
             # Retry the base query unless the driver itself is down (9 not loaded, 12 no NVML, 15 GPU lost).
             if result.returncode in (0, 9, 12, 15):
                 break
@@ -512,6 +422,55 @@ def _nvidia_smi_executable() -> str:
     return "nvidia-smi"
 
 
+def run_smi(*args: str, timeout: float, **kwargs: Any) -> subprocess.CompletedProcess:
+    """Every nvidia-smi launch: wherever the driver put it, no console window, no native-path secret."""
+    return gpu_query.run_nvidia_smi(
+        [_nvidia_smi_executable(), *args],
+        capture_output = True,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+        timeout = timeout,
+        env = child_env_without_native_path_secret(),
+        **_windows_hidden_subprocess_kwargs(),
+        **kwargs,
+    )
+
+
+def query_rows(fields: str, timeout: float = 5) -> Optional[list[list[str]]]:
+    """Stripped ``--query-gpu`` cells of each card, without units; None when nvidia-smi does not answer."""
+    try:
+        result = run_smi(f"--query-gpu={fields}", "--format=csv,noheader,nounits", timeout = timeout)
+        if result.returncode != 0:
+            return None
+        return [
+            [cell.strip() for cell in line.split(",")]
+            for line in result.stdout.strip().splitlines()
+        ]
+    except Exception as e:
+        logger.debug("nvidia-smi query of %s failed: %s", fields, e)
+        return None
+
+
+def parse_compute_cap(raw: str) -> Optional[tuple[int, int]]:
+    major, _, minor = raw.partition(".")
+    return (int(major), int(minor)) if major.isdigit() and minor.isdigit() else None
+
+
+@functools.cache
+def driver_versions() -> tuple[Optional[str], Optional[str]]:
+    """(driver, CUDA) from the nvidia-smi header, which newer drivers label "KMD Version" and "CUDA UMD
+    Version"; None for each unreadable one. Cached: the driver does not change under a running server."""
+    try:
+        header = run_smi(timeout = 10).stdout or ""
+    except Exception as e:
+        logger.debug("nvidia-smi versions unavailable: %s", e)
+        return None, None
+    driver = re.search(r"(?:Driver|KMD) Version:\s*([\d.]+)", header)
+    cuda = re.search(r"CUDA(?: UMD)? Version:\s*(\d+\.\d+)", header)
+    return (driver.group(1) if driver else None, cuda.group(1) if cuda else None)
+
+
 # "nvidia-smi is not on this machine" is a conclusive answer, not a failed probe: it is the normal state of every CPU-only, AMD and Intel host, and the installers read the same absence the same way. Distinct from None, which means a probe that WAS found could not answer (a hung driver, a permission fault, a non-zero exit).
 NVIDIA_SMI_ABSENT = object()
 
@@ -523,19 +482,8 @@ _inventory_exit = threading.local()
 def _query_gpu_inventory(caller: str) -> Any:
     """None when nvidia-smi could not answer at all, not the empty list of a working driver with no cards; never raises, and needs no DeviceType.CUDA precondition."""
     try:
-        result = gpu_query.run_nvidia_smi(
-            [
-                _nvidia_smi_executable(),
-                "--query-gpu=index,name,memory.total",
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 10,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
+        result = run_smi(
+            "--query-gpu=index,name,memory.total", "--format=csv,noheader,nounits", timeout = 10
         )
     except FileNotFoundError as e:
         # No nvidia-smi at all, the NORMAL state of every CPU-only, AMD and Intel host. This is called on a 60 second refresh reached from the health and system polls, so warning here would log a line every minute on machines that are working correctly.
@@ -600,35 +548,7 @@ _CHECKPOINT_QUANT_MIN_CAPABILITY = (("fp8", (8, 9)), ("nvfp4", (10, 0)))
 
 def _min_compute_capability() -> Optional[tuple[int, int]]:
     """Compute capability of the least capable NVIDIA card; None when unreadable or there is none."""
-    try:
-        result = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable(), "--query-gpu=compute_cap", "--format=csv,noheader"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if result.returncode != 0:
-        return None
-    capabilities: list[tuple[int, int]] = []
-    for line in result.stdout.strip().splitlines():
-        cap = line.strip()
-        # A device with no compute capability (an NPU nvidia-smi lists beside the GPU) runs no CUDA
-        # kernels, so no load lands there; skip it rather than reading the whole host as unknown.
-        if cap.strip("[]").upper() == "N/A":
-            continue
-        major, _, minor = cap.partition(".")
-        if not (major.isdigit() and minor.isdigit()):
-            return None
-        capabilities.append((int(major), int(minor)))
-    if not capabilities:
-        return None
-    return min(capabilities)
+    return min(get_compute_capabilities().values(), default = None)
 
 
 def get_checkpoint_quant_formats() -> list[str]:
@@ -669,7 +589,6 @@ def _fp8_tensorwise_backend_available() -> bool:
     row-wise one is missing. Read from its source, so the polled route imports neither unsloth nor torch."""
     try:
         import importlib.util
-        import re
         from pathlib import Path
 
         spec = importlib.util.find_spec("unsloth")
@@ -702,28 +621,16 @@ def get_checkpoint_quant_dequant_only(formats: list[str]) -> list[str]:
 
 def get_compute_capabilities() -> dict[int, tuple[int, int]]:
     """nvidia-smi row index -> (major, minor), no mask and no torch; {} when unreadable."""
-    try:
-        result = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable(), "--query-gpu=index,compute_cap", "--format=csv,noheader"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
-    if result.returncode != 0:
-        return {}
     capabilities: dict[int, tuple[int, int]] = {}
-    for line in result.stdout.strip().splitlines():
-        index, _, cap = (part.strip() for part in line.partition(","))
-        major, _, minor = cap.partition(".")
-        if not (index.isdigit() and major.isdigit() and minor.isdigit()):
+    for row in query_rows("index,compute_cap") or ():
+        # A device with no compute capability (an NPU nvidia-smi lists beside the GPU) runs no CUDA
+        # kernels, so no load lands there; skip it rather than reading the whole host as unknown.
+        if row[-1].strip("[]").upper() == "N/A":
+            continue
+        cap = parse_compute_cap(row[-1])
+        if not row[0].isdigit() or cap is None:
             return {}
-        capabilities[int(index)] = (int(major), int(minor))
+        capabilities[int(row[0])] = cap
     return capabilities
 
 
@@ -732,28 +639,8 @@ def get_card_identities() -> dict[int, tuple[str, ...]]:
 
     Equal rows pick the same precision and artifacts on either card. {} when unreadable.
     """
-    try:
-        result = gpu_query.run_nvidia_smi(
-            [
-                _nvidia_smi_executable(),
-                "--query-gpu=index,name,memory.total,compute_cap,clocks.max.sm",
-                "--format=csv,noheader",
-            ],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
-    if result.returncode != 0:
-        return {}
     identities: dict[int, tuple[str, ...]] = {}
-    for line in result.stdout.strip().splitlines():
-        parts = [part.strip() for part in line.split(",")]
+    for parts in query_rows("index,name,memory.total,compute_cap,clocks.max.sm") or ():
         if len(parts) < 5 or not parts[0].isdigit():
             return {}
         # nvidia-smi csv does not quote: a name holding commas spans several parts, so rejoin it.
@@ -783,28 +670,7 @@ def get_cuda_ordinal_smi_rows() -> Optional[list[int]]:
     devices = get_cuda_device_info()
     if not devices or any(device is None for device in devices):
         return None
-    try:
-        smi = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable(), "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if smi.returncode != 0:
-        return None
-    row_by_bus: dict[tuple[int, str], int] = {}
-    for line in smi.stdout.strip().splitlines():
-        index, _, bus_id = (part.strip() for part in line.partition(","))
-        key = _normalize_bus_id(bus_id)
-        if not index.isdigit() or key is None:
-            return None
-        row_by_bus[key] = int(index)
+    row_by_bus = {bus_id: row for row, bus_id in get_pci_bus_ids().items()}
     rows = []
     for bus_id, integrated, _total, _name in devices:
         key = _normalize_bus_id(bus_id)
@@ -1060,27 +926,11 @@ def _query_cuda_device_info() -> Optional[list[Optional[tuple[str, bool, int, st
 
 def get_pci_bus_ids() -> dict[int, tuple[int, str]]:
     """nvidia-smi row index -> normalized PCI bus id; {} when nvidia-smi does not answer."""
-    try:
-        smi = gpu_query.run_nvidia_smi(
-            [_nvidia_smi_executable(), "--query-gpu=index,pci.bus_id", "--format=csv,noheader"],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
-            timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return {}
-    if smi.returncode != 0:
-        return {}
     bus_ids: dict[int, tuple[int, str]] = {}
-    for line in smi.stdout.strip().splitlines():
-        index, _, bus_id = (part.strip() for part in line.partition(","))
-        key = _normalize_bus_id(bus_id)
-        if index.isdigit() and key is not None:
-            bus_ids[int(index)] = key
+    for row in query_rows("index,pci.bus_id") or ():
+        key = _normalize_bus_id(row[-1])
+        if row[0].isdigit() and key is not None:
+            bus_ids[int(row[0])] = key
     return bus_ids
 
 
@@ -1188,19 +1038,10 @@ def parse_row_remap_rows(stdout: str) -> list[dict[str, Any]]:
 def get_row_remap_health() -> dict[str, Any]:
     checked_at = time.time()
     try:
-        result = gpu_query.run_nvidia_smi(
-            [
-                _nvidia_smi_executable(),
-                "--query-remapped-rows=" + ",".join(_REMAP_FIELDS),
-                "--format=csv,noheader,nounits",
-            ],
-            capture_output = True,
-            text = True,
-            encoding = "utf-8",
-            errors = "replace",
+        result = run_smi(
+            "--query-remapped-rows=" + ",".join(_REMAP_FIELDS),
+            "--format=csv,noheader,nounits",
             timeout = 5,
-            env = child_env_without_native_path_secret(),
-            **_windows_hidden_subprocess_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired) as e:
         return {

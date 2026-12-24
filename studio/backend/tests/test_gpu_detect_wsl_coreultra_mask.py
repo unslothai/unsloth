@@ -64,6 +64,36 @@ def test_wsl_nvidia_smi_off_path_answers_every_query(monkeypatch):
     assert set(calls) == {nvidia._WSL_NVIDIA_SMI}
 
 
+def test_wsl_nvidia_smi_off_path_answers_the_gguf_load_queries(monkeypatch):
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    answers = {
+        "index,compute_cap": "0, 8.9\n1, 6.1\n",
+        "index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current": (
+            "0, 4, 16, 16\n1, 3, 16, 8\n"
+        ),
+    }
+
+    def run(argv, **_kwargs):
+        if argv[0] != nvidia._WSL_NVIDIA_SMI:
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, stdout = answers[argv[1].partition("=")[2]])
+
+    _host(monkeypatch, system = "Linux", which = None, wsl_file = True)
+    monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", run)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_MIG_DEVICE_SNAPSHOT", None, raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_installed_llama_cuda_sms",
+        staticmethod(lambda _binary: frozenset({75, 86, 89})),
+    )
+    # RTX 4090 beside a GTX 1060 the installed build has no code for.
+    gpus = [(0, 20000, 24564), (1, 5000, 6144)]
+    assert LlamaCppBackend._cuda_sm_gate_keep("llama-server", gpus) == gpus[:1]
+    assert LlamaCppBackend._nvidia_host_links() == pytest.approx({0: 31.504, 1: 7.88})
+
+
 def test_nvidia_smi_on_path_is_still_the_one_spawned(monkeypatch):
     calls = []
     _host(monkeypatch, system = "Linux", which = "/usr/bin/nvidia-smi", wsl_file = True)

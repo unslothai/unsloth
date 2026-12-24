@@ -44,10 +44,12 @@ def test_cpu_experts_beat_the_cache_only_on_a_weak_link_with_many_threads(
     "stdout, expected",
     [
         # width.max reads x16 on an x8 slot; the current width is the real one.
-        ("3, 16, 8\n", (pytest.approx(7.88), 3)),
-        ("4, 16, 16\n", (pytest.approx(31.504), 4)),
-        ("3, 16, 8\n4, 16, 16\n", (pytest.approx(31.504), 4)),
-        ("[N/A], [N/A], [N/A]\n", None),
+        ("0, 3, 16, 8\n", pytest.approx(7.88)),
+        ("0, 4, 16, 16\n", pytest.approx(31.504)),
+        ("0, 3, 16, 8\n1, 4, 16, 16\n", pytest.approx(31.504)),
+        ("0, [N/A], [N/A], [N/A]\n", None),
+        # A device without a readable link does not hide the card that has one.
+        ("0, 3, 16, 8\n1, [N/A], [N/A], [N/A]\n", pytest.approx(7.88)),
     ],
 )
 def test_host_link_reads_max_gen_and_current_width(monkeypatch, stdout, expected):
@@ -58,11 +60,7 @@ def test_host_link_reads_max_gen_and_current_width(monkeypatch, stdout, expected
         return subprocess.CompletedProcess(argv, 0, stdout = stdout, stderr = "")
 
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", fake)
-    got = LlamaCppBackend._nvidia_host_link()
-    if expected is None:
-        assert got is None
-    else:
-        assert got[0] == expected[0] and got[1] == expected[1]
+    assert LlamaCppBackend._nvidia_host_link() == expected
 
 
 def test_host_link_failure_is_unpriceable(monkeypatch):

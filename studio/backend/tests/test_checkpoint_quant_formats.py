@@ -51,9 +51,18 @@ def _smi(
     ],
 )
 def test_formats_follow_the_least_capable_card(monkeypatch, stdout, expected):
-    calls = _smi(monkeypatch, stdout)
+    rows = "".join(f"{i}, {cap}\n" for i, cap in enumerate(stdout.splitlines()))
+    calls = _smi(monkeypatch, rows)
     assert nvidia.get_checkpoint_quant_formats() == expected
-    assert "--query-gpu=compute_cap" in calls[0]
+    assert "--query-gpu=index,compute_cap" in calls[0]
+
+
+def test_capabilities_skip_a_device_without_one(monkeypatch):
+    _smi(monkeypatch, "0, 12.1\n1, [N/A]\n")
+    assert nvidia.get_compute_capabilities() == {0: (12, 1)}
+    # Any other unreadable row still makes the whole host unknown.
+    _smi(monkeypatch, "0, 12.1\n1, garbage\n")
+    assert nvidia.get_compute_capabilities() == {}
 
 
 def test_no_nvidia_smi_or_a_failed_query_lists_nothing(monkeypatch):
@@ -61,14 +70,14 @@ def test_no_nvidia_smi_or_a_failed_query_lists_nothing(monkeypatch):
     assert nvidia.get_checkpoint_quant_formats() == []
     _smi(monkeypatch, raises = subprocess.TimeoutExpired("nvidia-smi", 5))
     assert nvidia.get_checkpoint_quant_formats() == []
-    _smi(monkeypatch, stdout = "9.0\n", returncode = 6)
+    _smi(monkeypatch, stdout = "0, 9.0\n", returncode = 6)
     assert nvidia.get_checkpoint_quant_formats() == []
 
 
 def test_compute_cap_is_a_cached_static_query():
     assert (
         nvidia.gpu_query.classify(
-            ["nvidia-smi", "--query-gpu=compute_cap", "--format=csv,noheader"]
+            ["nvidia-smi", "--query-gpu=index,compute_cap", "--format=csv,noheader,nounits"]
         )
         == nvidia.gpu_query.STATIC
     )

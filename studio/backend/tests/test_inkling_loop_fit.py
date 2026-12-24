@@ -42,7 +42,7 @@ def plan(tmp_path, monkeypatch):
         threads = 15,
         model = "Inkling-2-Mini-UD-Q4_K_XL.gguf",
     ):
-        b._nvidia_host_link = lambda: (link, 3) if link is not None else None
+        b._nvidia_host_link = lambda: link
         return b._inkling_loop_prefers_fit(str(server), model, share, threads)
 
     return b, run
