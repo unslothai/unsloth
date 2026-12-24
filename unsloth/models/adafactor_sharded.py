@@ -17,7 +17,7 @@ import sys
 
 import torch
 
-from .shard_axes import ShardAxes, join_missing_grads, shard_axes
+from .shard_axes import ShardAxes, join_missing_grads, shard_axes, wire_device
 
 __all__ = [
     "install_sharded_adafactor",
@@ -37,7 +37,8 @@ def _all_reduce(items):
         for level, group in enumerate(groups):
             buckets.setdefault((level, id(group), tensor.dtype), (group, []))[1].append(tensor)
     for (level, _, _), (group, tensors) in sorted(buckets.items(), key = lambda kv: kv[0][0]):
-        flat = torch.cat([t.reshape(-1) for t in tensors])
+        device = wire_device(group, tensors[0].device)
+        flat = torch.cat([t.reshape(-1).to(device) for t in tensors])
         dist.all_reduce(flat, op = dist.ReduceOp.SUM, group = group)
         at = 0
         for t in tensors:
@@ -219,8 +220,8 @@ def _cut(optimizer):
 
 
 def install_sharded_adafactor():
-    """transformers' Adafactor steps cut weights as above and every other optimizer as before. Called when a layout
-    cuts the model; idempotent."""
+    """transformers' Adafactor steps cut weights as above, and a resume keeps their float32 means; every other optimizer
+    as before. Called when a layout cuts the model; idempotent."""
     module = sys.modules.get("transformers.optimization")
     if module is None:
         try:
@@ -246,6 +247,17 @@ def install_sharded_adafactor():
     step.hooked = True
     setattr(step, _FLAG, True)
     cls.step = step
+    load = cls.load_state_dict
+
+    @functools.wraps(load)
+    def load_state_dict(self, state_dict, *args, **kwargs):
+        out = load(self, state_dict, *args, **kwargs)
+        if _cut(self):
+            from .portable_resume import _keep_adafactor_precision
+            _keep_adafactor_precision(self, state_dict)
+        return out
+
+    cls.load_state_dict = load_state_dict
     return True
 
 

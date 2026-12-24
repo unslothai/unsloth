@@ -197,7 +197,7 @@ def _worker(case, path):
 
 @functools.lru_cache(maxsize = None)
 def _run(case):
-    from _rendezvous_port import free_port
+    from tests._rendezvous_port import free_port
     world = WORLDS[case]
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "out.pt")

@@ -1213,7 +1213,11 @@ def _keep_adafactor_precision(inner, state_dict):
         live = inner.state.get(p) or {}
         for name, value in (state_dict["state"].get(key) or {}).items():
             now = live.get(name)
-            if type(value) is type(now) is torch.Tensor and value.dtype != now.dtype:
+            if (
+                isinstance(value, torch.Tensor)
+                and type(value) is type(now)
+                and value.dtype != now.dtype
+            ):
                 live[name] = value.detach().to(now.device, copy = True)
 
 

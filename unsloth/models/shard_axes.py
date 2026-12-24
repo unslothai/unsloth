@@ -7,7 +7,14 @@ the whole matrix (optimizers/muon.py, adafactor_sharded.py)."""
 
 import torch
 
-__all__ = ["ShardAxes", "expert_slice", "join_missing_grads", "may_miss_grad", "shard_axes"]
+__all__ = [
+    "ShardAxes",
+    "expert_slice",
+    "join_missing_grads",
+    "may_miss_grad",
+    "shard_axes",
+    "wire_device",
+]
 
 # The mesh expert parallel last cut the experts over, ep innermost (models/ep_native.py sets it).
 EXPERT_MESH = None
@@ -67,6 +74,15 @@ def shard_axes(p):
     return ShardAxes([(mesh.get_group(axis), dim)], shape, False)
 
 
+def wire_device(group, device):
+    """Where `group` can reduce a tensor of `device`: NCCL takes no CPU tensors (weights offloaded to the host)."""
+    import torch.distributed as dist
+
+    if device.type == "cpu" and "gloo" not in str(dist.get_backend(group)):
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
+
+
 def may_miss_grad(p):
     """Expert slices, and tensor parallel's, whose experts no token of the step may have reached on this rank alone."""
     if hasattr(p, "_local_tensor"):
@@ -85,9 +101,7 @@ def join_missing_grads(params, which = may_miss_grad):
         for group, _ in axes.cuts if axes is not None else ():
             voters.setdefault(id(group), (group, []))[1].append((p, axes))
     for group, members in voters.values():
-        device = members[0][1].local(members[0][0]).device
-        if device.type == "cpu" and "gloo" not in str(dist.get_backend(group)):
-            device = torch.device("cuda", torch.cuda.current_device())
+        device = wire_device(group, members[0][1].local(members[0][0]).device)
         has = torch.tensor(
             [p.grad is not None for p, _ in members], dtype = torch.int32, device = device
         )
