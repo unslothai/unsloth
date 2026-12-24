@@ -657,7 +657,7 @@ function SlideImage({ image, crop }: { image: Blob; crop?: SlideBox["crop"] }) {
   );
 }
 
-const SlideFace = memo(function SlideFace({ slide, index, deck }: { slide: Slide; index: number; deck: Deck }) {
+const SlideFace = memo(function SlideFace({ slide, deck }: { slide: Slide; deck: Deck }) {
   const flow = slide.boxes.filter((box) => !box.frame && box.paragraphs);
   const titles = flow.filter((box) => TITLES.has(box.placeholder ?? ""));
   const body = flow.filter((box) => !TITLES.has(box.placeholder ?? ""));
@@ -698,7 +698,7 @@ const SlideFace = memo(function SlideFace({ slide, index, deck }: { slide: Slide
           </div>
         )}
       </div>
-      <span className="text-center text-ui-12 text-muted-foreground tabular-nums">{index + 1}</span>
+      <span className="text-center text-ui-12 text-muted-foreground tabular-nums">{slide.number}</span>
     </div>
   );
 });
@@ -785,11 +785,12 @@ function SlideList({
         <div
           key={item.key}
           data-index={item.index}
+          data-slide={deck.slides[item.index]!.number}
           ref={virtualizer.measureElement}
           className="absolute top-0 left-0 w-full"
           style={{ transform: `translateY(${item.start}px)`, paddingBottom: SLIDE_GAP }}
         >
-          <SlideFace slide={deck.slides[item.index]!} index={item.index} deck={deck} />
+          <SlideFace slide={deck.slides[item.index]!} deck={deck} />
         </div>
       ))}
     </div>
