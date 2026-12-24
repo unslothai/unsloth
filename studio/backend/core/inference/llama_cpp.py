@@ -43327,6 +43327,7 @@ class LlamaCppBackend:
                 _windows_commit_gap_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
+                self._win_dflash_fit_extra = {}
                 _metal_alongside_shortfall: Optional[tuple[int, int]] = None
                 # A path that never prices the launch must not commit the previous one's plan.
                 self._pending_plan_mib = {}
@@ -44420,13 +44421,13 @@ class LlamaCppBackend:
 
                     # Set while the raise to -ub 1024 is judged again with the block draft at the ubatch it keeps.
                     _draft_at_default_ub = {"on": False}
-                    self._win_dflash_fit_extra = (
-                        _win_dflash_fit_extra_mib(
-                            total_by_idx.get(int(_detected_gpus[0][0]), 0), _detected_gpus[0][1]
+                    # --fit-target already carries a commit gap, so it is not free memory missing here.
+                    self._win_dflash_fit_extra = {
+                        int(_idx): _win_dflash_fit_extra_mib(
+                            total_by_idx.get(_idx, 0), _free + _commit_fit_by_idx.get(int(_idx), 0)
                         )
-                        if len(_detected_gpus or ()) == 1
-                        else 0
-                    )
+                        for _idx, _free in _detected_gpus
+                    }
 
                     def _block_draft_priced() -> bool:
                         # Read at call time (cards get picked later). On a 16 GB card the freed draft
@@ -65778,9 +65779,9 @@ class LlamaCppBackend:
             )
             n_cards = len(child_ids) if child_ids else getattr(self, "_detected_gpu_count", None)
             if not user_fit and n_cards == 1 and self._mtp_draft_gpu_backend(binary) == "cuda":
-                raised = _dflash_cache_fit_target_argv(
-                    cmd, env, getattr(self, "_win_dflash_fit_extra", 0)
-                )
+                extra = getattr(self, "_win_dflash_fit_extra", None) or {}
+                card = int(child_ids[0]) if child_ids else next(iter(extra), None)
+                raised = _dflash_cache_fit_target_argv(cmd, env, extra.get(card, 0))
                 if raised != list(cmd):
                     logger.info(
                         "--fit-target %s: DFlash beside the expert cache needs more free memory than the planned "

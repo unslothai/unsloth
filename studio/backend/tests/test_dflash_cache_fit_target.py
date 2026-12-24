@@ -170,8 +170,11 @@ def test_windows_does_not_plan_memory_that_other_programs_hold(
     monkeypatch.setattr(L.sys, "platform", platform)
     extra = L._win_dflash_fit_extra_mib(total, free)
     assert extra == want
-    backend._win_dflash_fit_extra = extra
+    # Two cards in the PC: the child gets what its own card needs.
+    backend._win_dflash_fit_extra = {0: extra, 1: 7}
     assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, (0,))) == str(2048 + want)
+    assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, None)) == str(2048 + want)
+    assert _target(backend._device_fit_target_argv(_cmd("2048"), {}, (1,))) == "2055"
     mtp = _cmd("2048", draft = ["--spec-type", "draft-mtp"])
     assert backend._device_fit_target_argv(mtp, {}, (0,)) == mtp
     assert backend._device_fit_target_argv(_cmd("2048"), {}, (0,), ["--fit-target", "2048"]) == (
