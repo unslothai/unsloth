@@ -115,8 +115,10 @@ def _kernel_params(fn):
 
 def _gated_delta_kernels(module):
     # transformers 4.57 binds the kernels on the instance; 5.x calls module globals.
+    from .packing import _mixer_globals
+
     attrs = vars(module)
-    globs = getattr(inspect.getmodule(type(module)), "__dict__", {})
+    globs = _mixer_globals(module)
     conv = attrs.get("_unsloth_varlen_orig_conv") or attrs.get(
         "causal_conv1d_fn", globs.get("causal_conv1d_fn")
     )
@@ -510,10 +512,14 @@ def ulysses_lightning_forward(
 
     state = v.new_zeros(bsz, heads, dim, dim)
     outs = []
-    for start in range(0, total, block):
-        end = min(start + block, total)
-        n = end - start
-        qb, kb, vb = q[:, :, start:end], k[:, :, start:end], v[:, :, start:end]
+    # One backward join per tensor instead of expanding every block gradient to the full sequence.
+    blocks = (
+        zip(q.split(block, dim = 2), k.split(block, dim = 2), v.split(block, dim = 2))
+        if total > block
+        else ((q, k, v),)
+    )
+    for qb, kb, vb in blocks:
+        n = qb.shape[2]
         intra = torch.matmul(
             torch.matmul(qb, kb.transpose(-1, -2)) * diagonal_decay[:, :, :n, :n], vb
         )

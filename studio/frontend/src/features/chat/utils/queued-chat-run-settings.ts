@@ -16,6 +16,7 @@ const QUEUED_SETTING_KEYS = [
   "reasoningEffortLevels",
   "reasoningEffortDefault",
   "supportsPreserveThinking",
+  "codexFastMode",
   "reasoningEnabled",
   "reasoningEffort",
   "preserveThinking",
@@ -23,6 +24,7 @@ const QUEUED_SETTING_KEYS = [
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
   "mcpEnabledForChat",
+  "mcpChatServerIds",
   "confirmToolCalls",
   "bypassPermissions",
   "permissionMode",
@@ -50,6 +52,10 @@ const QUEUED_SETTING_KEYS = [
   "maxToolCallsPerMessage",
   "toolCallTimeout",
   "autoCompactEnabled",
+  "autoCompactPercent",
+  "autoCompactPercentByModel",
+  "chatAutoCompactPercent",
+  "chatAutoCompactThreadId",
   // A queued send keeps the tab-close choice it was sent with, like every setting above.
   "keepRunningWhenTabClosed",
   // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
@@ -68,7 +74,7 @@ export type QueuedChatRunSettings = Pick<
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
   // When the turn was decided: a pick made after queueing outranks this turn's model.
   modelIntent?: number;
-  // The Create image switch lives in its own store; a queued turn keeps the choice it was sent with.
+  // Create image lives in its own store; a queued turn sent with it off stays off.
   createImageEnabled?: boolean;
 };
 

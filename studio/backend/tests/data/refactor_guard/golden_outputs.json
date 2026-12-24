@@ -1,5 +1,6 @@
 {
   "core.inference.tool_call_parser": {
+    "_acted_on": "9a25267c46fab6219f26e9f04a97d1168394a5403ff3cac23dc07d190bb3a35b",
     "_balanced_bracket_end": "c0467effb546c8d391172ec78c5868bc4dca581286b7846f74da30bc59d6e1da",
     "_balanced_paren_end": "2c8d7ca07628fad28f0e888eeea00c9cfc221ee5f081f325e43603d8b500be5b",
     "_blocked_markerless_body_spans": "0274d2c2ce6dbde21d0fbf9e87bc8ba59021a372e831fe98d761aea692994b86",
@@ -73,6 +74,7 @@
     "_signal_inside_leading_wrapperless_gemma": "e9c793697879341c595260af1a0b17e13013cc7effcbcd0d03db7a17c7506b56",
     "_skip_mistral_call_id": "f36d3eba08b1bd2b9afba89c6518321660b37057739f32524b8a4858e4e966ff",
     "_slot_gemma_values": "327708a56f0c99e82612fef155dd78d96974cb728056c2e45d4ad8148cc6e031",
+    "_stream_function_pos": "23142f63b1e77271711452f9f01ccfb859b16d3058b50c92255b1a27c1795420",
     "_string_content_spans": "375eb3c07995d7270bb04a62771cfd88d322a16dc268239bc073c653864cfedf",
     "_strip_function_xml_calls": "2bf0c1de46a354a9f734b2103b3e6acecf64c86d3c62b276ff3db266fbc4bb05",
     "_strip_gemma_wrapperless_calls": "544ea27db2d8762dee740eb103573158632733f1e109ace9724a3f05b4c226e5",
@@ -99,7 +101,7 @@
     "held_bare_gemma_tail_len": "82014f0a482fcc9bf0d71e06cab9d33a4137d0df9a131682253b70eaf8aad15f",
     "is_reprompt_repeat": "86f5d3f00362cdbc2925381ccab65c65aeb9a81f1c6b1d4f44e77d616d64d51d",
     "is_reprompt_restatement": "86f5d3f00362cdbc2925381ccab65c65aeb9a81f1c6b1d4f44e77d616d64d51d",
-    "is_short_intent_without_action": "96d3b938d7da248dcd38aac125d48b033e53038fa55a2797e0f55f9856f0e073",
+    "is_short_intent_without_action": "648ad06698b3383bf1f0616e310d79f3534d21e05d7e4f665c12690560ace8cc",
     "leading_bare_gemma_call_is_promotable": "58b8501b87667c3aaa479e576b2cb0aa53592e058fce3f3ed0453a2e333effb4",
     "parse_tool_calls_from_text": "63f4ab5a03077d1224b2a898acf9a5571cf8bb7ad474a911d86f9b3ce4322868",
     "promotable_gemma_call_pos": "a837cddedf7924e4bfc4b2cb9628284f4eb6019e9c72ad6fb625d6851b940cb9",
@@ -131,7 +133,7 @@
     "_marker_coverage": "825561199229ce1cd789d4bbe0627e32c27c1c470931b355589f5486bd1dc7e7",
     "_normalise_gemma_quoted_strings": "f24656d2f8d3bcddd93eb3a1bdc2fda9d7c0d4b142b330b452a2f51dc26db786",
     "_quote_gemma_array_elements": "5f2e7eb350dbbe18482f54c6125a1099cfb794cd8a0116113b04f940c972980d",
-    "_quote_gemma_object_keys": "dc1d06dfdfb05e1025e14fcecbc17c8c868295910036258eaeae5349c3866a04",
+    "_quote_gemma_object_keys": "266327337f8f61a38be983c35a5055bf049bd1378d86a11ec45943fc5456ff4a",
     "_relaxed_allowed_at": "7a8e307bb2aeeb49438926b6a91978cd2ac56267302efafa16ce0d7893860291",
     "_relaxed_object_end": "cd845924e252ac09d49e03debd03e1ad31511c2c0f574789c570288cefd1f7f0",
     "_split_top_level_commas": "897d590a7660a26133de766a92877619fb7b5e073e25364fa690791785cde5aa",

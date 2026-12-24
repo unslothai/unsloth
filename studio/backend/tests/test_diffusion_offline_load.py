@@ -128,6 +128,37 @@ def test_a_user_initiated_image_load_still_calls_every_one_of_them(monkeypatch, 
     assert calls.downloads == [(FLUX_GGUF, FLUX_FILE, False)]
 
 
+def test_baked_adapter_download_permission_is_scoped_to_the_image_load(monkeypatch, tmp_path):
+    from core.inference import diffusion_lora
+
+    _install_sentinels(monkeypatch, _Calls(), tmp_path, offline = True)
+    backend = _backend(monkeypatch, {})
+    permissions = []
+
+    def resolve(*args, **kwargs):
+        permissions.append(kwargs["local_files_only"])
+        return str(tmp_path / "style.safetensors")
+
+    def bake(**kwargs):
+        backend._resolve_lora_set(
+            [("author/style:style.safetensors", 1.0)], family = "flux.1", hf_token = None
+        )
+
+    monkeypatch.setattr(diffusion_lora, "_catalog_by_id", lambda: {})
+    monkeypatch.setattr(diffusion_lora, "hf_hub_download_with_xet_fallback", resolve)
+    monkeypatch.setattr(backend, "load_pipeline", bake)
+    backend._run_load(
+        repo_id = FLUX_GGUF,
+        gguf_filename = FLUX_FILE,
+        base_repo = FLUX_BASE,
+        local_files_only = True,
+        _load_token = 1,
+    )
+    assert backend._loading is None, getattr(backend._loading, "error", None)
+    bake()
+    assert permissions == [True, False]
+
+
 def test_the_estimate_and_the_pre_cast_plan_stand_down_offline(monkeypatch):
     """Both are pure Hub metadata, and both already have a "could not tell" answer their callers
     handle, so offline they take it rather than inventing a probe."""
@@ -180,3 +211,19 @@ def test_the_prefetch_signature_declares_the_flag():
 
     param = inspect.signature(DiffusionBackend._prefetch_files).parameters["local_files_only"]
     assert param.default is False
+
+
+def test_local_pipeline_folder_plans_without_hub_metadata(monkeypatch, tmp_path):
+    (tmp_path / "model_index.json").write_text("{}")
+    asked: list = []
+
+    def _model_info(*args, **kwargs):
+        asked.append(args)
+        raise RuntimeError("local folder is not a repo id")
+
+    monkeypatch.setattr(diffusion_mod.hub_reachability, "model_info", _model_info)
+    failures: list = []
+    total, files = DiffusionBackend._estimate_download_bytes(
+        str(tmp_path), None, str(tmp_path), None, kind = "pipeline", failures_out = failures
+    )
+    assert (total, files, failures, asked) == (0, [], [], [])

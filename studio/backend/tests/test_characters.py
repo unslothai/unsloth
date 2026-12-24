@@ -421,6 +421,18 @@ def test_voice_is_kept_in_extensions_survives_replace_and_never_exports(client):
         json = {"name": "Vox", "firstMes": "Hi.", "voice": {"providerVoice": "nova"}},
     ).json()
     assert created["voice"] == {"providerVoice": "nova"}
+    own = {
+        "engine": "custom",
+        "providerId": "macbook",
+        "providerModel": "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
+        "providerVoice": "v1",
+        "providerInstructions": "Warm and slow.",
+    }
+    patched = client.patch(f"/api/characters/{created['id']}", json = {"voice": own}).json()
+    assert patched["voice"] == own
+    too_long = {"providerInstructions": "x" * 2001}
+    rejected = client.patch(f"/api/characters/{created['id']}", json = {"voice": too_long})
+    assert rejected.status_code == 422
 
 
 def test_model_is_kept_in_extensions_and_never_exports(client):
@@ -527,6 +539,65 @@ def test_a_one_on_one_chat_opens_with_its_greetings_as_siblings(client):
     chats = client.get(f"/api/characters/{character['id']}/chats").json()["chats"]
     assert [c["threadId"] for c in chats] == [thread_id]
     assert client.get(f"/api/characters/{character['id']}").json()["lastChatAt"] is not None
+
+
+def test_a_temporary_chat_opens_like_a_saved_one_and_stores_nothing(client):
+    ids = [
+        client.post(
+            "/api/characters", json = {"name": name, "firstMes": f"{name} here, {{{{user}}}}."}
+        ).json()["id"]
+        for name in ("Ann", "Bo")
+    ]
+    body = {"characterIds": ids, "userName": "Pat", "settings": {"view": "stage"}}
+    before = client.get("/api/characters").json()
+
+    def shape(messages):
+        order = {m["id"]: i for i, m in enumerate(messages)}
+        return [
+            (m["role"], m["content"], m["metadata"], order.get(m["parentId"])) for m in messages
+        ]
+
+    temporary = client.post("/api/characters/chats", json = {**body, "temporary": True})
+    assert temporary.status_code == 201, temporary.text
+    temporary = temporary.json()
+    assert studio_db.get_chat_thread(temporary["threadId"]) is None
+    assert client.get(f"/api/characters/chats/{temporary['threadId']}").status_code == 204
+    assert client.get("/api/characters/chat-index").json()["chats"] == {}
+    assert client.get("/api/characters").json() == before
+
+    saved = client.post("/api/characters/chats", json = body).json()
+    stored = sorted(_messages(saved["threadId"]), key = lambda m: m["createdAt"])
+    assert shape(temporary["messages"]) == shape(stored)
+    assert temporary["headId"] == temporary["messages"][-1]["id"]
+    assert {**temporary["scene"], "threadId": None} == {**saved["scene"], "threadId": None}
+    settings = studio_db.get_chat_thread(saved["threadId"])["settings"]
+    assert temporary["chatSettings"] == settings
+
+
+def test_saving_a_temporary_chat_keeps_its_cast_and_scene_and_can_be_retried(client):
+    ids = [client.post("/api/characters", json = {"name": n}).json()["id"] for n in ("Ann", "Bo")]
+    now = studio_db.now_ms()
+    studio_db.upsert_chat_thread(
+        {"id": "kept", "title": "Ann & Bo", "modelType": "base", "createdAt": now, "updatedAt": now}
+    )
+    patch = {
+        "add": ids,
+        "mute": {ids[0]: False, ids[1]: True},
+        "personaId": None,
+        "settings": {"scenario": "A train.", "authorsNote": {"text": "Brief.", "depth": 2}},
+    }
+    first = client.put("/api/characters/chats/kept", json = patch)
+    assert first.status_code == 200, first.text
+    assert [(m["characterId"], m["muted"]) for m in first.json()["cast"]] == [
+        (ids[0], False),
+        (ids[1], True),
+    ]
+    assert first.json()["settings"] == patch["settings"]
+    assert client.put("/api/characters/chats/kept", json = patch).json() == first.json()
+    edited = {"remove": ids, "settings": {"scenario": None, "authorsNote": None}}
+    for cast in (ids[::-1], ids[1:]):
+        retried = client.put("/api/characters/chats/kept", json = {"add": cast, **edited}).json()
+        assert [m["characterId"] for m in retried["cast"]] == cast and retried["settings"] == {}
 
 
 def test_a_chat_stores_the_greetings_the_client_resolved(client):
@@ -988,6 +1059,34 @@ def test_assistant_defaults_seed_a_one_on_one_chat_only(client):
     quiet_chat = client.post("/api/characters/chats", json = {"characterIds": [quiet["id"]]}).json()
     quiet_settings = studio_db.get_chat_thread(quiet_chat["threadId"])["settings"]
     assert quiet_settings["reasoningEnabled"] is False and "reasoningEffort" not in quiet_settings
+
+
+def test_assistant_sampling_and_research_defaults_seed_the_chat(client):
+    defaults = {
+        "emoji": "",
+        "starters": [],
+        "topK": 40,
+        "minP": 0.05,
+        "repetitionPenalty": 1.1,
+        "presencePenalty": 0.5,
+        "webFetch": True,
+        "deepResearch": True,
+    }
+    analyst = client.post(
+        "/api/characters", json = {"name": "Analyst", "description": "Digs.", "assistant": defaults}
+    ).json()
+    assert analyst["assistant"] == defaults
+    chat = client.post("/api/characters/chats", json = {"characterIds": [analyst["id"]]}).json()
+    settings = studio_db.get_chat_thread(chat["threadId"])["settings"]
+    assert settings["topK"] == 40 and settings["topKEdited"] is True
+    assert settings["minP"] == 0.05 and settings["minPMode"] == "custom"
+    assert settings["minPEdited"] is True
+    assert settings["repetitionPenalty"] == 1.1
+    assert settings["presencePenalty"] == 0.5 and settings["presencePenaltyEdited"] is True
+    assert settings["webFetchToolsEnabled"] is True and settings["deepResearchEnabled"] is True
+    for bad in ({"topK": 101}, {"minP": 1.5}, {"repetitionPenalty": 0.9}, {"presencePenalty": -1}):
+        response = client.patch(f"/api/characters/{analyst['id']}", json = {"assistant": bad})
+        assert response.status_code == 422, bad
 
 
 def test_assistant_chat_starts_at_the_closest_level_the_chat_model_has(client):
@@ -1668,3 +1767,16 @@ def test_a_character_chat_list_says_when_older_chats_were_left_out(client):
     assert len(chats) == 2 and has_more
     assert characters_db.chats_for_character(character["id"], limit = 3)[1] is False
     assert client.get(f"/api/characters/{character['id']}/chats").json()["hasMore"] is False
+
+
+def test_assistant_mcp_servers_are_kept_trimmed_and_bounded(client):
+    picked = {"emoji": "", "starters": [], "mcpTools": True, "mcpServers": ["srv-a", " srv-b "]}
+    helper = client.post(
+        "/api/characters", json = {"name": "Helper", "description": "Helps.", "assistant": picked}
+    ).json()
+    assert helper["assistant"]["mcpServers"] == ["srv-a", "srv-b"]
+    too_many = {"mcpServers": [f"s{i}" for i in range(65)]}
+    assert (
+        client.patch(f"/api/characters/{helper['id']}", json = {"assistant": too_many}).status_code
+        == 422
+    )

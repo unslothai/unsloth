@@ -3273,12 +3273,22 @@ class _OnDevice:
     def __init__(self, tensor):
         self.tensor, self.on_accelerator = tensor.cpu(), tensor.device.type != "cpu"
         self.inference = tensor.is_inference()
+        attrs = getattr(tensor, "__dict__", None)
+        self.attrs = (
+            {k: v for k, v in attrs.items() if isinstance(v, (bool, int, float, str, type(None)))}
+            if attrs
+            else None
+        )
 
     def restore(self, device):
         # Peers copy the root's inference mode; a mismatch makes compiled forwards recompile.
         with torch.inference_mode(self.inference):
             tensor = self.tensor.to(device) if self.on_accelerator else self.tensor
-            return tensor.clone() if self.inference and not tensor.is_inference() else tensor
+            if self.inference and not tensor.is_inference():
+                tensor = tensor.clone()
+            if self.attrs:
+                tensor.__dict__.update(self.attrs)
+            return tensor
 
 
 def _broadcast_from_group_root(obj, manager, device):
@@ -3824,11 +3834,14 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
             # Each peer generates its own share, so the gathers inside _generate see every row once.
             copies = self.accelerator.__dict__.get(_ROLLOUT_COPIES)
             self.accelerator.__dict__[_ROLLOUT_COPIES] = 1
+            row_tools = getattr(self, "_unsloth_batch_tools", None)
+            self._unsloth_batch_tools = row_tools and row_tools[share]
             try:
                 with _manager_scope(None):
                     result = originals["_generate"](self, prompts[share], *args, **kwargs)
             finally:
                 self.accelerator.__dict__[_ROLLOUT_COPIES] = copies
+                self._unsloth_batch_tools = row_tools
             sizes = [share.stop - share.start] * manager.size
             merged = _gather_generation_shares(result, manager, device, sizes)
             if _all_processes_agree(merged is not _UNMERGEABLE, device):
@@ -3852,7 +3865,16 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         if manager is None:
             return inputs
         # TRL shuffles the scored batch with the process RNG; peers must hold the same rows in the same order.
-        return _broadcast_from_group_root(inputs, manager, self.accelerator.device)
+        synced = _broadcast_from_group_root(inputs, manager, self.accelerator.device)
+        # Keep the synced dict in _buffered_inputs so in-place writes from compute_loss (e.g. stored
+        # old_per_token_logps across num_iterations > 1) persist for later iterations over this batch.
+        buffered = getattr(self, "_buffered_inputs", None)
+        if isinstance(buffered, list):
+            for idx, item in enumerate(buffered):
+                if item is inputs:
+                    buffered[idx] = synced
+                    break
+        return synced
 
     @functools.wraps(originals["_get_train_sampler"])
     def patched_train_sampler(self, *args, **kwargs):

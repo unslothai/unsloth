@@ -606,13 +606,15 @@ export function sameLoadedModels(
   });
 }
 
-export type LoadedModelsCardState = "rows" | "otherAccount" | "empty" | null;
+export type LoadedModelsCardState = "rows" | "otherAccount" | "empty" | "reconnecting" | null;
 
 export function loadedModelsCardState(
   rowCount: number,
   heldByOther: boolean,
   justEnabled: boolean,
+  statusUnavailable = false,
 ): LoadedModelsCardState {
+  if (statusUnavailable) return "reconnecting";
   if (rowCount > 0) return "rows";
   if (heldByOther) return "otherAccount";
   return justEnabled ? "empty" : null;

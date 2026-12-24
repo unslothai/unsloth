@@ -49,8 +49,19 @@ test("the restart is not allowed to defeat the backoff", async () => {
   const fn = body(search, "const fetchMore = useCallback", "\n  }, [");
   // Only the explicit Retry clears the window; the scroll path would re-probe a dead origin.
   assert.ok(!fn.includes("clearRemoteBackoff"), "the auto path must not clear it");
-  const retry = body(search, "const handleRetrySearch = useCallback", "\n  }, [");
+  const retry = body(search, "function useDiscoverRetry(", "\n  }, [");
   assert.ok(retry.includes("clearRemoteBackoff()"), "an explicit click does");
+  assert.ok(retry.includes("retrySearch()"));
+});
+
+test("the saved Retry action lives outside both search closures", async () => {
+  const search = await readText("../src/features/hub/hooks/use-discover-search.ts");
+  const pages = await readText("../src/features/hub/hooks/use-hub-paginated-search.ts");
+  assert.match(search, /^function useDiscoverRetry\(/m);
+  assert.match(search, /const handleRetrySearch = useDiscoverRetry\(retrySearch\)/);
+  assert.match(search, /label: "Retry", onClick: handleRetrySearch/);
+  assert.match(pages, /^const nextRetry = /m);
+  assert.match(pages, /\[retryNonce, retry\] = useReducer\(nextRetry, 0\)/);
 });
 
 test("rows on screen do not hide that the feed failed", async () => {

@@ -10,7 +10,10 @@ TunableOp rows are keyed on the leading dimension, so a padded weight misses the
 weights whose (N, K) has a loaded table row stay contiguous (byte-identical to main). ``UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH``:
 ``0`` off; ``<P>`` (multiple of 8) forces pitch P on any gfx11xx, keeping table rows only for ``TABLE_FAMILIES`` (or
 while tuning / with a local tuned cache / user-managed TunableOp). User-enabled TunableOp (``PYTORCH_TUNABLEOP_ENABLED=1``)
-guards its loaded rows the same way; enabled but unreadable keeps every weight contiguous."""
+guards its loaded rows the same way; enabled but unreadable keeps every weight contiguous.
+
+Env unset, ``ROW_FREE_FAMILIES`` also pad block weights whose rows were tuned at other token counts than they run;
+``UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE=0`` keeps those contiguous."""
 
 from __future__ import annotations
 
@@ -31,6 +34,14 @@ TABLE_STEM_TOKENS = {
     "flux3klein": ("flux.3-klein", "flux.3-klein-base"),
     "flux2klein4b": ("flux.2-klein",),
 }
+# LTX-2.x block weights share (N, K) with Qwen-Image-2.1's 4096 / 2 token rows; the default clip runs 3520 / 14080.
+# Outside the blocks, timestep embedders do run 2 tokens under CFG: they keep their rows. A 4096-token clip
+# (1024x1024x121) finds the same tuned solution in the tables' ld_4160 row.
+ROW_FREE_FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
+ROW_FREE_BLOCKS = "transformer_blocks."
+ROW_FREE_ENV = "UNSLOTH_DIFFUSION_ROCM_WEIGHT_PITCH_ROW_FREE"
+# Release replaced weights in steps, else a second denoiser copy piles up in system RAM.
+RELEASE_EVERY_BYTES = 2 << 30
 STATS = {"padded": 0, "bytes": 0, "skipped_table": 0, "skipped_other": 0, "calls": 0, "oom": 0}
 _HOOK_ATTR = "_unsloth_weight_pitch_hook"
 _CHILD_HOOKS_ATTR = "_unsloth_weight_pitch_child_hooks"
@@ -132,17 +143,28 @@ def _table_family(family: Optional[str], arch: Optional[str]) -> bool:
         return True
 
 
+def _row_free(shapes: set, family: Optional[str], arch: Optional[str]) -> bool:
+    if (os.environ.get(ROW_FREE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    if str(family or "").strip().lower() not in ROW_FREE_FAMILIES or _env() or "*" in shapes:
+        return False
+    return not _table_family(family, arch)
+
+
 def install(
     module: Any,
     logger: Any = None,
     family: Optional[str] = None,
+    rearm: bool = False,
 ) -> int:
-    """Pads on the first forward (weights are placed by then, not at speed-optim time); 1 when armed."""
+    """Pads on the first forward (weights are placed by then, not at speed-optim time); 1 when armed.
+    ``rearm`` runs a spent pass once more for weights created since; padded ones are skipped."""
     if module is None or _env() in ("0", "off", "false", "no"):
         return 0
     if not callable(getattr(module, "register_forward_pre_hook", None)):
         return 0
-    if module.__dict__.get(_HOOK_ATTR) is not None:
+    armed = module.__dict__.get(_HOOK_ATTR)
+    if armed is not None and not (rearm and armed is False):
         return 0
     if pitch(_arch(0)) <= 0:
         return 0
@@ -210,24 +232,29 @@ def pad_weights(
     module: Any,
     logger: Any = None,
     family: Optional[str] = None,
+    device: Any = None,
 ) -> int:
     if module is None:
         return 0
     import torch
+
+    dest = None if device is None else torch.device(device)
 
     if _must_defer(torch):
         return 0
     STATS["calls"] += 1
     shapes = table_shapes()
     guard: Optional[bool] = None
+    row_free = False
     n = skipped_table = skipped_other = 0
     arch_by_dev: dict = {}
     p = 0
     oom: Optional[BaseException] = None
+    unreleased = 0
     # Not inference tensors: later LoRA / training must save these weights for backward.
     try:
         with torch.inference_mode(False), torch.no_grad():
-            for m in module.modules():
+            for name, m in module.named_modules():
                 if type(m) is not torch.nn.Linear:
                     continue
                 w = m.weight
@@ -235,16 +262,24 @@ def pad_weights(
                     not isinstance(w, torch.nn.Parameter)
                     or type(w.data) is not torch.Tensor
                     or w.dim() != 2
-                    or w.device.type not in _DEVICE_TYPES
+                    or (
+                        w.device.type not in _DEVICE_TYPES
+                        if dest is None
+                        else w.device.type != "cpu"
+                    )
                     or w.dtype not in (torch.bfloat16, torch.float16)
                     or not w.is_contiguous()
                     or w.shape[1] < MIN_IN_FEATURES
                 ):
                     skipped_other += 1
                     continue
-                idx = w.device.index or 0
+                where = w.device if dest is None else dest
+                if where.type not in _DEVICE_TYPES:
+                    skipped_other += 1
+                    continue
+                idx = where.index or 0
                 if idx not in arch_by_dev:
-                    arch = _arch(w.device)
+                    arch = _arch(where)
                     arch_by_dev[idx] = (arch, pitch(arch))
                 arch, p = arch_by_dev[idx]
                 if p <= 0:
@@ -252,20 +287,35 @@ def pad_weights(
                     continue
                 if guard is None:
                     guard = shapes is not None and (not _env() or _table_family(family, arch))
+                    row_free = guard and _row_free(shapes, family, arch)
                 N, K = w.shape
-                if guard and ("*" in shapes or (int(N), int(K)) in shapes):
+                if (
+                    guard
+                    and ("*" in shapes or (int(N), int(K)) in shapes)
+                    and not (row_free and ROW_FREE_BLOCKS in name)
+                ):
                     skipped_table += 1
                     continue
                 # The weight is swapped only after the full copy, so a failure here leaves it untouched.
                 try:
-                    buf = torch.empty((N, K + p), dtype = w.dtype, device = w.device)
-                    buf[:, :K].copy_(w.data)
+                    if dest is None:
+                        buf = torch.empty((N, K + p), dtype = w.dtype, device = where)
+                        buf[:, :K].copy_(w.data)
+                    else:
+                        host = torch.empty((N, K + p), dtype = w.dtype)
+                        host[:, :K].copy_(w.data)
+                        buf = host.to(where)
+                        del host
                 except torch.cuda.OutOfMemoryError as exc:  # torch.OutOfMemoryError on 2.5+
                     oom = exc
                     break
                 m.weight.data = buf[:, :K]
                 n += 1
                 STATS["bytes"] += N * p * w.element_size()
+                unreleased += N * K * w.element_size()
+                if unreleased >= RELEASE_EVERY_BYTES:
+                    _release_old_storage(torch)
+                    unreleased = 0
     finally:
         # Also on error / OOM: replaced blocks stay reserved otherwise (system RAM on an APU).
         if n or oom is not None:

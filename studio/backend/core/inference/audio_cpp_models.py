@@ -2570,7 +2570,19 @@ def filled_options(model: "AudioCppModel", workflow: str, values: Optional[dict]
         keys,
         fill = (o["name"] for o in model.options) if model.fills_option_defaults else (),
     )
+    for name in _unmet_requirements(model, out):
+        del out[name]
     return _wire_option_names(out, pairs, model.request_keys)
+
+
+def _unmet_requirements(model: "AudioCppModel", options: dict) -> set[str]:
+    rules = rules_for(model.family, _rule_text(model), Path(model.variant.primary).name)
+    return {
+        name
+        for rule in rules
+        for name, needs in rule.requires.items()
+        if name in options and not option_matches(needs, options)
+    }
 
 
 def _legacy_option_names(
@@ -2618,9 +2630,11 @@ def ignored_options(model: "AudioCppModel", workflow: str, values: Optional[dict
     if pairs and keys is not None:
         keys = keys | {old for old, canonical in pairs if canonical in keys}
 
+    unmet = _unmet_requirements(model, request_options(workflow_options(model, workflow), values))
+
     def dropped(name: str) -> bool:
         name = legacy.get(name, name)
-        return name not in offered or (keys is not None and name not in keys)
+        return name not in offered or (keys is not None and name not in keys) or name in unmet
 
     return sorted(
         name for name in map(str, values) if name not in ("seed", "voice") and dropped(name)

@@ -11,6 +11,7 @@ managed engines never reach this module.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import re
@@ -19,6 +20,8 @@ from collections import OrderedDict
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import structlog
+
+from core.inference.mcp_images import without_image_notes
 
 logger = structlog.get_logger(__name__)
 
@@ -212,6 +215,55 @@ def sse_line_refuses_tools(line: str) -> bool:
     return "tool" in text.lower()
 
 
+# (prompt tokens, window) a refusal states, prompt first. Studio's own refusal (context_refusal.py),
+# llama-server's exceed_context_size_error, vLLM / OpenAI, and Anthropic.
+_OVERFLOW_COUNT_PATTERNS = (
+    (re.compile(r"(\d+) tokens exceeds the (\d+)-token context window", re.IGNORECASE), False),
+    (re.compile(r'n_prompt_tokens\\?"?\s*:\s*(\d+).*?n_ctx\\?"?\s*:\s*(\d+)', re.DOTALL), False),
+    (re.compile(r'n_ctx\\?"?\s*:\s*(\d+).*?n_prompt_tokens\\?"?\s*:\s*(\d+)', re.DOTALL), True),
+    (
+        re.compile(
+            r"maximum context length is (\d+) tokens.*?(?:requested|resulted in) (\d+) tokens",
+            re.IGNORECASE | re.DOTALL,
+        ),
+        True,
+    ),
+    (re.compile(r"prompt is too long: (\d+) tokens > (\d+) maximum", re.IGNORECASE), False),
+)
+
+
+def overflow_counts(text: str) -> Optional[tuple[int, int]]:
+    """(prompt tokens, context window) from a context overflow refusal, or None when it states neither."""
+    for pattern, window_first in _OVERFLOW_COUNT_PATTERNS:
+        match = pattern.search(text or "")
+        if match is None:
+            continue
+        first, second = int(match.group(1)), int(match.group(2))
+        prompt, window = (second, first) if window_first else (first, second)
+        if prompt > 0 and window > 0:
+            return prompt, window
+    return None
+
+
+# The refusal recover() runs for, so a refit can size itself from the numbers the provider stated.
+_refusal_line: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "cloud_compaction_refusal_line", default = None
+)
+
+
+def refused_overflow_counts() -> Optional[tuple[int, int]]:
+    """Inside an overflow recover(): (prompt tokens, window) the provider's refusal stated, else None."""
+    line = _refusal_line.get()
+    if not line:
+        return None
+    payload = _sse_json(line)
+    error = payload.get("error") if payload else None
+    # Serialised whole: llama-server states the counts as n_prompt_tokens / n_ctx fields.
+    if isinstance(error, dict):
+        return overflow_counts(json.dumps(error))
+    return overflow_counts(str(error) if error is not None else line)
+
+
 def _sse_line_has_output(line: str) -> bool:
     """Anything a client would render: once seen, a resend would duplicate it."""
     payload = _sse_json(line)
@@ -236,7 +288,11 @@ async def stream_with_overflow_retry(
         started = False
         async for line in upstream:
             if not started and refused(line):
-                retry = await recover()
+                token = _refusal_line.set(line)
+                try:
+                    retry = await recover()
+                finally:
+                    _refusal_line.reset(token)
                 if retry is None:
                     yield line
                     started = True
@@ -329,7 +385,7 @@ def render_transcript(messages: list[dict]) -> str:
     for message in messages:
         role = str(message.get("role") or "user")
         limit = _TRANSCRIPT_TOOL_CHARS if role == "tool" else _TRANSCRIPT_MESSAGE_CHARS
-        text = message_text(message).strip()
+        text = message_text(without_image_notes(message)).strip()
         if len(text) > limit:
             text = text[: limit // 2] + "\n[...]\n" + text[-limit // 2 :]
         calls = _tool_call_text(message)
@@ -695,7 +751,9 @@ def apply_summary(
     strict templates reject two user turns in a row. Kept dicts are the same objects."""
     keep_ids = keep_ids or set()
     body = [m for m in messages if m.get("role") not in ("system", "developer")]
-    pinned = [message_text(m).strip() for m in body[:covered] if id(m) in keep_ids]
+    pinned = [
+        message_text(without_image_notes(m)).strip() for m in body[:covered] if id(m) in keep_ids
+    ]
     block = summary_block(summary)
     if any(pinned):
         block += "\n\n## Instructions kept word for word\n" + "\n\n".join(p for p in pinned if p)

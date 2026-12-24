@@ -13,11 +13,11 @@ import os
 import re
 import stat
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Optional
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -27,6 +27,7 @@ from core.external_import import (
     linear_transcript,
     project_root,
     read_only_db,
+    respelled,
     stable_id,
     table_names,
     title_from,
@@ -65,11 +66,10 @@ _MODEL_IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 _SCREENSHOT = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
 
 
-def _locate() -> Path:
-    if sys.platform == "win32":
-        local = (os.environ.get("LOCALAPPDATA") or "").strip()
-        return (Path(local) if local else Path.home() / "AppData" / "Local") / "hermes"
-    return Path.home() / ".hermes"
+def _locate(machine: Machine) -> Path:
+    if machine.os == "windows":
+        return machine.local_app_data / "hermes"
+    return machine.home / ".hermes"
 
 
 def _databases(home: Path) -> list[Path]:
@@ -238,6 +238,8 @@ def list_projects(home: Path) -> list[SourceProject]:
         if folder not in projects:
             projects[folder] = SourceProject(folder, folder_name(folder) if folder else "", [])
         projects[folder].sessions.append(db / session_id)
+        if earlier := respelled(str(row["cwd"] or ""), folder):
+            projects[folder].moved_from[db / session_id] = earlier
     return list(projects.values())
 
 
@@ -358,27 +360,37 @@ def _calls(raw, message_id: str) -> list[dict]:
 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     with read_only_db(path.parent) as conn:
-        table = _session_table(conn)
-        if session_id not in table:
-            raise OSError(f"session {session_id} is gone")
-        chain = _lineage(session_id, table)
-        have = _columns(conn, "messages")
-        uid = "message_uid" if "message_uid" in have else "NULL AS message_uid"
-        rows = conn.execute(
-            f"SELECT id, role, content, tool_call_id, tool_calls, timestamp, {uid} FROM messages"
-            f" WHERE session_id IN ({', '.join('?' * len(chain))})"
-            + _visible(conn)
-            + " ORDER BY id",
-            chain,
-        ).fetchall()
-        undone = None
-        if {"active", "compacted"} <= have:
-            undone = conn.execute(
-                f"SELECT MAX(id), MIN(id) FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
-                " AND active = 0 AND compacted = 0"
-                + (" AND _compressed_summary = 0" if "_compressed_summary" in have else ""),
+        # One read snapshot for lineage, visible rows and undone rows.
+        conn.execute("BEGIN")
+        try:
+            table = _session_table(conn)
+            if session_id not in table:
+                raise OSError(f"session {session_id} is gone")
+            chain = _lineage(session_id, table)
+            have = _columns(conn, "messages")
+            uid = "message_uid" if "message_uid" in have else "NULL AS message_uid"
+            rows = conn.execute(
+                f"SELECT id, role, content, tool_call_id, tool_calls, timestamp, {uid} FROM messages"
+                f" WHERE session_id IN ({', '.join('?' * len(chain))})"
+                + _visible(conn)
+                + " ORDER BY id",
                 chain,
-            ).fetchone()
+            ).fetchall()
+            undone_ids: list[int] = []
+            if {"active", "compacted"} <= have:
+                undone_ids = [
+                    int(row[0])
+                    for row in conn.execute(
+                        f"SELECT id FROM messages WHERE session_id IN ({', '.join('?' * len(chain))})"
+                        " AND active = 0 AND compacted = 0"
+                        + (" AND _compressed_summary = 0" if "_compressed_summary" in have else "")
+                        + " ORDER BY id",
+                        chain,
+                    ).fetchall()
+                ]
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
     home = None if _typed_locally(chain, table) else Path(os.path.abspath(path.parent.parent))
     turns = []
     calls: dict[str, dict] = {}
@@ -442,10 +454,13 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     transcript.superseded = superseded
     # The title an older reader derived from the notes it left in the text.
     transcript.auto_titles |= {title_from(first_user_text(before), "Hermes session")}
-    if undone is not None and undone[0] is not None:
-        # Several undos may land between imports: re-base before the earliest.
-        transcript.revision = f"undo{undone[0]}"
-        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone[1] and turn[2])
+    # Undo walks back to smaller ids, so the undone set, not its max, names the revision.
+    transcript.cursors = tuple(int(turn[0]) for turn in turns if turn[2])
+    if undone_ids:
+        transcript.revision = "id:" + ",".join(map(str, undone_ids))
+        transcript.inherited = sum(1 for turn in turns if int(turn[0]) < undone_ids[0] and turn[2])
+    else:
+        transcript.revision = "id"
     return transcript
 
 

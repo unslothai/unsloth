@@ -55,8 +55,22 @@ def is_host_embedding(module: Any) -> bool:
     return bool(getattr(module, "__dict__", {}).get(ATTR))
 
 
-def keep_on_host(model: Any) -> int:
+def plain_host_table(tensor: Any) -> bool:
+    try:
+        return (
+            tensor.device.type == "cpu"
+            and tensor.is_contiguous()
+            and not tensor.is_pinned()
+            and tensor.numel() > 0
+        )
+    except (RuntimeError, AttributeError):
+        return False
+
+
+def keep_on_host(model: Any, mapped_only: bool = True) -> int:
     """Pin ``model``'s input embedding to its file mapping; returns the table's bytes, 0 when not applicable.
+
+    ``mapped_only=False`` also keeps a plain host table (any table off Linux), for callers making no host copy.
 
     The ids go to wherever the table is at call time and the rows to the encode device the caller last named with
     ``set_device``. That device is never inferred from another parameter: a layer-streamed encode leaves every decoder
@@ -78,7 +92,7 @@ def keep_on_host(model: Any) -> int:
             or type(weight.data) is not torch.Tensor
         ):
             return 0  # a quantized / wrapped table: not a plain file view
-        if not file_mapped(weight.data):
+        if not (file_mapped(weight.data) if mapped_only else plain_host_table(weight.data)):
             return 0
 
         def before(module: Any, args: Any) -> Any:

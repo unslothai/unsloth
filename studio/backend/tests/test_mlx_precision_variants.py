@@ -371,6 +371,29 @@ def _cached_repo(monkeypatch, tmp_path, repo, folder):
     return snapshot / folder
 
 
+def test_speak_uses_the_codec_in_the_loaded_precision_folder(monkeypatch, tmp_path):
+    from huggingface_hub import scan_cache_dir
+    from hub.services.models import cache_inventory
+
+    folder = _cached_repo(monkeypatch, tmp_path, _REPO, "4bit")
+    hub = tmp_path / "hub"
+    for path in (folder.parent / "8bit", folder):
+        path.mkdir(exist_ok = True)
+        (path / "config.json").write_text(json.dumps({"model_type": "lfm3_omni"}))
+        (path / "model.safetensors").write_bytes(b"x")
+    for path in (folder.parent / "8bit", folder):
+        codec = path / "audio_tokenizer"
+        codec.mkdir()
+        (codec / "config.json").write_text("{}")
+        (codec / "model.safetensors").write_bytes(b"x")
+        (row,) = cache_inventory._scan_cached_models(
+            cache_scans = [scan_cache_dir(hub)], active_hub_cache = hub
+        )
+        assert row["capabilities"]["can_chat"] and not row["partial"]
+        assert row.get("audio_workflows") == (["speak"] if path == folder else None)
+        assert row["audio_type"] == ("audio_vlm" if path == folder else None)
+
+
 def test_a_downloaded_precision_folder_loads_offline(monkeypatch, tmp_path):
     from utils.models import model_config
 

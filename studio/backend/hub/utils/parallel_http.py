@@ -9,7 +9,7 @@ partial is always a contiguous prefix and resumes after a SIGKILL exactly as wit
 Anything unexpected (Range ignored, 404, auth failure, no progress for ``NO_PROGRESS_LIMIT``) or RAM / CPU
 pressure (see ``_Pressure``) hands the rest of the file to the stock single-stream ``http_get`` at the right
 ``resume_size``. Off under a download speed
-limit (that path paces one stream), on huggingface_hub < 1.0, or with ``UNSLOTH_HTTP_RANGES=0``.
+limit (that path paces one stream), on huggingface_hub other than 1.x / 2.x, or with ``UNSLOTH_HTTP_RANGES=0``.
 """
 
 from __future__ import annotations
@@ -17,9 +17,12 @@ from __future__ import annotations
 import copy
 import inspect
 import logging
+import math
 import os
+import statistics
 import threading
 import time
+from collections import deque
 
 logger = logging.getLogger(__name__)
 
@@ -32,8 +35,9 @@ SLOW_LINK_BPS = (
 SLOW_LINK_WINDOW = 10.0
 READ_TIMEOUT = 15.0
 HEDGE_SCAN = 3
-HEDGE_AFTER = 5.0  # a chunk near the write head this old and slower than HEDGE_BPS is raced on another connection
+HEDGE_AFTER = 5.0  # a chunk near the write head this old, under HEDGE_BPS and silent or behind its peers is raced on another connection
 HEDGE_BPS = 1 << 20
+HEDGE_SHARE = 0.5  # of its peers' speed: on a slow line every chunk is under HEDGE_BPS
 MAX_HEAD_FETCHERS = 3
 NO_PROGRESS_LIMIT = 180.0
 CDN_URL_TTL = 1800.0
@@ -76,13 +80,24 @@ def _connections() -> int:
     return max(2, min(32, n))
 
 
-def _hub_supported(file_download) -> bool:
-    # 0.x streams through requests, 2.x through httpx2; the chunk fetcher is written against the 1.x httpx session.
-    try:
-        import httpx  # noqa: F401
-        from huggingface_hub import __version__
+def _http_module():
+    """The module whose Client ``get_session()`` returns (1.x httpx, 2.x httpx2), or None for an unsupported hub."""
+    from huggingface_hub import __version__
 
-        if int(__version__.split(".")[0]) != 1:
+    major = int(__version__.split(".")[0])
+    if major == 1:
+        import httpx
+        return httpx
+    if major == 2:
+        import httpx2
+        return httpx2
+    return None
+
+
+def _hub_supported(file_download) -> bool:
+    # 0.x streams through requests; 1.x and 2.x stream through httpx / httpx2, which share the API used below.
+    try:
+        if _http_module() is None:
             return False
         params = inspect.signature(file_download.http_get).parameters
         bar = inspect.signature(file_download._get_progress_bar_context).parameters
@@ -233,9 +248,9 @@ def _parallel(
     pressure = None,
 ) -> int:
     """Return the absolute size written (``resume_size`` plus appended bytes)."""
-    import httpx
     from huggingface_hub.utils import get_session
 
+    httpx = _http_module()
     session = get_session()
     base_headers = copy.deepcopy(headers) or {}
     base_headers["Accept-Encoding"] = "identity"
@@ -278,6 +293,8 @@ def _parallel(
     inflight: dict[int, int] = {}
     attempt_at: dict[int, float] = {}
     received: dict[int, int] = {}
+    heard_at: dict[int, float] = {}
+    speeds: deque[float] = deque(maxlen = 3)  # few, so a line that speeds up shows at once
     cond = threading.Condition()
     state = {"next": 0, "head": 0, "abort": None, "retry": set(), "bytes": 0}
     link = {"at": time.monotonic(), "bytes": 0}
@@ -314,6 +331,7 @@ def _parallel(
             r.raise_for_status()
             for b in r.iter_bytes(256 << 10):
                 buf += b
+                heard_at[i] = time.monotonic()
                 if len(buf) > received.get(i, 0):
                     received[i] = len(buf)
                 if beat["fn"] is not None:
@@ -331,11 +349,26 @@ def _parallel(
         attempt_at[i] = time.monotonic()
         return i
 
+    def peer_speed(j, now):
+        # The faster of finished and live chunks: the lagging one can be the only one in flight, and
+        # finished ones can predate a faster line.
+        live = [
+            received.get(k, 0) / age
+            for k, count in inflight.items()
+            if count and k != j and (age := now - attempt_at[k]) > HEDGE_AFTER / 2
+        ]
+        return max((statistics.median(s) for s in (speeds, live) if s), default = math.inf)
+
     def lagging(j, now):
         if j in done or inflight.get(j, 0) >= MAX_HEAD_FETCHERS:
             return False
-        age = now - attempt_at.get(j, now)
-        return age > HEDGE_AFTER and received.get(j, 0) < HEDGE_BPS * age
+        began = attempt_at.get(j, now)
+        age = now - began
+        rate = received.get(j, 0) / max(age, 0.001)
+        if age <= HEDGE_AFTER or rate >= HEDGE_BPS:
+            return False
+        silent = now - heard_at.get(j, began) > HEDGE_AFTER
+        return silent or rate < HEDGE_SHARE * peer_speed(j, now)
 
     def take():
         # Failed chunks first, then lagging chunks right after the write head, then new ones.
@@ -359,9 +392,12 @@ def _parallel(
                 cond.wait(0.25)
 
     def run(i):
+        started = time.monotonic()
         try:
             data = fetch(i)
             with cond:
+                if len(data) == CHUNK:  # a short last chunk times the request, not the line
+                    speeds.append(len(data) / max(time.monotonic() - started, 0.001))
                 if data and i not in done and i >= state["head"]:
                     done[i] = data
                 cond.notify_all()

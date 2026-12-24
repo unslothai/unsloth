@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextvars
-import json
 import math
 import os
 import re
@@ -47,6 +46,7 @@ from hub.utils.paths import (
 from hub.services.models import common as model_common
 from hub.services.models.hermes import scan_hermes_dir
 from hub.services.models.ollama import scan_ollama_dir
+from utils.checkpoint_config import has_checkpoint_config, read_checkpoint_config
 from utils.hidden_models import is_hidden_model
 from utils.paths.path_utils import is_appledouble_metadata
 from utils.paths.scan_folder_health import (
@@ -180,7 +180,7 @@ def _is_model_directory_for_scan(path: Path, *, entry_limit: int | None) -> bool
     if entry_limit is None:
         return _is_model_directory(path)
     try:
-        has_config = (path / "config.json").exists() or (path / "adapter_config.json").exists()
+        has_config = has_checkpoint_config(path) or (path / "adapter_config.json").exists()
     except OSError:
         return False
     return has_config and _has_immediate_model_weight(path)
@@ -311,9 +311,8 @@ def _mlx_has_complete_index_free_shards(path: Path) -> bool:
     try:
         if (path / "model.safetensors.index.json").exists():
             return False
-        with (path / "config.json").open(encoding = "utf-8") as handle:
-            config = json.load(handle)
-        if not isinstance(config, dict):
+        config = read_checkpoint_config(path)
+        if config is None:
             return False
         families = {}
         for name in mlx_shard_files(os.fspath(path), config):
@@ -666,6 +665,7 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
         "feature_extractor_config.json",
         "generation_config.json",
         "merges.txt",
+        "params.json",
         "preprocessor_config.json",
         "processor_config.json",
         "sentencepiece.bpe.model",
@@ -888,8 +888,9 @@ def _scan_hf_cache(
         if not snapshot_partial and (
             (
                 hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
-                # A Fast FP8/INT8 download: the cached prequant checkpoint is the denoiser, so the base loads.
-                and not _prequant_stands_in(model_id)
+                # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
+                # outside the active cache the row loads its snapshot path, which /images/load refuses.
+                and not (active_cache and _prequant_stands_in(model_id))
             )
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):

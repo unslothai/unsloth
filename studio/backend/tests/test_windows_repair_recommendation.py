@@ -296,15 +296,15 @@ def test_a_mixed_host_answers_for_its_rtx50_card():
     assert _rec(caps = (RTX40, RTX50))["reason"] == "torch_older_than_managed"
 
 
-def test_the_floor_matches_install_ps1():
-    """The managed torch floor is install.ps1's new-install CUDA spec; bumping one must bump the other."""
+def test_the_floor_is_reached_by_install_ps1():
+    """Repair (install.ps1's new-install CUDA spec) must reach at least the floor this recommends."""
     install = Path(__file__).resolve().parents[3] / "install.ps1"
     spec = re.search(
         r'\$script:Cu130NewInstallTorchSpec = "torch>=(\d+)\.(\d+)',
         install.read_text(encoding = "utf-8"),
     )
     assert spec, "Cu130NewInstallTorchSpec not found in install.ps1"
-    assert (int(spec.group(1)), int(spec.group(2))) == wr.WINDOWS_MANAGED_TORCH_FLOOR
+    assert (int(spec.group(1)), int(spec.group(2))) >= wr.WINDOWS_MANAGED_TORCH_FLOOR
 
 
 def test_system_route_ships_the_recommendation(monkeypatch):

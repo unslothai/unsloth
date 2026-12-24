@@ -15,6 +15,8 @@ PAGE = "https://mail.example.com/"
 
 
 class _Client:
+    headers: dict = {}
+
     async def is_disconnected(self):
         return False
 

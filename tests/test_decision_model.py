@@ -360,6 +360,43 @@ def test_lora_init_leaves_the_rng_unless_random_state_is_set(checkpoint):
     assert first and all(torch.equal(first[n], second[n]) for n in first)
 
 
+def test_omitted_random_state_seeds_each_call_and_restores_the_rng(checkpoint):
+    import random
+
+    import numpy as np
+
+    lora_init_seed = pytest.importorskip("unsloth_zoo.lora_init_seed")
+
+    def load():
+        model, _ = FastDecisionModel.from_pretrained(
+            str(checkpoint), use_gradient_checkpointing = False
+        )
+        return model
+
+    def adapters(model, **kwargs):
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, **kwargs)
+        return {n: p.detach().clone() for n, p in model.named_parameters() if "lora_A" in n}
+
+    def snapshot():
+        return torch.get_rng_state(), np.random.get_state()[1].copy(), random.getstate()
+
+    explicit = adapters(load(), random_state = 3407)
+    lora_init_seed.reset_default_lora_seed_counter()
+    model = load()
+    random.seed(1)
+    np.random.seed(1)
+    torch.manual_seed(1)
+    before = snapshot()
+    first = adapters(model)
+    after = snapshot()
+    assert torch.equal(after[0], before[0])
+    assert np.array_equal(after[1], before[1]) and after[2] == before[2]
+    # First omitted seed == 3407, so fresh processes and ranks agree.
+    assert first and all(torch.equal(first[n], explicit[n]) for n in first)
+    second = adapters(load())
+    assert all(not torch.equal(first[n], second[n]) for n in first)
+
+
 @pytest.mark.parametrize("lora", [True, False])
 def test_head_learning_rate_and_weight_decay(checkpoint, tmp_path, lora):
     model, tokenizer = FastDecisionModel.from_pretrained(
@@ -780,7 +817,8 @@ def test_toy_task_beats_the_base_model(checkpoint, tmp_path, monkeypatch):
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(checkpoint), use_gradient_checkpointing = False
     )
-    model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16)
+    # Pin the init: an omitted random_state is 3407 + earlier calls in this process.
+    model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16, random_state = 3407)
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(120)], tokenizer, model)
     train, held = FastDecisionModel.split_holdout(items, 3407, fraction = 0.25)
     base = FastDecisionModel.evaluate(model, tokenizer, held)
@@ -929,7 +967,7 @@ def test_gradient_accumulation_matches_one_large_batch(checkpoint, tmp_path):
                 dtype = torch.float32,
                 use_gradient_checkpointing = False,
             )
-            model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+            model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, random_state = 3407)
             model.eval()
             items, _ = FastDecisionModel.build_dataset(
                 [_row(i) for i in range(16)], tokenizer, model
@@ -1956,15 +1994,17 @@ def test_checkpointed_recompute_never_picks_cudnn_attention(checkpoint, tmp_path
         str(checkpoint), full_finetuning = True, use_gradient_checkpointing = True
     )
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(4)], tokenizer, model)
-    layer = model.encoder.layers[0]
+    # Spy on the attention inside the layer: transformers >= 5.27 checkpoints the layer class's own forward, so the
+    # recompute never goes through an instance-level layer.forward.
+    attn = model.encoder.layers[0].attn
     cudnn = []
-    forward = layer.forward
+    forward = attn.forward
 
     def spy(*args, **kwargs):
         cudnn.append(torch.backends.cuda.cudnn_sdp_enabled())
         return forward(*args, **kwargs)
 
-    layer.forward = spy
+    attn.forward = spy
     trainer = DecisionTrainer(
         model = model, args = _args(tmp_path), train_dataset = items, processing_class = tokenizer
     )
@@ -1973,7 +2013,7 @@ def test_checkpointed_recompute_never_picks_cudnn_attention(checkpoint, tmp_path
         k: v.to(device) for k, v in DecisionDataCollator(tokenizer.pad_token_id)(items).items()
     }
     trainer.accelerator.backward(trainer.compute_loss(model, batch))
-    assert len(cudnn) == 2 and not any(cudnn)
+    assert len(cudnn) == 2 and not any(cudnn)  # the forward and its recompute
 
 
 def test_logits_batch_similar_lengths_and_keep_the_callers_order(checkpoint):

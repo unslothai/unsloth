@@ -236,8 +236,15 @@ _MLX_LOAD_PATTERNS = (
 
 
 def mlx_load_siblings(siblings):
+    siblings = list(siblings)
+    names = {sibling.rfilename for sibling in siblings if "/" not in sibling.rfilename}
+    patterns = _MLX_LOAD_PATTERNS
+    if "params.json" in names and not (
+        "config.json" in names or repo_ships_transformers_weights(names)
+    ):
+        patterns += ("consolidated-*.safetensors",)
     return [
         sibling
         for sibling in siblings
-        if any(fnmatchcase(sibling.rfilename, pattern) for pattern in _MLX_LOAD_PATTERNS)
+        if any(fnmatchcase(sibling.rfilename, pattern) for pattern in patterns)
     ]

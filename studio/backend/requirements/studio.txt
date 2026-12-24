@@ -50,6 +50,8 @@ websockets>=15.0.1
 # zstd request bodies (TypeSafe SDK clients compress JSON of 1 KB or more); stdlib on 3.14.
 backports.zstd>=1.0.0; python_version >= "3.10" and python_version < "3.14"
 fastmcp>=4.1.5,<5
+# A dependency of fastmcp, see constraints.txt, which a plain pip install of the extra never reaches.
+caio<1; python_version >= "3.11" and (sys_platform == "win32" or (sys_platform == "darwin" and platform_machine == "x86_64"))
 microsoft-copilot-sdk==2.0.3; python_version >= "3.11"
 # Local image generation (Images page): diffusers' GGUFQuantizationConfig needs
 # the gguf reader. diffusers itself is torch-bound and comes via the ML stack;
@@ -71,6 +73,8 @@ av>=12.3.0
 sqlite-vec==0.1.9; sys_platform != "win32" or platform_machine != "ARM64"
 # HNSW (usearch + numkong) is optional: the backend installs the hash-pinned pair (hnsw_prebuilt.txt) on
 # demand through studio/install_hnsw_prebuilt.py, so a target with no wheel never fails this file.
+# Chat PDF export disables code ligatures while preserving the font tables.
+fonttools>=4.22
 # pymupdf publishes a win_arm64 wheel only for 1.28.2 (2.0 has none, so ">=" builds MuPDF from source).
 pymupdf==1.27.2.3; sys_platform != "win32" or platform_machine != "ARM64"
 pymupdf==1.28.2; sys_platform == "win32" and platform_machine == "ARM64"

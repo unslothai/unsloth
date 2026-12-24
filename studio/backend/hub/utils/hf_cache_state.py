@@ -12,6 +12,7 @@ import sys
 from pathlib import Path, PureWindowsPath
 from typing import Iterable, Iterator, Optional
 
+from utils.checkpoint_config import mistral_release_config
 from utils.scan_memo import memoized
 
 
@@ -438,6 +439,13 @@ def _is_repo_boilerplate(path: Path) -> bool:
     return path.suffix.lower() in (".md", ".txt")
 
 
+def _holds_any(snapshot: Path, names: tuple[str, ...]) -> bool:
+    """A Mistral release has its config in params.json."""
+    return any((snapshot / name).is_file() for name in names) or (
+        "config.json" in names and bool(mistral_release_config(snapshot))
+    )
+
+
 def repo_cache_has_usable_snapshot(
     repo_type: str,
     repo_id: str,
@@ -465,7 +473,7 @@ def repo_cache_has_usable_snapshot(
                     return True
             continue
         for revision in revisions:
-            if any((revision / name).is_file() for name in metadata_filenames):
+            if _holds_any(revision, metadata_filenames):
                 return True
     return bool(scan_errors)
 
@@ -486,11 +494,11 @@ def latest_snapshot_from_cache_path(
         def has_metadata(path: Path) -> bool:
             # required_groups is an AND of ORs: "loadable" means metadata alone or weights alone is not enough.
             for group in required_groups:
-                if not any((path / name).is_file() for name in group):
+                if not _holds_any(path, group):
                     return False
             if not metadata_filenames:
                 return True
-            return any((path / name).is_file() for name in metadata_filenames)
+            return _holds_any(path, metadata_filenames)
 
         snapshots = (repo_dir / "snapshots").resolve(strict = True)
         if not same_existing_path(snapshots.parent, repo_dir) or not snapshots.is_dir():
@@ -541,6 +549,11 @@ def _repo_dir_has_broken_snapshot_symlinks(repo_dir: Path) -> bool:
     return snapshot_has_broken_symlinks(latest)
 
 
+def _names_matching(base: Path, folded_target: str) -> list[str]:
+    """Entry names in ``base`` equal to ``folded_target`` ignoring case, in listing order. Compared as strings: a Path built per entry cost ~3 ms a lookup in a 1,500-repo cache, and the model picker looks up every repo."""
+    return [name for name in os.listdir(base) if name.lower() == folded_target]
+
+
 def iter_repo_cache_dirs(
     repo_type: str,
     repo_id: str,
@@ -551,9 +564,8 @@ def iter_repo_cache_dirs(
     target = target_dir_name(repo_type, repo_id)
     for root in hf_cache_roots(scan_errors = scan_errors):
         try:
-            for entry in root.iterdir():
-                if entry.name.lower() == target:
-                    yield entry
+            for name in _names_matching(root, target):
+                yield root / name
         except OSError as exc:
             if scan_errors is not None:
                 scan_errors.append(exc)
@@ -575,7 +587,7 @@ def iter_destructive_repo_cache_dirs(
         bases = hf_cache_roots()
     for base in bases:
         try:
-            entries = [entry for entry in base.iterdir() if entry.name.lower() == folded_target]
+            entries = [base / name for name in _names_matching(base, folded_target)]
         except OSError:
             continue
         matched_names = resolve_destructive_case_matches(
@@ -601,9 +613,8 @@ def iter_active_repo_cache_dirs(
         return
     target = target_dir_name(repo_type, repo_id)
     try:
-        for entry in root.iterdir():
-            if entry.name.lower() == target:
-                yield entry
+        for name in _names_matching(root, target):
+            yield root / name
     except OSError as exc:
         if scan_errors is not None:
             scan_errors.append(exc)

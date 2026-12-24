@@ -41,8 +41,7 @@ _DESCRIPTION = (
 )
 # Kept while the opt-in swap is off, so the tool prompt every other chat sees is unchanged.
 _NO_SWAP_NOTE = " It never loads or unloads a model."
-# Create image is on for this turn (it names a generator): the user wants images, but the tool is
-# not forced, so a plain question still gets a plain answer.
+# Create image names a generator: offered, never forced.
 _CREATE_IMAGE_NOTE = (
     " The user turned on Create image: call this whenever their message asks for, describes"
     " or changes an image, and answer anything else in text."
@@ -217,7 +216,7 @@ def _loras_property(offers: list[_ChatLora]) -> dict:
 
 
 def _lora_selection(raw: Any, status: dict) -> Optional[list[dict]]:
-    if raw is None or (isinstance(raw, list) and not raw):
+    if raw in (None, "", []):
         # Models often send [] for "omitted": keep the load's adapters, don't drop them.
         return None
     if not isinstance(raw, list):
@@ -362,8 +361,8 @@ def _snap_size(arguments: dict, status: dict) -> tuple[int, int]:
         return min(max_side, max(min_side, int(round(int(value) / multiple)) * multiple))
 
     default_w, default_h = _default_size(status)
-    w = snap(arguments.get("width") if arguments.get("width") is not None else default_w)
-    h = snap(arguments.get("height") if arguments.get("height") is not None else default_h)
+    # Some models write 0 for what they leave out.
+    w, h = snap(arguments.get("width") or default_w), snap(arguments.get("height") or default_h)
     while w * h > max_pixels and max(w, h) > min_side:
         if w >= h:
             w -= multiple
@@ -377,9 +376,9 @@ def _build_request(arguments: dict, prompt: str, status: dict):
 
     # Omitted steps and guidance stay unset so the core uses the loaded model's own defaults.
     fields: dict[str, Any] = {"prompt": prompt}
-    if arguments.get("width") is not None or arguments.get("height") is not None:
+    if arguments.get("width") or arguments.get("height"):
         fields["width"], fields["height"] = _snap_size(arguments, status)
-    if arguments.get("seed") is not None:
+    if arguments.get("seed") not in (None, ""):
         fields["seed"] = arguments["seed"]
     negative = arguments.get("negative_prompt")
     if status.get("supports_negative_prompt") and isinstance(negative, str) and negative.strip():
@@ -402,8 +401,9 @@ async def _generate(
     from core.inference.diffusion_lora import cache_only_loras
     from core.inference.generation_ticket import generation_ticket
     from core.inference.gpu_arbiter import DIFFUSION
-    from routes.inference import _generate_diffusion_image_core
+    from routes.inference import _generate_diffusion_image_core, _note_image_account
 
+    _note_image_account()
     # The HTTP route is counted by the keep-warm middleware; this path never goes through it.
     if not swap_holds_admission:
         await media_keepwarm.begin_request(DIFFUSION)
@@ -461,6 +461,36 @@ def _save_to_workdir(image, workdir: str, account) -> dict:
     return {"name": name, "size": os.path.getsize(target), "gallery_image_id": image.id}
 
 
+def _names_resident(selected: str, status: dict) -> bool:
+    """Chat names a loaded loose file ``<repo>:<file>``, which the model index never resolves."""
+    from core.inference.media_model_index import same_identity
+
+    # only the leading side: trailing whitespace may belong to the filename
+    selected = selected.lstrip()
+    repo = str(status.get("repo_id") or "")
+    if same_identity(selected, repo):
+        return True
+    filename = str(status.get("gguf_filename") or "")
+    for name in (repo, status.get("display_repo_id")):
+        # not stripped either: "/models " and "/models" are different folders
+        name = str(name or "")
+        if not name.strip():
+            continue
+        if not filename:
+            if same_identity(selected, name):
+                return True
+            continue
+        # filename keeps filesystem case: a repo id comparison would fold it
+        cut = len(name)
+        if (
+            selected[cut : cut + 1] == ":"
+            and same_identity(selected[:cut], name)
+            and os.path.normcase(selected[cut + 1 :]) == os.path.normcase(filename)
+        ):
+            return True
+    return False
+
+
 def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) -> str:
     import asyncio
 
@@ -490,14 +520,14 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     pinned_resident = None
     if selected := request_image_model.get():
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
-        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick, same_identity
+        from core.inference.media_model_index import IMAGE_TASK, resident_is_pick
         from routes.inference import _resident_load
 
         pick = _resolve_pick(DIFFUSION, selected, IMAGE_TASK)
         if pick is not None:
             matches = resident_is_pick(status, selected, _retired_copy_as_base(pick))
         else:
-            matches = same_identity(selected, status.get("repo_id") or "")
+            matches = _names_resident(selected, status)
         if not matches:
             return "Error: a different image model is loaded. Unload it before using the selected generator."
         pinned_resident = _resident_load(status)

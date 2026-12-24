@@ -400,6 +400,26 @@ test("lists tool files, render_html pages, generated images and fenced code", ()
   assert.equal(files[4].dataUrl, "data:image/webp;base64,AAAA");
 });
 
+test("a gated render_html page is listed only once it ran", () => {
+  const page = (extra: Record<string, unknown>) => ({
+    id: "a1",
+    role: "assistant",
+    content: [
+      { type: "tool-call", toolName: "render_html", args: { code: "<p>x</p>" }, ...extra },
+    ],
+  });
+  for (const extra of [
+    { toolApprovalId: "ap-1", result: "The user declined to run this tool call.", provenance: { approval_outcome: "denied" } },
+    { toolApprovalId: "ap-1" },
+  ]) {
+    assert.deepEqual(collectChatFiles([page(extra)]), []);
+  }
+  for (const result of ["Rendered HTML canvas: x.", "(output omitted: 182 chars, no context room left)"]) {
+    const ran = collectChatFiles([page({ toolApprovalId: "ap-1", result })]);
+    assert.deepEqual(ran.map((f) => f.kind), ["html"], result);
+  }
+});
+
 test("the same sandbox file named twice is listed once; equal names get a suffix", () => {
   const files = collectChatFiles([
     python("a1", sandboxResult("t1", ["data.csv"])),
@@ -675,7 +695,8 @@ test("each edit_file receipt adds its diff to the file, oldest first", () => {
       python("a1", sandboxResult("s", ["notes.md"])),
       user("u2", "fix them"),
       edit("a2", "@@ -1 +1 @@\n-a\n+b"),
-      edit("a3", "@@ -2 +2 @@\n-c\n+d"),
+      edit("a3", "@@ -2 +2 @@\n-c\n+d\n\nnotes.md has a syntax error now\n    d"),
+      edit("a4", "\nnotes.md has a syntax error now"),
     ],
     [folder("s", "notes.md")],
   );

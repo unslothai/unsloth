@@ -7,7 +7,7 @@ import test from "node:test";
 import { DOMParser } from "@xmldom/xmldom";
 import { strToU8, zipSync } from "fflate";
 
-import { formatNumber, readDelimited, readPptx, readXlsx } from "../src/components/file-viewer/office.ts";
+import { cellsText, formatNumber, readDelimited, readPptx, readXlsx, withDelimiter } from "../src/components/file-viewer/office.ts";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -537,6 +537,50 @@ test("pptx: scatter series keep their own X values in the viewer and in chat tex
   assert.deepEqual(cutBoth.slice(-2), [["1248.5", "1248"], ["…"]]);
 });
 
+test("pptx slides keep the deck's numbers in the viewer and in the text", async () => {
+  const { extractOfficeAttachmentText } = await import("../src/features/chat/attachment-content.ts");
+  const P = "http://schemas.openxmlformats.org/presentationml/2006/main";
+  const A = "http://schemas.openxmlformats.org/drawingml/2006/main";
+  const deck = (slides: (string | null)[]) => {
+    const each = (item: (n: number) => string) => slides.map((_, i) => item(i + 1)).join("");
+    return zipSync({
+      "ppt/presentation.xml": strToU8(
+        `<p:presentation xmlns:p="${P}" xmlns:r="${REL}"><p:sldIdLst>${each((n) => `<p:sldId id="${255 + n}" r:id="rId${n}"/>`)}</p:sldIdLst></p:presentation>`,
+      ),
+      "ppt/_rels/presentation.xml.rels": rels(
+        each((n) => `<Relationship Id="rId${n}" Type="${REL}/slide" Target="slides/slide${n}.xml"/>`),
+      ),
+      ...Object.fromEntries(
+        slides.flatMap((show, i) =>
+          show === null
+            ? []
+            : [[
+                `ppt/slides/slide${i + 1}.xml`,
+                strToU8(
+                  `<p:sld xmlns:p="${P}" xmlns:a="${A}"${show}><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>text ${i + 1}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+                ),
+              ]],
+        ),
+      ),
+    });
+  };
+  const [shown, hidden] = ["", ' show="0"'];
+  const viewer = (zip: Uint8Array, options = {}) => readPptx(zip, options).slides.map(({ number }) => number);
+  const text = async (zip: Uint8Array) =>
+    (await extractOfficeAttachmentText(new File([zip as Uint8Array<ArrayBuffer>], "deck.pptx"), "PPTX")).split("\n\n");
+
+  const second = deck([shown, hidden, shown, shown, shown]);
+  assert.deepEqual(viewer(second), [1, 3, 4, 5]);
+  assert.deepEqual(await text(second), [1, 2, 3, 4, 5].map((n) => `Slide ${n}\ntext ${n}`));
+  assert.deepEqual(viewer(deck([hidden, shown, shown])), [2, 3]);
+  assert.deepEqual(viewer(deck([hidden, shown, shown]), { maxSlides: 1 }), [2]);
+  assert.deepEqual(viewer(deck([hidden, hidden, shown, hidden, shown])), [3, 5]);
+  assert.deepEqual(viewer(deck([shown, shown, shown])), [1, 2, 3]);
+  const damaged = deck([shown, null, shown]);
+  assert.deepEqual(viewer(damaged), [1, 3]);
+  assert.deepEqual(await text(damaged), ["Slide 1\ntext 1", "Slide 3\ntext 3"]);
+});
+
 test("sheet limits cap rows, columns and parsed sheets", () => {
   const cells = (r: number) => Array.from({ length: 5 }, (_, c) => `<c r="${"ABCDE"[c]}${r}"><v>${r}</v></c>`).join("");
   const rows = Array.from({ length: 10 }, (_, i) => `<row r="${i + 1}">${cells(i + 1)}</row>`).join("");
@@ -571,4 +615,14 @@ test("thumbnails render no nested controls: sheet tabs as labels, Word links wit
   assert.match(view, /sanitizeDocxHtml\(value, THUMBNAIL_DOCX_ELEMENTS, \{ links: false \}\)/);
   assert.match(view, /attr\.name === "href" && \(!links \|\|/);
   assert.match(view, /thumbnail=\{thumbnail\}\n\s*\/>/);
+});
+
+test("a .csv is split by what its own rows use", () => {
+  for (const [text, delimiter] of [["a,b\n1;2,3\n", ","], ["N;B\nA;1.234,50\nB;99,00\n", ";"], ['"x;y",1\n"p;q",2\n', ","]]) assert.equal(withDelimiter(text!).delimiter, delimiter);
+});
+
+test("a marked column includes the rows not drawn, and says what it leaves out", () => {
+  const sheet = readDelimited(Array.from({ length: 4000 }, (_, row) => `x,${1000 + row}`).join("\n"), ",", "a.csv");
+  assert.equal(cellsText(sheet, [2, 3], null), "x\t1001\nx\t1002");
+  assert.match(cellsText(sheet, null, ["B", "B"]), /^1000\n[\d\n]+\n\[\d+ more rows not included\]$/);
 });

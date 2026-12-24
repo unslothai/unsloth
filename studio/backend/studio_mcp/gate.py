@@ -8,6 +8,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 from typing import Any, Optional
 
 from fastapi.security.utils import get_authorization_scheme_param
@@ -25,6 +26,10 @@ HF_TOKEN_HEADER = b"x-unsloth-hf-token"
 HF_TOKEN_MAX_LENGTH = 512
 
 NEED_KEY = "Unsloth Studio MCP needs an Unsloth Studio API key (sk-unsloth-…). Create one in Settings > API."
+UNSET_KEY = (
+    "The Authorization header holds the text {token}, not a key: UNSLOTH_API_KEY is not set where "
+    "this agent runs. Set it to an Unsloth Studio API key and restart the agent."
+)
 ONE_HEADER = "Send one Authorization header"
 INVALID_KEY = "Invalid or expired API key"
 WORKFLOW_KEY = "Workflow keys cannot use Unsloth Studio MCP"
@@ -214,6 +219,9 @@ class StudioMcpGate:
         )
         if scheme.lower() != "bearer" or not token or token in APPROVED_DUMMY_BEARERS:
             await _unauthorized(send, NEED_KEY)
+            return
+        if re.fullmatch(r"\$?\{[\w:.]{1,64}\}|\$\w{1,64}", token):
+            await _unauthorized(send, UNSET_KEY.format(token = token))
             return
         if _is_legacy_token(token):
             await _unauthorized(send, RETIRED_TOKEN)

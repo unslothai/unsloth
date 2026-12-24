@@ -11,9 +11,12 @@ only Studio's stub). The file is read here with plain ``safetensors`` instead: e
 text-conditioning Linears are dequantised to bf16 as the torchao load does (``densify_conditioning_path``), and the
 AdaLN curve form is installed by the same ``h3_image_prepare_prequant_model``.
 
-Only gfx1151 is measured (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16 only, resident placements only. Kill switches:
-``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_NATIVE_INT8_ACT=0``, ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``,
-``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``. Torch-free at import."""
+gfx1151 (``ROCM_IMAGE_HOSTED_INT8_ARCHS``) and gfx1201 (``H3_IMAGE_RDNA_EXTRA_ARCHS``), bf16 only, resident and streamed
+placements. gfx1200 (RX 9060 XT, 31 GB of RAM) gained under 15% and gfx1100 is not measured: both keep torchao / bf16.
+Kill switches: ``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_H3_IMAGE_RDNA_GFX1201=0`` (gfx1151 only),
+``UNSLOTH_H3_IMAGE_RDNA_STREAM=0`` (resident placements only), ``UNSLOTH_NATIVE_INT8_ACT=0``,
+``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``, ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``.
+Torch-free at import."""
 
 from __future__ import annotations
 
@@ -24,10 +27,15 @@ from typing import Any, Optional
 
 H3_IMAGE_RDNA_ENV = "UNSLOTH_H3_IMAGE_RDNA_W8A8"
 H3_IMAGE_RDNA_AUTO_ENV = "UNSLOTH_H3_IMAGE_RDNA_AUTO"
+H3_IMAGE_RDNA_GFX1201_ENV = "UNSLOTH_H3_IMAGE_RDNA_GFX1201"
+H3_IMAGE_RDNA_STREAM_ENV = "UNSLOTH_H3_IMAGE_RDNA_STREAM"
+# gfx1201 (R9700 32 GB) has its own measured W8A8 tiles (diffusion_native_w8a8_rdna._ARCH_CFG). Off this route its int8
+# DiT runs torchao's per-Linear torch._int_mm (2.93 s/step at 2048x2048 vs 1.40).
+H3_IMAGE_RDNA_EXTRA_ARCHS = frozenset({"gfx1201"})
 
-RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151)"
+RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151 and gfx1201)"
 RDNA_H3_IMAGE_AUTO_REASON = (
-    "auto: int8 W8A8 on the RDNA Triton kernels (faster than the bf16 DiT on gfx1151)"
+    "auto: int8 W8A8 on the RDNA Triton kernels (faster than the bf16 DiT on gfx1151 and gfx1201)"
 )
 # Auto takes the route by default: on gfx1151 at 2048x2048 the bf16 DiT runs 8.3 s/step vs 6.6 on this route.
 # Its LPIPS vs bf16 matches the NVIDIA int8 Auto. UNSLOTH_H3_IMAGE_RDNA_AUTO=0 opts out.
@@ -51,6 +59,20 @@ def rdna_h3_image_auto_enabled() -> bool:
     if raw in _ON:
         return True
     return RDNA_H3_IMAGE_AUTO_MEASURED
+
+
+def rdna_h3_image_stream_enabled() -> bool:
+    """Whether a streamed or sequential placement may take the route (its Linears' buffers move with each block)."""
+    return (os.environ.get(H3_IMAGE_RDNA_STREAM_ENV) or "").strip().lower() not in _OFF
+
+
+def h3_image_rdna_archs() -> frozenset:
+    """The gfx archs whose cards may read the hosted H3-Image DiT on the RDNA kernels."""
+    from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
+
+    if (os.environ.get(H3_IMAGE_RDNA_GFX1201_ENV) or "").strip().lower() in _OFF:
+        return ROCM_IMAGE_HOSTED_INT8_ARCHS
+    return ROCM_IMAGE_HOSTED_INT8_ARCHS | H3_IMAGE_RDNA_EXTRA_ARCHS
 
 
 def _switched_off() -> bool:
@@ -92,17 +114,21 @@ def rdna_h3_image_w8a8_reason(
             return None
     except Exception:  # noqa: BLE001 - unanswerable keeps the torchao / bf16 answer
         return None
-    return RDNA_H3_IMAGE_W8A8_REASON if rdna_card_ready(device, dtype, probe = probe) else None
+    if not rdna_card_ready(device, dtype, probe = probe, archs = h3_image_rdna_archs()):
+        return None
+    return RDNA_H3_IMAGE_W8A8_REASON
 
 
 def rdna_card_ready(
     device: Any,
     dtype: Any = None,
     probe: bool = True,
+    archs: Optional[frozenset] = None,
 ) -> bool:
-    """Whether ``device`` can run a hosted INT8-ConvRot DiT on the RDNA Triton kernels: a ROCm card of a measured arch,
-    bf16 compute, and the kernels' own parity probe passed on that card (``probe=False`` skips the probe, the only
-    gate that touches the card). Route kill switches are the caller's. Never raises."""
+    """Whether ``device`` can run a hosted INT8-ConvRot DiT on the RDNA Triton kernels: a ROCm card of a measured arch
+    (``archs``, default ``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16 compute, and the kernels' own parity probe passed on that
+    card (``probe=False`` skips the probe, the only gate that touches the card). Route kill switches are the caller's.
+    Never raises."""
     try:
         import torch
 
@@ -117,7 +143,9 @@ def rdna_card_ready(
             return False
         from .diffusion_rocm_hosted_int8 import ROCM_IMAGE_HOSTED_INT8_ARCHS
 
-        if _device_gfx_arch(torch, dev.index) not in ROCM_IMAGE_HOSTED_INT8_ARCHS:
+        if _device_gfx_arch(torch, dev.index) not in (
+            ROCM_IMAGE_HOSTED_INT8_ARCHS if archs is None else archs
+        ):
             return False
         from . import diffusion_native_w8a8_rdna as rdna
 
@@ -187,6 +215,7 @@ def _resolve_hosted_path(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    cancel_event: Optional[Any] = None,
     logger: Any,
 ) -> Optional[str]:
     from .diffusion_families import detect_family, family_prequant_filename, family_prequant_repo
@@ -218,6 +247,7 @@ def _resolve_hosted_path(
             local_files_only = local_files_only,
             scheme = "int8",
             logger = logger,
+            **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
     if path is None or not str(path).lower().endswith("-convrot.safetensors"):
         return None
@@ -231,10 +261,13 @@ def load_h3_image_rdna_transformer(
     hf_token: Optional[str],
     cache_dir: Optional[str],
     local_files_only: bool,
+    keep_on_device: bool = True,
+    cancel_event: Optional[Any] = None,
     logger: Any = None,
 ) -> Optional[Any]:
-    """The MiniMax-H3-Image DiT from the hosted INT8-ConvRot file, its block Linears native W8A8 on ``device``, or None
-    (the caller keeps its torchao / dense load). Raises only an allocation failure."""
+    """The MiniMax-H3-Image DiT from the hosted INT8-ConvRot file, its block Linears native W8A8 probed for ``device``
+    (placed on ``device`` when ``keep_on_device`` is True, else left on CPU for ``PLACE_STREAM`` / ``PLACE_SEQUENTIAL``),
+    or None (the caller keeps its torchao / dense load). Raises only an allocation failure."""
     try:
         from accelerate import init_empty_weights
 
@@ -254,6 +287,7 @@ def load_h3_image_rdna_transformer(
             hf_token = hf_token,
             cache_dir = cache_dir,
             local_files_only = local_files_only,
+            cancel_event = cancel_event,
             logger = logger,
         )
         if path is None:
@@ -282,6 +316,8 @@ def load_h3_image_rdna_transformer(
             dense_prefixes = () if keep_conditioning_quant else CONDITIONING_PREFIXES,
             log = lambda level, message: _log(logger, level, message),
             logger = logger,
+            share_upload = True,
+            keep_on_device = keep_on_device,
         )
         if built is None:
             return None
@@ -294,8 +330,14 @@ def load_h3_image_rdna_transformer(
         )
         return model
     except Exception as exc:  # noqa: BLE001 - an unusable file keeps the caller's load
+        if (cancel_event is not None and cancel_event.is_set()) or (
+            isinstance(exc, RuntimeError) and str(exc) == "Cancelled"
+        ):
+            raise
+        from .diffusion_batched import raise_if_host_memory_error
         from .diffusion_native_hosted import raise_if_allocation_failure
 
+        raise_if_host_memory_error(exc, "MiniMax-H3-Image", "denoiser")
         raise_if_allocation_failure(exc)
         _log(
             logger,
@@ -315,12 +357,16 @@ def read_hosted_rdna_linears(
     dense_prefixes: tuple = (),
     log: Any,
     logger: Any = None,
+    share_upload: bool = False,
+    keep_on_device: bool = True,
 ) -> Optional[tuple]:
     """Fill the empty (meta) ``model`` from the hosted INT8-ConvRot safetensors at ``path`` with plain ``safetensors``:
     each quantised Linear becomes a native W8A8 Linear over the stored codes and float32 row scales (no copy, nothing
     quantised at load), except those under ``dense_prefixes``, dequantised to bf16 (a rotated one keeps rotating its
-    input, so the product is unchanged). The model is moved to ``device``. Returns ``(model, native, quantised)``, or
-    None with the reason passed to ``log(level, message)``. Shared by MiniMax-H3-Image and MiniMax-H3 video."""
+    input, so the product is unchanged). Moved to ``device`` when ``keep_on_device`` is True, else kept on CPU with its
+    native Linears probed for ``device`` so the DiT streamers move its buffers per block. Returns ``(model, native,
+    quantised)``, or None with the reason passed to ``log(level, message)``. Shared by MiniMax-H3-Image and MiniMax-H3
+    video."""
     import torch
     from safetensors.torch import load_file
 
@@ -411,8 +457,12 @@ def read_hosted_rdna_linears(
     if any(t.device.type == "meta" for t in (*model.parameters(), *model.buffers())):
         log("warning", "hosted INT8-ConvRot DiT left meta tensors; not used")
         return None
-    with fast_upload([model], dev, logger = logger):
-        model = model.to(dev)
+    if share_upload and dev.type != "cpu":
+        from .diffusion_minimax_h3_image import _share_h3_image_mapped_weights
+        _share_h3_image_mapped_weights([model], logger, label = "diffusion.h3_image_dit")
+    if keep_on_device:
+        with fast_upload([model], dev, logger = logger):
+            model = model.to(dev)
     model.eval()
     try:
         model._unsloth_runtime_quant = "int8"

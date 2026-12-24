@@ -37,8 +37,9 @@ import json
 import os
 import shutil
 import re
-from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
+from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line, _ollama_turn_format
 from .tokenizers_v1 import enable_tokenizers_v1
+from .tokenizers_compat import has_rust_backend
 try:
     from unsloth_zoo.dataset_utils import (
         train_on_responses_only as _zoo_train_on_responses_only,
@@ -2603,6 +2604,60 @@ yi_chat_template_eos_token = "<|endoftext|>"
 CHAT_TEMPLATES["yi-chat"] = (yi_chat_template, yi_chat_template_eos_token, False, yi_chat_ollama)
 DEFAULT_SYSTEM_MESSAGE["yi-chat"] = None
 
+# Same format as the hermes-3 Ollama template, so a fine-tune is trained in the format its Modelfile serves.
+hermes3_template = \
+"""{%- if tools %}
+    {{- '<|im_start|>system\nYou are a function calling AI model. You are provided with function signatures within <tools></tools> XML tags. You may call one or more functions to assist with the user query. Don\\'t make assumptions about what values to plug into functions. Here are the available tools: <tools>' }}
+    {%- for tool in tools %}
+        {%- set fn = tool.function if tool.function is defined else tool %}
+        {{- '\n{"type": "function", "function": ' }}
+        {{- fn | tojson }}
+        {{- '}' }}
+    {%- endfor %}
+    {{- '  </tools> Use the following pydantic model json schema for each tool call you will make: {"properties": {"arguments": {"title": "Arguments", "type": "object"}, "name": {"title": "Name", "type": "string"}}, "required": ["arguments", "name"], "title": "FunctionCall", "type": "object"} For each function call return a json object with function name and arguments within <tool_call></tool_call> XML tags as follows:\n<tool_call>\n{"arguments": <args-dict>, "name": <function-name>}\n</tool_call><|im_end|>\n' }}
+{%- endif %}
+{%- for message in messages %}
+    {%- if message['role'] == 'assistant' %}
+        {{- '<|im_start|>assistant\n' }}
+        {%- if message['content'] %}
+            {{- message['content'] }}
+        {%- endif %}
+        {%- if message['tool_calls'] %}
+            {%- if message['content'] %}
+                {{- '\n' }}
+            {%- endif %}
+            {%- for tool_call in message['tool_calls'] %}
+                {%- set call = tool_call.function if tool_call.function is defined else tool_call %}
+                {%- if not loop.first %}
+                    {{- '\n' }}
+                {%- endif %}
+                {{- '<tool_call>\n{"name": "' + call.name + '", "arguments": ' }}
+                {%- if call.arguments is string %}
+                    {{- call.arguments }}
+                {%- else %}
+                    {{- call.arguments | tojson }}
+                {%- endif %}
+                {{- '}\n</tool_call>' }}
+            {%- endfor %}
+        {%- endif %}
+        {{- '<|im_end|>\n' }}
+    {%- elif message['role'] == 'tool' %}
+        {{- '<|im_start|>user\n<tool_response>\n' + message['content'] + '\n</tool_response><|im_end|>\n' }}
+    {%- else %}
+        {{- '<|im_start|>' + message['role'] + '\n' + message['content'] + '<|im_end|>\n' }}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<|im_start|>assistant\n' }}
+{%- endif %}"""
+
+hermes3_ollama = _ollama_template("hermes-3")
+
+hermes3_template_eos_token = "<|im_end|>"
+CHAT_TEMPLATES["hermes-3"] = (hermes3_template, hermes3_template_eos_token, True, hermes3_ollama)
+DEFAULT_SYSTEM_MESSAGE["hermes-3"] = None
+
+
 def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
     """Text between a template-emitted BOS and `text` that reproduces the tokenizer's own automatic BOS
     encode: "" for most, " " for Metaspace prepend_scheme "first" (Mistral v0.3 encodes `<s> ▁<`, but
@@ -2629,6 +2684,25 @@ def _auto_bos_gap(tokenizer, text = "<|im_start|>user\nA<|im_end|>\n"):
 
 # Caller text is spliced into Jinja '...' / "..." literals: a bare quote closes the literal, a
 # backslash reads as an escape, and \r becomes \n before unescaping.
+def _choose_ollama_modelfile(tokenizer, mapped):
+    """The base model's `mapped` Modelfile, unless the tokenizer's stock chat template has other turns."""
+    # Tail match: get_chat_template prepends text and fills in the system message, and a reloaded
+    # tokenizer has only its chat_template.
+    stock = [
+        modelfile
+        for template, _, _, modelfile in CHAT_TEMPLATES.values()
+        if modelfile and tokenizer.chat_template.endswith(template.rpartition("{system_message}")[2])
+    ]
+    if not stock:
+        return mapped
+    picked = getattr(tokenizer, "_ollama_modelfile", None)
+    picked = picked if picked in stock else stock[0]
+    # Same turns: the mapped one is richer (tools, FIM, vision).
+    if mapped and _ollama_turn_format(mapped) == _ollama_turn_format(picked):
+        return mapped
+    return picked
+
+
 def _escape_jinja_literal(text):
     return text.replace("\\", "\\\\").replace("'", "\\'").replace('"', '\\"').replace("\r", "\\r")
 
@@ -2709,7 +2783,7 @@ def get_chat_template(
 
 
     # We first check if the tokenizer is a fast one. If not, we cannot convert this!
-    is_fast_tokenizer = getattr(tokenizer, "is_fast", False)
+    is_fast_tokenizer = has_rust_backend(tokenizer)
     old_padding_side = tokenizer.padding_side
 
     same_padding_token = False
@@ -2794,7 +2868,10 @@ def get_chat_template(
             pass
 
             if skipped != len(token_mapping):
-                new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+                # tokenizers' own from_str: transformers may wrap _tokenizer in an object without one.
+                from tokenizers import Tokenizer as RustTokenizer
+
+                new_tokenizer = RustTokenizer.from_str(string_vocab)
 
                 # Careful on pad_token
                 old_pad_token = tokenizer.pad_token
@@ -2847,7 +2924,9 @@ def get_chat_template(
                 string_vocab = string_vocab.replace(old_eos_token, stop_word)
                 sentencepiece_mapping = { old_eos_token : stop_word, }
             pass
-            new_tokenizer = tokenizer._tokenizer.from_str(string_vocab)
+            from tokenizers import Tokenizer as RustTokenizer
+
+            new_tokenizer = RustTokenizer.from_str(string_vocab)
 
             # Careful on pad_token
             if old_pad_token == old_eos_token:
@@ -2991,9 +3070,9 @@ def remove_special_tokens(tokenizer, prompt):
     return prompt
 
 
-# The prompt is rendered with str.format, so `{{` / `}}` are literal braces, not columns.
+# Prompts go through str.format, so `{{` / `}}` are literal braces, not columns.
 _ESCAPED_BRACES_RE = re.compile(r"\{\{|\}\}")
-_COLUMN_RE = re.compile(r"\{(.+?)\}")
+_COLUMN_RE = re.compile(r"\{([^!:.\[}\n]+?)(?:[!:.\[][^}\n]*)?\}")
 
 
 def _column_names_in(text):
@@ -3196,7 +3275,7 @@ def to_sharegpt(
 
 
 def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
-    # Non-special HTML tags (Gemma's `<b>`, `<table>`) are answer text, never turn delimiters.
+    # Non-special added tokens stop only if markup-shaped (`<think>`, `[INST]`); LFM2's `python`, Gemma's `<b>` are answer text.
     html_tags = {
         "a", "abbr", "article", "b", "blockquote", "body", "br", "button", "caption", "cite",
         "code", "dd", "del", "div", "dl", "dt", "em", "figcaption", "figure", "footer", "form",
@@ -3205,11 +3284,13 @@ def get_ollama_eos_tokens(tokenizer, extra_eos_tokens = []):
         "q", "script", "section", "small", "span", "strong", "style", "sub", "sup", "table",
         "tbody", "td", "tfoot", "th", "thead", "title", "tr", "u", "ul",
     }
-    added_tokens_decoder = [
-        str(x) for x in tokenizer.added_tokens_decoder.values()
-        if getattr(x, "special", True)
-        or not (str(x).startswith("<") and str(x).endswith(">") and str(x)[1:-1].lstrip("/") in html_tags)
-    ]
+    def is_turn_delimiter(token):
+        text = str(token)
+        if getattr(token, "special", True): return True
+        if text.startswith("[") and text.endswith("]"): return True
+        return text.startswith("<") and text.endswith(">") and text[1:-1].lstrip("/") not in html_tags
+
+    added_tokens_decoder = [str(x) for x in tokenizer.added_tokens_decoder.values() if is_turn_delimiter(x)]
 
     # Longest first, never through a set: the collapse below rewrites joined_text as it goes,
     # so a family member must be seen before any shorter token sharing its prefix (`<unused0>`

@@ -1384,7 +1384,7 @@ def test_begin_load_and_the_gated_route_pass_local_files_only_to_the_preflight()
     gated = inspect.getsource(R.load_diffusion_model_gated)
     calls = gated.split("backend.assert_precision_available,")[1:]
     assert calls and all(
-        "local_files_only = not user_initiated" in c.split("\n            )", 1)[0] for c in calls
+        "local_files_only = not allow_network" in c.split("\n            )", 1)[0] for c in calls
     )
 
 

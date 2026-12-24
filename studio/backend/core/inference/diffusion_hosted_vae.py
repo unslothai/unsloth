@@ -5,20 +5,44 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 from typing import Any, Optional
 
 from hub.utils.hf_tokens import normalize_token
 
 HOSTED_VAE_ENV = "UNSLOTH_DIFFUSION_HOSTED_VAE"
+HOSTED_VAE_SNAPSHOT_ENV = "UNSLOTH_QWEN_CACHED_VAE_SNAPSHOT"
 HOSTED_VAE_COMPONENT = "vae"
 
 _QWEN21_VAE_BYTES = 675_508_656
 _QWEN21_VAE_LAYOUT = "bf9e57b6204af36147d13d124b10a5e7960a79dfc43cc957efade181b45981ae"
+_CACHED_HOSTED_VAE: ContextVar[Optional[dict[tuple[str, str], str]]] = ContextVar(
+    "unsloth_cached_hosted_vae", default = None
+)
 
 
 def hosted_vae_enabled() -> bool:
     return (os.environ.get(HOSTED_VAE_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def hosted_vae_snapshot_pin_enabled() -> bool:
+    return (os.environ.get(HOSTED_VAE_SNAPSHOT_ENV) or "1").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+@contextmanager
+def cached_hosted_vae_scope():
+    token = _CACHED_HOSTED_VAE.set({})
+    try:
+        yield
+    finally:
+        _CACHED_HOSTED_VAE.reset(token)
 
 
 def _is_bf16(dtype: Any) -> bool:
@@ -53,22 +77,45 @@ def hosted_vae_wanted(
     return hosted_vae_source(fam, base)
 
 
-def _cached_gguf_vae(repo_id: str, filename: str, cache_dir: Optional[str]) -> Optional[str]:
-    from huggingface_hub import try_to_load_from_cache
-
+def _valid_qwen21_vae(path: Any) -> Optional[str]:
     from .diffusion_dense_twins import tensor_digest
+    if (
+        isinstance(path, str)
+        and os.path.isfile(path)
+        and os.path.getsize(path) == _QWEN21_VAE_BYTES
+        and tensor_digest([path]) == _QWEN21_VAE_LAYOUT
+    ):
+        return path
+    return None
+
+
+def _cached_gguf_vae(repo_id: str, filename: str, cache_dir: Optional[str]) -> Optional[str]:
+    from .diffusion_compat import _cached_hub_snapshot_file, _snapshot_revision
     from .diffusion_te_prequant import te_prequant_mirror_path
 
+    staged = _CACHED_HOSTED_VAE.get()
+    key = (repo_id, filename)
+    if staged is not None and key in staged:
+        # A removed, truncated or altered pinned snapshot entry fails closed rather than following a new ref.
+        try:
+            return _valid_qwen21_vae(staged[key])
+        except Exception:  # noqa: BLE001
+            return None
+
     mirror = te_prequant_mirror_path(repo_id, filename)
+    allow_older = hosted_vae_snapshot_pin_enabled()
     for root in dict.fromkeys((cache_dir, None)):
         try:
-            path = mirror or try_to_load_from_cache(repo_id, filename, cache_dir = root)
-            if (
-                isinstance(path, str)
-                and os.path.getsize(path) == _QWEN21_VAE_BYTES
-                and tensor_digest([path]) == _QWEN21_VAE_LAYOUT
-            ):
-                return path
+            hit = _valid_qwen21_vae(
+                mirror
+                or _cached_hub_snapshot_file(
+                    repo_id, filename, root, allow_older_snapshots = allow_older
+                )
+            )
+            if hit is not None:
+                if staged is not None and allow_older and _snapshot_revision(hit):
+                    staged[key] = hit
+                return hit
         except Exception:  # noqa: BLE001 -- unreadable or malformed cache entry: keep the base VAE
             continue
     return None
@@ -207,6 +254,15 @@ def hosted_vae_pipe_kwargs(
 
         # The plan leaves a mirrored file out of staging, so read it in place.
         path = path or te_prequant_mirror_path(repo_id, filename)
+        if path is None and local_files_only and hosted_vae_snapshot_pin_enabled():
+            from .diffusion_compat import _cached_hub_snapshot_file
+            for root in dict.fromkeys((cache_dir, None)):
+                candidate = _valid_qwen21_vae(
+                    _cached_hub_snapshot_file(repo_id, filename, root, allow_older_snapshots = True)
+                )
+                if candidate is not None:
+                    path = candidate
+                    break
         if path is None and local_files_only and cache_dir is not None:
             # Like the base prefetch, keep an offline pipeline usable after a cache-folder change.
             from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
@@ -219,11 +275,18 @@ def hosted_vae_pipe_kwargs(
                 local_files_only = True,
             )
         elif path is None:
-            from huggingface_hub import hf_hub_download
+            from huggingface_hub import hf_hub_download, try_to_load_from_cache
+
+            resolved_cache_dir = cache_dir
+            if cache_dir is not None and not isinstance(
+                try_to_load_from_cache(repo_id, filename, cache_dir = cache_dir), str
+            ):
+                if isinstance(try_to_load_from_cache(repo_id, filename, cache_dir = None), str):
+                    resolved_cache_dir = None
             path = hf_hub_download(
                 repo_id,
                 filename,
-                cache_dir = cache_dir,
+                cache_dir = resolved_cache_dir,
                 token = normalize_token(hf_token),
                 local_files_only = local_files_only,
             )

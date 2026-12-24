@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import hashlib
 import os
@@ -38,7 +39,12 @@ from .engine_install import (
     support_reason,
 )
 from .engine_specs import SERVER_ENGINES, STACK_ENGINES, Launch, model_format
-from .chat_template_helpers import INLINE_THOUGHT_PAIRS, compile_runtime_chat_template
+from .chat_template_helpers import (
+    INLINE_THOUGHT_PAIRS,
+    THOUGHT_PROBE_TOOL,
+    compile_runtime_chat_template,
+    drops_thinking_after_tool_result,
+)
 from .managed_engine_log import ManagedEngineLog
 from .engine_adapters import (
     ADAPTERS,
@@ -122,6 +128,63 @@ def _mig_cards() -> set[int] | None:
         return None
 
 
+def _windows_amd_adapter_names() -> list[str] | None:
+    if sys.platform != "win32":
+        return None
+    script = (
+        "$ErrorActionPreference='Stop';"
+        "(Get-CimInstance Win32_VideoController"
+        " | Where-Object { $_.PNPDeviceID -match 'VEN_1002&DEV_' }"
+        ' | Select-Object -ExpandProperty Name) -join "`n"'
+    )
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 10,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    return [line.strip() for line in done.stdout.splitlines() if line.strip()]
+
+
+def _windows_rows_matching_hip() -> dict[int, bool] | None:
+    """{GPU id: is discrete} where Windows and HIP name the same card; None unless only some do."""
+    names = _windows_amd_adapter_names()
+    if not names or len(names) < 2:
+        return None
+    from utils.hardware import hardware
+
+    def key(name):
+        return hardware._normalize_adapter_name(str(name or "")).replace(" ", "")
+
+    try:
+        devices = hardware.get_backend_visible_gpu_info().get("devices") or []
+        usable = {
+            int(device["index"])
+            for device in devices
+            if not 0 <= int(device["index"]) < len(names)
+            or key(names[int(device["index"])]) == key(device.get("name"))
+        }
+    except Exception:
+        return None
+    discrete = {
+        int(d["index"])
+        for d in devices
+        if not d.get("unified_memory") and not d.get("shared_memory")
+    }
+    # Only integrated ids left (or none): steering there turns a discrete default into a failing load.
+    if not usable & discrete or len(usable) == len(devices):
+        return None
+    return {gpu_id: gpu_id in discrete for gpu_id in usable}
+
+
 def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
     """Studio's GPU ids as the card numbers an engine that masks itself puts in its own mask."""
     from utils.hardware import hardware
@@ -172,6 +235,20 @@ def validate_load(engine: str, request) -> list[int]:
             gpu_ids = gpu_ids[:1]
     if not gpu_ids:
         raise ValueError("Unsloth has no GPU it can assign to this engine.")
+    server = SERVER_ENGINES.get(engine)
+    if server is not None and server.sets_device_mask and profile(engine)["platform"] == "rocm":
+        # Before the support checks below, so they read the card the engine will run on.
+        usable = _windows_rows_matching_hip()
+        if usable and not request.gpu_ids:
+            picks = [i for i in resolve_requested_gpu_ids(None) if i in usable]
+            gpu_ids = sorted(picks, key = lambda i: not usable[i])[:1] or gpu_ids
+        elif usable and not usable.keys() >= set(gpu_ids):
+            refused = next(gpu_id for gpu_id in gpu_ids if gpu_id not in usable)
+            raise ValueError(
+                f"{server.name} cannot run on GPU {refused} on this PC: Windows lists the AMD "
+                f"GPUs in a different order than ROCm, and {server.name} would start on "
+                f"another one. Select GPU {', '.join(str(i) for i in sorted(usable))}."
+            )
     from . import wsl_host
 
     if len(gpu_ids) > 1 and wsl_host.active() and profile(engine)["platform"] == "rocm":
@@ -200,7 +277,6 @@ def validate_load(engine: str, request) -> list[int]:
         reason = support_reason(engine, checked)
         if reason:
             raise ValueError(f"GPU {gpu_id}: {reason}")
-    server = SERVER_ENGINES.get(engine)
     if server is not None and server.sets_device_mask:
         # Refused here, before the resident model is unloaded.
         _card_numbers(server.name, profile(engine)["platform"], gpu_ids)
@@ -450,7 +526,8 @@ def validate_model(
             "Select one GPU, use Replicas, or load an unquantized checkpoint with 4-bit precision."
         )
     template = _model_chat_template(config, hf_token)
-    reasoning_parser = reasoning_parser_for_template(template, engine)
+    identifier = getattr(config, "identifier", None) or str(config.path)
+    reasoning_parser = reasoning_parser_for_template(template, engine, identifier)
     options = {
         "tool_parser": tool_parser_for_template(template, engine),
         "precision": precision,
@@ -485,9 +562,9 @@ def validate_model(
         options["reasoning_flags"] = detect_reasoning_flags(
             template,
             # The detector reads DeepSeek's `thinking` toggle off the id; a renamed local directory loses it.
-            f"deepseek {config.identifier}"
+            f"deepseek {identifier}"
             if reasoning_parser in ("deepseek_v3", "deepseek-v3")
-            else config.identifier,
+            else identifier,
             log_source = "managed engine",
         )
     if (precision == "fp8" or kv_cache_dtype == "fp8") and profile(engine)["platform"] == "cuda":
@@ -811,6 +888,28 @@ def _rendered_thought_closers(
             close for open_tag, close in INLINE_THOUGHT_PAIRS if prompt.endswith(open_tag)
         )
     )
+
+
+@functools.lru_cache(maxsize = 16)
+def template_drops_thinking_after_tool_result(template: str) -> bool:
+    def render(messages, thinking, add_generation_prompt):
+        for call in (call for message in messages for call in message.get("tool_calls", ())):
+            # Templates read an object, which llama.cpp parses the string into.
+            call["function"]["arguments"] = json.loads(call["function"]["arguments"])
+        try:
+            return compile_runtime_chat_template(template).render(
+                messages = messages,
+                tools = [THOUGHT_PROBE_TOOL],
+                add_generation_prompt = add_generation_prompt,
+                bos_token = "",
+                eos_token = "",
+                enable_thinking = thinking,
+                thinking = thinking,
+            )
+        except Exception:
+            return None
+
+    return drops_thinking_after_tool_result(render)
 
 
 def chat_template_kwargs_for_probe(body: dict) -> dict:
@@ -1705,6 +1804,10 @@ class ManagedEngine:
             self.continue_final_message(body)
         return self._tokenize(body), self.model
 
+    @property
+    def prompt_progress(self) -> bool:
+        return self.server is not None and self.server.prompt_progress
+
     def generate(
         self,
         *,
@@ -1712,6 +1815,7 @@ class ManagedEngine:
         system_prompt = "",
         cancel_event = None,
         stats_holder = None,
+        perf_callback = None,
         **params,
     ):
         if params.get("tools") or params.get("use_adapter") is not None:
@@ -1781,6 +1885,8 @@ class ManagedEngine:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if perf_callback is not None and self.prompt_progress:
+            payload["return_progress"] = True
         if system_prompt:
             payload["messages"] = [{"role": "system", "content": system_prompt}, *messages]
         for key in (
@@ -1818,6 +1924,7 @@ class ManagedEngine:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
         from .external_provider import StudioTimingClock
+        from .llama_cpp import _report_live_llama_timings
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
@@ -1826,6 +1933,8 @@ class ManagedEngine:
         clock = StudioTimingClock()
         engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
+            if isinstance(event.get("prompt_progress"), dict):
+                _report_live_llama_timings(perf_callback, event)
             if stats_holder is not None:
                 if isinstance(event.get("timings"), dict):
                     engine_timed = True

@@ -17,11 +17,11 @@ Per window: elements restyled and layout objects (deterministic counts), style /
 the renderer's main thread, the longest main-thread task, and the CPU time of every browser thread
 (main, compositor, raster, GPU/viz), which is where glass (backdrop-filter, blurred shadows) costs.
 
-Two checks:
   (a) length: an area's elements restyled or layout objects at LONG turns over SHORT turns above
       LENGTH_RATIO (healthy: 1x; restyling the thread on open: ~LONG/SHORT x).
   (b) appearance: an area's CPU, or elements restyled, in a mode over the same area in the default
       appearance above MAX_RATIO (settings that exist only on glass compare with plain glass).
+  (c) ambient: idle or reply pending, endless animations must use steps() (#24446) and no mix-blend-mode.
 A failure is measured again on fresh pages before the verdict, and names the area, the mode, the
 counters and the threads; for (b) the worst one is re-run with backdrop-filter, box-shadow and
 filter switched off to name the property responsible.
@@ -90,6 +90,9 @@ CPU_LENGTH = {"stream": float(os.environ.get("LONG_THREAD_AREAS_STREAM_LENGTH_RA
 CPU_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_CPU_FLOOR_MS", "150"))
 # Ratios are taken over at least this many ms of the base's CPU: a 20 ms click is not a fair yardstick.
 CPU_BASE_FLOOR_MS = float(os.environ.get("LONG_THREAD_AREAS_CPU_BASE_FLOOR_MS", "50"))
+# Idle reads 35-123 ms in the default look on one runner (load settling), so its ratios start at 100 ms;
+# an endless CSS animation there fails the ambient check whatever it costs.
+AREA_BASE_FLOOR_MS = {"idle": float(os.environ.get("LONG_THREAD_AREAS_IDLE_BASE_FLOOR_MS", "100"))}
 RECHECKS = int(os.environ.get("LONG_THREAD_AREAS_RECHECKS", "2"))
 # At most this many mode pages are measured again (each loads only its failing areas).
 RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
@@ -103,6 +106,10 @@ RECHECK_PAGES = int(os.environ.get("LONG_THREAD_AREAS_RECHECK_PAGES", "10"))
 _GLASS_MODES = ("frosted", "blurred", "liquid", GLASS)
 KNOWN_DEFAULT = ",".join(f"{m}:api_monitor=2.5" for m in _GLASS_MODES)
 KNOWN = os.environ.get("LONG_THREAD_AREAS_KNOWN", KNOWN_DEFAULT)
+
+# Without this wait, a recheck's fresh-page warm-up is billed to the failing area.
+QUIET_SAMPLE_MS, QUIET_SAMPLES, QUIET_SCRIPT_MS = 250, 6, 40.0
+QUIET_LIMIT_MS = 20_000
 
 # After an open or close is visible: room for its animation, so its frames are in the window.
 SETTLE_MS = 60
@@ -139,6 +146,10 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
                 {"name": f"{GLASS}+lens-{lens}", "base": GLASS, "set": {**on_glass, "lens": lens}}
             )
     out.append({"name": f"{GLASS}+menus-off", "base": GLASS, "set": {**on_glass, "menus": False}})
+    # The Desktop pins its glass to a full-window title-bar frame (#24446).
+    out.append(
+        {"name": f"{GLASS}+desktop-frame", "base": GLASS, "set": {**on_glass, "frame": True}}
+    )
     out.append({"name": "solid+dark", "base": "default", "set": {**DEFAULT, "theme": "dark"}})
     out.append({"name": f"{GLASS}+dark", "base": GLASS, "set": {**on_glass, "theme": "dark"}})
     # Costliest value of every other appearance setting (_appearance_coverage.py keeps this complete).
@@ -175,6 +186,16 @@ def modes(materials: list[str], lens_modes: list[str]) -> list[dict]:
             "expect": [f"data-palette={cov.PALETTE_MEASURED}"],
         }
     )
+    for palette in cov.PALETTE_EFFECTS:
+        out.append(
+            {
+                "name": cov.palette_mode(palette),
+                "base": "default",
+                # Holiday palettes only stay on (and dress the app) in season (holiday/season.ts).
+                "set": {**DEFAULT, "palette": palette, "season": "christmas"},
+                "expect": [f"data-palette={palette}"],
+            }
+        )
     out.append(
         {
             "name": f"{GLASS}+strength-max",
@@ -203,7 +224,6 @@ def known_limits(text: str) -> dict[tuple[str, str], float]:
 # --- areas ---------------------------------------------------------------------------------------
 # name: {open, ready, close, gone, setup, teardown, covers}
 #   actions: ("key", chord) | ("click", css) | ("rclick", css) | ("hover", css) | ("js", expr) | ("type", text)
-#            | ("compose", text) the composer holds text (inserted at once)
 #            | ("scroll", where) | ("tabs", None) | None ; chords use Mod for Meta on macOS, Control elsewhere
 #   ready / gone: ("overlay",) a new visible dialog/menu/listbox | ("overlay_gone",) | ("sel", css) | ("gone", css)
 #                 | ("settle",) wait only | ("streamed", text) a streamed reply ended with text
@@ -264,6 +284,27 @@ def stream_frames() -> list[dict]:
 
 
 STREAM_TIMEOUT_MS = 30_000
+AMBIENT_MS = int(os.environ.get("LONG_THREAD_AREAS_AMBIENT_MS", "2000"))
+WAIT_PROMPT = "Take your time before answering."
+PENDING = """() => !!document.querySelector('.aui-composer-cancel') && window.__gatePending > 0"""
+AMBIENT_ALLOWED: dict[str, str] = {
+    # Stepping it would visibly change the sweep.
+    "generating-glint": "the Working... shimmer, only when the user turns motion on",
+}
+AMBIENT_AUDIT = """() => document.getAnimations().filter((a) => a.playState === 'running').flatMap((a) => {
+  const fx = a.effect, el = fx && fx.target;
+  if (!fx || fx.getComputedTiming().iterations !== Infinity || !(el instanceof Element)) return [];
+  const cs = getComputedStyle(el, fx.pseudoElement || null);
+  const names = cs.animationName.split(','), fns = cs.animationTimingFunction.split(/,(?![^(]*\\))/);
+  const i = Math.max(0, names.map((n) => n.trim()).indexOf(a.animationName || ''));
+  const fn = (a.animationName ? fns[i % fns.length] : fx.getTiming().easing).trim();
+  let blend = cs.mixBlendMode;
+  for (let e = fx.pseudoElement ? el : el.parentElement; e && blend === 'normal'; e = e.parentElement)
+    blend = getComputedStyle(e).mixBlendMode;
+  if (fn.startsWith('steps(') && blend === 'normal') return [];
+  const where = el.tagName.toLowerCase() + (el.classList.length ? '.' + [...el.classList].slice(0, 3).join('.') : '');
+  return [{ name: a.animationName || a.id || 'script', easing: fn, blend, where }];
+})"""
 # Polled inside the measured window: no DOM walk until the shim has sent its last frame.
 STREAMED = """(end) => {
   if (!window.__gateStreamDone) return false;
@@ -280,12 +321,25 @@ THREAD_LOADED = """(n) => {
   return !!last && Number(last.getAttribute('aria-setsize')) >= n;
 }"""
 
-STREAM_SHIM = """(([frames, ms]) => {
+STREAM_SHIM = (
+    """(([frames, ms]) => {
   const realFetch = window.fetch.bind(window);
   window.__gateStreams = 0;
   window.fetch = (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (!/\\/v1\\/chat\\/completions(\\?|$)/.test(url)) return realFetch(input, init);
+    if (init && typeof init.body === 'string' && init.body.includes(__WAIT__)) {
+      window.__gatePending = (window.__gatePending || 0) + 1;
+      const body = new ReadableStream({
+        start(ctrl) {
+          init.signal?.addEventListener('abort', () => {
+            window.__gatePending--;
+            ctrl.error(new DOMException('aborted', 'AbortError'));
+          });
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+    }
     window.__gateStreams++;
     window.__gateStreamDone = false;
     const enc = new TextEncoder();
@@ -303,9 +357,35 @@ STREAM_SHIM = """(([frames, ms]) => {
     return Promise.resolve(new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
   };
 })"""
+).replace("__WAIT__", json.dumps(WAIT_PROMPT))
+
+DESKTOP_FRAME = """() => { const c = document.querySelector('[data-slot="sidebar-container"]'); if (!c) return false;
+  document.documentElement.style.setProperty('--studio-custom-titlebar-height', '34px');
+  c.setAttribute('data-windows-glass-frame', 'true'); return true; }"""
 
 LAST = "last|"
 CODE_COPY = "js|(() => { const a = [...document.querySelectorAll('[data-role=\"assistant\"]')].pop(); const pre = a && a.querySelector('pre'); let n = pre; while (n && n !== a && !n.querySelector('button')) n = n.parentElement; return n && n !== a ? n.querySelector('button') : null; })()"
+PANE = '[aria-label="Browser tabs"]'
+# Pre-#24570 builds say "New tab"; long_thread_ab.py still compares against them.
+PANE_OPEN = 'button[aria-label="Open side panel"], button[aria-label="New tab"]'
+PANE_CLOSE = 'button[aria-label="Close side panel"], button[aria-label="Close browser"]'
+
+
+def pane_tab(name: str) -> dict:
+    return {
+        "setup": ("click", PANE_OPEN),
+        "open": (
+            "click",
+            f"js|[...document.querySelectorAll('section button')].find((b) => b.textContent.trim() === '{name}')",
+        ),
+        "ready": ("sel", f'{PANE} [role="tab"][title="{name}"]'),
+        "close": ("click", f'{PANE} button[aria-label="Close tab"]'),
+        "gone": ("gone", f'{PANE} [role="tab"][title="{name}"]'),
+        "teardown": ("click", PANE_CLOSE),
+        "covers": [],
+    }
+
+
 AREAS: dict[str, dict] = {
     "type": {
         "open": ("type", "abcd"),
@@ -406,13 +486,23 @@ AREAS: dict[str, dict] = {
         "gone": ("overlay_gone",),
         "covers": ["dropdown-menu-trigger:Chat options"],
     },
-    "browser_pane": {
-        "open": ("click", 'button[aria-label="New tab"]'),
-        "ready": ("sel", '[aria-label="Browser tabs"]'),
-        "close": ("click", 'button[aria-label="Close browser"]'),
-        "gone": ("gone", '[aria-label="Browser tabs"]'),
-        "covers": ["dropdown-menu-trigger:New tab"],
+    "chat_summary": {
+        "open": ("pclick", "[data-chat-summary-trigger]"),
+        "ready": ("sel", '[data-slot="activity-sidebar"]'),
+        "close": ("pclick", "[data-chat-summary-trigger]"),
+        "gone": ("gone", '[data-slot="activity-sidebar"]'),
+        "covers": ["popover-trigger:Activity"],
     },
+    "browser_pane": {
+        "open": ("click", PANE_OPEN),
+        "ready": ("sel", PANE),
+        "close": ("click", PANE_CLOSE),
+        "gone": ("gone", PANE),
+        "covers": ["dropdown-menu-trigger:Open side panel"],
+    },
+    "pane_activity": pane_tab("Steps"),
+    "pane_files": pane_tab("Files"),
+    "pane_side_chat": pane_tab("Side chat"),
     "account_menu": {
         "open": ("click", 'button[aria-label="Unsloth account menu"]'),
         "ready": ("overlay",),
@@ -531,6 +621,15 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", '[data-slot="hover-card-content"]'),
         "covers": ["hover-card-trigger:*"],
     },
+    "idle": {
+        # What the previous area left running drains first, or it is billed to doing nothing.
+        "setup": ("rest", 1500),
+        "open": None,
+        "ready": ("hold", AMBIENT_MS),
+        "close": None,
+        "gone": ("settle",),
+        "covers": [],
+    },
     # Last on purpose: it adds a turn to the thread.
     "stream": {
         "setup": ("compose", STREAM_PROMPT),
@@ -540,6 +639,15 @@ AREAS: dict[str, dict] = {
         "gone": ("settle",),
         "covers": [],
     },
+    # After stream: a stopped reply leaves the composer in a state the stream area cannot start from.
+    "wait": {
+        "setup": ("send", WAIT_PROMPT),
+        "open": None,
+        "ready": ("pending", AMBIENT_MS),
+        "close": ("click", ".aui-composer-cancel"),
+        "gone": ("gone", ".aui-composer-cancel"),
+        "covers": [],
+    },
 }
 
 # Unmeasured chat-page popup triggers, with why; a trigger in neither here nor covers fails.
@@ -547,9 +655,9 @@ NOT_AREAS = {
     "popover-trigger:Request failed": "the gate's API stub has no model runtime; this chip only shows a failed status call",
     "dropdown-menu-trigger:Open preset list": "inside the run settings panel, measured as run_settings",
     "dropdown-menu-trigger:Run settings for this model": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
+    "dropdown-menu-trigger:Attach files or connect apps": "inside the Activity sidebar, measured as chat_summary",
     "select-trigger:Inference engine": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
     "message-timing-trigger:Message timing": "a hover readout on the reply the stream area streamed; the seeded turns carry no timing",
-    "popover-trigger:Files in this chat": "new in #19172, so the base arm has no control to open; its inventory is built in the chat render every area already measures",
 }
 
 # Keyboard shortcuts (features/settings/lib/keyboard-shortcuts.ts): the area that measures what it
@@ -564,7 +672,14 @@ SHORTCUT_AREAS = {
     "toggleApiMonitor": "api_monitor",
     "renameChat": "rename_chat",
     "openKeyboardShortcuts": "shortcuts_dialog",
+    "openChatFiles": "chat_summary",
     "newBrowserTab": "browser_pane",
+    "reopenBrowserTab": "browser_pane",
+    "openSidePanelActivity": "pane_activity",
+    "openSidePanelPlan": "pane_activity",
+    "openSidePanelFiles": "pane_files",
+    "openSidePanelSideChat": "pane_side_chat",
+    "toggleSidePanel": "browser_pane",
     # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
     "toggleEditorPreview": "browser_pane",
 }
@@ -606,6 +721,8 @@ SHORTCUT_NOT_AREAS = {
         "copyChatAsMarkdown",
         "copySessionId",
         "forkChat",
+        # Flips the auto read aloud setting and only shows a toast.
+        "toggleAutoReadAloud",
     ],
     "needs a running model, a tool call or a device the gate does not have": [
         "approveToolRequest",
@@ -615,6 +732,8 @@ SHORTCUT_NOT_AREAS = {
         "steerMessage",
         "stopGeneration",
         "startDictation",
+        # Read aloud needs a finished reply and a TTS engine (#24329).
+        "readLastReplyAloud",
         "cycleReasoningEffort",
         "decreaseReasoningEffort",
         "increaseReasoningEffort",
@@ -625,9 +744,7 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
-        # Opens the "Files in this chat" popover (#23076), whose trigger NOT_AREAS already exempts: its
-        # inventory is built in the chat render every area measures.
-        "openChatFiles",
+        "openSidePanelChanges",
     ],
 }
 
@@ -790,10 +907,13 @@ class _SpaHandler(http.server.SimpleHTTPRequestHandler):
         return super().send_head()
 
 
+class AppServer(http.server.ThreadingHTTPServer):
+    # The default of 5 is fewer than a page asks for at once; Windows refuses the rest and the page stays blank.
+    request_queue_size = 128
+
+
 def serve_app(dist: Path) -> tuple[http.server.ThreadingHTTPServer, str]:
-    server = http.server.ThreadingHTTPServer(
-        ("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist))
-    )
+    server = AppServer(("127.0.0.1", 0), functools.partial(_SpaHandler, directory = str(dist)))
     threading.Thread(target = server.serve_forever, daemon = True).start()
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
@@ -990,6 +1110,24 @@ def auth_token(claims: dict | None = None) -> str:
     return f"gate.{payload}.gate"
 
 
+# Out of season the app swaps a holiday palette back to the normal theme (holiday-store.ts
+# useHolidaySeason) and drops its decor, so a holiday mode always runs on Dec 20 12:00 of this year
+# (season.ts phaseOn: Dec 1 - Jan 6), weeks from a phase boundary and off the fixed-greeting days.
+# The clock keeps ticking; only Date moves (performance.now and timers are untouched).
+CHRISTMAS_SHIM = """(() => {
+  const Real = Date;
+  const now = new Real();
+  const offset = new Real(now.getFullYear(), 11, 20, 12).getTime() - now.getTime();
+  const shifted = () => Real.now() + offset;
+  // A Proxy, not a subclass: Date() called without new must still return a string.
+  globalThis.Date = new Proxy(Real, {
+    construct: (t, a, nt) => Reflect.construct(t, a.length ? a : [shifted()], nt),
+    apply: () => new Real(shifted()).toString(),
+    get: (t, p, r) => (p === "now" ? shifted : Reflect.get(t, p, r)),
+  });
+})"""
+
+
 def material_storage(mode: dict) -> str:
     state = {
         "material": mode["material"],
@@ -1048,6 +1186,19 @@ ROOT_STATE = """() => { const r = document.documentElement; const out = {};
   return Object.keys(out); }"""
 
 
+def wait_quiet(script_ms, wait) -> bool:
+    """Wait for the page's own work to end; False if it is still busy at QUIET_LIMIT_MS."""
+    last, calm = script_ms(), 0
+    for _ in range(QUIET_LIMIT_MS // QUIET_SAMPLE_MS):
+        wait(QUIET_SAMPLE_MS)
+        now = script_ms()
+        calm = calm + 1 if now - last < QUIET_SCRIPT_MS else 0
+        last = now
+        if calm == QUIET_SAMPLES:
+            return True
+    return False
+
+
 class Page:
     """One app page at one chat length and one appearance mode."""
 
@@ -1069,6 +1220,8 @@ class Page:
             init["unsloth_appearance_customization"] = custom_storage(mode["set"]["custom"])
         if mode["set"].get("palette"):
             init["palette"] = mode["set"]["palette"]
+        if mode["set"].get("season") == "christmas":
+            self.ctx.add_init_script(f"{CHRISTMAS_SHIM}()")
         self.ctx.add_init_script(
             "(() => { const v = %s; for (const k in v) localStorage.setItem(k, v[k]); })()"
             % json.dumps(init)
@@ -1096,6 +1249,8 @@ class Page:
             )
 
         load()
+        if mode["set"].get("frame") and not page.evaluate(DESKTOP_FRAME):
+            raise RuntimeError(f"mode {mode['name']}: no sidebar container to frame")
         if mode["set"].get("wallpaper"):
             seeded = page.evaluate(SEED_WALLPAPER, mode["set"]["wallpaper"])
             if seeded != "ok":
@@ -1114,6 +1269,20 @@ class Page:
                     raise RuntimeError(
                         f"mode {mode['name']}: the blurred wallpaper never baked (live filter still on the artwork)"
                     ) from exc
+        if mode["set"].get("season") == "christmas":
+            # data-palette comes from localStorage before the app reads the clock, so wait for the
+            # composer frost instead: it is written only in season, idle-deferred, and restyles all
+            # of <html>, so it must land before the sweep, not inside an area's window.
+            try:
+                page.wait_for_function(
+                    "() => ['--holiday-frost-bl', '--holiday-frost-tr'].every((v) =>"
+                    " document.documentElement.style.getPropertyValue(v))",
+                    timeout = 30_000,
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(
+                    f"mode {mode['name']}: the holiday frost never applied (season not in effect)"
+                ) from exc
         if mode.get("expect"):
             # A setting that did not reach the page would measure the default look and pass silently.
             want = list(mode["expect"])
@@ -1140,6 +1309,17 @@ class Page:
         self.hovered = False
         page.mouse.move(1435, 450)
         self.cdp = browser.new_browser_cdp_session()
+        metrics = self.ctx.new_cdp_session(page)
+        metrics.send("Performance.enable")
+        self.quiet = wait_quiet(
+            lambda: next(
+                1000 * m["value"]
+                for m in metrics.send("Performance.getMetrics")["metrics"]
+                if m["name"] == "ScriptDuration"
+            ),
+            page.wait_for_timeout,
+        )
+        metrics.detach()
 
     def close(self) -> None:
         self.ctx.close()
@@ -1170,6 +1350,15 @@ class Page:
         if kind == "compose":
             page.click(".aui-composer-input", timeout = 3_000)
             page.keyboard.insert_text(arg)
+            return True
+        if kind == "rest":
+            page.wait_for_timeout(arg)
+            return True
+        if kind == "send":
+            page.click(".aui-composer-input", timeout = 3_000)
+            page.keyboard.insert_text(arg)
+            page.keyboard.press("Enter")
+            page.wait_for_function(PENDING, timeout = 6_000, polling = 50)
             return True
         if kind == "scroll":
             thread = arg == "thread"
@@ -1255,6 +1444,14 @@ class Page:
                 self.page.wait_for_function(
                     STREAMED, arg = pred[1], timeout = STREAM_TIMEOUT_MS, polling = 50
                 )
+            elif kind == "hold":
+                self.page.wait_for_timeout(pred[1])
+                self.ambient = self.page.evaluate(AMBIENT_AUDIT)
+            elif kind == "pending":
+                self.page.wait_for_timeout(pred[1])
+                self.ambient = self.page.evaluate(AMBIENT_AUDIT)
+                if not self.page.evaluate(PENDING):
+                    raise RuntimeError("the reply stopped pending inside the window")
             elif kind == "focusin":
                 self.page.wait_for_function(
                     "([s, n]) => window.__gateFocusins.slice(n).some((t) => t instanceof Element && t.closest(s))",
@@ -1318,9 +1515,11 @@ class Page:
         self._tracing = True
         status: dict[str, str] = {}
         walls: dict[str, float] = {}
+        ambient: dict[str, list] = {}
         for name in areas:
             spec = AREAS[name]
             t_area = time.time()
+            self.ambient = None
             if not spec.get("keep"):
                 self.reset()
             try:
@@ -1350,6 +1549,8 @@ class Page:
                     closed = self.wait(spec["gone"], base + 1)
                 page.evaluate("(n) => console.timeStamp('gate:end:' + n)", name)
                 status[name] = area_status(spec, opened, closed)
+                if self.ambient is not None:
+                    ambient[name] = self.ambient
                 if spec.get("teardown"):
                     self.act(spec["teardown"])
                     self.wait(("settle",), 0)
@@ -1372,7 +1573,7 @@ class Page:
             "split_s": round(time.time() - t_split, 1),
             "events": len(events),
         }
-        return finish_cells(areas, status, walls, counters)
+        return finish_cells(areas, status, walls, counters, ambient)
 
 
 # --- trace -> per-area counters --------------------------------------------------------------------
@@ -1385,7 +1586,13 @@ class TraceDataLoss(RuntimeError):
 TRACE_BUFFER_KB = int(os.environ.get("LONG_THREAD_AREAS_TRACE_BUFFER_KB", str(256 * 1024)))
 
 
-def finish_cells(areas: list[str], status: dict, walls: dict, counters: dict) -> dict[str, dict]:
+def finish_cells(
+    areas: list[str],
+    status: dict,
+    walls: dict,
+    counters: dict,
+    ambient: dict | None = None,
+) -> dict[str, dict]:
     """Per-area result. An area the page ran but whose trace window (both marks) is missing has no
     counters to judge, so it is NOT_RUN, never an OK with zero cost."""
     out = {}
@@ -1395,6 +1602,8 @@ def finish_cells(areas: list[str], status: dict, walls: dict, counters: dict) ->
         if st == "OK" and not row:
             st = "NOT_RUN: its trace window is incomplete (a begin or end mark is missing)"
         out[name] = {"status": st, "wall_s": round(walls.get(name, 0.0), 2), **(row or {})}
+        if ambient and name in ambient:
+            out[name]["ambient"] = ambient[name]
     return out
 
 
@@ -1492,6 +1701,8 @@ def split_trace(events: list) -> dict[str, dict]:
 FULL = os.environ.get("LONG_THREAD_AREAS_FULL") == "1"
 LONG_MODES = os.environ.get("LONG_THREAD_AREAS_LONG_MODES", "all" if FULL else f"default,{GLASS}")
 VARIANT_AREAS = [
+    "idle",
+    "wait",
     "type",
     "thread_scroll",
     "settings",
@@ -1577,7 +1788,15 @@ def _run_jobs(
                 page.close()
             except Exception:  # noqa: BLE001 - the error above is the one to report
                 pass
-        log(f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s)", flush = True)
+        busy = (
+            ""
+            if getattr(page, "quiet", True)
+            else f", still busy {QUIET_LIMIT_MS // 1000} s after loading"
+        )
+        log(
+            f"  areas: {turns} turns, {mode['name']} ({time.time() - started:.0f} s{busy})",
+            flush = True,
+        )
 
 
 def _worker(
@@ -1779,6 +1998,32 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
                 }
             )
     for (turns, mode), page in sorted(pages.items()):
+        for area, cell in (page.get("cells") or {}).items():
+            bad = [
+                a
+                for a in cell.get("ambient") or []
+                if a["name"] not in AMBIENT_ALLOWED or a.get("blend", "normal") != "normal"
+            ]
+            if bad:
+                out.append(
+                    {
+                        "kind": "ambient",
+                        "turns": turns,
+                        "mode": mode,
+                        "area": area,
+                        "fail": True,
+                        "why": "; ".join(
+                            f"{a['name']} on {a['where']} ({a['easing']}"
+                            + (
+                                f", mix-blend-mode: {a['blend']})"
+                                if a.get("blend", "normal") != "normal"
+                                else ")"
+                            )
+                            for a in bad[:4]
+                        ),
+                    }
+                )
+    for (turns, mode), page in sorted(pages.items()):
         if "cells" not in page:
             continue
         for area in result["areas"]:
@@ -1822,7 +2067,7 @@ def judge(result: dict, known: str | None = None) -> list[dict]:
                 continue
             limit = limits.get((mode, area), limits.get((mode, "*"), MAX_RATIO))
             mc, bc = cheapest(cell, "cpu_ms"), cheapest(bcell, "cpu_ms")
-            ratio = mc / max(bc, CPU_BASE_FLOOR_MS)
+            ratio = mc / max(bc, AREA_BASE_FLOOR_MS.get(area, CPU_BASE_FLOOR_MS))
             out.append(
                 {
                     "kind": "appearance",
@@ -1973,32 +2218,37 @@ def culprit(result: dict, turns: int, mode: str, area: str) -> list[str]:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args = result["launch_args"])
             try:
-                page = Page(browser, base, turns, result["modes"][mode], [])
-                try:
-                    run = with_deps([area])
-                    shipped = min(page.sweep(run)[area]["cpu_ms"] for _ in range(2))
+                run = with_deps([area])
+
+                def cpu(css: str = "") -> float:
+                    page = Page(browser, base, turns, result["modes"][mode], [])
+                    try:
+                        if css:
+                            page.page.evaluate(OVERRIDE, css)
+                            page.page.wait_for_timeout(300)
+                        cell = page.sweep(run)[area]
+                        if "cpu_ms" not in cell:
+                            raise RuntimeError(f"{area} did not run again: {cell.get('status')}")
+                        return cell["cpu_ms"]
+                    finally:
+                        page.close()
+
+                shipped = min(cpu() for _ in range(2))
+                out.append(
+                    f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                )
+                found = []
+                for prop, css in OFF.items():
+                    ms = min(cpu(css) for _ in range(2))
                     out.append(
-                        f"    measured, {mode} / {area} at {turns} turns, {shipped:.0f} ms CPU as shipped:"
+                        f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
                     )
-                    found = []
-                    for prop, css in OFF.items():
-                        page.page.evaluate(OVERRIDE, css)
-                        page.page.wait_for_timeout(300)
-                        ms = min(page.sweep(run)[area]["cpu_ms"] for _ in range(2))
-                        page.page.evaluate(OVERRIDE, "")
-                        out.append(
-                            f"      without {prop:<15} {ms:8.0f} ms ({ms / max(shipped, 1):.2f}x)"
-                        )
-                        if ms <= 0.8 * shipped:
-                            found.append((ms, prop))
-                    for _, prop in sorted(found):
-                        out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
-                    if not found:
-                        out.append(
-                            "    no single paint property explains it; see the threads above"
-                        )
-                finally:
-                    page.close()
+                    if ms <= 0.8 * shipped:
+                        found.append((ms, prop))
+                for _, prop in sorted(found):
+                    out.append(f"    likely culprit: {prop}: {HINTS[prop]}")
+                if not found:
+                    out.append("    no single paint property explains it; see the threads above")
             finally:
                 browser.close()
     finally:
@@ -2084,6 +2334,13 @@ def run(
             continue
         if v["kind"] == "broken":
             failures.append(f"area {v['area']} ({v['mode']}, {v['turns']} turns): {v['why']}")
+        elif v["kind"] == "ambient":
+            failures.append(
+                f"area {v['area']} ({v['mode']}): an endless animation runs unstepped or blended while nothing happens: {v['why']}. "
+                "It redraws at the display rate, re-blurring any glass over it; give it steps() "
+                "(see the .animate-spin rule in studio/frontend/src/index.css) or list it in AMBIENT_ALLOWED with why. "
+                "A mix-blend-mode is never allowed there: it redraws the page behind it on every frame"
+            )
         elif v["kind"] == "length" and v["metric"] in ("paint_ms", "main_ms"):
             what = "paint" if v["metric"] == "paint_ms" else "main-thread CPU"
             key = "paint" if v["metric"] == "paint_ms" else "cpu"

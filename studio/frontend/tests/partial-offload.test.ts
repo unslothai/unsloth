@@ -97,6 +97,7 @@ test("every load path reads the response the same way", () => {
       cpu_fallback_reason: null,
       // biome-ignore lint/style/useNamingConvention: api schema
       gpu_backend_unavailable: false,
+      gpu_backend_error: null,
       // biome-ignore lint/style/useNamingConvention: api schema
       overflow_layers: 7,
       // biome-ignore lint/style/useNamingConvention: api schema
@@ -105,6 +106,8 @@ test("every load path reads the response the same way", () => {
       gpu_weights_mib: 1228.8,
       // biome-ignore lint/style/useNamingConvention: api schema
       host_weights_mib: 2048,
+      // biome-ignore lint/style/useNamingConvention: api schema
+      disk_table_mib: 512,
     }),
     {
       offloaded: 38,
@@ -114,10 +117,12 @@ test("every load path reads the response the same way", () => {
       offloadOverridden: false,
       cpuFallbackReason: null,
       gpuBackendUnavailable: false,
+      gpuBackendError: null,
       overflowLayers: 7,
       expertCacheMib: null,
       gpuWeightsMib: 1228.8,
       hostWeightsMib: 2048,
+      diskTableMib: 512,
     },
   );
 });
@@ -156,6 +161,18 @@ test("a GPU that llama.cpp could not use is not a size problem", () => {
       ?.description ?? "",
     /^20 of 60 layers/,
   );
+});
+
+test("a failed GPU backend names its reason when the server found it", () => {
+  const text =
+    offloadWarning({
+      offloaded: 0,
+      total: 60,
+      gpuBackendUnavailable: true,
+      gpuBackendError: "libggml-cuda.so did not load (undefined symbol: x).",
+    })?.description ?? "";
+  assert.match(text, /Reason: libggml-cuda\.so did not load/);
+  assert.doesNotMatch(text, /Repair installation/);
 });
 
 test("a known reason for the CPU wins over the counts", () => {
@@ -272,6 +289,16 @@ test("expert weights the fit kept on the CPU are stated, not warned about", () =
     expertSpillNote({ offloaded: 31, total: 31, overflowLayers: 30, expertCacheMib: 6144 }),
     "All 31 layers are on the GPU. Every expert is on the CPU, with a 6.0 GiB cache of the most used ones on the GPU.",
   );
+});
+
+test("a lookup table read from disk is not counted as weights on the CPU", () => {
+  // DeepSeek-V4.1-Flash-1214 UD-IQ1_S on a 32 GB card.
+  const spill = { offloaded: 41, total: 41, overflowLayers: 37, gpuWeightsMib: 14500, hostWeightsMib: 207671.9 };
+  assert.match(
+    expertSpillNote({ ...spill, diskTableMib: 105471 }) ?? "",
+    /Model weights: 14 GiB on the GPU, 100 GiB on the CPU, 103 GiB read from disk as needed \(lookup table\)\.$/,
+  );
+  assert.match(expertSpillNote({ ...spill, diskTableMib: 0 }) ?? "", /14 GiB on the GPU, 203 GiB on the CPU\.$/);
 });
 
 test("only a spill nobody chose, on an otherwise full load, gets the expert note", () => {

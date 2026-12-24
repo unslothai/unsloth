@@ -490,7 +490,10 @@ def test_unsloth_never_injects_no_cache_prompt_into_any_command():
     violations: list[tuple[str, int]] = []
     for path in files:
         try:
-            violations += _no_cache_prompt_injections(path.read_text(encoding = "utf-8"), str(path))
+            source = path.read_text(encoding = "utf-8")
+            # Half the flag is in the text however it is split over two literals; parsing is the slow part.
+            if _NO_CACHE_PROMPT_FLAG[:8] in source or _NO_CACHE_PROMPT_FLAG[8:] in source:
+                violations += _no_cache_prompt_injections(source, str(path))
         except (OSError, UnicodeDecodeError, SyntaxError):
             continue
     assert files, "no backend source files were scanned"
@@ -2441,6 +2444,9 @@ def test_read_gguf_metadata_captures_kv_lora_rank(tmp_path):
         extra_uint32 = {
             "glm-dsa.block_count": 4,
             "glm-dsa.attention.kv_lora_rank": 512,
+            # Both MLA head lengths must be present: since #24377 a rank alone is priced as plain K/V.
+            "glm-dsa.attention.key_length_mla": 192,
+            "glm-dsa.attention.value_length_mla": 128,
         },
     )
     backend = LlamaCppBackend()

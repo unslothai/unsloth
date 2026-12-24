@@ -320,7 +320,9 @@ def _install_unsloth_non_reentrant_checkpoint(model):
     for module in model.modules():
         if getattr(module, "gradient_checkpointing", False) is True:
             module._gradient_checkpointing_func = wrapper
-            module.register_forward_pre_hook(count)
+            # On its attention, which runs inside the checkpointed region: transformers >= 5.23 checkpoints the
+            # layer's forward, not its __call__, so the recompute no longer fires the layer's own hooks.
+            getattr(module, "self_attn", module).register_forward_pre_hook(count)
             layers += 1
     assert layers > 0
     return calls
@@ -347,6 +349,9 @@ def _case_refusals(rank, world, tmp):
 
         config = AutoConfig.from_pretrained(DEEPSEEK_V3)
         config.num_hidden_layers = 2
+        out["deepseek_v3_router_logits_off"] = (
+            getattr(config, "output_router_logits", None) is False
+        )
         ppn.apply_pipeline_parallel(AutoModelForCausalLM.from_config(config), mesh)
 
     catch("deepseek_v3", deepseek)
@@ -598,7 +603,14 @@ def test_pp2_moe_aux_matches_gradient_accumulation(cell):
 
 def test_pp2_moe_refusals_for_unproven_cases():
     out = _spawn("refusals", 2)[0]
-    for key in ("phimoe", "deepseek_v3", "formula"):
+    moe_refused = ["phimoe", "formula"]
+    if out["deepseek_v3_router_logits_off"]:
+        # transformers >= 5.19 gives DeepseekV3Config output_router_logits = False: its router aux loss is off,
+        # so the MoE check lets it through and its multi-head latent attention is what is refused.
+        assert "multi-head latent attention" in (out["deepseek_v3"] or ""), out["deepseek_v3"]
+    else:
+        moe_refused.append("deepseek_v3")
+    for key in moe_refused:
         assert "mixture-of-experts" in (out[key] or ""), (key, out[key])
         assert "Qwen3MoeForCausalLM" in out[key], (key, out[key])
     for key in ("interleaved1f1b", "loopedbfs", "zbvzerobubble"):

@@ -174,7 +174,7 @@ def _stub_cudnn_op(monkeypatch, gate = True):
         pytest.skip("torch without can_use_cudnn_attention")
     launched: list = []
 
-    def _no_engine(q, k, v, *_args):
+    def _no_engine(q, k, v, *_args, **_kwargs):
         launched.append((str(q.dtype), tuple(q.shape)))
         raise RuntimeError("cuDNN Frontend error: No valid engine configs for {}")
 
