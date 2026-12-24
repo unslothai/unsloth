@@ -1094,12 +1094,8 @@ def _page_part(
     return page, start + len(page), total
 
 
-def _mark_page_read(
-    unread: dict[str, tuple[int, int]], url: str, start: int, read_to: int, total: int
-) -> None:
-    read = unread.get(url, (0, total))[0]
-    if start <= read:
-        read = max(read, read_to)
+def _mark_page_read(unread: dict[str, tuple[int, int]], url: str, read_to: int, total: int) -> None:
+    read = max(unread.get(url, (0, total))[0], read_to)
     if read < total:
         unread[url] = (read, total)
     else:
@@ -2713,9 +2709,12 @@ class ResearchSupervisor:
                 start = int(result.get("start") or 0)
                 fetched.add((argument, start))
                 if result.get("pageChars"):
-                    _mark_page_read(unread, argument, start, result["readTo"], result["pageChars"])
+                    _mark_page_read(unread, argument, result["readTo"], result["pageChars"])
             elif argument:
                 used_queries.add(argument)
+            for url, (read_to, total) in (result.get("partlyRead") or {}).items():
+                fetched.add((url, 0))
+                _mark_page_read(unread, url, read_to, total)
             if step.get("status") != "completed":
                 step_error = _preferred_step_error(step_error, str(result.get("error") or ""))
                 continue
@@ -2945,9 +2944,10 @@ class ResearchSupervisor:
                         break
                     action = replacement
                     argument = action["query"]
-            read_to, page_chars = unread.get(argument, (0, 0))
+            read_to = unread.get(argument, (0, 0))[0]
             start = action.get("start", 0)
-            if start >= page_chars or (argument, start) in fetched:
+            # Never past the unread part: a skipped gap would lead back to a start already fetched.
+            if start > read_to or (argument, start) in fetched:
                 start = read_to
             duplicate = (action["action"] == "search" and argument in used_queries) or (
                 action["action"] == "fetch" and (argument, start) in fetched
@@ -2987,7 +2987,7 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
             mcp_sources = []
-            page_part: dict[str, int] = {}
+            page_part: dict[str, Any] = {}
             if action["action"] == "fetch":
                 fetched.add((argument, start))
                 page_part = {"start": start} if start else {}
@@ -3143,7 +3143,7 @@ class ResearchSupervisor:
                     label = _PAGE_PART_LABEL.format(start, read_to, page_chars, "this page")
                     result = f"{label}\n{result}"
                     page_part.update(readTo = read_to, pageChars = page_chars)
-                    _mark_page_read(unread, argument, start, read_to, page_chars)
+                    _mark_page_read(unread, argument, read_to, page_chars)
             if action["action"] == "search":
                 result = _cataloged_web_evidence(
                     result, {source["url"] for source in sources}, website_policy
@@ -3166,6 +3166,9 @@ class ResearchSupervisor:
                     unread = unread,
                 )
                 fetched.update((url, 0) for url in scraped_urls)
+                partly_read = {url: unread[url] for url in scraped_urls if url in unread}
+                if partly_read:
+                    page_part["partlyRead"] = partly_read
                 await self._check_active(run["id"])
                 if scraped_section:
                     # replacing snippets with scraped chunks reduced accuracy.

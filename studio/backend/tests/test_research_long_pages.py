@@ -325,6 +325,35 @@ def test_cut_app_results_say_so():
     assert "[Evidence truncated]" not in worker._mcp_evidence([source])
 
 
+def test_reading_ahead_leaves_no_gap(research_home, monkeypatch):
+    _create()
+    skips = [_fetch(start = 24000), _fetch(start = 36000), _fetch(start = 36000)]
+    finished, calls, _ = _process(monkeypatch, skips)
+
+    assert [call.get("start", 0) for call in calls] == [0, 12000, 24000, 36000]
+    assert "Read only in part" not in finished["report"]
+
+
+def test_a_resumed_run_still_reads_on_a_scraped_page(research_home, monkeypatch):
+    from core.rag import web_rank
+
+    monkeypatch.setattr(
+        web_rank, "retrieve_web_chunks", lambda *_a, **_k: ("<chunk>survey</chunk>", [])
+    )
+    other = "https://other.test/tools"
+    _create(maxAutoScrape = 1)
+    search = {"action": "search", "title": "Find", "query": "similar tools"}
+    first, _, _ = _process(monkeypatch, [search])
+    _resume()
+    read_on = {"action": "fetch", "title": "Read on", "url": other, "start": 16000}
+    finished, calls, prompts = _process(monkeypatch, [read_on])
+
+    assert f"({other})" in first["report"].rsplit("Read only in part", 1)[1]
+    assert 'read on with "start":16000' in prompts["decision"][0][1]
+    assert calls == [{"url": other, "start": 16000}]
+    assert f"({other})" in finished["report"].rsplit("Read only in part", 1)[1]
+
+
 def test_a_long_scraped_page_can_be_read_on(research_home, monkeypatch):
     from core.rag import web_rank
 
