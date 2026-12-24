@@ -54,9 +54,11 @@ def frame_rows_apply(transformer: Any) -> bool:
     takes the same inputs without these hooks, and refuses a denoiser that carries any)."""
     if type(transformer).__name__ != "LTX2VideoTransformer3DModel":
         return False
-    return not hasattr(transformer.__dict__.get("forward"), "_unsloth_cfg_router_layer") and all(
-        getattr(m, "_compiled_call_impl", None) is None
-        for m in (transformer, *transformer.transformer_blocks)
+    from .diffusion_cfg_batch import compiled_denoiser
+
+    return (
+        not hasattr(transformer.__dict__.get("forward"), "_unsloth_cfg_router_layer")
+        and compiled_denoiser(transformer) is None
     )
 
 

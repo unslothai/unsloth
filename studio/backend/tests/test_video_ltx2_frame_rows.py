@@ -153,6 +153,23 @@ def test_compiled_blocks_keep_their_input():
         assert "get_mod_params" not in dit.transformer_blocks[0].__dict__
 
 
+def test_blocks_compiled_below_their_offload_hooks_keep_their_input():
+    """A streamed load moves the compiled call into the hook and clears ``_compiled_call_impl``."""
+    from diffusers.hooks import HookRegistry, ModelHook
+
+    from core.inference import video_ltx2_frame_rows as rows
+
+    dit = _dit(torch.float32)
+    block = dit.transformer_blocks[0]
+    registry = HookRegistry.check_if_exists_or_initialize(block)
+    registry.register_hook(ModelHook(), "group_offloading")
+    assert rows.frame_rows_apply(dit)
+    ref = registry._fn_refs[0]
+    ref.forward = torch.compile(ref.forward, backend = "eager")
+    assert getattr(block, "_compiled_call_impl", None) is None
+    assert not rows.frame_rows_apply(dit)
+
+
 def test_a_compiled_clip_does_not_share_the_smaller_learned_peak(backend, saved, monkeypatch):
     """The first clip renders eagerly while its blocks compile; the next, compiled one needs the full table again."""
     import dataclasses
