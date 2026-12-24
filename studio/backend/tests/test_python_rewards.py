@@ -445,6 +445,51 @@ def test_nan_and_none_scores_become_none(worker_factory):
     assert worker.score(["odd"], [], [[{"content": ""}]] * 3, {})["odd"] == [None, None, 1.0]
 
 
+def test_quick_edits_of_one_reward_leave_only_the_newest_waiting(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    release, scoring, scored = threading.Event(), threading.Event(), []
+
+    class SlowWorker:
+        isolation = {"backend": "test", "os_isolation": True}
+
+        def score_each(self, names, prompts, completions, kwargs):
+            scored.append(completions[0][0]["content"])
+            scoring.set()
+            assert release.wait(20)
+            return {"slow": [1.0]}, {}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(python_rewards, "_start_preview_worker", lambda specs, mode: SlowWorker())
+    specs = [_spec("slow", "def reward(completions, **kw):\n    return [1.0]\n")]
+
+    def edit(text):
+        completion = [{"role": "assistant", "content": text}]
+        return python_rewards.preview_python_scores(specs, [[]], [completion], {}, owner = "edits")
+
+    with ThreadPoolExecutor(5) as pool:
+        try:
+            first = pool.submit(edit, "0")
+            assert scoring.wait(10)
+            waiting = []
+            for i in range(1, 4):
+                waiting.append(pool.submit(edit, str(i)))
+                entry = next(e for e in python_rewards._previews.values() if e["owner"] == "edits")
+                deadline = time.monotonic() + 10
+                while entry["latest"] != i + 1 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+            for replaced in waiting[:-1]:
+                with pytest.raises(PythonRewardError, match = "newer Try it"):
+                    replaced.result(timeout = 10)
+        finally:
+            release.set()
+        assert first.result(timeout = 10)[0] == waiting[-1].result(timeout = 10)[0] == {"slow": 1.0}
+    assert scored == ["0", "3"]
+    python_rewards._close_preview()
+
+
 def test_a_reward_can_use_a_dataclass_with_postponed_annotations(worker_factory):
     code = (
         "from __future__ import annotations\n"

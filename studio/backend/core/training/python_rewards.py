@@ -11,6 +11,7 @@ user opted into ``auto`` (software safeguards), and records which one it got in 
 from __future__ import annotations
 
 import atexit
+import contextlib
 import itertools
 import json
 import logging
@@ -50,6 +51,10 @@ _HASH_ANSWER = re.compile(r"####[ \t]*([^\n]+?)\s*\Z")
 
 
 class PythonRewardError(RuntimeError):
+    pass
+
+
+class _PreviewSuperseded(PythonRewardError):
     pass
 
 
@@ -962,6 +967,27 @@ def _close_preview() -> None:
             entry["worker"].close()
 
 
+@contextlib.contextmanager
+def _preview_turn(entry: dict[str, Any]):
+    """One request scores and at most one waits: a newer edit replaces the waiting one, whose
+    reply the page would drop anyway."""
+    turn = entry["turn"]
+    with turn:
+        entry["latest"] += 1
+        ticket = entry["latest"]
+        turn.notify_all()
+        turn.wait_for(lambda: not entry["scoring"] or entry["latest"] != ticket)
+        if entry["latest"] != ticket:
+            raise _PreviewSuperseded("A newer Try it replaced this one.")
+        entry["scoring"] = True
+    try:
+        yield
+    finally:
+        with turn:
+            entry["scoring"] = False
+            turn.notify_all()
+
+
 def _start_preview_worker(specs: list[dict], mode: str) -> RewardWorker:
     from core.inference.os_sandbox import SandboxUnavailableError
     try:
@@ -1010,8 +1036,10 @@ def preview_python_scores(
                 "timer": None,
                 "busy": 0,
                 "seq": next(_preview_seq),
+                "turn": threading.Condition(),
+                "scoring": False,
+                "latest": 0,
             }
-            entry["start"] = threading.Lock()
             _previews[key] = entry
         if entry["timer"] is not None:
             entry["timer"].cancel()
@@ -1025,12 +1053,15 @@ def preview_python_scores(
     call = reward_call_inputs(prompts, completions, kwargs)
     failed = True
     try:
-        with entry["start"]:
+        with _preview_turn(entry):
             if entry["worker"] is None:
                 entry["worker"] = _start_preview_worker(specs, mode)
-        worker = entry["worker"]
-        scores, errors = worker.score_each([s["name"] for s in specs], *call)
+            worker = entry["worker"]
+            scores, errors = worker.score_each([s["name"] for s in specs], *call)
         failed = False
+    except _PreviewSuperseded:
+        failed = False
+        raise
     finally:
         with _preview_lock:
             entry["busy"] -= 1
