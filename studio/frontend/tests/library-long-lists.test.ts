@@ -85,11 +85,12 @@ test("cards near the window are built at once, the others in order, a few in eac
       }
     },
   });
-  const { buildLater } = loadWithStubs<{
-    buildLater: (element: object, order: number, build: () => void) => () => void;
-  }>(library("build-later.ts"), {
+  const { buildLater, buildEnd } = loadWithStubs<{
+    buildLater: (element: object, order: number, build: () => void, idle?: boolean) => () => void;
+    buildEnd: () => void;
+  }>(new URL("../src/lib/build-later.ts", import.meta.url), {
     react: { startTransition: (run: () => void) => run() },
-    "@/lib/schedule-idle-task": {
+    "./schedule-idle-task": {
       scheduleQuietIdleTask: (run: () => void) => {
         turns.push(run);
         return () => turns.splice(turns.indexOf(run), 1);
@@ -98,29 +99,72 @@ test("cards near the window are built at once, the others in order, a few in eac
   });
   const built: number[] = [];
   const scroller = { overflowY: "auto", parentElement: null };
-  const cards = Array.from({ length: 30 }, () => ({ parentElement: { parentElement: scroller } }));
+  const card = () => ({ parentElement: { parentElement: scroller } });
+  const cards = Array.from({ length: 80 }, card);
   // Columns are filled one after the other, so cards do not arrive in the order they are shown.
-  const order = (index: number) => (index % 2 === 0 ? index / 2 : 15 + (index - 1) / 2);
-  const leave = cards.map((card, index) => buildLater(card, order(index), () => built.push(order(index))));
+  const order = (index: number) => (index % 2 === 0 ? index / 2 : 40 + (index - 1) / 2);
+  const leave = cards.map((each, index) => buildLater(each, order(index), () => built.push(order(index))));
   assert.equal(observers.length, 1);
   assert.equal(observers[0].root, scroller);
   assert.equal(turns.length, 1);
 
   const shown = [cards[1], cards[3]];
   observers[0].report(shown);
-  assert.deepEqual(built, [15, 16]);
+  assert.deepEqual(built, [40, 41]);
   leave[0]();
 
   turns.shift()?.();
-  assert.deepEqual(built.slice(2), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(built.slice(2), Array.from({ length: 36 }, (_, index) => index + 1));
   while (turns.length > 0) turns.shift()?.();
-  assert.equal(built.length, 29);
-  assert.equal(new Set(built).size, 29);
+  assert.equal(built.length, 79);
+  assert.equal(new Set(built).size, 79);
   assert.equal(observers[0].seen.size, 0);
 
   buildLater(cards[0], 0, () => built.push(-1))();
   assert.equal(turns.length, 0);
-  assert.equal(built.length, 29);
+  assert.equal(built.length, 79);
+
+  built.length = 0;
+  const rows = Array.from({ length: 100 }, card);
+  rows.forEach((each, index) => buildLater(each, index, () => built.push(index), false));
+  assert.equal(turns.length, 0, "rows nobody goes through unseen wait until they are near");
+  observers.at(-1)?.report([rows[30]]);
+  assert.deepEqual(built, [30]);
+  buildEnd();
+  assert.deepEqual(built.slice(1), Array.from({ length: 60 }, (_, index) => index + 40));
+});
+
+test("callers that ask for the chat list at the same moment share one answer, later ones ask again", async () => {
+  const asked: string[] = [];
+  const { listChatThreads } = loadWithStubs<{
+    listChatThreads: (args?: { includeArchived?: boolean }) => Promise<{ id: string }[]>;
+  }>(
+    new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
+    new Proxy(
+      {
+        "@/features/auth": {
+          authFetch: async (url: string) => {
+            asked.push(url);
+            return { ok: true, status: 200, json: async () => ({ threads: [{ id: `answer ${asked.length}` }] }) };
+          },
+        },
+        "../utils/openapi-support": { readAdvertisedPatchGuards: () => null },
+      } as Record<string, unknown>,
+      { has: () => true, get: (stubs, name: string) => stubs[name] ?? {} },
+    ),
+  );
+  const all = { includeArchived: true };
+  const [first, second, other] = await Promise.all([
+    listChatThreads(all),
+    listChatThreads(all),
+    listChatThreads(),
+  ]);
+  assert.deepEqual(asked, ["/api/chat/threads?include_archived=true", "/api/chat/threads"]);
+  assert.deepEqual(first, second);
+  assert.notEqual(first, second);
+  assert.equal(other.length, 1);
+  await listChatThreads(all);
+  assert.equal(asked.length, 3);
 });
 
 /** Runs a component's hooks in plain objects: enough for providers, which only hold and hand on a value. */

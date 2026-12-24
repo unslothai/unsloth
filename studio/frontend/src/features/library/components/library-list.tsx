@@ -4,6 +4,7 @@
 import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
+import { useBuilt } from "@/lib/build-later";
 import { cn } from "@/lib/utils";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { StarPointedIcon } from "@/lib/hugeicons-derived";
@@ -12,7 +13,6 @@ import { type ReactNode, memo, useCallback, useLayoutEffect, useMemo, useRef } f
 import type { LibraryFolder, LibraryItem } from "../api";
 import { audioSummary } from "../audio-items";
 import { modelLabelKey } from "../file-kind";
-import { useBuilt } from "../build-later";
 import { currentDay, formatActivityTime, formatCardTime, formatItemCount, formatSize } from "../format";
 import type { LibrarySortKey, LibrarySortState } from "../settings-store";
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
@@ -175,84 +175,76 @@ function Row({
   );
 }
 
-const ItemRow = memo(
-  function ItemRow({
-    item,
-    selected,
-    selecting,
-    onToggle,
-    activity,
-    favoriteMarks,
-    order,
-  }: {
-    item: LibraryItem;
-    selected: boolean;
-    selecting: boolean;
-    onToggle: (key: string, range: boolean) => void;
-    activity: string | null;
-    favoriteMarks: boolean;
-    /** Where the row starts in a long list; only decides when it is built. */
-    order: number;
-    /** `currentDay()`, so a row drawn yesterday is dated again. */
-    day: string;
-  }) {
-    const t = useT();
-    const actions = useLibraryActions();
-    const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
-    const placeholder = useRef<HTMLDivElement>(null);
-    if (!useBuilt(placeholder, order)) {
-      return (
-        <div ref={placeholder} className="py-2">
-          <div className="size-9" />
-        </div>
-      );
-    }
-    return (
-      <Row
-        target={target}
-        selected={selected}
-        selecting={selecting}
-        onToggle={(range) => onToggle(`item:${item.id}`, range)}
-        onOpen={() => actions.openItem(item)}
-        tile={<ItemTile item={item} />}
-        name={
-          <>
-            <span className="truncate">{item.name}</span>
-            {item.model && (
-              <span className="shrink-0 text-muted-foreground text-sm">
-                {t(modelLabelKey(item)!)}
-              </span>
-            )}
-            {item.audio && (
-              <span className="shrink-0 text-muted-foreground text-sm tabular-nums">
-                {audioSummary(item).join(" · ")}
-              </span>
-            )}
-            {favoriteMarks && item.favorite && (
-              <HugeiconsIcon
-                icon={StarPointedIcon}
-                aria-label={t("library.list.favorite")}
-                strokeWidth={1.75}
-                className="size-3.5 shrink-0 text-muted-foreground [&_path]:fill-current"
-              />
-            )}
-          </>
-        }
-        modified={item.updatedAt}
-        size={item.sizeBytes}
-        activity={activity}
-      />
-    );
-  },
-  (before, after) =>
-    before.item === after.item &&
-    before.selected === after.selected &&
-    before.selecting === after.selecting &&
-    before.onToggle === after.onToggle &&
-    before.activity === after.activity &&
-    before.favoriteMarks === after.favoriteMarks &&
-    before.day === after.day,
-);
+interface ItemRowProps {
+  item: LibraryItem;
+  selected: boolean;
+  selecting: boolean;
+  onToggle: (key: string, range: boolean) => void;
+  activity: string | null;
+  favoriteMarks: boolean;
+  /** `currentDay()`, so a row drawn yesterday is dated again. */
+  day: string;
+}
+
+/** `order` is the row's place in a long list: the later ones are built later. */
+function ItemRow({ order, ...row }: ItemRowProps & { order: number }) {
+  const placeholder = useRef<HTMLDivElement>(null);
+  if (useBuilt(placeholder, order)) return <BuiltItemRow {...row} />;
+  return (
+    <div ref={placeholder} className="py-2">
+      <div className="size-9" />
+    </div>
+  );
+}
+
+const BuiltItemRow = memo(function BuiltItemRow({
+  item,
+  selected,
+  selecting,
+  onToggle,
+  activity,
+  favoriteMarks,
+}: ItemRowProps) {
+  const t = useT();
+  const actions = useLibraryActions();
+  const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
+  return (
+    <Row
+      target={target}
+      selected={selected}
+      selecting={selecting}
+      onToggle={(range) => onToggle(`item:${item.id}`, range)}
+      onOpen={() => actions.openItem(item)}
+      tile={<ItemTile item={item} />}
+      name={
+        <>
+          <span className="truncate">{item.name}</span>
+          {item.model && (
+            <span className="shrink-0 text-muted-foreground text-sm">
+              {t(modelLabelKey(item)!)}
+            </span>
+          )}
+          {item.audio && (
+            <span className="shrink-0 text-muted-foreground text-sm tabular-nums">
+              {audioSummary(item).join(" · ")}
+            </span>
+          )}
+          {favoriteMarks && item.favorite && (
+            <HugeiconsIcon
+              icon={StarPointedIcon}
+              aria-label={t("library.list.favorite")}
+              strokeWidth={1.75}
+              className="size-3.5 shrink-0 text-muted-foreground [&_path]:fill-current"
+            />
+          )}
+        </>
+      }
+      modified={item.updatedAt}
+      size={item.sizeBytes}
+      activity={activity}
+    />
+  );
+});
 
 export function LibraryList({
   folders,

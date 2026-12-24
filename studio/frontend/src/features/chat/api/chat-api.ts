@@ -967,6 +967,10 @@ function noteAdvertisedPatchGuards(data: unknown): void {
   if (advertised !== null) advertisedPatchGuards = advertised;
 }
 
+let askedNow: { url: string; threads: Promise<ThreadRecord[]> } | null = null;
+
+/** Callers that ask for the same list at once share one answer: the search dialog reads every chat twice as it opens.
+ *  Only until the current code has run, so nobody gets a list older than a change of their own. */
 export async function listChatThreads(
   args: {
     modelType?: ModelType;
@@ -983,7 +987,18 @@ export async function listChatThreads(
     params.set("include_archived", String(args.includeArchived));
   }
   const qs = params.toString();
-  const response = await authFetch(`/api/chat/threads${qs ? `?${qs}` : ""}`);
+  const url = `/api/chat/threads${qs ? `?${qs}` : ""}`;
+  if (askedNow?.url !== url) {
+    askedNow = { url, threads: readChatThreads(url) };
+    queueMicrotask(() => {
+      askedNow = null;
+    });
+  }
+  return [...(await askedNow.threads)];
+}
+
+async function readChatThreads(url: string): Promise<ThreadRecord[]> {
+  const response = await authFetch(url);
   const data = await parseJsonOrThrow<{ threads: ThreadRecord[] }>(response);
   noteAdvertisedPatchGuards(data);
   // Always hand back an array: an older or misbehaving backend may omit it or send a non-array.

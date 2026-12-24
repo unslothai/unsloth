@@ -31,6 +31,7 @@ import {
 import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { type TranslationKey, useT } from "@/i18n";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { buildEnd, useBuilt } from "@/lib/build-later";
 import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
@@ -55,12 +56,14 @@ import { foldSearchText, searchHaystack } from "@/lib/search-match";
 import { useNavigate } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
 import { GitBranchIcon, type LucideIcon } from "lucide-react";
+import { flushSync } from "react-dom";
 import {
   type KeyboardEvent,
   type ReactNode,
+  memo,
   useCallback,
   useDeferredValue,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -105,9 +108,8 @@ import {
   tabStepForKey,
 } from "../utils/chat-search-tabs";
 
-// Mount a few rows during the open animation; the rest follow once it settles.
-const INITIAL_ROW_COUNT = 24;
-const FULL_ROW_REVEAL_MS = 220;
+// More than the list shows at once; the rest are built when scrolled near.
+const LATER_ROWS = { first: 24, idle: false };
 
 type WhenKey = "today" | "pastWeek" | "pastMonth" | "older";
 
@@ -206,7 +208,6 @@ export function ChatSearchDialog() {
   const deferredQuery = useDeferredValue(query);
   // The deferred value must not hold a previous filter over a reopened dialog.
   const activeQuery = query === "" ? "" : deferredQuery;
-  const [rowLimit, setRowLimit] = useState(INITIAL_ROW_COUNT);
   const [menuKey, setMenuKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const actionsFor = useChatRowActionsStore((s) => s.actionsFor);
@@ -242,7 +243,6 @@ export function ChatSearchDialog() {
       setMoved(false);
       setSelected("");
       setMenuKey(null);
-      setRowLimit(INITIAL_ROW_COUNT);
       setCompactList(
         isCompactChatSearchList(true, otherRows || chatSearchIndexHasRows()),
       );
@@ -253,15 +253,6 @@ export function ChatSearchDialog() {
   ) {
     setCompactList(false);
   }
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const timer = setTimeout(
-      () => setRowLimit(Number.POSITIVE_INFINITY),
-      FULL_ROW_REVEAL_MS,
-    );
-    return () => clearTimeout(timer);
-  }, [isOpen]);
 
   // Only the composer passes: an editor in other fields may chord on Cmd-K.
   useShortcut("searchChats", () => useChatSearchStore.getState().open(), {
@@ -362,7 +353,7 @@ export function ChatSearchDialog() {
     queried: boolean,
   ): { heading?: string; rows: Row[] }[] =>
     tab !== "all"
-      ? [{ rows: rows[tab].slice(0, rowLimit) }]
+      ? [{ rows: rows[tab] }]
       : queried
         ? CHAT_SEARCH_KINDS.map((kind) => ({
             heading: t(`shell.search.tabs.${kind}`),
@@ -469,6 +460,22 @@ export function ChatSearchDialog() {
     else if (showActions) go(() => void triggerShortcut(visibleActions[0].id))();
   };
 
+  const latest = useRef({ activate, openMenu });
+  useLayoutEffect(() => {
+    latest.current = { activate, openMenu };
+  });
+  const calls = useMemo<RowCalls>(
+    () => ({
+      activate: (row) => latest.current.activate(row),
+      openMenu: (key) => {
+        setSelected(key);
+        setMoved(true);
+        latest.current.openMenu(key);
+      },
+    }),
+    [],
+  );
+
   const switchTab = (next: ChatSearchTab) => {
     setTab(next);
     setMoved(false);
@@ -520,6 +527,8 @@ export function ChatSearchDialog() {
         onValueChange={setSelected}
         onKeyDown={(e) => {
           if (NAVIGATION_KEYS.has(e.key)) setMoved(true);
+          // cmdk jumps to the last row that exists.
+          if (e.key === "End" || (e.key === "ArrowDown" && e.metaKey)) flushSync(buildEnd);
           if (e.key === "Enter" && e.altKey && current) {
             // cmdk skips its own Enter handling once the event is prevented.
             e.preventDefault();
@@ -608,44 +617,29 @@ export function ChatSearchDialog() {
                   heading={group.heading}
                   className="p-0"
                 >
-                  {group.rows.map((row) => {
+                  {group.rows.map((row, index) => {
                     const when = row.meta ?? t(`shell.search.when.${whenKey(row.time)}`);
+                    const menuOpen = menuKey === row.key;
                     return (
-                      <CommandPrimitive.Item
+                      <ResultRow
                         key={row.key}
-                        value={row.key}
-                        onSelect={() => activate(row)}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          setSelected(row.key);
-                          setMoved(true);
-                          openMenu(row.key);
-                        }}
-                        className={ROW_CLASS}
-                      >
-                        <RowGlyph icon={row.icon} />
-                        <span className="min-w-0 flex-1 truncate text-ui-14">
-                          {row.title}
-                        </span>
-                        <span
-                          className={cn(
-                            "shrink-0 text-ui-12 text-muted-foreground",
-                            (current === row.key || menuKey === row.key) && "invisible",
-                          )}
-                        >
-                          {when}
-                        </span>
-                        {(current === row.key || menuKey === row.key) && (
-                          <RowMenu
-                            title={row.title}
-                            subtitle={`${t(`shell.search.kinds.${row.kind}`)} · ${when}`}
-                            entries={menuFor(row)}
-                            open={menuKey === row.key}
-                            onOpenChange={(open) => setMenuKey(open ? row.key : null)}
-                            onCloseFocus={() => inputRef.current?.focus({ preventScroll: true })}
-                          />
-                        )}
-                      </CommandPrimitive.Item>
+                        order={index}
+                        row={row}
+                        when={when}
+                        calls={calls}
+                        menu={
+                          (current === row.key || menuOpen) && (
+                            <RowMenu
+                              title={row.title}
+                              subtitle={`${t(`shell.search.kinds.${row.kind}`)} · ${when}`}
+                              entries={menuFor(row)}
+                              open={menuOpen}
+                              onOpenChange={(open) => setMenuKey(open ? row.key : null)}
+                              onCloseFocus={() => inputRef.current?.focus({ preventScroll: true })}
+                            />
+                          )
+                        }
+                      />
                     );
                   })}
                 </CommandGroup>
@@ -826,6 +820,60 @@ function libraryRow(
       }),
   };
 }
+
+interface RowCalls {
+  activate: (row: Row) => void;
+  openMenu: (key: string) => void;
+}
+
+interface ResultRowProps {
+  row: Row;
+  when: string;
+  /** The highlighted row's menu button, in place of `when`. */
+  menu: ReactNode;
+  calls: RowCalls;
+}
+
+/** `order` is the row's place in its group: the later ones are built later. */
+function ResultRow({ order, ...result }: ResultRowProps & { order: number }) {
+  const placeholder = useRef<HTMLDivElement>(null);
+  if (useBuilt(placeholder, order, LATER_ROWS)) return <BuiltResultRow {...result} />;
+  return (
+    <div ref={placeholder} className={ROW_CLASS}>
+      <span className={GLYPH_CLASS} />
+      <span className="text-ui-14">&nbsp;</span>
+    </div>
+  );
+}
+
+// Only the rows a hover or an arrow key touches are drawn again.
+const BuiltResultRow = memo(function BuiltResultRow({ row, when, menu, calls }: ResultRowProps) {
+  return (
+    <CommandPrimitive.Item
+      value={row.key}
+      onSelect={() => calls.activate(row)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        calls.openMenu(row.key);
+      }}
+      className={ROW_CLASS}
+    >
+      <RowGlyph icon={row.icon} />
+      <span className="min-w-0 flex-1 truncate text-ui-14">
+        {row.title}
+      </span>
+      <span
+        className={cn(
+          "shrink-0 text-ui-12 text-muted-foreground",
+          menu && "invisible",
+        )}
+      >
+        {when}
+      </span>
+      {menu}
+    </CommandPrimitive.Item>
+  );
+});
 
 function ActionItem({
   action,

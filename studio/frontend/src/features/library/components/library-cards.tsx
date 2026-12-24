@@ -4,6 +4,7 @@
 import { useTimeFormat } from "@/lib/time-format";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useLocale, useT } from "@/i18n";
+import { useBuilt } from "@/lib/build-later";
 import { cn } from "@/lib/utils";
 import { FolderClosedIcon } from "@/lib/folder-icons";
 import { PauseIcon } from "@/lib/media-control-icons";
@@ -23,7 +24,6 @@ import { formatCardTime, formatItemCount } from "../format";
 import { useSeen } from "@/hooks/use-seen";
 import { useColumnCount, useLibraryThumbnail } from "../hooks";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
-import { useBuilt } from "../build-later";
 import { CARD_COLUMNS, useLibrarySettingsStore } from "../settings-store";
 import { CARD_MIN_HEIGHT, CARD_SHADOW, GLASS_CONTROL, GLASS_SURFACE, OVERLAY_CONTROL, RAISED_SURFACE, SELECTED_TINT } from "../surface";
 import { useCardSelection } from "./card-selection";
@@ -214,30 +214,22 @@ interface ItemCardProps {
   item: LibraryItem;
   menu?: boolean;
   square?: boolean;
-  /** Where the card starts in a long list; only decides when it is built. */
-  order?: number;
   /** `currentDay()`, so a card drawn yesterday is dated again. */
   day?: string;
 }
 
-export const ItemCard = memo(
-  function ItemCard({ order = 0, ...card }: ItemCardProps) {
-    const placeholder = useRef<HTMLDivElement>(null);
-    if (useBuilt(placeholder, order)) return <BuiltItemCard {...card} />;
-    return <div ref={placeholder} className="aspect-square" style={{ minHeight: CARD_MIN_HEIGHT }} />;
-  },
-  (before, after) =>
-    before.item === after.item &&
-    before.menu === after.menu &&
-    before.square === after.square &&
-    before.day === after.day,
-);
+/** `order` is the card's place in a long list: the later ones are built later. */
+export function ItemCard({ order = 0, ...card }: ItemCardProps & { order?: number }) {
+  const placeholder = useRef<HTMLDivElement>(null);
+  if (useBuilt(placeholder, order)) return <BuiltItemCard {...card} />;
+  return <div ref={placeholder} className="aspect-square" style={{ minHeight: CARD_MIN_HEIGHT }} />;
+}
 
-function BuiltItemCard({
+const BuiltItemCard = memo(function BuiltItemCard({
   item,
   menu = true,
   square: squareOverride,
-}: Omit<ItemCardProps, "order">) {
+}: ItemCardProps) {
   const locale = useLocale();
   useTimeFormat();
   const actions = useLibraryActions();
@@ -310,7 +302,7 @@ function BuiltItemCard({
       )}
     </CardFrame>
   );
-}
+});
 
 const FolderCard = memo(function FolderCard({
   folder,
