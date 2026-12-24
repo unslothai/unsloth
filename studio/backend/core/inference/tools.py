@@ -61,6 +61,7 @@ from .browser_agent import (
 )
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
+from .web_documents import document_text, may_be_document
 from . import file_history
 from . import self_kill_guard
 
@@ -18066,7 +18067,7 @@ _HTML_CONTENT_START_RE = re.compile(rb"<(main|article|h1)[\s>]", re.IGNORECASE)
 # keep % safe to avoid encoding existing escapes as %25.
 _IRI_PATH_SAFE = "/%:@!$&'()*+,;="
 _IRI_QUERY_SAFE = "/%:@!$&'()*+,;=?"
-# PDF cross-reference data at EOF requires the whole body.
+# The index of a PDF or an Office file is at its end, so the whole body is needed.
 _MAX_PDF_FETCH_BYTES = 10 * 1024 * 1024
 _MAX_WEB_PDF_PAGES = 50
 # binary threshold excludes whitespace and ESC; allow 16 glitches or 12.5%, whichever is larger.
@@ -19548,7 +19549,7 @@ def _fetch_url_raw(
                     meta_out["reason"] = str(getattr(resp, "reason", "") or "")
                     meta_out["headers"] = list(resp.headers.items())
                 return http_error, raw_bytes, content_type
-            if not declared_pdf and _has_pdf_magic(raw_bytes):
+            if not declared_pdf and (_has_pdf_magic(raw_bytes) or may_be_document(raw_bytes)):
                 tail_error, tail = _read_capped_body(
                     resp,
                     _MAX_PDF_FETCH_BYTES - len(raw_bytes) + 1,
@@ -19609,6 +19610,34 @@ def _fetch_url_raw(
                 pdf_text = "(PDF contains no extractable text)"
             # The true type routes extracted text away from html_to_markdown.
             return None, pdf_text, "application/pdf"
+
+        if may_be_document(raw_bytes):
+            if len(raw_bytes) > _MAX_PDF_FETCH_BYTES:
+                return (
+                    "(document exceeds the download limit; not readable as text)",
+                    "",
+                    content_type,
+                )
+            budget_error = _fetch_budget_exceeded(deadline, cancel_event)
+            if budget_error is not None:
+                return budget_error, "", content_type
+            try:
+                document = document_text(
+                    raw_bytes,
+                    _MAX_FETCH_BYTES,
+                    lambda: _fetch_budget_exceeded(deadline, cancel_event),
+                )
+            except Exception as exc:
+                logger.debug("web document text extraction failed (%s)", type(exc).__name__)
+                unreadable = "(document could not be read; not readable as text)"
+                return (
+                    _fetch_budget_exceeded(deadline, cancel_event) or unreadable,
+                    "",
+                    content_type,
+                )
+            if document is not None:
+                empty = "(document contains no text; not readable as text)"
+                return None, document or empty, "text/plain"
 
         # Reject known-binary MIME types before decoding; show a placeholder, not replacement chars.
         if not _is_text_candidate_content_type(content_type):
