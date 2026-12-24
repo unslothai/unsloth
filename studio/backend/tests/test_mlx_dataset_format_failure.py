@@ -23,9 +23,8 @@ def _format_block(test = "format_type"):
             continue
         branches = [node] + [o for o in node.orelse if isinstance(o, ast.If)]
         for branch in branches:
-            if (
-                ast.unparse(branch.test) == test
-                and "format_and_template_dataset(" in ast.unparse(branch)
+            if ast.unparse(branch.test) == test and "format_and_template_dataset(" in ast.unparse(
+                branch
             ):
                 return branch
     raise AssertionError(f"could not locate the `elif {test}:` block")
