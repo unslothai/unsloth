@@ -50,7 +50,7 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
-from .import_fixes import separate_avx2_compile_cache
+from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 
 separate_avx2_compile_cache()
 del separate_avx2_compile_cache
@@ -293,16 +293,15 @@ def _stub_package(sub):
     return package
 
 
-def _import_without_triton(module, stub_models = False):
-    """Without Triton, import unsloth.<module> via bare package stubs: unsloth.models/kernels __init__ import Triton.
-
-    stub_models: always load unsloth.models as a bare package (unless already imported). Its __init__ applies Zoo's
-    GPU patches, which then read a stock PEFT Llama 4 expert LoRA built earlier as factor-swapped on every save."""
+def _import_without_triton(module):
+    """Import unsloth.<module> with unsloth.models as a bare package (unless already imported): its __init__ needs
+    Triton and applies the GPU patches. These replace TRL's trainers, so DPO / GRPO train in float16 on a CPU, and
+    then read a stock PEFT Llama 4 expert LoRA built earlier as factor-swapped on every save."""
     import importlib
     import sys
 
     name = f"{__package__}.{module}"
-    if stub_models and module.startswith("models.") and f"{__package__}.models" not in sys.modules:
+    if module.startswith(("models.", "save")) and f"{__package__}.models" not in sys.modules:
         _stub_package("models")
     try:
         return importlib.import_module(name)
@@ -331,7 +330,7 @@ def _patch_cpu_lora_merge():
             return original(self, *args, **kwargs)
         BaseTuner._unload_and_optionally_merge = original
         try:
-            _import_without_triton("models.lora_merge", stub_models = True).patch_peft_lora_merge()
+            _import_without_triton("models.lora_merge").patch_peft_lora_merge()
         except Exception as error:
             print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
         return BaseTuner._unload_and_optionally_merge(self, *args, **kwargs)
@@ -764,7 +763,7 @@ def _cpu_packed_experts(config):
     if (quant or {}).get("quant_method") not in ("compressed-tensors", "compressed_tensors"):
         yield
         return
-    loader = _import_without_triton("models.packed_expert_loader", stub_models = True)
+    loader = _import_without_triton("models.packed_expert_loader")
     env = loader.PACKED_EXPERTS_ENV
     if not loader.install_packed_expert_loading() or os.environ.get(env) is not None:
         yield
@@ -788,9 +787,8 @@ def _cpu_from_pretrained(
 
     require_gguf_package(kwargs.get("gguf_file"))
     requested_name = kwargs.get("model_name", args[0] if args else None)
-    if requested_name is not None and not kwargs.get("gguf_file"):
-        from .models.nemochonk import resolve_nemochonk
-
+    if not kwargs.get("gguf_file") and names_nemochonk(requested_name):
+        resolve_nemochonk = _import_without_triton("models.nemochonk").resolve_nemochonk
         hub_names = ("token", "revision", "cache_dir", "local_files_only")
         resolved_name = resolve_nemochonk(requested_name, *map(kwargs.get, hub_names))
         if resolved_name != requested_name:
@@ -1634,6 +1632,9 @@ def _install_cpu_parallel_resume_guard():
                 os.path.isdir(os.path.join(checkpoint, d)) for d in ("unsloth_tp", "unsloth_ep")
             )
         ):
+            # Imported only for a run that stops here: unsloth.models patches expert LoRA layouts, too late for this model.
+            from .models.adafactor_sharded import refuse_adafactor_on_another_layout
+            refuse_adafactor_on_another_layout(self, checkpoint)
             raise RuntimeError(
                 f"Unsloth: {checkpoint} was written under tensor / pipeline / expert parallel without the "
                 "1-GPU optimizer.pt, so its optimizer state only resumes on the layout it was saved on. "
@@ -1649,7 +1650,7 @@ def _install_cpu_parallel_resume_guard():
             # EP optimizer.pt is keyed by name; read positionally, rank 0's expert moments go to the wrong parameters.
             try:
                 installed = _import_without_triton(
-                    "models.portable_resume", stub_models = True
+                    "models.portable_resume"
                 ).install_portable_resume(self)
             except Exception as e:
                 print(f"Unsloth: layout-portable resume not installed ({e}).")
@@ -1688,13 +1689,13 @@ def _install_cpu_parallel_resume_guard():
             and callback.ref_model is not None
             and callback.ref_model is getattr(self, "ref_model", None)
         ):
-            portable = _import_without_triton("models.portable_resume", stub_models = True)
+            portable = _import_without_triton("models.portable_resume")
             if not portable._sharded_trainer(self):
                 # Install the optimizer loader first so it stays inside the reference loader.
                 portable.install_portable_resume(self)
-                _import_without_triton(
-                    "models.fsdp2_native", stub_models = True
-                )._checkpoint_synced_reference(self, callback.ref_model)
+                _import_without_triton("models.fsdp2_native")._checkpoint_synced_reference(
+                    self, callback.ref_model
+                )
         return result
 
     Trainer.add_callback = add_callback
@@ -1724,7 +1725,7 @@ def _install_cpu_ademamix_layout_record():
         register = getattr(inner, "register_state_dict_post_hook", None)
         if getattr(inner, "optimizer_name", None) != "ademamix" or register is None:
             return save(self, *args, **kwargs)
-        module = _import_without_triton("models.fsdp2_bnb_optim", stub_models = True)
+        module = _import_without_triton("models.fsdp2_bnb_optim")
         handle = register(module.ademamix_layout_hook)
         try:
             return save(self, *args, **kwargs)
