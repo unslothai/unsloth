@@ -8821,6 +8821,8 @@ _second_vendor_torch_plan() {  # vendor
             TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<${_TORCHAUDIO_CEILING}"
             _amd_gpu_radeon=false
             _runtime_gfx=""
+            # The index lookup did this too, but in its own subshell.
+            _ensure_rocm_probe_env
             _amd_route_rocm_torch_index >&2
             # No generic wheel has kernels for these. The main venv is moved by install_python_stack.py
             # (_GENERIC_ROCM_WHEEL_GFX), which never runs on this one.

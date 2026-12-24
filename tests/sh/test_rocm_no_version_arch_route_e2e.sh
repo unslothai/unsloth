@@ -363,6 +363,13 @@ assert_eq "and so does a host with only the AMD kernel driver" \
     "$_BASE/cu128|$_AMD/gfx120X-all/ torch>=2.11.0,<2.12.0 |" "$(run_second_plan)"
 reset_host
 mock_nvidia_smi "12.8" "9.0"
+mock_rocminfo gfx1103
+mock_hipconfig_offpath "7.1.25424-0"
+mv "$_MOCK/rocminfo" "$_MOCK/.rocminfo.out" "$_F_ROCM/bin/"
+assert_eq "a rocminfo that is only in /opt/rocm/bin still names the arch" \
+    "$_BASE/cu128|$_AMD/gfx110X-all/ torch>=2.11.0,<2.12.0 |" "$(run_second_plan)"
+reset_host
+mock_nvidia_smi "12.8" "9.0"
 assert_eq "a host with no AMD card plans no ROCm venv" "$_BASE/cu128||" "$(run_second_plan)"
 
 fedora_no_version_host gfx906

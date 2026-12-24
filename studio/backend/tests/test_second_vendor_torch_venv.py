@@ -232,6 +232,7 @@ def _plan(
             host,
             _LEAF_DEFS,
             _fn("_trim_index_path_slashes"),
+            "_ensure_rocm_probe_env() { :; }",
             *([_fn(name) for name in _ROUTE_HELPERS] if routing else []),
             f"_second_vendor_torch_index_url() {{ echo {generic[vendor]}; }}",
             f"_cu130_torch213_route() {{ echo {cu130}; }}",
