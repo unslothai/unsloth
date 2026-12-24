@@ -18,7 +18,7 @@ import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 import uuid
-from typing import Iterator, NamedTuple, Optional, Tuple
+from typing import Iterable, Iterator, NamedTuple, Optional, Tuple
 
 from storage import sqlite_gate
 from utils.paths import auth_db_path, ensure_dir
@@ -255,6 +255,23 @@ def credential_generation_guard(username: str, expect_gen: Optional[str]) -> Ite
 
 _auth_schema_ready: set[tuple[str, int, int, int]] = set()
 
+# The desktop app signs in again on every launch, so all its sign-ins are one device.
+DESKTOP_SESSION_ID = "desktop"
+_SESSION_COLUMNS = ("session_id", "browser", "system", "signed_in_at", "last_used_at")
+
+
+def _ensure_session_columns(conn: sqlite3.Connection, table: str) -> None:
+    present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    for column in _SESSION_COLUMNS:
+        if column in present:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc).lower():
+                raise
+
+
 _BUSY_TIMEOUT_MS = 5000
 
 
@@ -378,6 +395,21 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
         conn.execute("ALTER TABLE refresh_tokens ADD COLUMN is_desktop INTEGER NOT NULL DEFAULT 0")
     if "secret_gen" not in refresh_columns:
         conn.execute("ALTER TABLE refresh_tokens ADD COLUMN secret_gen TEXT")
+    _ensure_session_columns(conn, "refresh_tokens")
+    conn.execute(
+        "UPDATE refresh_tokens SET session_id = CASE WHEN is_desktop THEN ? "
+        "ELSE lower(hex(randomblob(16))) END WHERE session_id IS NULL",
+        (DESKTOP_SESSION_ID,),
+    )
+    # Access tokens are stateless; a signed-out device's stay refused until they would have expired.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS revoked_sessions (
+            session_id TEXT PRIMARY KEY,
+            revoked_at TEXT NOT NULL
+        ) WITHOUT ROWID
+        """
+    )
     # Separate table, so an older build that never reads it cannot revive a consumed token.
     conn.execute(
         """
@@ -391,6 +423,7 @@ def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
         )
         """
     )
+    _ensure_session_columns(conn, "refresh_token_reuse")
     conn.commit()
     _auth_schema_ready.add(
         (
@@ -732,7 +765,12 @@ def _return_auth_reader(conn: sqlite3.Connection, key: Optional[tuple], healthy:
     _close_quietly([conn])
 
 
-def get_user_record(username: str) -> Optional[dict]:
+def get_user_record(username: str, session_id: Optional[str] = None) -> Optional[dict]:
+    revoked_sql = (
+        ", EXISTS (SELECT 1 FROM revoked_sessions WHERE session_id = ?) AS session_revoked"
+        if session_id is not None
+        else ""
+    )
     conn, key = _borrow_auth_reader()
     healthy = False
     try:
@@ -741,10 +779,10 @@ def get_user_record(username: str) -> Optional[dict]:
             f"""
             SELECT username, {_PASSWORD_SALT_SQL} AS password_salt,
                    {_PASSWORD_HASH_SQL} AS password_hash, {_SECRET_SQL} AS jwt_secret,
-                   must_change_password, account_id, role, is_active
+                   must_change_password, account_id, role, is_active{revoked_sql}
             FROM auth_user WHERE username = ?
             """,
-            (username,),
+            (username,) if session_id is None else (session_id, username),
         ).fetchall()
         healthy = True
         return dict(rows[0]) if rows else None
@@ -1692,23 +1730,44 @@ def save_refresh_token(
     *,
     is_desktop: bool = False,
     secret_gen: Optional[str] = None,
+    session_id: Optional[str] = None,
+    browser: Optional[str] = None,
+    system: Optional[str] = None,
 ) -> None:
     """Callers that verified a credential pass its ``secret_gen``; the default may re-read a rotated one."""
     token_hash = _fenced_hash(_hash_token(token), username)
+    now = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
     try:
         if secret_gen is None:
             secret_gen = _current_generation(conn, username)
         conn.execute(
             """
-            INSERT INTO refresh_tokens (token_hash, username, expires_at, is_desktop, secret_gen)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO refresh_tokens
+                (token_hash, username, expires_at, is_desktop, secret_gen,
+                 session_id, browser, system, signed_in_at, last_used_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (token_hash, username, expires_at, int(is_desktop), secret_gen),
+            (
+                token_hash,
+                username,
+                expires_at,
+                int(is_desktop),
+                secret_gen,
+                DESKTOP_SESSION_ID if is_desktop else session_id or new_session_id(),
+                browser,
+                system,
+                now,
+                now,
+            ),
         )
         conn.commit()
     finally:
         conn.close()
+
+
+def new_session_id() -> str:
+    return secrets.token_hex(16)
 
 
 # A lost rotation answer or a racing tab re-sends the spent token; rotate it again instead of a 401.
@@ -1743,7 +1802,8 @@ def _take_refresh_token(
         f"""
         DELETE FROM refresh_tokens
         WHERE token_hash {_FENCED_HASH_SQL} AND expires_at >= ?
-        RETURNING token_hash, username, is_desktop, secret_gen
+        RETURNING token_hash, username, is_desktop, secret_gen,
+                  session_id, browser, system, signed_in_at
         """,
         (*hashes, now),
     ).fetchone()
@@ -1757,17 +1817,19 @@ def _take_refresh_token(
             conn.execute(
                 """
                 INSERT INTO refresh_token_reuse
-                    (token_hash, username, is_desktop, secret_gen, consumed_at)
-                VALUES (?, ?, ?, ?, ?)
+                    (token_hash, username, is_desktop, secret_gen,
+                     session_id, browser, system, signed_in_at, consumed_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (row["token_hash"], row["username"], row["is_desktop"], row["secret_gen"], now),
+                (*row, now),
             )
         elif row is None:
             row = conn.execute(
                 f"""
                 UPDATE refresh_token_reuse SET reuses = reuses + 1
                 WHERE token_hash {_FENCED_HASH_SQL} AND reuses < ?
-                RETURNING username, is_desktop, secret_gen
+                RETURNING username, is_desktop, secret_gen,
+                          session_id, browser, system, signed_in_at
                 """,
                 (*hashes, REFRESH_REUSE_MAX),
             ).fetchone()
@@ -1815,6 +1877,7 @@ class RotatedRefresh(NamedTuple):
     jwt_secret: str
     account_id: Optional[str]
     must_change_password: bool
+    session_id: str
 
 
 def rotate_refresh_token(
@@ -1836,10 +1899,15 @@ def rotate_refresh_token(
         username = row["username"]
         is_desktop = bool(row["is_desktop"]) and user["role"] == ROLE_OWNER
         secret = user["jwt_secret"]
+        session_id = DESKTOP_SESSION_ID if is_desktop else row["session_id"]
+        if session_id is None or (session_id == DESKTOP_SESSION_ID and not is_desktop):
+            session_id = new_session_id()
         conn.execute(
             """
-            INSERT INTO refresh_tokens (token_hash, username, expires_at, is_desktop, secret_gen)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO refresh_tokens
+                (token_hash, username, expires_at, is_desktop, secret_gen,
+                 session_id, browser, system, signed_in_at, last_used_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 _fenced_hash(_hash_token(new_token), username),
@@ -1847,6 +1915,11 @@ def rotate_refresh_token(
                 new_expires_at,
                 int(is_desktop),
                 credential_generation(secret),
+                session_id,
+                row["browser"],
+                row["system"],
+                row["signed_in_at"],
+                now,
             ),
         )
         conn.commit()
@@ -1856,6 +1929,7 @@ def rotate_refresh_token(
             jwt_secret = secret,
             account_id = user["account_id"],
             must_change_password = False if is_desktop else bool(user["must_change_password"]),
+            session_id = session_id,
         )
     except Exception:
         conn.rollback()
@@ -1918,6 +1992,74 @@ def revoke_user_refresh_tokens(username: str, *, account_id: Optional[str] = Non
                 if row is None or row["username"] != username:
                     return
             _delete_refresh_rows(conn, username)
+    finally:
+        conn.close()
+
+
+def list_sessions(username: str) -> list[dict]:
+    conn = get_connection()
+    try:
+        generation = _current_generation(conn, username)
+        rows = conn.execute(
+            """
+            SELECT session_id, MAX(is_desktop) AS is_desktop, MAX(browser) AS browser,
+                   MAX(system) AS system, MIN(signed_in_at) AS signed_in_at,
+                   MAX(last_used_at) AS last_used_at
+            FROM refresh_tokens
+            WHERE username = ? AND session_id IS NOT NULL AND expires_at >= ?
+              AND (secret_gen IS NULL OR secret_gen = ?)
+            GROUP BY session_id
+            ORDER BY last_used_at DESC, session_id
+            """,
+            (username, datetime.now(timezone.utc).isoformat(), generation),
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+_REVOKED_SESSION_DAYS = 2
+
+
+def revoke_sessions(
+    username: str,
+    session_ids: Iterable[str],
+    *,
+    account_id: Optional[str] = None,
+) -> int:
+    now = datetime.now(timezone.utc)
+    signed_out = 0
+    conn = get_connection()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if account_id is not None:
+                row = conn.execute(
+                    "SELECT username FROM auth_user WHERE account_id = ?", (account_id,)
+                ).fetchone()
+                if row is None or row["username"] != username:
+                    return 0
+            conn.execute(
+                "DELETE FROM revoked_sessions WHERE revoked_at < ?",
+                ((now - timedelta(days = _REVOKED_SESSION_DAYS)).isoformat(),),
+            )
+            for session_id in set(session_ids):
+                found = 0
+                for table in ("refresh_tokens", "refresh_token_reuse"):
+                    found += conn.execute(
+                        f"DELETE FROM {table} WHERE username = ? AND session_id = ?",
+                        (username, session_id),
+                    ).rowcount
+                if not found:
+                    continue
+                signed_out += 1
+                # The desktop app shares one id across launches, so blocking it would block the next one.
+                if session_id != DESKTOP_SESSION_ID:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO revoked_sessions (session_id, revoked_at) VALUES (?, ?)",
+                        (session_id, now.isoformat()),
+                    )
+        return signed_out
     finally:
         conn.close()
 

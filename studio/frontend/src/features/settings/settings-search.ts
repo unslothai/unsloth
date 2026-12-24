@@ -17,6 +17,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
   general: [
     "settings.general.account",
     "settings.general.password",
+    "settings.general.devices.label",
     "settings.general.huggingFaceToken",
     "settings.appearance.language.title",
     "settings.appearance.language.label",
@@ -599,6 +600,7 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
     "settings.general.modelAutoSwitch.keepKvKeywords",
   // match "sleep" and "caffeinate", which the label omits.
   "settings.general.power.keepAwake": "settings.general.power.keepAwakeKeywords",
+  "settings.general.devices.label": "settings.general.devices.keywords",
   "settings.chat.memory.title": "settings.chat.memory.keywords",
   "settings.chat.memory.enable": "settings.chat.memory.keywords",
   "settings.chat.autoCompact": "settings.chat.autoCompactKeywords",
