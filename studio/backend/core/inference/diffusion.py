@@ -9845,12 +9845,13 @@ class DiffusionBackend:
         hf_token = kwargs.get("hf_token")
         te_quant = "none" if kwargs.get("_te_bf16_auto") else kwargs.get("text_encoder_quant")
         listings: dict[str, dict[str, tuple[int, Optional[str]]]] = {}
-        planned_scheme = (
-            None
-            if _has_active_lora(kwargs.get("loras"))
-            else self._h3_image_planned_dit_scheme(
+        planned_scheme = self._h3_image_plan_with_loras(
+            fam,
+            self._h3_image_planned_dit_scheme(
                 fam, kwargs.get("transformer_quant"), kwargs.get("gpu_ordinal"), None, te_quant
-            )
+            ),
+            kwargs.get("loras"),
+            hf_token,
         )
         current = {"scheme": planned_scheme, "te": True, "te_quant": te_quant}
 
@@ -9913,6 +9914,40 @@ class DiffusionBackend:
                 self._loading.h3_image_dit_source = on_dit_source
                 self._loading.h3_image_te_source = on_te_source
                 self._loading.h3_image_listings = listings
+
+    def _h3_image_plan_with_loras(
+        self,
+        fam: Any,
+        scheme: Optional[str],
+        loras: Any,
+        hf_token: Optional[str] = None,
+    ) -> Optional[str]:
+        """``scheme`` when the hosted DiT takes ``loras``, else None (the released shards)."""
+        if scheme is None or not _has_active_lora(loras):
+            return scheme
+        if scheme != "int8":
+            return None
+        from .diffusion_lora import lora_plan_files, resolve_specs
+        from .diffusion_minimax_h3_image import hosted_dit_takes_loras
+
+        family, sources = getattr(fam, "name", None), []
+        # The download-plan route sends LoraSpec objects, the load (id, weight) pairs.
+        pairs = [(e.id, e.weight) if hasattr(e, "id") else tuple(e) for e in loras]
+        for spec in [(i, w) for (i, w) in pairs if w != 0]:
+            try:
+                files = lora_plan_files([spec], family = family, hf_token = hf_token)
+            except Exception:  # noqa: BLE001 - the Hub did not answer: a cached copy decides
+                files = {}
+            if files:
+                sources += [(repo, name) for repo, names in files.items() for name in names]
+                continue
+            try:
+                sources += [
+                    r.path for r in resolve_specs([spec], family = family, local_files_only = True)
+                ]
+            except Exception:  # noqa: BLE001 - the load names what is wrong with it
+                return None
+        return scheme if hosted_dit_takes_loras(sources, hf_token) else None
 
     def _outgoing_host_mib(self) -> int:
         """Host MiB of every model this load replaces. The plan runs before the load unloads the chat or video one."""
@@ -11217,9 +11252,10 @@ class DiffusionBackend:
             if allow_device_probe
             else None
         )
-        if h3_image and _has_active_lora(load_kwargs.get("loras")):
-            # LoRAs merge into the dense DiT before quantization, so the load streams the released shards.
-            pipeline_planned = None
+        if h3_image:
+            pipeline_planned = self._h3_image_plan_with_loras(
+                fam, pipeline_planned, load_kwargs.get("loras"), hf_token
+            )
         dit_prequant = (
             self._dit_prequant_plan_source(
                 fam,
@@ -16926,7 +16962,7 @@ class DiffusionBackend:
                 local_files_only = local_files_only,
                 cancel_event = cancel_event,
                 check_cancelled = lambda: self._raise_if_load_cancelled(load_token),
-                has_loras = bool(baked),
+                loras = [(path, weight) for _name, path, weight in baked],
                 resident_present = resident_state is not None,
                 reclaimable_host_gb = reclaimable_gb,
                 listings = listings,
