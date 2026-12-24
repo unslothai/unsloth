@@ -3,7 +3,7 @@
 
 """Records what of this repository each pytest file runs and reads, in every process it starts.
 
-distributed-cpu-ci.yml copies this module into site-packages with a .pth that calls start(), so ranks, their zygote
+distributed-cpu-ci.yml and core-repo-tests-ci.yml copy this module into site-packages with a .pth that calls start(), so ranks, their zygote
 and other child processes record too, whatever environment they get; ``-p ran_record`` tells it which test file runs.
 Every function reports once per test file (sys.monitoring), so a run takes as long as without it.
 ``python -S ran_record.py pack DIR LEG PART OUT.json.gz`` makes one record per test file of the raw files, which
@@ -208,10 +208,17 @@ def _reader() -> bool:
 
 def _on_audit(event, args):
     global _busy
-    if event not in ("open", "os.listdir", "os.scandir") or _busy or _import is not None:
+    if (
+        event not in ("open", "os.listdir", "os.scandir", "subprocess.Popen")
+        or _busy
+        or _import is not None
+    ):
         return
     _busy = True
     try:
+        if event == "subprocess.Popen":
+            _on_program(*args[:3])
+            return
         path = args[0]
         path = os.fsdecode(path) if isinstance(path, (str, bytes)) else None
         if path is None:
@@ -232,6 +239,30 @@ def _on_audit(event, args):
         pass
     finally:
         _busy = False
+
+
+# They only describe the machine, and imports start them before any test.
+_SYSTEM = ("uname", "ldconfig")
+# They read what their arguments name and nothing else.
+_COMPILERS = ("g++", "gcc", "c++", "cc", "clang", "ptxas", "openssl", "readelf")
+
+
+def _on_program(executable, args, cwd) -> None:
+    """A program other than Python that starts in the checkout or is given a path of it: what it reads is unknown."""
+    words = [args] if isinstance(args, (str, bytes)) else list(args or ())
+    words = [os.fsdecode(w) if isinstance(w, (str, bytes, os.PathLike)) else str(w) for w in words]
+    program = os.path.basename((words or [os.fsdecode(executable or "")])[0].split(" ")[0])
+    if program.startswith(("python", *_SYSTEM)):
+        return
+    where = os.path.realpath(os.fsdecode(cwd) if cwd else os.getcwd()) + "/"
+    inside = where.startswith(ROOT)
+    named = any(
+        ROOT[:-1] in w or inside and w[:1] != "-" and os.path.exists(os.path.join(where, w))
+        for w in words[1:]
+    )
+    if named or inside and not program.startswith(_COMPILERS):
+        _switch()
+        _write(f"X\t{program}\n")
 
 
 def _watch_getsource() -> None:
@@ -362,7 +393,15 @@ def pytest_runtest_logreport(report):
 
 def pack(raw: str, leg: str, part: str) -> dict:
     """The raw files of one pytest run as one record per test file; "-" is what ran before the first test."""
-    kinds = {"F": "ran", "M": "modules", "R": "reads", "D": "lists", "S": "source", "I": "imports"}
+    kinds = {
+        "F": "ran",
+        "M": "modules",
+        "R": "reads",
+        "D": "lists",
+        "S": "source",
+        "X": "programs",
+        "I": "imports",
+    }
     files, imports, loads, collected, errors = {}, {}, {}, set(), 0
 
     def of(path):

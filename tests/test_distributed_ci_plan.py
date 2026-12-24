@@ -104,11 +104,18 @@ def _commit(repo, files):
     _git(repo, "commit", "-q", "--allow-empty", "-m", "x")
 
 
+def plan_paths(suite):
+    text = (ROOT / plan.SUITES[suite][0]).read_text(encoding = "utf-8")
+    return yaml.safe_load(text)[True]["pull_request"]["paths"]
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     _git(tmp_path, "init", "-q")
     _commit(tmp_path, BASE)
     monkeypatch.setattr(plan, "REPO", tmp_path)
+    paths = {suite: plan_paths(suite) for suite in plan.SUITES}
+    monkeypatch.setattr(plan, "_trigger_paths", paths.get)
     return tmp_path
 
 
@@ -443,6 +450,17 @@ def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo
     assert _select(repo, data) == {TWO}
 
 
+def test_a_new_file_starts_the_tests_that_read_the_whole_tree(repo):
+    many = [f"unsloth/f{i}.py" for i in range(plan.SCANS_FROM_FILES)]
+    _, data = _record(repo, {TWO: {"reads": many}, THREE: {"reads": many[:3]}})
+    _commit(repo, {"unsloth/new.py": ""})
+    assert _select(repo, data) == {TWO}
+
+
+def test_a_test_that_runs_another_program_on_the_checkout_always_runs(repo):
+    assert _change(repo, "# a comment", "# b", extra = {TWO: {"programs": ["git"]}}) == {TWO}
+
+
 # Files and jobs
 
 
@@ -450,7 +468,7 @@ def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo
 def workflow(repo, monkeypatch):
     entry = lambda *files, **more: {"files": list(files), "selection": "", **more}
     legs = {"main": [entry(ONE, TWO, THREE)] * 30, "floor": [entry(ONE)] * 3}
-    monkeypatch.setattr(plan, "shards", lambda: legs)
+    monkeypatch.setattr(plan, "shards", lambda suite: legs)
     return repo
 
 
@@ -459,7 +477,7 @@ def _plan(
     record,
     event = "pull_request",
 ):
-    out = plan.plan(event, str(record), "HEAD^", "HEAD")
+    out = plan.plan(event, str(record), "distributed", "HEAD^", "HEAD")
     return (
         out["all"],
         [j["selection"] for j in json.loads(out["jobs"])],
@@ -579,7 +597,9 @@ def test_jobs_hold_every_file_once_with_the_settings_of_its_shard():
 
 
 def test_the_workflow_runs_everything_unless_the_plan_says_otherwise():
-    jobs = yaml.safe_load((ROOT / plan.WORKFLOW).read_text(encoding = "utf-8"))["jobs"]
+    jobs = yaml.safe_load((ROOT / plan.SUITES["distributed"][0]).read_text(encoding = "utf-8"))[
+        "jobs"
+    ]
     for full, some, output in (
         ("distributed-cpu-tests", "affected-cpu-tests", "jobs"),
         ("cp-floor-pins", "affected-cp-floor-pins", "floor"),
@@ -591,11 +611,50 @@ def test_the_workflow_runs_everything_unless_the_plan_says_otherwise():
         )
         assert jobs[some]["steps"] == jobs[full]["steps"] and jobs[some]["env"] == jobs[full]["env"]
     assert set(jobs["record"]["needs"]) == {"distributed-cpu-tests", "cp-floor-pins"}
+    core = yaml.safe_load((ROOT / plan.SUITES["core"][0]).read_text(encoding = "utf-8"))["jobs"]
+    assert core["core-repo-tests"]["if"] == jobs["distributed-cpu-tests"]["if"].replace(
+        "needs.plan", "needs.core-plan"
+    )
+    assert core["affected-core-repo-tests"]["steps"] == core["core-repo-tests"]["steps"]
     legs = plan.shards()
     assert (
         len({f for e in legs["main"] for f in e["files"]}) > 300
         and len(legs["floor"][0]["files"]) > 50
     )
+
+
+def test_the_core_shards_and_their_deselected_tests():
+    legs = plan.shards("core")["main"]
+    files = [f for e in legs for f in e["files"]]
+    assert len(files) == len(set(files)) > 1500 and "tests/test_distributed_ci_plan.py" in files
+    left_out = "tests/test_model_registry.py::test_model_registration"
+    (entry,) = [e for e in legs if "tests/test_model_registry.py" in e["files"]]
+    assert left_out in entry["deselect"]
+    (job,) = plan.pack({"tests/test_model_registry.py"}, legs, {})
+    assert (
+        job["selection"].startswith("tests/test_model_registry.py --deselect ")
+        and left_out in job["selection"]
+    )
+
+
+def test_a_core_change_outside_unsloth_and_tests_runs_everything(repo):
+    _, data = _record(repo)
+    git = plan.Git(repo)
+    record = plan.Record(data, {})
+    paths = {
+        "scripts/x.py": True,
+        "install.sh": True,
+        "studio/frontend/a.ts": False,
+        "tests/studio/test_x.py": False,
+    }
+    for path, everything in paths.items():
+        _commit(repo, {path: str(time.time())})
+        if everything:
+            with pytest.raises(plan.Everything):
+                plan.select(git, "HEAD^", "HEAD", record, "core")
+        else:
+            assert plan.select(git, "HEAD^", "HEAD", record, "core") == set()
+        git._trees.clear()
 
 
 # The recorder
@@ -634,7 +693,7 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         encoding = "utf-8",
     )
     (root / "tests/test_b.py").write_text(
-        "from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n",
+        "from unsloth import m\ndef test_b():\n    m.one(); open(m.__file__).read()\n    run = __import__('subprocess').run; run(['true']); run(['uname'])\n    run(['cc', '--version']); run(['gcc', '-fsyntax-only', 'unsloth/m.py'])\n",
         encoding = "utf-8",
     )
     (root / "tests/inner.py").write_text(
@@ -676,5 +735,6 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
     assert files["tests/test_b.py"]["ran"] == ["unsloth/m.py:one"]
     # A pytest plugin may read the test file itself too.
     assert set(files["tests/test_b.py"]["reads"]) - {"tests/test_b.py"} == {"unsloth/m.py"}
+    assert files["tests/test_b.py"]["programs"] == ["gcc", "true"]
     assert [files[f"tests/test_{x}.py"]["done"] for x in "abc"] == [4, 1, 0]
     assert any("unsloth/__init__.py:at_import" in names for names in packed["imports"].values())

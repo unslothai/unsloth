@@ -4,6 +4,9 @@
 # The Repo tests (CPU) shards for unsloth itself. Root tests that read studio/ or scan the whole repository belong
 # in studio-cross-tests-ci.yml (tests/test_core_repo_tests_scope.py). The nightly run catches unsloth_zoo drift no path can see.
 
+# A pull request runs only the test files it can affect, as in distributed-cpu-ci.yml: the runs on main and the nightly
+# record what every test file runs, and .github/scripts/distributed_ci_plan.py compares the change with that.
+
 name: Core repo tests CI
 
 on:
@@ -85,11 +88,43 @@ permissions:
   contents: read
 
 jobs:
+  core-plan:
+    name: What this pull request can affect
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      all: ${{ steps.plan.outputs.all }}
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The merge commit and its parent on the base branch.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Newest record of a full run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: core-ran.json.gz
+          key: core-ran-none
+          restore-keys: core-ran-
+
+      - name: Test files and jobs
+        id: plan
+        run: python3 .github/scripts/distributed_ci_plan.py plan "$GITHUB_EVENT_NAME" core-ran.json.gz core >> "$GITHUB_OUTPUT"
+
   core-repo-tests:
     # tests/conftest.py mocks torch.cuda.is_available for the import chain.
     name: Repo tests (CPU, ${{ matrix.shard }})
+    needs: core-plan
+    # Also when the plan was skipped (not a pull request) or failed.
+    if: ${{ !cancelled() && needs.core-plan.outputs.all != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env: &shard_env
+      UNSLOTH_TEST_SPLIT: ${{ matrix.split || '' }}
+      PYTEST_ADDOPTS: ${{ github.event_name != 'pull_request' && '-p ran_record' || '' }}
     strategy:
       # `rest` is "tests/ minus the other roots" so new files land in exactly one shard
       # (tests/test_ci_repo_cpu_shards.py). fail-fast off to show every red shard.
@@ -309,7 +344,7 @@ jobs:
               tests/test_pef*.py
               tests/test_lor*[!o].py
               tests/test_pyt*.py
-    steps:
+    steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
@@ -380,6 +415,13 @@ jobs:
             sleep $((10 << (attempt - 1)))
           done
 
+      - name: Record what each test file runs
+        if: github.event_name != 'pull_request'
+        run: |
+          site="$(python -c 'import site; print(site.getsitepackages()[0])')"
+          cp tests/_shared/ran_record.py "$site/"
+          echo "import ran_record; ran_record.start('/tmp/unsloth_ran', '$GITHUB_WORKSPACE')" > "$site/zz_ran_record.pth"
+
       - name: Repo tests (CPU, auto-discovered)
         env:
           # As in Backend CI: some tests import modules from studio/.
@@ -391,7 +433,60 @@ jobs:
           python -m pytest ${{ matrix.selection }} -q -rs --tb=short -n ${{ matrix.workers || 4 }} --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             -m 'not server and not e2e'
 
+      - name: Pack the record
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: |
+          mkdir -p /tmp/unsloth_ran /tmp/unsloth_ran_packed
+          python -S tests/_shared/ran_record.py pack /tmp/unsloth_ran main "$UNSLOTH_TEST_SPLIT" "/tmp/unsloth_ran_packed/${{ matrix.shard }}.json.gz"
+
+      - name: Hand the record to the job that joins them
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ran-${{ matrix.shard }}
+          path: /tmp/unsloth_ran_packed
+          retention-days: 1
+
       - name: Why a failure here might already be fixed on the base branch
         # Only on failure; the action reports when the base branch moved since the merge ref.
         if: failure() && github.event_name == 'pull_request'
         uses: ./.github/actions/merge-ref-age
+
+  # The same steps for the test files a pull request can affect, packed into as few jobs as their time allows.
+  affected-core-repo-tests:
+    name: Repo tests (CPU, ${{ matrix.shard }})
+    needs: core-plan
+    if: ${{ needs.core-plan.outputs.all == 'false' && needs.core-plan.outputs.jobs != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: *shard_env
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.core-plan.outputs.jobs || '[]') }}
+    steps: *shard_steps
+
+  # Joins the shards' records for the pull requests that follow (a pull request reads only main's caches).
+  core-record:
+    name: Record what each test runs
+    needs: core-repo-tests
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: ran-*
+          path: ran
+
+      - name: Join the shards' records
+        run: python3 .github/scripts/distributed_ci_plan.py merge ran core-ran.json.gz
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: core-ran.json.gz
+          key: core-ran-${{ github.run_id }}-${{ github.run_attempt }}
