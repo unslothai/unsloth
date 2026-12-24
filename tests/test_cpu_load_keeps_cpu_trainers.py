@@ -8,6 +8,8 @@ import subprocess
 import sys
 
 import pytest
+import transformers
+from packaging.version import Version
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -76,6 +78,8 @@ def test_a_cpu_load_keeps_the_cpu_trainers(tmp_path, kind):
     pytest.importorskip("trl")
     if kind == "gguf":
         pytest.importorskip("gguf")
+        if Version(transformers.__version__) < Version("5.18.0"):
+            pytest.skip("packed GGUF loads need transformers >= 5.18.0")
     env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "", OMP_NUM_THREADS = "2")
     run = subprocess.run(
         [sys.executable, "-c", _SCRIPT, _ROOT, str(tmp_path), kind],
@@ -92,3 +96,34 @@ def test_a_cpu_load_keeps_the_cpu_trainers(tmp_path, kind):
     assert result["before"] == result["after"]
     assert result["errors"] == ["OSError"]
     assert result["packed"] == (kind == "gguf")
+
+
+_DEEPSEEK = """
+import json, os, sys
+root, folder = sys.argv[1:]
+sys.path.insert(0, root)
+import trl, unsloth
+from transformers import AutoConfig
+
+assert unsloth.__file__.startswith(root) and unsloth._IS_CPU_BACKEND
+before = trl.DPOTrainer.__init__.__module__
+with open(os.path.join(folder, "config.json"), "w") as file:
+    json.dump({"model_type": "deepseek_v41"}, file)
+assert AutoConfig.from_pretrained(folder).model_type == "deepseek_v41"
+assert trl.DPOTrainer.__init__.__module__ == before
+assert not hasattr(sys.modules.get("unsloth.models"), "FastLlamaModel")
+"""
+
+
+def test_a_deepseek_v41_config_keeps_the_cpu_trainers(tmp_path):
+    pytest.importorskip("trl")
+    env = dict(os.environ, UNSLOTH_FORCE_CPU = "1", CUDA_VISIBLE_DEVICES = "")
+    run = subprocess.run(
+        [sys.executable, "-c", _DEEPSEEK, _ROOT, str(tmp_path)],
+        capture_output = True,
+        text = True,
+        env = env,
+        cwd = tmp_path,
+        timeout = 600,
+    )
+    assert run.returncode == 0, run.stderr[-3000:]
