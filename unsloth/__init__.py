@@ -339,8 +339,7 @@ if _IS_MLX:
     except Exception:
         pass
     try:
-        # As on the GPU and CPU paths: a torchcodec without FFmpeg would fail every datasets Audio column. Few Macs
-        # have FFmpeg, so only a codec that leaves audio undecodable or is broken in another way is worth a warning.
+        # A torchcodec without FFmpeg breaks every datasets Audio column; few Macs have FFmpeg, so hide that warning.
         import warnings as _warnings
         from .import_fixes import (
             disable_torchcodec_if_broken as _disable_torchcodec,

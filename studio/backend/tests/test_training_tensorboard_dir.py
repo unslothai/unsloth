@@ -113,7 +113,6 @@ def test_every_trainer_path_uses_the_shared_helper():
 
 
 def test_a_mac_run_logs_under_the_studio_home(monkeypatch, tmp_path):
-    """MLX wrote to `runs` below whatever folder Studio was started from, where nothing looks for it."""
     from core.training import worker
 
     folders = []

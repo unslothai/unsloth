@@ -529,7 +529,6 @@ def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
 def test_a_mac_without_ffmpeg_decodes_audio_and_says_nothing(
     broken_torchcodec, monkeypatch, tmp_path
 ):
-    # `import unsloth` takes its own MLX branch on a Mac, which skips _gpu_init and _cpu_init.
     import sys
     import warnings
 
