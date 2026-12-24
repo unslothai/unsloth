@@ -726,7 +726,9 @@ def checkpoint_directory_is_complete(root: Path, weights = None) -> bool:
                 continue
             module_root = root.joinpath(*relative.parts)
             # A declared module the directory lacks entirely is a torn checkpoint whatever the others hold; existence is the whole test, since config-only modules have no weight family.
-            if module_root != root and not module_root.is_dir():
+            # Normalize saves no files and a download makes no empty folder, so its absence is not a tear.
+            fileless = str(module.get("type")).rpartition(".")[2] == "Normalize"
+            if module_root != root and not module_root.is_dir() and not fileless:
                 return False
             if any(path == module_root or module_root in path.parents for path in weights):
                 roots.append(module_root)
