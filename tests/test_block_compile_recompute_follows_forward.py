@@ -72,11 +72,12 @@ def _gradients(layers, x):
 
 
 def _check(M, layers, x):
-    for layer in layers:
-        layer.train().__dict__["_unsloth_block_mode"] = M._OFF
+    blocks = [getattr(layer, "layer", layer) for layer in layers]
+    for block in blocks:
+        block.__dict__["_unsloth_block_mode"] = M._OFF
     want = _gradients(layers, x)
-    for layer in layers:
-        layer.__dict__["_unsloth_block_mode"] = M._FULL
+    for block in blocks:
+        block.__dict__["_unsloth_block_mode"] = M._FULL
     got = _gradients(layers, x)
     for a, b in zip(got, want):
         torch.testing.assert_close(a, b)
@@ -125,20 +126,108 @@ def test_recompile_limit_reached_between_a_forward_and_its_recompute(
             finally:
                 self.layer.tag = tag
 
-    for layer in layers:
-        layer.train()
     for step in range(3):
         x = torch.randn(1, 7, 16, dtype = torch.float64)
-        for layer in layers:
-            layer.__dict__["_unsloth_block_mode"] = M._OFF
-        want = _gradients([Differs(layer) for layer in layers], x)
-        for layer in layers:
-            layer.__dict__["_unsloth_block_mode"] = M._FULL
         runs.clear()
-        got = _gradients([Differs(layer) for layer in layers], x)
-        for a, b in zip(got, want):
-            torch.testing.assert_close(a, b)
+        _check(M, [Differs(layer.train()) for layer in layers], x)
         # Layers above the limit run stock in both passes, the others compiled in both.
         compiled = min(limit, len(layers))
         assert len([1 for _, backward in runs if backward]) == compiled
         assert len({number for number, backward in runs if not backward}) == compiled
+
+
+@torch.compiler.disable
+def _exchange(x):
+    # As the row exchange of expert parallel: Dynamo cannot compile it, so it compiles the layer in pieces.
+    return x * 1.0
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("differs", ["", "first", "last", "first last"])
+@pytest.mark.parametrize("limit", [1, 2, 3, 6])
+def test_every_piece_of_a_split_layer_follows_its_forward(
+    blocks, monkeypatch, limit, differs, nested
+):
+    """Each piece has its own code, limit and graphs: a later one can be refused while the first one runs compiled."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", str(limit))
+    M, runs = blocks
+    if not M._torch_supported():
+        pytest.skip("blocks are not compiled on this torch")
+
+    class Mlp(torch.nn.Module):
+        def __init__(self, tag):
+            super().__init__()
+            self.up, self.down = torch.nn.Linear(16, 32), torch.nn.Linear(32, 16)
+            self.first = self.last = str(tag)
+
+        def forward(self, x):
+            x = torch.nn.functional.gelu(self.up(x)) * (1 + int(self.first))
+            x = _exchange(x)
+            x = x * torch.rsqrt(x.pow(2).mean(-1, keepdim = True) + 1e-6)
+            return self.down(torch.sigmoid(x)) * (1 + int(self.last))
+
+    class PieceDecoderLayer(Mlp):
+        def __init__(self, tag):
+            super().__init__(tag)
+            self.mlp = Mlp(tag) if nested else None
+
+        def forward(self, hidden_states, **kwargs):
+            x = hidden_states * torch.rsqrt(hidden_states.pow(2).mean(-1, keepdim = True) + 1e-6)
+            if nested:
+                x = x + self.mlp(x).tanh()
+            return hidden_states + super().forward(x)
+
+    M._wrap(PieceDecoderLayer, {})
+    layers = [PieceDecoderLayer(tag).double().train() for tag in range(4)]
+
+    class Differs(torch.nn.Module):
+        def __init__(self, layer):
+            super().__init__()
+            self.layer = layer
+
+        def forward(self, x):
+            parts = [m for m in (self.layer, self.layer.mlp) if m is not None]
+            before = [(m.first, m.last) for m in parts]
+            if torch._C._current_graph_task_id() != -1:
+                for m in parts:
+                    m.first = " " + m.first if "first" in differs else m.first
+                    m.last = " " + m.last if "last" in differs else m.last
+            try:
+                return self.layer(x)
+            finally:
+                for m, (m.first, m.last) in zip(parts, before):
+                    pass
+
+    for step in range(3):
+        x = torch.randn(1, 7, 16, dtype = torch.float64)
+        runs.clear()
+        _check(M, [Differs(layer) for layer in layers], x)
+        assert runs
+
+
+def test_a_hook_that_counts_calls(blocks, monkeypatch):
+    """A Python value that changes at every call gives each call a graph of its own, up to the limit."""
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "6")
+    M, runs = blocks
+    if not M._torch_supported():
+        pytest.skip("blocks are not compiled on this torch")
+
+    class HookedDecoderLayer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.attention = torch.nn.Sequential(torch.nn.Linear(16, 16), torch.nn.Tanh())
+
+        def forward(self, hidden_states, **kwargs):
+            x = hidden_states * torch.rsqrt(hidden_states.pow(2).mean(-1, keepdim = True) + 1e-6)
+            return hidden_states + self.attention(x)
+
+    M._wrap(HookedDecoderLayer, {})
+    layers = [HookedDecoderLayer().double().train() for _ in range(4)]
+    calls = {}
+    for n, layer in enumerate(layers):
+        layer.attention.register_forward_pre_hook(
+            lambda *_, n = n: calls.__setitem__(n, calls.get(n, 0) + 1)
+        )
+    for step in range(3):
+        _check(M, layers, torch.randn(1, 7, 16, dtype = torch.float64))
+    assert runs and M.get_block_compile_stats()["HookedDecoderLayer"]["recompile_limit"] == 1
