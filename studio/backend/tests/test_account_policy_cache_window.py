@@ -25,6 +25,8 @@ def auth_db(tmp_path, monkeypatch):
     storage.create_initial_user(
         storage.DEFAULT_ADMIN_USERNAME, "owner-password", secrets.token_urlsafe(32)
     )
+    # Create the salt here so the observer below does not take its write for the account write.
+    storage._get_or_create_api_key_pbkdf2_salt()
     yield storage
     policy.invalidate_account_cache()
 

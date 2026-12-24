@@ -6,6 +6,7 @@ import threading
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 from unsloth.models import diffusion_infer, diffusion_infer_block
 
@@ -64,7 +65,7 @@ def test_block_forward(modes):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a GPU")
 def test_another_thread_keeps_working():
     recording, stop, errors, done = threading.Event(), threading.Event(), [], []
 

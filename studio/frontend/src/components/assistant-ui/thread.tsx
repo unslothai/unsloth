@@ -14,6 +14,7 @@ import {
   useInCharacterChat,
   useInCharacterReply,
 } from "@/features/characters";
+import { characterModelAnswers } from "@/features/characters/answering-model";
 import { addressName } from "@/features/profile";
 import { AiSpeechIcon, AssistantIcon, BookmarkIcon, FileSearchIcon, FilterHorizontalCircleIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
@@ -30,6 +31,7 @@ import { getAuthSessionEpoch } from "@/features/auth";
 import {
   useChatWelcomeShown,
   useMarkChatWelcome,
+  useThreadGlassCover,
 } from "@/features/chat-background";
 
 import {
@@ -129,7 +131,9 @@ import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
+import { ConnectAppToolUI } from "@/components/assistant-ui/tool-ui-connect-app";
 import { AskUserToolUI } from "@/components/assistant-ui/tool-ui-ask-user";
+import { settledRound } from "@/components/assistant-ui/settled-round";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
 import { CodeExecutionToolUI } from "@/components/assistant-ui/tool-ui-code-execution";
 import {
@@ -141,7 +145,6 @@ import { ReadSkillToolUI } from "@/components/assistant-ui/tool-ui-read-skill";
 import { PlusFileRows, pickProjectFile, usePlusProjectFiles } from "@/components/assistant-ui/plus-menu-files";
 import { PlusAddSkillRow, PlusSkillRows, usePlusSkillMatches } from "@/components/assistant-ui/plus-menu-skills";
 import {
-  ChatSkillsDialog,
   contextReportBranch,
   isContextCommand,
   isRewindCommand,
@@ -164,6 +167,7 @@ import {
   composerShortcutLabels,
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
   followUpSubmitIntent,
   steeringInsertionIndex,
@@ -332,6 +336,7 @@ import {
   carriedThought,
   incompleteNoticeKey,
   incompleteRemedyKey,
+  continueBlocker,
   isContinuableContent,
   isInterruptedGeneration,
   isProviderReportedReason,
@@ -350,10 +355,8 @@ import {
   watchAutoContinueRun,
 } from "@/features/chat/utils/auto-continue-run-keeper";
 import { McpComposerButton, useMcpMenu } from "@/features/chat/mcp-composer-button";
-import {
-  SkillsComposerButton,
-  useSkillsSwitch,
-} from "@/features/chat/skills-composer-button";
+import { SkillsComposerButton, useSkillsSwitch } from "@/features/chat/skills-composer-button";
+import { openAppsPage } from "@/features/connectors";
 import { pickerAcceptForTextBasenames } from "@/features/chat/text-attachment-accept";
 import {
   COMPOSER_INPUT_SELECTOR,
@@ -2934,6 +2937,7 @@ export const Thread: FC<{
                 : "[--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))] mt-[var(--studio-chat-scroller-top,0px)] pt-[var(--thread-header-offset)]",
             )}
           />
+          {!hideComposer && <ThreadGlassCover />}
           <GeneratedImageViewportOverlay
             hideComposer={hideComposer}
             bottomOffsetPx={footerBottomPx}
@@ -3099,6 +3103,25 @@ const childWithSlot = (
   return null;
 };
 
+const ThreadGlassCover: FC = () => {
+  const needed = useThreadGlassCover();
+  const ref = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const viewport = childWithClass(ref.current?.parentElement, "aui-thread-viewport");
+    if (!ref.current || !viewport) return;
+    // Mounted by a change of look, after the dock measured: copy the viewport's values.
+    for (const name of THREAD_COMPOSER_VARS) ref.current.style.setProperty(name, viewport.style.getPropertyValue(name));
+  }, [needed]);
+  if (!needed) return null;
+  return (
+    <div
+      ref={ref}
+      aria-hidden={true}
+      className="thread-glass-cover pointer-events-none absolute inset-x-0 bottom-0 top-[var(--studio-chat-scroller-top,0px)] [--thread-header-offset:calc(var(--studio-content-top-inset,0px)-var(--studio-chat-scroller-top,0px)+var(--studio-chat-header-height,48px))]"
+    />
+  );
+};
+
 const ThreadComposerDock: FC<{
   disabled?: boolean;
   threadId?: string | null;
@@ -3167,6 +3190,13 @@ const ThreadComposerDock: FC<{
     const inner = dockInnerRef.current;
     const viewport = childWithClass(dock?.parentElement, "aui-thread-viewport");
     if (!dock || !inner || !viewport) return;
+    const measured = () => {
+      const cover = childWithClass(dock.parentElement, "thread-glass-cover");
+      return cover ? [viewport, cover] : [viewport];
+    };
+    const clearComposerVars = () => {
+      for (const el of measured()) for (const name of THREAD_COMPOSER_VARS) el.style.removeProperty(name);
+    };
     const resizeObserver = new ResizeObserver(() => apply());
     let observedFooter: Element | null = null;
     const syncComposerClip = () => {
@@ -3178,7 +3208,7 @@ const ThreadComposerDock: FC<{
       const statusTop = statusRow?.getBoundingClientRect().top ?? null;
       viewport.toggleAttribute("data-tool-status-overlay", statusTop !== null);
       if (!surface) {
-        for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
+        clearComposerVars();
         return;
       }
       const box = viewport.getBoundingClientRect();
@@ -3193,7 +3223,7 @@ const ThreadComposerDock: FC<{
         "calc(2px * var(--ui-space-scale, 1))",
         statusTop === null ? "" : px(box.bottom - statusTop),
       ];
-      THREAD_COMPOSER_VARS.forEach((name, i) => viewport.style.setProperty(name, values[i]));
+      for (const el of measured()) THREAD_COMPOSER_VARS.forEach((name, i) => el.style.setProperty(name, values[i]));
     };
     const apply = () => {
       // May fire before the gutter's observer, which would leave the composer a scrollbar off-centre.
@@ -3230,7 +3260,7 @@ const ThreadComposerDock: FC<{
       resizeObserver.disconnect();
       viewport.removeEventListener(THREAD_GUTTER_CHANGE_EVENT, apply);
       viewport.removeAttribute("data-tool-status-overlay");
-      for (const name of THREAD_COMPOSER_VARS) viewport.style.removeProperty(name);
+      clearComposerVars();
     };
   }, [threadIsEmpty]);
 
@@ -3621,7 +3651,6 @@ const Composer: FC<{
   const effectiveDeepResearchEnabled = deepResearchEnabled && !researchOff;
   const [researchWebsiteAccessOpen, setResearchWebsiteAccessOpen] =
     useState(false);
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
   useEffect(() => {
     if (!researchUsed) return;
     if (hasResearchMessage && researchThreadId) {
@@ -6152,7 +6181,7 @@ const Composer: FC<{
         event.preventDefault();
         clearStoredDraft();
         aui.composer().setText("");
-        setSkillsDialogOpen(true);
+        openAppsPage({ tab: "skills" });
         return;
       }
       if (
@@ -6416,7 +6445,15 @@ const Composer: FC<{
       if (take) {
         const target = await createPromptQueueTarget();
         if (left || !target) return;
-        const prompts = take();
+        const saved = take();
+        const lostFiles = saved.flatMap((item) => item.lostFiles ?? []);
+        if (lostFiles.length > 0) {
+          toast.error(translate("rewind.restoreFailed"), {
+            description: lostFiles.join(", "),
+            duration: Number.POSITIVE_INFINITY,
+          });
+        }
+        const prompts = saved.filter(queuedPromptHasContent);
         if (prompts.length > 0) {
           restorePromptQueue(prompts, target, createPromptQueueTarget);
         }
@@ -6485,13 +6522,11 @@ const Composer: FC<{
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
-        {mcpEnabledForChat ? (
-          <McpComposerButton side={effectiveMenuSide} />
-        ) : null}
+        <McpComposerButton side={effectiveMenuSide} />
         <SkillsComposerButton side={effectiveMenuSide} />
       </>
     ),
-    [effectiveMenuSide, effectiveDeepResearchEnabled, mcpEnabledForChat],
+    [effectiveMenuSide, effectiveDeepResearchEnabled],
   );
   const attachments = useMemo(
     () => (
@@ -6591,15 +6626,6 @@ const Composer: FC<{
       />
     ),
     [researchWebsiteAccessOpen, effectiveDeepResearchEnabled],
-  );
-  const skillsDialog = useMemo(
-    () => (
-      <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={setSkillsDialogOpen}
-      />
-    ),
-    [skillsDialogOpen],
   );
 
   const composerContent = (
@@ -6716,7 +6742,6 @@ const Composer: FC<{
         )}
       </div>
       {researchWebsiteAccessDialog}
-      {skillsDialog}
       <ChatAudioUploadMount audioUpload={audioUpload} />
     </>
   );
@@ -6942,6 +6967,7 @@ function useImeComposerInputHandlers({
   }, [justSentRef, setCompositionState]);
 
   const onCompositionUpdate = useCallback(() => {
+    imeSessionOpenRef.current = true;
     refreshStuckTimer();
   }, [refreshStuckTimer]);
 
@@ -6985,6 +7011,7 @@ function useImeComposerInputHandlers({
           // Not user input: a candidate pick continues a composition the send left open.
           composingRef.current = true;
           refreshStuckTimer();
+          if (enterClosesImeSession(e)) imeSessionOpenRef.current = false;
           return;
         }
         setCompositionState(false);
@@ -6993,15 +7020,16 @@ function useImeComposerInputHandlers({
         justSentRef.current = markSentTextGuardUserInput(justSentRef.current);
       }
       if (composingRef.current) {
-        // Candidate-confirming Enter can arrive as non-composing; keep it gated.
-        if (e.key === "Enter") {
+        // Candidate-confirming Enter can arrive as non-composing; swallow it once per composition.
+        if (e.key === "Enter" && (imeSessionOpenRef.current || e.repeat)) {
           if (!e.shiftKey) {
             e.preventDefault();
           }
           refreshStuckTimer();
+          imeSessionOpenRef.current = false;
           return;
         }
-        // A non-IME key while composingRef is stuck (macOS input-method switch): clear immediately.
+        // No composition is open: WebKit's 229 keydown after compositionend armed the ref (#25364).
         setCompositionState(false);
       }
       if (submitOnEnter && !skipEnterRef?.current) {
@@ -7278,7 +7306,7 @@ function usePickComposerAttachment(): () => void {
   return useCallback(() => {
     const attachmentAccept = attachmentAcceptForPicker(
       aui.composer().getState().attachmentAccept,
-      audioAttachmentsEnabled,
+      audioAttachmentsEnabled || characterModelAnswers(useChatRuntimeStore.getState()),
     );
     openFilePicker(attachmentAccept, (files) => {
       for (const file of files) {
@@ -7401,7 +7429,6 @@ const ComposerToolsMenu: FC<{
   }, [navigate]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const [skillsOn, setSkillsOn] = useSkillsSwitch();
   const [promptStorageOpen, setPromptStorageOpen] = useState(false);
   const [characterPickerOpen, setCharacterPickerOpen] = useState<"character" | "assistant" | null>(null);
   const [libraryPickerOpen, setLibraryPickerOpen] = useState(false);
@@ -7490,11 +7517,8 @@ const ComposerToolsMenu: FC<{
     () => setPlusMenuOpen(true),
   );
   const searchOn = (on: boolean) => search.query !== "" || !on;
-  // Outside the panel, so the MCP and Skills dialogs survive it closing.
   const mcpMenu = useMcpMenu({ watch: false, openDialog: afterPlusPanelCloses });
   const connectorsShown = !mcpDisabled;
-  const [skillsDialogOpen, setSkillsDialogOpen] = useState(false);
-  const [skillsDialogNew, setSkillsDialogNew] = useState(false);
   const setPlusMenuOpen = (open: boolean) => {
     setPlusOpen(open);
     if (open) {
@@ -7668,7 +7692,7 @@ const ComposerToolsMenu: FC<{
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
+    skills: <PlusSkillsSubmenu onClose={() => setPlusMenuOpen(false)} />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>
@@ -7912,16 +7936,17 @@ const ComposerToolsMenu: FC<{
         panelNodes[key as PlusMenuItemId] != null &&
         shows(key);
   const connectors =
-    connectorsShown ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
+    connectorsShown && !search.pasting ? mcpMenu.renderConnectors(query, () => setPlusMenuOpen(false)) : null;
   const { matches: skillMatches, pending: skillsPending } = usePlusSkillMatches(
     query,
     // Like the tool pills: unknown until a model loads, so list skills rather than nothing.
     skillsSwitchOn && (supportsTools || !modelLoaded),
     supportsTools || !modelLoaded,
+    search.pasting,
   );
   const projectFiles = usePlusProjectFiles(search);
   const projectFileRows =
-    projectFiles.files.length > 0 ? (
+    projectFiles.files.length > 0 && !search.pasting ? (
       <PlusMenuGroup>
         {query ? null : <PlusMenuSection>{t("chatComposer.projectFiles")}</PlusMenuSection>}
         <PlusFileRows
@@ -7934,11 +7959,11 @@ const ComposerToolsMenu: FC<{
         />
       </PlusMenuGroup>
     ) : null;
-  const addSkillShown = matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
+  const addSkillShown = !search.pasting && matchesPlusQuery("addSkill", query, t("chatComposer.addSkill"));
   const groups = plusMenuGroups(plusOrder, { projectsLast: !isNewChat })
     .map((group) => ({
       heading: group.heading,
-      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter(rowShown),
+      rows: group.items.flatMap((id) => (id === "tools" ? [id, ...Object.keys(contextualRows)] : [id])).filter((key) => search.pasting ? key === "skillList" && skillMatches.length > 0 : rowShown(key)),
     }))
     .filter((group) => group.rows.length > 0);
   const sectionNode = (key: string) =>
@@ -7947,9 +7972,9 @@ const ComposerToolsMenu: FC<{
     ) : (
       <>
         {query ? null : <PlusMenuSection>{t("skills.title")}</PlusMenuSection>}
-        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={setPlusText} />
+        <PlusSkillRows skills={skillMatches} inputRef={inputRef} setText={setPlusText} pasting={search.pasting} />
         {addSkillShown ? (
-          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => { setSkillsDialogNew(true); setSkillsDialogOpen(true); })} />
+          <PlusAddSkillRow onAdd={() => afterPlusPanelCloses(() => openAppsPage({ add: true, tab: "skills" }))} />
         ) : null}
       </>
     );
@@ -8062,14 +8087,6 @@ const ComposerToolsMenu: FC<{
         }
       />
       {mcpMenu.dialogs}
-      <ChatSkillsDialog
-        open={skillsDialogOpen}
-        onOpenChange={(open) => {
-          setSkillsDialogOpen(open);
-          if (!open) setSkillsDialogNew(false);
-        }}
-        startNew={skillsDialogNew}
-      />
     </>
   );
 };
@@ -8718,16 +8735,19 @@ function useContinuation() {
     { resumesThought: thoughtResumable, managedEngine },
   );
 
-  const canResume =
+  const eligible =
     isLast &&
     !isRunning &&
     !researchRunId &&
     !researchActive &&
-    continuable &&
     modeAllowsContinuation({
       fromAudioInput,
       audioOutputModel,
-    }) &&
+    });
+  const blocker = eligible ? continueBlocker(messageContent) : null;
+  const canResume =
+    eligible &&
+    continuable &&
     Boolean(
       partial.trim() ||
         carriedReasoning.trim() ||
@@ -8783,6 +8803,7 @@ function useContinuation() {
     reason,
     completed: status?.type === "complete",
     canResume,
+    blocker,
     resumedChars: partial.length + carriedReasoning.length,
     reasoningCheckpoint: (metadata as { custom?: { reasoningCheckpoint?: boolean } } | undefined)
       ?.custom?.reasoningCheckpoint,
@@ -9011,9 +9032,9 @@ const ASSISTANT_PART_COMPONENTS = {
   Text: MarkdownText,
   Image: AssistantImagePart,
   Reasoning: Reasoning,
-  ReasoningGroup: ReasoningGroup,
+  ReasoningGroup: settledRound(ReasoningGroup),
   Source: Sources,
-  ToolGroup: ToolGroupThenCompaction,
+  ToolGroup: settledRound(ToolGroupThenCompaction),
   tools: {
     by_name: {
       web_search: WebSearchToolUIConfirmable,
@@ -9030,6 +9051,7 @@ const ASSISTANT_PART_COMPONENTS = {
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
       ask_user: AskUserToolUI,
+      connect_app: ConnectAppToolUI,
     },
     Fallback: ToolFallbackConfirmable,
   },
@@ -9702,14 +9724,37 @@ const ContinueResponseMenuItem: FC = () => {
 
 const ContinueResponseMenuItemForLastMessage: FC = () => {
   const t = useT();
-  const { messageId, reason, completed, canResume, startContinuation } =
+  const { messageId, reason, completed, canResume, blocker, startContinuation } =
     useContinuation();
   const editing = useChatRuntimeStore((s) => s.editingMessageId === messageId);
-  // The sibling carries no citations, and a continuation restarts their [N] numbering.
-  const cited = useAuiState(({ message }) =>
-    message.content.some((part) => part.type === "source"),
-  );
-  if (!completed || reason || !canResume || editing || cited) {
+  if (!completed || reason || editing) {
+    return null;
+  }
+  if (blocker) {
+    return (
+      <ActionBarMorePrimitive.Item
+        disabled={true}
+        className="aui-action-bar-more-item flex select-none items-start gap-2 rounded-md px-3 py-2 text-sm outline-none data-[disabled]:pointer-events-none"
+      >
+        <HugeiconsIcon
+          icon={ContinueArrowIcon}
+          strokeWidth={1.75}
+          className="mt-0.5 size-icon shrink-0 opacity-50"
+        />
+        <span className="flex max-w-56 flex-col">
+          <span className="opacity-50">{t("messageActions.continueResponse")}</span>
+          <span className="text-xs text-muted-foreground">
+            {t(
+              blocker === "tools"
+                ? "messageActions.continueBlockedByTools"
+                : "messageActions.continueBlockedBySources",
+            )}
+          </span>
+        </span>
+      </ActionBarMorePrimitive.Item>
+    );
+  }
+  if (!canResume) {
     return null;
   }
   return (

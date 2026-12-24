@@ -74,6 +74,8 @@ def block(monkeypatch):
 
     import unsloth.models.llama as llama
 
+    # CI sets it for the whole run; the wrapped layers would then run eager.
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
     monkeypatch.setattr(fast_lora, "swiglu_fg_kernel", _swiglu_fg_reference)
     monkeypatch.setattr(fast_lora, "swiglu_DWf_DW_dfg_kernel", _DWf_DW_dfg_traced)
     monkeypatch.setattr(fast_lora, "_SKIPPED_FILL", float("nan"))

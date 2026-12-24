@@ -38,6 +38,8 @@ import { validateRequestBody, wireLoadRequest } from "../lib/load-request";
 import type {
   MessageRecord,
   ModelType,
+  MovedFiles,
+  ProjectPatch,
   ProjectRecord,
   ThreadRecord,
 } from "../types";
@@ -1310,11 +1312,13 @@ export type ChatThreadWritePatch = Partial<ThreadRecord> & {
   settingsWriter?: string;
 };
 
+export type PatchedThreadRecord = ThreadRecord & { movedFiles?: MovedFiles | null };
+
 export async function updateChatThread(
   threadId: string,
   patch: ChatThreadWritePatch,
   options: UpdateChatThreadOptions = {},
-): Promise<ThreadRecord> {
+): Promise<PatchedThreadRecord> {
   const body: Record<string, unknown> = { ...patch };
   if (options.expectedTitle !== undefined) {
     body.expectedTitle = options.expectedTitle;
@@ -1335,7 +1339,7 @@ export async function updateChatThread(
     [threadId],
     options.signal,
   );
-  const thread = await parseJsonOrThrow<ThreadRecord>(response);
+  const thread = await parseJsonOrThrow<PatchedThreadRecord>(response);
   if (options.notify !== false) notifyChatHistoryUpdated({ thread });
   return thread;
 }
@@ -1547,18 +1551,32 @@ export async function readProjectFile(
   return response.blob();
 }
 
-export type ProjectChangeScope = "uncommitted" | "branch";
+export type ProjectChangeScope = "uncommitted" | "branch" | `commit:${string}`;
+
+function changesUrl(
+  projectId: string,
+  scope: ProjectChangeScope | undefined,
+  path?: string,
+): string {
+  const commit = scope?.startsWith("commit:")
+    ? `git/commits/${scope.slice("commit:".length)}`
+    : null;
+  const query = new URLSearchParams({
+    ...(scope && !commit ? { scope } : {}),
+    ...(path === undefined ? (scope && !commit ? { counts: "true" } : {}) : { path }),
+  }).toString();
+  return projectFilesUrl(
+    projectId,
+    `${commit ?? "changes"}${path === undefined ? "" : "/diff"}${query && `?${query}`}`,
+  );
+}
 
 export async function getProjectChanges(
   projectId: string,
   signal?: AbortSignal,
   counted?: ProjectChangeScope,
 ): Promise<ProjectChanges> {
-  const query = counted ? `?scope=${counted}&counts=true` : "";
-  const response = await authFetch(
-    projectFilesUrl(projectId, `changes${query}`),
-    { signal },
-  );
+  const response = await authFetch(changesUrl(projectId, counted), { signal });
   return parseJsonOrThrow<ProjectChanges>(response);
 }
 
@@ -1574,10 +1592,7 @@ export async function getProjectFileDiff(
   scope: ProjectChangeScope = "uncommitted",
   signal?: AbortSignal,
 ): Promise<ProjectFileDiff> {
-  const response = await authFetch(
-    `${projectFilesUrl(projectId, "changes/diff")}?${new URLSearchParams({ path, scope })}`,
-    { signal },
-  );
+  const response = await authFetch(changesUrl(projectId, scope, path), { signal });
   return parseJsonOrThrow<ProjectFileDiff>(response);
 }
 
@@ -1606,7 +1621,7 @@ export async function saveChatProject(
 
 export async function updateChatProject(
   projectId: string,
-  patch: Partial<ProjectRecord>,
+  patch: ProjectPatch,
 ): Promise<ProjectRecord> {
   const response = await authFetch(
     `/api/chat/projects/${encodeURIComponent(projectId)}`,

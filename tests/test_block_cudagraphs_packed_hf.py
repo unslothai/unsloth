@@ -194,6 +194,24 @@ def test_hf_static_varlen_joins_only_static_rows(monkeypatch):
     assert bc._hf_static_varlen(_Layer(), hidden, kwargs) is kwargs
 
 
+@pytest.mark.parametrize("mode, joins", [("auto", False), ("on", True)])
+def test_rocm_joins_varlen_inputs_only_for_forced_graphs(monkeypatch, mode, joins):
+    # Auto mode records no graphs on ROCm, and the inputs joined before the trial raised the first step's peak memory.
+    monkeypatch.setattr(bc, "is_rocm_torch", lambda _torch: True)
+    monkeypatch.setattr(bc, "_CUDAGRAPH_MODE", mode)
+    varlen = object()
+    packed = types.SimpleNamespace(
+        BLOCK_VARLEN_KWARG = bc._HF_VARLEN_KWARG,
+        block_varlen_static = lambda value: value is varlen,
+        block_varlen_kwargs = lambda layer, hidden_states, kwargs: varlen,
+    )
+    monkeypatch.setitem(sys.modules, bc._PACKED_MODULE, packed)
+    kwargs = {"packed_seq_lengths": torch.tensor([3, 5])}
+    out = bc._hf_static_varlen(_Layer(), torch.zeros(1, 8, 4), kwargs)
+    assert (out.get(bc._HF_VARLEN_KWARG) is varlen) == joins
+    assert (out is kwargs) != joins
+
+
 class _Attention(torch.nn.Module):
     head_dim = 64
     is_causal = True

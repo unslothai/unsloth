@@ -156,7 +156,7 @@ function SuggestedSite({ site, tabId }: { site: Site; tabId: string }) {
           aria-label={t("browser.suggestedMenu.remove")}
           title={t("browser.suggestedMenu.remove")}
           onClick={remove}
-          className="absolute right-1.5 top-1.5 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/site:opacity-100"
+          className="absolute right-1.5 top-1.5 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/site:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon
             icon={Cancel01Icon}
@@ -277,7 +277,7 @@ function PageButton({
   );
 }
 
-export function NewTabPage({ tabId }: { tabId: string }) {
+export function NewTabPage({ tabId, web = false }: { tabId: string; web?: boolean }) {
   const t = useT();
   const Search = useContext(NewTabSearchContext);
   const locale = useLocale();
@@ -408,22 +408,28 @@ export function NewTabPage({ tabId }: { tabId: string }) {
       </section>
     ) : null;
   const visited = recentsSection !== null;
+  // The floating window has no toolbar.
+  const underAddressBar = useBrowserStore((state) => web && !state.floating);
 
   return (
     <div className="size-full overflow-auto">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-10 pt-[clamp(2rem,22vh,12rem)] in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4">
-        <div className="flex flex-col gap-8 in-data-browser-floating:gap-4">
-          {Search ? <Search tabId={tabId} /> : null}
-          <SurfaceLaunchers
-            tabId={tabId}
-            title={t("browser.surfaces.open")}
-          />
-        </div>
+      <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-10", web ? "pt-10" : "pt-[clamp(2rem,22vh,12rem)]", "in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4")}>
+        {underAddressBar ? null : (
+          <div className="flex flex-col gap-8 in-data-browser-floating:gap-4">
+            {Search ? <Search tabId={tabId} /> : null}
+            {web ? null : (
+              <SurfaceLaunchers
+                tabId={tabId}
+                title={t("browser.surfaces.open")}
+              />
+            )}
+          </div>
+        )}
         {visited ? recentsSection : suggestedSection}
         {visited ? suggestedSection : null}
         <div className="flex flex-col gap-2">
           <BrowserUseToggle />
-          <OpenResearchToggle />
+          {web ? null : <OpenResearchToggle />}
         </div>
       </div>
     </div>

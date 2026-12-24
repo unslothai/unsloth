@@ -29,6 +29,7 @@ from ..service import (
 )
 from utils.paths.lazy import LazyPath
 from utils.paths import ensure_dir, recipe_datasets_root
+from utils.code_integrity import refused_library_message
 from utils.log_redaction import redact_log_text
 
 # Fresh spawned interpreter: re-apply main.py's process-wide network injections.
@@ -212,7 +213,8 @@ def run_job_process(*, event_queue, recipe: dict[str, Any], run: dict[str, Any])
             {
                 "type": EVENT_JOB_ERROR,
                 "ts": time.time(),
-                "error": _sanitize_log_message(str(exc)),
+                "error": refused_library_message(exc, "Data Recipes")
+                or _sanitize_log_message(str(exc)),
                 "stack": _sanitize_log_message(traceback.format_exc(limit = 20)),
             }
         )

@@ -6074,14 +6074,16 @@ def _connection_entry(base: str, key: str, model: Optional[str]) -> Optional[dic
         # A 4xx is an older server or a key without Connections; anything else must not fall
         # through to a load that could evict the resident model.
         if explicit or not (isinstance(exc, urllib.error.HTTPError) and exc.code < 500):
-            _fail_request(exc, "Couldn't list Connections")
+            _fail_request(exc, "Couldn't list model providers")
         return None
     enabled = [p for p in providers or [] if isinstance(p, dict) and p.get("is_enabled")]
     if explicit:
         provider_id = model[len(_CONNECTION_MODEL_PREFIX) :].partition("::")[0]
         matches = [p for p in enabled if p.get("id") == provider_id]
         if not matches:
-            _fail(f"No enabled Connection {provider_id!r} on {base}. Check Settings → Connections.")
+            _fail(
+                f"No enabled Connection {provider_id!r} on {base}. Check Settings → Model providers."
+            )
     else:
         matches = [p for p in enabled if model in (p.get("models") or [])]
         if not matches:
@@ -9442,6 +9444,8 @@ def _claude_app_session(base: str, key: str, explicit_key: Optional[str], entry:
             key_proof = proof,
             key_row_proof = row_proof,
             owner = _codex_app_owner(),
+            model = entry["id"],
+            window = window,
         )
         _claude_desktop.open_app(window)
     except BaseException as exc:

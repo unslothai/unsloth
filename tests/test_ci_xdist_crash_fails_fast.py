@@ -47,6 +47,9 @@ def test_the_scan_sees_the_known_scoped_dist_steps():
     files = {name.split(":")[0] for name, _ in _RUNS}
     assert {
         "studio-backend-ci.yml",
+        "studio-contract-tests-ci.yml",
+        "studio-cross-tests-ci.yml",
+        "studio-installer-tests-ci.yml",
         "distributed-cpu-ci.yml",
         "core-repo-tests-ci.yml",
         "consolidated-tests-ci.yml",

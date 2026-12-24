@@ -53,11 +53,13 @@ def linux_rocm(monkeypatch):
     ):
         archs = archs or kfd
         monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda *a: kfd)
-        monkeypatch.setattr(
-            torch.cuda,
-            "get_device_properties",
-            lambda d = 0: types.SimpleNamespace(gcnArchName = archs[torch.device(d).index]),
-        )
+
+        def properties(d = 0):
+            # torch.device(<int>) raises on a CPU-only torch; ints must not go through it.
+            index = d if isinstance(d, int) else torch.device(d).index
+            return types.SimpleNamespace(gcnArchName = archs[index])
+
+        monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
         empty = torch.empty
         monkeypatch.setattr(torch, "empty", lambda *a, device = None, **k: empty(*a, **k))

@@ -56,7 +56,7 @@ function headerMenu(view: View, projectChatShownId: string | null): unknown {
   const menu = findNode(
     (node) =>
       ts.isJsxExpression(node) &&
-      ts.isJsxElement(node.parent) &&
+      (ts.isJsxElement(node.parent) || ts.isJsxFragment(node.parent)) &&
       node.getText(source).includes("<ChatFilesMenu />"),
   ) as ts.JsxExpression;
   assert.ok(menu.expression);

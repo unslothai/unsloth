@@ -7,6 +7,7 @@ can be int8 too. CPU, with an exact integer stand-in for ``torch._int_mm``."""
 from __future__ import annotations
 
 import types
+import weakref
 
 import pytest
 import torch
@@ -233,3 +234,132 @@ def test_a_qwen_image_load_is_unchanged(monkeypatch):
     block.to_q(_outlier_rows())
     block.odd(torch.randn(20, 200))
     assert len(gemms) == 2
+
+
+def _tiny_krea2(monkeypatch):
+    diffusers = pytest.importorskip("diffusers")
+    if not hasattr(diffusers, "Krea2Transformer2DModel"):
+        pytest.skip(reason = "the installed diffusers has no Krea 2")
+    from core.inference import diffusion_krea2_prefix_kv as pkv
+
+    torch.manual_seed(0)
+    dit = diffusers.Krea2Transformer2DModel(
+        in_channels = 8,
+        num_layers = 2,
+        attention_head_dim = 16,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        intermediate_size = 128,
+        timestep_embed_dim = 16,
+        text_hidden_dim = 32,
+        num_text_layers = 3,
+        text_num_attention_heads = 2,
+        text_num_key_value_heads = 2,
+        text_intermediate_size = 32,
+        num_layerwise_text_blocks = 1,
+        num_refiner_text_blocks = 1,
+        axes_dims_rope = (4, 6, 6),
+    ).eval()
+    with torch.no_grad():
+        for param in dit.parameters():
+            param.normal_(0, 0.05)
+    assert pkv.install(dit) == 2
+    sh.quantize_int8_weight_(
+        dit, compute_dtype = torch.float32, work_device = "cpu", act_int8 = True, rot_group = 16
+    )
+    monkeypatch.setattr(sh.int8_linear_class(), "_int8_act_ok", lambda self, x: bool(self.act_int8))
+    assert pkv.share_small_host_int8(dit) == 2
+    monkeypatch.setattr(sh, "_INT8_ACT_COUNTS", {"int8_act": 0, "dequant": 0})
+    return dit, pkv
+
+
+def _krea2_inputs():
+    g = torch.Generator().manual_seed(1)
+    hh, ww = torch.meshgrid(torch.arange(4), torch.arange(4), indexing = "ij")
+    grid = torch.stack([torch.zeros_like(hh), hh, ww], dim = -1).reshape(-1, 3)
+
+    return dict(
+        hidden_states = torch.randn(1, 16, 8, generator = g),
+        encoder_hidden_states = torch.randn(1, 12, 3, 32, generator = g),
+        timestep = torch.full((1,), 0.5),
+        position_ids = torch.cat([torch.zeros(12, 3, dtype = grid.dtype), grid]),
+        encoder_attention_mask = torch.ones(1, 12, dtype = torch.bool),
+        return_dict = False,
+    )
+
+
+@pytest.mark.parametrize("two_cards", [False, True])
+def test_layers_with_the_same_input_prepare_it_once(monkeypatch, two_cards):
+    dit, pkv = _tiny_krea2(monkeypatch)
+    cls, prepared = sh.int8_linear_class(), []
+    rows = cls._int8_rows
+    monkeypatch.setattr(cls, "_int8_rows", lambda self, x: prepared.append(1) or rows(self, x))
+    if two_cards:
+        tp2.install(dit, [torch.device("cpu")] * 2)
+
+    def run():
+        prepared.clear()
+        sh._INT8_ACT_COUNTS["int8_act"] = 0
+        with torch.no_grad():
+            out = dit(**_krea2_inputs())[0]
+        return out, len(prepared), sh._INT8_ACT_COUNTS["int8_act"]
+
+    try:
+        with monkeypatch.context() as m:
+            m.setattr(sh, "shared_int8_linears", lambda *a: None)
+            want, each, calls = run()
+        got, once, calls_shared = run()
+    finally:
+        pkv.uninstall_swiglu_shared()
+    assert torch.equal(got, want)
+    # per block and card: 3 prepares saved by attention, 1 by gate/up
+    assert each - once == 2 * (1 + two_cards) * (3 + 1)
+    assert calls_shared == calls
+
+
+def test_shared_outputs_are_freed_before_the_next_layer(monkeypatch):
+    dit, pkv = _tiny_krea2(monkeypatch)
+    block, made, alive = dit.transformer_blocks[0], {}, {}
+    cls = sh.int8_linear_class()
+    act = cls._forward_int8_act
+
+    def record(
+        self,
+        x,
+        rows = None,
+    ):
+        out = act(self, x, rows)
+        made[id(self)] = weakref.ref(out)
+        return out
+
+    def probe(key, layers):
+        def hook(module, args):
+            alive[key] = [made[id(m)]() is not None for m in layers]
+
+        return hook
+
+    monkeypatch.setattr(cls, "_forward_int8_act", record)
+    attn = block.attn
+    attn.to_out[0].register_forward_pre_hook(probe("attn", (attn.to_q, attn.to_k, attn.to_v)))
+    block.ff.down.register_forward_pre_hook(probe("ff", (block.ff.up,)))
+    try:
+        with torch.no_grad():
+            dit(**_krea2_inputs())
+    finally:
+        pkv.uninstall_swiglu_shared()
+    assert alive == {"attn": [False] * 3, "ff": [False]}
+
+
+def test_a_hooked_layer_keeps_its_own_forward(monkeypatch):
+    dit, pkv = _tiny_krea2(monkeypatch)
+    ff, seen = dit.transformer_blocks[0].ff, []
+    x = torch.randn(1, 20, ff.up.in_features)
+    try:
+        with torch.no_grad():
+            assert sh.shared_int8_linears(x, (ff.gate, ff.up)) is not None
+            ff.up.register_forward_pre_hook(lambda module, args: seen.append(1))
+            assert sh.shared_int8_linears(x, (ff.gate, ff.up)) is None
+            ff(x)
+    finally:
+        pkv.uninstall_swiglu_shared()
+    assert seen == [1]
