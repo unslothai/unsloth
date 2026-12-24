@@ -28,11 +28,13 @@ from core.inference.chat_template_helpers import (
     trailing_assistant_text,
 )
 
+from ._stub_unsloth import stubbed_unsloth
+
 try:
-    # core.inference.inference imports unsloth (needs unsloth_zoo), absent in light CI.
-    from core.inference.inference import (
-        ReasoningTextIteratorStreamer as _ReasoningTextIteratorStreamer,
-    )
+    with stubbed_unsloth():
+        from core.inference.inference import (
+            ReasoningTextIteratorStreamer as _ReasoningTextIteratorStreamer,
+        )
 except ImportError:
     _ReasoningTextIteratorStreamer = None
 

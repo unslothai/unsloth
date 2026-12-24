@@ -8813,6 +8813,11 @@ def test_web_page_keeps_its_readable_tail_when_older_turns_can_compact(monkeypat
     elif case == "cap":
         assert delivered[0].startswith(page[:200])
         assert "truncated to 300 chars" in delivered[0]
+    elif case in ("threadless", "degraded"):
+        # The rolling fit compacts older turns once the page crosses the threshold (#25533).
+        assert delivered == [page]
+        assert any(event.get("dropped_messages") for event in events)
+        assert not any(event.get("checkpoint_started") for event in events)
     elif case != "last_call":
         assert len(delivered) == 1 and fact not in delivered[0]
         assert not any(event.get("checkpoint_started") for event in events)
