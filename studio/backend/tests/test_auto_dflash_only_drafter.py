@@ -150,7 +150,10 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         (32_000, "metal", None, True, True),
         (18_900, "metal", None, True, False),
         (32_000, "metal", "0", True, False),
+        (54_000, "unified", None, True, True),
+        (32_768, "unified", None, True, True),
         (32_000, "unified", None, True, False),
+        (54_000, "unified", "0", True, False),
     ],
     ids = [
         "shipped_default",
@@ -175,6 +178,9 @@ def test_the_default_ships_on_for_muse_glimmer_only():
         "metal_edge_out",
         "metal_env_off",
         "unified",
+        "unified_edge_in",
+        "unified_edge_out",
+        "unified_env_off",
     ],
 )
 def test_auto_fetches_and_uses_dflash_only_where_it_is_resident(
