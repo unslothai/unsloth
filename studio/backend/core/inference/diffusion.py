@@ -6219,6 +6219,45 @@ def _qwen21_rows_tp(pipe: Any) -> bool:
         return False
 
 
+def _qwen21_rows_pairable(
+    state: Any,
+    guidance: Any = None,
+    steps: Any = None,
+    width: Any = None,
+    height: Any = None,
+) -> bool:
+    """Whether two Qwen-Image-2.1 images can render at once on this tensor-parallel load, one whole image per card
+    (``diffusion_tp2_rows``). None: the load's default. Unreadable: False, one image after the other."""
+    if getattr(getattr(state, "family", None), "name", None) != "qwen-image-2.1":
+        return False
+    pipe = getattr(state, "pipe", None)
+    if not _qwen21_rows_tp(pipe) or not _zimage_rows_nvidia(pipe):
+        return False
+    try:
+        from .diffusion_multigpu import default_request
+        from .diffusion_qwenimage21 import row_layout_supported
+        from .diffusion_tp2_rows import pair_refusal
+
+        if guidance is not None and _negative_prompt_engaged(state.family, guidance):
+            return False
+        if steps is None:
+            steps = getattr(default_request(pipe), "steps", None)
+        if _step_cache_couples_rows(state, steps) or not row_layout_supported(pipe):
+            return False
+        return pair_refusal(pipe, _qwen21_tokens(width, height)) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _qwen21_tokens(width: Any, height: Any) -> Optional[int]:
+    """Image tokens of a canvas; None: the load's default request."""
+    if not width or not height:
+        return None
+    from .diffusion_memory import _DIT_PIXELS_PER_TOKEN
+
+    return (int(width) // _DIT_PIXELS_PER_TOKEN) * (int(height) // _DIT_PIXELS_PER_TOKEN)
+
+
 def _zimage_rows_nvidia(pipe: Any) -> bool:
     """Only measured on NVIDIA CUDA; ROCm, MPS and CPU keep the batched call."""
     try:
@@ -6330,6 +6369,30 @@ def _zimage_pair_coalesce(
         )
     except Exception:  # noqa: BLE001
         return False
+
+
+def _qwen21_pair_coalesce(
+    engine: Any,
+    state: Any,
+    guidance: Any = None,
+    *shape: Any,
+) -> bool:
+    """Concurrent requests on this load may share one prompts-list call, two at a time: a Qwen-Image-2.1 load whose
+    multi-image requests render one per card (:func:`_qwen21_rows_pairable`)."""
+    if guidance is None and shape:
+        from .diffusion_multigpu import default_request
+
+        # a request that leaves guidance out renders at the load's default
+        if getattr(default_request(state.pipe), "guided", None) is not False:
+            return False
+    if not _qwen21_rows_pairable(state, guidance, *shape):
+        return False
+    return (os.environ.get(QWEN21_ROWS_SERIAL_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
 
 
 def _flux3_coalesce_key(pipe: Any, prompt: str) -> Optional[tuple]:
@@ -21380,8 +21443,24 @@ class DiffusionBackend:
                     and _hires_pass is None
                     and self._zimage_rows_pairs(state, guidance, width, height, steps)
                 )
-                # FLUX.2 pads every prompt to one length, so any two rows pair there too.
-                any_pairs = zimage_pairs or (rows_pairs and state.family.name == "flux.2-klein")
+                qwen21 = state.family.name == "qwen-image-2.1"
+                if qwen21:
+                    from . import diffusion_tp2_rows
+
+                    plain = workflow == "txt2img" and _hires_pass is None
+                    rows_pairs = (
+                        rows_alone
+                        and plain
+                        and _qwen21_rows_pairable(state, guidance, steps, width, height)
+                    )
+                    if not rows_pairs:
+                        diffusion_tp2_rows.make_room(
+                            state.pipe, _qwen21_tokens(width, height), plain, logger
+                        )
+                # Any two rows pair there too: FLUX.2 pads every prompt to one length, Qwen-Image-2.1 keeps each row's own.
+                any_pairs = zimage_pairs or (
+                    rows_pairs and state.family.name in ("flux.2-klein", "qwen-image-2.1")
+                )
                 if rows_alone:
                     logger.info(
                         "diffusion.rows_alone: %d images render one per call%s (%s)",
@@ -21410,9 +21489,11 @@ class DiffusionBackend:
                     ),
                 )
                 # Qwen-Image-2.1 lays out a batch from one row: prompts of different text lengths render apart.
+                # Tensor-parallel pairs do not: each row runs with its own length.
                 from .diffusion_qwenimage21 import text_length_runs
 
-                chunks = [run for chunk in chunks for run in text_length_runs(pipe, chunk)]
+                if not (qwen21 and rows_pairs):
+                    chunks = [run for chunk in chunks for run in text_length_runs(pipe, chunk)]
                 # SD / SDXL chunked encode pads a batch to its longest prompt: equal chunk counts only.
                 chunks = [
                     run
@@ -22352,6 +22433,13 @@ class DiffusionBackend:
                                     pipe, len(chunk), rows_pair = zimage_pairs and len(chunk) == 2
                                 ),
                                 flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2),
+                                (
+                                    diffusion_tp2_rows.pair_render(
+                                        state.pipe, rows_pairs and len(chunk) == 2, logger
+                                    )
+                                    if qwen21
+                                    else nullcontext()
+                                ),
                                 decode_phase(pipe, _enter_decode_phase),
                                 _completed_step_poller(_pump),
                                 family_render_cudnn_scope(state.family, state.device),
@@ -22375,6 +22463,13 @@ class DiffusionBackend:
                             if oom:
                                 # Drop graphs on ANY OOM before the split decision: empty_cache() cannot reclaim a graph pool.
                                 cuda_graph.reset_all(state.cuda_graphs)
+                                if qwen21 and diffusion_tp2_rows.release(
+                                    state.pipe,
+                                    "a render ran out of memory",
+                                    for_good = True,
+                                    logger = logger,
+                                ):
+                                    graphs_held = True  # as much given back: a single image gets its retry too
                             from .diffusion_batched import oom_split_blocked
 
                             if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
@@ -22426,7 +22521,7 @@ class DiffusionBackend:
                                 gen.total_steps += shown
                                 note_rows = 0  # its step time spans two attempts
                                 logger.warning(
-                                    "diffusion.generate: single image hit OOM with CUDA graphs held; dropped them and "
+                                    "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
                                 )
                                 continue
@@ -22730,6 +22825,9 @@ class DiffusionBackend:
         policy = self.request_batching()
         if policy is None:
             return None
+        if policy["mode"] == "serial" and not has_loras and _qwen21_pair_coalesce(self, state):
+            from .diffusion_tp2_rows import pair_key
+            return pair_key(), False
         flux2_pairs = policy["mode"] == "serial" and _flux2_rows_pairable(state)
         if policy["mode"] == "serial" and not flux2_pairs:
             if _zimage_pair_coalesce(self, state):
@@ -22815,8 +22913,8 @@ class DiffusionBackend:
         """With :meth:`_flux3_rows_alone`: on a two-card load whose batch split can run, rows go to the denoiser two
         at a time and each card renders one at batch 1 with a single render's shapes (the same image as one card),
         instead of each image taking the token split alone. Not with guidance: its branches take the replica.
-        FLUX.3 and FLUX.2 Klein only: Z-Image and Qwen-Image-2.1 have no batch split, so a pair would run both rows
-        on one card."""
+        FLUX.3 and FLUX.2 Klein only: Z-Image has no batch split, so a pair would run both rows on one card;
+        Qwen-Image-2.1 pairs under tensor parallel (:func:`_qwen21_rows_pairable`)."""
         if getattr(getattr(state, "family", None), "name", None) == "flux.2-klein":
             return _flux2_rows_pairable(state, guidance)
         if not is_flux3_family(getattr(state, "family", None)):
@@ -22926,6 +23024,7 @@ class DiffusionBackend:
                 _flux3_pair_coalesce(self, state, guidance)
                 or _flux2_rows_pairable(state, guidance, steps, width, height)
                 or _zimage_pair_coalesce(self, state, guidance, width, height, steps)
+                or _qwen21_pair_coalesce(self, state, guidance, steps, width, height)
             ):
                 from .image_request_batching import batch_max
 
