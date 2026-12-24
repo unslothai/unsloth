@@ -2116,8 +2116,8 @@ def test_a_provisional_mac_platform_does_not_hide_a_remote_backends_models():
         " model_format: 'safetensors' }"
     )
     out = _run(
-        f"scenario({{ chatOnly: true, deviceType: 'mac', platformFetched: false,"
-        f" localModels: [{safetensors}] }})"
+        f"scenario({{ chatOnly: true, deviceType: 'mac', mlxInference: false,"
+        f" detectedChatOnly: false, platformFetched: false, localModels: [{safetensors}] }})"
     )
 
     assert _loaded_paths(out) == ["st"]
@@ -2178,12 +2178,24 @@ def test_a_full_install_still_uses_cached_non_gguf_rows():
 
 
 def test_a_provisional_platform_does_not_hide_cached_non_gguf_rows():
-    """Before the probe lands the chatOnly flag is a browser guess."""
+    """Before the probe lands the chatOnly flag is a browser guess: autoload measures the host first."""
     out = _run(
-        "scenario({ chatOnly: true, platformFetched: false,"
+        "scenario({ chatOnly: true, detectedChatOnly: false, platformFetched: false,"
         " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
     )
+    assert [e for e in out["events"] if e["kind"] == "detectHardware"] == [
+        {"kind": "detectHardware"}
+    ]
     assert _loaded_paths(out) == ["org/st"]
+
+
+def test_a_provisional_platform_that_measures_chat_only_loads_the_default_gguf():
+    """The guess can be right: a cached non-GGUF repo the host cannot load is not tried at all."""
+    out = _run(
+        "scenario({ chatOnly: true, detectedChatOnly: true, platformFetched: false,"
+        " modelRepos: [{ repo_id: 'org/st', load_id: 'org/st', size_bytes: 1 }] })"
+    )
+    assert _loaded_paths(out) == [DEFAULT_MODEL]
 
 
 def test_a_deferred_hardware_verdict_does_not_hide_cached_non_gguf_rows():
