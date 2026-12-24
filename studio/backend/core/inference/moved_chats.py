@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import hashlib
 import itertools
 import os
@@ -16,7 +17,7 @@ import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
-from typing import BinaryIO, Iterator, Optional
+from typing import BinaryIO, Callable, Iterator, Optional
 
 from loggers import get_logger
 from utils.account_context import account_thread, current_account_id
@@ -203,7 +204,7 @@ def _copy_files(
     replied: bool = False,
 ) -> MovedFiles:
     """With *seen*, only what changed in the old folder since: the rest may be older than the copy.
-    With *replied*, a reply ran on there, and the changes count as the chat's own."""
+    With *replied*, a reply ran on there: a change counts as the chat's own unless another chat may have made it."""
     from core.inference import file_history, tools
     from storage.studio_db import ProjectWorkspaceUnavailableError, get_chat_project
 
@@ -256,6 +257,7 @@ def _copy_files(
                     if own_folder:
                         moved._placed.add(same)
                         continue
+                mine = functools.partial(_is_mine, thread_id, root, rel, own, replied)
                 try:
                     # The next turn has changed its copy: that one keeps the name, and this is another file.
                     if seen is not None and _changed_there(dest, root, rel, places.get(name), left):
@@ -265,7 +267,7 @@ def _copy_files(
                         root,
                         rel,
                         name,
-                        None if replied else own,
+                        mine,
                         left,
                         places.get(name),
                     )
@@ -297,6 +299,17 @@ def _copy_files(
         finally:
             tools._call_finished(token)
         return moved
+
+
+def _is_mine(
+    thread_id: str, root: str, rel: str, own: Optional[set], replied: bool, digest: str
+) -> bool:
+    if own is None or digest in own:
+        return True
+    # Nothing is known of a file with an empty set, such as an attachment two chats share.
+    return bool(replied and own) and bool(
+        _history("no_other_chat_wrote", thread_id, root, rel, digest)
+    )
 
 
 def _changed_there(dest: str, root: str, rel: str, place: Optional[str], left: dict) -> bool:
@@ -433,7 +446,7 @@ def _copy_file(
     root: str,
     rel: str,
     name: str,
-    own: Optional[set],
+    mine: Callable[[str], bool],
     left: dict,
     place: Optional[str],
 ) -> tuple[str, str, bool]:
@@ -460,7 +473,7 @@ def _copy_file(
                 if there == digest:
                     moved._placed.add(placed)
                     return placed, digest, bool(ours)
-                older = there is not None and there == ours and (own is None or digest in own)
+                older = there is not None and there == ours and mine(digest)
                 if not older:
                     continue
             spare = _beside(placed)
@@ -468,7 +481,7 @@ def _copy_file(
                 copied = hashlib.sha256()
                 chunks = _chunks(source, copied)
                 if older:
-                    chunks = _unless_edited(path, stamp, chunks, own, copied)
+                    chunks = _unless_edited(path, stamp, chunks, mine, copied)
                 replaced = tools._install_upload(
                     moved._dest, placed, chunks, older, os.path.basename(spare)
                 )
@@ -505,12 +518,12 @@ def _mark(path: str) -> Optional[tuple]:
 
 
 def _unless_edited(
-    path: str, stamp: Optional[str], chunks: Iterator[bytes], own: Optional[set], copied
+    path: str, stamp: Optional[str], chunks: Iterator[bytes], mine: Callable[[str], bool], copied
 ) -> Iterator[bytes]:
     from core.inference import tools
     yield from chunks
     # The last step before the file is replaced: someone else may have edited either file during the copy.
-    if tools._spill_stamp(path) != stamp or (own is not None and copied.hexdigest() not in own):
+    if tools._spill_stamp(path) != stamp or not mine(copied.hexdigest()):
         raise tools.SandboxUploadExists(path)
 
 

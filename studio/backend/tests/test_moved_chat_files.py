@@ -821,6 +821,49 @@ def test_a_late_file_does_not_take_the_place_of_what_the_next_turn_wrote(app, mo
     assert texts == {"a.md": "next turn\n", "a (2).md": "finished\n"}
 
 
+@pytest.mark.parametrize("edit", ["done", "running", "then the reply's own"])
+def test_another_chats_edit_after_the_move_does_not_replace_the_copy(app, monkeypatch, edit):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    app.project("p1")
+    for chat in ("c1", "c2"):
+        app.chat(chat, "p1")
+    app.edit("c1", "a.md", "mine\n")
+    folder = app.folder("project-p1")
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+        app.move("c1", None)
+        if edit == "running":
+            file_history.store().begin("c2", folder, "t", tools._history_walk(str(folder))[0])
+            (folder / "a.md").write_text("theirs\n")
+        else:
+            app.edit("c2", "a.md", "theirs", old = "mine")
+        if edit == "then the reply's own":
+            (folder / "a.md").write_text("finished\n")
+    wait_for_late_copies()
+    texts = {p.name: p.read_text() for p in app.folder("c1").glob("*.md")}
+    if edit == "then the reply's own":
+        assert texts == {"a.md": "finished\n"}
+    else:
+        assert texts == {"a.md": "mine\n", "a (2).md": "theirs\n"}
+
+
+def test_a_shared_attachment_edited_after_the_move_does_not_replace_the_copy(app, monkeypatch):
+    from state import active_generations
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    app.project("p1")
+    for chat in ("c1", "c2"):
+        app.chat(chat, "p1")
+        path = app.attach(chat)[1]
+    app.edit("c1", path, "rent,950", old = "rent,900")
+    with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+        app.move("c1", None)
+        app.edit("c2", path, "rent,1", old = "rent,950")
+    wait_for_late_copies()
+    assert "rent,950" in (app.folder("c1") / path).read_text()
+
+
 class Model:
     """What two chats should find after any order of moves, edits, copies and deletions of the same names."""
 

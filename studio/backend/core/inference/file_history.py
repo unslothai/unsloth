@@ -561,6 +561,18 @@ class FileHistory:
                 )
             )
 
+    def no_other_chat_wrote(self, chat_id, workdir, rel, digest) -> bool:
+        """False too while another chat's call runs there: what it wrote is recorded when it ends."""
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            if any(token.chat_id != chat_id for token in self._active.get(workdir, [])):
+                return False
+            return not self._db.execute(
+                "SELECT 1 FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND c.chat_id<>? AND fv.rel_path=? AND fv.after_blob=? LIMIT 1",
+                (workdir, chat_id, rel, digest),
+            ).fetchone()
+
     def latest(self) -> int:
         with self._lock:
             return self._db.execute(
