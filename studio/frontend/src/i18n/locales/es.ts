@@ -1541,6 +1541,11 @@ export const es = {
       failedToDeleteRun: "No se pudo eliminar la ejecución",
       failedToRenameChat: "No se pudo renombrar el chat",
       failedToRenameRun: "No se pudo renombrar la ejecución",
+      filesKept: "No se han copiado: {names}",
+      filesKeptDescription: "Siguen en la carpeta anterior del chat, donde el modelo ya no puede abrirlos.",
+      filesKeptOwnFolder: "Este proyecto trabaja en tu propia carpeta, así que no se ha añadido nada en ella. Los archivos siguen en la carpeta anterior del chat, donde el modelo ya no puede abrirlos.",
+      filesRenamed: "Copiados con otro nombre: {names}",
+      filesRenamedDescription: "Otro archivo ya tenía el nombre anterior.",
     },
   },
   settings: {
@@ -1922,7 +1927,6 @@ export const es = {
       fromAppsDescription:
         "Estas aplicaciones se han detectado en este equipo. Revisa qué quieres traer antes de importarlo.",
       lastImported: "Última importación: {when}",
-      reviewFirst: "Revisar los elementos disponibles antes de importar",
       recents: "Chats fuera de proyectos",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -1958,7 +1962,27 @@ export const es = {
       addedInstructions: "Se han añadido las instrucciones a la memoria.",
       addedMcpServer: "Se ha añadido 1 servidor MCP desactivado.",
       addedMcpServers: "Se han añadido {count} servidores MCP desactivados.",
-      notFound: "No se han encontrado chats de {source} en este equipo.",
+      notFound:
+        "No se han encontrado otras aplicaciones con chats en este equipo.",
+      unreadable:
+        "{source} está aquí, pero no se han podido leer sus chats. Ciérralo e inténtalo de nuevo.",
+      checkingApps: "Buscando aplicaciones en este ordenador…",
+      llamaCppDescription:
+        "Sus chats están en tu navegador, así que expórtalos primero",
+      llamaCppTitle: "Importar desde llama.cpp",
+      llamaCppIntro:
+        "llama.cpp guarda los chats en el navegador donde lo usas, y otras aplicaciones no pueden leerlos ahí. Exportarlos solo lleva un momento.",
+      llamaCppOpen: "Abre llama.cpp en el navegador donde chateas.",
+      llamaCppExport:
+        "Ve a Settings > Data, elige Everything y haz clic en Export.",
+      llamaCppChoose:
+        "Elige aquí el archivo descargado. Si lo repites más adelante, solo se añade lo nuevo.",
+      chooseFile: "Elegir archivo…",
+      importAlreadyHere: "Ya en Unsloth y sin novedades: {count}.",
+      importKnown:
+        "Ya en Unsloth: {updated} con mensajes nuevos, {unchanged} sin novedades.",
+      skippedChats:
+        "Omitidos: {count} sin mensajes o eliminados antes de Unsloth.",
       fromFileSection: "Importar desde archivos",
       importFiles: "Archivos…",
       importFolder: "Carpeta…",
@@ -4944,6 +4968,11 @@ export const es = {
         dockerUpdateCommand: "Comando de actualización de Docker",
         dockerPullThenRecreate: "Para pasar a la imagen más reciente, descárgala, después elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run y los mismos volúmenes. Los volúmenes conservan los datos de Unsloth:",
         dockerPullCommand: "Comando docker pull",
+        dockerDataNotKept: "Los datos de Unsloth no están en un volumen con nombre ni en una carpeta del host, así que perderás tu cuenta, tus chats, tus proyectos y tus modelos entrenados cuando se elimine este contenedor.",
+        dockerCopyData: "Para conservarlos, cópialos en un volumen nuevo antes de pasar a la imagen más reciente. El comando detiene Unsloth primero. Los archivos guardados en otras carpetas del contenedor no se copian. En Windows, ejecútalo en el Símbolo del sistema (cmd), porque PowerShell puede dañar la copia:",
+        dockerCopyDataCommand: "Comando de copia de Docker",
+        dockerPullThenAddVolume: "Después descarga la imagen más reciente, elimina el contenedor y vuelve a iniciarlo con el mismo comando docker run, añadiendo la opción de volumen de abajo:",
+        dockerVolumeOption: "Opción de volumen de docker run",
         desktopReady: "Actualizaciones de la app de escritorio",
         desktopReadyDescription:
           "Comprueba si hay disponible una versión más reciente de la app de escritorio.",
@@ -7760,18 +7789,11 @@ export const es = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Actualizando el backend...",
-    updatingUnslothAndBackend: "Actualizando Unsloth y el backend...",
-    downloadingApp: "Descargando la actualización de la app...",
-    installing: "Instalando la actualización...",
+    updatingUnslothAndBackend: "Actualizando Unsloth y el backend",
+    installing: "Instalando la actualización",
+    restartWhenDone: "Unsloth se reiniciará cuando termine la instalación.",
     failed: "Error en la actualización",
-    updating: "Actualizando...",
-    updatingBackendDetail: "Esto puede tardar unos minutos. No cierres la app.",
-    percentDownloaded: "{percent} % descargado",
-    restartShortly: "La app se reiniciará en breve.",
     failedDetail: "Algo salió mal durante la actualización.",
-    downloadingFile: "Descargando {file}",
-    downloadingAppLabel: "Descargando la actualización de la app",
     skipRestart: "Omitir y reiniciar",
     banner: {
       dismiss: "Descartar la notificación de actualización de la app",
@@ -7949,6 +7971,17 @@ export const es = {
       title: "Te damos la bienvenida a Unsloth",
       titleName: "Hola, {name}",
       body: "Ejecuta y entrena modelos abiertos, directamente en tu ordenador.",
+    },
+    import: {
+      title: "Trae tus chats",
+      body:
+        "Encontrados en este ordenador. Los originales se quedan donde están.",
+      doneTitle: "Importados",
+      doneBody: "Tus chats están en la barra lateral",
+      failed:
+        "No se ha podido importar desde {sources}. Puedes intentarlo de nuevo en Ajustes.",
+      partial:
+        "No se han podido importar algunos chats de {sources}. Puedes intentarlo de nuevo en Ajustes.",
     },
     profile: {
       label: "Tu nombre",

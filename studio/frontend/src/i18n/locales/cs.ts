@@ -1641,6 +1641,11 @@ export const cs = {
       failedToDeleteRun: "Běh se nepodařilo smazat",
       failedToRenameChat: "Chat se nepodařilo přejmenovat",
       failedToRenameRun: "Běh se nepodařilo přejmenovat",
+      filesKept: "Nezkopírováno: {names}",
+      filesKeptDescription: "Zůstávají v předchozí složce chatu, kde je model už nemůže otevřít.",
+      filesKeptOwnFolder: "Tento projekt pracuje ve vaší vlastní složce, proto do ní nebylo nic přidáno. Soubory zůstávají v předchozí složce chatu, kde je model už nemůže otevřít.",
+      filesRenamed: "Zkopírováno pod novým názvem: {names}",
+      filesRenamedDescription: "Původní název už měl jiný soubor.",
     },
   },
   settings: {
@@ -2049,7 +2054,6 @@ export const cs = {
       fromAppsDescription:
         "Tyto aplikace byly nalezeny v tomto počítači. Před importem zkontrolujte, co chcete přenést.",
       lastImported: "Poslední import: {when}",
-      reviewFirst: "Zkontrolovat dostupné položky před importem",
       recents: "Chaty mimo projekty",
       chatCount: "Počet chatů: {count}",
       chatCountOne: "1 chat",
@@ -2085,7 +2089,27 @@ export const cs = {
       addedInstructions: "Pokyny byly přidány do paměti.",
       addedMcpServer: "Byl přidán 1 server MCP ve vypnutém stavu.",
       addedMcpServers: "Přidáno serverů MCP: {count}. Všechny jsou vypnuté.",
-      notFound: "V tomto počítači nebyly nalezeny žádné chaty z aplikace {source}.",
+      notFound:
+        "V tomto počítači nebyly nalezeny žádné další aplikace s chaty.",
+      unreadable:
+        "Aplikace {source} je tu, ale její chaty se nepodařilo přečíst. Zavřete ji a zkuste to znovu.",
+      checkingApps: "Hledám aplikace v tomto počítači…",
+      llamaCppDescription:
+        "Chaty jsou uložené v prohlížeči, nejdřív je exportujte",
+      llamaCppTitle: "Import z llama.cpp",
+      llamaCppIntro:
+        "llama.cpp ukládá chaty do prohlížeče, ve kterém ho používáte, a jiné aplikace je tam nemohou přečíst. Export zabere jen chvíli.",
+      llamaCppOpen: "Otevřete llama.cpp v prohlížeči, ve kterém chatujete.",
+      llamaCppExport:
+        "Přejděte do Settings > Data, vyberte Everything a klikněte na Export.",
+      llamaCppChoose:
+        "Tady vyberte stažený soubor. Když to později zopakujete, přidá se jen to nové.",
+      chooseFile: "Vybrat soubor…",
+      importAlreadyHere: "Už v Unsloth a beze změny: {count}.",
+      importKnown:
+        "Už v Unsloth: s novými zprávami {updated}, beze změny {unchanged}.",
+      skippedChats:
+        "Vynecháno: {count} bez zpráv nebo dříve smazaných z Unsloth.",
       fromFileSection: "Importovat ze souborů",
       importFiles: "Soubory…",
       importFolder: "Složka…",
@@ -5211,6 +5235,11 @@ export const cs = {
         dockerUpdateCommand: "Příkaz pro aktualizaci v Dockeru",
         dockerPullThenRecreate: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky. Svazky uchovají data Unsloth:",
         dockerPullCommand: "Příkaz docker pull",
+        dockerDataNotKept: "Data Unsloth nejsou na pojmenovaném svazku ani ve složce na hostiteli, takže po odstranění tohoto kontejneru přijdete o účet, chaty, projekty i natrénované modely.",
+        dockerCopyData: "Chcete-li je zachovat, zkopírujte je před přechodem na nejnovější image do nového svazku. Příkaz nejdřív zastaví Unsloth. Soubory uložené v jiných složkách kontejneru se nezkopírují. Ve Windows ho spusťte v Příkazovém řádku (cmd), protože PowerShell může kopii poškodit:",
+        dockerCopyDataCommand: "Příkaz Dockeru pro kopírování",
+        dockerPullThenAddVolume: "Potom stáhněte nejnovější image, kontejner odstraňte a spusťte znovu stejným příkazem docker run, do kterého přidáte volbu svazku níže:",
+        dockerVolumeOption: "Volba svazku pro docker run",
         desktopReady: "Aktualizace desktopové aplikace",
         desktopReadyDescription:
           "Zkontrolujte, zda je k dispozici novější verze desktopové aplikace.",
@@ -8103,18 +8132,11 @@ export const cs = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Aktualizace backendu...",
-    updatingUnslothAndBackend: "Aktualizace Unslothu a backendu...",
-    downloadingApp: "Stahování aktualizace aplikace...",
-    installing: "Instalace aktualizace...",
+    updatingUnslothAndBackend: "Aktualizace Unslothu a backendu",
+    installing: "Instalace aktualizace",
+    restartWhenDone: "Unsloth se po dokončení instalace restartuje.",
     failed: "Aktualizace se nezdařila",
-    updating: "Aktualizace...",
-    updatingBackendDetail: "Může to trvat několik minut. Nezavírejte aplikaci.",
-    percentDownloaded: "Staženo {percent} %",
-    restartShortly: "Aplikace se za chvíli restartuje.",
     failedDetail: "Během aktualizace se něco pokazilo.",
-    downloadingFile: "Stahování: {file}",
-    downloadingAppLabel: "Stahování aktualizace aplikace",
     skipRestart: "Přeskočit a restartovat",
     banner: {
       dismiss: "Zavřít oznámení o aktualizaci aplikace",
@@ -8293,6 +8315,16 @@ export const cs = {
       title: "Vítejte v Unsloth",
       titleName: "Vítejte, {name}",
       body: "Spouštějte a trénujte otevřené modely přímo na svém počítači.",
+    },
+    import: {
+      title: "Přeneste si své chaty",
+      body: "Nalezeno v tomto počítači. Originály zůstanou na svém místě.",
+      doneTitle: "Importováno",
+      doneBody: "Chaty najdete v postranním panelu",
+      failed:
+        "Import z {sources} se nezdařil. Zkusit to znovu můžete v Nastavení.",
+      partial:
+        "Některé chaty z {sources} se nepodařilo importovat. Zkusit to znovu můžete v Nastavení.",
     },
     profile: {
       label: "Vaše jméno",

@@ -94,6 +94,13 @@ def _import(
         TRITON_INTERPRET = "0",
     )
     env.update(UNSLOTH_ALLOW_CPU = "1", CUDA_VISIBLE_DEVICES = "", PYTHONPATH = ROOT)
+    if refused == "cuda_utils":
+        # Triton gives up without a libcuda to link its helper to, before the refused load.
+        subprocess.run(
+            [env["CC"], "-shared", "-x", "c", os.devnull, "-o", str(tmp_path / "libcuda.so.1")],
+            check = True,
+        )
+        env["TRITON_LIBCUDA_PATH"] = str(tmp_path)
     p = subprocess.run(
         [
             sys.executable,

@@ -2710,8 +2710,9 @@ def _adapt_for_mlx_vlm(
     resize = None,
     image_layout = None,
     hub = None,
+    turn_fields = False,
 ):
-    """mlx-vlm needs images at top level to build pixel_values, not inside message content."""
+    """mlx-vlm needs images at top level, not in message content; turn_fields keeps tool calls and reasoning, for turns the chat template tried."""
     adapted = []
     for item in items:
         images = []
@@ -2744,10 +2745,13 @@ def _adapt_for_mlx_vlm(
                         )
                     else:
                         new_content.append(part)
-                messages.append({"role": msg["role"], "content": new_content})
+                turn = msg if turn_fields else {"role": msg["role"]}
+                messages.append({**turn, "content": new_content})
             else:
                 messages.append(msg)
         out = {"messages": messages}
+        if turn_fields and item.get("tools"):
+            out["tools"] = item["tools"]
         placeholders = sum(
             1
             for msg in messages
@@ -3866,6 +3870,7 @@ def _run_mlx_training(
                     resize = vision_image_size,
                     image_layout = vision_image_layout,
                     hub = clip_hub,
+                    turn_fields = vlm_info.get("detected_format") == "sharegpt_with_images",
                 )
             else:
                 errors = vlm_info.get("errors", [])
@@ -3894,6 +3899,7 @@ def _run_mlx_training(
                         resize = vision_image_size,
                         image_layout = vision_image_layout,
                         hub = clip_hub,
+                        turn_fields = ev_info.get("detected_format") == "sharegpt_with_images",
                     )
                 else:
                     eval_errors = ev_info.get("errors", [])

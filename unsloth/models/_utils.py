@@ -5790,11 +5790,11 @@ try:
 except:
     pass
 try:
-    import xformers
+    import xformers as _xformers_package
     from xformers import __version__ as xformers_version
 
     # Studio's Windows ROCm stand-in (_torchao_stub.py). Not its version: a real source tree is 0.0.0 too.
-    if hasattr(xformers, "_unsloth_stub"):
+    if hasattr(_xformers_package, "_unsloth_stub"):
         raise ModuleNotFoundError("xformers is a stand-in", name = "xformers")
 
     # Xformers <= 0.0.32.post2 dispatches FA3 wrongly on Blackwell/RTX 50x: `capability >= (9, 0)` matches SM 10.0/11.0/12.0 and runs sm_90a kernels on non-Hopper GPUs (CUDA error in flash_fwd_launch_template.h:188). Fixed in 0.0.33 with `<= (9, 0)`; see facebookresearch/xformers#1329. is_available() as well as DEVICE_TYPE: a CUDA-built torch on a driverless host keeps DEVICE_TYPE at "cuda" and get_device_capability() would raise out of _lazy_init().
@@ -8504,6 +8504,8 @@ def patch_gradient_accumulation_fix(Trainer):
     # Idempotent: already installed at import unless Trainer was reloaded since.
     _patch_trainer_train_gc_scope(Trainer)
 
+    _patch_dataloaders_table_read_ahead(Trainer)
+
     # offload_layers: run a step's micro-batches layer by layer (outermost, over the GA fix above).
     try:
         from ._layer_major_ga import patch_layer_major_gradient_accumulation
@@ -8533,6 +8535,54 @@ def patch_gradient_accumulation_fix(Trainer):
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
+
+
+def _patch_dataloaders_table_read_ahead(Trainer):
+    """Hint frozen n-gram table rows from collate, one batch ahead of training, so they read in the background."""
+
+    def reading_ahead(original):
+        @functools.wraps(original)
+        def get_dataloader(self, *args, **kwargs):
+            loader = original(self, *args, **kwargs)
+            try:
+                _read_tables_ahead(loader, getattr(self, "model", None))
+            except Exception as e:
+                logger.warning_once(f"Unsloth: frozen table rows are not read ahead ({e})")
+            return loader
+
+        get_dataloader._unsloth_table_read_ahead = True
+        return get_dataloader
+
+    for name in ("get_train_dataloader", "get_eval_dataloader"):
+        original = getattr(Trainer, name, None)
+        if original is not None and not getattr(original, "_unsloth_table_read_ahead", False):
+            setattr(Trainer, name, reading_ahead(original))
+
+
+def _read_tables_ahead(loader, model):
+    try:
+        from unsloth_zoo.frozen_table_store import frozen_table_read_ahead
+    except ImportError:  # an older unsloth_zoo
+        return False
+    # Accelerate's loader iterates the one it wraps. No truth test: a streaming loader has no len().
+    base = getattr(loader, "base_dataloader", None)
+    loader = loader if base is None else base
+    collate = getattr(loader, "collate_fn", None)
+    # Workers collate in child processes and may have to pickle the collator.
+    if model is None or not callable(collate) or getattr(loader, "num_workers", 0):
+        return False
+    hint = frozen_table_read_ahead(model)
+    if hint is None:
+        return False
+
+    @functools.wraps(collate, updated = ())
+    def collate_and_read_ahead(features):
+        batch = collate(features)
+        hint(batch)
+        return batch
+
+    loader.collate_fn = collate_and_read_ahead
+    return True
 
 
 _KEPT_OUTPUTS_SWAP = [lambda: None]

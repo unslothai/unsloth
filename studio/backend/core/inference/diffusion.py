@@ -540,6 +540,11 @@ from .diffusion_te_preload import (
     bind_family as te_preload_bind_family,
     scoped_load as te_preload_scoped_load,
 )
+from .diffusion_te_vision import (
+    drop_pipeline_vision_tower,
+    family_drops_vision_tower,
+    vision_tower_skipped,
+)
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
@@ -7579,7 +7584,14 @@ class DiffusionBackend:
         if (
             auto
             and _has_active_lora(kwargs.get("loras"))
-            and gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
+            and (
+                gguf_int8.takes(fam, target, kwargs.get("gguf_filename"), kwargs.get("base_repo"))
+                or not _dense_transformer_cached(
+                    kwargs.get("base_repo"),
+                    companion_files = companion_files,
+                    transformer_files = transformer_files,
+                )
+            )
         ):
             return False  # load_pipeline puts the LoRA on the stored GGUF
         # Auto pick with an uncached hosted prequant keeps the GGUF, so skip base transformer/ shards; cached shards and explicit transformer_quant still stage.
@@ -9318,8 +9330,8 @@ class DiffusionBackend:
                 files = base_files or _cached_mirror_manifest(base, _base_manifest_name(fam)),
             )
             kwargs["_fetch_base"] = fetch_base
-            # transformer/config.json is staged for every GGUF, so it proves nothing on Auto. A named precision or a
-            # baked LoRA cannot fall back to the GGUF, so its load may still fetch the weights itself.
+            # transformer/config.json is staged for every GGUF, so it proves nothing on Auto, with or without a LoRA.
+            # A named precision cannot fall back to the GGUF, so its load may still fetch the weights itself.
             weights_staged = any(_is_transformer_weight(f) for f in base_files)
             weights_on_disk = bool(base_files) and self._released_transformer_cached(fetch_base)
             kwargs["_transformer_prefetched"] = (
@@ -9328,11 +9340,8 @@ class DiffusionBackend:
                 or _local_base_transformer_present(base)
                 or (
                     any(f.startswith("transformer/") for f in base_files)
-                    and (
-                        _has_active_lora(kwargs.get("loras"))
-                        or str(kwargs.get("transformer_quant") or "").strip().lower()
-                        not in ("", "auto")
-                    )
+                    and str(kwargs.get("transformer_quant") or "").strip().lower()
+                    not in ("", "auto")
                 )
             )
             # Unsized family, first load: staging the weights must not make the dense-fit check refuse it.
@@ -13038,7 +13047,12 @@ class DiffusionBackend:
                     and transformer_quant_auto
                     and _has_active_lora(loras)
                     and normalize_transformer_quant(transformer_quant) is not None
-                    and gguf_int8.takes(fam, target, gguf_filename, base)
+                    and (
+                        gguf_int8.takes(fam, target, gguf_filename, base)
+                        # Nothing to bake into: this device builds no INT8 model, or its 16-bit weights are not on disk.
+                        or not dense_transformer_supported(target)
+                        or not _transformer_prefetched
+                    )
                 )
                 if lora_on_stored_gguf:
                     # the render brings the adapters; the stored file takes them, no full-model bake
@@ -13357,8 +13371,8 @@ class DiffusionBackend:
                             f"{base} has a different transformer than this GGUF, so only the GGUF "
                             "itself can run it"
                         )
-                    # Baking adapters needs the dense build; staying on auto lets the load fail loudly below.
-                    if transformer_quant_pinned is None and not _has_active_lora(loras):
+                    if transformer_quant_pinned is None:
+                        loras = None  # the render puts the adapters on the stored file
                         transformer_quant = "off"
                     else:
                         transformer_quant_decline_status = RESOLVED_UNSUPPORTED
@@ -14045,14 +14059,16 @@ class DiffusionBackend:
                         and normalize_transformer_quant(transformer_quant) is not None
                         and _has_active_lora(loras)
                     ):
-                        # Baked adapters cannot ride the GGUF fallback; fail loudly.
-                        raise RuntimeError(
-                            "The requested LoRA adapters could not be applied: baking adapters "
-                            "requires the quantized (int8/fp8) transformer build, which was "
-                            "declined or failed on this device (see the server log), and the "
-                            "GGUF fallback cannot carry them. Retry without transformer_quant "
-                            "adapters, free VRAM, or pick a smaller model."
-                        )
+                        if not transformer_quant_auto:
+                            # A named precision has no GGUF fallback; fail loudly.
+                            raise RuntimeError(
+                                "The requested LoRA adapters could not be applied: baking adapters "
+                                "requires the quantized (int8/fp8) transformer build, which was "
+                                "declined or failed on this device (see the server log). Set Precision "
+                                "to Auto to put them on the GGUF file, free VRAM, or pick a smaller model."
+                            )
+                        # Auto: the render puts the adapters on the stored file, as when one is switched on later.
+                        loras = None
 
                     # GGUF reaches its verdict here; pipeline quantisation is attempted after assembly.
                     def _refuse_pinned_precision() -> None:
@@ -14920,6 +14936,11 @@ class DiffusionBackend:
                                             host_bnb_load(
                                                 plan, _load_device(target), logger
                                             ) as bnb_host,
+                                            vision_tower_skipped(
+                                                family_drops_vision_tower(
+                                                    getattr(fam, "name", None)
+                                                )
+                                            ),
                                         ):
                                             pipe = pipeline_cls.from_pretrained(
                                                 _base_local_dir or fetch_base,
@@ -14931,6 +14952,7 @@ class DiffusionBackend:
                                                     pipeline_cls = pipeline_cls,
                                                 ),
                                             )
+                                        drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                                         bnb_host.settle(pipe, logger)
                                     finally:
                                         self._stop_load_prefetch()
@@ -15338,8 +15360,13 @@ class DiffusionBackend:
                                     pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
                                         small_host, dtype
                                     )
-                                with _converted_shards_pread(
-                                    dtype, small_host, _load_device(target)
+                                with (
+                                    _converted_shards_pread(
+                                        dtype, small_host, _load_device(target)
+                                    ),
+                                    vision_tower_skipped(
+                                        family_drops_vision_tower(getattr(fam, "name", None))
+                                    ),
                                 ):
                                     pipe = pipeline_cls.from_pretrained(
                                         _base_local_dir or fetch_base,
@@ -15351,6 +15378,7 @@ class DiffusionBackend:
                                             pipeline_cls = pipeline_cls,
                                         ),
                                     )
+                                drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                                 if small_host is not None and small_host.engaged:
                                     plan = self._apply_small_host_route(
                                         pipe,
@@ -15757,6 +15785,15 @@ class DiffusionBackend:
 
                     # GGUF defaults to `default` (below quant noise floor); dense stays bit-identical `off`.
                     effective_speed = resolve_speed_mode(speed_mode, is_gguf = kind == "gguf")
+                    max_off_for_lora = (
+                        kind == "gguf"
+                        and effective_speed == SPEED_MAX
+                        and transformer_quant_engaged is None
+                        and _has_active_lora(requested_loras)
+                    )
+                    if max_off_for_lora:
+                        # A compiled transformer takes no adapters afterwards; default compiles the dequant only.
+                        effective_speed = SPEED_DEFAULT
                     _note_multigpu_default_request(
                         pipe,
                         fam,
@@ -16327,7 +16364,8 @@ class DiffusionBackend:
                             "compiled; eager torchao quant is ~30x slower than GGUF here",
                             transformer_quant_engaged,
                         )
-                    # Before the cast and placement, so the unused head is never cast or moved.
+                    # Before the cast and placement, so the unused tower is never cast or moved.
+                    drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                     from .diffusion_text_encoder_trim import trim_text_encoder
 
                     te_trim = trim_text_encoder(
@@ -16715,6 +16753,8 @@ class DiffusionBackend:
                                 if auto_eager_reason is not None
                                 else "per-kind default"
                                 if speed_mode is None
+                                else "a LoRA is on, and Max compiles the GGUF model, which then takes no LoRA"
+                                if max_off_for_lora
                                 else "requested",
                             ),
                             "transformer_quant": (
@@ -18252,7 +18292,10 @@ class DiffusionBackend:
         )
         if supply_vae is not None:
             supply_vae(pipe_kwargs)
-        with _converted_shards_pread(dtype, None, _load_device(target, device)):
+        with (
+            _converted_shards_pread(dtype, None, _load_device(target, device)),
+            vision_tower_skipped(family_drops_vision_tower(getattr(fam, "name", None))),
+        ):
             pipe = pipeline_cls.from_pretrained(
                 base_local_dir or base,
                 **pipe_kwargs,
@@ -18263,6 +18306,7 @@ class DiffusionBackend:
                     pipeline_cls = pipeline_cls,
                 ),
             )
+        drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
         check_cancelled()
         pipe.to(device)
         return pipe
@@ -20147,6 +20191,12 @@ class DiffusionBackend:
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
             if isinstance(exc, LoraSelectionError):
                 raise  # the caller's to fix (400), not a failed load (500)
+            # PEFT's words when none of the file's layers exist here
+            if "not found in the base model" in str(exc):
+                raise LoraSelectionError(
+                    f"The LoRA {name} was made for another model than {state.family.name}. "
+                    "Remove it or pick a LoRA for this model."
+                ) from exc
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
