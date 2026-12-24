@@ -3022,12 +3022,9 @@ class _NativeRedraw:
             return image
         from core.inference.diffusion_mask import blur_mask, overlay_with_mask
 
-        return overlay_with_mask(
-            image, self.source, blur_mask(self.mask, self.mask_blur or _REDRAW_SEAM_PX)
-        )
+        return overlay_with_mask(image, self.source, blur_mask(self.mask, self.mask_blur))
 
 
-_REDRAW_SEAM_PX = 4
 _REDRAW_STRENGTH = {"img2img": 0.75, "inpaint": 1.0, "upscale": 0.35}
 
 

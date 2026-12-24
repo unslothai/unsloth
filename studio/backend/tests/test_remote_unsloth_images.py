@@ -105,6 +105,7 @@ class _Engine:
             "seeds": [kwargs["seed"] + index for index in range(count)],
             "repo_id": self.model["repo_id"],
             "model_kind": "gguf",
+            "gguf_filename": "C:\\models\\z-image-Q4_K_M.gguf",
             "negative_prompt": kwargs["negative_prompt"],
             "workflow": "inpaint" if kwargs["mask_image"] else kwargs["workflow"] or "txt2img",
         }
@@ -314,6 +315,7 @@ def test_every_setting_reaches_the_other_computer_and_the_picture_moves_here(stu
     first = images[0]
     assert (first["steps"], first["guidance"], first["negative_prompt"]) == (12, 2.5, "blur")
     assert (first["model"], first["provider_name"]) == (MODEL, "Office PC")
+    assert first["gguf_filename"] == "z-image-Q4_K_M.gguf"
     assert {path.stem for path in _files(studios, False)} == {i["id"] for i in images}
     _wait(lambda: not _files(studios, True))
 

@@ -2661,7 +2661,8 @@ def test_native_inpaint_restores_everything_outside_the_mask():
     picture = out["images"][0]
     assert out["workflow"] == "inpaint"
     assert picture.getpixel((50, 100)) == (0, 0, 255)
-    assert picture.getpixel((400, 100)) == (255, 0, 0)
+    assert picture.getpixel((199, 100)) == (0, 0, 255)
+    assert picture.getpixel((200, 100)) == (255, 0, 0)
 
 
 def test_native_live_preview_reaches_progress_and_can_be_turned_off():

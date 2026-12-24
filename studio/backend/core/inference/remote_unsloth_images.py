@@ -253,7 +253,10 @@ _RECIPE_FIELDS = (
 
 
 def kept_recipe(recipe: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: recipe[key] for key in _RECIPE_FIELDS if recipe.get(key) is not None}
+    kept = {key: recipe[key] for key in _RECIPE_FIELDS if recipe.get(key) is not None}
+    # The name only: a local model's file can carry that computer's folders.
+    filename = str(recipe.get("gguf_filename") or "").replace("\\", "/").rpartition("/")[2]
+    return {**kept, "gguf_filename": filename} if filename else kept
 
 
 def _recipe_of(data: bytes) -> Optional[dict[str, Any]]:
