@@ -26,8 +26,13 @@ fi
 hf_cache_uid="$(stat -c '%u' "${HF_HOME:-}" 2>/dev/null || true)"
 hf_hub_uid="$(stat -c '%u' "${HF_HOME:-}/hub" 2>/dev/null || true)"
 if [[ "$(id -u):$(id -g)" == 0:0 && -n "${hf_cache_uid}" && "${hf_cache_uid}${hf_hub_uid}" == *[1-9]* ]] && command -v python3 >/dev/null 2>&1; then
-    while :; do
-        python3 -I -S - "${HF_HOME}" "${hf_cache_uid}" <<'PY' || true
+    # A new process, not a subshell: /proc/<pid>/environ keeps what a process was started with.
+    env -u UNSLOTH_STUDIO_PASSWORD -u JUPYTER_PASSWORD bash -c '
+        sweep="$(cat)"
+        while :; do
+            python3 -I -S - "$@" <<< "$sweep" || true
+            sleep 30
+        done' _ "${HF_HOME}" "${hf_cache_uid}" >/dev/null 2>&1 <<'PY' &
 import os, re, stat, sys
 
 top, uid = sys.argv[1], int(sys.argv[2])
@@ -135,8 +140,6 @@ for name in sorted(nested):
     finally:
         os.close(fd)
 PY
-        sleep 30
-    done </dev/null >/dev/null 2>&1 &
 fi
 
 # best-effort, gated by UNSLOTH_SKIP_NOTEBOOK_SYNC, never blocks the container;

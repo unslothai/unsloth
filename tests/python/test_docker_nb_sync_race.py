@@ -188,6 +188,7 @@ import hashlib  # noqa: E402
 import os  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
+import time  # noqa: E402
 
 _NEEDS = ("bash", "git", "sha256sum", "mv")
 
@@ -348,3 +349,39 @@ def test_an_unraced_refresh_still_publishes_and_records_upstream(tmp_path: Path)
     )
     assert (dest / "x.ipynb").read_text() == "v2"
     assert _recorded(dest) == hashlib.sha256(b"v2").hexdigest()
+
+
+@behavioural
+def test_the_refresh_child_does_not_keep_the_passwords(tmp_path: Path):
+    bindir, tpl, dest = tmp_path / "bin", tmp_path / "tpl", tmp_path / "dest"
+    for d in (bindir, tpl, dest):
+        d.mkdir()
+    (tpl / "seed.ipynb").write_text("T", encoding = "utf-8")
+    seen = tmp_path / "git.env"
+    git = bindir / "git"
+    git.write_text(f'#!/bin/sh\nenv > "{seen}.part" && mv "{seen}.part" "{seen}"\n')
+    git.chmod(0o755)
+    script = Path(shutil.copy(SYNC, bindir / "unsloth-sync-notebooks"))
+    script.chmod(0o755)
+
+    subprocess.run(
+        [str(script)],
+        env = {
+            "PATH": f"{bindir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "UNSLOTH_NOTEBOOKS_TEMPLATE": str(tpl),
+            "UNSLOTH_NOTEBOOKS_DIR": str(dest),
+            "UNSLOTH_SKIP_NOTEBOOK_VIEW": "1",
+            "UNSLOTH_STUDIO_PASSWORD": "set-studio",
+            "JUPYTER_PASSWORD": "set-jupyter",
+        },
+        check = True,
+        timeout = 60,
+    )
+    deadline = time.monotonic() + 30
+    while not seen.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+    env = seen.read_text().splitlines()
+    assert "UNSLOTH_NB_REFRESH_CHILD=1" in env
+    assert [line for line in env if "set-" in line] == []
