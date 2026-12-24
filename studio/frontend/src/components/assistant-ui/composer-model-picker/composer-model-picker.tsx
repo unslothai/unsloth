@@ -6525,6 +6525,7 @@ export function ComposerModelPicker({
                   onOpenChange(false);
                 }}
                 loadedConfig={configLoaded}
+                resident={configResident}
                 loadedContextLength={
                   configResident ? (source?.loadedContextLength ?? null) : null
                 }

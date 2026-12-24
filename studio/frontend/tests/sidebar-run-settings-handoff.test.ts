@@ -57,7 +57,12 @@ test("the picker adopts a handoff's own target and load callback", () => {
     picker,
     /const configLoaded =\s*\(configResident \? source\?\.activeModelConfig : configSeed\?\.loadedConfig\) \?\? null;/,
   );
-  assert.match(picker, /loadedConfig=\{configLoaded\}/);
+  assert.match(picker, /loadedConfig=\{configLoaded\}\s*resident=\{configResident\}/);
+  // The runtime store then describes the other model: its template must not be offered as this one's.
+  assert.match(
+    readSrc("features/model-picker/components/model-config-page.tsx"),
+    /const isActiveModel = resident && loadedConfig != null;/,
+  );
   assert.match(picker, /isDiffusion=\{configSeed\?\.isDiffusion\}/);
   assert.match(picker, /initialConfig=\{\s*configSeed\?\.initialConfig \?\?/);
   // A plain open or a row's gear must not inherit a previous handoff's loader or seed.
