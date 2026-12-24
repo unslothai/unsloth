@@ -9,10 +9,7 @@ from collections.abc import Iterator
 
 TOOLS_SHARE = 0.2
 SHORT = {
-    "web_search": (
-        "Search the web with query, or read one page with url. To read on in a page that was cut, "
-        "give its url and start, the character to go on from."
-    ),
+    "web_search": "Search the web, or read one page.",
     "python": (
         "Run Python code and return its output. Files in the working directory stay and are shown to "
         "the user: use relative paths."
@@ -52,6 +49,14 @@ SHORT = {
         "sensible default. This ends your turn."
     ),
 }
+# Told in one text what url and query take, small models search for an address instead of opening it.
+FIELDS = {
+    "web_search": {
+        "url": "The address of a page to read, such as one the user gave.",
+        "query": "The words to search for. To read a page whose address you have, give url instead.",
+        "start": "To read on in a page that was cut: the character to go on from.",
+    },
+}
 BACKGROUND = " background is only for a server or a job that takes minutes."
 # Their descriptions stay: no short text explains these, so short texts must explain every other parameter.
 KEPT = {"image_queries", "lookup", "scope", "use_host_gh_config"}
@@ -83,6 +88,10 @@ def _short(tool: dict) -> dict:
     function["description"] = text
     for parameter in list(_described(function.get("parameters"))):
         del parameter["description"]
+    fields = {field: text for field, text in FIELDS.get(name, {}).items() if field in properties}
+    if fields:
+        told = {field: {**properties[field], "description": text} for field, text in fields.items()}
+        function["parameters"]["properties"] = {**told, **{**properties, **told}}
     return tool
 
 

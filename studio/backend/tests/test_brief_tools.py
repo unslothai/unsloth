@@ -11,6 +11,7 @@ import pytest
 from core.chat_memory import TOOL as MEMORY_TOOL
 from core.inference import tools as studio_tools
 from core.inference.brief_tools import (
+    FIELDS,
     SHORT,
     TOOLS_SHARE,
     brief_tools as brief,
@@ -78,6 +79,17 @@ def test_every_short_text_belongs_to_a_tool_and_is_shorter():
         assert len(text) < len(" ".join(_descriptions(tools[name])))
 
 
+def test_a_short_web_search_says_at_its_fields_what_they_take():
+    full = next(tool for tool in EVERY_TOOL if tool["function"]["name"] == "web_search")
+    fields = _one_short(full)["parameters"]["properties"]
+    # The address first: a small model fills in the first field that seems to fit.
+    assert list(fields)[0] == "url" and set(fields) == set(
+        full["function"]["parameters"]["properties"]
+    )
+    assert "the user gave" in fields["url"]["description"]
+    assert "url instead" in fields["query"]["description"]
+
+
 def test_more_room_says_more():
     sizes = [_tokens(fit_tool_descriptions(EVERY_TOOL, window)) for window in (4096, 8192, 16_384)]
     assert sizes == sorted(sizes) and sizes[0] < sizes[1] < sizes[2]
@@ -124,7 +136,8 @@ def test_a_parameter_no_short_text_explains_keeps_its_description(tool, name):
     whole = tool["function"]["parameters"]["properties"]
     short = _one_short(tool)["parameters"]["properties"]
     assert short[name] == whole[name]
-    assert not any("description" in value for key, value in short.items() if key != name)
+    told = {name, *FIELDS.get(tool["function"]["name"], {})}
+    assert {key for key, value in short.items() if "description" in value} == told
 
 
 def test_mcp_tools_stay_as_they_are_and_in_place():
