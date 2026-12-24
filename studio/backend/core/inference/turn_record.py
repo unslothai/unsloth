@@ -46,8 +46,8 @@ _OPENING_SHARE = 0.25
 _OPENING_CHARS = 40
 _UNIT_CHARS = 320
 _SCAN_CHARS = 2_000_000
-# Passages a request remembers: with fewer than _SCAN_CHARS can hold, none is found again.
-_PASSAGES = 32768
+# Passages a request remembers. Room for _SCAN_CHARS of short ones: with less, none is found again.
+_PASSAGES = 131072
 _LEAD_CHARS = 4000
 _CHARS_PER_TOKEN = 3.2
 _BRIEF_LINE_CHARS = 40
