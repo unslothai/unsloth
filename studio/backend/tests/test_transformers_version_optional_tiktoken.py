@@ -1035,3 +1035,21 @@ def test_a_close_that_fails_does_not_escape(tmp_path) -> None:
     tv._close_quietly(_Handle())
     assert _Handle.closed
     tv._close_quietly(None)
+
+
+@pytest.mark.parametrize(
+    "platform, wheel_only", [("win32", True), ("linux", False), ("darwin", False)]
+)
+def test_windows_takes_tiktoken_as_a_wheel_or_not_at_all(
+    tmp_path, monkeypatch, platform, wheel_only
+):
+    """Windows on ARM has no wheel; Smart App Control blocks the unsigned programs a source build makes."""
+    calls = []
+    monkeypatch.setattr(tv.sys, "platform", platform)
+    monkeypatch.setattr(
+        tv, "_install_args_to_dir", lambda uv, pip, *_, **__: calls.append((uv, pip)) or True
+    )
+    assert tv._install_to_dir("tiktoken", str(tmp_path))
+    assert tv._install_to_dir("hf_xet==1.4.2", str(tmp_path))
+    expected = ["tiktoken", "--only-binary", "tiktoken"] if wheel_only else ["tiktoken"]
+    assert calls == [(expected, expected), (["hf_xet==1.4.2"], ["hf_xet==1.4.2"])]
