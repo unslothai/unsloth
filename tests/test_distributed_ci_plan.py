@@ -268,6 +268,99 @@ def test_a_function_merged_after_the_record_leads_to_its_tests(repo):
     assert _select(repo, data) == {TWO}
 
 
+K, USER = "unsloth/k.py", "unsloth/user.py"
+TAKES_LIMIT = "from .p import LIMIT_K\ndef g():\n    return LIMIT_K\n"
+G = {ONE: {"ran": [f"{USER}:g"]}}
+A = BASE["unsloth/a.py"]
+
+
+@pytest.mark.parametrize(
+    "files, changed, new",
+    [
+        (
+            {K: "LIMIT_K = 1\n", USER: TAKES_LIMIT.replace(".p", ".k")},
+            K,
+            "LIMIT_K = 2\n",
+        ),
+        *(
+            (
+                {
+                    "unsloth/p/__init__.py": f"from .k import {what}\n",
+                    "unsloth/p/k.py": "LIMIT_K = 1\n",
+                    USER: TAKES_LIMIT,
+                },
+                "unsloth/p/k.py",
+                "LIMIT_K = 2\n",
+            )
+            for what in ("LIMIT_K", "*")
+        ),
+        (
+            {
+                K: "LIMIT_K = 1\n",
+                USER: "try:\n    from .k import LIMIT_K\nexcept ImportError:\n    from trl import LIMIT_K\n"
+                "def g():\n    return LIMIT_K\n",
+            },
+            K,
+            "LIMIT_K = 2\n",
+        ),
+    ],
+    ids = ["import", "re-export", "star import", "try and except"],
+)
+def test_a_constant_of_another_module(repo, files, changed, new):
+    _commit(repo, files)
+    assert ONE in _change(repo, files[changed], new, changed, G)
+
+
+@pytest.mark.parametrize(
+    "extra, old, new",
+    [
+        ("", "from os import path", "from os import path\nfrom . import lazy"),
+        ("", "from os import path", "from os import path\nfrom trl import Gone"),
+        ("", "LIMIT = 4", "LIMIT = 4\n_DONE = setup()"),
+        ("", "def nobody", "@register('x')\ndef fresh(x):\n    return x\n\ndef nobody"),
+        ("", "    size = 1", "    size = setup()"),
+        ("try:\n    import q\nexcept ImportError:\n    q = 1\n", "except ImportError", "except KeyError"),
+        ("if path:\n    Q = 9\nelse:\n    pass\n", "    Q = 9\nelse:\n    pass", "    pass\nelse:\n    Q = 9"),
+        ("setup()\nprint(1)\n", "setup()\nprint(1)", "print(1)\nsetup()"),
+    ],
+    ids = ["module", "library", "call", "decorator", "class body", "except", "else", "order"],
+)  # fmt: skip
+def test_what_can_fail_or_act_where_the_module_loads(repo, extra, old, new):
+    _commit(repo, {"unsloth/a.py": A + extra})
+    assert _change(repo, old, new) == {ONE, TWO, THREE}
+
+
+def test_a_new_function_that_takes_the_place_of_an_import(repo):
+    text = "from .o import other\n\ndef used(x):\n    return other(x)\n"
+    _commit(repo, {"unsloth/a.py": text, "unsloth/o.py": "def other(x):\n    return x\n"})
+    assert _change(repo, text, text + "\ndef other(x):\n    return 0\n") == {ONE}
+
+
+@pytest.mark.parametrize("name", ["*", "Model", "Model.save"])
+def test_a_test_that_reads_the_source_of_a_function_or_what_it_is_in(repo, name):
+    extra = {ONE: {"source": [f"unsloth/a.py:{name}"]}}
+    assert ONE in _change(repo, "return 0", "return 5", extra = extra)
+
+
+def test_a_helper_of_another_test_file(repo):
+    _commit(repo, {"tests/test_plain.py": "from _worker import z\n", TWO: "import test_plain\n"})
+    assert _change(repo, "y = 1", "y = 2", "tests/_deeper.py") == {ONE, TWO}
+
+
+def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo):
+    text = A.replace("def nobody(x):\n    return x", "def nobody(x):\n    return deep(x)")
+    text += "\ndef deep(x):\n    return x\n"
+    _commit(repo, {"unsloth/a.py": text})
+    _, data = _record(repo)
+    text = text.replace("return inner(x)", "return nobody(inner(x))")
+    _commit(repo, {"unsloth/a.py": text})
+    _commit(
+        repo,
+        {"unsloth/a.py": text.replace("def deep(x):\n    return x", "def deep(x):\n    return 2")},
+    )
+    assert _select(repo, data) == {TWO}
+
+
 # Files and jobs
 
 
@@ -317,6 +410,26 @@ def test_a_test_file_changed_since_the_record_runs(workflow):
     _commit(workflow, {"tests/_deeper.py": "y = 3\n"})
     _commit(workflow, {"unsloth/a.py": BASE["unsloth/a.py"].replace("# a comment", "")})
     assert _plan(workflow, record)[1] == [ONE]
+
+
+def test_a_conftest_merged_after_the_record_runs_everything(workflow):
+    record, _ = _record(workflow)
+    _commit(workflow, {"tests/conftest.py": "from _shared import always\nz = 1\n"})
+    _commit(workflow, {"unsloth/a.py": A.replace("# a comment", "")})
+    assert _plan(workflow, record)[0] == "true"
+
+
+def test_a_file_recorded_with_recorder_errors_always_runs(workflow):
+    record, _ = _record(workflow)
+    folder = record.parent
+    with gzip.open(folder / "a.json.gz", "rt", encoding = "utf-8") as f:
+        pack = json.load(f)
+    with gzip.open(folder / "a.json.gz", "wt", encoding = "utf-8") as f:
+        json.dump({**pack, "errors": 1}, f)
+    record.unlink()
+    plan.merge(str(folder), str(record))
+    _commit(workflow, {"unsloth/a.py": A.replace("# a comment", "")})
+    assert _plan(workflow, record)[0] == "true"
 
 
 def test_an_error_runs_everything(monkeypatch, capsys):
