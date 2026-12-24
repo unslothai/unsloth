@@ -6731,7 +6731,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           key === "reasoningEffort" && stored?.[key] === undefined && unpickedEffort
             ? unpickedEffort
             : modelDefaults &&
-            (isRecommendedSamplingKey(key) || key === "minPMode" || key === "repetitionPenalty") &&
+            isThreadScopedParamKey(key) &&
             modelMemory?.[key] !== undefined
               ? modelDefaults[key]
               : firstSetThreadScopedValue(

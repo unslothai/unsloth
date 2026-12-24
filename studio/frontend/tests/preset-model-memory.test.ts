@@ -555,6 +555,33 @@ test("New chat restores ordinary sampling edits made since the model loaded", ()
   assert.equal(store().params.temperature, 0.23);
 });
 
+for (const [name, gemma, qwen] of [
+  ["its own prompt", { systemPrompt: "", systemVariables: "", seed: null },
+    { systemPrompt: "Answer in French.", systemVariables: '{"name":"Ana"}', seed: 7 }],
+  ["no prompt", { systemPrompt: "Answer in French.", systemVariables: '{"name":"Ana"}', seed: 7 },
+    { systemPrompt: "", systemVariables: "", seed: null }],
+] as const) {
+  for (const via of ["a load", "a status refresh"] as const) {
+    test(`a model with ${name} keeps it in New chat after ${via} in a chat that shows the same`, () => {
+      const store = useChatRuntimeStore.getState;
+      loadOrPoll(QWEN);
+      store().setParams({ ...store().params, ...qwen });
+      loadOrPoll(GEMMA);
+      store().setParams({ ...store().params, ...gemma });
+
+      store().setActiveThreadId("older-chat");
+      store().applyThreadScopedSettings("older-chat", { ...qwen });
+      if (via === "a load") loadOrPoll(QWEN);
+      else store().setCheckpoint(QWEN, "Q4_K_M");
+
+      store().setActiveThreadId("new-thread");
+      store().applyThreadScopedSettings(null, null);
+      const { systemPrompt, systemVariables, seed } = store().params;
+      assert.deepEqual({ systemPrompt, systemVariables, seed }, qwen);
+    });
+  }
+}
+
 test("a remembered Max limit reaches the loaded model as its window, not the marker", () => {
   loadOrPoll(GEMMA);
   const store = useChatRuntimeStore.getState;
