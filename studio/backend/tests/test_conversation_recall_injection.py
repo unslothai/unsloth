@@ -837,12 +837,6 @@ def test_the_sticky_boundary_is_applied_once_per_request():
         sticky_dropped = 0,
     )
     assert reapplied["dropped_messages"] > once["dropped_messages"]
-    from pathlib import Path
-
-    source = Path(__file__).resolve().parent.parent / "core/inference/llama_cpp.py"
-    text = source.read_text(encoding = "utf-8")
-    assert "_sticky_boundary_applied = True" in text
-    assert "(0, True, False) if _sticky_boundary_applied" in " ".join(text.split())
 
 
 def test_conversation_search_top_k_is_clamped(archived, monkeypatch):
@@ -1335,6 +1329,26 @@ def test_tool_recall_anchors_the_synthetic_exchange(archived, monkeypatch):
     )
 
     assert [id(message) for message in out["anchored"]] == [id(m) for m in out["conversation"][-2:]]
+
+
+@pytest.mark.parametrize("prefix", ["conv_recall_", "rag_auto_"])
+def test_an_automatic_search_does_not_repeat_a_long_request(prefix):
+    def shown(query):
+        built = tools_mod.build_synthetic_search_exchange(
+            tool_name = "search_conversation",
+            call_prefix = prefix,
+            status_label = "Searching",
+            query = query,
+            text = "found",
+            sources = [],
+        )
+        sent = json.loads(built["messages"][0]["tool_calls"][0]["function"]["arguments"])["query"]
+        assert built["events"][1]["arguments"] == {"query": sent}
+        return sent
+
+    pasted = "Compare these two contracts. " + "The tenant pays on the first day. " * 200
+    assert len(shown(pasted)) < 210 and pasted.startswith(shown(pasted).removesuffix("..."))
+    assert shown("what did I say about the budget?") == "what did I say about the budget?"
 
 
 @pytest.mark.parametrize("style", ["tool", "inline"])

@@ -69,6 +69,10 @@ def _session_cwd(path: Path) -> str:
     return relocated or cwd
 
 
+def _is_session(path: Path) -> bool:
+    return path.suffix == ".jsonl" and not path.name.startswith("agent-") and path.is_file()
+
+
 def list_projects(home: Path) -> list[SourceProject]:
     root = home / "projects"
     if not root.is_dir():
@@ -77,12 +81,12 @@ def list_projects(home: Path) -> list[SourceProject]:
     for entry in sorted(root.iterdir()):
         if not entry.is_dir() or entry.name.startswith("."):
             continue
-        for session in sorted(p for p in entry.iterdir() if p.is_file() and p.suffix == ".jsonl"):
+        for session in sorted(p for p in entry.iterdir() if _is_session(p)):
             cwd = _session_cwd(session)
             folder = project_root(cwd) if cwd else ""
             if folder is None:
                 slug, name = NO_FOLDER_SLUG, NO_FOLDER
-            elif folder and folder != cwd:
+            elif folder and (folder != cwd or dashed(folder).lower() == entry.name.lower()):
                 slug, name = dashed(folder), folder_name(folder)
             else:
                 # The folder name stays the key, so projects made by earlier builds keep their id.
@@ -106,7 +110,7 @@ def count_sessions(home: Path) -> int:
         for entry in root.iterdir()
         if entry.is_dir() and not entry.name.startswith(".")
         for p in entry.iterdir()
-        if p.suffix == ".jsonl" and p.is_file()
+        if _is_session(p)
     )
 
 
