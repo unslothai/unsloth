@@ -12,7 +12,6 @@ except ImportError:  # older unsloth_zoo: nothing to switch
 
 
 def with_generation_blas(generate):
-    """Wrap an Unsloth generate (keeps its name)."""
     if generation_blas is None:
         return generate
 

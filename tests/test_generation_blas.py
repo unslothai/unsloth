@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() enters unsloth_zoo's generation BLAS scope (Radeon) and keeps its name, result and errors."""
-
 import contextlib
 import inspect
 
