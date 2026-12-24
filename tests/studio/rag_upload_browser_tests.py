@@ -36,9 +36,23 @@ def wait_state(predicate):
     raise AssertionError(f"Server condition was not reached: {state}")
 
 
-def _snapshot(page):
+def _watch_requests(page):
+    """What the page asked for and did not get: one lost module leaves an empty page and no error."""
+    failed, waiting = [], []
+    page.on("request", waiting.append)
+    page.on("requestfinished", waiting.remove)
+
+    def lost(req):
+        waiting.remove(req)
+        failed.append(f"{req.url}: {req.failure}")
+
+    page.on("requestfailed", lost)
+    return lambda: {"failed": failed[:20], "unanswered": [req.url for req in waiting[:20]]}
+
+
+def _snapshot(page, requests):
     """Capture page and fixture state on failure; a timed-out wait does not show which side stalled."""
-    snapshot = {}
+    snapshot = {"requests": requests()}
     try:
         snapshot["page"] = page.evaluate(
             "({documents: window.sim.documents, uploading: window.sim.uploading, "
@@ -60,6 +74,7 @@ def run_case(browser, mode, action):
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
+    requests = _watch_requests(page)
     try:
         page.goto(BASE)
         page.wait_for_selector("#state")
@@ -67,7 +82,7 @@ def run_case(browser, mode, action):
         assert not errors, errors
         assert not page.evaluate("window.pageErrors"), "Unexpected browser error"
     except Exception as exc:
-        exc.rag_snapshot = _snapshot(page)
+        exc.rag_snapshot = _snapshot(page, requests)
         raise
     finally:
         request("/__release", {})
