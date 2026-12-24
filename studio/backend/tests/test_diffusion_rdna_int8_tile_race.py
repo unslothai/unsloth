@@ -354,7 +354,8 @@ def test_nvidia_dispatch_does_not_reach_the_race():
         if "diffusion_rdna_int8_tile_race" in p.read_text(encoding = "utf-8")
         and p.name != "diffusion_rdna_int8_tile_race.py"
     )
-    assert users == ["diffusion_native_w8a8_rdna.py"]
+    # both launch only on a card that ``diffusion_native_w8a8_rdna.prepare`` passed
+    assert users == ["diffusion_native_w8a8_rdna.py", "diffusion_rdna_lora.py"]
 
 
 _INTERP = textwrap.dedent(
