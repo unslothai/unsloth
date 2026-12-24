@@ -1295,3 +1295,25 @@ def test_the_prompt_keeps_the_whitespace_the_partial_ends_in(tokenizer, ending):
     for render in (apply_chat_template_for_generation, render_prompt_with_boundary):
         prompt = render(tokenizer(), _conv("for cell:" + ending), continue_final_message = True)
         assert prompt.endswith("assistant\nfor cell:" + ending)
+
+
+@pytest.mark.parametrize(
+    "partial, snapshots, shown",
+    [
+        ("numbers ", [" ", " if", " if x"], ["", "if", "if x"]),
+        ("numbers ", ["if"], ["if"]),
+        ("for:\n    ", ["    return"], ["    return"]),
+        ("for:\n", ["\n    x", " y"], ["\n    x", " y"]),
+        ("numbers", [" if"], [" if"]),
+    ],
+)
+def test_a_partial_that_ends_in_a_space_is_not_given_a_second_one(partial, snapshots, shown):
+    from core.inference.chat_template_helpers import joined_to_partial
+
+    assert list(joined_to_partial(iter(snapshots), _conv(partial), False)) == snapshots
+    rows = (one for one in [*((0, text) for text in snapshots), (0, None)])
+    assert list(joined_to_partial(rows, _conv(partial), True)) == [
+        *((0, text) for text in shown),
+        (0, None),
+    ]
+    assert list(joined_to_partial((t for t in snapshots), _conv(partial), True)) == shown

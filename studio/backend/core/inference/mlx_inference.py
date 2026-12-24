@@ -2367,7 +2367,6 @@ def _resumes_thought(messages, continue_final_message) -> bool:
 
 
 def _goes_on_in_a_text(messages, continue_final_message) -> bool:
-    """The reply begins inside a text or a thought of the prompt, not as one of its own."""
     return bool(continue_final_message and trailing_assistant_resume_kind(messages))
 
 
@@ -3200,7 +3199,7 @@ class _ReplyText:
         prefix = "",
         after: Optional[int] = None,
     ):
-        # The id before a continued reply: SentencePiece drops the space of a decode's first piece.
+        # SentencePiece drops the space of a decode's first piece.
         self._after = after
         self._tokenizer = tokenizer
         self._decode_kwargs = decode_kwargs

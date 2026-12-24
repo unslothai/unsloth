@@ -36,7 +36,6 @@ class IncrementalTextIteratorStreamer(TextIteratorStreamer):
 
     @functools.cached_property
     def ids_before(self) -> list:
-        """What a continued reply decodes after; empty for a reply of its own."""
         tokenizer = self.tokenizer
         if isinstance(tokenizer, NativeToolTokenDecoder):
             tokenizer = tokenizer._tokenizer

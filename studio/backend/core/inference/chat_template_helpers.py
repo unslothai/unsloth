@@ -4,6 +4,7 @@
 """Dependency-light wrapper around tokenizer.apply_chat_template, dropping reasoning/tools kwargs
 for templates that reject them; shared native fallback for transformers and MLX."""
 
+import contextlib
 import copy
 import functools
 import hashlib
@@ -3296,6 +3297,21 @@ def append_assistant_turn(
     conversation.append(assistant_msg)
 
 
+def joined_to_partial(stream, messages: list, continue_final_message: bool):
+    """After a partial that ends in a space many models still write the next word with one of its own."""
+    partial = trailing_assistant_text(messages) if continue_final_message else None
+    if not (partial or "").endswith(" "):
+        yield from stream
+        return
+    with contextlib.closing(stream):
+        for item in stream:
+            row = isinstance(item, tuple)
+            text = item[1] if row else item
+            if type(text) is str and text[:1] == " " and not text[1:2].isspace():
+                item = (item[0], text[1:]) if row else text[1:]
+            yield item
+
+
 def strip_open_reasoning_prefill(prefix: str) -> str:
     """Drops an unclosed think opener the prompt ends on, else a spliced answer resumes as reasoning; a bare think tag in an earlier turn is kept."""
     open_at = prefix.rfind(_THINK_OPEN)
@@ -3334,8 +3350,7 @@ def splice_resumed_thought(prefix: str, thought: str) -> str:
 
 
 def _keep_partial_ending(prompt: str, partial: str) -> str:
-    """A template that trims its turns drops the whitespace a partial ends in, and the reply, which is
-    joined to the partial, would write it a second time."""
+    """A template that trims its turns drops this whitespace, so the reply would write it a second time."""
     ending = partial[len(partial.rstrip()) :]
     return prompt if not ending or prompt[-1:].isspace() else f"{prompt}{ending}"
 
