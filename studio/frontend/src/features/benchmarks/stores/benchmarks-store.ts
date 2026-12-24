@@ -236,16 +236,18 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         // Another runner's lease stops this run, checked so a late renewal can't stop the next one.
         let leaseLost: string | null = null;
         const runController = new AbortController();
-        const renew = window.setInterval(
-          () =>
-            void takeBenchLease(holder).catch((err) => {
+        const renewals = new Set<Promise<unknown>>();
+        const renew = window.setInterval(() => {
+          const renewal: Promise<unknown> = takeBenchLease(holder)
+            .catch((err) => {
               if (!(err instanceof BenchLeaseHeldError) || leaseLost) return;
               if (controller !== runController) return;
               leaseLost = `This run stopped: ${err.message}`;
               runController.abort();
-            }),
-          15_000,
-        );
+            })
+            .finally(() => renewals.delete(renewal));
+          renewals.add(renewal);
+        }, 15_000);
         // Or a reloaded page could not load a model or run again until the lease expired.
         const onPageHide = () => void releaseBenchLease(holder);
         window.addEventListener("pagehide", onPageHide);
@@ -357,7 +359,8 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           window.clearInterval(renew);
           window.removeEventListener("pagehide", onPageHide);
           if (leaseLost) set({ error: leaseLost });
-          void releaseBenchLease(holder);
+          // A renewal still on its way would take the lease again after the release.
+          void Promise.all(renewals).then(() => releaseBenchLease(holder));
         }
       },
       cancel: () => {

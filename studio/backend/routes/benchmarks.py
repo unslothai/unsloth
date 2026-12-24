@@ -29,6 +29,10 @@ _lease_lock = threading.Lock()
 _lease: Optional[dict[str, Any]] = None
 # Admitted loads still running, by lease header: a new lease waits them out.
 _loads_in_flight: dict[Optional[str], int] = {}
+# A sweep's own generations still running, by lease header.
+_generations_in_flight: dict[str, int] = {}
+# Bounds the wait for a dropped generation to end; past it the load route answers as usual.
+GENERATION_DRAIN_SECONDS = 10.0
 
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
@@ -196,8 +200,9 @@ def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current
                     "Stop it or let it finish first.",
                 },
             )
-        if _loads_pending(lease.holder) and not (_lease and _lease["holder"] == lease.holder):
-            # It passed the fence before this lease existed and would land after the run's first load.
+        renewing = _lease and _lease["holder"] == lease.holder and _lease["expires"] > now
+        if _loads_pending(lease.holder) and not renewing:
+            # It passed the fence before this lease existed, or after it expired, and would land mid-run.
             raise HTTPException(
                 status_code = 409,
                 detail = {
@@ -330,13 +335,15 @@ _request_holder: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
 )
 
 
-def refuse_chat_eviction() -> None:
+def admit_chat_eviction() -> Callable[[], None]:
     """Called before the GPU arbiter unloads chat for an image or video model: mid-run that would
-    take the server from under a sweep or an eval. Media routes answer a RuntimeError with 409."""
-    with _lease_lock:
-        refused = _swap_refusal(_request_holder.get())
-    if refused:
+    take the server from under a sweep or an eval. Media routes answer a RuntimeError with 409.
+    Counted as a load until the returned release runs, so no run starts under the teardown."""
+    holder = _request_holder.get()
+    admitted, refused = _admit_load(holder)
+    if admitted is False:
         raise RuntimeError(refused)
+    return (lambda: _load_done(holder)) if admitted else (lambda: None)
 
 
 def _holder_is_loading(holder: Optional[str]) -> bool:
@@ -371,6 +378,23 @@ async def _admit_load_in_turn(holder: Optional[str]) -> Optional[str]:
         if admitted is not None:
             return refused
         await asyncio.sleep(0.1)
+
+
+async def _own_generations_done(holder: Optional[str]) -> None:
+    """A closing tab sends its restore while the reply it drops is still unwinding, and the load
+    route refuses a load during a generation."""
+    deadline = time.monotonic() + GENERATION_DRAIN_SECONDS
+    while _generations_in_flight.get(holder) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+
+
+def _count_generation(holder: str, step: int) -> None:
+    with _lease_lock:
+        n = _generations_in_flight.get(holder, 0) + step
+        if n > 0:
+            _generations_in_flight[holder] = n
+        else:
+            _generations_in_flight.pop(holder, None)
 
 
 def _load_done(holder: Optional[str]) -> None:
@@ -447,6 +471,7 @@ class BenchmarkTrafficMiddleware:
                 return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
+                await _own_generations_done(holder)
                 if refused := await _admit_load_in_turn(holder):
                     from starlette.responses import JSONResponse
                     await JSONResponse({"detail": refused}, status_code = 409)(scope, receive, send)
@@ -481,4 +506,11 @@ class BenchmarkTrafficMiddleware:
                 or path.rstrip("/") == CHAT_RUN_PATH
             ):
                 note_inference_request(holder)
+                if holder is not None:
+                    _count_generation(holder, 1)
+                    try:
+                        await self.app(scope, receive, send)
+                    finally:
+                        _count_generation(holder, -1)
+                    return
         await self.app(scope, receive, send)

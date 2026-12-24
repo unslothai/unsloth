@@ -201,6 +201,16 @@ test("a fallen-back or silently kept load is caught before it is measured", () =
   assert.equal(servedMismatch(MTP3, { speculative_type: "mtp" }), null);
   assert.equal(servedMismatch(MTP3, { speculative_type: "default", spec_fallback_reason: "binary_no_mtp" }), "this llama.cpp build has no MTP support");
   assert.equal(servedMismatch(MTP3, { speculative_type: "ngram" }), "The server ran ngram instead of mtp");
+  const both: Variant = { label: "MTP + ngram", load: { speculative_type: "mtp+ngram", spec_draft_n_max: 3 } };
+  const asked = { speculative_type: "mtp+ngram" };
+  assert.equal(servedMismatch(both, { ...asked, speculative_type_served: "ngram-mod,draft-mtp" }), null);
+  assert.equal(servedMismatch(both, { ...asked, speculative_type_served: "draft-mtp" }), "The server ran mtp instead of mtp+ngram");
+  const dflash: Variant = { label: "DFlash", load: { speculative_type: "dflash" } };
+  const chained = { speculative_type_served: "ngram-mod,draft-dflash", spec_draft_n_max_served: 6 };
+  assert.equal(servedMismatch(dflash, { speculative_type: "dflash", ...chained }), null);
+  assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", ...chained }).speculative_type, "dflash");
+  const off: Variant = { label: "Speculation off", load: { speculative_type: "off" } };
+  assert.equal(servedMismatch(off, { speculative_type: "off", speculative_type_served: "none" }), null);
   // A KV row never picked a mode, so an old fallback on the base load is not its problem.
   const kv: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
   assert.equal(servedMismatch(kv, { spec_fallback_reason: "binary_no_mtp", cache_type_kv: "q4_0" }), null);

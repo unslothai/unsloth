@@ -132,6 +132,9 @@ export function canonicalSpec(raw: string | null | undefined): string {
     const ngram = s.includes("ngram");
     if (mtp && ngram) return "mtp+ngram";
     if (mtp) return "mtp";
+    // A spilled DFlash load runs behind ngram-mod, and still counts as DFlash.
+    if (s.includes("dspark")) return "dspark";
+    if (s.includes("dflash")) return "dflash";
     if (ngram) return "ngram";
   }
   if (s === "draft-mtp") return "mtp";
@@ -504,6 +507,8 @@ export interface LoadPayload extends VariantLoad {
 
 export interface ServedStatus {
   speculative_type?: string | null;
+  /** What llama-server was started with; speculative_type is what the load asked for. */
+  speculative_type_served?: string | null;
   spec_fallback_reason?: string | null;
   cache_type_kv?: string | null;
   /** The KV dtype llama-server runs, env and extras included; set even when Studio passed no flag. */
@@ -651,7 +656,8 @@ export function servedMismatch(
   )
     return describeFallback(st.spec_fallback_reason);
   if (want !== undefined && want !== null && canonicalSpec(want) !== "auto") {
-    const got = canonicalSpec(st.speculative_type);
+    // The requested mode stays in speculative_type when a build without ngram flags runs MTP alone.
+    const got = canonicalSpec(st.speculative_type_served ?? st.speculative_type);
     if (got !== canonicalSpec(want))
       return `The server ran ${got} instead of ${canonicalSpec(want)}`;
   }

@@ -24,11 +24,12 @@ async function parseJson<T>(response: Response): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** Gateway timeouts (502+) and network drops are recoverable: the run may have gone on without us. */
 export function isRecoverableTransportError(err: unknown): boolean {
   if (err instanceof BenchmarkRequestError) {
     return typeof err.status === "number" ? err.status >= 502 : true;
   }
-  return false;
+  return err instanceof Error;
 }
 
 export interface BenchmarkOperationResponse {
@@ -79,11 +80,16 @@ export interface BenchmarkRunParams {
 }
 
 export async function runBenchmark(params: BenchmarkRunParams): Promise<BenchmarkOperationResponse> {
-  const response = await authFetch("/api/benchmarks/evals/run", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const response = await authFetch(
+    "/api/benchmarks/evals/run",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    },
+    // Sent again after a drop, it could start a second run.
+    { retryNetworkErrors: false },
+  );
   return parseJson<BenchmarkOperationResponse>(response);
 }
 

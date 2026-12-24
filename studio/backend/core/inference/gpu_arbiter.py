@@ -118,6 +118,15 @@ def refusal_for(
 
 
 def _evict_chat() -> None:
+    from routes.benchmarks import admit_chat_eviction
+    release = admit_chat_eviction()
+    try:
+        _unload_chat()
+    finally:
+        release()
+
+
+def _unload_chat() -> None:
     import time
 
     from core.inference import get_inference_backend
@@ -125,9 +134,7 @@ def _evict_chat() -> None:
     from routes.inference import get_llama_cpp_backend
 
     from core.inference.llama_cpp import chat_load_active
-    from routes.benchmarks import refuse_chat_eviction
 
-    refuse_chat_eviction()
     unload_extra_models(strict = True)
     llama = get_llama_cpp_backend()
     # is_active, not is_loaded: a model still starting holds VRAM. chat_load_active covers HF GGUF downloads.

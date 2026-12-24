@@ -935,10 +935,10 @@ def test_an_eval_refuses_internal_model_swaps(monkeypatch):
     assert exc.value.status_code == 409 and exc.value.detail == lease_routes.EVAL_BUSY_DETAIL
     # An image or video load evicts chat without going through either.
     with pytest.raises(RuntimeError, match = "An eval is running"):
-        lease_routes.refuse_chat_eviction()
+        lease_routes.admit_chat_eviction()
     assert lease_routes._loads_in_flight == {}
     lease_routes.release_run_lease("evals-test")
-    lease_routes.refuse_chat_eviction()
+    lease_routes.admit_chat_eviction()()
     lease_routes.admit_swap(request)()
 
 
@@ -1183,3 +1183,75 @@ def test_a_group_without_an_aggregate_still_saves():
     }
     summary = parse_run_summary("benchmark_grp_20261224_120000", data, task = "grp")
     assert (summary["task"], summary["metrics"], summary["n_samples"]) == ("grp", [], 4)
+
+
+def test_an_eval_counts_as_inference_until_its_worker_returns(monkeypatch):
+    # The idle unloader only looks at inference activity, and a cold dataset download sends none.
+    from core.inference import llama_keepwarm
+
+    release = threading.Event()
+    busy = []
+    backend, call = _runnable(
+        monkeypatch,
+        lambda params: (
+            busy.append(llama_keepwarm.inference_in_flight()),
+            release.wait(5),
+            {"results": {}},
+        )[2],
+    )
+    before = llama_keepwarm._inflight
+    route = threading.Thread(target = call)
+    route.start()
+    deadline = time.monotonic() + 5
+    while not busy and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert busy == [True]
+    backend.cancel()
+    route.join(5)
+    assert llama_keepwarm._inflight == before + 1  # stopped, but still draining
+    release.set()
+    while llama_keepwarm._inflight != before and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert llama_keepwarm._inflight == before
+
+
+def test_a_model_unloaded_while_the_run_was_admitted_is_refused(monkeypatch):
+    from routes import benchmarks as lease_routes
+
+    backend, call = _runnable(monkeypatch, lambda params: pytest.fail("must not start"))
+    resident = iter([True, False])
+    monkeypatch.setattr(benchmark_routes, "_requested_model_resident", lambda model: next(resident))
+    with pytest.raises(benchmark_routes.HTTPException) as exc:
+        call()
+    assert exc.value.status_code == 409
+    assert not backend.is_active() and lease_routes._lease is None
+
+
+def test_api_key_callers_get_logs_and_errors_without_host_paths(monkeypatch):
+    import asyncio
+
+    path = "/home/me/.unsloth/studio/outputs/evals/x/results.json"
+    backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
+    backend._append_log("stdout", f"Results saved to {path}")
+    backend._last_error = f"cannot read {path}"
+    monkeypatch.setattr(benchmark_routes, "get_benchmark_backend", lambda: backend)
+
+    async def connected():
+        return False
+
+    request = SimpleNamespace(headers = {}, is_disconnected = connected)
+
+    async def read(via_api_key):
+        response = await benchmark_routes.stream_benchmark_logs(
+            request, since = 0, current_subject = "u", via_api_key = via_api_key
+        )
+        await anext(response.body_iterator)  # retry:
+        line = await anext(response.body_iterator)
+        await response.body_iterator.aclose()
+        status = await benchmark_routes.get_benchmark_status(
+            current_subject = "u", via_api_key = via_api_key
+        )
+        return line, status.last_op_error
+
+    assert all("/home/me" in text for text in asyncio.run(read(False)))
+    assert not any("/home/me" in text for text in asyncio.run(read(True)))

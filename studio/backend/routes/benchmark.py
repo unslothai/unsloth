@@ -27,7 +27,7 @@ if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from hub.utils.host_paths import host_paths_visible, redact_host_paths
+from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from core.training.account_jobs import _has_managed_accounts
 from utils.account_context import AccountContext, current_account
 from utils.host_policy import LOOPBACK_FALLBACK_HOST, dial_host
@@ -428,6 +428,7 @@ async def run_benchmark(
     api_key_id: int | None = None
     run_seq: int | None = None
     lease_holder: str | None = None
+    activity: Any = None
     started = False
 
     try:
@@ -472,6 +473,19 @@ async def run_benchmark(
                 "Let it finish, then try again.",
             )
         lease_holder = holder
+
+        # A dataset download can outlast the idle-unload TTL with no request to keep the model loaded.
+        from core.inference.llama_keepwarm import InferenceActivityReservation
+
+        activity = InferenceActivityReservation()
+        activity.reserve()
+        await activity.start()
+        # An unload already past its own checks finished while start() waited.
+        if not _gguf_model_loaded() or not _requested_model_resident(request.checkpoint_path):
+            raise HTTPException(
+                status_code = 409,
+                detail = "The model was unloaded before the eval started. Load it and try again.",
+            )
 
         _run_start = time.monotonic()
 
@@ -612,7 +626,13 @@ async def run_benchmark(
             # A stopped run's requests reach the server until its worker returns: hold the lease
             # until then, so no sweep or llama-bench can start under them.
             holder = lease_holder
-            backend.after_worker(lambda: release_run_lease(holder))
+
+            def worker_returned() -> None:
+                release_run_lease(holder)
+                if activity is not None:
+                    activity.finish()
+
+            backend.after_worker(worker_returned)
         if run_seq is not None and not started:
             # Refused before lm_eval started (bad request, key minting): free the slot.
             backend.release(run_seq)
@@ -653,17 +673,23 @@ async def cancel_benchmark(current_subject: str = Depends(get_current_subject)):
 
 
 @router.get("/status", response_model = BenchmarkStatusResponse)
-async def get_benchmark_status(current_subject: str = Depends(get_current_subject)):
+async def get_benchmark_status(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
     """Get benchmark backend status."""
     try:
         backend = get_benchmark_backend()
         if _run_hidden_from(backend, current_account()):
             # Busy-ness stays visible so Run reports the 409, nothing else does.
             return BenchmarkStatusResponse(is_benchmark_active = backend.is_active())
+        error = backend.get_last_error()
+        if error and not host_paths_visible(via_api_key):
+            error = redact_paths_in_text(error)
         return BenchmarkStatusResponse(
             is_benchmark_active = backend.is_active(),
             last_op_status = backend.get_last_op_status(),
-            last_op_error = backend.get_last_error(),
+            last_op_error = error,
             last_op_seq = backend.get_op_seq(),
         )
     except Exception as e:
@@ -688,11 +714,13 @@ async def stream_benchmark_logs(
         description = "Return log entries with seq strictly greater than this cursor.",
     ),
     current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     """Eval logs as SSE: `log` lines (id = seq, resumed via `since` or Last-Event-ID),
     `progress` while a run is live, and an idle `heartbeat` carrying {"active"}."""
     backend = get_benchmark_backend()
     viewer = current_account()
+    show_paths = host_paths_visible(via_api_key)
 
     # Resume cursor: explicit `since` wins, then Last-Event-ID on reconnect.
     last_event_id = request.headers.get("last-event-id")
@@ -728,10 +756,11 @@ async def stream_benchmark_logs(
                     entries = []
                 if entries:
                     for entry in entries:
+                        line = entry.get("line", "")
                         payload = json.dumps(
                             {
                                 "stream": entry.get("stream", "stdout"),
-                                "line": entry.get("line", ""),
+                                "line": line if show_paths else redact_paths_in_text(line),
                                 "ts": entry.get("ts"),
                             }
                         )
