@@ -335,6 +335,7 @@ RE_CRYPTO_THEFT = re.compile(
         (r"|\b\.sol", r"ana[/\\]"),
         (r"|\b\.mon", r"ero[/\\]"),
         (r"|\b\.lite", r"coin[/\\]"),
+        (r"|\bwal", r"lets\.ldb\b"),  # Nano node wallet store
         (r"|\b\.config/sol", r"ana[/\\]"),
         (r"|\bkey", r"store[/\\]UTC--"),
         (r"|\bseed\s*", r"phrase\b"),
