@@ -1775,7 +1775,7 @@ def _auto_lora_dtype(model):
 
 def _auto_bf16_lora_state(model, ep = 1):
     """(this process may use bfloat16 adapters, (float32 adapter bytes, free bytes) of a crowded GPU or None). `ep`:
-    the expert adapters are still whole here and each rank keeps 1 / ep of them, so the rest comes back as free."""
+    each rank keeps 1 / ep of the expert adapters; whole ones free the rest at the split."""
     enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in (
         "0",
         "false",
@@ -1796,6 +1796,8 @@ def _auto_bf16_lora_state(model, ep = 1):
     # Per device: under a device_map spread each GPU holds only its share of the adapters.
     per_device = {}
     for name, p in model.named_parameters():
+        if ep > 1 and p.is_meta and ".experts." in name and any(k in name for k in _ADAPTER_KEYS):
+            ep = 1  # a sharded load left the other ranks' experts on meta: this rank's share is already cut
         if (
             p.requires_grad
             and p.dtype == torch.float32

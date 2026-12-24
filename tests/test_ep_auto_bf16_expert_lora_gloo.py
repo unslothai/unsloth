@@ -199,3 +199,60 @@ def test_other_distributed_ranks_keep_float32(monkeypatch):
     monkeypatch.setattr(ep_native, "ep_env_size", lambda: 1)
     monkeypatch.setattr(loader, "_auto_bf16_lora_state", lambda *a: pytest.fail("no vote"))
     assert loader._auto_lora_dtype(object()) is None
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_expert_adapters_are_split_once(monkeypatch, sharded):
+    """A sharded per-expert load leaves the other ranks' experts, and their LoRA, on meta."""
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from unsloth.models import loader
+    from unsloth.optimizers import bf16_stochastic_rounding as rounding
+
+    def adapter(numel, meta = False):
+        return SimpleNamespace(
+            requires_grad = True,
+            dtype = torch.float32,
+            device = "meta" if meta else "cuda:0",
+            is_meta = meta,
+            is_cuda = not meta,
+            numel = lambda: numel,
+            element_size = lambda: 4,
+        )
+
+    local = {"mlp.experts.0.up_proj.lora_A.default.weight": adapter(100)}
+    other = {"mlp.experts.1.up_proj.lora_A.default.weight": adapter(100, sharded)}
+    model = SimpleNamespace(named_parameters = lambda: iter({**local, **other}.items()))
+    free = 1000 if sharded else 600  # the whole load frees the other rank's 400 bytes at the split
+    monkeypatch.delenv("UNSLOTH_AUTO_BF16_LORA", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (free, 10000))
+    monkeypatch.setattr(rounding, "bf16_stochastic_rounding_enabled", lambda: True)
+    monkeypatch.setattr(rounding, "_float16_frozen_weights", lambda model: False)
+    assert loader._auto_bf16_lora_state(model, 2) == (True, (400, 1000))
+
+
+@pytest.mark.parametrize(
+    "own, cast", [(None, True), ("AdamW", True), ("SGD", False), ("cls", False)]
+)
+def test_the_callers_own_optimizer_decides_the_cast(own, cast):
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+
+    from unsloth.models import ep_native
+
+    model = torch.nn.Linear(2, 2)
+    model.weight._unsloth_auto_bf16_lora = True
+    trainer = SimpleNamespace(
+        model = model,
+        args = SimpleNamespace(optim = "adamw_torch", optim_args = None),
+        optimizer = getattr(torch.optim, own)(model.parameters(), lr = 0.1)
+        if own in ("AdamW", "SGD")
+        else None,
+        optimizer_cls_and_kwargs = (torch.optim.SGD, {}) if own == "cls" else None,
+    )
+    ep_native._cast_auto_bf16_adapters(trainer)
+    assert (model.weight.dtype == torch.bfloat16) is cast and model.bias.dtype == torch.float32
+    assert not hasattr(model.weight, "_unsloth_auto_bf16_lora")
