@@ -29,6 +29,7 @@ import pytest  # noqa: E402
 
 from core.inference import llama_cpp, tools as tools_module  # noqa: E402
 from core.inference.context_window import _reply_floor  # noqa: E402
+from core.inference.turn_record import TurnRecord  # noqa: E402
 from test_no_progress_tool_results import (  # noqa: E402
     _WEB_SEARCH_TOOL,
     _done,
@@ -335,16 +336,82 @@ def _long_loop(
 def test_a_long_loop_compacts_and_never_shows_a_placeholder(
     monkeypatch, mode, ctx, percent, tool, per_turn
 ):
+    notes = set()
+    keep = TurnRecord._keep
+    monkeypatch.setattr(
+        TurnRecord,
+        "_keep",
+        lambda self, made: (notes.update(m["content"] for m in made), keep(self, made))[1],
+    )
     sent, budgets, compactions = _long_loop(
         monkeypatch, mode = mode, ctx = ctx, percent = percent, tool = tool, per_turn = per_turn
     )
 
-    assert "elided to save room" not in json.dumps(sent)
+    # Notes of removed results name their calls in short; a call that is still there is whole.
+    for messages in sent:
+        for message, reply in zip(messages, messages[1:]):
+            assert "elided to save room" not in json.dumps(message) or reply["content"] in notes
+    # Also a chat that cannot reset keeps notes of what it dropped.
+    assert any(message["content"] in notes for message in sent[-1])
     assert min(budgets) >= llama_cpp._MIN_USEFUL_RESULT_TOKENS
     assert max(map(_count, sent)) <= ctx * min(percent or 75, 90) // 100
     # Only a compaction rewrites sent messages, so the live count is the count of the saved chat.
     rewrites = sum(new[: len(old)] != old for old, new in zip(sent, sent[1:]))
     assert 1 <= rewrites == len(compactions) <= len(sent) // 2
+
+
+@pytest.mark.parametrize("headroom", [None, 0.0])
+@pytest.mark.parametrize(
+    "ctx, call_percent", [(8192, 0), (65_536, 0), (8192, 60), (8192, 75), (65_536, 75)]
+)
+def test_a_page_gets_its_share_where_the_next_fit_can_drop_more(
+    monkeypatch, ctx, headroom, call_percent
+):
+    # Half full with a few large results: dropping only one of them leaves less than a page.
+    # The two large calls give up their own text first.
+    code = "x = 1\n" * (ctx * call_percent * 4 // 100 // 6) or "1"
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[_call(_PYTHON_TOOL, {"code": code}, "new"), _done()], [_sse({"content": "ok"}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = ctx
+    monkeypatch.setattr(backend, "count_chat_tokens", _count)
+    page = ctx * 35 // 100
+    budgets: list[int] = []
+
+    def execute(*_a, **kwargs):
+        budgets.append(kwargs["result_budget_tokens"])
+        return "fact " * (min(budgets[-1], page) * 4 // 5)
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    history = [{"role": "user", "content": "Report the fee"}]
+    for index in range(6):
+        call = {"name": _PYTHON_TOOL, "arguments": json.dumps({"code": f"p({index})"})}
+        history += [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": f"o{index}", "type": "function", "function": call}],
+            },
+            {"role": "tool", "tool_call_id": f"o{index}", "content": "line\n" * (ctx * 11 // 150)},
+        ]
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = history,
+            tools = [_tool(_PYTHON_TOOL)],
+            max_tool_iterations = 3,
+            max_tokens = ctx,
+            context_overflow = "truncate_oldest",
+            compaction_headroom_ratio = headroom,
+        )
+    )
+
+    assert budgets[0] >= page
+    sent = payloads[-1]["messages"]
+    assert _count(sent) <= ctx * 3 // 4
+    assert sent[-1]["content"].count("fact") == page * 4 // 5
 
 
 def test_compaction_off_keeps_arguments_past_three_quarters_of_the_window(monkeypatch):

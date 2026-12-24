@@ -19,7 +19,7 @@ import time
 import uuid
 import weakref
 import wave
-from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
+from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Sequence, Union
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
@@ -43,6 +43,7 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from utils.first_token_timeout import (
@@ -134,6 +135,7 @@ _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = 
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _progress_servers: dict[tuple[str, str, str, str], tuple[float, bool]] = {}
 _served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+_published_efforts: dict[tuple[str, str, str, str], tuple[float, list[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[
@@ -1875,7 +1877,10 @@ def _build_kimi_tool_end(
 
 
 def custom_reasoning_fields(
-    config: Optional[dict], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    config: Optional[dict],
+    enable_thinking: Optional[bool],
+    reasoning_effort: Optional[str],
+    published_efforts: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Emit exactly one explicitly configured dialect. Disabled/corrupt config emits nothing."""
     if not config or not config["enabled"]:
@@ -1885,7 +1890,7 @@ def custom_reasoning_fields(
     if (
         not off
         and reasoning_effort is not None
-        and reasoning_effort not in {"low", "medium", "high"}
+        and reasoning_effort not in {"low", "medium", "high", *published_efforts}
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")
@@ -2594,7 +2599,12 @@ class ExternalProviderClient:
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
             body.update(
-                custom_reasoning_fields(self.reasoning_config, enable_thinking, reasoning_effort)
+                custom_reasoning_fields(
+                    self.reasoning_config,
+                    enable_thinking,
+                    reasoning_effort,
+                    await self._published_wider_efforts(model, enable_thinking, reasoning_effort),
+                )
             )
 
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.
@@ -6963,6 +6973,23 @@ class ExternalProviderClient:
                         rendered = re.sub(r"^cite\S*", "", rendered)
                         return rendered
 
+                    def _latch_container(*candidates: Any) -> None:
+                        """Keep the first container a shell_call environment or the response names."""
+                        nonlocal latched_container_id
+                        for candidate in candidates:
+                            if isinstance(candidate, dict):
+                                candidate = candidate.get("container_id") or candidate.get("id")
+                            if isinstance(candidate, str) and candidate.startswith("cntr_"):
+                                latched_container_id = latched_container_id or candidate
+
+                    def _flush_held_text() -> str:
+                        """Text still held for citations when the stream ends; unresolved markers drop."""
+                        nonlocal pending_marker_tail
+                        tail, pending_marker_tail = pending_marker_tail, ""
+                        return _flush_pending_marker_tail(tail) + _drain_pending_segments(
+                            force = True
+                        )
+
                     def _emit_tool_event(payload: dict[str, Any]) -> str:
                         _stamp_server_tool_marker(payload)
                         chunk = {
@@ -7131,24 +7158,12 @@ class ExternalProviderClient:
                             if not data_str:
                                 continue
                             if data_str == "[DONE]":
-                                # Flush any held-over partial marker and strip private-use bytes so garbled glyphs do not leak.
-                                if pending_marker_tail:
-                                    flushed = _flush_pending_marker_tail(pending_marker_tail)
-                                    pending_marker_tail = ""
-                                    if flushed:
-                                        if reasoning_open:
-                                            yield _chunk_with_text("</think>")
-                                            reasoning_open = False
-                                        yield _chunk_with_text(flushed)
-                                # Force-drain any segment still awaiting an annotation; lingering codepoints drop.
-                                tail_flushed = _drain_pending_segments(
-                                    force = True,
-                                )
-                                if tail_flushed:
+                                held_text = _flush_held_text()
+                                if held_text:
                                     if reasoning_open:
                                         yield _chunk_with_text("</think>")
                                         reasoning_open = False
-                                    yield _chunk_with_text(tail_flushed)
+                                    yield _chunk_with_text(held_text)
                                 if not done_emitted:
                                     yield "data: [DONE]"
                                     done_emitted = True
@@ -7245,15 +7260,7 @@ class ExternalProviderClient:
                                         item_id,
                                         {"commands": [], "output": None},
                                     )
-                                    env = item.get("environment")
-                                    if isinstance(env, dict):
-                                        probe = env.get("container_id") or env.get("id")
-                                        if (
-                                            isinstance(probe, str)
-                                            and probe.startswith("cntr_")
-                                            and latched_container_id is None
-                                        ):
-                                            latched_container_id = probe
+                                    _latch_container(item.get("environment"))
                                 if (
                                     isinstance(item, dict)
                                     and item.get("type") == "image_generation_call"
@@ -7360,6 +7367,7 @@ class ExternalProviderClient:
                                             "tool_end_emitted": False,
                                         },
                                     )
+                                    _latch_container(item.get("environment"))
                                     shell_calls[item_id]["commands"] = (
                                         list(commands) if isinstance(commands, list) else []
                                     )
@@ -7511,45 +7519,28 @@ class ExternalProviderClient:
                                     yield _chunk_with_text(reasoning_delta)
                                     reasoning_emitted = True
 
-                            elif event_type == "response.completed":
-                                completed_usage = (event.get("response") or {}).get("usage")
-                                if isinstance(completed_usage, dict):
-                                    last_usage = completed_usage
-                                # Flush unterminated citation tail once all annotations are recorded; strips private-use bytes.
-                                if pending_marker_tail:
-                                    flushed = _flush_pending_marker_tail(pending_marker_tail)
-                                    pending_marker_tail = ""
-                                    if flushed:
-                                        if reasoning_open:
-                                            yield _chunk_with_text("</think>")
-                                            reasoning_open = False
-                                        yield _chunk_with_text(flushed)
-                                # Force-drain segments still awaiting an annotation.
-                                tail_flushed = _drain_pending_segments(
-                                    force = True,
-                                )
-                                if tail_flushed:
-                                    if reasoning_open:
-                                        yield _chunk_with_text("</think>")
-                                        reasoning_open = False
-                                    yield _chunk_with_text(tail_flushed)
+                            elif event_type in ("response.completed", "response.incomplete"):
+                                response_obj = dict(event.get("response") or {})
+                                if event_type == "response.incomplete":
+                                    response_obj["status"] = "incomplete"
+                                if isinstance(response_obj.get("usage"), dict):
+                                    last_usage = response_obj["usage"]
+                                held_text = _flush_held_text()
                                 if reasoning_open:
                                     yield _chunk_with_text("</think>")
                                     reasoning_open = False
-                                # Probe response.container_id and response.container.id, since the docs do not pin the field.
-                                response_obj = event.get("response") or {}
-                                if isinstance(response_obj, dict):
-                                    probe_id = response_obj.get("container_id")
-                                    if not probe_id:
-                                        container_field = response_obj.get("container")
-                                        if isinstance(container_field, dict):
-                                            probe_id = container_field.get("id")
-                                    if (
-                                        isinstance(probe_id, str)
-                                        and probe_id.startswith("cntr_")
-                                        and latched_container_id is None
-                                    ):
-                                        latched_container_id = probe_id
+                                if held_text:
+                                    yield _chunk_with_text(held_text)
+                                # The docs do not pin the field, and an item event may omit the environment.
+                                _latch_container(
+                                    response_obj.get("container_id"),
+                                    response_obj.get("container"),
+                                    *(
+                                        item.get("environment")
+                                        for item in response_obj.get("output") or []
+                                        if isinstance(item, dict)
+                                    ),
+                                )
                                 if (
                                     latched_container_id
                                     and not container_id_emitted
@@ -7607,94 +7598,15 @@ class ExternalProviderClient:
                                         {
                                             "index": 0,
                                             "delta": _terminal_delta,
-                                            "finish_reason": (
-                                                "tool_calls" if saw_function_call else "stop"
+                                            "finish_reason": _openai_response_finish_reason(
+                                                response_obj,
+                                                has_tool_calls = saw_function_call,
                                             ),
                                         }
                                     ],
                                 }
                                 yield f"data: {_json.dumps(chunk)}"
                                 # Emit the include_usage chunk after finish_reason so callers can surface cached_tokens.
-                                usage_line = _build_usage_chunk(
-                                    completion_id,
-                                    "openai",
-                                    last_usage,
-                                )
-                                if usage_line:
-                                    yield usage_line
-
-                            elif event_type == "response.incomplete":
-                                incomplete_response = dict(event.get("response") or {})
-                                incomplete_response.setdefault("status", "incomplete")
-                                incomplete_usage = incomplete_response.get("usage")
-                                if isinstance(incomplete_usage, dict):
-                                    last_usage = incomplete_usage
-                                # Truncated streams can leave a half-marker in the buffer, so flush it as response.completed does.
-                                if pending_marker_tail:
-                                    flushed = _flush_pending_marker_tail(pending_marker_tail)
-                                    pending_marker_tail = ""
-                                    if flushed:
-                                        if reasoning_open:
-                                            yield _chunk_with_text("</think>")
-                                            reasoning_open = False
-                                        yield _chunk_with_text(flushed)
-                                # Force-drain any segment still awaiting an annotation; lingering codepoints drop.
-                                tail_flushed = _drain_pending_segments(
-                                    force = True,
-                                )
-                                if tail_flushed:
-                                    if reasoning_open:
-                                        yield _chunk_with_text("</think>")
-                                        reasoning_open = False
-                                    yield _chunk_with_text(tail_flushed)
-                                if reasoning_open:
-                                    yield _chunk_with_text("</think>")
-                                    reasoning_open = False
-                                # Same citation backfill as response.completed.
-                                if web_search_calls and all_url_citations:
-                                    last_id = list(web_search_calls.keys())[-1]
-                                    blocks = []
-                                    for cit in all_url_citations:
-                                        line = f"Title: {cit['title']}\nURL: {cit['url']}"
-                                        if cit.get("snippet"):
-                                            line += f"\nSnippet: {cit['snippet']}"
-                                        blocks.append(line)
-                                    yield _emit_tool_event(
-                                        {
-                                            "type": "tool_end",
-                                            "tool_call_id": last_id,
-                                            "result": "\n---\n".join(blocks),
-                                        }
-                                    )
-                                # Truncated streams also finalise orphan shell_calls, mirroring the response.completed flush.
-                                for sc_id, sc_state in shell_calls.items():
-                                    if sc_state.get("tool_end_emitted"):
-                                        continue
-                                    yield _emit_tool_event(
-                                        {
-                                            "type": "tool_end",
-                                            "tool_call_id": sc_id,
-                                            "result": _format_shell_output(
-                                                sc_state.get("output") or []
-                                            ),
-                                        }
-                                    )
-                                    sc_state["tool_end_emitted"] = True
-                                chunk = {
-                                    "id": completion_id,
-                                    "object": "chat.completion.chunk",
-                                    "choices": [
-                                        {
-                                            "index": 0,
-                                            "delta": {},
-                                            "finish_reason": _openai_response_finish_reason(
-                                                incomplete_response
-                                            ),
-                                        }
-                                    ],
-                                }
-                                yield f"data: {_json.dumps(chunk)}"
-                                # Also emit the usage chunk for length-truncated responses so cached_tokens is still reported.
                                 usage_line = _build_usage_chunk(
                                     completion_id,
                                     "openai",
@@ -8484,6 +8396,36 @@ class ExternalProviderClient:
             await self.served_context_window(model)
             cached = _served_owners.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
+
+    async def _published_wider_efforts(
+        self, model: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    ) -> list[str]:
+        config = self.reasoning_config
+        if (
+            not config
+            or not config["enabled"]
+            or config["style"] not in ("reasoning_effort", "reasoning")
+            or enable_thinking is False
+            or reasoning_effort not in ("minimal", "xhigh", "max")
+        ):
+            return []
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _published_efforts.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        try:
+            _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("No published levels from %s: %s", self.provider_type, type(exc).__name__)
+            return []
+        entry = [e for e in entries if e.get("id") == model][:1]
+        listed = provider_model_capabilities("custom", entry)
+        efforts = listed[0]["reasoning"]["supported_efforts"] if listed else []
+        for stale in [k for k, (expiry, _) in _published_efforts.items() if expiry <= now]:
+            del _published_efforts[stale]
+        _published_efforts[key] = (now + _SERVED_WINDOW_TTL_S, efforts)
+        return efforts
 
     @property
     def supports_mcp_match_exchange(self) -> bool:

@@ -7,9 +7,9 @@ directions, and tower weights trained before the pipeline run are kept. CPU gloo
 
 import os
 import shutil
-import socket
 import subprocess
 import sys
+import time
 
 import pytest
 import torch
@@ -114,9 +114,8 @@ def _train(
         TOKENIZERS_PARALLELISM = "false",
     )
     if stages > 1:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        from tests._rendezvous_port import free_port
+        port = free_port()
         env.update(
             UNSLOTH_PARALLEL = f"pp={stages}",
             MASTER_ADDR = "127.0.0.1",
@@ -139,8 +138,12 @@ def _train(
         )
         for rank, log in enumerate(logs)
     ]
-    try:
-        codes = [p.wait(600) for p in procs]
+    deadline = time.monotonic() + 600
+    codes = [None] * stages
+    try:  # a rank that fails ends the others, which would wait for it until the deadline
+        while None in codes and not any(codes) and time.monotonic() < deadline:
+            time.sleep(0.2)
+            codes = [p.poll() for p in procs]
     finally:
         text = []
         for p, log in zip(procs, logs):

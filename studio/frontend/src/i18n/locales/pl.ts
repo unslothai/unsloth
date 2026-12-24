@@ -1649,6 +1649,11 @@ export const pl = {
       failedToDeleteRun: "Nie udało się usunąć przebiegu",
       failedToRenameChat: "Nie udało się zmienić nazwy czatu",
       failedToRenameRun: "Nie udało się zmienić nazwy przebiegu",
+      filesKept: "Nie skopiowano: {names}",
+      filesKeptDescription: "Pozostają w poprzednim folderze czatu, gdzie model nie może ich już otworzyć.",
+      filesKeptOwnFolder: "Ten projekt działa w Twoim własnym folderze, więc nic do niego nie dodano. Pliki pozostają w poprzednim folderze czatu, gdzie model nie może ich już otworzyć.",
+      filesRenamed: "Skopiowano pod nową nazwą: {names}",
+      filesRenamedDescription: "Inny plik miał już starą nazwę.",
     },
   },
   settings: {
@@ -2056,7 +2061,6 @@ export const pl = {
       fromAppsDescription:
         "Te aplikacje wykryto na tym komputerze. Przed importem sprawdź, co chcesz przenieść.",
       lastImported: "Ostatni import: {when}",
-      reviewFirst: "Sprawdź dostępne elementy przed importem",
       recents: "Czaty poza projektami",
       chatCount: "Czaty: {count}",
       chatCountOne: "1 czat",
@@ -2092,7 +2096,26 @@ export const pl = {
       addedInstructions: "Dodano instrukcje do pamięci.",
       addedMcpServer: "Dodano 1 serwer MCP w stanie wyłączonym.",
       addedMcpServers: "Dodano serwery MCP ({count}). Wszystkie są wyłączone.",
-      notFound: "Na tym komputerze nie znaleziono czatów z aplikacji {source}.",
+      notFound: "Na tym komputerze nie znaleziono innych aplikacji z czatami.",
+      unreadable:
+        "Aplikacja {source} jest tutaj, ale nie udało się odczytać jej czatów. Zamknij ją i spróbuj ponownie.",
+      checkingApps: "Szukanie aplikacji na tym komputerze…",
+      llamaCppDescription:
+        "Czaty są w przeglądarce, więc najpierw je wyeksportuj",
+      llamaCppTitle: "Importuj z llama.cpp",
+      llamaCppIntro:
+        "llama.cpp przechowuje czaty w przeglądarce, w której go używasz, a inne aplikacje nie mogą ich tam odczytać. Eksport zajmuje tylko chwilę.",
+      llamaCppOpen: "Otwórz llama.cpp w przeglądarce, w której czatujesz.",
+      llamaCppExport:
+        "Przejdź do Settings > Data, wybierz Everything i kliknij Export.",
+      llamaCppChoose:
+        "Wybierz tutaj pobrany plik. Gdy powtórzysz to później, dodane zostaną tylko nowości.",
+      chooseFile: "Wybierz plik…",
+      importAlreadyHere: "Już w Unsloth, bez nowości: {count}.",
+      importKnown:
+        "Już w Unsloth: z nowymi wiadomościami {updated}, bez zmian {unchanged}.",
+      skippedChats:
+        "Pominięto: {count} bez wiadomości lub wcześniej usuniętych z Unsloth.",
       fromFileSection: "Importuj z plików",
       importFiles: "Pliki…",
       importFolder: "Folder…",
@@ -5243,6 +5266,11 @@ export const pl = {
         dockerUpdateCommand: "Polecenie aktualizacji w Dockerze",
         dockerPullThenRecreate: "Aby przejść na najnowszy obraz, pobierz go, a następnie usuń kontener i uruchom go ponownie tym samym poleceniem docker run z tymi samymi wolumenami. Wolumeny zachowują dane Unsloth:",
         dockerPullCommand: "Polecenie docker pull",
+        dockerDataNotKept: "Dane Unsloth nie znajdują się na nazwanym wolumenie ani w folderze hosta, więc po usunięciu tego kontenera stracisz konto, czaty, projekty i wytrenowane modele.",
+        dockerCopyData: "Aby je zachować, skopiuj je do nowego wolumenu przed przejściem na najnowszy obraz. Polecenie najpierw zatrzymuje Unsloth. Pliki zapisane w innych folderach kontenera nie są kopiowane. W systemie Windows uruchom je w Wierszu polecenia (cmd), ponieważ PowerShell może uszkodzić kopię:",
+        dockerCopyDataCommand: "Polecenie kopiowania Dockera",
+        dockerPullThenAddVolume: "Następnie pobierz najnowszy obraz, usuń kontener i uruchom go ponownie tym samym poleceniem docker run, dodając poniższą opcję wolumenu:",
+        dockerVolumeOption: "Opcja wolumenu docker run",
         desktopReady: "Aktualizacje aplikacji komputerowej",
         desktopReadyDescription:
           "Sprawdź, czy dostępna jest nowsza wersja aplikacji komputerowej.",
@@ -8019,19 +8047,11 @@ export const pl = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Aktualizowanie backendu...",
-    updatingUnslothAndBackend: "Aktualizowanie Unsloth i backendu...",
-    downloadingApp: "Pobieranie aktualizacji aplikacji...",
-    installing: "Instalowanie aktualizacji...",
+    updatingUnslothAndBackend: "Aktualizowanie Unsloth i backendu",
+    installing: "Instalowanie aktualizacji",
+    restartWhenDone: "Unsloth uruchomi się ponownie po zakończeniu instalacji.",
     failed: "Aktualizacja nie powiodła się",
-    updating: "Aktualizowanie...",
-    updatingBackendDetail:
-      "Może to potrwać kilka minut. Nie zamykaj aplikacji.",
-    percentDownloaded: "Pobrano {percent}%",
-    restartShortly: "Aplikacja wkrótce uruchomi się ponownie.",
     failedDetail: "Podczas aktualizacji coś poszło nie tak.",
-    downloadingFile: "Pobieranie: {file}",
-    downloadingAppLabel: "Pobieranie aktualizacji aplikacji",
     skipRestart: "Pomiń i uruchom ponownie",
     banner: {
       dismiss: "Odrzuć powiadomienie o aktualizacji aplikacji",
@@ -8212,6 +8232,16 @@ export const pl = {
       title: "Witaj w Unsloth",
       titleName: "Witaj, {name}",
       body: "Uruchamiaj i trenuj otwarte modele na własnym komputerze.",
+    },
+    import: {
+      title: "Przenieś swoje czaty",
+      body: "Znalezione na tym komputerze. Oryginały zostają na swoim miejscu.",
+      doneTitle: "Zaimportowano",
+      doneBody: "Czaty są na pasku bocznym",
+      failed:
+        "Nie udało się zaimportować z {sources}. Możesz spróbować ponownie w Ustawieniach.",
+      partial:
+        "Nie udało się zaimportować niektórych czatów z {sources}. Możesz spróbować ponownie w Ustawieniach.",
     },
     profile: {
       label: "Twoje imię",
