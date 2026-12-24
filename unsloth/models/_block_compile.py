@@ -1698,6 +1698,9 @@ def _no_output_capture(layer):
     lists = []
     if isinstance(collected, dict):
         lists = [(v, len(v)) for v in collected.values() if type(v) is list]
+    # A trial that ends in the stock forward (the block does not compile) records on the stage's own list.
+    routers = [host.router_logits for host in list(ROUTER_COLLECTORS)]
+    lists += [(v, len(v)) for v in routers if v is not None]
     try:
         yield
     finally:
@@ -1723,7 +1726,8 @@ def _router_scratch(layer):
     The hook is traced into the block: on the real list Dynamo guards its length (one graph per layer index), and a
     checkpoint recompute, which runs after the stage stopped collecting, would take a graph without that output and
     save other tensors than the forward pass did (CheckpointError). So a recompute gets the forward's layout back,
-    and its logits, like those of the trial call, are dropped."""
+    and its logits, like those of the trial call, are dropped. So are those of a call that raised: a block that does
+    not compile runs again without torch.compile."""
     recompute = torch._C._current_graph_task_id() != -1
     hosts = [(host, host.router_logits) for host in list(ROUTER_COLLECTORS)]
     if not recompute:
@@ -1733,12 +1737,14 @@ def _router_scratch(layer):
     layout = layer.__dict__.get("_unsloth_block_router_layout") or {}
     for host, real in hosts:
         host.router_logits = [] if layout.get(id(host), real is not None) else None
+    counts = False
     try:
         yield
+        counts = not recompute and not _IN_TRIAL[0]
     finally:
         for host, real in hosts:
             captured, host.router_logits = host.router_logits, real
-            if real is not None and captured and not recompute and not _IN_TRIAL[0]:
+            if counts and real is not None and captured:
                 real.extend(captured)
 
 

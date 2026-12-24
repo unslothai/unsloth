@@ -52,9 +52,16 @@ if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
     # Block compile on CPU ranks: aot_eager stands in for inductor behind an open CUDA gate.
     from unsloth.models import _block_compile as bc
     real, available = torch.compile, torch.cuda.is_available
+    built = []
+    def refuses(graph, inputs):  # the layer up to its experts compiles and runs, the rest does not
+        built.append(1)
+        if len(built) % 2 == 0:
+            raise RuntimeError("no kernel for this layer")
+        return graph
     def aot_eager(fn, **kwargs):
         kwargs.pop("options", None)
-        return real(fn, **{**kwargs, "backend": "aot_eager"})
+        broken = os.environ.get("TEST_COMPILE_FAILS") == "1"
+        return real(fn, **{**kwargs, "backend": refuses if broken else "aot_eager"})
     torch.cuda.is_available, torch.compile = (lambda: True), aot_eager
     try:
         assert bc.patch_block_compile(model)
@@ -362,6 +369,24 @@ def _query(**kw):
         torch = (2, 15),
     )
     return caps, caps.Query(**{**base, **kw})
+
+
+def test_pp2_layers_that_do_not_compile_train_eagerly(tmp_path):
+    """The failed attempt has recorded its router logits by then: they must not count as another router's."""
+    trl = pytest.importorskip("trl")
+    if tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13):
+        pytest.skip("block compile over pipeline stages needs torch 2.13")
+    aux = "router_aux_loss_coef" in getattr(trl.SFTConfig, "__dataclass_fields__", {})
+    path = str(tmp_path / "model")
+    _checkpoint("mixtral", path)
+    [one] = _train(str(tmp_path), "one", 1, path, CASES["lora_attention"], aux)
+    extra = {"TEST_BLOCK_COMPILE": "1", "TEST_COMPILE_FAILS": "1"}
+    two = _train(str(tmp_path), "two", 2, path, CASES["lora_attention"], aux, **extra)
+    for res in two:
+        [blocks] = res["blocks"].values()
+        assert blocks["fallback"], blocks
+        assert res["loss"] == pytest.approx(one["loss"], abs = 1e-5)
+    _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], 2e-5)
 
 
 @pytest.mark.parametrize("mode", ["lora", "qlora"])
