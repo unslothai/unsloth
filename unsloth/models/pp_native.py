@@ -3116,7 +3116,7 @@ class PipelineParallel:
         if unknown:
             raise ValueError(
                 f"Unsloth: PipelineParallel.step takes input_ids, labels, attention_mask, position_ids; got "
-                f"{unknown}. Packed rows: one document per position_ids restart at 0, no attention_mask."
+                f"{unknown}. A row of packed sequences: position_ids that restart at 0 per document, no attention_mask."
             )
         if labels is None:
             raise ValueError(
