@@ -36,6 +36,7 @@ from hub.services.datasets.local_options import (
 from hub.utils.dataset_cache import refuse_unauthorized_dataset_preview
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
 from loggers import get_logger
+from utils.code_integrity import refused_library_message
 from utils.paths.lazy import LazyPath
 from utils.paths import ensure_dir, seed_uploads_root, unstructured_uploads_root
 from utils.utils import log_and_http_error
@@ -932,7 +933,8 @@ def _read_preview_rows_from_local_file(path: Path, preview_size: int) -> list[di
         raise log_and_http_error(
             exc,
             500,
-            "seed inspect dependencies unavailable",
+            refused_library_message(exc, "The seed preview")
+            or "seed inspect dependencies unavailable",
             event = "data_recipe.seed.dependencies_unavailable",
             log = logger,
         ) from exc
@@ -1110,7 +1112,8 @@ def inspect_seed_dataset(
         raise log_and_http_error(
             exc,
             500,
-            "seed inspect dependencies unavailable",
+            refused_library_message(exc, "The seed preview")
+            or "seed inspect dependencies unavailable",
             event = "data_recipe.seed.dependencies_unavailable",
             log = logger,
         ) from exc
@@ -1417,6 +1420,9 @@ async def upload_unstructured_file(
             _BLOCK_UPLOAD_LOCKS.pop(block_id, None)
     ext = Path(original_filename).suffix.lower()
     size_bytes = len(content)
+    # On disk already: extraction reads raw_path, and an upload waiting for an extraction slot
+    # must not keep the whole document in memory meanwhile.
+    del content
 
     extracted_path = block_dir / f"{file_id}.extracted.txt"
     try:
@@ -1631,6 +1637,9 @@ def inspect_seed_upload(payload: SeedInspectUploadRequest) -> SeedInspectRespons
             )
 
     file_bytes = _decode_base64_payload(payload.content_base64)
+    if ext in (".csv", ".json", ".jsonl"):
+        # Notepad / PowerShell BOM: pandas rejects it in JSON, DuckDB reads a .json array as one "json" column.
+        file_bytes = file_bytes.removeprefix(b"\xef\xbb\xbf")
     if not file_bytes:
         raise HTTPException(status_code = 400, detail = "empty upload payload")
     if len(file_bytes) > LOCAL_SEED_UPLOAD_MAX_BYTES:

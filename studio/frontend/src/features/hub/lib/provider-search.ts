@@ -2,8 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 /**
- * A search for a model maker ("meta", "alibaba", "zai", "google") also lists Unsloth's uploads of
- * that maker's models: the ones the Hub shows with the maker's avatar (provider-logos.ts).
+ * A maker search (meta, alibaba, zai, google) also lists Unsloth uploads with the maker's avatar.
  */
 
 import { PROVIDER_LOGOS, type ProviderLogo } from "./provider-logos.ts";
@@ -23,27 +22,9 @@ const QUERY_ALIASES: Readonly<Record<string, readonly string[]>> = {
   cohere: ["cohere", "coherelabs"],
 };
 
-/** The maker's own Hub orgs, where the registry lists none. */
-const HUB_ORGS: Readonly<Record<string, readonly string[]>> = {
-  qwen: ["Qwen"],
-  "zai-org": ["zai-org"],
-  google: ["google"],
-  nvidia: ["nvidia"],
-  "deepseek-ai": ["deepseek-ai"],
-  microsoft: ["microsoft"],
-  moonshotai: ["moonshotai"],
-  mistralai: ["mistralai"],
-  "xai-org": ["xai-org"],
-  minimax: ["MiniMaxAI"],
-  huggingface: ["HuggingFaceTB"],
-  ibm: ["ibm-granite"],
-  cohere: ["CohereLabs"],
-  openai: ["openai"],
-};
-
 /** Hub orgs the maker uploads under, so "alibaba" reaches Qwen's own repos. */
 export function providerHubOrgs(provider: ProviderLogo): readonly string[] {
-  return provider.owners ?? HUB_ORGS[provider.id] ?? [];
+  return provider.owners ?? [];
 }
 
 const normalize = (value: string) => value.toLowerCase().replace(/[\s._-]+/g, "");
@@ -69,8 +50,7 @@ export function matchProviderByQuery(query: string): ProviderLogo | null {
 }
 
 /**
- * Hub search terms that reach the provider's repo names: its prefixes and stems without the
- * trailing dash, dropping any term that already contains a shorter one (the Hub matches substrings).
+ * Prefixes/stems, no trailing dash; drops terms containing a shorter one (Hub matches substrings).
  */
 export function providerSearchTerms(provider: ProviderLogo): string[] {
   const terms = [...provider.prefixes, ...(provider.stems ?? [])]

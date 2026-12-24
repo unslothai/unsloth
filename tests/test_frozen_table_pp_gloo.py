@@ -56,8 +56,7 @@ def test_pp_tables(ckpt, cell):
         assert len(res[0]["calls"]) == 2 * 2 * 2, len(res[0]["calls"])
         memo = res[0]["table_memo"]
         if memo and memo[0] is not None:
-            # One memo slot per in-flight micro-batch: under 1F1B (F0 F1 B0 B1 on the first stage) both recomputes
-            # are served from memory, so each step reads the table once per micro-batch.
+            # One memo slot per in-flight micro-batch; under 1F1B recomputes are memo hits.
             assert memo == [{"memo_hits": 2, "memo_misses": 2}] * 2, memo
             assert res[0]["stats"]["gathers"] == 2 * 2, res[0]["stats"]
             assert res[1]["table_memo"] == [None, None]  # the stage without the table
@@ -121,3 +120,26 @@ def test_pp_sharded_load_never_reads_the_table(ckpt, table_mode):
         return
     assert ftp.violations(res, "pp", table_mode, ckpt) == []
     assert ftp.check_ids(res, ckpt, table_mode, "pp") == []
+
+
+@pytest.fixture(scope = "module")
+def bnb4_fp8(tmp_path_factory):
+    pytest.importorskip("bitsandbytes")
+    return ftp.make_bnb4_fp8_checkpoint(str(tmp_path_factory.mktemp("qwen4exp_bnb4_fp8") / "model"))
+
+
+@pytest.mark.parametrize("table_mode", ["disk", "ram", "gpu"])
+def test_pp_sharded_load_of_a_bnb4_checkpoint_with_an_fp8_table(bnb4_fp8, table_mode):
+    """Each stage reads its own layers; the stage with the table looks up its scaled rows and trains."""
+    _pipelining()
+    if table_mode == "gpu":
+        import unsloth_zoo.frozen_table_store as store
+        if not hasattr(store, "scale_fp8_embeddings"):
+            pytest.skip(
+                "unsloth_zoo without the weight_scale of an fp8 table loaded as an embedding"
+            )
+    res = ftp.run(2, mode = "pp", table_mode = table_mode, path = bnb4_fp8, sharded_load = True)
+    assert [r.get("load_refused") for r in res] == [None, None]
+    assert [r["owns_table"] for r in res] == [True, False]
+    assert ftp.violations(res, "pp", table_mode, bnb4_fp8) == []
+    assert ftp.check_ids(res, bnb4_fp8, table_mode, "pp") == []

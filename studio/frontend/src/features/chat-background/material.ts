@@ -167,6 +167,11 @@ export function useAppliedMaterial(): WindowMaterial {
   return useMaterialStore((s) => (s.here ? s.material : "solid"));
 }
 
+export function useThreadGlassCover(): boolean {
+  const material = useAppliedMaterial();
+  return material !== "solid" && material !== "transparent" && material !== "macos" && softwareCompositing();
+}
+
 export function useGlassStrength(): number {
   const { resolved } = useTheme();
   return useMaterialStore((s) => s.strength[resolved]);
@@ -215,9 +220,11 @@ export function WindowMaterialMount({ route }: { route?: BackgroundRoute }) {
     if (material === "solid" || strength === 50) {
       root.style.removeProperty("--glass-strength");
       root.style.removeProperty("--glass-opacity");
+      root.style.removeProperty("--glass-level");
     } else {
       root.style.setProperty("--glass-strength", blur.toFixed(3));
       root.style.setProperty("--glass-opacity", opacity.toFixed(3));
+      root.style.setProperty("--glass-level", (strength / 100).toFixed(2));
     }
     if (material === "transparent") {
       root.style.setProperty("--glass-fill-alpha", `${strength}%`);

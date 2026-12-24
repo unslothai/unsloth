@@ -1,31 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
+import { displayDay, useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
 import { ChevronDownStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
 import { useLocale, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Cancel01Icon,
-  Clock01Icon,
-  StarIcon,
-  Download01Icon,
+  Telescope02Icon,
   ViewOffSlashIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import { type ReactNode, useContext, useId, useMemo, useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { CursorInWindowIcon } from "@/lib/browser-use-icon";
-import { hostOf } from "./address";
+import { displayAddress, hostOf } from "./address";
 import { useBrowserAgentStore } from "./agent/agent-store";
 import { useBrowserAgentDisabled } from "./agent/composer-toggle";
 import { type HistoryItem, useBrowserHistoryStore } from "./history-store";
 import { LinkContextMenu, MenuRow } from "./link-context-menu";
 import { useNativeBrowser } from "./native-support";
+import { usePanelPrefs } from "./panel-prefs";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { SiteFavicon } from "./site-favicon";
 import { useBrowserStore } from "./store";
+import { NewTabSearchContext } from "./new-tab-search";
+import { SurfaceLaunchers } from "./surface-tab";
 
 type Site = { title: string; url: string; icon?: string };
 
@@ -155,7 +156,7 @@ function SuggestedSite({ site, tabId }: { site: Site; tabId: string }) {
           aria-label={t("browser.suggestedMenu.remove")}
           title={t("browser.suggestedMenu.remove")}
           onClick={remove}
-          className="absolute right-1.5 top-1.5 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/site:opacity-100"
+          className="absolute right-1.5 top-1.5 flex size-6 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 transition-opacity hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/site:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon
             icon={Cancel01Icon}
@@ -173,31 +174,10 @@ function SectionTitle({
   actions,
 }: { children: string; actions?: ReactNode }) {
   return (
-    <div className="flex h-8 items-center justify-between">
-      <h2 className="text-ui-15 font-medium text-foreground">{children}</h2>
+    <div className="flex h-8 items-center justify-between ps-1">
+      <h2 className="text-ui-14 text-muted-foreground">{children}</h2>
       {actions}
     </div>
-  );
-}
-
-function ToolButton({
-  icon,
-  label,
-  onClick,
-}: { icon: IconSvgElement; label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex h-11 min-w-0 cursor-pointer items-center gap-3 rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] px-3.5 text-start text-ui-15 text-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <HugeiconsIcon
-        icon={icon}
-        strokeWidth={1.75}
-        className="size-4.5 shrink-0 text-muted-foreground"
-      />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-    </button>
   );
 }
 
@@ -211,14 +191,14 @@ function BrowserUseToggle() {
     <label
       htmlFor={id}
       className={cn(
-        "flex min-w-0 items-center gap-3 rounded-lg bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] px-5 py-3",
+        "flex min-w-0 items-center gap-3 rounded-[18px] bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] px-4 py-3",
         disabled ? "cursor-default" : "cursor-pointer",
       )}
     >
       <HugeiconsIcon
         icon={CursorInWindowIcon}
         strokeWidth={1.75}
-        className="me-1 size-6 shrink-0 text-muted-foreground"
+        className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-foreground"
       />
       <span className="min-w-0 flex-1">
         <span className="block text-ui-15 text-foreground">
@@ -237,6 +217,37 @@ function BrowserUseToggle() {
         checked={enabled && !disabled}
         disabled={disabled}
         onCheckedChange={(on) => useBrowserAgentStore.getState().setEnabled(on)}
+      />
+    </label>
+  );
+}
+
+function OpenResearchToggle() {
+  const t = useT();
+  const id = useId();
+  const on = usePanelPrefs((state) => state.openResearchOnStart);
+  return (
+    <label
+      htmlFor={id}
+      className="flex min-w-0 cursor-pointer items-center gap-3 rounded-[18px] bg-[color-mix(in_oklab,var(--foreground)_calc(5%*var(--contrast-wash-gain,1)),transparent)] px-4 py-3"
+    >
+      <HugeiconsIcon
+        icon={Telescope02Icon}
+        strokeWidth={1.75}
+        className="size-[calc(18px*var(--ui-space-scale,1))] shrink-0 text-foreground"
+      />
+      <span className="min-w-0 flex-1">
+        <span className="block text-ui-15 text-foreground">
+          {t("browser.surfaces.openResearch")}
+        </span>
+        <span className="block text-ui-13 text-muted-foreground">
+          {t("browser.surfaces.openResearchDescription")}
+        </span>
+      </span>
+      <Switch
+        id={id}
+        checked={on}
+        onCheckedChange={(next) => usePanelPrefs.getState().setOpenResearchOnStart(next)}
       />
     </label>
   );
@@ -268,9 +279,10 @@ function PageButton({
 
 export function NewTabPage({ tabId }: { tabId: string }) {
   const t = useT();
+  const Search = useContext(NewTabSearchContext);
   const locale = useLocale();
   const history = useBrowserHistoryStore((state) => state.history);
-  const { navigate, openInternal } = useBrowserStore.getState();
+  const { navigate } = useBrowserStore.getState();
   const [page, setPage] = useState(0);
   const hidden = useBrowserPrefsStore((state) => state.hiddenSuggestions);
   const showSuggested = useBrowserPrefsStore((state) => state.showSuggestedSites);
@@ -298,24 +310,25 @@ export function NewTabPage({ tabId }: { tabId: string }) {
     (shownPage + 1) * RECENTS_PER_PAGE,
   );
   const clock = useTimeFormat();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: clock is the trigger.
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock and zone are the triggers.
   const timeFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
-    [locale, clock],
+    [locale, clock, zone],
   );
   const dateFormat = useMemo(
     () => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric" }),
     [locale],
   );
-  const today = new Date().toDateString();
+  const today = displayDay(new Date().getTime()).toDateString();
   const when = (time: number) =>
-    new Date(time).toDateString() === today
+    displayDay(time).toDateString() === today
       ? timeFormat.format(time)
-      : dateFormat.format(time);
+      : dateFormat.format(displayDay(time));
 
   const suggestedSection =
     showSuggested && sites.length > 0 ? (
-      <section className="flex flex-col gap-3">
+      <section className="flex flex-col gap-2.5 in-data-browser-floating:gap-1">
         <SectionTitle>{t("browser.suggested")}</SectionTitle>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {sites.map((site) => (
@@ -326,7 +339,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
     ) : null;
   const recentsSection =
     showRecents && recents.length > 0 ? (
-      <section className="flex flex-col gap-3">
+      <section className="flex flex-col gap-2.5 in-data-browser-floating:gap-1">
         <SectionTitle
           actions={
             <div className="flex items-center gap-1">
@@ -367,7 +380,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
                 title={item.url}
                 onClick={() => navigate(tabId, { url: item.url })}
                 className={cn(
-                  "flex min-w-0 cursor-pointer items-center gap-4 rounded-md px-3 py-3 text-start transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]",
+                  "flex min-w-0 cursor-pointer items-center gap-4 rounded-md px-3 py-3 in-data-browser-floating:py-1.5 text-start transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]",
                 )}
               >
                 <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)]">
@@ -382,7 +395,7 @@ export function NewTabPage({ tabId }: { tabId: string }) {
                     {item.title || hostOf(item.url)}
                   </span>
                   <span className="block truncate text-ui-13 text-muted-foreground">
-                    {t("browser.website")}
+                    {displayAddress(item.url, true)}
                   </span>
                 </span>
                 <span className="shrink-0 text-ui-13 tabular-nums text-muted-foreground">
@@ -398,30 +411,20 @@ export function NewTabPage({ tabId }: { tabId: string }) {
 
   return (
     <div className="size-full overflow-auto">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-9 px-6 pb-10 pt-8">
-        <section className="flex flex-col gap-3">
-          <SectionTitle>{t("browser.tools")}</SectionTitle>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <ToolButton
-              icon={StarIcon}
-              label={t("browser.pages.bookmarks")}
-              onClick={() => openInternal("bookmarks")}
-            />
-            <ToolButton
-              icon={Clock01Icon}
-              label={t("browser.pages.history")}
-              onClick={() => openInternal("history")}
-            />
-            <ToolButton
-              icon={Download01Icon}
-              label={t("browser.pages.downloads")}
-              onClick={() => openInternal("downloads")}
-            />
-          </div>
-        </section>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-10 pt-[clamp(2rem,22vh,12rem)] in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4">
+        <div className="flex flex-col gap-8 in-data-browser-floating:gap-4">
+          {Search ? <Search tabId={tabId} /> : null}
+          <SurfaceLaunchers
+            tabId={tabId}
+            title={t("browser.surfaces.open")}
+          />
+        </div>
         {visited ? recentsSection : suggestedSection}
-        <BrowserUseToggle />
         {visited ? suggestedSection : null}
+        <div className="flex flex-col gap-2">
+          <BrowserUseToggle />
+          <OpenResearchToggle />
+        </div>
       </div>
     </div>
   );

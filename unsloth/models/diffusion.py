@@ -10,6 +10,7 @@
 # limitations under the License.
 """FastDiffusionModel: unpatched HF text-diffusion models; outputs bit-identical to transformers."""
 
+from .._lora_init_seed import seed_default_lora_init
 import os
 import re
 import torch
@@ -91,8 +92,7 @@ def is_diffusion_model(model):
 
 
 def _ensure_pad_token(model, tokenizer):
-    """Collators need a pad token (Nemotron-Labs-Diffusion ships none). Pad with EOS, as the objectives treat
-    padding as EOS-filled; never the [MASK] token. Only fills what is unset, so repeat calls change nothing."""
+    """Pad with EOS, never [MASK] (objectives treat padding as EOS); only if unset."""
     tok = getattr(tokenizer, "tokenizer", tokenizer)
     if tok is None or getattr(tok, "pad_token", None) is not None:
         return
@@ -350,8 +350,7 @@ class FastDiffusionModel:
             else:
                 qcfg = BitsAndBytesConfig(load_in_8bit = True)
 
-        # Same leaf-level resolution as llama.py and vision.py: an unresolved "unsloth" becomes
-        # torch.device("unsloth") in transformers and raises instead of loading.
+        # As in llama.py and vision.py: an unresolved "unsloth" device raises in transformers.
         device_map = requested_device_map(device_map)
         if is_automatic_device_map(device_map):
             # Under torchrun / accelerate launch each rank loads one whole model on its own device, as
@@ -465,8 +464,7 @@ class FastDiffusionModel:
                 profile.prepare_model(unwrap_diffusion_model(model), None)
             return _mark_requested_float32(model, user_float32), None
 
-        # Prefer the processor (chat template plus tokenizer), falling back to a bare tokenizer, returned as
-        # "tokenizer" to match the Unsloth (model, tokenizer) contract.
+        # Prefer the processor (chat template), else a bare tokenizer, returned as tokenizer.
         tokenizer_source, tokenizer_revision = model_name, revision
         if adapter_name is not None:
             from transformers.utils import cached_file
@@ -513,6 +511,7 @@ class FastDiffusionModel:
         return _mark_requested_float32(model, user_float32), tokenizer
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -521,7 +520,8 @@ class FastDiffusionModel:
         lora_dropout = 0.0,
         bias = "none",
         use_gradient_checkpointing = True,
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         task_type = None,
         **kwargs,
     ):

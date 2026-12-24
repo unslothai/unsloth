@@ -13,7 +13,7 @@ import { unwrapRedirect } from "../address";
 import { captureHiddenPage, screenshotPage } from "../capture";
 import { useBrowserHistoryStore } from "../history-store";
 import { hasNativeView, keepInBackground, nativeAction, releaseBackground, whenViewOpen } from "../native-view";
-import { isLoopbackUrl } from "../address";
+import { isPrivateLanUrl, localOriginOf } from "../address";
 import { callNative, localOriginGranted, useNativeBrowser } from "../native-support";
 import { requestFrameAgent, sendFrameCommand } from "../page-frame";
 import { browserPanelAvailable } from "../panel-availability";
@@ -87,7 +87,7 @@ export type ActionContext = {
 
 type Run = ActionContext & { session: Session; inFile?: boolean };
 
-type Result = { ok: boolean; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
+type Result = { ok: boolean; approved_lan_origin?: string; error?: string; url?: string; title?: string; file?: string; text?: string; note?: string; image?: string };
 
 const LOAD_TIMEOUT_MS = 30_000;
 const SETTLE_QUIET_MS = 350;
@@ -287,6 +287,14 @@ export function runBrowserAction(action: BrowserAction, actionContext: ActionCon
     }
     if (expired && !result.ok) result = { ok: false, error: EXPIRED };
     if (agentChat(chat).stoppedRun === context.runKey) result = { ok: false, error: STOPPED };
+    if (result.ok && result.url && isPrivateLanUrl(result.url)) {
+      const tab = agentTab(context);
+      if (tab && localOriginGranted(tab.id, result.url)) {
+        result.approved_lan_origin = new URL(result.url).origin;
+      } else {
+        result = { ok: false, error: "This private network site has no approval in this tab." };
+      }
+    }
     await postResult(action, result);
   });
   session.queue = next.catch(() => undefined);
@@ -314,6 +322,7 @@ async function postResult(action: BrowserAction, result: Result): Promise<void> 
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const FOCUS_SETTLE_MS = 120;
 
 const findTab = (tabId: string) => useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
 
@@ -366,6 +375,9 @@ const AGENT_ERRORS = [
   /^r\d{1,9} is a radio button; select another option in its group instead\.$/,
   /^r\d{1,9} is a (checkbox|radio|switch); value must be "true", "false" or its own label\. Pick the ref of the option to choose\.$/,
   /^that key does nothing in this field; click or type instead\.$/,
+  /^Enter did not send the form: its submit button is disabled; snapshot to see what it still needs\.$/,
+  /^Enter does not send a form with several fields and no submit button; click the control that sends it\.$/,
+  /^the form did not send: a field is empty or invalid; snapshot to see which\.$/,
   /^r\d{1,9} has no such option; snapshot it to see its options\.$/,
   /^r\d{1,9} is not a dropdown or checkbox; click it, then click the option\.$/,
   /^r\d{1,9} is no longer on the page; call browser_snapshot for fresh refs\.$/,
@@ -668,7 +680,7 @@ function moveRun(context: Run, tabId: string): void {
 async function open(url: string, context: Run): Promise<BrowserTab | null> {
   const store = useBrowserStore.getState();
   const agent = agentTab(context);
-  const existing = isLoopbackUrl(url)
+  const existing = localOriginOf(url)
     ? agent && localOriginGranted(agent.id, url) ? agent : grantedLocalTab(url, context.session.chat)
     : agent && !onGrantedOrigin(agent) && currentEntry(agent).kind !== "file" ? agent : undefined;
   if (existing) {
@@ -1066,9 +1078,21 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
     }
     note = clicked.note;
   } else if (action.op === "type") {
-    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "", submit: action.submit === true });
+    // Slate and Draft.js move their caret on focus; typing before that lands at the old caret.
+    const focused = await pageCall(ready, { op: "focus", ref });
+    if (!focused.ok) return { ok: false, error: focused.error };
+    await sleep(FOCUS_SETTLE_MS);
+    if (signal?.aborted) return { ok: false, error: STOPPED };
+    const typed = await pageCall(ready, { op: "type", ref, text: action.text ?? "" });
     if (!typed.ok) return { ok: false, error: typed.error };
     note = typed.note;
+    // A call of its own, so Enter lands after the page's updates for the typing, as a real one does.
+    if (action.submit === true) {
+      if (signal?.aborted) return { ok: false, error: STOPPED };
+      const pressed = await pageCall(ready, { op: "press", key: "Enter", ref });
+      if (!pressed.ok) return { ok: false, error: pressed.error };
+      note = pressed.note;
+    }
   } else if (action.op === "select") {
     const chosen = await pageCall(ready, { op: "select", ref, value: action.value ?? "" });
     if (!chosen.ok) return { ok: false, error: chosen.error };
@@ -1089,12 +1113,13 @@ async function perform(action: BrowserAction, context: Run): Promise<Result> {
 
 async function navigateTo(address: string, action: BrowserAction, context: Run): Promise<Result> {
   const url = redirectEnd(address);
-  if (isLoopbackUrl(url) && !grantedLocalTab(url, context.session.chat)) {
+  if (localOriginOf(url) && !grantedLocalTab(url, context.session.chat)) {
     const { host } = new URL(url);
+    const location = isPrivateLanUrl(url) ? "on the user's private network" : "on the user's computer";
     return {
       ok: false,
       error: useNativeBrowser.getState().enabled
-        ? `${host} is on the user's computer, and the browser panel opens a local address only in the tab where the user types it in this chat's address bar. Ask the user to open it there first.`
+        ? `${host} is ${location}, and the browser panel opens a local address only in the tab where the user types it in this chat's address bar. Ask the user to open it there first.`
         : `${host} is a local address, and the browser only opens public sites.`,
     };
   }
@@ -1193,7 +1218,9 @@ async function listTabs(action: BrowserAction, context: Run): Promise<Result> {
             ? `Web page on ${hostOfUrl(tabUrl(tab)) || "this computer"}`
             : entry.kind === "internal"
               ? `The browser's ${entry.page} page`
-              : "New tab";
+              : entry.kind === "surface"
+                ? `Unsloth's ${entry.surface} view`
+                : "New tab";
       const marks = [tab.id === agentId ? "the agent's tab" : "", tab.id === frontId ? "in front" : ""].filter(Boolean);
       return `${index + 1}. ${what}${marks.length ? ` (${marks.join(", ")})` : ""}`;
     }),

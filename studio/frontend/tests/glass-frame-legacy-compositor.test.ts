@@ -48,7 +48,7 @@ test("under it the strip leaves the sidebar column to the sidebar, so the column
   assert.doesNotMatch(legacy, /var\(--sidebar-width\) 100%/, "no sidebar column under the self-blurred sidebar");
   assert.match(legacy, /var\(--sidebar-width\) top \/ 100% var\(--studio-custom-titlebar-height\)/);
   // Docked Run settings keeps its own glass below the caption, in the strip's fill, sheen and no edge line.
-  const panel = decls(`${GATE}[data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]`);
+  const panel = decls(`${GATE}[data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]:not([data-run-settings-dock] > *)`);
   assert.equal(panel.get("box-shadow"), "none");
   assert.match(panel.get("background-color") ?? "", /^color-mix\(in srgb, var\(--glass-sidebar-fill\)/);
   assert.equal(panel.get("background"), undefined, "a shorthand would drop the liquid sheen");
@@ -88,9 +88,12 @@ test("under it the sidebar and Run settings blur past the caption's edge and mas
   // The masked bleed lies over the conversation, so it passes clicks through; the lens stays inert.
   assert.equal(own.get("pointer-events"), "none");
   assert.equal(decls(`${SIDEBAR} > :not(.glass-lens)`).get("pointer-events"), "auto");
+  // The holiday trim is anchored to the box's right edge, which the bleed moved.
+  for (const side of ["::before", "::after"])
+    assert.equal(decls(`${SIDEBAR}${side}`).get("margin-right"), "var(--studio-legacy-glass-bleed)", side);
   const top = 'html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]';
   assert.equal(decls(top).get("--chat-settings-top"), "0px", "Run settings runs to the window top on every engine");
   assert.equal(decls(top).get("padding-top"), "var(--studio-custom-titlebar-height, 0px)");
-  const panel = decls(`${GATE}[data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]`);
+  const panel = decls(`${GATE}[data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"]:not([data-run-settings-dock] > *)`);
   assert.equal(panel.get("mask"), "linear-gradient(transparent var(--studio-custom-titlebar-height, 0px), black var(--studio-custom-titlebar-height, 0px))", "the caption draws its own band");
 });

@@ -2474,6 +2474,7 @@ def test_windows_and_wsl_never_pin_the_streamed_tiers(monkeypatch, stream_transf
     monkeypatch.delenv(mem.GROUP_OFFLOAD_PIN_ENV, raising = False)
     monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 1_000_000)
     monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.setenv(mem.WINDOWS_PIN_STREAMED_ENV, "0")
     seen = _stream_te_kwargs(
         monkeypatch, stream_text_encoders = True, stream_transformer = stream_transformer
     )
@@ -2535,6 +2536,9 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
     import core.inference.diffusion_memory as mem
 
     monkeypatch.setattr(mem.sys, "platform", "win32")
+    monkeypatch.delenv(mem.WINDOWS_PIN_STREAMED_ENV, raising = False)
+    assert mem._pinned_memory_capped() is False
+    monkeypatch.setenv(mem.WINDOWS_PIN_STREAMED_ENV, "0")
     assert mem._pinned_memory_capped() is True
     monkeypatch.setattr(mem.sys, "platform", "linux")
     real_open = builtins.open
@@ -2542,6 +2546,8 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
         ("Linux version 6.6.87.2-microsoft-standard-WSL2 (gcc)", True),
         ("Linux version 6.17.0-1007-aws (gcc)", False),
     ):
+        # WSL2 pins like native Linux until it refuses once
+        monkeypatch.setattr(mem, "_WSL2_PIN_REFUSED", __import__("threading").Event())
         monkeypatch.setattr(
             builtins,
             "open",
@@ -2551,6 +2557,8 @@ def test_pinned_memory_cap_detection(monkeypatch, tmp_path):
                 else real_open(path, *a, **k)
             ),
         )
+        assert mem._pinned_memory_capped() is False
+        assert mem.wsl2_pin_refused(RuntimeError("CUDA error: out of memory")) is capped
         assert mem._pinned_memory_capped() is capped
 
 
@@ -2573,7 +2581,10 @@ def test_the_pin_env_overrides_the_ram_gate(monkeypatch, value, pinned):
 
 def test_the_pin_budget_leaves_the_reserve_free(monkeypatch):
     import core.inference.diffusion_memory as mem
+    from utils import host_memory
 
+    # the host's own memory limit must not reach the numbers below
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: None)
     monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(mem, "_system_memory_mib", lambda: (65_536, 30_000))
     monkeypatch.setattr(mem, "_available_system_memory_mib", lambda: 30_000)
@@ -2988,9 +2999,10 @@ def test_streaming_counts_pinned_encoders_before_a_torchao_denoiser_pins(monkeyp
         module,
         kwargs,
         pinned_mib = None,
+        **later,
     ):
         seen_totals[module.name] = pinned_mib[0] if pinned_mib else None
-        return real(module, kwargs, pinned_mib)
+        return real(module, kwargs, pinned_mib, **later)
 
     monkeypatch.setattr(mem, "_torchao_group_offload_kwargs", _spy)
     _streaming_apply_kwargs(monkeypatch, 40_000)

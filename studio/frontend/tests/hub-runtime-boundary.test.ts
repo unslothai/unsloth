@@ -191,7 +191,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(HUB_RENDER_SOURCES, />\s*Run\s*</);
   assert.match(
     hubPage,
-    /setActiveThreadId\(null\);[\s\S]*?setActiveProjectId\(null\);[\s\S]*?setIncognito\(false\);[\s\S]*?requestModelConfigHandoff\(request\)/,
+    /setActiveThreadId\(null\);[\s\S]*?setActiveProjectId\(null\);[\s\S]*?setIncognito\(newChatsStartTemporary\(\)\);[\s\S]*?requestModelConfigHandoff\(request\)/,
   );
   assert.match(hubPage, /requestModelConfigHandoff\(request\)/);
   assert.match(hubPage, /to: "\/chat", search: \{ new: requestId \}/);
@@ -327,7 +327,7 @@ test("the Run handoff opens configuration immediately and remains nonce-scoped",
   );
   assert.match(
     chatPage,
-    /open=\{active && modelConfigRequest === null && settingsOpen\}/,
+    /const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;[\s\S]*open=\{runSettingsOpen\}/,
   );
   // On a first Chat mount the new composer's autofocus would dismiss the handed-off settings.
   const thread = readFileSync(

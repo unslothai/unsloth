@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Raised from the API call itself so every caller is covered. Images/Video pages and the loaded
-// models indicator listen, since they would otherwise miss releases and loads made elsewhere.
+// Raised in the API so every caller notifies; Images, Video and the models indicator listen.
 
 export const MODEL_EJECTED_EVENT = "unsloth:model-ejected";
 export const MODEL_LIFECYCLE_EVENT = "unsloth:model-lifecycle";
 
 export type EjectedModelRuntime = "image" | "video";
 
-/** "tts" and "translate" share the chat slot; they are named apart so chat can tell loads it did not start. */
-export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts" | "translate";
+/** "tts", "translate" and "character" share the chat slot; they are named apart so chat can tell loads it did not start. */
+export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts" | "translate" | "character";
 
 export type ModelLifecycle = {
   runtime: ModelRuntime;
@@ -102,6 +101,7 @@ export async function withModelLoadNotice<T>(
  */
 export type LoadPhase =
   | "downloading"
+  | "waiting_for_previous_load"
   | "finalizing"
   | "saving_chat_context"
   | "ready"
@@ -167,6 +167,7 @@ async function settleWhenLoadEnds(
       }
       if (
         phase !== "downloading" &&
+        phase !== "waiting_for_previous_load" &&
         phase !== "finalizing" &&
         phase !== "saving_chat_context"
       )

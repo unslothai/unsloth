@@ -121,6 +121,7 @@ test("LM Studio rows use the model name without the publisher folder", () => {
 
 test("custom and models_dir rows keep the labels the picker groups on", () => {
   const options = chatLocalModelOptions([
+    row({ id: "/torn", source: "custom", model_format: "gguf", partial: true }),
     row({ id: "/a", source: "custom" }),
     row({ id: "/b", source: "models_dir" }),
   ]);

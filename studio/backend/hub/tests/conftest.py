@@ -4,6 +4,16 @@
 import itertools
 import sys
 import types
+from pathlib import Path
+
+# A run that hides every GPU never opens one; before anything can import torch or load the driver.
+for _up in Path(__file__).resolve().parents:
+    if (_up / "tests" / "_shared" / "hidden_gpu_guard.py").is_file():
+        sys.path.insert(0, str(_up / "tests" / "_shared"))
+        import hidden_gpu_guard
+
+        hidden_gpu_guard.install()
+        break
 
 
 class _BaseModel:
@@ -105,16 +115,18 @@ _stub_unless_installed(
         UploadFile = object,
     ),
 )
-sys.modules.setdefault(
-    "loggers",
-    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
-)
-sys.modules.setdefault(
+# The real loggers package is importable from studio/backend, and core.training imports loggers.job_errors
+# from it; a flat stub here made that import fail whenever these tests ran before anything loaded loggers.
+_stub_unless_installed(
     "structlog",
     types.SimpleNamespace(
         BoundLogger = _DummyLogger,
         get_logger = lambda *args, **kwargs: _DummyLogger(),
     ),
+)
+_stub_unless_installed(
+    "loggers",
+    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
 )
 
 
@@ -138,6 +150,10 @@ def _isolate_studio_home(_hub_studio_home_root, monkeypatch):
     for name, module in tuple(sys.modules.items()):
         if name.startswith(("storage.", "hub.storage.")) and hasattr(module, "_schema_ready"):
             monkeypatch.setattr(module, "_schema_ready", set())
+    yield
+    studio_db = sys.modules.get("storage.studio_db")
+    if studio_db is not None and hasattr(studio_db, "close_settings_readers"):
+        studio_db.close_settings_readers()
 
 
 @pytest.fixture(autouse = True)

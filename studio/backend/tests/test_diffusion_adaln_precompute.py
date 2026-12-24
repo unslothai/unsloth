@@ -976,3 +976,257 @@ def test_gguf_qwen_edit_streamed_render_matches_stock(monkeypatch, policy, top, 
     assert all(torch.equal(a, b) for a, b in zip(ref, out))
     assert all(torch.equal(a, b) for a, b in zip(ref, [o.cpu() for o in _run(model, calls)]))
     assert ap.installed(model) is not fallback
+
+
+@pytest.mark.parametrize("mid_capture", [False, True])
+def test_uninstall_drops_recorded_graphs_before_their_buffers(mid_capture):
+    """Uninstall resets the pipe's graphs before freeing the buffers they read, deferred past an active capture."""
+    import gc
+    import weakref
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    model = _flux()
+    calls = _flux_calls(torch.float32)
+    pipe = _pipe(len(calls))
+    assert ap.install(model, pipe, requested = ap.MODE_ON)
+    _run(model, calls)
+    st = model.__dict__[ap.STATE_ATTR]
+    bufs = [weakref.ref(buf) for buf, _views in st.layouts.values()]
+    del st
+    assert bufs
+    seen = []
+
+    class _Handle:
+        cache = {}
+
+        def reset(self):
+            gc.collect()
+            seen.append(all(r() is not None for r in bufs))
+
+    pipe._unsloth_cuda_graphs = (_Handle(),)
+    recording = getattr(cg._OUTSIDE_LOCAL, "recording", 0)
+    if mid_capture:
+        cg._OUTSIDE_LOCAL.recording = recording + 1
+    try:
+        assert ap.uninstall(model, reason = "unsupported call: test")
+        if mid_capture:
+            assert seen == []  # nothing dropped while the recording runs
+            gc.collect()
+            assert all(r() is not None for r in bufs)
+    finally:
+        cg._OUTSIDE_LOCAL.recording = recording
+    if mid_capture:
+        cg.drain_deferred_releases()
+    assert seen == [True]
+    gc.collect()
+    assert all(r() is None for r in bufs)
+
+
+def _layout_refs(model):
+    import weakref
+
+    refs = [weakref.ref(buf) for buf, _views in model.__dict__[ap.STATE_ATTR].layouts.values()]
+    assert refs and all(r() is not None for r in refs)
+    return refs
+
+
+@pytest.mark.parametrize("via_hook", [False, True])
+def test_uninstall_from_a_workflow_pipe_resets_the_owner_graphs(via_hook):
+    """A workflow pipe sharing the denoiser lacks the handles; uninstall must still reset the model's graph."""
+    import gc
+    import types
+    from unittest.mock import patch
+
+    from core.inference import diffusion_cuda_graph as cg
+
+    model = _flux()
+    calls = _flux_calls(torch.float32)
+    owner = _pipe(len(calls))
+    owner.transformer = model
+    assert ap.install(model, owner, requested = ap.MODE_ON)
+    _run(model, calls)
+    refs = _layout_refs(model)
+    graph = cg.GraphedForward(model).enable()
+    try:
+        graph.cache["recorded"] = types.SimpleNamespace(pool_token = None, graph = None)
+        owner._unsloth_cuda_graphs = (graph,)
+        workflow = _pipe(len(calls))
+        workflow.transformer = model
+        ap.bind_pipe(workflow)
+        if via_hook:
+            with patch.object(
+                ap, "_serve", side_effect = ap._Unsupported("synthetic unsupported call")
+            ):
+                ap._pre_hook(model, (), {})
+        else:
+            assert ap.uninstall(model, reason = "test")
+        assert not ap.installed(model)
+        assert workflow.transformer.forward is graph
+        assert not graph.cache
+        gc.collect()
+        assert all(r() is None for r in refs)
+    finally:
+        graph.free()
+
+
+def test_standalone_install_keeps_no_buffers_after_uninstall():
+    """``install(model)`` without a pipe: nothing graphs the model, so uninstall frees the layouts at once."""
+    import gc
+
+    model = _flux()
+    calls = _flux_calls(torch.float32)
+    for _cycle in range(2):
+        assert ap.install(model, requested = ap.MODE_ON)
+        _run(model, calls)
+        refs = _layout_refs(model)
+        assert ap.uninstall(model)
+        gc.collect()
+        assert all(r() is None for r in refs)
+
+
+def test_a_graph_that_failed_to_reset_keeps_the_buffers_it_reads():
+    import gc
+
+    model = _flux()
+    calls = _flux_calls(torch.float32)
+    pipe = _pipe(len(calls))
+    assert ap.install(model, pipe, requested = ap.MODE_ON)
+    _run(model, calls)
+    refs = _layout_refs(model)
+
+    class _Stuck:
+        cache = {"recorded": object()}
+
+        def reset(self):
+            raise RuntimeError("reset failed")
+
+    pipe._unsloth_cuda_graphs = (_Stuck(),)
+    assert ap.uninstall(model)
+    gc.collect()
+    assert all(r() is not None for r in refs)
+    pipe._unsloth_cuda_graphs = ()
+    gc.collect()
+    assert all(r() is None for r in refs)
+
+
+def _bnb(model, match, kind):
+    bnb = pytest.importorskip("bitsandbytes")
+    if not hasattr(getattr(bnb, "nn", None), "Params4bit"):
+        pytest.skip("bitsandbytes is stubbed here")
+    dtype = next(model.parameters()).dtype
+    for name, mod in list(model.named_modules()):
+        for cname, child in list(mod.named_children()):
+            full = f"{name}.{cname}" if name else cname
+            if not (isinstance(child, torch.nn.Linear) and match(full)):
+                continue
+            shape = (child.in_features, child.out_features, child.bias is not None)
+            weight = child.weight.detach().clone()
+            if kind == "nf4":
+                lin = bnb.nn.Linear4bit(*shape, compute_dtype = dtype, quant_type = "nf4")
+                # like diffusers' loader, no ``module``: bitsandbytes cannot recover a lost quant_state from the layer
+                lin.weight = bnb.nn.Params4bit(weight, quant_type = "nf4")
+            else:
+                lin = bnb.nn.Linear8bitLt(*shape, has_fp16_weights = False)
+                lin.weight = bnb.nn.Int8Params(weight, requires_grad = False)
+            if child.bias is not None:
+                lin.bias = torch.nn.Parameter(child.bias.detach(), requires_grad = False)
+            setattr(mod, cname, lin.to(BNB_DEVICE))
+    return model.requires_grad_(False).to(BNB_DEVICE)
+
+
+BNB_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+_MODULATION = ("_mod.", "norm1.linear", "norm1_context.linear", "norm.linear")
+
+
+def _bnb_case(family, parts, kind):
+    match = lambda n: any(p in n for p in parts)  # noqa: E731
+    if family == "flux":
+        model, calls = _flux().to(torch.bfloat16), _flux_calls(torch.bfloat16)
+    else:
+        model, calls = _qwen().to(torch.bfloat16), _qwen_calls(torch.bfloat16)
+    calls = [
+        {k: v.to(BNB_DEVICE) if isinstance(v, torch.Tensor) else v for k, v in kw.items()}
+        for kw in calls
+    ]
+    return _bnb(model, match, kind), calls
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+@pytest.mark.parametrize(
+    "parts", [_MODULATION, ("time_text_embed",)], ids = ["modulation", "embedder"]
+)
+def test_bnb_4bit_layers_keep_their_quant_state(family, parts):
+    """Issue 24790: the per-request copy of an NF4 layer lost its quant_state, so every offloaded render failed."""
+    model, calls = _bnb_case(family, parts, "nf4")
+    ref = _run(model, calls)
+    assert ap.install(model, _pipe(len(calls)), offloaded = True)
+    st = model.__dict__[ap.STATE_ATTR]
+    if parts is _MODULATION:
+        assert any(type(s._unsloth_orig).__name__ == "Linear4bit" for s in st.stand_ins)
+    st._embedder = lambda _model, device: (ap._device_clone(st.tte_host, device),) * 2
+    for _ in range(2):
+        assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+    assert ap.uninstall(model, device = torch.device(BNB_DEVICE))
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+def test_bnb_4bit_clone_leaves_the_host_state_in_place():
+    model, _calls = _bnb_case("qwen", _MODULATION, "nf4")
+    lin = model.transformer_blocks[0].img_mod[1].to("cpu")
+    state = lin.weight.quant_state
+    clone = ap._device_clone(lin, torch.device("cuda"))
+    moved = clone.weight.quant_state
+    assert {t.device.type for t in (moved.absmax, moved.code, moved.state2.absmax)} == {"cuda"}
+    assert lin.weight.quant_state is state
+    assert {t.device.type for t in (state.absmax, state.code, state.state2.absmax)} == {"cpu"}
+
+
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+def test_bnb_int8_modulation_layers_stay_live(family):
+    model, calls = _bnb_case(family, _MODULATION, "int8")
+    ref = _run(model, calls)
+    assert ap.install(model, _pipe(len(calls)), offloaded = True)
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+    stands = model.__dict__[ap.STATE_ATTR].stand_ins
+    assert [type(s._unsloth_orig).__name__ for s in stands] == ["Linear"]
+
+
+def test_bnb_int8_time_embedder_falls_back_when_off_the_card():
+    model, calls = _bnb_case("qwen", ("time_text_embed",), "int8")
+    ref = _run(model, calls)
+    assert ap.install(model, _pipe(len(calls)), offloaded = True)
+    st = model.__dict__[ap.STATE_ATTR]
+
+    def off_card(_model, _device):
+        assert st.tte_host is None
+        raise ap._Unsupported("the time embedder is not on the call's device")
+
+    st._embedder = off_card
+    assert all(torch.equal(a, b) for a, b in zip(ref, _run(model, calls)))
+    assert not ap.installed(model)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason = "needs CUDA")
+@pytest.mark.parametrize("family", ["flux", "qwen"])
+@pytest.mark.parametrize("kind", ["nf4", "int8"])
+def test_bnb_whole_model_offload_matches_stock(family, kind):
+    accelerate = pytest.importorskip("accelerate")
+
+    def render(precompute):
+        model, calls = _bnb_case(family, (*_MODULATION, "time_text_embed"), kind)
+        if precompute:
+            assert ap.install(model, _pipe(len(calls)), offloaded = True)
+        model, hook = accelerate.cpu_offload_with_hook(model, "cuda")
+        out = []
+        for _ in range(2):
+            hook.offload()
+            assert next(model.time_text_embed.parameters()).device.type == "cpu"
+            out += _run(model, calls)
+        return model, out
+
+    _stock, ref = render(False)
+    model, out = render(True)
+    assert all(torch.equal(a, b) for a, b in zip(ref, out))
+    assert ap.installed(model) is (kind == "nf4")  # int8 embedder: the stock modules are restored

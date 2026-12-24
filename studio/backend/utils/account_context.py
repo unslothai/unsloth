@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
@@ -16,9 +17,10 @@ ROLE_OWNER = "owner"
 ROLE_USER = "user"
 
 T = TypeVar("T")
+_SLOTS = {"slots": True} if sys.version_info >= (3, 10) else {}
 
 
-@dataclass(frozen = True, slots = True)
+@dataclass(frozen = True, **_SLOTS)
 class AccountContext:
     """The acting account. ``account_id`` is the storage key; ``username`` is not."""
 
@@ -35,6 +37,8 @@ class AccountContext:
     ui_chat: bool = field(default = False, compare = False)
     # The api_keys row that admitted the request, if any; not part of identity.
     key_id: Optional[int] = field(default = None, compare = False)
+    # An inference only key opted in to switching between downloaded models; not part of identity.
+    model_switch: bool = field(default = False, compare = False)
 
     @property
     def is_owner(self) -> bool:
@@ -52,6 +56,10 @@ def current_account() -> AccountContext:
 
 def current_account_id() -> str:
     return _current.get().account_id
+
+
+def context_is_bound() -> bool:
+    return _current.get(None) is not None
 
 
 def is_owner_context() -> bool:

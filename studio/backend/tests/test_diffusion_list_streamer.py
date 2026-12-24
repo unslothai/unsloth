@@ -168,6 +168,27 @@ def test_streamed_stack_is_bit_identical_and_prefetches(resident):
         assert torch.equal(stack(x), want)
 
 
+@cuda
+def test_a_list_that_ends_early_streams_its_first_members_and_leaves_the_rest():
+    ref = _Stack().cuda().eval()
+    stack = _Stack().eval()
+    stack.inp.cuda()
+    asked = []
+    streamer = op.stream_module_list(
+        stack, stack.layers, "cuda", 1, keep_going = lambda b: asked.append(b) or len(asked) < 3
+    )
+    assert streamer.streamed == 2
+    assert not any(p.is_pinned() for layer in stack.layers[3:] for p in layer.parameters())
+    for layer in stack.layers[3:]:
+        layer.cuda()
+    x = torch.randn(8, 64, device = "cuda")
+    with torch.no_grad():
+        want = ref(x)
+        for _ in range(3):
+            assert torch.equal(stack(x), want)
+    streamer.remove()
+
+
 def test_a_stream_over_the_callers_host_cap_is_refused_before_pinning(monkeypatch):
     import core.inference.diffusion_memory as dm
 
@@ -506,7 +527,7 @@ class _CapturingPrefetcher:
         self.capturing = capturing
         self.ended = 0
 
-    def end(self):
+    def end(self, aborted = False):
         self.ended += 1
         self.capturing = False
 
@@ -659,3 +680,51 @@ def test_a_dit_restreamed_after_the_encoder_reserves_the_blocks_it_streams(
     transformer = types.SimpleNamespace(transformer_blocks = blocks)
     got = h3i.dit_restream_pin_bytes(transformer, plan, None)
     assert got == sum(blocks[i].weight.numel() * 4 for i in want)
+
+
+@cuda
+@pytest.mark.parametrize("resident, keep", [(0, 2), (2, 4), (0, 6)])
+def test_a_phase_keeps_streamed_members_and_gives_them_back(monkeypatch, resident, keep):
+    import core.inference.diffusion_memory as dm
+
+    monkeypatch.setattr(dm, "_pin_budget_mib", lambda: 1 << 20)
+    ref = _Stack().cuda().eval()
+    stack = _Stack().eval()
+    stack.inp.cuda()
+    streamer = op.stream_module_list(stack, stack.layers, "cuda", resident, spread = True)
+    pf = streamer.prefetcher
+    streamed = 6 - resident
+    x = torch.randn(8, 64, device = "cuda")
+    with torch.no_grad():
+        want = ref(x)
+        assert torch.equal(stack(x), want)
+        torch.cuda.synchronize()
+        base = torch.cuda.memory_allocated()
+        for _phase in range(2):
+            assert streamer.keep_for_phase(keep) == min(keep, streamed)
+            copies = pf.stats["copies"]
+            assert torch.equal(stack(x), want)
+            assert pf.stats["copies"] - copies == streamed
+            kept = min(keep, streamed)
+            assert len(pf.kept) == kept and pf.kept_bytes() > 0
+            torch.cuda.synchronize()
+            assert torch.cuda.memory_allocated() >= base + pf.kept_bytes()
+            missed = pf.stats["missed"]
+            for _ in range(3):
+                copies = pf.stats["copies"]
+                assert torch.equal(stack(x), want)
+                assert pf.stats["copies"] - copies == streamed - kept
+            assert pf.stats["missed"] == missed
+            assert streamer.release_phase() == kept
+            torch.cuda.synchronize()
+            assert not pf.kept and pf.inflight_bytes == 0 and not pf.ready
+            assert torch.cuda.memory_allocated() <= base + (1 << 20)
+            for i in streamer.streamed_indices:
+                layer = stack.layers[i]
+                assert {
+                    t.device.type for t in list(layer.parameters()) + list(layer.buffers())
+                } == {"cpu"}
+            missed = pf.stats["missed"]
+            assert torch.equal(stack(x), want)
+            assert pf.stats["missed"] == missed
+    streamer.remove()

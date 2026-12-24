@@ -3,6 +3,7 @@
 
 """Hub download, snapshot and offline lookup rank speed-first; detect_mtp_file ranks size-first."""
 
+import os
 from pathlib import Path
 from typing import Iterable, Optional
 
@@ -14,8 +15,7 @@ from utils.models.drafters.common import (
 
 
 def dspark_precision_rank(name: str) -> int:
-    """Sidecar precision preference, Q8_0 first as the DSpark model card recommends; shared with hub
-    download and VRAM sizing so budgeted and fetched files match."""
+    """Q8_0 first per DSpark's model card; shared with hub download and VRAM budget to match."""
     base = Path(name).name.lower()
     if "-q8_0" in base:
         return 0
@@ -26,19 +26,23 @@ def dspark_precision_rank(name: str) -> int:
     return 3
 
 
-# unsloth/Inkling-2-Mini-GGUF keeps its original (padded-vocab) DSpark drafter under this name so the root name can
-# carry the mainline-layout drafter. The original is faster here (B200: 1.15x vs 1.03x over no drafter at the
-# Inkling 2 sampling defaults) and every Unsloth prebuilt with DSpark loads it, so it is picked first.
+_INKLING_DSPARK_MAINLINE_ENV = "UNSLOTH_INKLING_DSPARK_MAINLINE"
+_INKLING_DSPARK_ROOT = "dspark-inkling-2-mini-q8_0.gguf"
 PREFERRED_DSPARK_FILENAMES = frozenset({"dspark-inkling-2-mini-q8_0_old.gguf"})
 
 
 def dspark_preferred_first(name: str) -> int:
-    """0 for a drafter published as the preferred file for its model, else 1."""
-    return 0 if Path(name).name.lower() in PREFERRED_DSPARK_FILENAMES else 1
+    base = Path(name).name.lower()
+    # Mainline root name ranks first (measured faster than _Old); env read per call, not cached.
+    if (
+        base == _INKLING_DSPARK_ROOT
+        and os.environ.get(_INKLING_DSPARK_MAINLINE_ENV, "").strip() != "0"
+    ):
+        return -1
+    return 0 if base in PREFERRED_DSPARK_FILENAMES else 1
 
 
 def dspark_preference_key(name: str) -> tuple[int, int, str]:
-    """Sort key picking the preferred sidecar by name alone (no filesystem)."""
     return dspark_preferred_first(name), dspark_precision_rank(name), Path(name).name.lower()
 
 
@@ -69,7 +73,6 @@ dflash_precision_rank = dspark_precision_rank
 
 
 def dflash_preference_key(name: str) -> tuple[int, str]:
-    """Sort key picking the preferred DFlash sidecar by name alone."""
     return dflash_precision_rank(name), Path(name).name.lower()
 
 

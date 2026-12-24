@@ -18,6 +18,8 @@ from core.inference.llama_server_args import (
     split_policy_starves_devices,
 )
 
+from ._sparse_file import extend_sparse
+
 GIB = 1024**3
 FIT_MODE = LlamaCppBackend._FIT_LOAD_MODE
 MIB = 1024 * 1024
@@ -182,7 +184,7 @@ def test_the_launch_charges_the_pipeline_overhead_per_extra_device():
 
 
 class _DraftStub:
-    """Only the two readers _cpu_resident_draft_bytes consults."""
+    """Only the readers _cpu_resident_draft_bytes consults."""
 
     def __init__(self, weights, kv):
         self._weights = weights
@@ -196,6 +198,13 @@ class _DraftStub:
     def _mtp_draft_kv_bytes(self, n_ctx, **kwargs):
         return self._kv
 
+    def _draft_backend_for(self, path):
+        return None
+
+    def _qsa_compute_bytes_per_cell(self, ub, **kwargs):
+        return 0
+
+    _DEFAULT_N_UBATCH = LlamaCppBackend._DEFAULT_N_UBATCH
     _cpu_resident_draft_bytes = LlamaCppBackend._cpu_resident_draft_bytes
     _MTP_DRAFT_COMPUTE_BYTES = LlamaCppBackend._MTP_DRAFT_COMPUTE_BYTES
 
@@ -1387,7 +1396,8 @@ def test_the_fit_prices_the_effective_checkpoint_count():
         compact
     )
     assert "host_only_bytes=(_cpu_draft_fit_bytesor0)+_ckpt_host_bytes," in compact
-    assert "def_kv_bytes(ctx:int,ctx_checkpoints:int=0)->int:" in compact
+    kv_def = compact[compact.index("def_kv_bytes(") :]
+    assert "ctx_checkpoints:int=0" in kv_def[: kv_def.index(")->int:")]
 
 
 def test_an_inherited_loader_mode_wins_over_the_fits_pick():
@@ -1493,8 +1503,12 @@ def test_the_launch_wires_the_projector_allowance_into_the_fit():
     assert "soft_overhead=_fit_soft_overhead" in compact
 
 
-def test_pass_through_adapter_paths_follow_llama_cpp_parsing():
+def test_pass_through_adapter_paths_follow_llama_cpp_parsing(monkeypatch):
+    import core.inference.llama_cpp as llama_cpp
     from core.inference.llama_cpp import _sidecar_adapter_paths
+
+    # On Windows the child loads a drive-lettered file, so the C:/ case below is priced there.
+    monkeypatch.setattr(llama_cpp.sys, "platform", "linux")
 
     assert _sidecar_adapter_paths(["--lora", "/a.gguf,/b.gguf"]) == ["/a.gguf", "/b.gguf"]
     assert _sidecar_adapter_paths(["--lora-scaled=/a.gguf:0.5"]) == ["/a.gguf"]
@@ -1522,7 +1536,7 @@ def test_the_fit_prices_pass_through_adapter_weights(tmp_path, monkeypatch):
     import os as _os
 
     with open(adapter, "wb") as fh:  # sparse, so the test costs no disk
-        fh.truncate(3 * GIB)
+        extend_sparse(fh, 3 * GIB)
     assert _os.stat(adapter).st_size == 3 * GIB
 
     stub = _Stub(1024)
@@ -1552,7 +1566,7 @@ def test_the_fit_prices_the_legacy_two_token_scaled_adapter(tmp_path, monkeypatc
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
     adapter = tmp_path / "adapter.gguf"
     with open(adapter, "wb") as fh:  # sparse, so the test costs no disk
-        fh.truncate(3 * GIB)
+        extend_sparse(fh, 3 * GIB)
 
     stub = _Stub(1024)
 

@@ -11,10 +11,12 @@
 
 from transformers import AutoTokenizer
 from transformers.convert_slow_tokenizer import convert_slow_tokenizer
+from .tokenizers_compat import backend_from_str, encoding_view, has_rust_backend
 from transformers import PreTrainedTokenizerFast
 from transformers import __version__ as transformers_version
 import re
 import os
+import functools
 import json
 import shutil
 import tempfile
@@ -23,6 +25,7 @@ from transformers.models.llama.modeling_llama import logger
 from peft import PeftModelForCausalLM
 import torch
 import collections
+import contextlib
 import numpy as np
 import gc
 import subprocess
@@ -31,7 +34,7 @@ import psutil
 from unsloth_zoo.tokenizer_utils import (
     mean_of_trained_tokens,
     add_new_tokens,
-    fix_untrained_tokens,
+    fix_untrained_tokens as _fix_untrained_tokens,
 )
 from unsloth_zoo.training_utils import (
     fix_zero_training_loss,
@@ -170,6 +173,16 @@ def _as_id_set(ids):
     return {i for i in ids if isinstance(i, int)}
 
 
+def fix_untrained_tokens(model, *args, **kwargs):
+    from .models.fsdp2_load import has_sharded_vocab
+    if has_sharded_vocab(model):
+        logger.warning(
+            "Unsloth: Skipping the untrained token fix: each rank holds only its rows of the embedding / lm_head."
+        )
+        return
+    return _fix_untrained_tokens(model, *args, **kwargs)
+
+
 def zero_pad_embedding_rows(model, tokenizer):
     """Zero the tokenizer's pad row, except for an EOS id (stopping), an id the tokenizer adds to every
     input (#4984, harrier pools it) or an lm_head-tied embedding (pad logit 0 beats Gemma's negatives)."""
@@ -181,43 +194,55 @@ def zero_pad_embedding_rows(model, tokenizer):
         eos_ids |= _as_id_set(getattr(config, "eos_token_id", None))
     if pad_token_id in eos_ids or pad_token_id in _special_ids_added_on_encode(tokenizer):
         return
-    lm_head_weight = getattr(getattr(model, "lm_head", None), "weight", None)
+    lm_head = getattr(model, "lm_head", None)
+    # A packed head is untied by construction, and reading its `weight` decodes the whole matrix on the GPU.
+    if getattr(lm_head, "_unsloth_packed_lm_head", False):
+        lm_head = None
+    lm_head_weight = getattr(lm_head, "weight", None)
+    from .models.fsdp2_load import local_row
+
     with torch.no_grad():
         for module in model.modules():
             if (
                 type(module) is torch.nn.Embedding
                 and module.padding_idx == pad_token_id
-                and pad_token_id < module.weight.shape[0]
+                and (row := local_row(module.weight, pad_token_id)) is not None
                 and (
                     lm_head_weight is None or module.weight.data_ptr() != lm_head_weight.data_ptr()
                 )
             ):
-                module.weight[pad_token_id] = 0
+                module.weight[row] = 0
 
 
-def _strip_bos_from_chat_template_text(chat_template):
+def _strip_bos_from_chat_template_text(chat_template, gap = ""):
     if not isinstance(chat_template, str) or not chat_template:
         return chat_template
-    stripped = re.sub(r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}", "", chat_template, count = 1)
+    # `gap` (from _auto_bos_gap) goes too: llama.cpp re-adds that space after its own BOS.
+    pattern = r"\{[\s\-]*\{[\s\-]*bos\_token[\s\-]*\}[\s\-]*\}" + (" ?" if gap else "")
+    stripped = re.sub(pattern, "", chat_template, count = 1)
     # Drop only the `bos_token +` term: Llama 2's `{{ }}` and Llama 3's `{% set %}` must survive.
     return re.sub(r"\bbos\_token\s*\+\s*", "", stripped, count = 1)
 
 
 def _dedupe_bos_chat_template(tokenizer):
     """Drop template-emitted BOS when the tokenizer already prepends one. A processor keeps its own copy and save_pretrained writes that one, so both must lose it. Only the inner tokenizer can be asked: calling a processor needs an image."""
-    if not _tokenizer_auto_adds_bos(getattr(tokenizer, "tokenizer", tokenizer)):
+    inner = getattr(tokenizer, "tokenizer", tokenizer)
+    if not _tokenizer_auto_adds_bos(inner):
         return
+    from .chat_templates import _auto_bos_gap
+
+    gap = _auto_bos_gap(inner, "A") or ""
     for obj in _tokenizer_objects(tokenizer):
         template = getattr(obj, "chat_template", None)
         if template is None:
             continue
         if isinstance(template, dict):
             obj.chat_template = {
-                k: _strip_bos_from_chat_template_text(v) if isinstance(v, str) else v
+                k: _strip_bos_from_chat_template_text(v, gap) if isinstance(v, str) else v
                 for k, v in template.items()
             }
         elif isinstance(template, str):
-            obj.chat_template = _strip_bos_from_chat_template_text(template)
+            obj.chat_template = _strip_bos_from_chat_template_text(template, gap)
 
 
 def _is_gemma4_instruct_tokenizer(tokenizer):
@@ -286,13 +311,15 @@ _BACKEND_ROUNDTRIP_PROBE = "Hello world, this is a test."
 _BACKEND_IDS_PROBE = (
     "Hello world! def f(x): return x**2  # code\n你好 éè Αβγ 12345.678 नमस्ते दुनिया open(path):\n"
 )
-# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya).
-_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer",))
+# v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya;
+# Qwen3.5+ loaded as Qwen2Tokenizer loses the \p{M} letter class, #21115).
+_V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "Qwen2Tokenizer"))
 
 
 def _backend_roundtrip(backend, text):
     # One leading space still counts: ByteLevel(add_prefix_space = True) adds it by design.
     try:
+        backend = encoding_view(backend)
         ids = backend.encode(text, add_special_tokens = False).ids
         return backend.decode(ids, skip_special_tokens = False) in (text, " " + text), ids
     except Exception:
@@ -355,6 +382,17 @@ def _inferred_tokenizer_max_length(
         return None
 
 
+@functools.lru_cache(maxsize = 32)
+def _reference_probe(path, mtime_ns, size):
+    # mtime and size in the key: a rewritten file is re-read.
+    from tokenizers import Tokenizer
+
+    reference = Tokenizer.from_file(path)
+    ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
+    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
+    return ref_ok, ref_ids
+
+
 def _repair_one_tokenizer_backend(
     tokenizer,
     cache_dir = None,
@@ -370,22 +408,25 @@ def _repair_one_tokenizer_backend(
     if path is None:
         return False
     try:
+        stat = os.stat(path)
+        ref_ok, ref_ids = _reference_probe(path, stat.st_mtime_ns, stat.st_size)
+    except Exception:
+        return False
+    if not ref_ok:
+        return False
+    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
+        return False
+    try:
         from tokenizers import Tokenizer
         reference = Tokenizer.from_file(path)
     except Exception:
         return False
-    ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
-    if not ref_ok:
-        return False
     try:
-        if backend.get_vocab(with_added_tokens = False) != reference.get_vocab(
-            with_added_tokens = False
-        ):
+        if encoding_view(backend).get_vocab(with_added_tokens = False) != encoding_view(
+            reference
+        ).get_vocab(with_added_tokens = False):
             return False
     except Exception:
-        return False
-    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
-    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
         return False
     saved = (backend.model, backend.normalizer, backend.pre_tokenizer, backend.decoder)
     try:
@@ -422,7 +463,13 @@ def _repair_tokenizer_backend_from_json(
     if tokenizer is None or os.environ.get("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "0") == "1":
         return tokenizer
     for obj in _tokenizer_objects(tokenizer):
-        if _repair_one_tokenizer_backend(obj, cache_dir = cache_dir, revision = revision):
+        backend = getattr(obj, "_tokenizer", None)
+        if backend is not None and getattr(obj, "_unsloth_tokenizer_json_checked", None) is backend:
+            continue
+        repaired = _repair_one_tokenizer_backend(obj, cache_dir = cache_dir, revision = revision)
+        if backend is not None:
+            obj._unsloth_tokenizer_json_checked = backend
+        if repaired:
             obj._unsloth_tokenizer_json_repaired = True
             getattr(logger, "warning_once", logger.warning)(
                 f"Unsloth: {type(obj).__name__} for {getattr(obj, 'name_or_path', '')} did not "
@@ -626,7 +673,7 @@ def try_fix_tokenizer(tokenizer, prepend = True):
             good_text = f'"{token}":{token_id},'
             tokenizer_string = tokenizer_string.replace(bad_text, good_text, 1)
 
-    fixed_tokenizer = converted_tokenizer.from_str(tokenizer_string)
+    fixed_tokenizer = backend_from_str(converted_tokenizer, tokenizer_string)
     return fixed_tokenizer
 
 
@@ -642,8 +689,7 @@ def get_sorted_dict(dictionary):
 
 
 def convert_to_fast_tokenizer(slow_tokenizer, temporary_location = "_unsloth_sentencepiece_temp"):
-    is_fast = getattr(slow_tokenizer, "is_fast", False)
-    if is_fast:
+    if has_rust_backend(slow_tokenizer):
         return slow_tokenizer
 
     try:
@@ -1102,6 +1148,7 @@ def _load_correct_tokenizer(
     fix_tokenizer = True,
     revision = None,
     config = None,
+    local_files_only = False,
 ):
     if IS_COLAB_ENVIRONMENT:
         cache_dir = cache_dir
@@ -1119,12 +1166,13 @@ def _load_correct_tokenizer(
         padding_side = padding_side,
         token = token,
         trust_remote_code = trust_remote_code,
+        local_files_only = local_files_only,
     )
     from .models.loader_utils import _resolved_revision
 
     # Only the AutoTokenizer loads take it; the repairs and _mark_loaded_revision keep the plain ref.
     revision_for_transformers = _resolved_revision(
-        tokenizer_name, revision, token, cache_dir = cache_dir
+        tokenizer_name, revision, token, local_files_only = local_files_only, cache_dir = cache_dir
     )
     _name_lower = tokenizer_name.lower()
     # These return the fast tokenizer unread by the slow one, so skip the slow load; the post-load fixes repair the fast backend.
@@ -1225,8 +1273,10 @@ def _sync_pad_token_id(model, tokenizer):
     pad_id = getattr(inner, "pad_token_id", None)
     if type(pad_id) is not int or pad_id < 0:
         return model
+    from .models.fsdp2_load import table_rows
+
     try:
-        rows = model.get_input_embeddings().weight.shape[0]
+        rows = table_rows(model.get_input_embeddings().weight)
     except Exception:
         return model
     if pad_id >= rows:
@@ -1250,18 +1300,39 @@ def load_correct_tokenizer(
     fix_tokenizer = True,
     revision = None,
     config = None,
+    gguf_file = None,
+    local_files_only = False,
 ):
-    tokenizer = _load_correct_tokenizer(
-        tokenizer_name = tokenizer_name,
-        model_max_length = model_max_length,
-        padding_side = padding_side,
-        token = token,
-        trust_remote_code = trust_remote_code,
-        cache_dir = cache_dir,
-        fix_tokenizer = fix_tokenizer,
-        revision = revision,
-        config = config,
-    )
+    # A GGUF repo with no tokenizer files: the tokenizer lives in the GGUF's metadata.
+    from ._gguf_load import load_gguf_tokenizer_if_missing
+    from .models.loader_utils import _force_hf_offline
+
+    # transformers < 5 still calls model_info() under local_files_only, so force offline too.
+    with _force_hf_offline() if local_files_only else contextlib.nullcontext():
+        tokenizer = load_gguf_tokenizer_if_missing(
+            tokenizer_name,
+            gguf_file,
+            revision = revision,
+            token = token,
+            cache_dir = None if cache_dir == "huggingface_tokenizers_cache" else cache_dir,
+            local_files_only = local_files_only,
+            model_max_length = model_max_length,
+            padding_side = padding_side,
+            trust_remote_code = trust_remote_code,
+        )
+        if tokenizer is None:
+            tokenizer = _load_correct_tokenizer(
+                tokenizer_name = tokenizer_name,
+                model_max_length = model_max_length,
+                padding_side = padding_side,
+                token = token,
+                trust_remote_code = trust_remote_code,
+                cache_dir = cache_dir,
+                fix_tokenizer = fix_tokenizer,
+                revision = revision,
+                config = config,
+                local_files_only = local_files_only,
+            )
 
     if fix_tokenizer:
         _fix_pad_token(tokenizer)
@@ -1659,6 +1730,31 @@ def _repair_string_template(tokenizer, chat_template, is_sharegpt):
     return None
 
 
+# Chat templates that render nothing for add_generation_prompt ON PURPOSE, keyed on their own
+# marker tokens (all must be present) so a genuinely broken template still gets the warning.
+# Inkling 2 (inkling2 / inkling2_loop): transformers' own examples call
+# apply_chat_template(add_generation_prompt = True) and the model emits `<|message_model|>`
+# itself; appending that marker would make it start a second turn header.
+_TEMPLATES_WITHOUT_GENERATION_PROMPT = {
+    "Inkling 2": (
+        "<|message_user|>",
+        "<|message_model|>",
+        "<|end_message|>",
+        "<|content_text|>",
+    ),
+}
+
+
+def _template_without_generation_prompt_by_design(chat_template):
+    """Family name when `chat_template` is a known template with no generation prompt by design, else None."""
+    if not isinstance(chat_template, str) or "add_generation_prompt" in chat_template:
+        return None
+    for family, markers in _TEMPLATES_WITHOUT_GENERATION_PROMPT.items():
+        if all(marker in chat_template for marker in markers):
+            return family
+    return None
+
+
 def _fix_chat_template_for_tokenizer(tokenizer, chat_template):
     """Entry point for a string chat_template. Runs the no==yes diagnostic, attempts repair if needed, and returns the (possibly patched) template. On repair failure the behavior is controlled by UNSLOTH_STRICT_CHAT_TEMPLATE: warn + return original (default) or raise RuntimeError (strict)."""
     name = getattr(tokenizer, "name_or_path", "unknown")
@@ -1706,6 +1802,15 @@ def _fix_chat_template_for_tokenizer(tokenizer, chat_template):
         return chat_template
 
     if no != yes:
+        return chat_template
+
+    family = _template_without_generation_prompt_by_design(chat_template)
+    if family is not None:
+        # Not broken: the model writes its own turn marker, so neither repair nor warn.
+        logger.info(
+            f"Unsloth: `{name}` uses the {family} chat template, which has no "
+            "add_generation_prompt block by design; the model emits its own turn marker."
+        )
         return chat_template
 
     # no == yes: the template ignores add_generation_prompt, so try to repair. It may have the block while the output does not change, the "wasn't provided correctly" case.
@@ -1856,7 +1961,9 @@ def check_tokenizer(
     if tokenizer.__repr__().split("(", 1)[0] in IGNORED_TOKENIZER_CHECKING:
         return tokenizer
 
-    max_embedding_size = model.model.embed_tokens.weight.shape[0]
+    from .models.fsdp2_load import table_rows
+
+    max_embedding_size = table_rows(model.model.embed_tokens.weight)
     added_tokens_fast = tokenizer.added_tokens_decoder
     added_tokens_fast = {index: str(value) for index, value in added_tokens_fast.items()}
     sorted_keys = sorted(added_tokens_fast)
@@ -1867,57 +1974,52 @@ def check_tokenizer(
             bad_indices = list(added_tokens_fast.keys())[j:]
             bad_tokens = list(added_tokens_fast.values())[j:]
             if not _reload:
-                added_tokens = [str(x) for x in tokenizer.added_tokens_decoder.values()]
                 # special_tokens_map drops the extra special tokens on transformers 5.x
                 special_tokens = frozenset(str(x) for x in tokenizer.all_special_tokens)
-                can_be_removed1 = [x for x in bad_tokens if x not in special_tokens]
-                can_be_removed2 = [
-                    x for x in can_be_removed1 if x in tokenizer.added_tokens_encoder.keys()
+                # dir(tokenizer) misses the *_token attributes on transformers 5.x
+                generic_tokens = [
+                    (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
                 ]
-
-                can_be_removed = (len(can_be_removed1) == len(bad_tokens)) and (
-                    len(can_be_removed2) == len(bad_tokens)
+                # One token can fill several slots (pad_token == sep_token): clear all of them.
+                slots_by_token = {
+                    token: [name for name, check in generic_tokens if check == token]
+                    for token in bad_tokens
+                }
+                can_be_removed = all(
+                    token in tokenizer.added_tokens_encoder
+                    and (token not in special_tokens or slots_by_token[token])
+                    for token in bad_tokens
                 )
 
-                remove_generic = False
-                try_mapper = []
-                if not can_be_removed:
-                    # dir(tokenizer) misses the *_token attributes on transformers 5.x
-                    generic_tokens = [
-                        (x, y) for x, y in tokenizer.special_tokens_map.items() if type(y) is str
-                    ]
-
-                    try_removal = []
-                    for token in bad_tokens:
-                        for name_token, check_token in generic_tokens:
-                            if check_token == token:
-                                try_removal.append(token)
-                                try_mapper.append(name_token)
-
-                    can_be_removed = len(try_removal) == len(bad_tokens)
-                    if can_be_removed:
-                        remove_generic = True
-                    can_be_removed1 = bad_tokens
-
                 if can_be_removed:
-                    if getattr(tokenizer, "is_fast", False):
+                    if has_rust_backend(tokenizer):
                         # Fast tokenizers read added tokens from the Rust backend, so drop them there.
                         import json
 
                         state = json.loads(tokenizer._tokenizer.to_str())
                         state["added_tokens"] = [
-                            x for x in state["added_tokens"] if x["content"] not in can_be_removed1
+                            x for x in state["added_tokens"] if x["content"] not in bad_tokens
                         ]
-                        tokenizer._tokenizer = tokenizer._tokenizer.from_str(json.dumps(state))
+                        tokenizer._tokenizer = backend_from_str(
+                            tokenizer._tokenizer, json.dumps(state)
+                        )
                     else:
-                        for bad_token in can_be_removed1:
+                        for bad_token in bad_tokens:
                             remove_id = tokenizer._added_tokens_encoder[bad_token]
                             del tokenizer._added_tokens_decoder[remove_id]
                             del tokenizer._added_tokens_encoder[bad_token]
-                    for j, bad_token in enumerate(can_be_removed1):
-                        if remove_generic and (try_removal[j] == bad_token):
-                            setattr(tokenizer, try_mapper[j], None)
-                            setattr(tokenizer, try_mapper[j] + "_id", None)
+                        # Slow tokenizers split text on a trie of added tokens, so rebuild it without them.
+                        if hasattr(tokenizer, "_update_trie"):
+                            tokenizer.tokens_trie = type(tokenizer.tokens_trie)()
+                            tokenizer._update_trie()
+                        if hasattr(tokenizer, "_update_total_vocab_size"):
+                            tokenizer._update_total_vocab_size()
+                    for bad_token in bad_tokens:
+                        for name_token in slots_by_token[bad_token]:
+                            setattr(tokenizer, name_token, None)
+                            setattr(tokenizer, name_token + "_id", None)
+                    # A token also listed as an extra special token outlives its cleared slots and comes back on reload.
+                    still_special = frozenset(str(x) for x in tokenizer.all_special_tokens)
                     # Ids left in the base vocab or emitted by a post-processor template must fit too.
                     probe_ids = [max(tokenizer.get_vocab().values(), default = -1)]
                     probe_ids += tokenizer("a").input_ids
@@ -1925,7 +2027,10 @@ def check_tokenizer(
                         probe_ids += tokenizer("a", "a").input_ids
                     except Exception:
                         pass
-                    if max(probe_ids, default = -1) < max_embedding_size:
+                    probe_ok = max(probe_ids, default = -1) < max_embedding_size and not any(
+                        token in still_special for token in bad_tokens
+                    )
+                    if probe_ok:
                         logger.warning_once(
                             f"Unsloth loaded a broken tokenizer `{model_name}`, but managed to repair it!\n"
                             f"Tokens {bad_tokens} with ids {bad_indices} exceeds the max vocab size of {max_embedding_size}.\n"
@@ -1946,7 +2051,7 @@ def check_tokenizer(
 
             # Sometimes the slow tokenizer does not work, e.g. Deepseek, but it can also fix things.
             try:
-                tokenizer = AutoTokenizer.from_pretrained(
+                reloaded = AutoTokenizer.from_pretrained(
                     model_name,
                     model_max_length = model_max_length,
                     padding_side = padding_side,
@@ -1957,6 +2062,9 @@ def check_tokenizer(
                     from_slow = True,
                     cache_dir = reload_cache_dir,
                 )
+                # transformers 4.52 hands back False, not a tokenizer, for a fast-only repo asked for use_fast = False.
+                if hasattr(reloaded, "added_tokens_decoder"):
+                    tokenizer = reloaded
             except Exception:
                 # No usable slow tokenizer (fast-only repos on transformers 4.x): repair the one we have.
                 pass

@@ -13,23 +13,31 @@ import json
 
 import os
 import re
+import tempfile
 from typing import Optional
 
 _OPEN = "<carried_forward>"
 
 
+def file_name(thread_id: str) -> str:
+    return "transcript-" + re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)[:120] + ".md"
+
+
 def path_for(thread_id: str) -> Optional[str]:
     try:
         from core.inference.tools import _get_workdir
-        name = "transcript-" + re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id)[:120] + ".md"
-        return os.path.join(_get_workdir(thread_id), name)
+        return os.path.join(_get_workdir(thread_id), file_name(thread_id))
     except Exception:  # noqa: BLE001 -- no sandbox, no transcript; the search still works
         return None
 
 
-def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
-    """The branch as plain text; a thought the window cut is labelled and ends with the model's own
-    closing marker. Returns the path, or None."""
+def write(
+    thread_id: Optional[str],
+    messages: list[dict],
+    *,
+    locate_cut: bool = False,
+) -> Optional[str]:
+    """Return the exported path, optionally annotated for the recovery prompt."""
     if not thread_id:
         return None
     path = path_for(thread_id)
@@ -40,7 +48,13 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
     cut = cut_thought.recent(thread_id)
     try:
         lines = [f"# Chat transcript ({thread_id})", ""]
-        shown = False
+        # Keep the range stable when a later fit rewrites a different subset of the branch.
+        if cut is not None:
+            emitted = cut.emitted.replace("\r\n", "\n").replace("\r", "\n")
+            original = emitted.strip()
+            lines += ["## assistant (thinking, stopped by the context window)", ""]
+            first = sum(line.count("\n") + 1 for line in lines) + 1
+            lines += [emitted + cut.close_marker, ""]
         for message in messages:
             role = str(message.get("role") or "")
             if role in ("system", "developer"):
@@ -48,10 +62,7 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
             text = _text(message.get("content"))
             reasoning = message.get("reasoning_content")
             reasoning = reasoning.strip() if isinstance(reasoning, str) else ""
-            if cut is not None and reasoning == cut.thought:
-                shown = True
-                lines += _cut_section(role, cut)
-            elif reasoning:
+            if reasoning and (cut is None or reasoning not in (cut.thought, original)):
                 lines += [f"## {role} (thinking)", "", reasoning, ""]
             if role == "tool":
                 name = message.get("name") or message.get("tool_call_id") or ""
@@ -70,13 +81,32 @@ def write(thread_id: Optional[str], messages: list[dict]) -> Optional[str]:
                     arguments or "",
                     "",
                 ]
-        if cut is not None and not shown:
-            lines += _cut_section("assistant", cut)
-        with open(path, "w", encoding = "utf-8") as handle:
-            handle.write("\n".join(lines))
+        _replace_file(path, "\n".join(lines))
+        if locate_cut and cut is not None:
+            last = first + emitted.count("\n")
+            location = f"{path} (lines {first}-{last}"
+            if len(emitted) > 2048:
+                location += f", last 1024 characters at section offset {len(emitted) - 1024}"
+            return location + ")"
         return path
     except Exception:  # noqa: BLE001 -- the search still works without it
         return None
+
+
+def _replace_file(path: str, text: str) -> None:
+    """Tool code can write the chat folder: rename a fresh file over the name so a planted link is replaced, not followed."""
+    folder, name = os.path.split(path)
+    fd, temp = tempfile.mkstemp(dir = folder, prefix = f".{name}.", suffix = ".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+            handle.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
 def mention(path: str) -> str:
@@ -106,15 +136,6 @@ def link_in_block(messages: list[dict], path: str) -> list[dict]:
         out[index] = {**message, "content": content[:end] + " " + sentence + content[end:]}
         return out
     return messages
-
-
-def _cut_section(role: str, cut) -> list[str]:
-    return [
-        f"## {role} (thinking, stopped by the context window)",
-        "",
-        cut.thought + (cut.close_marker or ""),
-        "",
-    ]
 
 
 def _text(content) -> str:

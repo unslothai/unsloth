@@ -97,6 +97,7 @@ def _for_training(module, class_name):
     namespace["enable_fp8_lora"] = lambda model: []
     # No decode graphs held in these tests (for_training frees them first since decode graphs became the default).
     namespace["_decode_graphs"] = types.SimpleNamespace(release_for_training = lambda model: None)
+    namespace["demote_for_training"] = lambda model: (0, 0)
     exec(compile(ast.fix_missing_locations(compiled), str(path), "exec"), namespace)
     return namespace["for_training"]
 

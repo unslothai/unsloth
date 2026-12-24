@@ -13,22 +13,23 @@ batch 1 by default (UNSLOTH_DECODE_FULL_GRAPH_MAX_BSZ): larger batches keep the 
 
 Graphs read weights and LoRA decode casts by address, so an optimizer step (in place) does not re-capture.
 UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING: whether graphs and their buffers stay through a training step:
-auto (default) when that fits the memory a measured training step left free, 1 always, 0 never."""
+auto (default) when that fits the memory a measured training step left free (FastModel graphs never), 1 always, 0 never."""
 
+import contextlib
 import math
 import os
 import sys
 import threading
+import weakref
 
 import torch
 
-# Programmatic override (tests, harnesses): True / False force graphs on / off, None (default) follows
-# the environment variable read at call time and the RL / Studio generation scopes (enabled()).
+
+# Test override: True/False force graphs on/off; None follows the env var and RL/Studio scopes.
 ENABLED = None
 # Whole-step graphs (attention captured too, over a power-of-two span of cache rows).
 FULL = os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_FULL", "0") == "1"
-# Largest batch the whole-step capture takes; larger batches keep the segmented (bit-exact) capture.
-# Batched decode measured slower whole-step on a T4 (+9-15%: GPU bound, nothing to hide).
+# Larger batches stay segmented (bit-exact); batched whole-step 9-15% slower on T4: GPU bound.
 FULL_MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_FULL_GRAPH_MAX_BSZ", "1"))
 # KV-cache rows are allocated in multiples of this with graphs on.
 BUCKET = 256
@@ -45,6 +46,7 @@ __all__ = [
     "ENABLED",
     "enabled",
     "rl_generation",
+    "rl_generating",
     "studio_generation",
     "generate_scope",
     "eager_scope",
@@ -72,8 +74,7 @@ __all__ = [
     "end_generation",
 ]
 
-# The graph-mode statics of the step this thread is warming up / capturing (static()); per thread,
-# so another thread's (or model's) eager decode never reads them.
+# Per-thread statics (static()) of the step being captured; other threads never read them.
 _TLS = threading.local()
 # Bumped whenever a persistent decode buffer is (re)allocated or resized.
 BUFFER_EPOCH = 0
@@ -107,9 +108,8 @@ def enabled():
 
 
 def _default_ok():
-    # The RL default is NVIDIA CUDA, plus gfx1151 ROCm with the skinny decode linear on: there graph
-    # replay was measured token for token equal to the eager step (GRPO losses equal) and faster.
-    # Other HIP archs are unverified (=1 still forces it); XPU / MPS / CPU never take the graphed step.
+    # RL default is NVIDIA CUDA and gfx1151 ROCm with skinny linear on (measured token-equal and
+    # faster); other HIP archs unverified (=1 still forces); XPU, MPS, CPU never use graphs.
     try:
         if not torch.cuda.is_available():
             return False
@@ -127,8 +127,7 @@ def _rocm_default_ok():
 
     if rocm_skinny_linear.triton is None:
         return False
-    # Process-wide (decode may run on any visible GPU, not the one current at import): every device must be
-    # a measured arch, so a gfx1151 beside another GPU keeps the eager default.
+    # Every visible GPU must be a measured arch (decode may use any), else the eager default.
     count = torch.cuda.device_count()
     archs = [torch.cuda.get_device_properties(i).gcnArchName.split(":")[0] for i in range(count)]
     return count > 0 and all(arch in rocm_skinny_linear._ARCHS for arch in archs)
@@ -138,14 +137,52 @@ _DEFAULT_OK = _default_ok()
 _MEASURED_WEIGHTS = "_unsloth_decode_graph_measured_weights"
 
 
+def _triton_fma_below_sm80():
+    """Triton 3.3+ lowers tl.dot below sm80 to CUDA-core FMA; 3.2 (torch 2.6) still emits mma.sync on sm75."""
+    try:
+        import triton
+        major, minor = (int(x) for x in triton.__version__.split(".")[:2])
+    except Exception:
+        return True
+    return (major, minor) >= (3, 3)
+
+
+def _fma_gguf_experts(model):
+    """Packed GGUF experts on a GPU below sm80 with Triton 3.3+: captured, every grouped call takes the FMA tile
+    kernel (no host read of routed counts), far slower than eager dequant + GEMM. Rescanned per call (placement moves)."""
+    devices = set()
+    # unsloth_zoo's UNSLOTH_GGUF_PRE_SM80_FUSED=1 sends eager decode to the same fused grouped kernel too.
+    fused = os.environ.get("UNSLOTH_GGUF_PRE_SM80_FUSED", "0").strip().lower()
+    if fused not in ("0", "false", "no", "off"):
+        return False
+    try:
+        if not _triton_fma_below_sm80() or not any(
+            torch.cuda.get_device_capability(i)[0] < 8 for i in range(torch.cuda.device_count())
+        ):
+            return False
+        for param in model.parameters():
+            if (
+                getattr(param, "packed_format", None) == "gguf"
+                and param.dim() == 3
+                and param.is_cuda
+            ):
+                devices.add(param.device)
+        return any(torch.cuda.get_device_capability(device)[0] < 8 for device in devices)
+    except Exception:
+        return False
+
+
 def default_covers(model):
     """Whether graph decode chosen by the unset default was measured for this model. On ROCm (gfx1151) it was
     measured with 16-bit projection weights only, the ones the skinny decode linear takes: a 4-bit / 8-bit /
-    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. NVIDIA CUDA is unchanged."""
-    if ENABLED is not None or torch.version.hip is None:
+    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. On NVIDIA CUDA a packed GGUF MoE below
+    sm80 decodes eagerly too (_fma_gguf_experts)."""
+    if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
         return True
+    if torch.version.hip is None:
+        return not _fma_gguf_experts(model)
     d = getattr(model, "__dict__", None)
     if d is None:
         return True
@@ -162,6 +199,11 @@ def _plain_16bit_projections(model):
         base = module
         while hasattr(base, "base_layer"):
             base = base.base_layer
+        # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
+        if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
+            getattr(type(base), "weight", None), property
+        ):
+            return False
         weight = getattr(base, "weight", None)
         if (
             type(weight) not in (torch.Tensor, torch.nn.Parameter)
@@ -179,11 +221,100 @@ class rl_generation:
 
     def __enter__(self):
         _TLS.rl_depth = getattr(_TLS, "rl_depth", 0) + 1
+        if type(self) is rl_generation:
+            _TLS.rollout_depth = getattr(_TLS, "rollout_depth", 0) + 1
+            if not _ROLLOUT_STOP_CHECK["tried"]:
+                install_rollout_stop_check()
         return self
 
     def __exit__(self, *exc):
         _TLS.rl_depth -= 1
+        if type(self) is rl_generation:
+            _TLS.rollout_depth -= 1
         return False
+
+
+def rl_generating():
+    """Whether this thread is in an RL trainer's generate() (rl_generation), not Studio scopes."""
+    return getattr(_TLS, "rollout_depth", 0) > 0
+
+
+# transformers >= 5.17 can read the "every sequence finished?" flag one step late (DeferredStopCheck) so the
+# host never waits on the device between decode steps, but enables it only on MPS (5.26+: also a compiled CUDA
+# forward). RL rollouts on CUDA are device bound (graph replays), and the per-token read stalls the launch
+# queue: L4 Qwen3-1.7B GRPO, 8 x 512 tokens, generate 9.80-9.85 -> 9.66-9.70 s (0.6B: -2.5%). The tokens returned are the
+# same; when every row stops on EOS one extra step runs (pad tokens, one more sampler draw) and is undone.
+# UNSLOTH_ROLLOUT_DEFERRED_STOP=0 keeps transformers' own choice.
+_ROLLOUT_STOP_CHECK = {"tried": False, "installed": False, "deferred": 0}
+
+
+def _rollout_deferred_stop_enabled():
+    return os.environ.get("UNSLOTH_ROLLOUT_DEFERRED_STOP", "1") != "0"
+
+
+def install_rollout_stop_check():
+    """Lets DeferredStopCheck defer on CUDA inside rl_generation(); a no-op without it (transformers < 5.17)."""
+    _ROLLOUT_STOP_CHECK["tried"] = True
+    try:
+        import inspect
+        from transformers.generation import utils as generation_utils
+    except Exception:
+        return False
+    cls = getattr(generation_utils, "DeferredStopCheck", None)
+    original = getattr(cls, "is_supported", None) if cls is not None else None
+    if original is None or not isinstance(
+        inspect.getattr_static(cls, "is_supported"), staticmethod
+    ):
+        return False
+    if getattr(original, "_unsloth_rollout_stop_check", False):
+        _ROLLOUT_STOP_CHECK["installed"] = True
+        return True
+    try:
+        signature = inspect.signature(original)
+    except (TypeError, ValueError):
+        return False
+    if not {"device", "cache", "cache_is_returned", "is_assistant"} <= set(signature.parameters):
+        return False
+    # 5.26+ already defers a compiled CUDA forward: answer as that, so its cache rules (no linear attention or
+    # compressed layers in a returned cache) apply unchanged.
+    has_compiled = "is_compiled" in signature.parameters
+
+    def is_supported(*args, **kwargs):
+        if original(*args, **kwargs):
+            return True
+        if not rl_generating() or not _rollout_deferred_stop_enabled():
+            return False
+        try:
+            bound = signature.bind(*args, **kwargs).arguments
+        except TypeError:
+            return False
+        device = bound.get("device")
+        cache = bound.get("cache")
+        # A returned cache must roll back the extra step: the fast decode path's tuple cannot (transformers raises on it).
+        if (
+            cache is not None
+            and bound.get("cache_is_returned", False)
+            and not getattr(cache, "is_croppable", False)
+        ):
+            return False
+        if has_compiled:
+            if getattr(device, "type", None) != "cuda" or bound.get("is_compiled", False):
+                return False
+            bound["is_compiled"] = True
+            if not original(**bound):
+                return False
+            _ROLLOUT_STOP_CHECK["deferred"] += 1
+            return True
+        if getattr(device, "type", None) != "cuda" or bound.get("is_assistant", False):
+            return False
+        _ROLLOUT_STOP_CHECK["deferred"] += 1
+        return True
+
+    is_supported._unsloth_rollout_stop_check = True
+    is_supported.__wrapped__ = original
+    cls.is_supported = staticmethod(is_supported)
+    _ROLLOUT_STOP_CHECK["installed"] = True
+    return True
 
 
 # Native Windows CUDA capture is unverified: Studio default off there (=1 still forces).
@@ -226,18 +357,23 @@ class eager_scope:
 class plan_scope:
     """Per-thread: the decode plan ("graph" / "eager") Unsloth's generate() chose for the call it runs."""
 
-    __slots__ = ("plan", "_saved")
+    __slots__ = ("plan", "_saved", "stage_prefill")
 
-    def __init__(self, plan):
+    def __init__(
+        self,
+        plan,
+        stage_prefill = False,
+    ):
         self.plan = plan
+        self.stage_prefill = stage_prefill
 
     def __enter__(self):
-        self._saved = getattr(_TLS, "plan", None)
-        _TLS.plan = self.plan
+        self._saved = getattr(_TLS, "plan", None), getattr(_TLS, "stage_prefill", False)
+        _TLS.plan, _TLS.stage_prefill = self.plan, self.stage_prefill
         return self
 
     def __exit__(self, *exc):
-        _TLS.plan = self._saved
+        _TLS.plan, _TLS.stage_prefill = self._saved
         return False
 
 
@@ -288,6 +424,37 @@ def _watch_cublas_workspaces():
 _watch_cublas_workspaces()
 
 
+# torch >= 2.12: destroying a graph frees its capture stream's cuBLAS workspaces (CUDAGraph::reset), which a
+# captured step reads by address. Live steps never share a stream, else dropping one breaks the other's replay.
+class StreamClaim:
+    """A captured step's capture stream ids (ids, not streams: a stream may hold its claim without a cycle)."""
+
+    __slots__ = ("ids", "__weakref__")
+
+    def __init__(self):
+        self.ids = []
+
+
+_CLAIMS = weakref.WeakSet()
+_CLAIM_LOCK = threading.Lock()
+# torch's stream pools: 32 per priority, round robin.
+_STREAM_POOL_TRIES = 64
+
+
+def capture_stream(claim, device = None):
+    """A stream no other live claim holds; high priority first (torch.cuda.graph() uses the default pool)."""
+    with _CLAIM_LOCK:
+        used = {i for other in list(_CLAIMS) for i in other.ids}
+        for priority in (-1, 0):
+            for _ in range(_STREAM_POOL_TRIES):
+                stream = torch.cuda.Stream(device = device, priority = priority)
+                if stream.cuda_stream not in used:
+                    claim.ids.append(stream.cuda_stream)
+                    _CLAIMS.add(claim)
+                    return stream
+    raise RuntimeError("Unsloth: every pooled CUDA stream is held by a live decode graph")
+
+
 # Need = CALIB_WORK x (KV + prefill work) + CALIB_GRAPH_KV x KV. Calibrated on Qwen3-4B QLoRA bs16 x 2048,
 # T4: eager peaked 1.14x the estimate; graph capture OOMed at ~12 GiB free (~0.26 x KV extra).
 CALIB_WORK = float(os.environ.get("UNSLOTH_DECODE_GRAPH_CALIB_WORK", "1.15"))
@@ -326,7 +493,6 @@ def _call_bytes(
 
 
 def _allocator(device):
-    """(allocated, reserved, peak allocated) from one stats read."""
     try:
         stats = torch.cuda.memory_stats_as_nested_dict(device)
         return (
@@ -409,6 +575,7 @@ def plan_call(
     max_len = 0,
     bsz = None,
     eager = False,
+    lifted = False,
 ):
     """Returns (graph, token) or (eager, None); kept graphs are freed first if the call would not
     fit; a too-big call runs eagerly up front, not via OOM redo; eager only makes room"""
@@ -422,6 +589,9 @@ def plan_call(
     ):
         return "graph", None
     bsz, prompt = int(bsz or input_ids.shape[0]), int(input_ids.shape[1])
+    if lifted and max_len:
+        # offload_layers: a cache that outgrows its first buffers takes the layers' memory (before_cache_growth).
+        max_len = min(max_len, prompt + increment)
     rows, kv, work = _call_bytes(model.config, bsz, prompt, dtype, increment, max_len)
     if rows is None:
         return "graph", None
@@ -486,7 +656,6 @@ def decode_batch(
 
 
 def decode_batch_used(model):
-    """Batch size of the cache the last graph-mode decode ran on, or None."""
     for module in model.modules():
         d = module.__dict__
         store = d.get("_unsloth_graph_buffers")
@@ -504,23 +673,42 @@ HELD = "_unsloth_decode_held"
 KEEP_CASTS = "_unsloth_decode_keep_casts"
 
 
-def generate_with_fallback(model, generate, graphs, args, kwargs):
+def generate_with_fallback(
+    model,
+    generate,
+    graphs,
+    args,
+    kwargs,
+    fold = None,
+):
     """On a graph-mode OOM, free graphs and redo once eagerly; caller streamer / past_key_values /
-    stopping_criteria / logits_processor may hold failed-attempt state, so those re-raise."""
+    stopping_criteria / logits_processor may hold failed-attempt state, so those re-raise.
+    fold(retry): the LoRA fold scope of one attempt, exited (weights restored) before the redo."""
     global _OOM_WARNED, EAGER_REDOS
+
+    def attempt(retry):
+        with fold(retry) if fold is not None else contextlib.nullcontext():
+            return generate(*args, **kwargs)
+
     try:
-        return generate(*args, **kwargs)
+        return attempt(False)
     except torch.cuda.OutOfMemoryError:
+        graphed = graphs and graphable(model)
         if (
-            not graphs
-            or not graphable(model)
+            # Eager: redone only to free int8 GGUF LoRA codes a training-time generate() or rollout kept.
+            not (graphed or _holds_gguf_int8_codes(model))
             or kwargs.get("streamer", None) is not None
             or kwargs.get("past_key_values", None) is not None
-            or kwargs.get("stopping_criteria", None)
+            # transformers 5.24 spells the caller cache cache=.
+            or kwargs.get("cache", None) is not None
+            or not all(
+                getattr(c, "_unsloth_restartable", False)
+                for c in (kwargs.get("stopping_criteria", None) or ())
+            )
             or kwargs.get("logits_processor", None)
         ):
             raise
-    if not _OOM_WARNED:
+    if graphed and not _OOM_WARNED:
         _OOM_WARNED = True
         import warnings
         warnings.warn(
@@ -529,14 +717,27 @@ def generate_with_fallback(model, generate, graphs, args, kwargs):
             stacklevel = 3,
         )
     release_for_training(model, force = True)
+    try:
+        # Int8 GGUF LoRA codes kept through a training-time generate() go too; for_training prepares them again.
+        from .gguf_packed import drop_gguf_int8_codes
+        drop_gguf_int8_codes(model, force = True)
+    except ImportError:
+        pass
     _empty_cache()
     EAGER_REDOS += 1
     with eager_scope():
-        return generate(*args, **kwargs)
+        return attempt(True)
+
+
+def _holds_gguf_int8_codes(model):
+    try:
+        from .gguf_packed import holds_gguf_int8_codes
+    except ImportError:
+        return False
+    return holds_gguf_int8_codes(model)
 
 
 def keep_only(model, bsz = None):
-    """Drops other sizes' decode buffers and graphs; the size that ran wins over bsz."""
     used = decode_batch_used(model)
     if used is not None:
         bsz = used
@@ -609,7 +810,17 @@ class _StepStatics:
     length, and (per replayed step) the true KV length + mask for the eager attention cores.
     attention(fn) is the split point: eager it runs fn, capturing it closes the current segment."""
 
-    __slots__ = ("rope_len", "slot", "kv_len", "mask", "attention", "span", "keep", "drop")
+    __slots__ = (
+        "rope_len",
+        "slot",
+        "kv_len",
+        "mask",
+        "attention",
+        "span",
+        "keep",
+        "drop",
+        "embeds",
+    )
 
     def __init__(
         self,
@@ -618,17 +829,18 @@ class _StepStatics:
         span = None,
         keep = None,
         drop = None,
+        embeds = None,
     ):
         self.rope_len = rope_len
         self.slot = slot
         self.kv_len = None
         self.mask = None
         self.attention = _run_now
-        # Whole-step graphs: cache rows the captured attention reads, and their bool keep mask
-        # [bsz, 1, 1, rows] (refilled outside the graph before every replay).
+        # Whole-step cache rows read; bool keep [bsz, 1, 1, rows] refilled before every replay.
         self.span = span
         self.keep = keep
         self.drop = drop  # ~keep, so the graph does not invert it once per layer
+        self.embeds = embeds
 
 
 def _run_now(fn):
@@ -646,6 +858,34 @@ def _no_inference_tensors():
     stack.enter_context(torch.inference_mode(False))
     stack.enter_context(torch.no_grad())
     return stack
+
+
+def _stage_prefill_kv(attn, kv):
+    """Write a layer's prefill KV into its warm decode buffer and return views of it; else return kv."""
+    if not getattr(_TLS, "stage_prefill", False):
+        return kv
+    store = getattr(attn, "_unsloth_graph_buffers", None)
+    if not store or not isinstance(kv, tuple) or len(kv) != 2:
+        return kv
+    k, v = kv
+    if not (isinstance(k, torch.Tensor) and isinstance(v, torch.Tensor)):
+        return kv
+    if k.ndim != 4 or v.shape != k.shape or v.device != k.device or v.dtype != k.dtype:
+        return kv
+    bsz, heads, length, width = k.shape
+    bufs = store.get((bsz, k.dtype, k.device))
+    if bufs is None:
+        return kv
+    paged = bufs[0]
+    need = max(length + KV_CACHE_INCREMENT + 1, MAX_LEN_HINT + 1 if PREALLOC else 0)
+    if paged.shape[0] < _round_up(need, BUCKET) or paged.shape[1:] != (2, bsz, heads, width):
+        return kv
+    vmm = _vmm_buffer(paged)
+    if vmm is not None and not vmm.awake:
+        return kv
+    keys = paged[:length, 0].permute(1, 2, 0, 3)
+    values = paged[:length, 1].permute(1, 2, 0, 3)
+    return keys.copy_(k), values.copy_(v)
 
 
 def alloc_decode_buffers(
@@ -700,8 +940,7 @@ def alloc_decode_buffers(
                 bufs = None
                 BUFFER_EPOCH += 1
             with _no_inference_tensors():
-                # Zeroed: a captured step reads every row of its bucket, and a masked row still
-                # multiplies its V by 0, which is NaN for uninitialised NaN / inf bit patterns.
+                # Zeroed: graphs read every row; masked V*0 is NaN for uninitialised NaN/inf.
                 paged = _vmm_zeros((rows, 2, bsz, n_kv_heads, head_dim), dtype, device)
                 if paged is None:
                     paged = torch.zeros(
@@ -719,18 +958,26 @@ def alloc_decode_buffers(
                 scores = torch.empty((bsz, n_heads, 1, rows), dtype = dtype, device = device)
             bufs = store[key] = (paged, temp_QA, temp_KV, RH_Q, temp_O, scores)
         elif not _vmm_wake(bufs[0]) and FULL:
-            # A reused buffer still holds old rows that a whole-step graph reads past seq_len (NaN
-            # would turn 0 * V into NaN), so zero them unless just woken from sleep
+            # Zero rows a whole-step graph reads past seq_len (NaN * 0 = NaN) unless just woken
             bufs[0][seq_len:].zero_()
         paged, temp_QA, temp_KV, RH_Q, temp_O, scores = bufs
-        # A new sequence: its first graph step re-checks the fingerprint (adapters toggled or
-        # merged since the last one, also in decode loops that do not go through generate()).
+        # New sequence re-checks fingerprint (adapters toggled/merged, also outside generate())
         GENERATION_EPOCH += 1
         attn.paged_attention = paged
         attn.paged_attention_K = paged[:, 0]
         attn.paged_attention_V = paged[:, 1]
-        attn.paged_attention_K[:seq_len] = K1.permute(2, 0, 1, 3)
-        attn.paged_attention_V[:seq_len] = V1.permute(2, 0, 1, 3)
+        # A staged prefill (_stage_prefill_kv) already wrote the prefix in place: skip the self copy.
+        for dst, src in (
+            (attn.paged_attention_K[:seq_len], K1),
+            (attn.paged_attention_V[:seq_len], V1),
+        ):
+            src = src.permute(2, 0, 1, 3)
+            if not (
+                src.data_ptr() == dst.data_ptr()
+                and src.shape == dst.shape
+                and src.stride() == dst.stride()
+            ):
+                dst.copy_(src)
         attn.temp_QA, attn.temp_KV, attn.RH_Q, attn.temp_O, attn.attention = (
             temp_QA,
             temp_KV,
@@ -742,36 +989,89 @@ def alloc_decode_buffers(
     attn.half_head_dim = head_dim // 2
 
 
-def resize_decode_buffers(attn, increment, bsz, n_heads, n_kv_heads, head_dim):
+def _grown_rows(rows, increment):
+    # Each growth re-captures: double, capped at the hint, so O(log n) re-captures.
+    grown = max(rows + increment, 2 * rows)
+    if MAX_LEN_HINT + 1 > rows:
+        grown = min(grown, MAX_LEN_HINT + 1)
+    return _round_up(grown, BUCKET)
+
+
+def cache_growth(attn):
+    """(rows now, rows after the next resize_decode_buffers, bytes per row) of `attn`'s KV cache, or None without one."""
+    paged = attn.__dict__.get("paged_attention")
+    if paged is None:
+        return None
+    rows = paged.shape[0]
+    store = attn.__dict__.get("_unsloth_graph_buffers") or {}
+    graph_backed = any(bufs[0] is paged for bufs in store.values())
+    grown = _grown_rows(rows, KV_CACHE_INCREMENT) if graph_backed else rows + KV_CACHE_INCREMENT
+    return rows, grown, paged[0].numel() * paged.element_size()
+
+
+def kept_cache_rows(attn, bsz):
+    """KV cache rows a new call of this batch size finds already allocated (kept graphs)."""
+    store = attn.__dict__.get("_unsloth_graph_buffers") or {}
+    return max((bufs[0].shape[0] for key, bufs in store.items() if key[0] == bsz), default = 0)
+
+
+def grow_layer_cache(attn, past_key_values, index):
+    """The next growth of one layer's KV cache ahead of its step, into new buffers: running out of memory changes
+    nothing. The step's views of the old cache move along, or its memory would stay until the last layer has grown."""
+    _, _, bsz, n_kv_heads, head_dim = attn.paged_attention.shape
+    seq_len = past_key_values[index][0].shape[-2]
+    resize_decode_buffers(
+        attn, KV_CACHE_INCREMENT, bsz, attn.attention.shape[1], n_kv_heads, head_dim, in_place = False,
+    )  # fmt: skip
+    if isinstance(past_key_values, list):
+        past_key_values[index] = tuple(
+            kv[:seq_len].permute(1, 2, 0, 3)
+            for kv in (attn.paged_attention_K, attn.paged_attention_V)
+        )
+
+
+def drop_graphs(model):
+    """Frees the captured steps ahead of a cache growth, which would drop them anyway; the buffers stay."""
+    for state in _states(model):
+        state.clear()
+
+
+def resize_decode_buffers(
+    attn,
+    increment,
+    bsz,
+    n_heads,
+    n_kv_heads,
+    head_dim,
+    in_place = True,
+):
     """The eager growth of the KV cache by `increment` rows (new rows zeroed with graphs on)."""
     global BUFFER_EPOCH
     rows = attn.paged_attention.shape[0]
     store = attn.__dict__.get("_unsloth_graph_buffers") or {}
     graph_backed = any(bufs[0] is attn.paged_attention for bufs in store.values())
     if graph_backed:
-        # Each growth re-captures: double, capped at the hint, so O(log n) re-captures.
-        grown = max(rows + increment, 2 * rows)
-        if MAX_LEN_HINT + 1 > rows:
-            grown = min(grown, MAX_LEN_HINT + 1)
-        increment = _round_up(grown, BUCKET) - rows
+        increment = _grown_rows(rows, increment) - rows
     old = attn.paged_attention
-    if _vmm_buffer(old) is None:
+    scores = (bsz, n_heads, 1, attn.attention.shape[-1] + increment)
+    if in_place and _vmm_buffer(old) is None:
         old.resize_((rows + increment, 2, bsz, n_kv_heads, head_dim))
+        attn.attention.resize_(scores)
     else:
         # A VMM range cannot resize_: a new cache (new addresses, as resize_ gives), the rows copied over.
         shape = (rows + increment, 2, bsz, n_kv_heads, head_dim)
         with _no_inference_tensors():
-            grown = _vmm_zeros(shape, old.dtype, old.device)
+            grown = _vmm_zeros(shape, old.dtype, old.device) if graph_backed else None
             if grown is None:
                 grown = torch.zeros(shape, dtype = old.dtype, device = old.device)
+            scores = torch.empty(scores, dtype = attn.attention.dtype, device = old.device)
         grown[:rows].copy_(old)
         for key, bufs in list(store.items()):
             if bufs[0] is old:
-                store[key] = (grown, *bufs[1:])
-        attn.paged_attention = grown
+                store[key] = (grown, *bufs[1:-1], scores)
+        attn.paged_attention, attn.attention = grown, scores
     attn.paged_attention_K = attn.paged_attention[:, 0]
     attn.paged_attention_V = attn.paged_attention[:, 1]
-    attn.attention.resize_((bsz, n_heads, 1, attn.attention.shape[-1] + increment))
     if graph_backed:
         attn.paged_attention[rows:].zero_()
         BUFFER_EPOCH += 1
@@ -857,6 +1157,7 @@ class _ModelGraphs:
         self.short_skips = 0
         # K._OPTIMIZER_STEPS when training last took the decode memory back (keep_for_training).
         self.released_at = None
+        self.host_embedding = None
 
     def clear(self):
         self.graphs.clear()
@@ -906,7 +1207,6 @@ def invalidate(model):
 
 
 def release(model):
-    """Drops captured steps and the persistent decode buffers (frees their memory)."""
     global BUFFER_EPOCH
     found = False
     for module in model.modules():
@@ -1036,6 +1336,13 @@ def keep_for_training(model):
         if mode == "1":
             KEEP_DECISIONS["kept"] += 1
             return True
+        if not any(
+            getattr(m.__dict__.get("_unsloth_decode_graphs"), "graphs", None)
+            for m in model.modules()
+        ):
+            # FastModel graphs: keeping the StaticCache through the step costs memory, re-capturing costs nothing measurable.
+            KEEP_DECISIONS["released"] += 1
+            return False
         if _sleepable(model) and held <= KEEP_RESIDUAL_FRACTION * _total_bytes(device):
             # The KV caches sleep (pages back to training); what stays is small: keep from the first round.
             KEEP_DECISIONS["kept"] += 1
@@ -1061,19 +1368,52 @@ def _ident(t):
     return (t.data_ptr(), t.dtype, tuple(t.shape))
 
 
+def _host_embedding(model):
+    """Host-RAM input embedding, or None. Graphs cannot record its lookup; _fill_embeds runs it before each replay."""
+    if os.environ.get("UNSLOTH_DECODE_HOST_EMBEDDING_GRAPHS", "1") == "0":
+        return None
+    from ._generic_decode_graphs import _offloaded_input_embedding
+
+    return _offloaded_input_embedding(model)
+
+
+def _fill_embeds(state, s, input_ids):
+    rows = state.host_embedding(input_ids).detach()
+    embeds = s.get("embeds")
+    if embeds is None or embeds.shape != rows.shape or embeds.dtype != rows.dtype:
+        if embeds is not None:
+            # Graphs captured against the old buffer would read freed memory.
+            state.graphs.clear()
+            state.pool = None
+        with _no_inference_tensors():
+            embeds = s["embeds"] = torch.empty(
+                rows.shape, dtype = rows.dtype, device = input_ids.device
+            )
+    embeds.copy_(rows)
+
+
 def _fingerprint(
     model,
     layers,
     rope_len,
     refresh = False,
 ):
-    """Everything a captured step baked in; None when the model cannot be graphed. refresh: bring the
-    LoRA decode casts up to date first (in place where they still fit)."""
+    """What a captured step baked in; None if not graphable. refresh updates LoRA decode casts."""
     from ..kernels import utils as K
 
     items = []
     devices = set()
+    # The captured step never reads an int8-decoded host master; the codes' addresses are fingerprinted below.
+    host_masters = _int8_decode_masters(model, K) if K._INT8_DECODE else ()
+    host = _host_embedding(model)
+    host_rows = {id(p) for p in host.parameters()} if host is not None else ()
     for p in model.parameters():
+        if id(p) in host_rows:
+            items.append("host embedding")
+            continue
+        if p.device.type == "cpu" and id(p) in host_masters:
+            items.append((p.data_ptr(), p.dtype, p.shape))
+            continue
         devices.add(p.device)
         items.append((p.data_ptr(), p.dtype, p.shape))
     if len(devices) != 1 or next(iter(devices)).type != "cuda":
@@ -1112,6 +1452,8 @@ def _fingerprint(
                         None if cast is None else (cast[1].data_ptr(), cast[2].data_ptr()),
                     )
                 )
+                if id(W) in host_masters:
+                    items.append((W_quant.wq.data_ptr(), W_quant.ws.data_ptr()))
         rope = getattr(attn, "rotary_emb", None)
         if rope is not None and id(rope) not in seen_rope:
             seen_rope.add(id(rope))
@@ -1124,14 +1466,27 @@ def _fingerprint(
     if adapters is None:
         return None
     items.extend(adapters)
-    # No version / optimizer-step counter: graphs read weights by address, so an in-place update (optimizer
-    # step, adapter edit) replays correctly once the refresh above brought the decode casts up to date.
+    # Graphs read weights by address; no version counter; in-place edits replay after refresh.
     items.append(WEIGHTS_EPOCH)
     return tuple(items)
 
 
+def _int8_decode_masters(model, K):
+    out = set()
+    for module in model.modules():
+        state = module.__dict__.get("_unsloth_fp8_lora")
+        if (
+            type(state) is K._Int8LoRABaseState
+            and state.offloaded
+            and state.wq is not None
+            and state.wq.is_cuda
+            and K._int8_decode_mod.device_supported(state.wq.device)
+        ):
+            out.add(id(module.weight))
+    return out
+
+
 def _adapter_state(model):
-    """(module, disabled, active adapters, merged) of every adapter-aware module; None if unreadable."""
     items = []
     for module in model.modules():
         if hasattr(module, "disable_adapters") or hasattr(module, "active_adapter"):
@@ -1158,8 +1513,13 @@ def _eligible(model, layers):
     config = getattr(model, "config", None)
     if getattr(config, "model_type", None) not in _SUPPORTED_MODEL_TYPES:
         return "model type"
-    if getattr(layers, "_unsloth_block_swap", None) is not None:
+    swap = getattr(layers, "_unsloth_block_swap", None)
+    # `lifted`: every offloaded layer is in GPU memory for this generate (_decode_promote).
+    if swap is not None and getattr(swap, "lifted", False) is not True:
         return "block swap"
+    # Accelerate-offloaded weights are onloaded per forward at fresh addresses; a replay would read freed ones.
+    if any("_unsloth_accelerate_onload" in m.__dict__ for m in (model, *layers)):
+        return "accelerate offload"
     return None
 
 
@@ -1221,13 +1581,14 @@ def _static_inputs(state, bsz, device, dtype, hidden_size):
 class _Step:
     """One captured decode step: graph segments, and the eager attention cores between them."""
 
-    __slots__ = ("segments", "cores", "logits", "statics")
+    __slots__ = ("segments", "cores", "logits", "statics", "claim")
 
     def __init__(self, statics):
         self.segments = []
         self.cores = []
         self.logits = None
         self.statics = statics
+        self.claim = StreamClaim()
 
     def replay(self):
         segments, cores = self.segments, self.cores
@@ -1300,8 +1661,7 @@ def decode_step(
         or paged.shape[2] != bsz
         or input_ids.shape[1] != 1
     ):
-        # First decode step after a prefill (allocates / fills the cache), or a cache this path
-        # did not size.
+        # First decode after prefill (allocates the cache), or a cache this path did not size.
         state.eager_steps += 1
         return None
     seq_len = past_key_values[0][0].shape[-2]
@@ -1314,8 +1674,7 @@ def decode_step(
 
     from ..kernels import utils as K
 
-    # RoPE rows the captured steps may read: the table is sized (and its address fingerprinted)
-    # for this many, so a position at or past it runs eagerly (the eager step grows the table).
+    # RoPE rows are sized for captured steps (fingerprinted); positions past them run eagerly.
     rope_len = max(state.rope_len or 0, cap + 1)
     # LongRoPE reads its long table once a position passes original: capture the short one only.
     rope_len = min(
@@ -1340,15 +1699,18 @@ def decode_step(
         or state.rope_len != rope_len
     ):
         reason = _eligible(model, layers)
+        if reason == "block swap":
+            # Only for this call: a later one may have its offloaded layers in GPU memory again.
+            state.ineligible_epoch = GENERATION_EPOCH
+            state.eager_steps += 1
+            return None
         if reason is not None:
             state.disabled = reason
             return None
-        # refresh: adapters may have moved (optimizer step, in-place edit), so the decode casts the graphs
-        # read are updated in place; one that had to be re-made changes the fingerprint (re-capture).
+        # Adapters may move: casts update in place; a re-made cast changes the fingerprint.
         fingerprint = _fingerprint(model, layers, rope_len, True)
         if fingerprint is None:
-            # Ineligible for this generation only (several / non-CUDA devices, or a DoRA / non-LoRA
-            # adapter, e.g. one side of a compare): free the captured steps and re-check next time.
+            # Ineligible for this generation (several or non-CUDA devices, DoRA or non-LoRA).
             state.clear()
             state.ineligible_epoch = GENERATION_EPOCH
             state.eager_steps += 1
@@ -1360,6 +1722,7 @@ def decode_step(
         ):
             state.clear()
             state.fingerprint = fingerprint
+        state.host_embedding = _host_embedding(model)
         state.generation_epoch = GENERATION_EPOCH
         state.optimizer_steps = K._OPTIMIZER_STEPS
         state.buffer_epoch = BUFFER_EPOCH
@@ -1369,6 +1732,8 @@ def decode_step(
     config = model.config
     s = _static_inputs(state, bsz, device, paged.dtype, config.hidden_size)
     s["ids"].copy_(input_ids)
+    if state.host_embedding is not None:
+        _fill_embeds(state, s, input_ids)
     last = position_ids[:, -1:] if position_ids.dim() == 2 else position_ids
     if last.numel() != bsz:
         return None
@@ -1454,17 +1819,16 @@ def _capture(
     span = None,
 ):
     if state.stream is not None and state.stream.device.index != torch.cuda.current_device():
-        state.stream = None
         state.pool = None
     if state.pool is None:
         state.pool = torch.cuda.graph_pool_handle()
-    if state.stream is None:
-        state.stream = torch.cuda.Stream()
-    stream = state.stream
     st = _StepStatics(
         rope_len, s["slot"], span,
         s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
+        s["embeds"] if state.host_embedding is not None else None,
     )  # fmt: skip
+    step = _Step(st)
+    stream = state.stream = capture_stream(step.claim)
     st.kv_len = seq_len + 1
     if span is None:
         st.mask = mask_fn(model, attention_mask, s["ids"].shape[0], 1, s["like"], seq_len)
@@ -1472,7 +1836,6 @@ def _capture(
     # No autocast weight cache: a cast cached during capture would be freed into the graph's pool.
     no_cache = lambda: torch.autocast("cuda", dtype = dtype, enabled = enabled, cache_enabled = False)
     stream.wait_stream(torch.cuda.current_stream())
-    step = _Step(st)
     try:
         with torch.cuda.stream(stream), no_cache():
             # Warmup (JIT, workspaces, lazy RoPE / LoRA casts); its K / V write equals the replay's.
@@ -1482,10 +1845,8 @@ def _capture(
             def split(fn):
                 # The next segment reads the attention core's output address.
                 _end(step.segments[-1])
-                # Same address on two calls = persistent output buffer; else (SDPA) copy to a fixed one.
-                out = fn()
-                fixed = out if fn().data_ptr() == out.data_ptr() else torch.empty_like(out)
-                step.cores.append(fn if fixed is out else (lambda: fixed.copy_(fn())))
+                fixed, core = _bind_core(fn)
+                step.cores.append(core)
                 graph = torch.cuda.CUDAGraph()
                 step.segments.append(graph)
                 _begin(graph, state.pool)
@@ -1511,6 +1872,23 @@ def _capture(
         st.mask = None
 
 
+def _bind_core(fn):
+    """Same address twice = persistent; replays copy fresh outputs in (key omits KV length)."""
+    out = fn()
+    if fn().data_ptr() != out.data_ptr():
+        fixed = torch.empty_like(out)
+        return fixed, lambda: fixed.copy_(fn())
+    address = out.data_ptr()
+
+    def core():
+        result = fn()
+        if result.data_ptr() != address:
+            out.copy_(result)
+        return out
+
+    return out, core
+
+
 def _reset_rng_capture_flag(device):
     """torch marks the CUDA RNG as capturing in capture_begin and clears it only in a capture_end that
     succeeds, so a capture that fails in between leaves every later random op (sampling, dropout,
@@ -1525,7 +1903,7 @@ def _reset_rng_capture_flag(device):
         try:
             with torch.cuda.device(device):
                 x = torch.zeros(1, device = device)
-                stream = torch.cuda.Stream()
+                stream = capture_stream(StreamClaim())
                 stream.wait_stream(torch.cuda.current_stream())
                 graph = torch.cuda.CUDAGraph()
                 with torch.inference_mode(inference), torch.cuda.stream(stream):

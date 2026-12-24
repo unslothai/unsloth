@@ -11,8 +11,8 @@ REPO = Path(__file__).resolve().parents[2]
 def test_frontend_ci_runs_the_webkit_leg_with_webkit_installed():
     ci = (REPO / ".github" / "workflows" / "studio-frontend-ci.yml").read_text(encoding = "utf-8")
     jobs = ci[ci.index("\njobs:") :]
-    build = jobs[jobs.index("\n  build:") : jobs.index("\n  webkit:")]
-    webkit = jobs[jobs.index("\n  webkit:") : jobs.index("\n  windows:")]
+    build = jobs[jobs.index("\n  build:") : jobs.index("\n  webkit-firefox:")]
+    webkit = jobs[jobs.index("\n  webkit-firefox:") : jobs.index("\n  long-chat-ab:")]
     # Its own job, in parallel: the build job's critical path installs no WebKit and runs no leg.
     assert "needs:" not in webkit
     for needle in (
@@ -23,7 +23,7 @@ def test_frontend_ci_runs_the_webkit_leg_with_webkit_installed():
         "python3 tests/studio/_webkit_leg.py",
     ):
         assert needle not in build
-    assert "python3 -m playwright install webkit" in webkit
+    assert "python3 -m playwright install webkit firefox" in webkit
     assert "vite.long-thread.config.ts" in webkit
     assert "LONG_THREAD_WEBKIT: '1'" in webkit
     assert "python3 tests/studio/_webkit_leg.py" in webkit

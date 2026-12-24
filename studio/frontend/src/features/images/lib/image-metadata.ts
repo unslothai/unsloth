@@ -822,6 +822,7 @@ export function parseA1111Parameters(text: string): ImportedRecipe | null {
     // Flux's resolution-dependent shift, as Studio's compare grid writes it.
     else if (key === "base shift" && n !== undefined) out.base_shift = n;
     else if (key === "max shift" && n !== undefined) out.max_shift = n;
+    else if (key === "fast cfg" && n !== undefined) out.cfg_interval_end = n;
     // A1111 writes Emphasis only when it is not the default; "Original" is what Studio's prompt encoding does.
     // "None" skips the parser entirely (brackets are prompt text): Studio's prompt weighting off.
     else if (key === "emphasis") {
@@ -932,6 +933,7 @@ export interface RestorableRecipe {
   seed: number | null;
   batch_seed: number | null;
   batch_size: number;
+  batch_index: number;
   model: string | null;
   workflow?: string;
   loras: string[];
@@ -953,6 +955,7 @@ export interface RestorableRecipe {
   shift?: number;
   base_shift?: number;
   max_shift?: number;
+  cfg_interval_end?: number;
   // The prompt upsampler's caption and outcome; restore decides the Enhance prompt toggle from them.
   enhanced_prompt?: string | null;
   prompt_enhancement?: "applied" | "off" | "unavailable" | "failed" | null;
@@ -980,6 +983,7 @@ export const APPLIED_RECIPE_KEYS = [
   "seed",
   "batch_seed",
   "batch_size",
+  "batch_index",
   "loras",
   "workflow",
   "strength",
@@ -996,6 +1000,7 @@ export const APPLIED_RECIPE_KEYS = [
   "shift",
   "base_shift",
   "max_shift",
+  "cfg_interval_end",
   "enhanced_prompt",
   "prompt_enhancement",
   "mask_blur",
@@ -1030,10 +1035,10 @@ export const INFO_RECIPE_KEYS = [
   "baked_loras",
   "controlnet",
   "controlnet_guidance",
-  "batch_index",
   "created_at",
   "generation_seconds",
   "generation_count",
+  "warmup_render",
   "engine",
   "generator",
   "schema_version",
@@ -1077,7 +1082,6 @@ export function unknownRecipeKeys(r: ImportedRecipe): string[] {
   });
 }
 
-// The request's bounds for each clamped recipe number (DiffusionGenerateRequest; steps is
 // STEPS_REQUEST_MAX in image-generation-defaults): recipeSettings clamps, importNotApplied says so.
 const RECIPE_BOUNDS = {
   steps: { lo: 1, hi: 100, label: "Steps", integer: true },
@@ -1094,12 +1098,13 @@ const bounded = (r: ImportedRecipe, key: keyof typeof RECIPE_BOUNDS): number | u
 
 /** `family`: the loaded model's family, when one is loaded. `parsesEmphasis`: the loaded engine reads
  *  A1111 attention syntax itself (sd.cpp's parse_prompt_attention); diffusers and MLX do not.
- *  `sdControls`: status `sd_controls`; only the controls it lacks are named. */
+ *  `readsEscapes`: the engine reads `\(` as `(` (sd.cpp does so with and without weights). */
 export function importNotApplied(
   r: ImportedRecipe,
   family?: string | null,
   parsesEmphasis = false,
   sdControls?: SdControlsCapability | null,
+  readsEscapes = parsesEmphasis,
 ): string[] {
   const out: string[] = [];
   const literal = literalPromptNotApplied(r, parsesEmphasis, sdControls);
@@ -1113,6 +1118,7 @@ export function importNotApplied(
   } else if (!parsesEmphasis && r.prompt_weighting) out.push("prompt weighting");
   if (
     !parsesEmphasis &&
+    !readsEscapes &&
     Array.isArray(r.prompt_escaped_brackets) &&
     r.prompt_escaped_brackets.length > 0
   ) {
@@ -1179,7 +1185,7 @@ export function literalPromptNotApplied(
   sdControls?: SdControlsCapability | null,
 ): string | null {
   return r.prompt_weighting === false && parsesEmphasis && !sdControls?.prompt_weighting
-    ? "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax)"
+    ? "prompt weighting off (the native sd.cpp engine always reads (word:1.2) syntax for this model)"
     : null;
 }
 
@@ -1267,6 +1273,7 @@ export function recipeSettings(
   const cell = xyGridCellSize(r as Parameters<typeof xyGridCellSize>[0]);
   const width = cell?.width ?? int(r.width);
   const height = cell?.height ?? int(r.height);
+  const batchSize = bounded(r, "batch_size") ?? 1;
   return {
     prompt: str(r.prompt) ?? "",
     negative_prompt: str(r.negative_prompt) ?? null,
@@ -1277,7 +1284,8 @@ export function recipeSettings(
     guidance: bounded(r, "guidance") ?? d.guidance,
     seed: seedOf(r.seed),
     batch_seed: seedOf(r.batch_seed),
-    batch_size: bounded(r, "batch_size") ?? 1,
+    batch_size: batchSize,
+    batch_index: clamp(int(r.batch_index), 0, batchSize - 1) ?? 0,
     model: str(r.model) ?? null,
     workflow: str(r.workflow),
     loras: Array.isArray(r.loras)
@@ -1301,13 +1309,16 @@ export function recipeSettings(
       return n !== undefined && n >= 0 && n < 2 ** 32 ? n : undefined;
     })(),
     variation_strength: clamp(num(r.variation_strength), 0, 1),
-    // The request's bounds: shift in (0, 100], base / max shift in [0, 100].
     shift: (() => {
       const n = num(r.shift);
       return n !== undefined && n > 0 && n <= 100 ? n : undefined;
     })(),
     base_shift: clamp(num(r.base_shift), 0, 100),
     max_shift: clamp(num(r.max_shift), 0, 100),
+    cfg_interval_end: (() => {
+      const n = num(r.cfg_interval_end);
+      return n !== undefined && n > 0 && n < 1 ? n : undefined;
+    })(),
     enhanced_prompt: str(r.enhanced_prompt) ?? null,
     prompt_enhancement:
       r.prompt_enhancement === "applied" ||

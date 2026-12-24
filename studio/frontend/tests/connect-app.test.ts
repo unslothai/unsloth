@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { connectAppShown, connectAppTool } from "../src/features/chat/utils/connect-app.ts";
+import { readSrc } from "./helpers/kit.ts";
+
+test("the card is read from the tool's own result, never from an error", () => {
+  const after = " Tell the user in one short sentence to check the card.";
+  assert.deepEqual(connectAppShown(`Showed the user a card to connect Linear [linear].${after}`), { name: "Linear", entryId: "linear" });
+  assert.deepEqual(connectAppShown(`Showed the user a card to connect My.App v2.${after}`), { name: "My.App v2", entryId: null });
+  assert.equal(connectAppShown("Error: X is not a built-in app."), null);
+});
+
+test("connect_app is offered with apps on, or once the user asks for one", () => {
+  assert.deepEqual(connectAppTool(true, true, []), ["connect_app"]);
+  assert.deepEqual(connectAppTool(true, false, ["Connect Linear for me", "thanks"]), ["connect_app"]);
+  assert.deepEqual(connectAppTool(true, false, ["hello"]), []);
+  assert.deepEqual(connectAppTool(false, false, ["connect Linear"]), []);
+});
+
+test("a suggested server never connects by itself", () => {
+  const box = readSrc("features/connectors/add-box.tsx");
+  assert.match(box, /if \(started\.current \|\| suggested \|\|/);
+});

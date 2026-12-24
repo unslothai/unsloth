@@ -80,6 +80,71 @@ export function ggufVariantsMatch(
   );
 }
 
+const HUB_REPO_ID_RE = /^[^/:\\\s]+\/[^/:\\\s]+$/;
+
+export function withoutNamedQuant(
+  id: string,
+  quant: string | null | undefined,
+): string {
+  if (!(quant && id.toLowerCase().endsWith(`:${quant.toLowerCase()}`))) {
+    return id;
+  }
+  const repo = id.slice(0, -quant.length - 1);
+  return HUB_REPO_ID_RE.test(repo) ? repo : id;
+}
+
+export function servedCheckpoint(
+  loaded: readonly { quant?: string | null; checkpoint?: string }[],
+  checkpoint: string,
+  variant: string | null | undefined,
+): string {
+  if (!(checkpoint && variant)) {
+    return checkpoint;
+  }
+  const copy = loaded.find(
+    (m) =>
+      m.checkpoint &&
+      m.quant &&
+      m.checkpoint !== checkpoint &&
+      ggufVariantsMatch(m.quant, variant) &&
+      modelIdsMatch(withoutNamedQuant(m.checkpoint, m.quant), checkpoint),
+  );
+  return copy?.checkpoint ?? checkpoint;
+}
+
+/** Keeps a recovering quant's qualified copy, so requests still name it and not a sibling quant. */
+export function keepRecoveringCopies<
+  T extends { id: string; quant?: string | null; checkpoint?: string },
+>(
+  before: readonly T[],
+  after: readonly T[],
+  checkpoint: string,
+  variant: string | null | undefined,
+): readonly T[] {
+  const kept = before
+    .filter(
+      (m) =>
+        m.checkpoint &&
+        m.quant &&
+        ggufVariantsMatch(m.quant, variant) &&
+        modelIdsMatch(withoutNamedQuant(m.checkpoint, m.quant), checkpoint),
+    )
+    // Qualified even if it was bare: a sibling quant loaded mid-reload would take the bare repo id.
+    .map((m) => ({ ...m, checkpoint: pinnedCheckpoint(m.checkpoint as string, m.quant) }))
+    .filter((m) => !after.some((n) => n.checkpoint === m.checkpoint));
+  return kept.length ? [...after, ...kept] : after;
+}
+
+/** For long-lived runs: a quant loaded later beside this one would take the bare repo id. */
+export function pinnedCheckpoint(
+  checkpoint: string,
+  variant: string | null | undefined,
+): string {
+  return variant && HUB_REPO_ID_RE.test(checkpoint)
+    ? `${checkpoint}:${variant}`
+    : checkpoint;
+}
+
 // Mirrors core/inference/model_ids.py _looks_like_path.
 const PUBLIC_ID_PATH_PREFIX_RE = /^(?:[/\\]|\.{1,2}[\\/]|~)/;
 const GGUF_SUFFIX_RE = /\.gguf$/i;
@@ -228,6 +293,11 @@ const NATIVE_FILE_LABEL_RE = /^[^/\\]+\.gguf$/i;
 
 export function isNativeFileLabel(modelId: string | null | undefined): boolean {
   return modelId != null && NATIVE_FILE_LABEL_RE.test(modelId);
+}
+
+/** Mirrors _loading_public_id in routes/inference.py during a reload. */
+export function loadingModelId(checkpoint: string): string {
+  return isNativeFileLabel(checkpoint) ? checkpoint : publicModelId(checkpoint);
 }
 
 // A scanned standalone .gguf has no variant. Repo ids may end in .gguf too, so require a local path.

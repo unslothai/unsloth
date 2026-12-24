@@ -7,6 +7,7 @@ import {
 	inScope,
 	LENS_CLEAR_HOSTS,
 	LENS_HOSTS,
+	GLASS_FADE_IN,
 	glassStrengthVars,
 	lensDrawn,
 	sanitizeScope,
@@ -84,7 +85,7 @@ test("the thread fades out under the see-through header of a background or macOS
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(
 		css,
-		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, transparent var\(--thread-header-offset, -1\.5rem\), #000 calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)\),/,
+		/\[data-wallpaper-ready\]\[data-wallpaper-ready\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\),\nhtml\[data-glass="macos"\] \.aui-thread-viewport:not\(\.chat-full-view-dock \*, \.character-novel-dialogue \*\) \{\n  mask-image:\n    linear-gradient\(to bottom, transparent var\(--thread-header-offset, -1\.5rem\), #000 calc\(var\(--thread-header-offset, -1\.5rem\) \+ 1\.5rem\)\),/,
 	);
 });
 
@@ -200,14 +201,14 @@ test("the pinned caption strip stops at docked Run settings, whose glass runs to
 	assert.ok(frame.includes("--studio-run-settings-fillet: min(var(--radius-md), var(--studio-chat-settings-docked-width, 0px));"), frame);
 	assert.ok(css.includes('html:is([data-glass], [data-glass-clear])[data-sidebar-glass-frame][data-chat-wallpaper-workspace-ready] aside[data-slot="chat-settings-panel"] > [data-chat-settings-content] {\n  border-left-color: transparent;'));
 	assert.ok(sheet.includes('"var(--chat-settings-top, var(--studio-custom-titlebar-height, 0px))"'));
-	assert.match(sheet, /marginTop: CHAT_SETTINGS_TOP,/);
+	assert.match(sheet, /marginTop: dockSlot \? 0 : CHAT_SETTINGS_TOP,/);
 	assert.match(sheet, /'\[data-slot="sidebar-container"\]\[data-windows-glass-frame\]'/);
 	assert.match(sheet, /frame\?\.style\.setProperty\(\n\s*CHAT_SETTINGS_DOCKED_WIDTH_VAR,\n\s*`\$\{panel\.getBoundingClientRect\(\)\.width\}px`,/);
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
 	assert.match(lens, /if \(el\.matches\(STRIP_PANEL\)\) return true;/);
 	assert.match(lens, /const source = glassSource\(host\);/);
 	assert.match(lens, /'html\[data-glass\]\[data-sidebar-glass-frame\]/);
-	assert.match(sheet, /data-chat-settings-content=""\n\s*className=\{cn\(\n\s*"h-full w-full overflow-hidden",\n\s*open && "border-l border-panel-edge"/);
+	assert.match(sheet, /data-chat-settings-content=""\n\s*className=\{cn\(\n\s*"h-full w-full overflow-hidden",\n\s*open && !dockSlot && "border-l border-panel-edge"/);
 	assert.doesNotMatch(css, /chat-settings-panel"\] > div:last-child/);
 	assert.match(sheet, /attributeFilter: \["data-sidebar-glass-frame"\]/);
 	assert.doesNotMatch(sheet, /documentElement\.style\.setProperty\(CHAT_SETTINGS_DOCKED_WIDTH_VAR/);
@@ -332,7 +333,7 @@ test("glass gives the chat header's icon buttons the model picker's glass, not a
 	assert.match(page, /data-wallpaper-chrome-controls="" data-chat-header-actions="" className="pointer-events-auto ml-auto/);
 	const titlebar = readFileSync(new URL("../src/components/tauri/window-titlebar.tsx", import.meta.url), "utf8");
 	assert.match(titlebar, /role="toolbar"\n\s*aria-label=\{t\("desktopShell\.navigation"\)\}\n\s*data-titlebar-nav=""/);
-	assert.match(page, /aria-label="New chat"\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
+	assert.match(page, /aria-label=\{t\("chatPage\.newChat"\)\}\n\s*data-chat-new-chat=""\n\s*onClick=\{handleDesktopNewChat\}/);
 });
 
 test("docked Run settings rounds its top corner only while no pinned sidebar strip meets it", () => {
@@ -353,7 +354,7 @@ test("glass tints the user's bubble and thread code blocks like the composer, wi
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const host = String.raw`html\[data-glass\] :is\(\[data-wallpaper-workspace\], \[data-chat-content-root\]\)\[data-wallpaper-ready\]\[data-wallpaper-ready\]`;
 	const rule = (target: string) => new RegExp(`${host} ${target} \\{([^}]*)\\}`).exec(css)?.[1] ?? "";
-	const bubble = rule(String.raw`\.aui-user-message-content`);
+	const bubble = rule(String.raw`\.aui-user-message-content:not\(\.character-user \*\)`);
 	const code = rule(String.raw`\.aui-thread-root \[data-streamdown="code-block"\]`);
 	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
 	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
@@ -440,8 +441,8 @@ test("menus, popovers and dialogs point every hover token at the glass hover", (
 test("glass sheen runs at 90% except on the composer and files panel", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(css, /html\[data-glass\^="liquid"\] \{\n  --glass-sheen: linear-gradient\(170deg, rgb\(255 255 255 \/ \.047\)/);
-	assert.match(css, /html\[data-glass\^="liquid"\] :is\(\.unsloth-composer-surface, \.unsloth-files-panel, \.wallpaper-preview-composer\) \{\n  --glass-sheen: linear-gradient\(170deg, rgb\(255 255 255 \/ \.053\)/);
-	assert.match(css, /html\.dark\[data-glass="liquid-3d"\] :is\(\.unsloth-composer-surface, \.unsloth-files-panel, \.wallpaper-preview-composer\) \{\n  --glass-edge:/);
+	assert.match(css, /html\[data-glass\^="liquid"\] :is\(\.unsloth-composer-surface, \.unsloth-files-panel, \.wallpaper-preview-composer, \.toast-surface, \.glass-card\) \{\n  --glass-sheen: linear-gradient\(170deg, rgb\(255 255 255 \/ \.053\)/);
+	assert.match(css, /html\.dark\[data-glass="liquid-3d"\] :is\(\.unsloth-composer-surface, \.unsloth-files-panel, \.wallpaper-preview-composer, \.toast-surface, \.glass-card\) \{\n  --glass-edge:/);
 });
 
 test("grouped glass cards get more blur and a lighter fill than single controls", () => {
@@ -512,7 +513,7 @@ test("light glass draws no grey outlines outside the composer", () => {
 	}
 	assert.match(css, /html\[data-glass\] \{\n  --glass-hover: [^;]*;\n  --glass-hover-rim: inset 0 0 0 0 transparent;/);
 	assert.match(css, /html\.dark\[data-glass\] \{\n[^}]*--glass-hover-rim: inset 0 0 0 1px rgb\(255 255 255 \/ \.06\);/);
-	assert.match(css, /html\[data-glass="liquid-3d"\] :is\(\.unsloth-composer-surface, \.unsloth-files-panel, \.wallpaper-preview-composer\) \{\n[^}]*--glass-rim: [^;]*inset 0 0 0 1px/);
+	assert.match(css, /html\[data-glass="liquid-3d"\] :is\(\.unsloth-composer-surface, \.unsloth-files-panel, \.wallpaper-preview-composer, \.toast-surface, \.glass-card\) \{\n[^}]*--glass-rim: [^;]*inset 0 0 0 1px/);
 });
 
 test("glass decoration has no blurred inset shadows or radial sheens", () => {
@@ -530,7 +531,7 @@ test("light glass pages keep the borders of boxed panels and select triggers", (
 
 test("light glass border clearing leaves focused and invalid fields their ring border", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	const cleared = [...css.matchAll(/([^{}]*)\{\n  border-color: transparent;\n\}/g)].map(([, sel]) => sel).filter((sel) => sel.includes('[data-wallpaper-route="page"]') && sel.includes(":not(.dark)"));
+	const cleared = [...css.matchAll(/(?<![^{}])([^{}]*)\{\n  border-color: transparent;\n\}/g)].map(([, sel]) => sel).filter((sel) => sel.includes('[data-wallpaper-route="page"]') && sel.includes(":not(.dark)"));
 	assert.ok(cleared.length >= 1);
 	for (const sel of cleared) assert.match(sel, /:focus-visible, \[aria-invalid="true"\]\)/, sel);
 });
@@ -593,8 +594,8 @@ test("macOS glass and a plain background image leave the resting page headers cl
 
 test("the update cards that float like toasts take the glass toast surface", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	assert.match(css, /html\[data-glass\]\[data-glass-menus\] :is\(\[data-sonner-toast\]\[data-styled="true"\], \.toast-surface\) \{[^}]*backdrop-filter: blur\(max\(var\(--glass-blur\), calc\(18px \* var\(--glass-strength, 1\)\)\)\)/);
-	assert.match(css, /html\[data-glass\^="liquid"\]\[data-glass-menus\] :is\(\[data-sonner-toast\]\[data-styled="true"\], \.toast-surface\) \{/);
+	assert.match(css, /html\[data-glass\]\[data-glass-menus\] :is\(\[data-sonner-toast\]\[data-styled="true"\], \.toast-surface, \.glass-card\) \{[^}]*backdrop-filter: blur\(var\(--glass-blur\)\) saturate\(var\(--glass-saturate\)\) !important;/);
+	assert.match(css, /html\[data-glass\^="liquid"\]\[data-glass-menus\] :is\(\[data-sonner-toast\]\[data-styled="true"\], \.toast-surface, \.glass-card\) \{/);
 	// Transparent keeps toasts opaque; the cards re-resolve the palette at full alpha like the toaster.
 	assert.match(css, /html\[data-glass-clear\] #root :is\(\[data-sonner-toaster\], \.toast-surface\) \{\n\s*--clear-alpha: 100%;/);
 	for (const file of ["components/llama-update-banner.tsx", "components/tauri/update-banner.tsx", "components/web/update-banner.tsx"]) {
@@ -644,12 +645,12 @@ test("the glass lens draws into every glass surface, not only the composer", asy
 	// A host that was only moving drops its lens when the motion flag clears.
 	assert.match(lens, /motion\.observe\(preview \? workspace : document\.body, \{ attributes: true, subtree: true, attributeFilter: \[GLASS_MOVING_ATTR\] \}\);/);
 	// The Desktop sidebar frame and layered panels draw their glass (and fill) on ::before.
-	assert.match(lens, /for \(const pseudo of \[null, "::before"\]\)/);
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	const still = readFileSync(new URL("../src/features/chat-background/static-glass.ts", import.meta.url), "utf8");
+	assert.match(still, /for \(const pseudo of \[null, "::before"\]\)/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	// The copy blurs as much as the surface it sits in, not the shared --glass-blur.
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
-	// Outside the workspace the wash stops at <body>, whose opaque fill would hide the copy.
-	assert.match(lens, /node && node !== workspace && node !== document\.body;/);
+	assert.match(lens, /node && node !== document\.body && !node\.contains\(workspace\);/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	// The lens paints at z-index -1, so each host is its own stacking context.
 	assert.match(css, /\[data-glass-lens-host\] \{\n  isolation: isolate;\n\}\n\[data-glass-lens-host="static"\] \{\n  position: relative;\n\}/);
@@ -688,52 +689,76 @@ test("glass strength scales the blur and the fill of every glass surface, with n
 	assert.match(css, /html\[data-glass="macos"\] :is\(\[data-slot="sidebar-inset"\], \[data-slot="window-titlebar"\]\) \{\n  background-color: color-mix\(in srgb, var\(--background\) min\(96%, calc\(52% \* var\(--glass-opacity, 1\)\)\), transparent\);/);
 });
 
-test("every glass surface keeps a readable blur floor at any strength, lens copy included", () => {
+test("every glass surface and the lens copy share the read floor that glass fades in to", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	assert.match(css, /html\[data-glass\] \{\n  --glass-tint: var\(--glass-tint-base\);\n  --glass-on: min\(1, var\(--glass-strength, 1\) \* 100\);\n  --glass-read-blur: calc\(12px \* var\(--glass-on\)\);\n  --glass-blur: calc\(max\(var\(--glass-read-blur\), var\(--glass-blur-base\) \* var\(--glass-strength, 1\)\) \+ var\(--glass-repaint, 0\) \* \.01px\);/);
+	assert.match(css, /html\[data-glass\] \{\n  --glass-tint: var\(--glass-tint-base\);\n  --glass-on: min\(1, var\(--glass-level, \.5\) \/ \.15\);\n  --glass-rise: max\(0, \(var\(--glass-level, \.5\) - \.15\) \/ \.85\);\n  --glass-read-blur: calc\(12px \* var\(--glass-on\)\);\n  --glass-blur: calc\(max\(var\(--glass-read-blur\) \+ var\(--glass-rise\) \* max\(0px, 2 \* var\(--glass-blur-base\) - 12px\), var\(--glass-blur-base\) \* var\(--glass-strength, 1\)\) \+ var\(--glass-repaint, 0\) \* \.01px\);/);
 	// The open chat's composer redefines --glass-blur, so it carries the floor too.
-	assert.match(css, /--glass-blur: calc\(max\(var\(--glass-read-blur\), \(var\(--glass-blur-base\) \+ 5px\) \* var\(--glass-strength, 1\)\) \+ var\(--glass-repaint, 0\) \* \.01px\);/);
+	assert.match(css, /--glass-blur: calc\(max\(var\(--glass-read-blur\) \+ var\(--glass-rise\) \* max\(0px, 2 \* \(var\(--glass-blur-base\) \+ 5px\) - 12px\), \(var\(--glass-blur-base\) \+ 5px\) \* var\(--glass-strength, 1\)\) \+ var\(--glass-repaint, 0\) \* \.01px\);/);
 	// Every other --glass-blur definition goes through the floor.
 	for (const [, value] of css.matchAll(/--glass-blur: ([^;]+);/g)) assert.match(value, /var\(--glass-read-blur\)/, value);
 	// The lens copy blurs with the same variable.
 	assert.match(css, /\.glass-lens-fill \.glass-lens-copy \{\n  filter: blur\(var\(--glass-blur, 12px\)\)/);
 });
 
-// Evaluates a glass blur() argument from index.css at a given --glass-strength (Liquid Glass base 10px, no repaint nudge).
-function glassBlurPx(expr: string, strength: number): number {
-	const on = Math.min(1, strength * 100);
-	const read = 12 * on;
-	const js = expr
-		.replaceAll("var(--glass-on)", String(on))
-		.replaceAll("var(--glass-strength, 1)", String(strength))
-		.replaceAll("var(--glass-read-blur)", `${read}px`)
-		.replaceAll("var(--glass-blur)", `max(${read}px, 10px * ${strength})`)
-		.replaceAll("var(--glass-blur-base)", "10px")
-		.replaceAll("var(--glass-repaint, 0)", "0")
-		.replaceAll("calc(", "(")
-		.replaceAll("max(", "Math.max(")
-		.replaceAll("min(", "Math.min(")
-		.replaceAll("px", "");
-	assert.match(js, /^[\d\s.+*(),Mathmxin-]+$/, `unexpected token in ${expr}`);
-	return Function(`return ${js}`)() as number;
+const glassCss = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+const glassRootVar = (name: string) =>
+	new RegExp(`html\\[data-glass\\] \\{[^}]*--${name}: ([^;]+);`).exec(glassCss)?.[1] ?? assert.fail(`no --${name}`);
+
+// Evaluates a glass blur() argument from index.css at a slider value and material base blur (no repaint nudge).
+// Unset (as material.ts leaves them at 50%), --glass-level and --glass-strength take their CSS fallbacks.
+function glassBlurPx(expr: string, slider: number, base = 10, unset = false): number {
+	const env: Record<string, number> = { "glass-blur-base": base, "glass-repaint": 0 };
+	if (!unset) Object.assign(env, { "glass-level": slider / 100, "glass-strength": glassStrengthVars(slider).blur });
+	const evaluate = (source: string) => {
+		const js = source
+			.replace(/var\(--([\w-]+)(?:, ([^()]*))?\)/g, (_, name: string, fallback?: string) =>
+				`(${env[name] ?? fallback ?? assert.fail(`unknown --${name}`)})`)
+			.replaceAll("calc(", "(")
+			.replaceAll("max(", "Math.max(")
+			.replaceAll("min(", "Math.min(")
+			.replaceAll("px", "");
+		assert.match(js, /^[\d\s.+*/(),Mathmxin-]+$/, `unexpected token in ${source}`);
+		return Function(`return ${js}`)() as number;
+	};
+	for (const name of ["glass-on", "glass-rise", "glass-read-blur", "glass-blur"]) env[name] = evaluate(glassRootVar(name));
+	return evaluate(expr);
 }
 
-test("glass strength 0% is clear on every surface, and 1% keeps the 12px read floor", () => {
+test("glass strength 0% is clear on every surface and fades in to the 12px read floor with no jump", () => {
 	assert.deepEqual(glassStrengthVars(0), { blur: 0, opacity: 0.35 });
-	assert.ok(glassStrengthVars(1).blur > 0);
 	assert.equal(glassStrengthVars(50).blur, 1);
-	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	assert.match(css, /--glass-on: min\(1, var\(--glass-strength, 1\) \* 100\);\n  --glass-read-blur: calc\(12px \* var\(--glass-on\)\);/);
-	assert.match(css, /--glass-blur: calc\(max\(var\(--glass-read-blur\), var\(--glass-blur-base\) \* var\(--glass-strength, 1\)\) \+ var\(--glass-repaint, 0\) \* \.01px\);/);
-	const blurs = [...css.matchAll(/(?<!-webkit-)backdrop-filter: blur\(((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*)\)/g)]
+	const material = readFileSync(new URL("../src/features/chat-background/material.ts", import.meta.url), "utf8");
+	// At 50% every override is removed, so CSS falls back to the values checked below.
+	assert.match(
+		material,
+		/if \(material === "solid" \|\| strength === 50\) \{\n(?:\s+root\.style\.removeProperty\("--glass-[a-z]+"\);\n)*\s+root\.style\.removeProperty\("--glass-level"\);\n\s+\} else \{\n(?:\s+root\.style\.setProperty\([^\n]+\n)*\s+root\.style\.setProperty\("--glass-level", \(strength \/ 100\)\.toFixed\(2\)\);/,
+	);
+	const blurs = [...glassCss.matchAll(/(?<!-webkit-)backdrop-filter: blur\(((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*)\)/g)]
 		.map((m) => m[1])
 		.filter((arg) => arg.includes("var(--glass-"));
 	assert.ok(blurs.length >= 10, `only ${blurs.length} glass blurs found`);
-	const at1 = glassStrengthVars(1).blur;
-	for (const arg of blurs) {
-		assert.equal(glassBlurPx(arg, 0), 0, `not clear at 0%: blur(${arg})`);
-		assert.ok(glassBlurPx(arg, at1) >= 12, `under the read floor at 1%: blur(${arg})`);
-	}
+	for (const base of [10, 48])
+		for (const arg of blurs) {
+			assert.equal(glassBlurPx(arg, 0, base), 0, `not clear at 0%: blur(${arg})`);
+			assert.ok(glassBlurPx(arg, 1, base) < 2, `jumps at 1%: blur(${arg})`);
+			assert.ok(glassBlurPx(arg, GLASS_FADE_IN, base) >= 12, `under the read floor at ${GLASS_FADE_IN}%: blur(${arg})`);
+			assert.equal(glassBlurPx(arg, 50, base, true), glassBlurPx(arg, 50, base), `50% fallbacks disagree: blur(${arg})`);
+		}
+});
+
+test("above the fade-in every material's blur rises with each step and never drops below its scaled base", () => {
+	const shared = `calc(${glassRootVar("glass-blur")})`;
+	const composer = /--glass-composer-boost: 9%;\n  --glass-blur: ([^;]+);/.exec(glassCss)?.[1] ?? assert.fail("no composer blur");
+	// Liquid's 10px base sits under the read floor; Blurred's 48px does not.
+	for (const base of [10, 26, 48])
+		for (const [expr, own] of [[shared, base], [composer, base + 5]] as const)
+			for (let slider = 1; slider <= 100; slider++) {
+				const px = glassBlurPx(expr, slider, base);
+				assert.ok(px > glassBlurPx(expr, slider - 1, base), `flat at ${slider}% (base ${base}px): ${expr}`);
+				assert.ok(px >= own * glassStrengthVars(slider).blur - 1e-9, `under the scaled base at ${slider}% (base ${base}px)`);
+			}
+	assert.equal(glassBlurPx(shared, 50, 48), 48);
+	assert.equal(glassBlurPx(shared, 100, 10), 20);
 });
 
 test("at glass strength 0% the lens stays on the composer only, as on main", () => {
@@ -752,7 +777,7 @@ test("each lens portal is keyed by its host, so a host joining the list does not
 
 test("the lens tint copies the host's fill when only its ::before carries the blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
-	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass;/);
+	assert.match(lens, /const fill = !glass \|\| painted\(own\) \? own : glass\.style;/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(css, /:not\(\[data-glass-layers\]\) \[data-slot="dialog-content"\]\[data-settings-dialog\] \{\s*-webkit-backdrop-filter: none;/);
 });
@@ -770,7 +795,7 @@ test("legacy WebKitGTK keeps the frame's lens on the caption beside the sidebar'
 	assert.match(lens, /const drop = new Set<Element \| null>\(legacy \? \[\] : inner\);/);
 	// Elsewhere the frame's lens covers the whole strip, docked Run settings included, so the panel takes none of its own.
 	assert.match(lens, /const stripLens = !legacy && found\.some\(\(h\) => h\.matches\(FRAME\)\);/);
-	assert.match(lens, /!\(stripLens && h\.matches\(STRIP_PANEL\)\)/);
+	assert.match(lens, /!\(stripLens && h\.matches\(STRIP_PANEL\) && !h\.matches\(POPOVER_PANEL\)\)/);
 	assert.match(lens, /const h = \(host\.matches\(FRAME\) \? el : host\)\.getBoundingClientRect\(\);/);
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	assert.match(css, /webkit-legacy-compositor\[data-glass\]\[data-chat-wallpaper-workspace-ready\] \[data-windows-glass-frame\] > \[data-slot="sidebar-inner"\] \{[^}]*backdrop-filter: blur/);
@@ -798,7 +823,7 @@ test("the Appearance preview composers wrap their prompt, so a lens can mount in
 test("a lens copy drops its blur while its host is moving, instead of falling back to the CSS blur", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
 	assert.match(lens, /if \(fillCopy\) fillCopy\.style\.filter = blur \|\| \(host\.hasAttribute\(GLASS_MOVING_ATTR\) \? "none" : ""\);/);
-	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, "style"\] \}\);/);
+	assert.match(lens, /motion\.observe\(host, \{ attributes: true, attributeFilter: \[GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, STATIC_GLASS_ATTR, "style"\] \}\);/);
 	assert.match(lens, /for \(let node = host\.parentElement; node && node !== document\.body; node = node\.parentElement\)\s*motion\.observe\(node, \{ attributes: true, attributeFilter: \["style"\] \}\);/);
 	assert.match(lens, /motion\.disconnect\(\);/);
 });
@@ -812,19 +837,19 @@ test("only the composer draws a lens rim; other glass hosts keep their own edge 
 
 test("docked Run settings pulls the chat header's actions into its corner, as far from its edge as from the top bar", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	// The header's right padding (gutter + .5rem) less its top padding: the side gap then equals the top one.
-	assert.match(css, /html\[data-glass\]\[data-chat-wallpaper-workspace-ready\]\[data-chat-settings-docked\] \[data-chat-header-actions\] \{\n  translate: calc\(var\(--thread-scrollbar-gutter, 10px\) \+ \.5rem \* var\(--ui-space-scale, 1\) - var\(--studio-chat-header-padding-top, 11px\)\) 0;/);
+	// The header's right padding (gutter + 2px) less its top padding: the side gap then equals the top one.
+	assert.match(css, /html\[data-glass\]\[data-chat-wallpaper-workspace-ready\]\[data-chat-settings-docked\] \[data-chat-header-actions\] \{\n  translate: calc\(var\(--thread-scrollbar-gutter, 10px\) \+ 2px \* var\(--ui-space-scale, 1\) - var\(--studio-chat-header-padding-top, 11px\)\) 0;/);
 	const page = readFileSync(new URL("../src/features/chat/chat-page.tsx", import.meta.url), "utf8");
-	assert.match(page, /right-\[calc\(var\(--thread-scrollbar-gutter,10px\)\+var\(--studio-side-panel-width,0px\)\)\] z-40 flex h-\[var\(--studio-chat-header-height,48px\)\] shrink-0 items-start bg-background pt-\[var\(--studio-chat-header-padding-top,11px\)\] pr-\[calc\(0\.5rem\*var\(--ui-space-scale,1\)\+/);
-	// Set only by the docked panel (the narrow window's sheet is not docked), never through a :has() over the thread.
+	assert.match(page, /right-\[calc\(var\(--thread-scrollbar-gutter,10px\)\+var\(--studio-side-panel-width,0px\)\)\] z-40 flex h-\[var\(--studio-chat-header-height,48px\)\] shrink-0 items-start bg-background pt-\[var\(--studio-chat-header-padding-top,11px\)\] pr-\[calc\(2px\*var\(--ui-space-scale,1\)\+/);
+	// Set only by the docked panel (neither the narrow window's sheet nor the side panel's popover is docked), never through a :has() over the thread.
 	const sheet = readFileSync(new URL("../src/features/chat/chat-settings-sheet.tsx", import.meta.url), "utf8");
-	assert.match(sheet, /const docked = open && !isCompact;\n\s*useEffect\(\(\) => \{\n\s*const el = document\.documentElement;\n\s*el\.toggleAttribute\("data-chat-settings-docked", docked\);\n\s*return \(\) => el\.removeAttribute\("data-chat-settings-docked"\);/);
+	assert.match(sheet, /const docked = open && !isCompact && !dockSlot;\n\s*useEffect\(\(\) => \{\n\s*const el = document\.documentElement;\n\s*el\.toggleAttribute\("data-chat-settings-docked", docked\);\n\s*return \(\) => el\.removeAttribute\("data-chat-settings-docked"\);/);
 	assert.doesNotMatch(css, /:has\([^)]*chat-settings-panel[^)]*\)[^{]*\[data-chat-header-actions\]/);
 });
 
 test("on legacy WebKitGTK the caption, sidebar and docked Run settings lenses scale about the strip's one origin", () => {
 	const lens = readFileSync(new URL("../src/features/chat-background/lens.tsx", import.meta.url), "utf8");
-	assert.match(lens, /const LEGACY_STRIP_HOSTS = `\$\{FRAME\}, \$\{FRAME_SIDEBAR\}, html\[data-sidebar-glass-frame\] aside\[data-slot="chat-settings-panel"\]`;/);
+	assert.match(lens, /const LEGACY_STRIP_HOSTS = `\$\{FRAME\}, \$\{FRAME_SIDEBAR\}, html\[data-sidebar-glass-frame\] aside\[data-slot="chat-settings-panel"\]:not\(\$\{POPOVER_PANEL\}\)`;/);
 	// Gated on the compositor class, so every other engine keeps each host's own centre (the frame's is the strip's already).
 	assert.match(lens, /if \(!legacyCompositor\(\) \|\| !host\.matches\(LEGACY_STRIP_HOSTS\)\) return null;/);
 	assert.match(lens, /return \{ left: r\.left, top: r\.top, width: window\.innerWidth, height: r\.height \};/);

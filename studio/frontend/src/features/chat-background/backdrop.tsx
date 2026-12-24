@@ -5,6 +5,7 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { ROOT_READY, ROOT_WORKSPACE_READY, markRoot } from "./background";
 import { useWallpaperHostFlags } from "./host-flags";
 import { GlassLenses } from "./lens";
+import { startStaticGlass } from "./static-glass";
 
 const BACKDROP_SAFE = "0.55";
 // Glass over the plain page, with no image: light mode tunes its menus for that.
@@ -25,6 +26,7 @@ export function GlassBackdrop() {
 			setAppWallpaper(null);
 		};
 	}, []);
+	useEffect(() => (appWallpaper ? startStaticGlass(appWallpaper) : undefined), [appWallpaper]);
 	useWallpaperHostFlags(host);
 	return (
 		<div

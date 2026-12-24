@@ -95,9 +95,9 @@ async def generate_video(
     seed: Annotated[
         Optional[int],
         Field(
-            ge = 0,
+            ge = -1,
             le = 2**53 - 1,
-            description = "Reuse a take's seed to repeat it; left out, Unsloth Studio picks one and returns it.",
+            description = "Reuse a take's seed to repeat it; left out or -1, Unsloth Studio picks one and returns it.",
         ),
     ] = None,
     steps: Annotated[
@@ -122,8 +122,8 @@ async def generate_video(
     ] = None,
 ) -> VideoJobRef:
     """Start a video with the video model loaded in Unsloth Studio (<<load_model: load_model(kind="video") first | the user loads one on the Video page, or name one in ``model``>>) and return its job at once.
-    Poll get_job(kind="video", id=...) until it is completed, which returns a thumbnail and the video's URL.
-    Unsloth Studio renders one video at a time: while one runs, another call is refused with HTTP 409, so wait for the first to finish.
+    Follow it with get_job(kind="video", id=..., wait_s=50) until it is completed, which returns a thumbnail and the video's URL.
+    Unsloth Studio renders one video at a time: a call made while one runs is queued and rendered after it, so start every shot at once.
     ``seconds`` is a number or a string and ``size`` is "WIDTHxHEIGHT" from studio_status video.size_presets; leave them out to use the model's defaults.
     ``model`` names a video model for Unsloth Studio to switch to when its automatic model switching is on; otherwise the loaded model runs.
     ``first_frame`` starts the video from an image and ``last_frame`` ends it on one, where the model takes it.

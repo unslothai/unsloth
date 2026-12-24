@@ -45,6 +45,12 @@ _HAS_LAZY = (
 if _HAS_LAZY:
     CASES.append(("full_lazy", "full", {"UNSLOTH_DDP_LAZY_BUCKETS": "1"}, {}))
     CASES.append(("peft_lazy", "peft", {"UNSLOTH_DDP_LAZY_BUCKETS": "1"}, {}))
+# The default: on for full finetuning with gradient accumulation >= 2 (torch >= 2.15), off otherwise.
+CASES.append(("full_ga2", "full", {}, {"gradient_accumulation_steps": 2}))
+CASES.append(
+    ("full_ga2_off", "full", {"UNSLOTH_DDP_LAZY_BUCKETS": "0"}, {"gradient_accumulation_steps": 2})
+)
+CASES.append(("peft_ga2", "peft", {}, {"gradient_accumulation_steps": 2}))
 if _bf16_hook_supported():
     CASES.append(("bf16_hook", "full", {"UNSLOTH_DDP_COMM_HOOK": "bf16"}, {}))
 _UTILS = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_utils.py"
@@ -154,6 +160,20 @@ def test_lazy_buckets_opt_in_is_bitwise(ranks):
         assert peft_on["grads"] == peft_off["grads"] and peft_on["params"] == peft_off["params"]
 
 
+def test_lazy_buckets_default_full_finetune_with_accumulation(ranks):
+    for rank in (0, 1):
+        on, off = ranks[rank]["full_ga2"], ranks[rank]["full_ga2_off"]
+        assert on["lazy"] is _HAS_LAZY  # torch < 2.15: the kwarg does not exist, nothing changes
+        assert off["lazy"] is False  # UNSLOTH_DDP_LAZY_BUCKETS=0, the kill switch
+        assert ranks[rank]["full"]["lazy"] is False  # gradient accumulation 1
+        assert ranks[rank]["peft_ga2"]["lazy"] is False  # LoRA
+        assert on["view"] is True and off["view"] is True
+        assert on["losses"] == off["losses"]
+        assert on["grads"] == off["grads"]
+        assert on["params"] == off["params"]
+        _assert_parity(on, "full")
+
+
 def test_lazy_buckets_kwarg_composes_with_other_handler_subclasses(monkeypatch):
     from accelerate.utils import DistributedDataParallelKwargs
 
@@ -175,13 +195,36 @@ def test_lazy_buckets_kwarg_composes_with_other_handler_subclasses(monkeypatch):
 
 def test_lazy_buckets_reason(monkeypatch):
     defaults = worker.load_defaults()
+    reason = defaults._ddp_lazy_buckets_reason
     monkeypatch.delenv("UNSLOTH_DDP_LAZY_BUCKETS", raising = False)
-    assert defaults._ddp_lazy_buckets_reason() == "off"
-    monkeypatch.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "1")
-    if _HAS_LAZY:
-        assert defaults._ddp_lazy_buckets_reason() is None
-    else:
-        assert "lazy_bucket_allocation" in defaults._ddp_lazy_buckets_reason()
+    monkeypatch.delenv("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", raising = False)
+    # Default: full finetuning with accumulation only, and silent on a torch without the kwarg.
+    assert reason(True, 1) == "off"
+    assert reason(False, 4) == "off"
+    assert reason(True, 4) == (None if _HAS_LAZY else "off")
+    monkeypatch.setenv("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW", "0")
+    assert reason(True, 4) == "off"
+    monkeypatch.delenv("UNSLOTH_DDP_GRADIENT_AS_BUCKET_VIEW")
+    monkeypatch.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")
+    assert reason(True, 4) == "off"
+    monkeypatch.setenv(
+        "UNSLOTH_DDP_LAZY_BUCKETS", "1"
+    )  # forced: any run, and says why when it cannot
+    for args in ((True, 1), (False, 1), (True, 4)):
+        if _HAS_LAZY:
+            assert reason(*args) is None
+        else:
+            assert "lazy_bucket_allocation" in reason(*args)
+
+
+def test_grad_accum_steps_reads_the_trainer_args():
+    import types
+
+    defaults = worker.load_defaults()
+    ns = types.SimpleNamespace
+    assert defaults._grad_accum_steps(ns(args = ns(gradient_accumulation_steps = 4)), None) == 4
+    assert defaults._grad_accum_steps(ns(args = None), ns(gradient_accumulation_steps = 3)) == 3
+    assert defaults._grad_accum_steps(ns(), ns()) == 1
 
 
 def test_trainer_init_installs_the_defaults():

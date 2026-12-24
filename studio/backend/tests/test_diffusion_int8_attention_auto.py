@@ -174,7 +174,7 @@ def test_auto_route_stays_off(card, monkeypatch, case):
         monkeypatch.setattr(
             torch.cuda,
             "get_device_properties",
-            lambda *a, **k: types.SimpleNamespace(gcnArchName = "gfx1100"),
+            lambda *a, **k: types.SimpleNamespace(gcnArchName = "gfx1030"),
         )
     elif case == "cpu":
         target = types.SimpleNamespace(device = "cpu", dtype = torch.bfloat16)
@@ -217,9 +217,55 @@ def test_rocm_listed_dit_races_the_triton_kernel(card, monkeypatch):
     assert _flags(pipe) == [(False, 0)] * 4
 
 
+_R9700_AUTO = ("Flux3Transformer2DModel", "Krea2Transformer2DModel", "ZImageTransformer2DModel")
+
+
+@pytest.mark.parametrize(
+    "dit, arch, platform, races",
+    [(dit, "gfx1201", "linux", True) for dit in _R9700_AUTO]
+    + [
+        ("WanTransformer3DModel", "gfx1201", "linux", False),
+        ("LTX2VideoTransformer3DModel", "gfx1201", "linux", False),
+    ]
+    + [
+        (dit, arch, platform, races)
+        for dit in _R9700_AUTO
+        for arch, platform, races in (
+            ("gfx1201", "win32", False),
+            ("gfx1151", "linux", dit == "Krea2Transformer2DModel"),
+            ("gfx1151", "win32", False),
+            # the RX 7900 XTX / RX 9060 XT race FLUX.3 Klein only of these three
+            ("gfx1100", "linux", dit == "Flux3Transformer2DModel"),
+            ("gfx1200", "linux", dit == "Flux3Transformer2DModel"),
+        )
+    ],
+)
+def test_rocm_shipped_table_on_r9700(card, monkeypatch, dit, arch, platform, races):
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda *a, **k: types.SimpleNamespace(gcnArchName = arch),
+    )
+    monkeypatch.setattr(D.sys, "platform", platform)
+    monkeypatch.setattr(
+        I, "implementation", lambda index, head_dim: "triton" if head_dim in (64, 128) else None
+    )
+    card.found = {"ok": True, "min_tokens": 0, "impl": "triton"}
+    pipe = _pipe(dit)
+    if races:
+        assert I.install_auto(pipe, _TARGET) == 3
+        assert _flags(pipe) == [(True, D.MIN_TOKENS)] * 3 + [(False, 0)]
+        assert card.seen and all(timed for *_, timed in card.seen)
+    else:
+        assert I.install_auto(pipe, _TARGET) == 0 and not card.seen
+        assert _flags(pipe) == [(False, 0)] * 4
+
+
 def test_apply_attention_backend_races_only_an_automatic_pick(card, monkeypatch):
-    """No request / "auto": the strided auto install runs over a native pick and its name is returned. An explicit
-    backend request, or a non-native pick, never races."""
+    """Only an automatic native pick races; explicit requests and non-native picks never do."""
     from core.inference import diffusion_attention as A
 
     monkeypatch.setattr(A, "_apply_attention_backend", lambda *a, **k: "_native_cudnn")
@@ -676,8 +722,7 @@ def test_a_native_verdict_never_moves_routes_another_used_plan_runs_on(monkeypat
 def test_thrown_away_graph_warmups_of_another_plan_do_not_pin_its_routes(
     monkeypatch, discarded, moves
 ):
-    """Graphs on: another plan's calls so far were side-stream warm-ups whose outputs a capture throws away, so a
-    torch verdict moves the routes as on main; one used call of that plan keeps them."""
+    """Graph warm-ups of another plan are thrown away, so only its used calls pin its routes."""
     import contextlib
 
     I.forget_plans()

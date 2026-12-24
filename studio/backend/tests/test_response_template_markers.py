@@ -128,6 +128,7 @@ def _train_on_responses_only():
     return train_on_responses_only
 
 
+@pytest.mark.allow_network
 @pytest.mark.parametrize(
     "template,repo",
     [(t, r) for t, repos in sorted(REPRESENTATIVES.items()) for r in repos],

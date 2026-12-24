@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
@@ -109,8 +109,9 @@ test("attachment and send gates forward projector fallback state", () => {
     "useChatRuntimeStore.setState({",
     "activeNativePathToken: null,",
   );
+  assert.match(compareLoadState, /\.\.\.loadedModelState\(resp\),/);
   assert.match(
-    compareLoadState,
+    readSrc("features/chat/lib/apply-inference-status-to-store.ts"),
     /mmprojFallbackReason:\s*resp\.mmproj_fallback_reason\s*\?\?\s*null/,
   );
 
@@ -152,7 +153,7 @@ test("a CPU-offloaded projector under a CPU fallback does not claim vision is ac
   );
   assert.equal(notice.title, "PaddleOCR loaded on CPU");
   assert.match(notice.description ?? "", /GPU acceleration is disabled/);
-  assert.match(notice.description ?? "", /Image input remains available/);
+  assert.doesNotMatch(notice.description ?? "", /vision projector/);
   assert.equal(notice.degraded, true);
 });
 
@@ -166,7 +167,7 @@ test("every CPU fallback reason says why the model is on the CPU", () => {
   const stall = loadFallbackNotice("X loaded", "vulkan_startup_stall", "cpu_offload");
   assert.equal(stall.title, "X loaded on CPU");
   assert.match(stall.description ?? "", /stopped responding during startup/);
-  assert.match(stall.description ?? "", /Image input remains available/);
+  assert.doesNotMatch(stall.description ?? "", /vision projector/);
 
   assert.equal(cpuFallbackMessage("vulkan_startup_crash"), CPU_FALLBACK_MESSAGE);
   assert.equal(cpuFallbackMessage("something"), null);
@@ -179,9 +180,9 @@ test("each fallback alone still reads exactly as it did before", () => {
   assert.equal(cpuOnly.description, CPU_FALLBACK_MESSAGE);
 
   const offload = loadFallbackNotice("X loaded", null, "cpu_offload");
-  assert.equal(offload.title, "X loaded with vision on CPU");
-  assert.equal(offload.description, mmprojFallbackMessage("cpu_offload"));
-  assert.equal(offload.title, mmprojLoadNotice("X", "cpu_offload").title);
+  assert.equal(offload.title, "X loaded");
+  assert.equal(offload.description, undefined);
+  assert.equal(offload.degraded, false);
 
   const textOnly = loadFallbackNotice(
     "X loaded",
@@ -208,13 +209,10 @@ test("a placement note is said on a success toast and gives way to any warning",
   assert.equal(informed.title, "X loaded");
   assert.equal(informed.description, note);
   assert.equal(informed.degraded, false);
-  // With a projector on the CPU the note still leads, and the load is a warning for the projector's sake.
   const withProjector = loadFallbackNotice("X loaded", null, "cpu_offload", null, note);
-  assert.equal(
-    withProjector.description,
-    `${note} ${mmprojFallbackMessage("cpu_offload")}`,
-  );
-  assert.equal(withProjector.degraded, true);
+  assert.equal(withProjector.title, "X loaded");
+  assert.equal(withProjector.description, note);
+  assert.equal(withProjector.degraded, false);
   const split = { titleSuffix: ", partly on CPU", description: "38 of 60 layers are on the GPU." };
   assert.equal(
     loadFallbackNotice("X loaded", null, null, split, note).description,

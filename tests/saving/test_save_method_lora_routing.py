@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import contextlib
+import dis
 import json
 import os
+import re
 import sys
 import types
 from pathlib import Path
@@ -32,6 +35,17 @@ def _function_source(name: str) -> str:
     raise AssertionError(f"{name} not found in unsloth/save.py")
 
 
+def _no_adapter_to_move_aside(save_directory):
+    """Stands in for save.py's _move_aside_lora_adapter (#23847), whose relative import cannot run in this
+    exec'd namespace; tests/test_merged_save_moves_adapter.py covers the real helper. No fixture leaves an
+    adapter in a merged destination, and one that does must fail here rather than pass with it unmoved."""
+    config = os.path.join(os.fspath(save_directory), "adapter_config.json")
+    assert not os.path.isfile(
+        config
+    ), f"a fixture left an adapter in the merged destination: {config}"
+    return None
+
+
 def _load(*names, **env):
     """Exec the named top-level functions against `env` and return the namespace."""
     # save.py imports this from models.mistral_format (#12144) and calls it on every merge and
@@ -45,12 +59,19 @@ def _load(*names, **env):
         # Unmerges FSDP2 streamed layers when a save raises; these fixtures never stream.
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),
         "nullcontext": contextlib.nullcontext,
+        # _cast_state_dict_16bit always keeps the fp32 decay names (A_log / dt_bias) by regex.
+        "re": re,
         # unsloth_save_model frees the training-time NF4 dequant cache first (#18285); none here.
         "_release_nf4_dequant_cache": lambda: None,
         # Full saves add bare Params4bit quant state (fused 4-bit experts); none in these fixtures.
         "PeftModel": type("PeftModel", (), {}),
         "_save_bare_params4bit_quant_state": lambda model: contextlib.nullcontext(),
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
+        # FSDP2 adapter saves leave inference mode for DTensor params (#21419); no fixture is sharded.
+        "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
+        # A merged save moves an earlier adapter out of its destination (#23847).
+        "_move_aside_lora_adapter": _no_adapter_to_move_aside,
+        "_refuse_merged_4bit_on_quantized_base": lambda model: None,
         **env,
     }
     for name in names:
@@ -204,6 +225,7 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_is_adapter_save_method",
     "_honours_safe_serialization",
     "_refuse_unsaveable_text_core",
+    "_assert_merge_has_adapter_layers",
     "_cast_state_dict_16bit",
     "_requests_float32",
     "_stamp_saved_config_float32",
@@ -211,6 +233,10 @@ _GENERIC_SAVE_REAL_HELPERS = (
     "_gemma_rope_the_zoo_export_drops",
     "_write_trained_gemma_rope",
     "_is_main_rank",
+    "_merge_base_resolver",
+    "_merge_reads_live_4bit_base",
+    # Inkling 2 merged_16bit routing; _gguf_packed_stub reports no fixture as packed.
+    "_inkling2_writer_saves",
 )
 _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
     {
@@ -222,10 +248,14 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_qwen3_5_vlm_state_dict_for_save",
         "_determine_username",
         "unsloth_save_model",
+        # Moves an earlier adapter out of a merged destination (#23847); _load stubs it.
+        "_move_aside_lora_adapter",
+        "_refuse_merged_4bit_on_quantized_base",
         # Trained MTP head hooks: no head is attached in these fixtures.
         "_refuse_mtp_variant",
         "_attached_mtp_head",
         "_internal_mtp_save",
+        "_gguf_dense_load_saveable",
         "_stitch_mtp_head",
         "_mtp_head_tensor_names",
         "_unmerge_flags_on_error",
@@ -237,6 +267,11 @@ _GENERIC_SAVE_STUBBED_HELPERS = frozenset(
         "_restamp_index_total_size",
         # Decorator factory; _load strips decorators.
         "_model_parallel_refuses_save",
+        # Separately trained lm_head: these fixtures train no vocab layers.
+        "_untied_trained_vocab",
+        "_untie_merged_checkpoint",
+        # GGUF-packed dense write: _gguf_packed_stub reports no fixture as packed.
+        "_shard_bytes",
     }
 )
 
@@ -245,12 +280,27 @@ def _not_reached(*args, **kwargs):
     raise AssertionError("the routing harness does not reach this helper")
 
 
+def _gguf_packed_stub():
+    """unsloth.models.gguf_packed, imported lazily by the save: no fixture holds GGUF-packed weights, so the
+    merge resolves its base as it always has and the dense writer is never reached."""
+    module = types.ModuleType("unsloth.models.gguf_packed")
+    module.is_gguf_packed_model = lambda model: False
+    module.write_gguf_dense_base = _not_reached
+    module.gguf_dense_base_for_merge = (
+        lambda model, save_directory, **kwargs: contextlib.nullcontext()
+    )
+    return module
+
+
 def _routing_environment(monkeypatch, model, **overrides):
     calls = {"merge": [], "adapter": [], "prewarm": [], "convert": []}
 
     zoo = types.ModuleType("unsloth_zoo.saving_utils")
     zoo.merge_and_overwrite_lora = lambda *args, **kwargs: calls["merge"].append(kwargs)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.saving_utils", zoo)
+    monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", _gguf_packed_stub())
+    # The Inkling 2 writer is reached only where a test reports an Inkling 2 config and passes its own.
+    overrides.setdefault("save_inkling2_merged_16bit", _not_reached)
 
     namespace = _load(
         *_GENERIC_SAVE_REAL_HELPERS,
@@ -267,6 +317,7 @@ def _routing_environment(monkeypatch, model, **overrides):
         _defer_to_main_process = lambda is_main_process, model = None: not is_main_process,
         get_token = lambda: "fixture-token",
         get_model_name = lambda name: name,
+        _merge_base_model_name = lambda name, load_in_4bit = True: name,
         _push_merged_to_hub_revision = lambda kwargs: calls.setdefault("revision", []).append(kwargs),
         _prewarm_base_model_hub_cache = lambda *args, **kwargs: calls["prewarm"].append(kwargs),
         _is_qwen3_5_vlm = lambda model: False,
@@ -276,13 +327,20 @@ def _routing_environment(monkeypatch, model, **overrides):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
+        _untied_trained_vocab = lambda model: None,
+        _untie_merged_checkpoint = _not_reached,
         _release_layout_for_merged_save = lambda model, directory, method: False,
         _push_lfm3_audio_release_config = lambda model, save_directory, token = None: False,
-        _left_padding_side = lambda tokenizer: contextlib.nullcontext(),
+        _left_padding_side = lambda tokenizer, model = None: contextlib.nullcontext(),
         _restamp_index_total_size = _not_reached,
         _CastShardsOnWrite = _not_reached,
+        ExitStack = contextlib.ExitStack,
+        sys = sys,
+        _shard_bytes = _not_reached,
+        _GGUF_PACKED_STATE_DICT_REFUSAL = "fixture: GGUF-packed state_dict refusal",
         lora_relative_to_original_base = lambda model: (
             calls["convert"].append(model) or contextlib.nullcontext()
         ),
@@ -393,6 +451,7 @@ def test_only_the_writing_rank_runs_the_inkling2_writer(monkeypatch, tmp_path, i
 
     save_model = _load(
         "unsloth_save_model",
+        "_inkling2_writer_saves",
         torch = types.SimpleNamespace(save = None),
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
@@ -488,6 +547,7 @@ def test_unsloth_save_model_guards_a_respelled_merged_4bit(spelling):
     """unsloth_save_model checked the guard before lowercasing, then merged into 4bit anyway."""
     save_model = _load(
         "unsloth_save_model",
+        "_inkling2_writer_saves",
         torch = types.SimpleNamespace(save = None),
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
@@ -675,7 +735,9 @@ def _adapter_save_environment(monkeypatch):
         _refuse_mtp_variant = lambda model, variant: None,
         _attached_mtp_head = lambda model: None,
         _internal_mtp_save = contextlib.nullcontext,
-        _save_mtp_head_beside_adapter = lambda model, directory: None,
+        _gguf_dense_load_saveable = contextlib.nullcontext,
+        _save_mtp_head_beside_saved_adapters = lambda model, directory, started: None,
+        time = types.SimpleNamespace(time = lambda: 0.0),
         _stitch_mtp_head = lambda model, directory: None,
         _mtp_head_tensor_names = lambda model: [],
     ), uploads
@@ -1081,6 +1143,31 @@ def test_an_unreadable_signature_forwards_the_call_unchanged():
 
     _wrapped_model_save_pretrained(_NoSignature())("out_dir", None)
     assert seen["args"] == ("out_dir", None)
+
+
+def _global_loads(code):
+    for instruction in dis.get_instructions(code):
+        if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME"):
+            yield instruction.argval
+    for const in code.co_consts:
+        if isinstance(const, types.CodeType):
+            yield from _global_loads(const)
+
+
+def test_every_global_the_generic_save_reads_is_in_the_harness(monkeypatch):
+    """A module-level import or constant added to save.py (#20022's ExitStack) is a NameError in every routing
+    test at once; the helper check above sees only calls to save.py's own functions. Name it instead."""
+    save, _ = _routing_environment(monkeypatch, None)
+    missing = sorted(
+        {
+            name
+            for name in _global_loads(save.__code__)
+            if name not in save.__globals__ and not hasattr(builtins, name)
+        }
+    )
+    assert (
+        not missing
+    ), f"unsloth_generic_save reads {missing}, which the routing harness does not define"
 
 
 def test_every_helper_the_generic_save_calls_is_loaded_or_stubbed():

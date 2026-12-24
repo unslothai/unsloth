@@ -60,8 +60,7 @@ def hidream_te4_kwargs(
             mode = normalize_te_quant(te_quant_mode)
             denied = getattr(precision, "_te_family_denied", None)
             allowed = not (callable(denied) and denied(getattr(fam, "name", None), mode))
-            # fp8 (the hosted fp8 file, else a dense load and cast) needs fp8 support; int8 takes the hosted int8
-            # ConvRot file, which Apple Silicon runs as plain tensors where fp8 does not.
+            # fp8 needs fp8 support; int8 ConvRot file runs as plain tensors on Apple Silicon.
             fp8_engages = (
                 mode in (TE_QUANT_FP8, "int8")
                 and te_quant_supported(target, TE_QUANT_FP8)
@@ -72,9 +71,12 @@ def hidream_te4_kwargs(
             fp8_engages = hosted_int8 = False
 
     if (fp8_engages or hosted_int8) and fam is not None:
+        import functools
+
         from .diffusion_te_prequant import (
             load_prequant_text_encoder,
             te_prequant_sources_for_base,
+            unless_full_size_cached,
         )
 
         source = te_prequant_sources_for_base(
@@ -97,14 +99,16 @@ def hidream_te4_kwargs(
                 logger = logger,
                 # The int8 file carries no lm_head; the pipeline reads hidden states only.
                 trim_lm_head = scheme == "int8",
-                # The Llama TE4 lives in its own standalone repo (config at the root), and the pipeline needs hidden
-                # states/attentions from its forward.
+                # Standalone TE4 repo: config at root; pipeline needs hidden states/attentions.
                 config_subfolder = "",
                 config_overrides = {
                     "output_hidden_states": True,
                     "output_attentions": True,
                 },
                 local_files_only = local_files_only,
+                on_host_memory_error = functools.partial(
+                    unless_full_size_cached, fam, "text encoder", HIDREAM_LLAMA_REPO, ""
+                ),
             )
             if encoder is not None:
                 return {"text_encoder_4": encoder, "tokenizer_4": tokenizer_4}
@@ -121,10 +125,16 @@ def hidream_te4_kwargs(
                 )
 
     logger.info("diffusion.hidream: loading Llama TE4 from %s", HIDREAM_LLAMA_REPO)
+    from .host_pinning import cuda_is_integrated, rocm_is_integrated
     from .safetensors_pread import pread_safetensors
 
     # loaded before the pipeline's own scope: a 16 GB bf16 Llama converted on Windows reads through pread too
-    with pread_safetensors(convert_to = dtype):
+    device = getattr(target, "torch_device", None)
+    with pread_safetensors(
+        convert_to = dtype,
+        integrated_cuda = device is not None and cuda_is_integrated(device),
+        integrated_rocm = device is not None and rocm_is_integrated(device),
+    ):
         text_encoder_4 = LlamaForCausalLM.from_pretrained(
             HIDREAM_LLAMA_REPO,
             output_hidden_states = True,

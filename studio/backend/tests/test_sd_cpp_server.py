@@ -343,6 +343,31 @@ def test_drain_routes_lines_to_step_listener_and_tail(patched):
     assert s._tail[-1] == "done"
 
 
+@pytest.mark.parametrize(
+    ("places", "expected"),
+    [((), None), (("MTL0", "MTL0"), True), (("disk", "MTL0"), False), (("MTL0", "cpu"), False)],
+)
+def test_the_start_plan_says_whether_the_weights_stay_on_the_device(patched, places, expected):
+    s = SdCppServer("/bin/sd-server")
+    lines = [
+        f"[I]     {name:<12} params   3497 MiB, compute reserve  2048 MiB -> compute MTL0, params {place} --- backend_fit.cpp:213"
+        for name, place in zip(("DiT", "VAE"), places)
+    ]
+    s._drain_stdout(_FakePopen(lines = ["[I] auto-fit plan:", *lines], exit_code = 0))
+    assert s.weights_on_device is expected
+
+
+@pytest.mark.parametrize(("phase", "dropped"), [("VAE decoding", True), ("denoising", False)])
+def test_the_log_says_when_a_decode_dropped_the_model(patched, phase, dropped):
+    s = SdCppServer("/bin/sd-server")
+    line = (
+        f"[I] released 2517.14 MB of idle weights from RAM before {phase} (needs 3890.12 MB: 94.57 MB weights + "
+        "3283.55 MB compute; 3011.40 MB available; SD_TE_RELEASE=0 keeps them) --- model_manager.cpp:1926"
+    )
+    s._drain_stdout(_FakePopen(lines = [line], exit_code = 0))
+    assert s.model_dropped is dropped
+
+
 def test_stop_is_idempotent_and_terminates(patched):
     popen = _FakePopen()
     patched.setattr(srv.subprocess, "Popen", lambda *a, **k: popen)

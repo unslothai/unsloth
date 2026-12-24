@@ -33,7 +33,7 @@ function availableHeight(root: HTMLElement, compare: boolean): number {
       (panes?.getBoundingClientRect().top ?? 0) + cssPx(panes, "paddingTop");
     return rootRect.bottom - (top + EDGE_GAP_PX);
   }
-  // Not the scroller's padding: --aui-scroll-stabilizer adds some for a frame.
+  // The scroller's box, not its content: the --aui-scroll-stabilizer spacer adds some for a frame.
   const scroller = scrollParent(root);
   const bottom = Math.min(
     scroller?.getBoundingClientRect().bottom ?? window.innerHeight,

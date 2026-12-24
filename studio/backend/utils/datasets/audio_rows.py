@@ -3,7 +3,42 @@
 
 """Audio dataset helpers shared by the CUDA and MLX trainers; torch-free."""
 
+import os
+import uuid
 from typing import Any
+
+
+class ArrowRows:
+    """Append-only rows written to an Arrow file a writer batch at a time, so host RAM holds one batch, not the
+    whole list. ``dataset()`` equals ``Dataset.from_list(rows)`` (same features and values), memory-mapped."""
+
+    def __init__(
+        self,
+        directory,
+        writer_batch_size: int = 8,
+    ):
+        from datasets.arrow_writer import ArrowWriter
+
+        self.path = os.path.join(str(directory), f"rows-{uuid.uuid4().hex}.arrow")
+        self._writer = ArrowWriter(path = self.path, writer_batch_size = writer_batch_size)
+        self._count = 0
+
+    def append(self, row: dict) -> None:
+        self._writer.write(row)
+        self._count += 1
+
+    def __len__(self) -> int:
+        return self._count
+
+    def close(self) -> None:
+        self._writer.close()
+
+    def dataset(self):
+        from datasets import Dataset
+
+        self._writer.finalize()
+        self._writer.close()
+        return Dataset.from_file(self.path)
 
 
 def resolve_audio_columns(dataset, custom_format_mapping: dict = None) -> dict:

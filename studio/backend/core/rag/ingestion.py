@@ -21,7 +21,7 @@ from collections.abc import Callable
 
 from core.rag import account_db as rag_db
 
-from . import captioner, chunking, config, embeddings, job_leases, parsers, pdf_ocr, store
+from . import captioner, chunking, config, embeddings, job_leases, media, parsers, pdf_ocr, store
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,10 @@ _SSE_POLL_SECONDS = 1.0
 _TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled"}
 
 _RETIRE_JOIN_SECONDS = 10.0
+
+
+class _IngestionCancelled(Exception):
+    pass
 
 
 def _sha256_file(path: str) -> str:
@@ -127,8 +131,9 @@ def _progress(conn, job_id: str, stage: str, progress: float) -> None:
         raise job_leases.JobLeaseLost("Account is retired")
     if folder_sync.is_cancel_requested(getattr(folder_sync._worker_state, "folder_id", None)):
         # Terminal, so the folder cleanup can prune the row with the document it discards.
-        _set_job(conn, job_id, status = "failed", stage = "error", error = "Linked folder was removed")
-        raise job_leases.JobLeaseLost("Linked folder was removed")
+        _set_job(conn, job_id, status = "cancelled", stage = "cancelled")
+        _emit(job_id, {"type": "error", "stage": "cancelled"})
+        raise _IngestionCancelled
     if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
         raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
     _set_job(conn, job_id, status = "running", stage = stage, progress = progress)
@@ -506,6 +511,115 @@ class _StageSlot:
             self._slots.release()
 
 
+def _finish_document(
+    conn,
+    job_id,
+    scope,
+    document_id,
+    stored_path,
+    chunks,
+    vectors,
+    regions,
+    replaces,
+    model_name = None,
+) -> None:
+    _progress(conn, job_id, "storing", 0.95)
+    if _abort_if_document_deleted(conn, job_id, document_id):
+        return
+    try:
+        store.add_chunks(conn, scope, document_id, chunks, vectors, regions, model_name = model_name)
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    # add_chunks released the lock; re-check for a delete in that gap.
+    if _abort_if_document_deleted(conn, job_id, document_id):
+        return
+    store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
+    _replace_old_document(conn, replaces, stored_path, document_id)
+
+    _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
+    _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+
+
+def media_chunks(items: list, count) -> list[chunking.Chunk]:
+    return [
+        chunking.Chunk(
+            text = item.text,
+            token_count = count(item.text),
+            page_number = None,
+            source_page_index = i,
+            chunk_index = i,
+            page_char_start = 0,
+            page_char_end = len(item.text),
+            kind = item.kind,
+        )
+        for i, item in enumerate(items)
+    ]
+
+
+def embed_media(
+    images: list[bytes],
+    model_name,
+    on_progress = None,
+):
+    vectors: list = []
+    identity = None
+    step = max(1, config.EMBED_MEDIA_BATCH)
+    for i in range(0, len(images), step):
+        out, identity = embeddings.encode_media_with_identity(
+            images[i : i + step], model_name = model_name
+        )
+        vectors.extend(out)
+        if on_progress is not None:
+            on_progress(min(i + step, len(images)), len(images))
+    return vectors, identity
+
+
+def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces) -> None:
+    row = conn.execute("SELECT filename FROM documents WHERE id=?", (document_id,)).fetchone()
+    label = (row["filename"] if row else None) or os.path.basename(stored_path)
+    endpoint = None
+    if not embeddings.media_embedding_possible(model_name):
+        endpoint = captioner.vision_endpoint()
+        if endpoint is None:
+            raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE)
+    items = media.items(stored_path, label)
+    _progress(conn, job_id, "embedding", 0.3)
+
+    def progress(done, total):
+        _progress(conn, job_id, "embedding", 0.3 + 0.6 * done / total)
+
+    if endpoint is None:
+        try:
+            vectors, identity = embed_media([item.jpeg for item in items], model_name, progress)
+        except media.MediaEmbeddingUnsupported as exc:
+            endpoint = captioner.vision_endpoint()
+            if endpoint is None:
+                if str(exc) != media.UNSUPPORTED_MESSAGE:
+                    raise
+                raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
+    if endpoint is not None:
+        described = [_described(item, endpoint) for item in items]
+        # The description is the only content indexed here: none at all fails the job so it can be retried.
+        if items and described == [item.text for item in items]:
+            raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
+        items = [
+            media.MediaItem(item.kind, text, item.jpeg) for item, text in zip(items, described)
+        ]
+        vectors, identity = _embed_all([item.text for item in items], model_name, progress)
+    chunks = media_chunks(items, embeddings.token_counter(model_name))
+    store.set_document_embedding_model(conn, document_id, identity)
+    _finish_document(
+        conn, job_id, scope, document_id, stored_path, chunks, vectors, None, replaces, model_name
+    )
+
+
+def _described(item, endpoint) -> str:
+    sentence = captioner.describe_image(item.jpeg, endpoint)
+    return f"{item.text}: {sentence}" if sentence else item.text
+
+
 def _run(
     job_id: str,
     document_id: str,
@@ -524,13 +638,44 @@ def _run(
         slot.acquire()
         conn = rag_db.get_connection()
         _progress(conn, job_id, "parsing", 0.1)
+        if media.is_media(stored_path):
+            expected.arrive()
+            _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces)
+            return
         pages = parsers.parse(stored_path)
         is_pdf = stored_path.lower().endswith(".pdf")
         scanned_pages = {p.page_number for p in pages if p.needs_ocr}
         ocred: set[int] = set()
+        caption_on = config.CAPTION_IMAGES if caption is None else caption
+        ocr_on = config.OCR_SCANNED if ocr is None else ocr
+        limit = config.OCR_MAX_PAGES if ocr_on else 0
+        if is_pdf and 0 <= limit < len(scanned_pages):
+            can_caption = caption_on and captioner.vision_endpoint() is not None
+            # pages_with_figures checks the limit after appending the first page.
+            caption_limit = max(1, config.CAPTION_MAX_PAGES) if can_caption else 0
+            if len(scanned_pages) > limit + caption_limit:
+                if ocr_on:
+                    _progress(conn, job_id, "ocr", 0.25)
+                elif can_caption:
+                    _progress(conn, job_id, "captioning", 0.4)
+                covered = set(sorted(scanned_pages)[:limit])
+                if can_caption:
+                    try:
+                        covered.update(
+                            parsers.pages_with_figures(
+                                stored_path, max_pages = caption_limit, exclude_pages = covered
+                            )
+                        )
+                    except Exception:
+                        logger.warning("figure selection failed for job %s", job_id, exc_info = True)
+                if _abort_if_document_deleted(conn, job_id, document_id):
+                    return
+                if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
+                    conn.rollback()
+                    raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
+                raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
         if is_pdf:
             pages, ocred = _ocr_scanned_pages(pages, stored_path, conn, job_id, ocr = ocr)
-        caption_on = config.CAPTION_IMAGES if caption is None else caption
         # Skip all figure work (PDF rasterization included) without a vision model.
         if caption_on and is_pdf and captioner.vision_endpoint() is not None:
             _progress(conn, job_id, "captioning", 0.4)
@@ -639,18 +784,20 @@ def _run(
                 logger.warning("pdf region location failed for job %s", job_id, exc_info = True)
                 regions = None
 
-        _progress(conn, job_id, "storing", 0.95)
-        if _abort_if_document_deleted(conn, job_id, document_id):
-            return
-        store.add_chunks(conn, scope, document_id, chunks, vectors, regions)
-        # add_chunks committed and released the lock, so re-check for a delete in that gap.
-        if _abort_if_document_deleted(conn, job_id, document_id):
-            return
-        store.set_document_status(conn, document_id, "completed", num_chunks = len(chunks))
-        _replace_old_document(conn, replaces, stored_path, document_id)
-
-        _set_job(conn, job_id, status = "completed", stage = "done", progress = 1.0)
-        _emit(job_id, {"type": "complete", "num_chunks": len(chunks)})
+        _finish_document(
+            conn,
+            job_id,
+            scope,
+            document_id,
+            stored_path,
+            chunks,
+            vectors,
+            regions,
+            replaces,
+            model_name,
+        )
+    except _IngestionCancelled:
+        logger.info("ingestion job %s cancelled by unlink", job_id)
     except job_leases.JobLeaseLost:
         logger.info("ingestion job %s stopped after its lease was reclaimed", job_id)
     except Exception as exc:  # noqa: BLE001 - report any failure to the client
@@ -701,7 +848,7 @@ def start_ingestion(
     if account_is_retired():
         raise RuntimeError("Account is retired")
     ext = os.path.splitext(stored_path)[1].lower()
-    if ext not in config.UPLOAD_EXTS:
+    if ext not in config.UPLOAD_EXTS and ext not in config.MEDIA_SOURCE_EXTS:
         raise ValueError(f"unsupported file type: {ext}")
 
     # Reclaim queues for finished jobs so the registry stays bounded.
@@ -981,7 +1128,7 @@ def delete_terminal_job(job_id: str) -> bool:
     conn = rag_db.get_connection()
     try:
         cursor = conn.execute(
-            "DELETE FROM ingestion_jobs WHERE id=? AND status IN ('completed','failed')",
+            "DELETE FROM ingestion_jobs WHERE id=? AND status IN ('completed','failed','cancelled')",
             (job_id,),
         )
         conn.commit()

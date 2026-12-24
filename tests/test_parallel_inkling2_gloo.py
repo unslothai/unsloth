@@ -3,8 +3,7 @@
 """Inkling 2 LoRA (attention Linears + routed experts through PEFT target_parameters) on a 2-rank gloo CPU world
 vs one process, fp32: DDP and native FSDP2 (fsdp2_native.shard_model, every decoder layer a unit; Inkling-2-Mini's
 looped layers run three times per forward under the FSDP2 hooks) match the reference losses and step-0 LoRA
-gradients; pipeline parallel refuses the model with a ValueError instead of training it (tensor parallel:
-tests/test_tp_inkling2_gloo.py)."""
+gradients (tensor parallel: tests/test_tp_inkling2_gloo.py; pipeline parallel: tests/test_pp_inkling2_gloo.py)."""
 
 import multiprocessing
 import os
@@ -13,6 +12,11 @@ if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    # A spawned rank runs without the conftest's CUDA spoof but inherits its UNSLOTH_DISABLE_CPU_FALLBACK=1, and
+    # the UNSLOTH_ZOO_DISABLE_GPU_INIT=1 earlier tests in the worker leave set (zoo then answers "cpu" without
+    # its CPU fallback): the Inkling 2 residual kernels import unsloth.kernels, whose device check refuses both.
+    os.environ["UNSLOTH_DISABLE_CPU_FALLBACK"] = "0"
+    os.environ.pop("UNSLOTH_ZOO_DISABLE_GPU_INIT", None)
 
 import importlib.machinery  # noqa: E402
 import importlib.util  # noqa: E402
@@ -246,6 +250,16 @@ def _case(
     return {"refused": None}
 
 
+_DEVICE_ROUTE_ENV = (
+    "CUDA_VISIBLE_DEVICES",
+    "UNSLOTH_DISABLE_CPU_FALLBACK",
+    "UNSLOTH_ALLOW_CPU",
+    "UNSLOTH_FORCE_CPU",
+    "UNSLOTH_IS_PRESENT",
+    "UNSLOTH_ZOO_DISABLE_GPU_INIT",
+)
+
+
 def _worker(rank, world, port, tmp, kwargs):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -266,7 +280,13 @@ def _worker(rank, world, port, tmp, kwargs):
     try:
         res = _case(rank, world, **kwargs)
     except Exception as exc:
-        res = {"error": f"{type(exc).__name__}: {exc}"[:600]}
+        import traceback
+
+        # The innermost frames and the device route variables, so a rank's refusal names its cause.
+        route = {k: os.environ.get(k) for k in _DEVICE_ROUTE_ENV}
+        frames = "".join(traceback.format_exc().splitlines(keepends = True)[-12:])
+        res = {"error": f"{type(exc).__name__}: {exc}"[:600] + f"\n{route}\n{frames}"}
+        print(f"rank {rank} failed:\n{res['error']}", file = sys.stderr, flush = True)
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
     dist.destroy_process_group()
 
@@ -329,16 +349,3 @@ def test_data_parallel_message_checkpoint_matches_one_process(mode, reentrant):
         scale = float(want.abs().max())
         assert scale > 0, name
         assert float((grads[name] - want).abs().max()) <= 1e-7 + 1e-4 * scale, name
-
-
-@pytest.mark.parametrize("loop", [True, False], ids = ["mini_loop", "small"])
-@pytest.mark.parametrize("mode", ["pp"])
-def test_tensor_and_pipeline_parallel_refuse(mode, loop):
-    results = _spawn(mode = mode, loop = loop)
-    assert all(r is not None and "error" not in r for r in results), results
-    refused = results[0]["refused"]
-    assert refused and refused.startswith("Unsloth:"), refused
-    if mode == "tp":
-        assert "QueryProjection" in refused
-    else:
-        assert "final_input" in refused
