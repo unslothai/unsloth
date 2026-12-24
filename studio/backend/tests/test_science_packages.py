@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import inspect
+import ntpath
 import subprocess
 import sys
 import threading
@@ -112,6 +113,67 @@ def test_a_failed_install_lets_the_code_run_and_waits_before_the_next_try(monkey
     science.add_what_code_imports("import sklearn")
     assert len(commands) == 1
     assert commands[0][-1] == "scikit-learn" and "-c" in commands[0]
+
+
+@pytest.mark.parametrize("why", ["hidden here", "no constraints file"])
+def test_an_install_that_changes_nothing_is_not_repeated(monkeypatch, why):
+    """Smart App Control was on when Studio started and is off now, or the disk is full."""
+    from core.inference import diffusion_nvfp4_install
+
+    monkeypatch.setattr(
+        science, "sys", types.SimpleNamespace(platform = "win32", executable = sys.executable)
+    )
+    monkeypatch.setattr(science, "_thread", None)
+    monkeypatch.setattr(science, "_failed", {})
+    monkeypatch.setattr(science, "smart_app_control_is_on", lambda: False)
+    monkeypatch.setitem(science._PACKAGES, "not_a_package", "not-a-package")
+    monkeypatch.setitem(sys.modules, "not_a_package", None)
+    tries = []
+
+    def write(pins):
+        tries.append(pins)
+        if why == "no constraints file":
+            raise OSError(28, "No space left on device")
+        return "none.txt"
+
+    monkeypatch.setattr(diffusion_nvfp4_install, "_write_constraints", write)
+    monkeypatch.setattr(
+        science.subprocess, "run", lambda c, **k: subprocess.CompletedProcess(c, 0, "Audited 1")
+    )
+    cancel = threading.Event()
+    timer = threading.Timer(20, cancel.set)
+    timer.start()
+    science.add_what_code_imports("import not_a_package", cancel_event = cancel)
+    timer.cancel()
+    assert not cancel.is_set() and len(tries) == 1
+
+
+def test_a_package_this_process_hides_counts_as_installed(monkeypatch):
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    assert science._installed("numpy")
+    assert not science._installed("not_a_package")
+
+
+def test_studio_opens_only_scripts_of_the_chats_folder(windows, monkeypatch):
+    opened = []
+    monkeypatch.setattr(science, "os", types.SimpleNamespace(path = ntpath))
+    monkeypatch.setattr(
+        science, "open", lambda path, **k: opened.append(path) or 1 / 0, raising = False
+    )
+    folder = r"C:\Sandbox\chat"
+    for command in (
+        r"python \\server\share\x.py",
+        "python //server/share/x.py",
+        r"python \\?\UNC\server\share\x.py",
+        r"python C:\Users\me\x.py",
+        r"python ..\chat2\x.py",
+    ):
+        science.add_what_code_imports(command, folder)
+    assert opened == []
+    for command in ("python sub/fit.py", r"python c:\sandbox\CHAT\sub\fit.py"):
+        with pytest.raises(ZeroDivisionError):
+            science.add_what_code_imports(command, folder)
+    assert [path.lower() for path in opened] == [r"c:\sandbox\chat\sub\fit.py"] * 2
 
 
 def test_both_tools_ask_first():

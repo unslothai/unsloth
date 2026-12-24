@@ -3,14 +3,14 @@
 
 """Windows Studio is installed without SciPy, scikit-learn, Numba and librosa (requirements/extras.txt). Code a model
 writes in a chat often uses them, and so does the code some Hub models bring, so the first such code adds them to
-Studio's own environment. With Smart App Control
-on they stay out, also when an older install still has them: it refuses their files, with a notification for each."""
+Studio's own environment. With Smart App Control on they stay out, also when an older install still has them: it
+refuses their files, with a notification for each."""
 
 from __future__ import annotations
 
 import ast
 import importlib
-import importlib.util
+import importlib.machinery
 import os
 import posixpath
 import re
@@ -55,24 +55,25 @@ def _imported(code: str) -> set[str]:
 
 
 def _installed(name: str) -> bool:
-    try:
-        return importlib.util.find_spec(name) is not None
-    except ValueError:  # installed, and refused by Windows in this process
-        return True
+    """On disk. Not importlib.util.find_spec: with Smart App Control on at the start, this process hides the package."""
+    return importlib.machinery.PathFinder.find_spec(name) is not None
 
 
 def _install(names: list[str]) -> None:
-    from .cosmos_guardrail_install import _uv
-    from .diffusion_nvfp4_install import (
-        _child_env,
-        _installer_prefix,
-        _write_constraints,
-        installed_distributions,
-    )
-
-    # Every package already here keeps its version: this only adds.
-    constraints = _write_constraints(installed_distributions())
+    constraints = None
     try:
+        from utils.log_redaction import redact_log_text
+        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+        from .cosmos_guardrail_install import _uv
+        from .diffusion_nvfp4_install import (
+            _child_env,
+            _installer_prefix,
+            _write_constraints,
+            installed_distributions,
+        )
+
+        # Every package already here keeps its version: this only adds.
+        constraints = _write_constraints(installed_distributions())
         uv = _uv()
         command = [
             *_installer_prefix(uv),
@@ -84,8 +85,6 @@ def _install(names: list[str]) -> None:
             constraints,
             *(_PACKAGES[name] for name in names),
         ]
-        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
-
         done = subprocess.run(
             command,
             stdout = subprocess.PIPE,
@@ -98,22 +97,23 @@ def _install(names: list[str]) -> None:
             env = _child_env(),
             **windows_hidden_subprocess_kwargs(),
         )
-        if done.returncode == 0:
-            logger.info("science_packages: installed %s", ", ".join(names))
-            return
-        from utils.log_redaction import redact_log_text
-
         problem = redact_log_text(done.stdout or "")[-600:]
     except Exception as exc:  # noqa: BLE001 -- the code then says itself what is missing
         problem = f"{type(exc).__name__}: {exc}"
     finally:
         importlib.invalidate_caches()
-        try:
-            os.unlink(constraints)
-        except OSError:
-            pass
-    _failed.update(dict.fromkeys(names, time.monotonic()))
-    logger.warning("science_packages: could not install %s: %s", ", ".join(names), problem)
+        if constraints is not None:
+            try:
+                os.unlink(constraints)
+            except OSError:
+                pass
+    # What is on disk decides, not the exit code: _add asks again until a name is there or has failed.
+    absent = [name for name in names if not _installed(name)]
+    if absent:
+        _failed.update(dict.fromkeys(absent, time.monotonic()))
+        logger.warning("science_packages: could not install %s: %s", ", ".join(absent), problem)
+    else:
+        logger.info("science_packages: installed %s", ", ".join(names))
 
 
 def _missing(names: set[str]) -> list[str]:
@@ -123,6 +123,14 @@ def _missing(names: set[str]) -> list[str]:
         for name in names
         if now - _failed.get(name, -_RETRY_AFTER_S) >= _RETRY_AFTER_S and not _installed(name)
     )
+
+
+def _scripts(command: str, workdir: str) -> list[str]:
+    """Only those in the chat's folder: Studio itself opens them, and Windows signs in to the server that a path like
+    ``\\\\server\\share\\x.py`` names."""
+    folder = os.path.join(os.path.normpath(workdir), "")
+    paths = (os.path.normpath(os.path.join(folder, name)) for name in _SCRIPT.findall(command))
+    return [path for path in paths if os.path.normcase(path).startswith(os.path.normcase(folder))]
 
 
 def add_what_code_imports(
@@ -135,9 +143,9 @@ def add_what_code_imports(
     if sys.platform != "win32":
         return None
     names = _imported(code)
-    for script in _SCRIPT.findall(code) if workdir else ():
+    for script in _scripts(code, workdir) if workdir else ():
         try:
-            with open(os.path.join(workdir, script), encoding = "utf-8", errors = "replace") as file:
+            with open(script, encoding = "utf-8", errors = "replace") as file:
                 names |= _imported(file.read(1_000_000))
         except (OSError, ValueError):
             pass
