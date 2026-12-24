@@ -784,7 +784,10 @@ def test_tensor_parallel_ranks_each_hold_whole_grpo_groups(
         reward_specs = [{"name": "len", "rule": {"type": "length", "max_chars": 9}}],
     )
     args = kw["args"]
-    assert (args.per_device_train_batch_size, args.per_device_eval_batch_size) == (train, evaluation)
+    assert (args.per_device_train_batch_size, args.per_device_eval_batch_size) == (
+        train,
+        evaluation,
+    )
 
 
 def test_resume_refuses_a_changed_reward_set():
