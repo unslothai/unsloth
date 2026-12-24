@@ -11,6 +11,7 @@ import errno
 import functools
 import hashlib
 import itertools
+import json
 import os
 import threading
 import time
@@ -147,6 +148,21 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
             ).start()
         else:
             _copy_late_files(thread_id, chat, replied = False)
+
+
+def note_generated(session_id: Optional[str], result: str) -> None:
+    """The file history does not see the picture and video tools, so a project would not know whose file it is."""
+    from core.inference import file_history, tools
+
+    turn, (_, _, files) = file_history.current_turn(), result.partition("\n__FILES__:")
+    if not (turn and files and session_id and session_id.startswith(tools._PROJECT_SESSION_PREFIX)):
+        return
+    folder = tools.get_sandbox_workdir(session_id)
+    rows = [
+        (session_id, rel, tools._file_digest(os.path.join(folder, rel)) or "", _another(rel))
+        for rel in (made["name"] for made in json.loads(files.partition("\n")[0]))
+    ]
+    _history("note_moved", turn[0], rows, session_id, _history("latest") or 0)
 
 
 def _busy(thread_id: str) -> bool:

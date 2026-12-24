@@ -864,6 +864,43 @@ def test_a_shared_attachment_edited_after_the_move_does_not_replace_the_copy(app
     assert "rent,950" in (app.folder("c1") / path).read_text()
 
 
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("tool", ["generate_image", "generate_video"])
+def test_a_generated_picture_or_video_comes_along(app, monkeypatch, tool, late):
+    from core.inference import generate_image_tool, generate_video_tool
+    from state import active_generations
+
+    def generate(arguments, *, workdir, **_kwargs):
+        Path(workdir, "made.bin").write_bytes(b"pixels")
+        return 'Saved.\n__FILES__:[{"name": "made.bin", "size": 6}]\n__IMAGES__:["made.bin"]'
+
+    monkeypatch.setattr(moved_chats, "_POLL_S", 0.01)
+    module = generate_image_tool if tool == "generate_image" else generate_video_tool
+    monkeypatch.setattr(module, f"run_{tool}", generate)
+    app.project("p1")
+    for chat in ("c1", "c2"):
+        app.chat(chat, "p1")
+
+    def run():
+        file_history.set_turn("c1", "t")
+        tools.execute_tool(tool, {}, session_id = "project-p1", thread_id = "c1")
+
+    if late:
+        with active_generations.ActiveGeneration(threading.Event(), thread_id = "c1"):
+            app.move("c1", None)
+            run()
+        wait_for_late_copies()
+    else:
+        run()
+        app.edit("c2", "b.md", "theirs\n")
+        app.move("c2", None)
+        assert not (app.folder("c2") / "made.bin").exists()
+        app.move("c1", None)
+    assert (app.folder("c1") / "made.bin").read_bytes() == b"pixels"
+    assert not app.move("c1", "p1").get("movedFiles")
+    assert [p.name for p in app.folder("project-p1").glob("*.bin")] == ["made.bin"]
+
+
 class Model:
     """What two chats should find after any order of moves, edits, copies and deletions of the same names."""
 
