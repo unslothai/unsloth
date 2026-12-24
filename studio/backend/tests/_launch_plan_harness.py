@@ -2126,6 +2126,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 "LLAMA_QSA_COMPACT_ALLFIT",
                 "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
                 "GGML_CUDA_MOE_REDUCE_INPLACE",
+                *prof.get("bigub_extra", ()),
             }
         )
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _bigub_names or _bigub_reads(
