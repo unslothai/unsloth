@@ -327,6 +327,7 @@ export {
   SystemPromptEditorDialog,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
+export { getPromptVariablesError } from "./utils/prompt-variables";
 export {
   COMPACTION_NOTICE_LABEL,
   COMPACTION_NOTICE_TEXT,
@@ -770,7 +771,11 @@ export {
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
   followUpSubmitIntent,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
   parkedSendSteer,
   steeringInsertionIndex,
   type ComposerSendShortcut,

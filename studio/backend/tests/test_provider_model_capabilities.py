@@ -105,7 +105,38 @@ def test_mandatory_only_reasoning_and_missing_fields():
     assert openrouter_model_capabilities({"name": "no id"}) is None
 
 
-def test_only_openrouter_is_mapped():
+def test_custom_reads_only_valid_published_reasoning():
+    def read(reasoning):
+        model = {**_RAW_GPT, "id": "m", "reasoning": reasoning}
+        entries = provider_model_capabilities("custom", [{"id": "plain"}, model])
+        assert all(entry.keys() == {"id", "reasoning"} for entry in entries)
+        return [tuple(entry["reasoning"].values()) for entry in entries]
+
+    splash = {"thinks": True, "efforts": ["xhigh", "low", "medium", "high"], "default": "xhigh"}
+    ladder = ["low", "medium", "high", "xhigh"]
+    assert read(splash) == [(ladder, False, "xhigh")]
+    assert read({**splash, "thinks": False, "default": "none"}) == [(ladder, False, "none")]
+    off = {"supported_efforts": ["none", "low", "high"], "default_effort": "none"}
+    assert read(off) == [(["low", "high"], False, "none")], "Off can be the default"
+    assert read({**off, "mandatory": True}) == [(["low", "high"], True, None)]
+    openrouter = {"supported_efforts": ["none", "max"], "mandatory": True, "default_effort": "max"}
+    assert read(openrouter) == [(["max"], True, "max")]
+    assert read({"efforts": ["low", "turbo", 3], "default": ["low"], "mandatory": "yes"}) == [
+        (["low"], False, None)
+    ]
+    for unusable in (
+        None,
+        "high",
+        ["high"],
+        {"thinks": None, "efforts": []},
+        {"efforts": "high"},
+        {"efforts": ["none", "turbo"]},
+        {"supported_efforts": None, "mandatory": True},
+    ):
+        assert read(unusable) == [], unusable
+
+
+def test_mapping_is_per_provider_type():
     assert provider_model_capabilities("openai", [_RAW_GPT]) == []
     assert [
         m["id"] for m in provider_model_capabilities("openrouter", [_RAW_GPT, "junk", _RAW_R1])
@@ -144,10 +175,10 @@ def capability_route(monkeypatch):
         providers_route, "resolve_provider_api_key_or_400", lambda *a, **k: "sk-test"
     )
 
-    def call(provider_type: str):
+    def call(provider_type: str, base_url: str | None = None):
         return asyncio.run(
             providers_route.list_provider_model_capabilities(
-                ProviderModelsRequest(provider_type = provider_type),
+                ProviderModelsRequest(provider_type = provider_type, base_url = base_url),
                 _current_subject = "tester",
                 via_api_key = False,
             )
@@ -164,6 +195,14 @@ def test_route_maps_and_caches_the_openrouter_catalog(capability_route):
     _FakeClient.fail = True
     assert capability_route("openrouter") == first
     assert _FakeClient.calls == 1
+
+
+def test_route_reads_a_custom_listing_again_each_time(capability_route):
+    url = "https://gateway.example/v1"
+    assert [m["id"] for m in capability_route("custom", url)] == ["openai/gpt-5.5"]
+    _FakeClient.raw = [{"id": "m", "reasoning": {"efforts": ["low"]}}]
+    [entry] = capability_route("custom", url)
+    assert (entry["id"], entry["reasoning"]["supported_efforts"]) == ("m", ["low"])
 
 
 def test_route_answers_empty_for_providers_without_a_capability_catalog(capability_route):

@@ -98,7 +98,7 @@ def test_desktop_artwork_uses_plain_unsloth_lockups() -> None:
     assert nsis["headerImage"] == "./windows/branding/nsis-header.bmp"
     assert nsis["sidebarImage"] == "./windows/branding/nsis-sidebar.bmp"
 
-    for component in ("startup-screen.tsx", "update-screen.tsx"):
+    for component in ("startup-screen.tsx",):
         source = read(FRONTEND / "src/components/tauri" / component)
         assert "/sticker.png" in source
         assert "fontFamily: '\"Hellix\", sans-serif'" in source

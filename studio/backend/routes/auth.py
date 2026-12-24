@@ -921,6 +921,15 @@ def _key_account_scope() -> "str | None":
     return current_account().account_id
 
 
+def _reserved_purpose(name: str) -> Optional[str]:
+    """For a key minted with the local desktop token (CLI, desktop app). The name alone gets none."""
+    from utils.claude_desktop import KEY_NAME
+    return {
+        storage.UNSLOTH_START_API_KEY_NAME: storage.UNSLOTH_START_API_KEY_PURPOSE,
+        KEY_NAME: storage.CLAUDE_DESKTOP_API_KEY_PURPOSE,
+    }.get(name)
+
+
 @router.post("/api-keys", response_model = CreateApiKeyResponse)
 async def create_api_key(
     payload: CreateApiKeyRequest,
@@ -956,9 +965,7 @@ async def create_api_key(
             expires_at = expires_at,
             expect_gen = generation,
             account_id = _key_account_scope(),
-            purpose = storage.UNSLOTH_START_API_KEY_PURPOSE
-            if payload.name == storage.UNSLOTH_START_API_KEY_NAME
-            else None,
+            purpose = _reserved_purpose(payload.name) if is_desktop else None,
             access = payload.access,
         )
     except storage.CredentialRotated:
