@@ -1174,11 +1174,20 @@ def _memory_reserved() -> list[int]:
     return _memory_stat("memory_reserved")
 
 
+def _idle_cache_bytes() -> int:
+    """The most this process's allocator keeps unused on one device."""
+    torch = sys.modules.get("torch")
+    mps = getattr(getattr(torch, "backends", None), "mps", None)
+    if mps is not None and mps.is_available():
+        return int(torch.mps.driver_allocated_memory()) - int(torch.mps.current_allocated_memory())
+    pairs = zip(_memory_reserved(), _memory_stat("memory_allocated"))
+    return max((reserved - used for reserved, used in pairs), default = 0)
+
+
 def _release_cached_vram() -> None:
     """The other process is about to run a model and cannot reuse this allocator's cache."""
     try:
-        pairs = zip(_memory_reserved(), _memory_stat("memory_allocated"))
-        if any(reserved - used >= _IDLE_CACHE_BYTES for reserved, used in pairs):
+        if _idle_cache_bytes() >= _IDLE_CACHE_BYTES:
             from utils.hardware import clear_gpu_cache
             clear_gpu_cache()
     except Exception as exc:  # noqa: BLE001 - the run may still fit

@@ -612,6 +612,21 @@ def test_the_servers_unused_vram_is_released_first(backend, monkeypatch, reserve
     assert len(flushed) == flushes
 
 
+@pytest.mark.parametrize("driver, flushes", [(3 << 30, 1), ((1 << 30) + (64 << 20), 0)])
+def test_unused_metal_memory_is_released_too(monkeypatch, driver, flushes):
+    torch = pytest.importorskip("torch")
+    import utils.hardware
+    from core.inference import diffusion_worker
+
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: driver)
+    monkeypatch.setattr(torch.mps, "current_allocated_memory", lambda: 1 << 30)
+    flushed = []
+    monkeypatch.setattr(utils.hardware, "clear_gpu_cache", lambda: flushed.append(True))
+    diffusion_worker._release_cached_vram()
+    assert len(flushed) == flushes
+
+
 def test_images_finished_before_a_stop_are_saved_by_the_server(backend):
     from core.inference import finished_images
 
