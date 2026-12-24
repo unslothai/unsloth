@@ -30426,13 +30426,20 @@ class LlamaCppBackend:
         if _VULKAN_DISABLE_COOPMAT2_ENV in env or _moe_switch(_VULKAN_COOPMAT2_SWITCH_ENV) == "on":
             return False
         names = {d.get("index"): str(d.get("name") or "") for d in devices if not d.get("is_igpu")}
-        cards = [g for g in gpus if _NVIDIA_GPU_NAME_RE.search(names.get(g[0], ""))]
+        argv = [str(a) for a in cmd]
+        free = {g[0]: g[1] for g in gpus if g[0] in names}
+        main = _extra_args_main_device(argv)
+        main = env.get("LLAMA_ARG_DEVICE") if main is None else main
+        picked = [d.strip().lower() for d in (main or "").split(",") if d.strip()]
+        # In the child's device order, which is what --tensor-split counts in.
+        order = {f"vulkan{i}": i for i in free}
+        used = [order[d] for d in picked if d in order] if picked else list(free)
+        cards = {i for i in used if _NVIDIA_GPU_NAME_RE.search(names[i])}
         if not cards:
             return False
-        argv = [str(a) for a in cmd]
         # Priced with room to spare, so that nothing is counted as spilled to the CPU.
         priced = self._windows_launch_commit_bytes(
-            argv, [(g[0], 1 << 30) for g in cards], env, price_gpu = True
+            argv, [(i, 1 << 30) for i in used], env, price_gpu = True
         )
         if not priced:
             return True  # an unread price: slower prompts, never a hang
@@ -30443,14 +30450,23 @@ class LlamaCppBackend:
         sidecars = [_extra_args_mtp_draft_path(argv, env = env)]
         if _extra_args_mmproj_offload_value(argv) is not False:
             sidecars.append(_last_flag_value(argv, frozenset({"--mmproj", "-mm"})))
-        need += sum(self._gguf_read_bytes(path, lenient = True) or 0 for path in sidecars if path)
-        left = sum(g[1] for g in cards) - need // (1024 * 1024)
-        driver = (
+        extra = sum(self._gguf_read_bytes(path, lenient = True) or 0 for path in sidecars if path)
+        split = _extra_args_tensor_split(argv, env) or []
+        weights = [*split, *[0.0] * len(used)][: len(used)]
+        if not sum(weights):
+            weights = [max(1, free[i]) for i in used]  # llama.cpp's default: by free memory
+        whole = _extra_args_split_mode(argv, env) == "none"
+        reserve = _VULKAN_NVIDIA_SPARE_MIB + (
             _VULKAN_NVIDIA_DRIVER_INKLING2_MIB
             if getattr(self, "_architecture", None) in _INKLING2_ARCHS
             else _VULKAN_NVIDIA_DRIVER_MIB
         )
-        return left < (driver + _VULKAN_NVIDIA_SPARE_MIB) * len(cards)
+        # The model on one card, or the sidecars, could be on any card: each one is priced with them.
+        return any(
+            free[i] - (need * (1 if whole else w / sum(weights)) + extra) / 1024**2 < reserve
+            for i, w in zip(used, weights)
+            if i in cards and (whole or w)
+        )
 
     def _windows_host_commit_refusal(
         self,

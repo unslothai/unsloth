@@ -123,3 +123,29 @@ def test_the_projector_counts_only_on_the_card(tmp_path, monkeypatch, flags, ful
     rows = [{"index": 0, "name": NVIDIA, "is_igpu": False}]
 
     assert backend._vulkan_nvidia_card_is_full(cmd, {}, [(0, 31 * 1024)], rows) is full
+
+
+@pytest.mark.parametrize(
+    "free_gib, used_gib, flags, full",
+    [
+        ((31, 31), 36, [], False),
+        ((31, 31), 36, ["--tensor-split", "3,1"], True),
+        ((31, 31), 36, ["--split-mode", "none"], True),
+        ((24, 8), 20, [], True),
+        ((31, 12), 28, ["--tensor-split", "3,1"], False),
+        ((31, 12), 28, ["--device", "Vulkan1,Vulkan0", "--tensor-split", "3,1"], True),
+        ((31, 4), 20, ["--tensor-split", "1,0"], False),
+        ((31, 4), 20, ["--device", "Vulkan0"], False),
+    ],
+)
+def test_each_card_needs_its_own_room(tmp_path, monkeypatch, free_gib, used_gib, flags, full):
+    memory = [(i, gib * 1024) for i, gib in enumerate(free_gib)]
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = [(*m, 32 * 1024) for m in memory])
+    monkeypatch.setattr(
+        LlamaCppBackend, "_windows_launch_commit_bytes", lambda *_a, **_kw: (0, used_gib * GIB)
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_gguf_tensor_scan", lambda *_a: None)
+    cmd = ["llama-server", "-m", str(gguf), *flags]
+    rows = [{"index": i, "name": NVIDIA, "is_igpu": False} for i in range(len(free_gib))]
+
+    assert backend._vulkan_nvidia_card_is_full(cmd, {}, memory, rows) is full
