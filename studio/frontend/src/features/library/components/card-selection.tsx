@@ -12,7 +12,6 @@ import {
 
 export interface CardSelection {
   selection: ReadonlySet<string>;
-  /** `range` (a shift click) takes every entry between the last click and this one. */
   toggle: (key: string, range?: boolean) => void;
 }
 
@@ -33,7 +32,7 @@ function createCardSelection(current: CardSelection) {
 
 const CardSelectionContext = createContext<ReturnType<typeof createCardSelection> | null>(null);
 
-/** Each card listens for its own state, so a click in a long list redraws that card and not every one. */
+/** Each card listens for its own state, so a click redraws that card and not every one. */
 export function CardSelectionProvider({ value, children }: { value: CardSelection; children?: ReactNode }) {
   const [store] = useState(() => createCardSelection(value));
   useLayoutEffect(() => store.write(value), [store, value]);
@@ -42,7 +41,6 @@ export function CardSelectionProvider({ value, children }: { value: CardSelectio
 
 const subscribeNever = () => () => undefined;
 
-/** null outside a CardSelectionProvider. */
 export function useCardSelection(
   key: string,
 ): { selected: boolean; selecting: boolean; toggle: (range?: boolean) => void } | null {

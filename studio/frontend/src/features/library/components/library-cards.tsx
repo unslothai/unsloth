@@ -216,7 +216,6 @@ interface ItemCardProps {
   square?: boolean;
 }
 
-/** `order` is the card's place in a long list: the later ones are built later. */
 export function ItemCard({ order = 0, ...card }: ItemCardProps & { order?: number }) {
   const placeholder = useRef<HTMLDivElement>(null);
   if (useBuilt(placeholder, order) === "built") return <BuiltItemCard {...card} day={currentDay()} />;

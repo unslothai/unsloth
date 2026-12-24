@@ -114,7 +114,6 @@ test("cards near the window are built at once, the others in order, a few in eac
   const scroller = list();
   const card = (): Card => ({ parentElement: { parentElement: scroller }, getBoundingClientRect: at(5000) });
   const cards = Array.from({ length: 80 }, card);
-  // Columns are filled one after the other, so cards do not arrive in the order they are shown.
   const order = (index: number) => (index % 2 === 0 ? index / 2 : 40 + (index - 1) / 2);
   const leave = cards.map((each, index) => buildLater(each, order(index), () => built.push(order(index))));
   assert.equal(observers.length, 1);
@@ -197,7 +196,6 @@ test("callers that ask for the chat list at the same moment share one answer, la
   assert.equal(asked.length, 3);
 });
 
-/** Runs a component's hooks in plain objects: enough for providers, which only hold and hand on a value. */
 function providerReact(context: { value: unknown }) {
   const slots: { value: unknown; deps?: unknown[] }[] = [];
   let at = 0;

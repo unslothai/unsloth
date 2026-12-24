@@ -26,7 +26,7 @@ function startOfDay(date: Date): number {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }
 
-/** Changes when a card's date may read differently: "9:17 AM" becomes "Yesterday" at midnight, and 10:17 elsewhere. */
+/** Changes when a card's date may read differently: at midnight or in another time zone. */
 export function currentDay(): string {
   return `${displayDay(Date.now()).toDateString()} ${new Date().getTimezoneOffset()}`;
 }

@@ -1,26 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Hundreds of cards or rows built in one go froze the page for over a second. The first ones and those near the
-// window are built at once, the rest in idle time a few at a time, so the page ends up the same. Rows that cost more
-// only get their text in idle time and are built once near.
-
 import { type RefObject, startTransition, useLayoutEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { scheduleQuietIdleTask } from "./schedule-idle-task";
 
-/** Cards that fill a large window. */
 const FIRST = 60;
 const PER_TURN = { built: 36, text: 120 };
 const NEAR = "800px 0px";
 
-/** What an entry shows: an empty box, its text alone, or everything. */
 export type Stage = "empty" | "text" | "built";
 type Turn = "text" | "built";
 interface Waiting {
   order: number;
   show: (stage: Turn) => void;
-  /** What its idle turn shows; null once it had that. */
   turn: Turn | null;
   near?: IntersectionObserver;
 }
@@ -98,8 +91,6 @@ function planTurn(): void {
   });
 }
 
-/** Shows an element on screen as built at once, else once it is near the window; when its idle turn comes it shows
- *  `turn`. The returned function gives the place up. */
 export function buildLater(
   element: Element,
   order: number,
@@ -117,21 +108,19 @@ export function buildLater(
   return () => leave(element);
 }
 
-/** Builds the last ones in `list` now, for a key that jumps to its end. */
 export function buildEnd(list: Element): void {
   const inList = [...waiting].filter(([element]) => list.contains(element)).sort(inOrder);
   buildNow(inList.slice(-FIRST).map(([element]) => element));
 }
 
-/** Builds the ones beside `element` now, for a key that steps to them faster than they come near. */
+/** For an arrow key that steps to rows faster than they come near. */
 export function buildBeside(element: Element | null): void {
   const beside = [element?.previousElementSibling, element?.nextElementSibling];
   buildNow(beside.filter((each) => each != null && waiting.has(each)) as Element[]);
 }
 
-/** What the entry at `order` in its list shows: everything at once for the `first` ones, once near for the rest, and
- *  `turn` in idle time, for find in page, Tab and screen readers. It never goes back; until it is built the caller
- *  renders `placeholder`, a box of the same size. */
+/** `first` entries are built at once, the rest once near; `turn` comes in idle time, for find in page and screen
+ *  readers. Until built the caller renders `placeholder`, a box of the same size. */
 export function useBuilt(
   placeholder: RefObject<Element | null>,
   order: number,
@@ -141,7 +130,7 @@ export function useBuilt(
   // A search can bring a waiting entry to the top.
   if (stage !== "built" && order < first) setStage("built");
   useLayoutEffect(() => {
-    // Before the paint: an upload or a delete moves every card behind it to another column, where it starts anew.
+    // Before the paint: an upload or delete moves cards to another column, where they start anew.
     if (stage !== "built" && placeholder.current) {
       return buildLater(placeholder.current, order, setStage, stage === "empty" ? turn : null);
     }

@@ -108,7 +108,6 @@ import {
   tabStepForKey,
 } from "../utils/chat-search-tabs";
 
-// More than the list shows at once; the rest are built when scrolled near.
 const LATER_ROWS = { first: 24, turn: "text" } as const;
 
 type WhenKey = "today" | "pastWeek" | "pastMonth" | "older";
@@ -833,13 +832,11 @@ interface RowCalls {
 interface ResultRowProps {
   row: Row;
   when: string;
-  /** The highlighted row's menu button, in place of `when`. */
   menu: ReactNode;
   calls: RowCalls;
 }
 
-/** `order` is the row's place in its group: the later ones are built later, the highlighted one never. Until then a
- *  row is its text, for find in page and screen readers. Only rows a hover or an arrow key touches are drawn again. */
+/** Rows not near get only their text in idle time, for find in page and screen readers. */
 const ResultRow = memo(function ResultRow({ order, ...result }: ResultRowProps & { order: number }) {
   const placeholder = useRef<HTMLDivElement>(null);
   const { row, when, menu, calls } = result;

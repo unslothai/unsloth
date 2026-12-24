@@ -969,8 +969,8 @@ function noteAdvertisedPatchGuards(data: unknown): void {
 
 let askedNow: { url: string; threads: Promise<ThreadRecord[]> } | null = null;
 
-/** Callers that ask for the same list at once share one answer: the search dialog reads every chat twice as it opens.
- *  Only until the current code has run, so nobody gets a list older than a change of their own. */
+/** Callers asking at once share one answer, only until the current code has run: nobody gets a list older than their
+ *  own change. */
 export async function listChatThreads(
   args: {
     modelType?: ModelType;

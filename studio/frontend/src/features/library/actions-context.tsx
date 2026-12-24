@@ -31,8 +31,7 @@ export interface LibraryActions {
 
 const LibraryActionsContext = createContext<LibraryActions | null>(null);
 
-/** The context keeps one object until the folders change, so a render of the page does not redraw every card; its
- *  calls run the newest actions. */
+/** One object until the folders change, so a render of the page does not redraw every card; it runs the newest actions. */
 export function LibraryActionsProvider({ value, children }: { value: LibraryActions; children?: ReactNode }) {
   const latest = useRef(value);
   useLayoutEffect(() => {

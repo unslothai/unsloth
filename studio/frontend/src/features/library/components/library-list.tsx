@@ -129,7 +129,6 @@ function Row({
   name: ReactNode;
   modified: number;
   size?: number | null;
-  /** When it was last used, in words; null shows the date and size columns instead. */
   activity: string | null;
 }) {
   const t = useT();
@@ -184,7 +183,6 @@ interface ItemRowProps {
   favoriteMarks: boolean;
 }
 
-/** `order` is the row's place in a long list: the later ones are built later. */
 function ItemRow({ order, ...row }: ItemRowProps & { order: number }) {
   const placeholder = useRef<HTMLDivElement>(null);
   if (useBuilt(placeholder, order) === "built") return <BuiltItemRow {...row} day={currentDay()} />;

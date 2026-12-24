@@ -78,8 +78,7 @@ function undoEdit<T extends { id: string }>(now: T[], before: T[], after: T[] | 
   return restored;
 }
 
-/** What did not change keeps its object: the page asks again on every return to the window, and new objects redrew
- *  every card. */
+/** The page asks again on every return to the window, and new objects would redraw every card. */
 export function keepUnchanged<T extends { id: string }>(next: T[], before: T[]): T[] {
   const known = new Map(before.map((entry) => [entry.id, entry]));
   const kept = next.map((entry) => {
