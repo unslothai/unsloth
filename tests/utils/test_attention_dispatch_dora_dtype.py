@@ -215,3 +215,23 @@ def test_fp32_cached_multi_token_query_keeps_causal_flash(monkeypatch):
     )
     ad.run_attention(config = config, context = context, Q = Q, K = K, V = V)
     assert captured.get("flash") is True and "sdpa" not in captured
+
+
+def test_flash_window_is_replaced_by_sdpa_only_when_the_context_carries_it():
+    def replaced(window_size, sliding_window):
+        config = ad.AttentionConfig(
+            backend = ad.FLASH_DENSE,
+            n_kv_heads = 2,
+            n_groups = 1,
+            flash_dense_kwargs = {"causal": True, "window_size": window_size},
+        )
+        context = ad.AttentionContext(
+            bsz = 1, q_len = 8, kv_seq_len = 8, n_heads = 2, head_dim = 8, requires_grad = False,
+            seq_info = None, attention_mask = None, causal_mask = None, sliding_window = sliding_window,
+        )  # fmt: skip
+        return ad._sdpa_replaces_half_kernel(config, context)
+
+    assert replaced((-1, -1), None)
+    assert replaced((3, 3), 4)
+    assert not replaced((3, 3), None)
+    assert not replaced((-1, -1), 4)

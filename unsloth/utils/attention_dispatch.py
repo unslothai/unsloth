@@ -1687,7 +1687,11 @@ def _sdpa_replaces_half_kernel(config, context) -> bool:
         return False
     sdpa_kwargs = config.sdpa_kwargs or {}
     for kwargs in (config.flash_dense_kwargs or {}, config.flash_varlen_kwargs or {}):
-        if set(kwargs) - {"causal", "dropout_p", "softmax_scale"}:
+        if set(kwargs) - {"causal", "dropout_p", "softmax_scale", "window_size"}:
+            return False
+        # The SDPA path applies context.sliding_window, so only a window it does not describe is kernel-only.
+        left = -1 if context.sliding_window is None else context.sliding_window - 1
+        if "window_size" in kwargs and kwargs["window_size"][0] != left:
             return False
         if kwargs.get("dropout_p"):
             return False

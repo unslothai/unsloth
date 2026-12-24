@@ -171,3 +171,24 @@ def test_right_padded_eval_keeps_the_prompt_visible_to_the_last_pad(mask_as_on_c
     changed[0, real - 1] = 60
     rows = [_logits(model, input_ids = x, attention_mask = mask)[0, -1] for x in (ids, changed)]
     assert not torch.allclose(*rows, atol = 1e-4)
+
+
+@pytest.mark.parametrize("length", [WINDOW, 10], ids = ["inside_window", "past_window"])
+def test_fp32_eval_is_not_downcast_for_flash_attention(monkeypatch, length):
+    model = _model()
+    ids = torch.arange(1, 1 + length)[None]
+    reference = _logits(model, input_ids = ids)
+
+    def fail(*args, **kwargs):
+        raise AssertionError("FlashAttention only takes 16-bit inputs")
+
+    run_attention = M.run_attention
+
+    def on_flash(config, **kwargs):
+        # As selected on CUDA with FlashAttention installed.
+        config.backend = ad.FLASH_DENSE
+        return run_attention(config = config, **kwargs)
+
+    monkeypatch.setattr(ad, "flash_attn_func", fail, raising = False)
+    monkeypatch.setattr(M, "run_attention", on_flash)
+    torch.testing.assert_close(_logits(model, input_ids = ids), reference)
