@@ -604,3 +604,69 @@ def test_a_failing_kernel_path_still_decodes_the_whole_map(roomy, monkeypatch):
         out = _decode(vae, z, tiled = True)
         assert torch.allclose(out, ref, atol = 2e-5, rtol = 0), float((out - ref).abs().max())
     assert vae._unsloth_vae_full_map_calls == 2 and len(raised) == 1
+
+
+@pytest.fixture
+def short_card(monkeypatch):
+    """A decoder whose whole decode asks for more than the card has, as MIOpen's conv workspace does at 1024 px."""
+    from core.inference import diffusion_vae_oom as oom
+
+    monkeypatch.setattr(vt, "_free_mib", lambda *_a: (8000.0, 1.0))
+
+    def setup(vae, tiling = True):
+        vt.install(vae)
+        asked = []
+
+        def whole(z, *_a, **_k):
+            asked.append(tuple(z.shape))
+            raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 4.50 GiB")
+
+        vae.decoder.register_forward_pre_hook(lambda _m, args: whole(*args))
+        assert oom.install(vae)
+        vae.use_tiling = tiling
+        return asked
+
+    return setup
+
+
+@pytest.mark.parametrize("tiling", [True, False])
+@pytest.mark.parametrize("side", [32, 24])
+def test_a_latent_of_one_tile_that_runs_out_of_memory_decodes_in_strips(short_card, tiling, side):
+    """1024 px on an 8 GB Radeon card: the tiled decode is the whole decode there, so every retry failed the same."""
+    z = _latent(side = side)
+    whole = _decode(_flux2(), z, tiled = False)
+    vae = _flux2()
+    asked = short_card(vae, tiling)
+    with torch.no_grad():
+        got = vae.decode(z, return_dict = False)[0]
+    assert torch.allclose(got, whole, atol = 2e-4)
+    assert vae._unsloth_vae_oom_stats["recovered_by"] == "strips"
+    tries = len(asked)
+    with torch.no_grad():
+        again = vae.decode(z).sample
+    assert torch.equal(again, got)
+    assert len(asked) == tries  # the next picture goes there at once
+    assert vae.use_tiling is tiling
+
+
+def test_a_latent_the_tiles_can_cut_keeps_the_ladder(short_card):
+    from core.inference import diffusion_vae_oom as oom
+
+    vae = _flux2()
+    short_card(vae)
+    assert not oom._one_tile(vae, _latent())
+    assert oom._one_tile(vae, _latent(side = 32))
+    assert [s[0] for s in oom._ladder_steps(True, True)] == ["freed", "offload"]
+    assert [s[0] for s in oom._ladder_steps(False, True)] == ["freed", "tiled", "offload"]
+
+
+def test_a_whole_decode_that_fits_never_takes_the_strips(monkeypatch):
+    from core.inference import diffusion_vae_oom as oom
+
+    z = _latent(side = 32)
+    want = _decode(_flux2(), z, tiled = False)
+    vae = _flux2()
+    vt.install(vae)
+    assert oom.install(vae)
+    monkeypatch.setattr(oom, "_strip_decode", lambda *_a: pytest.fail("strips"))
+    assert torch.equal(_decode(vae, z, tiled = True), want)

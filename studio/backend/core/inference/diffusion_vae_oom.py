@@ -826,25 +826,55 @@ def free_first(vae: Any, z: Any = None) -> bool:
     return freed
 
 
+_STRIPS = "strips"
+
+
+def _one_tile(vae: Any, z: Any) -> bool:
+    """A latent no larger than one tile of a VAE that ``diffusion_vae_strips`` reproduces: the tiled decode is the whole
+    decode there. 1024 px on every KL VAE: MIOpen's 3x3 conv asks for 9 copies of its input (4.5 GiB) in one piece."""
+    try:
+        from . import diffusion_vae_strips as strips
+        from .diffusion_vae_tiling import stock_tiles
+
+        tile = (stock_tiles(vae) or (0, 0))[0]
+        return z.dim() == 4 and max(z.shape[-2:]) <= tile and strips.full_map_ok(vae)
+    except Exception:  # noqa: BLE001 - not a VAE the strips know
+        return False
+
+
+def _strip_decode(vae: Any, z: Any, args: tuple, kwargs: dict) -> Any:
+    """The whole-map decode in row strips, as a larger picture gets it; an out-of-memory error where it cannot run."""
+    from .diffusion_vae_tiling import full_map_decode
+
+    out = full_map_decode(vae, z, args[0] if args else kwargs.get("return_dict", True))
+    if out is None:
+        raise RuntimeError("out of memory: the row strips do not fit either")
+    return out
+
+
 def _ladder_steps(
     tiled_now: bool,
     can_tile: bool,
     eager_rung: bool = False,
+    one_tile: bool = False,
 ) -> list:
     """Ladder rungs, in order, for the _decode retry and the outer scope: freed (rest of pipeline
     off the card, decode again); eager (scope only, a compiled guard below: eager path, where
-    _decode ladder runs); tiled (stock tile sizes); offload (VAE weights streamed from host)."""
+    _decode ladder runs); tiled (stock tile sizes); offload (VAE weights streamed from host).
+    ``one_tile``: tiles cannot cut this latent, so row strips take the place of the tiles."""
     steps: list = [("freed", tiled_now, False, False)]
     if eager_rung:
         steps.append(("eager", tiled_now, False, True))
-    if can_tile and not tiled_now:
+    if one_tile:
+        steps.append((_STRIPS, tiled_now, False, eager_rung))
+    elif can_tile and not tiled_now:
         steps.append(("tiled", True, False, eager_rung))
     steps.append(("offload", tiled_now or can_tile, True, eager_rung))
     return steps
 
 
 _STEP_TEXT = {"room": "on the whole card", "freed": "with the rest of the pipeline off the card", "eager": "on the eager path",
-              "tiled": "tiled at stock tile sizes", "offload": "with the VAE weights streamed from the host"}  # fmt: skip
+              "tiled": "tiled at stock tile sizes", "strips": "in row strips", "offload": "with the VAE weights streamed from the host"}  # fmt: skip
 
 
 def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, stats: dict, z: Any,
@@ -871,7 +901,7 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
         stats[f"{name}_retry"] = stats.get(f"{name}_retry", 0) + 1
         failed = False
         try:
-            out = attempt(tiled, eager)
+            out = attempt(tiled, eager, name)
         except StopRequested:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1019,8 +1049,30 @@ def install(
     def make_retry(inner: Callable, layer: Any) -> Callable:
         depth = [0]
         split = _BatchSplit(vae, stats, logger)
+        strip_memo: list = [
+            None
+        ]  # (shape, pipeline ref, MiB free) of a latent that only the strips could decode
 
-        def _attempt(z: Any, args: tuple, kwargs: dict, tiled: bool) -> Any:
+        def _strips_known(z: Any) -> bool:
+            shape, pipe, floor = strip_memo[0] or (None, None, 0.0)
+            if tuple(z.shape) != shape or pipe is not vae.__dict__.get(_PIPE_ATTR):
+                return False
+            free = split._free_mib(z)
+            return free is not None and free <= floor + BATCH_RETRY_MIB
+
+        def _attempt(
+            z: Any,
+            args: tuple,
+            kwargs: dict,
+            tiled: bool,
+            name: str = "",
+        ) -> Any:
+            if name == _STRIPS:
+                free = split._free_mib(z)
+                out = _strip_decode(vae, z, args, kwargs)
+                if free is not None:
+                    strip_memo[0] = (tuple(z.shape), vae.__dict__.get(_PIPE_ATTR), free)
+                return out
             prev = bool(getattr(vae, "use_tiling", False))
             vae._unsloth_vae_oom_active = True
             try:
@@ -1064,14 +1116,17 @@ def install(
         def _retrying(z: Any, args: tuple, kwargs: dict, holder: dict) -> Any:
             stats["calls"] += 1
             tiled_now = bool(getattr(vae, "use_tiling", False))
-            steps = _ladder_steps(tiled_now, can_tile)
+            one_tile = _one_tile(vae, z)
+            steps = _ladder_steps(tiled_now, can_tile, one_tile = one_tile)
             recovered = holder.get("recovered")
+            if recovered is None and one_tile and _strips_known(z):
+                recovered = _STRIPS
             if recovered is not None:
                 names = [step[0] for step in steps]
                 start = names.index(recovered) if recovered in names else 0
                 name, tiled = steps[start][:2]
                 try:
-                    return _attempt(z, args, kwargs, tiled)
+                    return _attempt(z, args, kwargs, tiled, name)
                 except Exception as exc:  # noqa: BLE001
                     if not is_oom(exc):
                         raise
@@ -1122,7 +1177,7 @@ def install(
             session = holder.get("session")
             if session is None:
                 session = holder["session"] = DecodeSession(vae, _device_of(z), logger)
-            ok, out, name = _climb(vae, session, steps, lambda tiled, eager: _attempt(z, args, kwargs, tiled),
+            ok, out, name = _climb(vae, session, steps, lambda tiled, eager, name: _attempt(z, args, kwargs, tiled, name),
                                    stats, z, logger)  # fmt: skip
             if ok:
                 stats["recovered"] += 1
@@ -1306,8 +1361,11 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                 )
                 tiled_now = bool(getattr(vae, "use_tiling", False))
 
-                def attempt(tiled: bool, eager: bool) -> Any:
+                def attempt(tiled: bool, eager: bool, name: str) -> Any:
                     from . import diffusion_bg_compile  # noqa: PLC0415
+
+                    if name == _STRIPS:
+                        holder["recovered"] = _STRIPS  # the _decode retry below starts there
                     prev = bool(getattr(vae, "use_tiling", False))
                     try:
                         if can_tile:
@@ -1320,7 +1378,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
                         if can_tile:
                             vae.use_tiling = prev
 
-                ok, out, name = _climb(vae, session, _ladder_steps(tiled_now, can_tile, compiled), attempt, stats,
+                ok, out, name = _climb(vae, session, _ladder_steps(tiled_now, can_tile, compiled, _one_tile(vae, z)), attempt, stats,
                                        z, logger)  # fmt: skip
                 if not ok:
                     raise failures[0]
