@@ -175,6 +175,15 @@ def _server_notes() -> tuple[dict, dict]:
     return verdicts, watched
 
 
+def _server_activity() -> tuple[bool, float]:
+    """Whether the server works for a user, and the seconds since its last request: the child sees no requests."""
+    from core.inference import diffusion_vae_fold_race as idle
+    from core.rag.conversation_archive import inference_holders
+
+    busy = idle.studio_busy() or inference_holders() > 0
+    return busy, time.monotonic() - idle._last_request()
+
+
 def _enter_server_notes(verdicts: dict, watched: dict) -> None:
     now = time.monotonic()
     if verdicts:
@@ -290,8 +299,7 @@ class DiffusionWorkerClient:
             p for p in (_BACKEND_PATH, env.get("PYTHONPATH", "")) if p
         )
         env.setdefault("PYTHONUNBUFFERED", "1")
-        for name, value in _IDLE_WORK_OFF.items():
-            env.setdefault(name, value)
+        env.update(_IDLE_WORK_OFF)
         return env
 
     def _ensure_started(self) -> _Session:
@@ -646,6 +654,17 @@ class _RemoteLock:
         self.release()
 
 
+class _StopEvent(threading.Event):
+    """A cancel event that also calls ``relay`` when set, so a Stop is passed on at once."""
+
+    relay: Optional[Callable[[], Any]] = None
+
+    def set(self) -> None:
+        super().set()
+        if self.relay is not None:
+            self.relay()
+
+
 class DiffusionWorkerBackend:
     """Drop-in for ``DiffusionBackend``; anything not defined here is read from, or called on, the child's."""
 
@@ -779,7 +798,7 @@ class DiffusionWorkerBackend:
         from core.inference import finished_images
         from core.inference.generation_ticket import bind_generation_cancel
 
-        cancel = threading.Event()
+        cancel = _StopEvent()
         bind_generation_cancel(cancel)
         with self._local_lock:
             object.__setattr__(self, "_in_flight", self._in_flight + 1)
@@ -790,14 +809,13 @@ class DiffusionWorkerBackend:
                 "generate",
                 kwargs,
                 finished_images.current() is not None,
+                cancel.is_set(),
                 account = self._account(),
             )
-            sent = False
             # The parent's ticket (Stop, a superseding load) sets ``cancel``; the child stops only this call.
-            while not pending.event.wait(0.05):
-                if not sent and cancel.is_set():
-                    self._client.cancel(call_id, pending)
-                    sent = True
+            cancel.relay = lambda: self._client.cancel(call_id, pending)
+            if cancel.is_set():
+                cancel.relay()
             return self._client.result(pending)
         finally:
             with self._local_lock:
@@ -869,18 +887,6 @@ class _Server:
         pending.event.set()
 
 
-class _WaiterStop(threading.Event):
-    """A waiter's cancel event; ``over`` is set by it and by the server leaving the scope."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.over = threading.Event()
-
-    def set(self) -> None:
-        super().set()
-        self.over.set()
-
-
 class _FinishedImages:
     """The child's end of ``finished_images``: each image crosses once, for the server to save."""
 
@@ -897,6 +903,22 @@ class _FinishedImages:
         self._offered = len(images)
 
 
+def _bootstrap() -> None:
+    """What main.py and run.py install per process; the rest of their setup is environment."""
+    import _platform_compat  # noqa: F401
+    from utils.cpu_threads import install_openblas_runtime_cap
+    from utils.happy_eyeballs import activate_happy_eyeballs
+    from utils.meta_init import install_on_import
+    from utils.native_tls import activate_native_tls
+    from utils.sentencepiece_guard import disable_sentencepiece_on_windows
+
+    activate_native_tls()
+    activate_happy_eyeballs()
+    install_on_import()
+    disable_sentencepiece_on_windows()
+    install_openblas_runtime_cap()
+
+
 def child_backend() -> Any:
     from core.inference import gpu_residency
     from core.inference.diffusion import get_diffusion_backend
@@ -908,6 +930,13 @@ def child_backend() -> Any:
 
     for module_name, attr in _SERVER_CALLS:
         setattr(importlib.import_module(module_name), attr, asking(f"{module_name}:{attr}"))
+
+    from core.inference import diffusion_vae_fold_race
+
+    activity = asking("core.inference.diffusion_worker:_server_activity")
+    busy_here = diffusion_vae_fold_race.studio_busy
+    diffusion_vae_fold_race.studio_busy = lambda: busy_here() or activity()[0]
+    diffusion_vae_fold_race._last_request = lambda: time.monotonic() - activity()[1]
 
     outgoing = asking("core.inference.gpu_residency:outgoing_host_mib")
     # Without the pipeline: the staging pool it stands for is this process' own.
@@ -1095,7 +1124,7 @@ def serve(target: Any, stdin, stdout) -> None:
             _call_id.set(call_id)
             if op == "enter":
                 scope, signals = payload
-                waited = _WaiterStop()
+                waited = _StopEvent()
                 manager = getattr(target, scope)(*((waited,) if signals else ()))
                 if account is None:
                     manager.__enter__()
@@ -1105,9 +1134,13 @@ def serve(target: Any, stdin, stdout) -> None:
                 value = None
             elif op == "waiter":
                 manager, waited = entered.pop(payload[0])
-                ticket.bind(waited.over)
+                over = threading.Event()
+                ticket.bind(over)
+                waited.relay = over.set
+                if waited.is_set():
+                    over.set()
                 try:
-                    waited.over.wait()
+                    over.wait()
                 finally:
                     manager.__exit__(None, None, None)
                 value = waited.is_set()
@@ -1131,7 +1164,9 @@ def serve(target: Any, stdin, stdout) -> None:
                 if op == "generate":
                     from core.inference import finished_images
 
-                    kwargs, collects = payload
+                    kwargs, collects, stopped = payload
+                    if stopped:
+                        ticket.stop()
                     method, args, callbacks = op, (), ()
                     finished_images._CURRENT.set(_FinishedImages() if collects else None)
                 else:
@@ -1197,6 +1232,7 @@ def main(argv: list[str]) -> None:
     os.dup2(devnull, 0)
     os.close(devnull)
     sys.stdout = sys.stderr
+    _bootstrap()
     target = _load_target(argv[0] if argv else _DEFAULT_TARGET)
     try:
         serve(target, stdin, stdout)

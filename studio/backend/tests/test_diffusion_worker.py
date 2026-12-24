@@ -104,6 +104,8 @@ _FAKE = textwrap.dedent(
 
             cancel = threading.Event()
             bind_generation_cancel(cancel)
+            if cancel.is_set():
+                raise RuntimeError("Generation cancelled.")
             self._gen_cancel = cancel
             self._active_generate_account = current_account_id()
             try:
@@ -171,6 +173,12 @@ _FAKE = textwrap.dedent(
             from core.inference.diffusion_families import _pinned_checkpoint
 
             return _pinned_checkpoint.get(), oom_split_blocked(), current_batch_rows()
+
+        def network(self):
+            import socket
+            import ssl
+
+            return ssl.SSLContext.__module__, socket.create_connection.__module__
 
         def notes(self, repo_id, filename):
             from core.inference.diffusion_hub_evidence import cached_family
@@ -379,6 +387,26 @@ def test_stop_ticket_cancels_the_generation_in_the_worker(backend):
     assert "cancelled" in str(out.get("error"))
     assert not backend.generation_in_flight()
     assert backend.generation_holder() is None
+
+
+def test_a_ticket_stopped_before_the_render_stops_it(backend):
+    # The first call is slow enough to hide a Stop that arrives late.
+    backend.generate(steps = 0)
+    ticket = GenerationTicket()
+    ticket.stop()
+    with generation_ticket(ticket), pytest.raises(RuntimeError, match = "cancelled"):
+        backend.generate(steps = 0)
+
+
+def test_the_worker_uses_the_servers_network_setup(fake_dir, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_NATIVE_TLS", "1")
+    proxy = DiffusionWorkerBackend(_client(fake_dir))
+    try:
+        tls, connect = proxy.network()
+    finally:
+        proxy.shutdown()
+    assert tls.startswith("truststore")
+    assert connect == "utils.happy_eyeballs"
 
 
 def test_cancel_generate_reaches_the_worker(backend):
@@ -758,6 +786,46 @@ def test_a_running_generation_holds_the_servers_slot(real_backend):
     real_backend.shutdown()
     assert not account_access.foreign_slot_holders("diffusion", me)
     assert not account_access._generation_holders.get("diffusion")
+
+
+def test_idle_probes_see_the_servers_activity(tmp_path):
+    from core.inference import diffusion_gc_settle
+
+    (tmp_path / "idle_target.py").write_text(
+        textwrap.dedent(
+            """
+            import time
+
+            from core.inference import diffusion_vae_fold_race as race
+            from core.inference.diffusion_worker import child_backend
+
+
+            class Idle:
+                def look(self):
+                    return race.studio_busy(), time.monotonic() - race._last_request()
+
+
+            def make():
+                child_backend()
+                return Idle()
+            """
+        )
+    )
+    client = DiffusionWorkerClient(
+        target = "idle_target:make", env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    )
+    proxy = DiffusionWorkerBackend(client)
+    try:
+        assert proxy.look()[0] is False
+        diffusion_gc_settle._work_begin()
+        try:
+            busy, quiet = proxy.look()
+        finally:
+            diffusion_gc_settle._work_end()
+        assert busy is True and quiet < 5
+        assert proxy.look()[0] is False
+    finally:
+        proxy.shutdown()
 
 
 def test_default_stays_in_process(monkeypatch):
