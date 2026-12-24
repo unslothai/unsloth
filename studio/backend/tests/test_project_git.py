@@ -178,7 +178,13 @@ def test_a_commit_of_everything_leaves_private_and_large_files(repo, monkeypatch
 def test_files_that_usually_hold_a_login_start_left_out(repo):
     secret = [".npmrc", "credentials.json", "deep/token.json", "service-account.json"]
     secret += ["serviceAccountKey.json", "client_secret_1.apps.json"]
-    kept = ["credentials.py", "package.json", "tokenizer.json", "tokenizer_config.json", "tokens.json"]
+    kept = [
+        "credentials.py",
+        "package.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "tokens.json",
+    ]
     repo.write(dict.fromkeys([*secret, *kept], "x"))
     assert repo.sees("secret") == [sorted(secret)]
     repo.record()
