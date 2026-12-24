@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Densify FP8 bases for merge (PEFT's add raises on float8); round final 16-bit merges as merged_16bit does."""
+"""Densify FP8 bases for merge (PEFT's add raises on float8); round final merges so that they keep the LoRA: 16-bit weights
+as merged_16bit does, bitsandbytes weights on the grid they already have."""
 
 import contextvars
 import functools
+import math
 import types
 
 import torch
 import torch.nn as nn
 
-__all__ = ["patch_peft_lora_merge"]
+__all__ = ["merge_nf4_stack", "patch_peft_lora_merge"]
 
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
 _FP8_MERGED = "_unsloth_fp8_merged"
@@ -130,6 +132,112 @@ def _peft_rounding_keeps_lora(layer, weight, adapters, safe_merge):
         if safe_merge:
             delta = delta.to(weight.dtype)
     return nearest_keeps_16bit(before, before + delta.float(), weight.dtype)
+
+
+def _bnb_merge(layer, merge_weight, adapters):
+    """Whether `layer`'s bitsandbytes base took the plain LoRA of `adapters`. `merge_weight(base, delta_rows,
+    key)` returns the merged packed weight, or None for a base it does not know."""
+    from .gguf_stream_merge import _float32_math, _lora_delta
+    from .lora_rounding import keep_lora_enabled
+
+    names = _FINAL_MERGE.get()
+    if names is None or not keep_lora_enabled() or not _is_plain_lora(layer, adapters):
+        return False
+    base = layer.get_base_layer()
+    device = base.weight.device
+    if device.type == "meta":
+        return False
+
+    def delta_rows(start, stop):
+        delta = _lora_delta(layer, adapters, device, slice(start, stop))
+        if not torch.isfinite(delta).all():
+            raise ValueError(f"Unsloth: the LoRA of {', '.join(adapters)} is not finite.")
+        return delta
+
+    with torch.no_grad(), _float32_math(device):
+        merged = merge_weight(base, delta_rows, names.get(id(layer), ""))
+    if merged is None:
+        return False
+    base.weight.data = merged
+    return True
+
+
+def _merge_nf4(base, delta_rows, key):
+    from .lora_rounding import merge_bnb_4bit
+
+    weight, state = base.weight, getattr(base.weight, "quant_state", None)
+    if state is None or state.quant_type != "nf4" or len(state.shape) != 2:
+        return None
+    if not weight.is_contiguous() or weight.numel() * weight.element_size() * 2 != math.prod(
+        state.shape
+    ):
+        return None
+    return merge_bnb_4bit(weight.data, state, delta_rows, key)
+
+
+def merge_nf4_stack(weight, delta, layer):
+    """For unsloth_zoo's bitsandbytes expert stacks: new packed NF4 data of `weight` + `delta` [experts, rows, columns] in a
+    final merge of the PEFT layer `layer`, or None where the caller has to quantize the sum again."""
+    from .lora_rounding import keep_lora_enabled, merge_bnb_4bit
+
+    names, state = _FINAL_MERGE.get(), getattr(weight, "quant_state", None)
+    if names is None or not keep_lora_enabled() or state is None or state.quant_type != "nf4":
+        return None
+    count, columns = delta.numel(), delta.shape[-1]
+    if not weight.is_contiguous() or weight.numel() * weight.element_size() * 2 != count:
+        return None
+    if columns % 2 or not torch.isfinite(delta).all():
+        return None
+    rows = delta.reshape(-1, columns)
+    return merge_bnb_4bit(
+        weight.data,
+        state,
+        lambda start, stop: rows[start:stop].to(device = weight.device, dtype = torch.float32),
+        names.get(id(layer), ""),
+        shape = rows.shape,
+    )
+
+
+def _merge_int8(base, delta_rows, key):
+    from .lora_rounding import merge_bnb_8bit
+
+    weight, state = base.weight, base.state
+    scale = state.SCB if state.SCB is not None else getattr(weight, "SCB", None)
+    if scale is None or weight.dtype != torch.int8 or weight.dim() != 2:
+        return None
+    merged = merge_bnb_8bit(weight.data, scale, delta_rows, key)
+    # As a new Int8Params: the next forward takes both from the weight.
+    state.reset_grads()
+    weight.CB, weight.SCB = merged, scale
+    return merged
+
+
+def _patch_bnb_merge():
+    try:
+        from peft.tuners.lora import bnb as peft_bnb
+        from peft.tuners.tuners_utils import check_adapters_to_merge
+    except Exception:
+        return
+    for name, merge_weight in (("Linear4bit", _merge_nf4), ("Linear8bitLt", _merge_int8)):
+        cls = getattr(peft_bnb, name, None)
+        if cls is None or getattr(cls.merge, "_unsloth_lora_merge_patched", False):
+            continue
+
+        def merge(
+            self,
+            safe_merge = False,
+            adapter_names = None,
+            _original = cls.merge,
+            _merge_weight = merge_weight,
+        ):
+            wanted = [a for a in check_adapters_to_merge(self, adapter_names) if a in self.lora_A]
+            if _bnb_merge(self, _merge_weight, wanted):
+                self.merged_adapters.extend(wanted)
+                return None
+            return _original(self, safe_merge = safe_merge, adapter_names = adapter_names)
+
+        merge._unsloth_lora_merge_patched = True
+        cls.merge = merge
 
 
 def _plain_weight(base):
@@ -290,6 +398,7 @@ def patch_peft_lora_merge() -> bool:
 
     for fn in (merge, unmerge, _unload_and_optionally_merge, merge_adapter):
         fn._unsloth_lora_merge_patched = True
+    _patch_bnb_merge()
     LoraLinear.merge = merge
     LoraLinear.unmerge = unmerge
     BaseTuner._unload_and_optionally_merge = _unload_and_optionally_merge

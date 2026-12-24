@@ -381,6 +381,50 @@ def _restore_cpu_gguf_rope(model, args, kwargs, where):
         )
 
 
+def _cpu_stream_merged_gguf(model, save_directory, tokenizer, quantization_method, options):
+    """[path] of the merged GGUF when the LoRA can go straight into a copy of the GGUF the model was trained from, as the
+    GPU export does, else None. Through the 16-bit copy, llama-quantize rounds most of a small LoRA away."""
+    if not options.pop("is_main_process", True) or options.pop("push_to_hub", False):
+        return None
+    if not getattr(model, "peft_config", None):
+        return None
+    if not _gguf_packed_module().is_gguf_packed_model(model):
+        return None
+    merge = _import_without_triton("models.gguf_stream_merge")
+    try:
+        plan, reason = merge.plan_stream_merge(
+            model, tokenizer, quantization_method, imatrix_file = options.get("imatrix_file")
+        )
+    except merge.StreamMergeFallback as error:
+        plan, reason = None, str(error)
+    if plan is None:
+        print(
+            f"Unsloth (CPU): merging the packed GGUF base through a 16-bit copy ({reason}). Quantizing it can round a "
+            'small LoRA away; save_method = "lora" keeps all of it.'
+        )
+        return None
+    folder = os.fspath(save_directory)
+    os.makedirs(folder, exist_ok = True)
+    stem = os.path.basename(os.path.normpath(folder)) or "model"
+    output = os.path.join(folder, f"{stem}.{plan['method'].upper()}.gguf")
+    partial = output + ".partial"
+    template = getattr(tokenizer, "chat_template", None)
+    source = os.path.basename(plan["layout"]["path"])
+    print(f"Unsloth (CPU): merging the LoRA into a copy of {source}.")
+    try:
+        merge.write_stream_merged_gguf(
+            plan, partial, chat_template = template if isinstance(template, str) else None
+        )
+        os.replace(partial, output)
+    except merge.StreamMergeFallback as error:
+        print(f"Unsloth (CPU): merging the packed GGUF base through a 16-bit copy ({error}).")
+        return None
+    finally:
+        if os.path.exists(partial):
+            os.remove(partial)
+    return [output]
+
+
 def _attach_cpu_lora_gguf(model):
     merged_export = getattr(model, "save_pretrained_gguf", None)
     if merged_export is None or getattr(merged_export, "_unsloth_cpu_lora_gguf", False):
@@ -414,6 +458,11 @@ def _attach_cpu_lora_gguf(model):
             "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
         ).refuse_merged_deepseek_v41_gguf(self)
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
+        direct = _cpu_stream_merged_gguf(
+            self, save_directory, tokenizer, quantization_method, dict(kwargs)
+        )
+        if direct is not None:
+            return direct
         with _gguf_packed_module().gguf_source_tokenizer_for_export(self):
             return export(
                 save_directory, tokenizer, quantization_method = quantization_method, **kwargs

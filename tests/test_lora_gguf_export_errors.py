@@ -519,13 +519,23 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
     packed.is_gguf_packed_model = lambda model: getattr(model, "packed", False)
     monkeypatch.setitem(sys.modules, "unsloth.models.gguf_packed", packed)
     model = _Peft()
+    model.modules = lambda: []
     assert note(model, ["q4_k_m"]) is None  # not a packed base
     model.packed = True
     for method in ("q4_k_m", "ud-q3_k_xl", "iq4_xs", "iq1_s", "q5_k_m", "quantized", "q2_k"):
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
         assert note(model, [method]) is None, method
-    # In the base's types, Q6_K and Q8_0 lose a LoRA too, so neither is recommended there.
+    # Through the 16-bit copy, Q6_K and Q8_0 lose it when the adapted weights already have that type.
+    layer = SimpleNamespace(base_layer = SimpleNamespace(ggml_type = 8))
+    model.modules = lambda: [layer]
+    assert note(model, ["q6_k"]) is None
+    text = note(model, ["q8_0"])
+    assert "q8_0" in text and '"q8_0"' not in text
+    layer.base_layer.ggml_type = 14
+    assert note(model, ["q8_0"]) is None
+    assert '"q8_0" or "bf16"' in note(model, ["q6_k"])
+    # Written in the base's own types, Q6_K and Q8_0 lose it too, so neither is recommended there.
     for method in ("q8_0", "q6_k", "q4_k_m"):
         text = note(model, [method], same_types = True)
         assert method in text and "--lora" in text and 'quantization_method = "bf16"' in text
