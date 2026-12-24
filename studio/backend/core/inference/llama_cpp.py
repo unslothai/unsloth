@@ -17939,9 +17939,11 @@ def _report_live_llama_timings(callback, chunk) -> None:
 _IGPU_HOST_RESERVE_MIB = 1024
 _WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
 _LISTED_ROCM_FREE_TIMEOUT_S = 10.0
-# WDDM fails HIP past ~2/3 of an APU's SharedSystemMemory (gfx1151: 67819 MiB ran, 69262 failed).
-_WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
-_WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
+from utils.hardware.hardware import (  # noqa: E402 - shared with the image / video planner
+    WINDOWS_HIP_SHARED_CAP_ENV as _WINDOWS_HIP_SHARED_CAP_ENV,
+    WINDOWS_HIP_SHARED_CAP_SHARE as _WINDOWS_HIP_SHARED_CAP_SHARE,
+    windows_hip_shared_cap_share as _windows_hip_shared_cap_share,
+)
 
 
 # Pinned buffers sit outside the share cap, so Auto needs its own ceiling (262144 ran, 1048576 failed).
@@ -17983,24 +17985,6 @@ def _windows_hip_apu_auto_ctx_cap(
     except Exception:
         return None
     return cap
-
-
-def _windows_hip_shared_cap_share(env: Optional[Mapping[str, str]] = None) -> Optional[float]:
-    raw = (
-        ((os.environ if env is None else env).get(_WINDOWS_HIP_SHARED_CAP_ENV) or "")
-        .strip()
-        .lower()
-    )
-    if raw in {"0", "off", "false", "no", "disabled"}:
-        return None
-    if raw:
-        try:
-            share = float(raw)
-        except ValueError:
-            share = 0.0
-        if 0.0 < share <= 1.0:
-            return share
-    return _WINDOWS_HIP_SHARED_CAP_SHARE
 
 
 _HOST_RAM_HEADROOM_MIB = 2048

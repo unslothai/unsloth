@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Radeon that shares the PC's memory, Windows: about two thirds of the shared memory can be used, all programs together.
+Past that the first write ends the process. Numbers: Radeon 8060S, 128 GB (HIP says 76.8 GiB, 67 GiB ran, 68 failed)."""
+
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+
+import core.inference.diffusion_memory as dm
+import core.inference.video as V
+from core.inference.diffusion_memory import plan_diffusion_memory, unified_memory_shortfall_message
+from utils import host_memory
+from utils.hardware import hardware as hw
+
+MIB = 2**20
+LUID = 0xB061
+HIP_TOTAL = 78631 * MIB
+SHARED = 104159 * MIB
+DEDICATED = 512 * MIB
+USABLE = DEDICATED + int(SHARED * 0.64)
+LTX25_BF16, LTX25_INT8 = (
+    62274,
+    46167,
+)  # MiB of weights with the int8 encoder, as the planner prices them
+
+
+@pytest.fixture
+def card(monkeypatch):
+    box = types.SimpleNamespace(
+        used = 300 * MIB, ram_mib = 117000, commit_mib = 136000, hip_free = HIP_TOTAL
+    )
+    monkeypatch.delenv(hw.WINDOWS_HIP_SHARED_CAP_ENV, raising = False)
+    monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(dm.sys, "platform", "win32")
+    monkeypatch.setattr(hw, "IS_ROCM", True)
+    monkeypatch.setattr(hw, "_rocm_props_are_positively_unified", lambda props: True)
+    monkeypatch.setattr(hw, "_rocm_windows_hip_adapter_ids", lambda ordinals, names: [(LUID, 1)])
+    monkeypatch.setattr(hw, "_rocm_windows_adapter_memory_bytes", lambda luid: box.used)
+    monkeypatch.setattr(
+        hw,
+        "_windows_amd_adapter_records_by_luid",
+        lambda *a, **k: {
+            LUID: {"dedicated_memory_bytes": DEDICATED, "shared_memory_bytes": SHARED}
+        },
+    )
+    monkeypatch.setattr(host_memory, "system_available_mib", lambda: box.ram_mib)
+    monkeypatch.setattr(host_memory, "windows_commit_mib", lambda: (box.commit_mib, 148631))
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: box.ram_mib)
+    monkeypatch.setattr(dm, "_torch_is_rocm", lambda _torch: True)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (box.hip_free, HIP_TOTAL))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: 0)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda i: types.SimpleNamespace(name = "Radeon 8060S", integrated = True),
+    )
+    return box
+
+
+TARGET = types.SimpleNamespace(device = "cuda", backend = "cuda", supports_model_cpu_offload = True)
+
+
+def _refusal(weights_mib):
+    plan = plan_diffusion_memory(
+        target = TARGET,
+        device_memory = dm.snapshot_device_memory(TARGET),
+        model_dense_mib = weights_mib,
+        runtime_headroom_mib = 7839,
+        base_overhead_mib = 2048,
+    )
+    return unified_memory_shortfall_message(plan, family = "ltx-2.5")
+
+
+def test_the_planner_sees_the_limit_and_not_hips_total(card):
+    memory = dm.snapshot_device_memory(TARGET)
+    assert memory.credit_basis == dm.WINDOWS_CARD_LIMIT
+    assert memory.total_mib == USABLE // MIB == 67173
+    assert memory.free_mib == memory.total_mib - 300
+
+
+def test_16_bit_ltx25_is_refused_with_the_reason_and_int8_loads(card):
+    message = _refusal(LTX25_BF16)
+    assert message is not None and "Windows lets the graphics card use about 66 GB" in message
+    assert _refusal(LTX25_INT8) is None
+
+
+def test_load_anyway_still_loads_it(card, monkeypatch):
+    monkeypatch.setenv(dm.UNIFIED_OVERSIZE_ENV, "1")
+    assert _refusal(LTX25_BF16) is None
+
+
+def test_memory_of_other_programs_counts(card):
+    """A chat model in the llama-server process: HIP in this process does not see it."""
+    card.used = 4 * 1024 * MIB
+    assert dm.snapshot_device_memory(TARGET).free_mib == USABLE // MIB - 4 * 1024
+    assert _refusal(LTX25_INT8) is None
+    card.used = 16 * 1024 * MIB
+    assert _refusal(LTX25_INT8) is not None
+
+
+def test_ram_taken_by_other_programs_counts(card):
+    card.ram_mib = 30000
+    assert dm.snapshot_device_memory(TARGET).free_mib == 30000 + (DEDICATED - card.used) // MIB
+
+
+@pytest.mark.parametrize("case", ["linux", "discrete", "off", "no_counter", "no_record", "no_luid"])
+def test_every_other_case_keeps_the_drivers_reading(card, monkeypatch, case):
+    if case == "linux":
+        monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(dm.sys, "platform", "linux")
+    elif case == "discrete":
+        monkeypatch.setattr(hw, "_rocm_props_are_positively_unified", lambda props: False)
+    elif case == "off":
+        monkeypatch.setenv(hw.WINDOWS_HIP_SHARED_CAP_ENV, "off")
+    elif case == "no_counter":
+        card.used = None
+    elif case == "no_record":
+        monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda *a, **k: None)
+    elif case == "no_luid":
+        monkeypatch.setattr(hw, "_rocm_windows_hip_adapter_ids", lambda ordinals, names: None)
+    assert hw.rocm_windows_apu_card_bytes(0) is None
+    memory = dm.snapshot_device_memory(TARGET)
+    assert memory.total_mib == HIP_TOTAL // MIB and memory.credit_basis is None
+
+
+def test_a_clip_request_reads_the_real_room(card):
+    """HIP charges shared memory twice: it read 0 free with 40 GiB in use."""
+    card.used, card.hip_free = 46 * 1024 * MIB, 0
+    device = torch.device("cuda", 0)
+    assert V._request_available_bytes(device, torch.cuda) == USABLE - card.used
+    # a card already past the limit is full, not unreadable
+    card.used = USABLE + 1
+    assert V._request_available_bytes(device, torch.cuda) == 0
+
+
+def _picture(side, **kwargs):
+    return dm.image_activation_verdict(
+        device_memory = dm.snapshot_device_memory(TARGET), width = side, height = side, **kwargs
+    ).action
+
+
+def test_a_picture_too_large_for_the_rest_of_the_card_is_refused_before_it_ends_the_server(card):
+    card.used = 55 * 1024 * MIB
+    assert _picture(1024) == dm.ACTIVATION_RUN
+    assert _picture(4096, batch_size = 4) == dm.ACTIVATION_REFUSE
+    assert _picture(4096, batch_size = 4, allow_oversized = True) == dm.ACTIVATION_RUN

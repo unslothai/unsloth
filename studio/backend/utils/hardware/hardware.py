@@ -4168,6 +4168,67 @@ def rocm_windows_apu_free_bytes(device: Any = None) -> Optional[int]:
         return None
 
 
+# WDDM keeps about two thirds of an APU's shared memory resident for HIP, all processes together, whatever HIP or DXGI
+# report. Past that the allocation succeeds, the first write fails with "unspecified launch failure" and the process
+# loses the GPU. gfx1151, 128 GB, 101.7 GiB shared: 67819 MiB ran, 69262 failed (llama.cpp and torch alike).
+WINDOWS_HIP_SHARED_CAP_ENV = "UNSLOTH_WINDOWS_HIP_SHARED_CAP"
+WINDOWS_HIP_SHARED_CAP_SHARE = 0.64
+
+
+def windows_hip_shared_cap_share(env: Any = None) -> Optional[float]:
+    """The share of an APU's shared memory planned for; None when switched off."""
+    raw = (
+        ((os.environ if env is None else env).get(WINDOWS_HIP_SHARED_CAP_ENV) or "").strip().lower()
+    )
+    if raw in {"0", "off", "false", "no", "disabled"}:
+        return None
+    if raw:
+        try:
+            share = float(raw)
+        except ValueError:
+            share = 0.0
+        if 0.0 < share <= 1.0:
+            return share
+    return WINDOWS_HIP_SHARED_CAP_SHARE
+
+
+def rocm_windows_apu_card_bytes(device: Any = None) -> Optional[tuple[int, int]]:
+    """(free, usable size) of a shared-memory AMD GPU under Windows: its own memory plus the share of the shared memory that stays resident, less what every process holds by the OS counters, and never more than RAM and commit allow. None on every other machine, when switched off and when a reading fails."""
+    share = windows_hip_shared_cap_share()
+    if share is None or platform.system() != "Windows" or not rocm_windows_free_is_untrusted():
+        return None
+    try:
+        import torch
+        from utils import host_memory
+
+        ordinal = None if device is None else torch.device(device).index
+        if ordinal is None:
+            ordinal = torch.cuda.current_device()
+        props = torch.cuda.get_device_properties(ordinal)
+        if not _rocm_props_are_positively_unified(props):
+            return None
+        identities = _rocm_windows_hip_adapter_ids([ordinal], [str(props.name)])
+        if not identities:
+            return None
+        luid = identities[0][0]
+        record = (_windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}).get(luid)
+        shared = int((record or {}).get("shared_memory_bytes") or 0)
+        used = _rocm_windows_adapter_memory_bytes(luid)
+        if shared <= 0 or used is None:
+            return None
+        dedicated = int(record.get("dedicated_memory_bytes") or 0)
+        usable = min(dedicated + int(shared * share), int(torch.cuda.mem_get_info(ordinal)[1]))
+        free = usable - used
+        commit = host_memory.windows_commit_mib()
+        for mib in (host_memory.system_available_mib(), commit[0] if commit else None):
+            if mib is not None:
+                free = min(free, int(mib) * 1024**2 + max(0, dedicated - used))
+        return max(0, free), usable
+    except Exception as e:  # noqa: BLE001 - the driver's figure stands
+        logger.debug("Windows shared-memory GPU limit unreadable: %s", e)
+        return None
+
+
 def _rocm_windows_pdh_prune(live: set[int]) -> None:
     # A driver restart moves every LUID.
     with _rocm_win_pdh_lock:

@@ -1636,6 +1636,11 @@ def _cuda_memory_reading(
         except Exception:
             pass
         free_mib, total_mib = int(free // (1024 * 1024)), int(total // (1024 * 1024))
+        if kind == "unified_memory" and sys.platform == "win32":
+            from utils.hardware import rocm_windows_apu_card_bytes
+            card = rocm_windows_apu_card_bytes(ordinal)
+            if card is not None:
+                return card[0] >> 20, card[1] >> 20, kind, WINDOWS_CARD_LIMIT
         # ROCm APUs over-report free (free == total on Windows HIP): never credit host memory.
         if kind == "unified_memory" and not _torch_is_rocm(torch):
             commit = _windows_integrated_commit_credit_mib(free_mib, total_mib)
@@ -1648,6 +1653,8 @@ def _cuda_memory_reading(
 
 
 WINDOWS_COMMIT_CREDIT = "windows_commit"
+# A shared-memory AMD GPU under Windows, read by ``rocm_windows_apu_card_bytes``.
+WINDOWS_CARD_LIMIT = "windows_card_limit"
 _WIN_IGPU_COMMIT_CAP_ENV = "UNSLOTH_DIFFUSION_WIN_IGPU_COMMIT_CAP"
 
 
@@ -2136,13 +2143,17 @@ def _reserve_mib(memory_kind: str, base: int) -> int:
     return discrete_reserve_mib(base)
 
 
-def _rocm_linux_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
-    """Linux ROCm APU whose RAM outside the pool covers the OS reserve (amdgpu GTT cap is below RAM,
-    so 20% reserves twice); not Windows (HIP over-reports free, #7072); unknown is False."""
+def _rocm_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
+    """ROCm APU whose RAM outside the pool covers the OS reserve (the pool is below RAM, so 20% reserves twice): Linux
+    (amdgpu GTT cap), and Windows where the pool was read as ``WINDOWS_CARD_LIMIT`` (HIP itself over-reports free, #7072);
+    unknown is False."""
     if (
         memory.memory_kind != "unified_memory"
         or str(getattr(memory, "device", None) or "").split(":")[0] != "cuda"
-        or not sys.platform.startswith("linux")
+        or not (
+            sys.platform.startswith("linux")
+            or getattr(memory, "credit_basis", None) == WINDOWS_CARD_LIMIT
+        )
         or memory.free_mib is None
     ):
         return False
@@ -2159,7 +2170,7 @@ def _rocm_linux_apu_os_room_outside_pool(memory: DeviceMemory) -> bool:
 def _budget_reserve_kind(memory: DeviceMemory) -> str:
     if getattr(memory, "metal_working_set_mib", None) is not None:
         return METAL_WORKING_SET
-    return _ROCM_APU_POOL if _rocm_linux_apu_os_room_outside_pool(memory) else memory.memory_kind
+    return _ROCM_APU_POOL if _rocm_apu_os_room_outside_pool(memory) else memory.memory_kind
 
 
 _LOAD_BUDGET_FRACTIONS: dict[str, float] = {}
@@ -3358,6 +3369,11 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         free_note = (
             f"under this container's {int(memory.total_mib) / 1024:.0f} GB memory limit (cgroup), after "
             "reserving room for the operating system"
+        )
+    elif getattr(memory, "credit_basis", None) == WINDOWS_CARD_LIMIT:
+        free_note = (
+            f"Windows lets the graphics card use about {int(memory.total_mib) / 1024:.0f} GB, "
+            f"{int(free or 0) / 1024:.0f} GB of it free; past that the driver ends the process"
         )
     elif free is None:
         free_note = "after reserving room for the operating system"
@@ -13474,7 +13490,11 @@ def image_activation_verdict(
     override = bool(allow_oversized) or (env_override and _oversized_generate_override())
     try:
         # Unified memory skips the check: 'free' moves with the OS, and load-time refusal already owns it.
-        if getattr(device_memory, "is_unified", False):
+        # Not where the pool has a hard limit that ends the process.
+        if (
+            getattr(device_memory, "is_unified", False)
+            and getattr(device_memory, "credit_basis", None) != WINDOWS_CARD_LIMIT
+        ):
             return ImageActivationVerdict(ACTIVATION_RUN)
         # CUDA / ROCm only (ROCm reports "cuda"); the estimate was measured on discrete VRAM.
         if getattr(device_memory, "device", None) != "cuda":

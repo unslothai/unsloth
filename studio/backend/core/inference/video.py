@@ -4701,6 +4701,14 @@ def _request_available_bytes(device_obj: Any, module: Any) -> int:
     from utils.hardware import trusted_mem_get_info
 
     free_bytes, total_bytes = trusted_mem_get_info(device_obj, module = module)
+    if getattr(device_obj, "type", None) == "cuda":
+        from utils.hardware import rocm_windows_apu_card_bytes
+
+        # HIP charges shared memory twice there: it reads 0 free at 40 of 65 GiB.
+        free_bytes, total_bytes = rocm_windows_apu_card_bytes(device_obj) or (
+            free_bytes,
+            total_bytes,
+        )
     reserved_bytes = module.memory_reserved(device_obj) if hasattr(module, "memory_reserved") else 0
     return int(free_bytes) + int(reserved_bytes) - _user_reserve_bytes(device_obj, total_bytes)
 
