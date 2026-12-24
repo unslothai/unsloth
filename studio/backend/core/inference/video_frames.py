@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
+import contextvars
+import functools
 import os
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 _SLICE_BYTES = 64 << 20
 # Elements per finiteness slice: the bool temporary stays at 16 MiB however long the clip.
@@ -17,6 +20,99 @@ NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 # "0" reads clips with non-square pixels in their stored shape (squeezed or stretched).
 PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
 _WIDEN_MAX = 4096
+# "0" decodes clips without frame threads: one core for the usual one-slice-per-frame H.264 / HEVC clip.
+DECODE_THREADS_ENV = "UNSLOTH_VIDEO_DECODE_THREADS"
+# Each frame thread holds about one more decoded frame (12 MB at 4K).
+_DECODE_THREADS_MAX = 8
+_FRAME_THREADED_CODECS = frozenset(("h264", "hevc", "vp9"))
+_DAMAGED = "damaged clip, decoding it again without frame threads"
+
+
+class _ThreadedDecode:
+    def __init__(self) -> None:
+        from utils.cpu_threads import _usable_cpus
+
+        self.threads = min(_usable_cpus(), _DECODE_THREADS_MAX)
+        self.damaged = False
+        self.restart()
+
+    def restart(self) -> None:
+        self.packets = 0
+        self.waiting: collections.deque = collections.deque(maxlen = 64)
+
+
+_threaded_decode: contextvars.ContextVar[Optional[_ThreadedDecode]] = contextvars.ContextVar(
+    "video_threaded_decode", default = None
+)
+
+
+def decoded_frames(container: Any, stream: Any) -> Iterator[Any]:
+    """``container.decode(stream)``, on several cores inside a ``frame_threads_first`` function."""
+    state = _threaded_decode.get()
+    if state is None:
+        yield from container.decode(stream)
+        return
+    state.restart()
+    for packet in container.demux(stream):
+        yield from packet_frames(packet)
+
+
+def packet_frames(packet: Any) -> Iterator[Any]:
+    """``packet.decode()``, on several cores inside a ``frame_threads_first`` function."""
+    state = _threaded_decode.get()
+    codec = packet.stream.codec_context
+    if state is None or state.threads < 2 or codec.name not in _FRAME_THREADED_CODECS:
+        yield from packet.decode()
+        return
+    from av.error import FFmpegError
+
+    if not codec.is_open:
+        codec.thread_type = "AUTO"
+        codec.thread_count = state.threads
+    last = not packet.size
+    if not last and not getattr(packet, "is_discard", False):
+        state.packets += 1
+        state.waiting.append((state.packets, packet.pts))
+    try:
+        frames = packet.decode()
+    except (FFmpegError, MemoryError):
+        state.damaged = True
+        raise
+    for frame in frames:
+        if frame.is_corrupt:
+            state.damaged = True
+            raise RuntimeError(_DAMAGED)
+        for index, (_, pts) in enumerate(state.waiting):
+            if pts == frame.pts:
+                del state.waiting[index]
+                break
+        yield frame
+    # FFmpeg drops the errors of packets still in a frame thread at the end: their frames are just missing.
+    if last and any(n > state.packets - state.threads for n, _ in state.waiting):
+        state.damaged = True
+        raise RuntimeError(_DAMAGED)
+
+
+def frame_threads_first(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Run ``fn`` with frame threads for its ``decoded_frames``, and again without them on a damaged clip: frame
+    threads conceal errors differently and can take a file the plain decode refuses, or refuse one it takes."""
+
+    @functools.wraps(fn)
+    def run(*args: Any, **kwargs: Any) -> Any:
+        if os.environ.get(DECODE_THREADS_ENV, "1") == "0":
+            return fn(*args, **kwargs)
+        state = _ThreadedDecode()
+        token = _threaded_decode.set(state)
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            if not state.damaged:
+                raise
+        finally:
+            _threaded_decode.reset(token)
+        return fn(*args, **kwargs) if state.damaged else result
+
+    return run
 
 
 def default_video_track(container: Any, switch: str) -> int:
