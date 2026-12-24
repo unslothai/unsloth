@@ -67317,7 +67317,8 @@ class LlamaCppBackend:
             fit.pop("on_compacting", None)
             anchors = {*(fit.pop("anchor_ids", None) or ()), id(copy)}
             refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
-            if (refitted[1] or {}).get("fits"):
+            # No details means it fits the window, past the user's auto-compact point.
+            if not refitted[1] or refitted[1].get("fits"):
                 return refitted
             # The first fit has its own way back to passages.
             whole = copy["content"]

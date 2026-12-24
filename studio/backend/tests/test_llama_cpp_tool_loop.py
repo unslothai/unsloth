@@ -8522,9 +8522,17 @@ def test_later_trims_take_older_results_before_the_long_document(rag_conn, monke
         assert len(held) == 1
 
 
-@pytest.mark.parametrize("resumed", [True, False])
-@pytest.mark.parametrize("whole_fits", [True, False])
-def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resumed, whole_fits):
+@pytest.mark.parametrize(
+    "room, resumed",
+    [
+        ("whole", True),
+        ("whole", False),
+        ("excerpt", True),
+        ("excerpt", False),
+        ("auto_compact", True),
+    ],
+)
+def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resumed, room):
     from core.inference import tools
     from core.rag import tool
 
@@ -8537,7 +8545,8 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
     )
     monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_kw: "result " * 3500)
     # A resumed request keeps more room for the reply.
-    items = 3900 if whole_fits else 5300 if resumed else 6500
+    items = {"whole": 3900, "auto_compact": 1900}.get(room, 5300 if resumed else 6500)
+    searches = 2 if room == "whole" else 1
     partial = " ".join(f"item {i * 7919 % 100_003}" for i in range(items))
     chat = [{"role": "user", "content": "How many orders are there?"}]
     call = {"id": "c0", "type": "function"}
@@ -8550,7 +8559,7 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
             prompt_room = lambda messages: 24_576 - len(json.dumps(messages)) // 3,
         )
         chat += whole["messages"]
-        for i in range(1 + whole_fits):
+        for i in range(searches):
             chat += [
                 {"role": "assistant", "content": "", "tool_calls": [{**call, "id": f"c{i}"}]},
                 {
@@ -8569,7 +8578,7 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
                     _finish("tool_calls"),
                     _done(),
                 ]
-                for i in range(1 + whole_fits)
+                for i in range(searches)
             ),
             [_sse({"content": partial}), _finish("length"), _done()],
             *streams,
@@ -8588,7 +8597,8 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
             {"type": "function", "function": {"name": name}}
             for name in ("search_knowledge_base", "web_search")
         ],
-        max_tool_iterations = 1 + whole_fits,
+        max_tool_iterations = searches,
+        compaction_percent = 50 if room == "auto_compact" else None,
         continue_final_message = resumed,
         context_overflow = "truncate_oldest",
         context_policy = "rolling",
@@ -8597,7 +8607,7 @@ def test_a_continued_answer_keeps_the_long_document(rag_conn, monkeypatch, resum
     sent = payloads[-1]["messages"]
     assert str(sent[-1]["content"]).endswith(partial[-200:])
     document = next(m["content"] for m in sent if m.get("name") == "search_knowledge_base")
-    if whole_fits:
+    if room != "excerpt":
         assert lines[0] in document and lines[-1] in document
     else:
         assert document == '<chunk id="3" source="orders.csv">\n' + hit["text"] + "\n</chunk>"
