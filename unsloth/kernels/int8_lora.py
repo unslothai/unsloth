@@ -1128,7 +1128,8 @@ def _fused_dgrad_lora_ok(dY, L, Rm, alpha) -> bool:
         and L.shape[0] == dY.shape[0]
         and L.dtype == Rm.dtype == dY.dtype
         and dY.dtype in (torch.bfloat16, torch.float16)
-        and L.stride(1) == 1
+        # Traced, a stride read here makes Dynamo trace this backward twice; the kernel copies a strided L itself.
+        and (_compiling() or L.stride(1) == 1)
         and L.device == Rm.device == dY.device
     )
 
