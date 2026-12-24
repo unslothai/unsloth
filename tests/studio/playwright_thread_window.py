@@ -286,8 +286,7 @@ def open_thread(
         + ("&window=1" if windowed else "")
         + (f"&stream={STREAM_CHUNKS if stream is True else stream}" if stream else "")
     )
-    # The first page here compiles on a cold Vite server, and "load" waits for all of it under
-    # goto's own 30 s. The wait below is the readiness check, so goto only has to connect.
+    # Cold Vite can take over 30 s to compile the page; the wait below is the readiness check.
     page.goto(f"{BASE}/smoke-thread-weight.html?{query}", wait_until = "commit")
     page.wait_for_function("() => window.__threadWeight !== undefined", timeout = 120_000)
     seed_thread(page, messages, windowed = windowed, seed = seed)

@@ -171,7 +171,8 @@ async def scene(
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("pageerror", lambda error: print("PAGE ERROR", label, str(error), flush = True))
     print("SCENE", label, flush = True)
-    await page.goto(f"{base_url}/smoke-project-folders.html")
+    # Cold Vite can take over 30 s to compile the page; the dialog wait below is the readiness check.
+    await page.goto(f"{base_url}/smoke-project-folders.html", wait_until = "commit")
     dialog = page.get_by_role("dialog")
     await expect(dialog).to_be_visible(timeout = 90000)
     await page.get_by_label(PROJECT_NAME, exact = True).fill("My project")
@@ -399,7 +400,7 @@ async def ambiguous_create(browser, label, base_url, choice):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     print("SCENE", label, flush = True)
-    await page.goto(f"{base_url}/smoke-project-folders.html")
+    await page.goto(f"{base_url}/smoke-project-folders.html", wait_until = "commit")
     dialog = page.get_by_role("dialog")
     await expect(dialog).to_be_visible(timeout = 90000)
     await page.get_by_label(PROJECT_NAME, exact = True).fill("My project")
