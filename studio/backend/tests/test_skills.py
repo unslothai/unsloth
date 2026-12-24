@@ -1252,7 +1252,9 @@ def test_inference_catalog_cache_is_per_account(managed_accounts, monkeypatch):
         "alice-skill"
     ]
     assert run_as(bob, inference_routes._enabled_agent_skills) == []
-    assert set(inference_routes._AGENT_SKILLS_CACHE) == {None, _ALICE_ID, _BOB_ID}
+    assert set(inference_routes._AGENT_SKILLS_CACHE) == {
+        (account, None) for account in (None, _ALICE_ID, _BOB_ID)
+    }
 
     from models.inference import ChatCompletionRequest
 

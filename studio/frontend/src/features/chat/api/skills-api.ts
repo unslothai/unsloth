@@ -15,12 +15,12 @@ export { SKILL_MENTION_PATTERN } from "./skill-tools";
 export type SkillRecord = {
   name: string;
   description: string;
-  source: "agents" | "claude" | "bundled";
+  source: "project" | "agents" | "claude" | "bundled";
   enabled: boolean;
   valid: boolean;
   shadowed: boolean;
   linked?: boolean;
-  shadowed_by?: "agents" | "claude" | "bundled" | null;
+  shadowed_by?: "project" | "agents" | "claude" | "bundled" | null;
   error?: string | null;
   license?: string | null;
   compatibility?: string | null;
@@ -144,6 +144,18 @@ export function listSkills(force = false): Promise<readonly SkillRecord[]> {
   return request;
 }
 
+export async function fetchProjectSkills(projectId: string): Promise<readonly SkillRecord[]> {
+  const response = await authFetch(`/api/skills?project_id=${encodeURIComponent(projectId)}`);
+  return parseResponse<SkillRecord[]>(response);
+}
+
+export async function fetchFolderSkills(
+  projectId: string,
+): Promise<{ folder: string | null; skills: SkillRecord[] }> {
+  const response = await authFetch(`/api/skills/projects/${encodeURIComponent(projectId)}/folder`);
+  return parseResponse(response);
+}
+
 // Pin an unset switch first, or unticking the last skill would read as Skills off.
 function pinSkillsSwitch(): void {
   const { on, setOn } = useSkillsSwitchStore.getState();
@@ -174,12 +186,13 @@ export async function setSkillEnabled(
   return run;
 }
 
-async function putSkillEnabled(
+export async function putSkillEnabled(
   name: string,
   enabled: boolean,
+  projectId?: string,
 ): Promise<SkillRecord> {
   const response = await authFetch(
-    `/api/skills/${encodeURIComponent(name)}/enabled`,
+    `/api/skills/${encodeURIComponent(name)}/enabled${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
     {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -187,6 +200,7 @@ async function putSkillEnabled(
     },
   );
   const updated = await parseResponse<SkillRecord>(response);
+  if (projectId) return updated;
   requestGeneration += 1;
   publish({
     skills: snapshot.skills.map((skill) =>
@@ -256,8 +270,10 @@ export async function createSkill(draft: SkillDraft): Promise<SkillRecord> {
   return created;
 }
 
-export async function getSkillManifest(name: string): Promise<SkillManifest> {
-  const response = await authFetch(`/api/skills/${encodeURIComponent(name)}`);
+export async function getSkillManifest(name: string, projectId: string | null = null): Promise<SkillManifest> {
+  const response = await authFetch(
+    `/api/skills/${encodeURIComponent(name)}${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+  );
   return parseResponse<SkillManifest>(response);
 }
 

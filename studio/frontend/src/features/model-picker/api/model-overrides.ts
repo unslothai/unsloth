@@ -8,6 +8,7 @@ import { authFetch } from "@/features/auth";
 import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { GpuIndexKind } from "@/hooks/gpu-selection";
 import { readFastApiError } from "@/lib/format-fastapi-error";
+import { dropShadowedExtraArgs } from "../model-config/llama-extra-args";
 import {
   normalizeGgufVariantIdentity,
   normalizeModelIdentity,
@@ -324,10 +325,14 @@ export async function resolvePickConfig(
   if (!presentOverride(tuning)) {
     return local;
   }
-  return fromApiOverride(tuning, {
+  const config = fromApiOverride(tuning, {
     ...DEFAULT_PER_MODEL_CONFIG,
     llamaExtraArgs: local?.llamaExtraArgs,
   });
+  if (config.llamaExtraArgs) {
+    config.llamaExtraArgs = dropShadowedExtraArgs(config.llamaExtraArgs, config);
+  }
+  return config;
 }
 
 /** llama-server arguments only apply to GGUF loads. */

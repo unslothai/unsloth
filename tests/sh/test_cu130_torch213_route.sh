@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="${1:-$SCRIPT_DIR/../../install.sh}"
 _FUNC_FILE=$(mktemp)
 {
-    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_index_url_leaf _cu130_torch213_route _cu130_torch213_platform _cu130_torch213_host_ok _torchaudio_for_torch_minor _torch_release_in_window _previous_torch_pin _dir_has_entries; do
+    for fn in _mirror_uv_project_config _mirror_configured _run_bounded _pypi_unsloth_admits_torch _torch_index_url_leaf _cu130_torch213_route _cu130_torch213_platform _cu130_torch213_host_ok _torchaudio_for_torch_minor _torch_release_in_window _previous_torch_pin _dir_has_entries _macos_torch213_platform _newer_torch_index _install_torch_default_index; do
         sed -n "/^${fn}()/,/^}/p" "$INSTALL_SH"
         echo ""
     done
@@ -188,7 +188,50 @@ for arch in x86_64 aarch64; do
     UNSLOTH_TORCH_UPGRADE=1; _run_block true "2.13.0+cu130"; unset UNSLOTH_TORCH_UPGRADE
     assert_eq "$arch: capped PyPI upgrade keeps a resident 2.13" "torch==2.13.0" "$TORCH_CONSTRAINT"
 done
+echo "=== a home on torch 2.15 / 2.16 keeps it, from its own index ==="
 OS=linux; _ARCH=x86_64
+eval "$(grep -E '^_KEPT_TORCH_CEILING=' "$INSTALL_SH")"
+_pypi_fixture "torch<2.16.0,>=2.4.0"
+WHL="https://download.pytorch.org/whl"
+_kept() {  # $1 previous version, $2 index of this host -> "torch pin, index"
+    TORCH_INDEX_URL="$2"; _run_block true "$1"; echo "$TORCH_CONSTRAINT ${TORCH_INDEX_URL##*/}"; TORCH_INDEX_URL="$CU130"
+}
+for arch in x86_64 aarch64; do for py in 3.12 3.13; do
+    _ARCH=$arch; _stub_python $py
+    assert_eq "$arch py$py 2.15.0+cu132"  "torch==2.15.0 cu132" "$(_kept 2.15.0+cu132 "$CU130")"
+    assert_eq "$arch py$py 2.16.0+cu132"  "torch==2.16.0 cu132" "$(_kept 2.16.0+cu132 "$CU130")"
+    assert_eq "$arch py$py 2.16.0+cu134"  "torch==2.16.0 cu134" "$(_kept 2.16.0+cu134 "$CU130")"
+    assert_eq "$arch py$py cu135 has no torchaudio, cu134 has the same torch" "torch==2.16.0 cu134" "$(_kept 2.16.0+cu135 "$CU130")"
+done; done
+_ARCH=x86_64
+assert_eq "CPU home"                      "torch==2.16.0 cpu"   "$(_kept 2.16.0+cpu "$WHL/cpu")"
+assert_eq "UNSLOTH_TORCH_UPGRADE=1 never moves 2.16 down" "torch==2.16.0 cu132" "$(UNSLOTH_TORCH_UPGRADE=1; _kept 2.16.0+cu132 "$CU130")"
+assert_eq "a CUDA 12 driver cannot run it" "torch>=2.4,<2.12.0 cu128" "$(_kept 2.16.0+cu132 "$WHL/cu128")"
+assert_eq "nightlies are not kept"        "torch>=2.4,<2.12.0 cu130" "$(_kept 2.16.0.dev20261126+cu132 "$CU130")"
+assert_eq "2.17 is not validated"         "torch>=2.4,<2.12.0 cu130" "$(_kept 2.17.0+cu134 "$CU130")"
+_torch_index_pinned=true
+assert_eq "cu130 named by the user wins"  "torch>=2.4,<2.12.0 cu130" "$(_kept 2.16.0+cu132 "$CU130")"
+assert_eq "cu134 named by the user keeps the release" "torch==2.16.0 cu134" "$(_kept 2.16.0+cu132 "$WHL/cu134")"
+echo "=== an index with nothing below torch 2.12 names its own specs ==="
+_fresh() { TORCH_INDEX_URL="$WHL/$1"; _run_block "${2:-false}" "${3:-}"; echo "$TORCH_CONSTRAINT | $TORCHVISION_CONSTRAINT"; TORCH_INDEX_URL="$CU130"; }
+assert_eq "cu132 stays on the new-install torch" "torch>=2.14.1,<2.15.0 | torchvision>=0.29.0,<0.30.0" "$(_fresh cu132)"
+assert_eq "cu134 has only 2.15 / 2.16"    "torch>=2.15.0,<2.17.0 | torchvision>=0.29.2,<0.30.0" "$(_fresh cu134)"
+assert_eq "cu132 keeps a resident 2.13"   "torch==2.13.0" "$(_fresh cu132 true 2.13.0+cu130 | sed 's/ .*//')"
+assert_eq "cu134 cannot keep a resident 2.11" "torch>=2.15.0,<2.17.0 | torchvision>=0.29.2,<0.30.0" "$(_fresh cu134 true 2.11.0+cu130)"
+assert_eq "cu128 specs untouched"         "torch>=2.4,<2.12.0 | torchvision>=0.19,<0.27.0" "$(_fresh cu128)"
+_torch_index_pinned=false
+echo "=== the kept trio, and the fallback when it cannot be installed ==="
+_torch_spec_with_extra() { printf '%s' "$1"; }
+_strip_index_url_credentials() { printf '%s' "$1"; }
+_INSTALL_LOG=$(mktemp); _VENV_PY=py
+run_install_cmd_retry() { shift 6; echo "$*" >> "$_INSTALL_LOG"; case "$*" in *"${_UNAVAILABLE:-none}"*) return 1 ;; esac; }
+_run_block true 2.16.0+cu134; : > "$_INSTALL_LOG"; _install_torch_default_index
+assert_eq "torch 2.16 pairs torchvision 0.29.2 and torchaudio 2.11" "torch==2.16.0 torchvision>=0.29.2,<0.30.0 torchaudio==2.11.* --default-index $WHL/cu134" "$(cat "$_INSTALL_LOG")"
+TORCH_INDEX_URL="$CU130"; TORCHAUDIO_CONSTRAINT="torchaudio>=2.4,<2.12.0"; _UNAVAILABLE=cu134; _run_block true 2.16.0+cu134; : > "$_INSTALL_LOG"; _install_torch_default_index; _UNAVAILABLE=""
+assert_eq "the fallback goes back to this host's index" "torch>=2.4,<2.12.0 torchvision>=0.19,<0.27.0 torchaudio>=2.4,<2.12.0 --default-index $CU130" "$(tail -n 1 "$_INSTALL_LOG")"
+rm -f "$_INSTALL_LOG"
+
+OS=linux; _ARCH=x86_64; TORCH_INDEX_URL="$CU130"
 _pypi_fixture "torch<2.15.0,>=2.4.0"
 _stub_python 3.12
 _run_block false ""

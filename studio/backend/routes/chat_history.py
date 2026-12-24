@@ -4,6 +4,7 @@
 """Chat history API; sync SQLite handlers, except mixed ones that use Starlette's threadpool."""
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -388,7 +389,21 @@ class ChatMessage(BaseModel):
     createdAt: SqliteInt
 
 
+class ChatMovedFiles(BaseModel):
+    kept: list[str]
+    renamed: dict[str, str]
+    ownFolder: bool
+
+
+class ChatThreadPatched(ChatThread):
+    movedFiles: Optional[ChatMovedFiles] = None
+
+
 ProjectMemoryMode = Literal["default", "project_only", "off"]
+
+
+_SkillName = Annotated[str, Field(max_length = 64)]
+SkillChoices = Annotated[dict[_SkillName, bool], Field(max_length = 1000)]
 
 
 class ChatProject(BaseModel):
@@ -397,6 +412,8 @@ class ChatProject(BaseModel):
     instructions: str = ""
     # None inherits account defaults. An empty selection disables MCP servers in this project.
     mcpServerIds: Optional[list[str]] = None
+    skillChoices: SkillChoices = Field(default_factory = dict)
+    folderSkills: bool = False
     rootPath: Optional[str] = None
     sandboxPath: Optional[str] = None
     # Read only: a saved record cannot set the folder.
@@ -502,6 +519,13 @@ class ChatProjectPatch(BaseModel):
     name: Optional[str] = None
     instructions: Optional[str] = None
     mcpServerIds: Optional[list[str]] = None
+    # Merged into the saved ones; null puts a skill back to its switch in Settings.
+    skillChoices: Optional[Annotated[dict[_SkillName, Optional[bool]], Field(max_length = 1000)]] = (
+        None
+    )
+    folderSkills: Optional[bool] = None
+    # The folder that yes was given for: a yes for any other folder leaves them off.
+    folderSkillsFor: Optional[str] = None
     sandboxWorkingFolder: Optional[bool] = None
     memoryMode: Optional[ProjectMemoryMode] = None
     archived: Optional[bool] = None
@@ -1026,6 +1050,27 @@ def _deleted_thread_error(thread_id: str) -> HTTPException:
     return HTTPException(status_code = 410, detail = f"Thread {thread_id} was deleted")
 
 
+@contextlib.contextmanager
+def _files_follow(thread_id: str, write: dict[str, Any]):
+    from core.inference import moved_chats
+    if "projectId" not in write:
+        yield None
+        return
+    try:
+        with moved_chats.files_follow(thread_id, write["projectId"]) as moved:
+            yield moved
+    except ProjectWorkspaceUnavailableError as exc:
+        raise _project_workspace_unavailable_error(exc) from exc
+    except OSError as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            f"The chat was not moved, because its files could not be copied: {exc.strerror or exc}.",
+            event = "chat_history.copy_moved_files_failed",
+            log = logger,
+        ) from exc
+
+
 @router.post("/threads", response_model = ChatThread)
 def save_thread(
     payload: ChatThread,
@@ -1035,10 +1080,9 @@ def save_thread(
     if payload.projectId and get_chat_project(payload.projectId) is None:
         raise _missing_project_error(payload.projectId)
     try:
-        with chat_revision_probe(payload.id) as probe:
-            saved = upsert_chat_thread(
-                payload.model_dump(), check_settings = _api_check(_check_api_thread_settings)
-            )
+        write = payload.model_dump()
+        with _files_follow(payload.id, write), chat_revision_probe(payload.id) as probe:
+            saved = upsert_chat_thread(write, check_settings = _api_check(_check_api_thread_settings))
         _set_revision_header(response, probe)
         return thread_from_row(saved)
     except ChatThreadDeletedError as exc:
@@ -1081,7 +1125,7 @@ def get_thread(thread_id: str, current_subject: str = Depends(get_current_subjec
     return thread_from_row(thread)
 
 
-@router.patch("/threads/{thread_id}", response_model = ChatThread)
+@router.patch("/threads/{thread_id}", response_model = ChatThreadPatched)
 def patch_thread(
     thread_id: str,
     payload: ChatThreadPatch,
@@ -1101,7 +1145,7 @@ def patch_thread(
     if settings_write is not None:
         settings_write["check_settings"] = _api_check(_check_api_thread_settings)
     try:
-        with chat_revision_probe(thread_id) as probe:
+        with _files_follow(thread_id, patch) as moved, chat_revision_probe(thread_id) as probe:
             thread = update_chat_thread(
                 thread_id,
                 patch,
@@ -1110,6 +1154,8 @@ def patch_thread(
                 expected_opening_message_id = expected_opening_message_id,
                 settings_write = settings_write,
             )
+            if thread is None:
+                raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     except sqlite3.IntegrityError as exc:
         # Same race as save_thread: the project can go away before this write lands.
         if not patch.get("projectId"):
@@ -1120,10 +1166,15 @@ def patch_thread(
             status_code = 409,
             detail = f"Thread {thread_id} changed since it was read",
         )
-    if thread is None:
-        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     _set_revision_header(response, probe)
-    return thread_from_row(thread)
+    if moved is None or not (moved.kept or moved.renamed):
+        return thread_from_row(thread)
+    return ChatThreadPatched(
+        **dict(thread_from_row(thread)),
+        movedFiles = ChatMovedFiles(
+            kept = moved.kept, renamed = moved.renamed, ownFolder = moved.own_folder
+        ),
+    )
 
 
 def _cancel_deleted_research_runs(request: Request, run_ids: list[str]) -> None:
@@ -1621,11 +1672,21 @@ def _project_workspace_unavailable_error(exc: ProjectWorkspaceUnavailableError) 
     )
 
 
+def _require_ui_for_project_skills() -> None:
+    if via_api_key_context():
+        raise HTTPException(
+            status_code = 403, detail = "Changing a project's skills requires a UI session."
+        )
+
+
 @router.post("/projects", response_model = ChatProject)
 def save_project(payload: ChatProjectCreate, current_subject: str = Depends(get_current_subject)):
     lease = getattr(payload, "nativePathLease", None)
     if lease is not None and not is_owner_context():
         raise HTTPException(status_code = 403, detail = "Only the owner can use a local folder.")
+    # A resave keeps the stored choices, so only a new project can bring its own.
+    if payload.skillChoices and get_chat_project(payload.id) is None:
+        _require_ui_for_project_skills()
     try:
         project = payload.model_dump(exclude = {"nativePathLease", "reuseExisting"})
         if lease is None:
@@ -1719,6 +1780,8 @@ def patch_project(
         "name",
         "archived",
         "sandboxWorkingFolder",
+        "skillChoices",
+        "folderSkills",
         "memoryMode",
         "createdAt",
         "updatedAt",
@@ -1730,6 +1793,8 @@ def patch_project(
         raise HTTPException(
             status_code = 403, detail = "The folder sandbox can only be changed from the Unsloth UI."
         )
+    if {"skillChoices", "folderSkills"} & patch.keys():
+        _require_ui_for_project_skills()
     try:
         project = ensure_chat_project_workspace(project_id)
     except ProjectWorkspaceUnavailableError as exc:

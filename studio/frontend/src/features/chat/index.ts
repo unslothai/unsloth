@@ -326,6 +326,7 @@ export {
   SystemPromptEditorDialog,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
+export { getPromptVariablesError } from "./utils/prompt-variables";
 export {
   COMPACTION_NOTICE_LABEL,
   COMPACTION_NOTICE_TEXT,
@@ -496,7 +497,6 @@ export { NewProjectDialog } from "./components/lazy-project-dialogs";
 export { StopRunningChatsDialog } from "./components/stop-running-chats-dialog";
 export { setTrainingCompareHandoff } from "./lib/training-compare-handoff";
 export type { ProjectRecord } from "./types";
-export { EditProjectDialog } from "./components/lazy-project-dialogs";
 export {
   canForkChatRow,
   chatExportOptions,
@@ -705,9 +705,7 @@ export {
   deleteChatProject,
   moveChatItemToProject,
   projectActivityAt,
-  renameChatProject,
   sortProjectsByActivity,
-  updateChatProjectInstructions,
   useChatProjects,
 } from "./hooks/use-chat-projects";
 export { subscribeDictationLevel } from "./adapters/dictation-level";
@@ -772,7 +770,11 @@ export {
   composerKeyEventForImeSubmit,
   effectiveSendShortcut,
   followUpSubmitIntent,
+  enterClosesImeSession,
   imeKeydownBlocksComposerSubmit,
+  imeOwnsInputKeydown,
+  inputImeHandlers,
+  newInputImeState,
   parkedSendSteer,
   steeringInsertionIndex,
   type ComposerSendShortcut,

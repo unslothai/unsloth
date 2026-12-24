@@ -206,8 +206,11 @@ _UNSLOTH_PREBUILT_TORCH_MM = frozenset({"2.13", "2.14"})
 # Reuse only where measured on a GPU; measure a platform before adding its row.
 _UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
     ("linux_x86_64", "2.15"): "2.14",
+    ("linux_x86_64", "2.16"): "2.14",
     ("win_amd64", "2.15"): "2.14",
+    ("win_amd64", "2.16"): "2.14",
     ("linux_aarch64", "2.15"): "2.14",
+    ("linux_aarch64", "2.16"): "2.14",
 }
 
 # The package version published on that tag, which is not the version the upstream branches resolve: the builds are newer because they had to be cut from a source revision that compiles against torch 2.13 at all. flash-attn 2.8.4 in particular exists only as a commit upstream, carrying the c++20 switch from Dao-AILab/flash-attention#2899.

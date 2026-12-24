@@ -23,6 +23,7 @@ from core.inference.lfm3_speech import (
     _SPEECH_REPLY_SYSTEM_PROMPT,
     _tts_system_prompt,
     has_lfm3_codec,
+    split_for_speech,
 )
 from core.inference import context_refusal
 from core.inference.incremental_decode import IncrementalDecode
@@ -3323,6 +3324,11 @@ def _build_generation_stats(
     }
 
 
+def _overall_rate(runs):
+    timed = [(n, tps) for n, tps in runs if tps]
+    return sum(n for n, _ in timed) / sum(n / tps for n, tps in timed) if timed else 0.0
+
+
 _LIVE_DECODE_SAMPLE_INTERVAL_S = 0.25
 
 
@@ -4939,6 +4945,14 @@ def _init_mlx_distributed():
 def _normalize_mlx_seed(seed):
     """Reduces seeds modulo 2**64: mx.random.key raises on negatives and anything at or above 2**64."""
     return int(seed) % (2**64)
+
+
+@contextmanager
+def _seeded_mlx_rng(seed):
+    import mlx.core as mx
+    with mlx_rng_preserved():
+        mx.random.seed(_normalize_mlx_seed(seed))
+        yield
 
 
 def _make_seeded_mlx_sampler(
@@ -11335,7 +11349,7 @@ class MLXInferenceBackend:
             num_audios = 1,
         )
         result, wav = self._generate_speech(
-            prompt, [audio_array], max_new_tokens, use_adapter, cancel_event
+            [prompt], [audio_array], max_new_tokens, use_adapter, cancel_event
         )
         if result is None:
             return
@@ -11355,6 +11369,7 @@ class MLXInferenceBackend:
         cancel_event = None,
         language = None,
         audio_options = None,
+        seed = None,
         **kwargs,
     ):
         from core.inference.audio_errors import (
@@ -11365,31 +11380,50 @@ class MLXInferenceBackend:
         entry = self.models.get(self.active_model_name) or {}
         if "speak" not in (entry.get("audio_workflows") or ()):
             raise AudioBackendUnsupportedError("The loaded MLX model cannot read text aloud.")
-        prompt = _render_registered_vlm_prompt(
-            self._processor,
-            self._model,
-            [
-                {"role": "system", "content": _tts_system_prompt(language, audio_options)},
-                {"role": "user", "content": text},
-            ],
-            num_images = 0,
+        prompts = [
+            _render_registered_vlm_prompt(
+                self._processor,
+                self._model,
+                [
+                    {"role": "system", "content": _tts_system_prompt(language, audio_options)},
+                    {"role": "user", "content": part},
+                ],
+                num_images = 0,
+            )
+            for part in split_for_speech(text)
+        ]
+        result, wav = self._generate_speech(
+            prompts, None, max_new_tokens, use_adapter, cancel_event, seed
         )
-        result, wav = self._generate_speech(prompt, None, max_new_tokens, use_adapter, cancel_event)
         if result is None:
             raise AudioGenerationCancelledError("Audio generation cancelled")
         if not wav:
             raise RuntimeError("The model returned no speech.")
-        self.last_generation_stats["truncated"] = result.finish_reason == "length"
+        self.last_generation_stats["truncated"] = (
+            self.last_generation_stats["finish_reason"] == "length"
+        )
+        self.last_generation_stats["seed"] = seed
         return wav, result.sample_rate
 
-    def _generate_speech(self, prompt, audio, max_new_tokens, use_adapter, cancel_event):
+    def _generate_speech(
+        self,
+        prompts,
+        audio,
+        max_new_tokens,
+        use_adapter,
+        cancel_event,
+        seed = None,
+    ):
+        import numpy as np
         from mlx_vlm.generate import generate_audio
 
         if cancel_event is not None and cancel_event.is_set():
             return None, None
-        max_new_tokens = self._generation_limit(
-            prompt, max_new_tokens, audio = audio, cap = UNSET_GENERATION_BUDGET
-        )
+        limits = [
+            self._generation_limit(prompt, max_new_tokens, audio = audio, cap = UNSET_GENERATION_BUDGET)
+            for prompt in prompts
+        ]
+        results = []
         with (
             self._generation_lock,
             _temporary_mlx_adapter_state(self._model, use_adapter),
@@ -11398,24 +11432,43 @@ class MLXInferenceBackend:
             self._release_vlm_snapshots()
             generation_scope.enter_context(self._generation_scopes("vision", "audio"))
             generation_scope.enter_context(_slots_until_cancelled(self._model, cancel_event))
-            result = generate_audio(
-                self._model,
-                self._processor,
-                prompt,
-                audio = audio,
-                generation_mode = "interleaved" if audio else "audio",
-                max_tokens = max_new_tokens,
-            )
-            cancelled = cancel_event is not None and cancel_event.is_set()
+            if seed is not None:
+                generation_scope.enter_context(_seeded_mlx_rng(seed))
+            for prompt, limit in zip(prompts, limits):
+                if results:
+                    limit = min(limit, max_new_tokens - sum(r.generation_tokens for r in results))
+                    if limit <= 0:
+                        break
+                results.append(
+                    generate_audio(
+                        self._model,
+                        self._processor,
+                        prompt,
+                        audio = audio,
+                        generation_mode = "interleaved" if audio else "audio",
+                        max_tokens = limit,
+                    )
+                )
+                cancelled = cancel_event is not None and cancel_event.is_set()
+                if cancelled:
+                    break
             # Nothing to encode once stopped, nor for a reply that ended before its first speech frame.
-            spoke = not cancelled and result.audio is not None and result.audio.size > 0
-            wav = result.to_wav_bytes() if spoke else None
+            spoken = [r for r in results if r.audio is not None and r.audio.size > 0]
+            result = (spoken or results)[0]
+            if len(spoken) > 1:
+                result.audio = np.concatenate([np.asarray(r.audio) for r in spoken])
+            wav = result.to_wav_bytes() if spoken and not cancelled else None
+        cut = (
+            len(results) < len(prompts)
+            or 0 < len(spoken) < len(results)
+            or any(r.finish_reason == "length" for r in results)
+        )
         self.last_generation_stats = _build_generation_stats(
-            result.prompt_tokens,
-            result.prompt_tps,
-            result.generation_tokens,
-            result.generation_tps,
-            finish_reason = result.finish_reason,
+            sum(r.prompt_tokens for r in results),
+            _overall_rate((r.prompt_tokens, r.prompt_tps) for r in results),
+            sum(r.generation_tokens for r in results),
+            _overall_rate((r.generation_tokens, r.generation_tps) for r in results),
+            finish_reason = "length" if cut else result.finish_reason,
         )
         return (None, None) if cancelled else (result, wav)
 

@@ -19,7 +19,9 @@ import threading
 import unicodedata
 import zipfile
 from collections import OrderedDict
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterable, Optional
@@ -590,6 +592,73 @@ def _skill_roots(home: Optional[Path] = None) -> tuple[tuple[str, Path], ...]:
     )
 
 
+PROJECT_SOURCE = "project"
+
+
+@dataclass(frozen = True)
+class ProjectSkills:
+    choices: tuple[tuple[str, bool], ...] = ()
+    folder: Optional[str] = None
+
+
+_PROJECT_SKILLS: ContextVar[Optional[ProjectSkills]] = ContextVar("project_skills", default = None)
+
+
+def project_skills(project: Optional[dict]) -> Optional[ProjectSkills]:
+    if not project:
+        return None
+    from storage.studio_db import available_project_working_folder
+
+    folder = available_project_working_folder(project) if project.get("folderSkills") else None
+    choices = tuple(sorted((project.get("skillChoices") or {}).items()))
+    return ProjectSkills(choices, folder) if choices or folder else None
+
+
+def session_project_skills(session_id: Optional[str]) -> Optional[ProjectSkills]:
+    prefix = "project-"
+    if not session_id or not session_id.startswith(prefix):
+        return None
+    from storage.studio_db import get_chat_project
+
+    return project_skills(get_chat_project(session_id[len(prefix) :]))
+
+
+def current_project_skills() -> Optional[ProjectSkills]:
+    return _PROJECT_SKILLS.get()
+
+
+def set_project_skills(project: Optional[ProjectSkills]) -> None:
+    _PROJECT_SKILLS.set(project)
+
+
+@contextmanager
+def project_skills_scope(project: Optional[ProjectSkills]):
+    token = _PROJECT_SKILLS.set(project)
+    try:
+        yield
+    finally:
+        _PROJECT_SKILLS.reset(token)
+
+
+def _folder_roots(folder: str) -> tuple[tuple[str, Path], ...]:
+    return tuple(
+        (PROJECT_SOURCE, Path(folder) / name / "skills") for name in (".agents", ".claude")
+    )
+
+
+def _leaves_folder(path: Path, folder: str) -> bool:
+    """The folder may be someone else's repository: no link in it may point at the rest of the disk."""
+    try:
+        return not path.resolve().is_relative_to(Path(folder).resolve())
+    except (OSError, RuntimeError):
+        return True
+
+
+def folder_skills(folder: str) -> list[dict]:
+    with project_skills_scope(ProjectSkills(folder = folder)), _LOCK:
+        return [record for record, _, _ in _discover(None) if record["source"] == PROJECT_SOURCE]
+
+
 def _default_enabled(source: str) -> bool:
     # Bundled skills ship disabled so a fresh install does not add skill tools to every chat.
     return source != "bundled"
@@ -684,9 +753,15 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
     overrides = _load_overrides()
     found: list[tuple[dict, Optional[Path], Optional[os.stat_result]]] = []
     selected: dict[str, dict] = {}
+    project = _PROJECT_SKILLS.get() if home is None else None
+    choices = dict(project.choices) if project else {}
+    folder = project.folder if project else None
+    roots = _skill_roots(home)
+    if folder:
+        roots = (*(r for r in _folder_roots(folder) if not _leaves_folder(r[1], folder)), *roots)
     # A linked Agents root makes every skill under it read-only, like a linked entry.
     agents_linked = _agents_root_linked(home)
-    for source, root in _skill_roots(home):
+    for source, root in roots:
         try:
             candidates = _candidate_dirs(root)
         except SkillError as exc:
@@ -719,6 +794,8 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
                 "linked": _is_linked_path(candidate) or (source == "agents" and agents_linked),
             }
             try:
+                if source == PROJECT_SOURCE and _leaves_folder(candidate, folder):
+                    raise SkillError("This skill links to a place outside the project's folder.")
                 metadata, skill_dir = _validate_skill_dir(candidate)
                 identity = os.stat(skill_dir, follow_symlinks = False)
             except OSError:
@@ -748,7 +825,12 @@ def _discover(home: Optional[Path]) -> list[tuple[dict, Optional[Path], Optional
             record = {
                 **base,
                 **metadata,
-                "enabled": overrides.get(name, _default_enabled(source)),
+                "enabled": choices.get(
+                    name,
+                    True
+                    if source == PROJECT_SOURCE
+                    else overrides.get(name, _default_enabled(source)),
+                ),
                 "valid": True,
             }
             selected[name] = record
@@ -979,6 +1061,7 @@ def read_skill_manifest(name: str, *, home: Optional[Path] = None) -> dict:
         display = {
             "agents": _agents_display(),
             "claude": "~/.claude/skills",
+            PROJECT_SOURCE: str(skill_dir.parent),
         }.get(record["source"])
         return {
             **record,
