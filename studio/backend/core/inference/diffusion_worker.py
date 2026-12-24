@@ -44,9 +44,9 @@ _STDERR_TAIL_LINES = 40
 _CALLABLE = "__diffusion_worker_callable__"
 _LOCK = "__diffusion_worker_lock__"
 _LOCK_TYPE = type(threading.Lock())
-# Callbacks a caller may pass; the child calls a stand-in that runs the real one here, at most once.
+# Callbacks the child fires without waiting, at most once.
 _CALLBACK_ARGS = ("on_load_ready",)
-# These are asked and answered while the child's call waits, under the locks it holds.
+# Callbacks answered while the child's call waits, under the locks it holds.
 _GUARD_ARGS = ("only_if",)
 # These hand live objects to the caller (a turn token, a listener). Without them batching polls the holder.
 _NOT_FORWARDED = frozenset({"reserve_slot_turn", "add_slot_listener"})
@@ -58,7 +58,6 @@ _IDLE_ANSWERS = {
     "stop_waiting_work": False,
     "lend_text_encoder_vram": 0,
 }
-# Plain fields the server reads off a remote object.
 _REF_FIELDS = ("placed_ordinal",)
 # Server state the backend reads or restores; in the child these ask the server.
 _SERVER_CALLS = (
@@ -69,7 +68,6 @@ _SERVER_CALLS = (
     ("hub.services.models.account_access", "require_resident_control"),
     ("hub.services.models.account_access", "restore_resident_metadata"),
 )
-# Hub settings the server may change while the worker runs.
 _HUB_ENV = (
     "HF_ENDPOINT",
     "HF_DATASETS_SERVER",
@@ -181,8 +179,7 @@ def _read_frame(stream) -> Any:
 
 
 class _RemoteRef:
-    """Stands in for a child attribute that cannot cross (a load state holding a pipeline): truthy,
-    and the same object for as long as the child holds the same one, so identity checks still work."""
+    """A child attribute that cannot cross: the same object while the child holds the same one, for identity checks."""
 
     def __init__(self, name: str, ident: str) -> None:
         self.name = name
@@ -212,7 +209,6 @@ class _Session:
         self.lock = threading.Lock()
         self.pending: dict[int, _Pending] = {}
         self.callbacks: dict[int, dict[str, Callable[..., Any]]] = {}
-        # Generation slots the child holds, registered with account_access here.
         self.slots: dict[str, Any] = {}
         self.dead: Optional[str] = None
         self.ready = threading.Event()
@@ -561,8 +557,6 @@ class DiffusionWorkerClient:
 
 
 class _RemoteLock:
-    """One of the backend's locks, taken and released in the worker."""
-
     def __init__(self, client: DiffusionWorkerClient, name: str) -> None:
         self._client = client
         self._name = name
@@ -600,8 +594,7 @@ class _RemoteLock:
 
 
 class DiffusionWorkerBackend:
-    """Drop-in for ``DiffusionBackend`` whose pipeline lives in the worker. Anything not defined
-    here is read from, or called on, the child's backend."""
+    """Drop-in for ``DiffusionBackend``; anything not defined here is read from, or called on, the child's."""
 
     def __init__(self, client: Optional[DiffusionWorkerClient] = None) -> None:
         object.__setattr__(
@@ -685,7 +678,6 @@ class DiffusionWorkerBackend:
 
     @contextmanager
     def _registered(self, scope: str, cancel: Optional[threading.Event]):
-        # Registered in the child's backend under the caller's account, which is whose Stop reaches it there.
         # Waited for, so a Stop sent after this already sees it.
         entered_id, entered = self._client.submit(
             "enter", scope, cancel is not None, account = self._account()
@@ -768,9 +760,6 @@ def shutdown_diffusion_worker() -> None:
 def generation_in_flight() -> bool:
     backend = _worker_backend
     return backend is not None and backend.generation_in_flight()
-
-
-# Child side.
 
 
 _call_id: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
