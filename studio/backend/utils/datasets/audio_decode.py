@@ -135,6 +135,36 @@ def _read_mono(source: Any, stream_index: Optional[int] = None) -> "tuple[Any, i
     return array, rate
 
 
+def _resample(array, rate: int, target: int):
+    """soxr, called as librosa.resample calls it, so with the same numbers; without it PyAV. Neither needs Numba, SciPy or scikit-learn. Kept identical to unsloth/import_fixes.py; a test holds the two together."""
+    import numpy as np
+
+    if not np.isfinite(array).all():
+        raise ValueError("the audio has samples that are not finite numbers")
+    try:
+        import soxr
+    except (ImportError, OSError):
+        soxr = None
+    if soxr is not None:
+        out = soxr.resample(array, rate, target, quality = "soxr_hq")
+    else:
+        import av
+
+        frame = av.AudioFrame.from_ndarray(
+            np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :],
+            format = "flt",
+            layout = "mono",
+        )
+        frame.sample_rate = rate
+        resampler = AudioResampler(av, format = "flt", layout = "mono", rate = target)
+        chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
+        chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
+        out = np.concatenate(chunks)
+    length = int(np.ceil(len(array) * (float(target) / rate)))
+    out = np.pad(out[:length], (0, max(0, length - len(out))))
+    return np.asarray(out, dtype = array.dtype)
+
+
 def _decode_with_soundfile(
     self,
     value: dict,
@@ -170,8 +200,7 @@ def _decode_with_soundfile(
     array, sampling_rate = _read_mono(source, getattr(self, "stream_index", None))
     target = self.sampling_rate
     if target and sampling_rate != target:
-        import librosa
-        array = librosa.resample(array, orig_sr = sampling_rate, target_sr = target)
+        array = _resample(array, sampling_rate, target)
         sampling_rate = target
     return {"path": path, "array": array, "sampling_rate": sampling_rate}
 
@@ -274,9 +303,12 @@ def ensure_audio_decoding() -> bool:
     if _installed:
         return True
     try:
-        # librosa too: every trainer path casts to a target rate, so a decoder that cannot resample would raise from inside `datasets` exactly where this returns False.
-        import librosa  # noqa: F401
+        # A resampler too: every trainer path casts to a target rate, so a decoder that cannot resample would raise from inside `datasets` exactly where this returns False.
         import soundfile  # noqa: F401
+        try:
+            import soxr  # noqa: F401
+        except (ImportError, OSError):
+            import av  # noqa: F401
     except (ImportError, OSError) as exc:
         logger.warning("No usable audio decoder: torchcodec is broken and %s", exc)
         return False

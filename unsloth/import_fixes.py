@@ -11082,24 +11082,33 @@ def _audio_read_mono(source, stream_index = None):
 
 
 def _audio_resample(array, rate, target):
-    """librosa when installed, else swresample through PyAV; both are already on the audio extras."""
-    try:
-        import librosa
-    except Exception:  # noqa: BLE001  an old librosa beside numpy 2 raises AttributeError at import, not ImportError
-        librosa = None
-    if librosa is not None:
-        return librosa.resample(array, orig_sr = rate, target_sr = target)
-    import av
+    """soxr, called as librosa.resample calls it, so with the same numbers; without it PyAV. Neither needs Numba, SciPy or scikit-learn. Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import numpy as np
 
-    frame = av.AudioFrame.from_ndarray(
-        np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :], format = "flt", layout = "mono"
-    )
-    frame.sample_rate = rate
-    resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
-    chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
-    chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
-    return np.concatenate(chunks)
+    if not np.isfinite(array).all():
+        raise ValueError("the audio has samples that are not finite numbers")
+    try:
+        import soxr
+    except (ImportError, OSError):
+        soxr = None
+    if soxr is not None:
+        out = soxr.resample(array, rate, target, quality = "soxr_hq")
+    else:
+        import av
+
+        frame = av.AudioFrame.from_ndarray(
+            np.ascontiguousarray(array, dtype = np.float32)[np.newaxis, :],
+            format = "flt",
+            layout = "mono",
+        )
+        frame.sample_rate = rate
+        resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
+        chunks = [out.to_ndarray().reshape(-1) for out in resampler.resample(frame)]
+        chunks += [out.to_ndarray().reshape(-1) for out in resampler.resample(None)]
+        out = np.concatenate(chunks)
+    length = int(np.ceil(len(array) * (float(target) / rate)))
+    out = np.pad(out[:length], (0, max(0, length - len(out))))
+    return np.asarray(out, dtype = array.dtype)
 
 
 def patch_datasets_audio_decoding_without_torchcodec():

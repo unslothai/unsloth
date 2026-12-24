@@ -2645,7 +2645,7 @@ def _mlx_audio_rows(
 
     if not ensure_audio_decoding():
         raise RuntimeError(
-            "No audio decoder is available: install the audio runtime (librosa and soundfile)."
+            "No audio decoder is available: install the audio runtime (soundfile and PyAV)."
         )
     columns = resolve_audio_columns(dataset, custom_format_mapping)
     audio_col, text_col = columns["audio_col"], columns["text_col"]

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import io
 
 import pytest
@@ -13,8 +14,9 @@ from utils.datasets import audio_decode
 
 np = pytest.importorskip("numpy")
 sf = pytest.importorskip("soundfile")
-# The shim resamples through librosa; without it ensure_audio_decoding() returns False.
-pytest.importorskip("librosa")
+# The shim resamples through soxr or PyAV; without both ensure_audio_decoding() returns False.
+if not any(importlib.util.find_spec(name) for name in ("soxr", "av")):
+    pytest.skip("no resampler", allow_module_level = True)
 datasets = pytest.importorskip("datasets")
 
 
@@ -386,12 +388,12 @@ def test_a_decoder_that_cannot_resample_reports_unusable(monkeypatch, broken_tor
 
     real_import = builtins.__import__
 
-    def no_librosa(name, *args, **kwargs):
-        if name == "librosa":
-            raise ImportError("no librosa in no-torch mode")
+    def no_resampler(name, *args, **kwargs):
+        if name in ("soxr", "av"):
+            raise ImportError(f"no {name}")
         return real_import(name, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", no_librosa)
+    monkeypatch.setattr(builtins, "__import__", no_resampler)
     assert audio_decode.ensure_audio_decoding() is False
 
 
