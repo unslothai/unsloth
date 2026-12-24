@@ -208,3 +208,36 @@ def test_the_switch_restores_the_old_behaviour(path, tmp_path):
     for r in _run(str(tmp_path), "switch", path, {}, UNSLOTH_BLOCK_CUDAGRAPHS_PP = "0"):
         assert r["kind"] is None and r["why"] == "distributed, not DDP"
         assert not any(":graphs:" in key for key in r["calls"])
+
+
+@pytest.mark.parametrize(
+    "launch, gpu, keeps, pays, vote",
+    [
+        # Block launch and GPU time in ms, share of layers whose activations fit; measured step times in seconds.
+        (
+            2.23,
+            0.59,
+            0.5,
+            True,
+            2,
+        ),  # 2x RTX 3090, Qwen3 0.6B shape: graphs 0.19, kept activations 0.32
+        (3.37, 1.07, 0.68, True, 2),  # 2x T4, 4-bit: 0.47 against 0.64
+        (2.22, 0.89, 0.68, True, 2),  # 2x T4, 16-bit: 0.41 against 0.45
+        (2.16, 1.26, 0.6, True, 0),  # wider layers, more of them kept: nothing left to gain
+        (2.16, 1.26, 0.0, True, 2),  # nothing fits: 0.30 against 0.46
+        (2.23, 0.59, 0.5, False, 0),  # too few steps left
+        (2.23, 0.59, None, True, 1),  # the first step's peak is not known yet
+    ],
+)
+def test_graphs_must_beat_the_activations_the_plan_would_keep(
+    launch, gpu, keeps, pays, vote, monkeypatch
+):
+    from unsloth.models import _block_compile, _utils
+
+    auto = dict(launch = launch, launch_gpu = gpu, saving = 1.2 * (launch - gpu), phase = "probe")
+    off = []
+    monkeypatch.setattr(_utils, "checkpoint_keep_share", lambda: keeps)
+    monkeypatch.setattr(_block_compile, "_run_pays_for_graphs", lambda: pays)
+    monkeypatch.setattr(_block_compile, "_auto_ddp_veto", lambda state, why: off.append(why))
+    assert _block_compile._pipeline_vote(auto) == vote
+    assert bool(off) == (vote == 0)

@@ -3102,6 +3102,32 @@ def _auto_ddp_veto(auto, why):
         _auto_off(auto, why)
 
 
+# One block, one micro-batch, forward + recompute + backward, in units of its launch time. What graphs save per second
+# launches outlast the GPU: 2.7 to 3.1 (Qwen3 0.6B and 1.7B shapes, 2x T4 and 2x RTX 3090). What a layer saves by keeping
+# its activations instead of recomputing them: 1.75 to 2.15. The ends that favour kept activations.
+_PP_GRAPH_SAVING = 2.7
+_PP_KEEP_SAVING = 2.1
+
+
+def _pipeline_vote(auto):
+    """This stage's vote once its blocks proved launch-bound: 2 graphs, 1 wait, 0 no. Graphs recompute every layer, so
+    they must beat the activations the checkpoint plan would keep without them, over the steps left."""
+    keep_share = getattr(sys.modules.get("unsloth.models._utils"), "checkpoint_keep_share", None)
+    share = keep_share() if keep_share is not None else 0.0
+    if share is None:
+        return 1
+    if share <= 0 or _SHAPE_PAYBACK <= 0:
+        return 2
+    host, gpu = auto["launch"], auto["launch_gpu"]
+    auto["saving"] = min(
+        auto["saving"], _PP_GRAPH_SAVING * (host - gpu) - _PP_KEEP_SAVING * share * host
+    )
+    if auto["saving"] > 0 and _run_pays_for_graphs():
+        return 2
+    _auto_ddp_veto(auto, "keeping activations saves more in this run")
+    return 0
+
+
 def _auto_ddp_agree(auto, session, ddp, live):
     import torch.distributed as dist
 
@@ -3125,7 +3151,7 @@ def _auto_ddp_agree(auto, session, ddp, live):
         elif auto["phase"] == "on":
             flag = 3
         elif auto["decision"] == "on":
-            flag = 2
+            flag = _pipeline_vote(auto) if session.get("kind") == "PP" else 2
         else:
             flag = 1
     # Outside the try: a local failure must raise, else the other ranks' collective is skipped.
@@ -3618,7 +3644,7 @@ def _auto_decide(auto, device):
     # Per block and forward pass, median: the first timed call can include one-off setup.
     host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
     auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
-    auto["launch"] = host
+    auto["launch"], auto["launch_gpu"] = host, gpu
     auto["careful"] = (
         _careful_share(host, gpu) if auto["moe"] and _careful_moe_device(device) else None
     )

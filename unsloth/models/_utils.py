@@ -14437,9 +14437,23 @@ class _AutoCheckpointSkip:
         dist.all_reduce(agreed, op = dist.ReduceOp.MIN)
         return int(agreed.item())
 
-    def plan(self, device):
-        self.remove()
-        self._recheck_probes()
+    def keep_share(self):
+        """The share of this stage's layers plan() would keep, before it ran (None: not measured yet)."""
+        if not self.quiet:
+            return 0.0  # the user's own choice: graphs refuse kept layers later
+        device = self._plan_device()
+        if self.layer_bytes is None or not self.stepped or device is None:
+            return None
+        return self.plan(device, only_count = True) / max(1, len(self.layers))
+
+    def plan(
+        self,
+        device,
+        only_count = False,
+    ):
+        if not only_count:
+            self.remove()
+            self._recheck_probes()
         single = self._single_process()
         layout = None if single else self._distributed_layout()
         # Every DDP / TP / FSDP2 rank still votes (0 if none kept), or the others hang in the agreement collective.
@@ -14450,6 +14464,8 @@ class _AutoCheckpointSkip:
             or (not single and not self._default_layout(layout))
         ):
             if single or not self._default_layout(layout) or layout == "pp":
+                if only_count:
+                    return 0
                 self.kept = []
                 return self.kept
             vote_only = True
@@ -14460,6 +14476,8 @@ class _AutoCheckpointSkip:
         if layout == "pp":
             multi = self._pp_multi_stage()
             if multi is False:
+                if only_count:
+                    return 0
                 self.kept = []
                 return self.kept
             if multi is not None:
@@ -14467,6 +14485,8 @@ class _AutoCheckpointSkip:
             else:
                 in_flight, microbatches = self._pp_in_flight()
                 if in_flight is None:
+                    if only_count:
+                        return 0
                     self.kept = []
                     return self.kept
         allocated_start = self.started
@@ -14500,7 +14520,6 @@ class _AutoCheckpointSkip:
         # Grads still resident (gradient accumulation) are already outside usable_cuda_bytes.
         resident = self._fresh_grad_bytes(device) if self.fresh_grads else 0
         activation_peak = (step_bytes - grad_bytes) * scale + max(0, grad_bytes - resident)
-        self.fresh_grads = None
         # Existing optimizer state is already excluded by usable_cuda_bytes.
         trainable = [p for p in self._parameters() if p.requires_grad]
         optimizer = sum(
@@ -14510,8 +14529,10 @@ class _AutoCheckpointSkip:
         )
         # foreach AdamW needs one temporary fp32 parameter-sized buffer on the parameter's device.
         optimizer += sum(_local_numel(p) * 4 for p in trainable if p.device == device)
-        self.optimizers = []
-        self.fsdp_params.clear()
+        if not only_count:
+            self.fresh_grads = None
+            self.optimizers = []
+            self.fsdp_params.clear()
         usable = usable_cuda_bytes(device)
         margin = self._card_margin(device)
         headroom = usable - activation_peak - optimizer
@@ -14539,6 +14560,8 @@ class _AutoCheckpointSkip:
                 budget,
                 self.layer_bytes * scale,
             )
+            if only_count:
+                return sum(counts)
             counts = self._agree_within_stage(counts, device)
             self.kept = self._mark_stage_layers(multi, counts)
             self.pp_multi = (multi, counts)
@@ -14547,6 +14570,8 @@ class _AutoCheckpointSkip:
             count = self._loop_limited(count, per_layer, cap, headroom - margin)
             if vote_only:
                 count = 0
+            if only_count:
+                return count
             count = count if single else self._agree_across_ranks(count, device)
             self.kept = self._mark(count)
         if self.kept:
@@ -15065,8 +15090,8 @@ class _AutoCheckpointSkip:
     @staticmethod
     def _pipeline_graphs_on():
         """The stages agreed on CUDA graphs, which kept activations would end (each waiting micro-batch needs a copy
-        of its own): recomputing with graphs is the faster of the two and holds less memory. An explicit
-        checkpoint_skip_layers keeps its layers."""
+        of its own). They agree only where recomputing with graphs beats keeping activations without them
+        (_pipeline_vote). An explicit checkpoint_skip_layers keeps its layers."""
         from . import _block_compile
 
         if not _block_compile.pipeline_graphs_on():
@@ -15711,6 +15736,13 @@ def _retry_step_on_oom(training_step):
                 self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
 
     return _unsloth_training_step_retrying_oom
+
+
+def checkpoint_keep_share():
+    """The share of the decoder layers whose activations the default plan will keep (None: not known yet)."""
+    planners = [p for p in list(_AutoCheckpointSkip.LIVE or ()) if p.pending]
+    shares = [p.keep_share() for p in planners]
+    return None if None in shares else max(shares, default = 0.0)
 
 
 def checkpoint_skip_pending():
