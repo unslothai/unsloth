@@ -4063,10 +4063,7 @@ const Composer: FC<{
     disabled,
     cancelQueuedSendRef,
   };
-  const hasMaterializingAudioAttachments = useNativeAttachmentDrain(
-    "Audio",
-    nativeDrop,
-  );
+  const drainingAudio = useNativeAttachmentDrain("Audio", nativeDrop);
   const hasMaterializingVideoAttachments = useNativeAttachmentDrain(
     "Video",
     nativeDrop,
@@ -4082,10 +4079,6 @@ const Composer: FC<{
   );
   const hasMaterializingImageAttachments =
     drainingImages || drainingOpenDocuments;
-  const hasMaterializingAttachments =
-    hasMaterializingImageAttachments ||
-    hasMaterializingAudioAttachments ||
-    hasMaterializingVideoAttachments;
   const threadIsRunning = useAuiState(({ thread }) => thread.isRunning);
   const threadListItemRemoteId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
@@ -4134,16 +4127,27 @@ const Composer: FC<{
     (file: File) => aui.composer().addAttachment(file),
     [aui],
   );
+  const cancelHeldSend = useCallback(() => cancelQueuedSendRef.current?.(), []);
   const dictationEntryDisabled = !chatActive;
+  const temporary = useChatRuntimeStore((s) => s.incognito);
   const audioUpload = useChatAudioUpload({
-    owner: composerIdentity,
+    // Turning Temporary chat on or off empties a new chat but keeps its identity.
+    owner: temporary ? `${composerIdentity}:temporary` : composerIdentity,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
     writeDraft: writeAudioUploadDraft,
     focusDraft: focusAudioUploadDraft,
     attachTranscript: attachRecordingTranscript,
+    onRecordingLost: threadEmpty ? cancelHeldSend : undefined,
   });
+  // The first message swaps this box for the docked one, which would stop the transcription.
+  const awaitingTranscript = threadEmpty && audioUpload.transcribingRecording;
+  const hasMaterializingAudioAttachments = drainingAudio || awaitingTranscript;
+  const hasMaterializingAttachments =
+    hasMaterializingImageAttachments ||
+    hasMaterializingAudioAttachments ||
+    hasMaterializingVideoAttachments;
   const cancelAudioUpload = audioUpload.cancelForSend;
   const openRecording = audioUpload.openRecording;
   const canOpenRecording = !(dictationEntryDisabled || audioUpload.busy);
@@ -5397,7 +5401,7 @@ const Composer: FC<{
           : waitingOn === "images"
             ? translate("chatComposer.toast.waitingForImages")
             : waitingOn === "audio"
-              ? translate("chatComposer.toast.waitingForAudio")
+              ? translate(awaitingTranscript ? "settings.voice.dictation.audioUploadTranscribing" : "chatComposer.toast.waitingForAudio")
               : waitingOn === "video"
                 ? translate("chatComposer.toast.waitingForVideo")
                 : waitingOn === "settings"
@@ -5409,7 +5413,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [cancelQueuedSend],
+    [awaitingTranscript, cancelQueuedSend],
   );
 
   // Consuming the intent makes one press cancel once.

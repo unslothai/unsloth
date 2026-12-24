@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { open, react } from "./helpers/component-view.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+import ts from "./helpers/typescript.mjs";
 
 import {
   ChatAudioReadinessRefreshQueue,
@@ -13,6 +16,8 @@ import {
   chatAudioUploadFileError,
   completeChatAudioUpload,
 } from "../src/features/chat/utils/chat-audio-upload.ts";
+import * as chatAudioUpload from "../src/features/chat/utils/chat-audio-upload.ts";
+import * as recordingTranscript from "../src/features/chat/utils/recording-transcript.ts";
 
 const hookSource = readSrc("features/chat/hooks/use-chat-audio-upload.ts");
 const sharedComposerSource = readSrc("features/chat/shared-composer.tsx");
@@ -521,4 +526,126 @@ test("Compare cancels uploads only after a send reaches an accepted effect", () 
     send.slice(0, send.indexOf("if (isGeneralizedCompare)")),
     /audioUpload\.cancel\(\)/,
   );
+});
+
+type Upload = {
+  busy: boolean;
+  transcribingRecording: boolean;
+  openRecording: (file: File) => void;
+  startRecording: () => Promise<void>;
+  cancel: () => void;
+};
+
+async function transcribing() {
+  let finish!: (transcript: string) => void;
+  let fail!: (error: Error) => void;
+  const transcript = new Promise<string>((resolve, reject) => ([finish, fail] = [resolve, reject]));
+  const voice = { sttModel: "asr", sttGgufVariant: null, dictationLanguage: "auto", sttDevice: "auto", dictionary: [] };
+  const { useChatAudioUpload } = loadWithStubs<{ useChatAudioUpload: (options: object) => Upload }>(
+    new URL("../src/features/chat/hooks/use-chat-audio-upload.ts", import.meta.url),
+    {
+      react,
+      "@/features/auth": { getAuthSessionEpoch: () => 1 },
+      "@/features/audio/transcribe-recording": { transcribeRecording: () => transcript },
+      "@/features/settings": {
+        applyDictationDictionary: (text: string) => text,
+        resolveModelDictationLanguage: () => "auto",
+        sttModelVariant: () => null,
+        useVoiceSettingsStore: Object.assign((select: (state: typeof voice) => unknown) => select(voice), { getState: () => voice }),
+      },
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/lib/account-transition": { accountTransitionPending: () => false },
+      "@/lib/toast": { toast: { info: () => undefined, error: () => undefined } },
+      "@/lib/video-utils": {},
+      "../adapters/studio-model-dictation-adapter": {
+        fetchSttStatus: async () => ({}),
+        sttEngineFor: () => "llama",
+        sttEngineStatusFor: () => ({ available: true, download: {}, downloaded_models: ["asr"] }),
+        sttQuantDownloaded: async () => true,
+      },
+      "../adapters/studio-web-speech-dictation-adapter": { resolveDictationChatId: () => undefined },
+      "../utils/chat-audio-upload": chatAudioUpload,
+      "../utils/recording-transcript": recordingTranscript,
+    },
+  );
+  let upload!: Upload;
+  const events: string[] = [];
+  const options = {
+    owner: "new-chat",
+    readDraft: () => "",
+    writeDraft: () => undefined,
+    attachTranscript: async (file: File) => events.push(`attached ${await file.text()}`),
+    onRecordingLost: () => events.push("lost"),
+  };
+  const view = open(
+    (props) => {
+      upload = useChatAudioUpload(props);
+      return null;
+    },
+    () => ({ ...options }),
+  );
+  await view.settle();
+  upload.openRecording(new File(["sound"], "meeting.mp3"));
+  await view.settle();
+  void upload.startRecording();
+  await view.settle();
+  return { view, options, events, finish, fail, upload: () => upload };
+}
+
+function sendWaits(threadEmpty: boolean, audioUpload: Upload) {
+  const source = ts.createSourceFile("thread.tsx", threadSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const consts = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer) consts.set(node.name.getText(source), node.initializer.getText(source));
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  const flags = ["awaitingTranscript", "hasMaterializingAudioAttachments"].filter((name) => consts.has(name));
+  const code = `${flags.map((name) => `const ${name} = ${consts.get(name)};`).join("\n")} return ${consts.get("shouldBlockSend")};`;
+  const deps = {
+    threadEmpty,
+    audioUpload,
+    drainingAudio: false,
+    nativeDrop: {},
+    useNativeAttachmentDrain: () => false,
+    useCallback: (callback: unknown) => callback,
+    hasSendableContent: true,
+    isComposingRef: { current: false },
+    hasPendingAttachments: false,
+    hasMaterializingImageAttachments: false,
+    hasMaterializingVideoAttachments: false,
+  };
+  return (new Function(...Object.keys(deps), ts.transpile(code, { target: ts.ScriptTarget.ES2022 }))(...Object.values(deps)) as () => boolean)();
+}
+
+test("the first message waits for a recording that is being transcribed, then goes with the transcript", async () => {
+  const { view, events, finish, upload } = await transcribing();
+  assert.equal(upload().busy, true);
+  assert.equal(sendWaits(true, upload()), true);
+  assert.equal(sendWaits(false, upload()), false, "a chat with messages keeps its box, so sending meanwhile stays possible");
+  finish("The budget is 48,500 euros.");
+  await view.settle();
+  assert.deepEqual(events, ["attached The budget is 48,500 euros."]);
+  assert.equal(sendWaits(true, upload()), false);
+});
+
+for (const [how, end] of [
+  ["cancelled", async ({ upload }) => upload().cancel()],
+  ["failed", async ({ fail }) => fail(new Error("boom"))],
+  ["silent", async ({ finish }) => finish("  ")],
+  ["left behind", async ({ options }) => void (options.owner = "new-chat:temporary")],
+] as [string, (recording: Awaited<ReturnType<typeof transcribing>>) => Promise<void>][]) {
+  test(`a waiting message is dropped, not sent alone, when the recording is ${how}`, async () => {
+    const recording = await transcribing();
+    await end(recording);
+    await recording.view.settle();
+    assert.deepEqual(recording.events, ["lost"]);
+    assert.equal(recording.upload().busy, false);
+  });
+}
+
+test("the composer drops the held send of a new chat only, and Temporary chat counts as another chat", () => {
+  assert.match(threadSource, /onRecordingLost: threadEmpty \? cancelHeldSend : undefined,/);
+  assert.match(threadSource, /const cancelHeldSend = useCallback\(\(\) => cancelQueuedSendRef\.current\?\.\(\), \[\]\);/);
+  assert.match(threadSource, /owner: temporary \? `\$\{composerIdentity\}:temporary` : composerIdentity,/);
 });
