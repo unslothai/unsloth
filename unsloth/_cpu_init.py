@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_compressed_tensors_kv_cache_in_training
+
+fix_compressed_tensors_kv_cache_in_training()
+del fix_compressed_tensors_kv_cache_in_training
+
 # FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
 from .import_fixes import fix_transformers_fp8_modulelist_experts
 

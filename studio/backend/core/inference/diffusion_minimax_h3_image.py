@@ -2378,7 +2378,7 @@ class ModuleListStreamer:
         self.handles = []
         self.streamed = 0
         self.keeps_parameters = True
-        self.stager: Optional[StagedUploads] = None
+        self.stager: Any = None  # StagedUploads or EncoderReadAhead
         self._host: dict = {}
         self._blocks: dict = {}
         self.left_gemm = 0
@@ -2491,6 +2491,8 @@ class ModuleListStreamer:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        if self.stager is not None:
+            self.stager.close()
         self.stager = None
         # a forward that raised skipped its post-hook: its block may still read device copies
         for entries in self._host.values():
@@ -2538,6 +2540,9 @@ class StagedUploads:
         staged.copy_(host)
         # blocking: the next tensor reuses the buffer
         return staged.to(self.device, copy = True)
+
+    def close(self) -> None:
+        self._buffer = None
 
     def move(self, module: Any) -> None:
         """What ``copy`` takes of ``module``; a ``module.to`` after it moves the rest."""
@@ -7892,7 +7897,17 @@ def _place_text_encoder(
         )
         if keep is not None:
             # after the streamer's hooks, so each tail layer is back on its host views
-            install_te_page_drop(layers, keep, sizes)
+            leaving = install_te_page_drop(layers, keep, sizes)
+            if stager is None and leaving:
+                try:
+                    from .diffusion_minimax_h3_image_te_read import encoder_read_ahead
+                    stager = encoder_read_ahead(
+                        pipe, te_streamer, layers, len(layers) - leaving, device
+                    )
+                except Exception as exc:  # noqa: BLE001 - the copies out of the mapping need none of this
+                    logger.warning(
+                        "diffusion.minimax_h3_image: encoder read-ahead skipped: %r", exc
+                    )
             te_streamer.stager = stager
     return encoder
 
