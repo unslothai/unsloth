@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+from .stop_pacing import StopRequested
+
 DECODE_ATTRS = ("vae", "audio_vae")
 
 
@@ -60,8 +62,13 @@ def decode_phase(
 
 
 @contextlib.contextmanager
-def denoise_phase(pipe: Any, on_denoise: Any):
-    """Call on_denoise once at loop entry, where diffusers opens self.progress_bar; host-side."""
+def denoise_phase(
+    pipe: Any,
+    on_denoise: Any = None,
+    *,
+    before_loop: Any = None,
+):
+    """Call on_denoise once at loop entry, where diffusers opens progress_bar. before_loop may raise a Stop."""
     original = getattr(pipe, "progress_bar", None)
     if not callable(original):
         yield
@@ -70,10 +77,14 @@ def denoise_phase(pipe: Any, on_denoise: Any):
     had_own = "progress_bar" in getattr(pipe, "__dict__", {})
 
     def _progress_bar(*args: Any, **kwargs: Any) -> Any:
-        if not fired["done"]:
+        if before_loop is not None:
+            before_loop()
+        if on_denoise is not None and not fired["done"]:
             fired["done"] = True
             try:
                 on_denoise()
+            except StopRequested:
+                raise
             except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                 pass
         return original(*args, **kwargs)

@@ -41,6 +41,7 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -878,6 +879,7 @@ _MISTRAL_THINKING_SPECS = (
     ),
 )
 
+_OPENROUTER_MISTRAL_5 = re.compile(r"^~?mistralai/mistral-5-(?:nano|flash)(?:-[0-9]{8})?(?::|$)")
 _OPENROUTER_REASONING_EFFORTS = frozenset({"minimal", "low", "medium", "high", "xhigh", "max"})
 _OPENROUTER_MANDATORY_REASONING_MODELS = frozenset(
     {
@@ -955,6 +957,83 @@ _LOCAL_SERVER_EFFORT_ALIASES = {"minimal": "low", "xhigh": "high", "max": "high"
 _VLLM_FULL_EFFORT_RELEASE = "0.21.0"
 
 
+def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
+    from core.inference.llama_cpp import detect_reasoning_flags
+
+    flags = detect_reasoning_flags(served_template, model, log_level = "debug")
+    # A lone max is DeepSeek-V4's escalation, whose name match misses a path or --alias id.
+    if flags["reasoning_effort_levels"] == ["max"]:
+        flags["reasoning_effort_levels"] = ["high", "max"]
+    return flags
+
+
+def _served_off_effort(served_template: str, flags: dict[str, Any]) -> Optional[str]:
+    from core.inference.llama_cpp import _template_off_alias
+
+    if flags["reasoning_style"] != "reasoning_effort":
+        return None
+    if "none" in flags["reasoning_effort_levels"]:
+        return "none"
+    return _template_off_alias(served_template)
+
+
+def _template_default_effort(served_template: str, efforts: list[str]) -> Optional[str]:
+    """The level that renders the same prompt as sending no level; the strongest of a group that shares it."""
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
+
+    def render(**controls) -> Optional[str]:
+        try:
+            return compile_runtime_chat_template(served_template).render(
+                messages = [{"role": "user", "content": "Hi"}],
+                tools = None,
+                documents = None,
+                add_generation_prompt = True,
+                bos_token = "",
+                eos_token = "",
+                enable_thinking = True,
+                **controls,
+            )
+        except Exception:
+            return None
+
+    unset = render()
+    if unset is None:
+        return None
+    same = [effort for effort in efforts if render(reasoning_effort = effort) == unset]
+    # All of them rendering alike says nothing about the default.
+    return same[-1] if same and (len(efforts) == 1 or len(same) < len(efforts)) else None
+
+
+def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, Any]]:
+    flags = _served_reasoning_flags(served_template, model)
+    if not flags["supports_reasoning"]:
+        return None
+    effort_only = flags["reasoning_style"] == "reasoning_effort"
+    off = _served_off_effort(served_template, flags)
+    efforts = [level for level in flags["reasoning_effort_levels"] if level != "none"]
+    if effort_only and not efforts:
+        efforts = ["low", "medium", "high"]
+    default = _template_default_effort(served_template, [*([off] if off else []), *efforts])
+    return {
+        "supported_efforts": efforts or None,
+        "mandatory": flags["reasoning_always_on"] or (effort_only and off is None),
+        "default_effort": "none"
+        if off and default == off
+        else default or flags["reasoning_effort_default"],
+    }
+
+
+def _resident_model_ids(models: list[dict[str, Any]]) -> list[str]:
+    # A llama-server router loads any model /props names, so only the ones already up are asked.
+    ids = []
+    for model in models:
+        status = model.get("status")
+        value = status.get("value") if isinstance(status, dict) else None
+        if model.get("id") and (value == "loaded" or (value is None and len(models) == 1)):
+            ids.append(model["id"])
+    return ids
+
+
 def llama_server_effort(
     effort: str,
     served_template: Optional[str],
@@ -964,17 +1043,8 @@ def llama_server_effort(
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
     if served_template:
-        from core.inference.llama_cpp import (
-            _clamp_reasoning_effort_to_levels,
-            detect_reasoning_flags,
-        )
-
-        levels = detect_reasoning_flags(served_template, model, log_level = "debug")[
-            "reasoning_effort_levels"
-        ]
-        # A lone max is DeepSeek-V4's escalation, whose name match misses a path or --alias id.
-        if levels == ["max"]:
-            levels = ["high", "max"]
+        from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
+        levels = _served_reasoning_flags(served_template, model)["reasoning_effort_levels"]
         if levels:
             return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
@@ -989,12 +1059,23 @@ def llama_cpp_template_controls(
 ) -> tuple:
     """The template variables stream_chat_completion sends llama-server for these controls."""
     effort = (reasoning_effort or "").strip().lower()
-    controls = _local_template_controls(
-        enable_thinking, llama_server_effort(effort, served_template, model)
-    )
+    controls = _llama_cpp_controls(enable_thinking, effort, served_template, model)
     if preserve_thinking is not None:
         controls["preserve_thinking"] = preserve_thinking
     return tuple(sorted(controls.items()))
+
+
+def _llama_cpp_controls(
+    enable_thinking: Optional[bool], effort: str, served_template: Optional[str], model: str
+) -> dict[str, Any]:
+    controls = _local_template_controls(
+        enable_thinking, llama_server_effort(effort, served_template, model)
+    )
+    if served_template and effort == "none":
+        off = _served_off_effort(served_template, _served_reasoning_flags(served_template, model))
+        if off:
+            controls["reasoning_effort"] = off
+    return controls
 
 
 def _local_template_controls(enable_thinking: Optional[bool], effort: str) -> dict[str, Any]:
@@ -1015,9 +1096,12 @@ async def self_hosted_template_controls(
     model: str = "",
 ) -> dict[str, Any]:
     effort = (reasoning_effort or "").strip().lower()
-    if provider_type == "llama_cpp" and effort in _REASONING_EFFORT_LEVELS:
-        effort = llama_server_effort(effort, await client.served_chat_template(model), model)
-    elif effort in _LOCAL_SERVER_EFFORT_ALIASES:
+    if provider_type == "llama_cpp":
+        template = None
+        if effort == "none" or effort in _REASONING_EFFORT_LEVELS:
+            template = await client.served_chat_template(model)
+        return _llama_cpp_controls(enable_thinking, effort, template, model)
+    if effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
             effort = _LOCAL_SERVER_EFFORT_ALIASES[effort]
         elif not await client.served_vllm_takes_full_effort():
@@ -2231,6 +2315,7 @@ class ExternalProviderClient:
         read_timeout: Optional[float] = None,
         on_prompt: Optional[Callable[[dict[str, Any]], None]] = None,
         prompt_progress: bool = False,
+        grammar_tools: Optional[list[dict[str, Any]]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools so they cannot bill or leak; top_k and penalties are opt-in; prompt_progress asks a llama.cpp-compatible server for prompt_progress chunks."""
         self.set_header_context(thread_id, model)
@@ -2389,6 +2474,9 @@ class ExternalProviderClient:
             )
         ):
             await self.served_engine(model)
+        # Only what is sent: the context fit keeps a system turn, but would drop an exchange as the oldest turns.
+        if self.provider_type == "llama_cpp" and leading_date_turn(messages):
+            messages = date_as_own_turns(messages, await self.served_chat_template(model))
         served_kind = self._served_as or self.provider_type
         # Continuing rejects add_generation_prompt; strict endpoints 400 on unknown fields.
         _continue_body = (
@@ -2509,7 +2597,13 @@ class ExternalProviderClient:
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.
         if self.provider_type == "openrouter":
             normalized_or_model = model.strip().lower()
-            if reasoning_effort in _OPENROUTER_REASONING_EFFORTS:
+            if _OPENROUTER_MISTRAL_5.match(normalized_or_model):
+                # Mandatory reasoning, fixed temperature: a saved chat's stale controls 400 here.
+                for field in ("temperature", "top_k", "min_p", "repetition_penalty"):
+                    body.pop(field, None)
+                if reasoning_effort in ("low", "high", "max"):
+                    body["reasoning"] = {"effort": reasoning_effort}
+            elif reasoning_effort in _OPENROUTER_REASONING_EFFORTS:
                 body["reasoning"] = {"effort": reasoning_effort}
             elif reasoning_effort == "none" or enable_thinking is False:
                 if normalized_or_model in _OPENROUTER_MANDATORY_REASONING_MODELS:
@@ -2554,6 +2648,12 @@ class ExternalProviderClient:
         # Forward tools/tool_choice on every OAI-compat route; dropping them silently loses function calling.
         if tools:
             body["tools"] = tools
+            if grammar_tools and served_kind == "llama_cpp":
+                # As in the GGUF loop: the parser needs every callable name, the cached prompt
+                # only the held listing.
+                from core.inference.chat_template_helpers import neutralize_tool_descriptions
+                body["tools"] = neutralize_tool_descriptions(grammar_tools)
+                body.setdefault("chat_template_kwargs", {})["tools"] = tools
         # FastFlowLM turns a bare "none" into a decoding constraint, which turns NPU speculation off.
         if tool_choice is not None and not (
             self.provider_type == "lemonade" and tool_choice_disabled and not tools
@@ -8504,6 +8604,20 @@ class ExternalProviderClient:
             cached = _served_owners.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
 
+    @property
+    def supports_mcp_match_exchange(self) -> bool:
+        """Engines that accept calls to a tool missing from the prompt's list; ask after ``served_engine``."""
+        if self.provider_type == "llama_cpp":
+            return True
+        return (
+            self.provider_type == "custom"
+            and self.api_type == "chat_completions"
+            and (
+                self._served_as == "llama_cpp"
+                or (self._engine is not None and self._engine.id == "strata")
+            )
+        )
+
     async def served_engine(self, model: str) -> tuple[Optional[Any], Optional[str]]:
         if self.provider_type != "custom" or self.api_type != "chat_completions":
             return None, None
@@ -8571,7 +8685,12 @@ class ExternalProviderClient:
             return None
         return entry if entry and entry[0] > time.monotonic() else None
 
-    async def served_chat_template(self, model: str) -> Optional[str]:
+    async def served_chat_template(
+        self,
+        model: str,
+        *,
+        autoload: bool = True,
+    ) -> Optional[str]:
         endpoint = {"llama_cpp": "/props", "vllm": "/tokenizer_info"}.get(self.provider_type)
         if endpoint is None:
             return None
@@ -8580,11 +8699,14 @@ class ExternalProviderClient:
         cached = _served_templates.get(key)
         if cached is not None and cached[0] > now:
             return cached[1]
+        params = {"model": model}
+        if self.provider_type == "llama_cpp" and not autoload:
+            params["autoload"] = "false"
         template = None
         try:
             response = await _client().get(
                 self.base_url.removesuffix("/v1") + endpoint,
-                params = {"model": model},
+                params = params,
                 headers = self._auth_headers(),
                 timeout = _SERVED_WINDOW_TIMEOUT_S,
             )
@@ -8603,8 +8725,18 @@ class ExternalProviderClient:
             )
         for stale in [k for k, (expiry, _) in _served_templates.items() if expiry <= now]:
             del _served_templates[stale]
-        _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
+        # A model evicted during discovery may still load on the next chat request.
+        if template is not None or autoload:
+            _served_templates[key] = (now + _SERVED_WINDOW_TTL_S, template)
         return template
+
+    async def served_model_capabilities(self) -> list[dict[str, Any]]:
+        capabilities = []
+        for model in _resident_model_ids(await self.list_models()):
+            template = await self.served_chat_template(model, autoload = False)
+            if template:
+                capabilities.append({"id": model, "reasoning": _served_reasoning(template, model)})
+        return capabilities
 
     async def serves_ollama(self) -> bool:
         now = time.monotonic()

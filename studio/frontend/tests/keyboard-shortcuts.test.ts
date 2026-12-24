@@ -484,6 +484,7 @@ test("no default takes a chord the browser owns without a reason", () => {
     "Mod+KeyF",
     "Mod+KeyP",
     "Mod+Alt+KeyR",
+    "Mod+Shift+KeyT",
   ]);
   for (const def of SHORTCUT_DEFS) {
     for (const slot of SHORTCUT_SLOTS) {
@@ -1077,7 +1078,6 @@ test("a chord's surface does not come back open on the next visit", async () => 
   const read = async (path: string) =>
     readFile(new URL(path, import.meta.url), "utf8");
   const chatPage = await read("../src/features/chat/chat-page.tsx");
-  const mcp = await read("../src/features/chat/mcp-composer-button.tsx");
 
   assert.match(
     chatPage,
@@ -1095,13 +1095,6 @@ test("a chord's surface does not come back open on the next visit", async () => 
     chatPage,
     /\{view\.mode !== "compare" && currentProjectId && \(/,
     "the reset no longer matches what the switcher renders by",
-  );
-
-  // The MCP dialog's flag lives in a store, so an unmount alone leaves it armed.
-  assert.match(mcp, /if \(!chatActive && open\) setOpen\(false\);/);
-  assert.match(
-    mcp,
-    /useEffect\(\(\) => \{\n\s*return \(\) => useMcpServersDialogStore\.getState\(\)\.setOpen\(false\);\n\s*\}, \[\]\);/,
   );
 });
 
@@ -1327,17 +1320,14 @@ test("a collapsed sidebar section is not published for the chords", async () => 
 test("the MCP chord does not live behind the MCP pill", async () => {
   const button = await readSrcAsync("features/chat/mcp-composer-button.tsx");
   // MCP ships off and the pill only renders once on, so the chord mounts with the chat instead.
-  const pill = button.indexOf("export function McpComposerButton");
-  const mount = button.indexOf("export function McpServersDialogMount");
+  const pill = button.indexOf("export function AppsSkillsComposerButton");
+  const mount = button.indexOf("export function AppsPageShortcut");
   assert.ok(pill !== -1 && mount > pill, "the mount moved");
   assert.ok(
     button.indexOf('useShortcut("openMcpServers"') > mount,
     "the chord is back inside the pill",
   );
-  // The flag lives in a store, so an open dialog has to be closed on the way out.
-  assert.match(CHAT_PAGE, /\n\s*<McpServersDialogMount \/>/);
-  assert.match(button, /if \(!chatActive && open\) setOpen\(false\);/);
-  assert.match(button, /open=\{chatActive && open\}/);
+  assert.match(CHAT_PAGE, /\n\s*<AppsPageShortcut \/>/);
 });
 
 test("the copy chords keep their gesture across the read", async () => {
@@ -1525,6 +1515,7 @@ test("every action has a useShortcut call site", async () => {
     "../src/features/find-in-page/components/find-in-page.tsx",
     "../src/features/browser/browser-panel.tsx",
     "../src/features/browser/browser-toggle.tsx",
+    "../src/features/chat/workspace-surfaces.tsx",
   ];
   const sources = await Promise.all(
     files.map((file) => readFile(new URL(file, import.meta.url), "utf8")),

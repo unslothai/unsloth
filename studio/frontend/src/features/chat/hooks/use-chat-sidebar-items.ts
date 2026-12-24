@@ -8,6 +8,7 @@ import {
 } from "../api/chat-api";
 import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { applyTemporaryChatDefault } from "../utils/temporary-chat-default";
 import type { ThreadRecord } from "../types";
 import {
   deleteStoredChatThreads,
@@ -259,6 +260,7 @@ export async function archiveChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
@@ -306,6 +308,7 @@ export async function archiveAllChatItems(
     );
   if (archivedActive) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect?.({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 
@@ -331,6 +334,7 @@ export async function sleepChatItems(
   );
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
   notifyChatHistoryUpdated();
@@ -394,6 +398,7 @@ export async function deleteChatItems(
 
   if (activeId !== undefined && items.some((item) => item.id === activeId)) {
     useChatRuntimeStore.getState().setActiveThreadId(null);
+    applyTemporaryChatDefault();
     onSelect({ mode: "single", newThreadNonce: crypto.randomUUID() });
   }
 

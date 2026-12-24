@@ -390,6 +390,7 @@ def test_optional_loader_does_not_retry_under_light_gpu_init_on_an_accelerator_h
     """xet_health()'s retry under UNSLOTH_ZOO_DISABLE_GPU_INIT=1 leaves zoo's pass-through triton stub in sys.modules,
     breaking xformers ("'function' object has no attribute 'fn'"); like _load_shared it must not retry on a GPU host."""
     monkeypatch.delenv("UNSLOTH_ZOO_DISABLE_GPU_INIT", raising = False)
+    monkeypatch.delenv("HF_HUB_DISABLE_XET", raising = False)
     real_triton = _types.ModuleType("triton")
     monkeypatch.setitem(sys.modules, "triton", real_triton)
     monkeypatch.setattr(shim, "_gpu_present", lambda: True)

@@ -2303,10 +2303,11 @@ def restore_unrounded_auto_bf16_adapters_(optimizer):
     if optimizer is None:
         return 0
     covered = getattr(optimizer, "_unsloth_sr_index", None) or {}
+    own = bf16_stochastic_rounding_enabled() and getattr(optimizer, "_unsloth_rounds_bf16", False)
     restored = 0
     for p in list(_auto_adapters(optimizer, torch.bfloat16)):
         original = p.__dict__.pop("_unsloth_auto_fp32", None)
-        if id(p) not in covered:
+        if not own and id(p) not in covered:
             p.data = original if original is not None else p.data.to(torch.float32)
             restored += 1
     if restored:

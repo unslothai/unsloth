@@ -610,11 +610,14 @@ class StudioImage:
     async def prepare(self, name: str) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
         from core.inference.media_auto_switch import _resolve_pick, _retired_copy_as_base
+        from core.inference.chat_image_models import resolve_chat_image_model
         from core.inference.media_locality import is_edit_only
         from core.inference.media_model_index import IMAGE_TASK
         from utils.paths.path_utils import is_network_or_device_path
 
         pick = await asyncio.to_thread(_resolve_pick, DIFFUSION, name, IMAGE_TASK)
+        if pick is None:
+            pick = await asyncio.to_thread(resolve_chat_image_model, name)
         # A UNC / device path is never probed: on Windows the probe alone authenticates over SMB.
         if (
             pick is None
@@ -654,7 +657,7 @@ class StudioImage:
                 status = await asyncio.to_thread(backend.status)
                 if resident_is_pick(status, name, pick):
                     if not request_image_model.get():
-                        remember_image_model(pick.model_id)
+                        remember_image_model(name)
                     return
                 raise RuntimeError(f"'{pick.model_id}' was replaced by another load")
             if time.monotonic() >= deadline:

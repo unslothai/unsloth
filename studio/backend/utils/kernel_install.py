@@ -34,6 +34,7 @@ from utils.wheel_utils import (
     probe_torch_wheel_env,
     redact_url_credentials,
     url_exists,
+    xformers_requires_mslk,
     xformers_wheel_url,
 )
 
@@ -580,22 +581,7 @@ def _uninstall(distribution: str, run: Callable[..., subprocess.CompletedProcess
     return run(cmd, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL).returncode == 0
 
 
-def _xformers_requires_mslk() -> bool:
-    """Whether the installed xformers declares mslk, which a --no-deps install leaves out."""
-    try:
-        declared = importlib.metadata.requires("xformers") or []
-    except Exception:
-        return False
-    for line in declared:
-        requirement, _, marker = line.partition(";")
-        if "extra" in marker:
-            continue
-        head = requirement.strip()
-        for stop in "<>=!~[( ":
-            head = head.split(stop, 1)[0]
-        if head.lower() == "mslk":
-            return True
-    return False
+_xformers_requires_mslk = xformers_requires_mslk
 
 
 def _install_mslk(

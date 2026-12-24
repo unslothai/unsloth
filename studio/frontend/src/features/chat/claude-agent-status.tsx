@@ -14,11 +14,11 @@ import {
   useCopyButton,
 } from "@/features/settings";
 import { useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
-  ArrowDown01Icon,
   ArrowUpRight01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -159,7 +159,7 @@ function Disclosure({
       className="flex min-h-9 w-full items-center gap-2 px-4 py-1.5 text-left text-xs font-medium text-muted-foreground hover:bg-muted/35 hover:text-foreground"
     >
       <HugeiconsIcon
-        icon={ArrowDown01Icon}
+        icon={ChevronDownStandardIcon}
         className={cn("size-3.5 transition-transform", !open && "-rotate-90")}
       />
       {label}

@@ -268,6 +268,7 @@ _KOHYA_Q = {
 }
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGALRM"), reason = "_Deadline needs SIGALRM")
 @pytest.mark.parametrize("family", sorted(_KOHYA_Q))
 @pytest.mark.parametrize("alpha", [-4.0, float("nan")])
 def test_an_unusable_alpha_raises_at_once(tmp_path, family, alpha):
