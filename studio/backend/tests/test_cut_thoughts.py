@@ -401,6 +401,9 @@ def test_room_for_a_reply_changes_only_after_a_cut(window):
     room = cut_thought.ReplyRoom(window)
     room.replied(window)
     assert room.tokens == window // 4 and room.percent(None) is None and room.percent(85) == 85
+    room.replied(9, cut = True)
+    # A reply as long as the last but one has to fit too.
+    assert room.tokens == window // 2
     room.replied(window // 3, cut = True)
     assert room.tokens == window // 2 and room.percent(None) == room.percent(85) == 50
     assert room.percent(40) == 40

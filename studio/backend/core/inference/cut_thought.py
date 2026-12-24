@@ -301,18 +301,20 @@ class ReplyRoom:
     def __init__(self, window: Optional[int]):
         self.window = window or 0
         self._sizes: deque = deque(maxlen = 2)
+        self._cut = False
 
     def replied(
         self,
         tokens: int,
         cut: bool = False,
     ) -> None:
-        if cut or self._sizes:
-            self._sizes.append(int(tokens * (2 if cut else 1.25)))
+        self._cut = self._cut or cut
+        self._sizes.append(int(tokens * (2 if cut else 1.25)))
 
     @property
     def tokens(self) -> int:
-        return max(self.window // 4, min(self.window // 2, max(self._sizes, default = 0)))
+        needed = max(self._sizes) if self._cut else 0
+        return max(self.window // 4, min(self.window // 2, needed))
 
     def percent(self, asked: Optional[int]) -> Optional[int]:
         if self.tokens <= self.window // 4:
