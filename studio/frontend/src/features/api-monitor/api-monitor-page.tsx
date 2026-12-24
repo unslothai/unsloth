@@ -1634,7 +1634,7 @@ export function ApiMonitorPage(): ReactElement {
           className="pointer-events-none absolute inset-x-0 top-full h-6 bg-gradient-to-b from-background to-transparent"
         />
       </div>
-      <main className="api-monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-4 max-sm:px-4 max-sm:pt-2 sm:px-10">
+      <main className="api-monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:page-wide flex-col gap-5 px-6 pb-10 pt-4 max-sm:px-4 max-sm:pt-2 sm:px-10">
         <GuidedTour {...tour.tourProps} />
         <header className="flex items-start justify-between gap-4 @2xl/page:items-end">
           <div className="flex min-w-0 flex-col gap-1">

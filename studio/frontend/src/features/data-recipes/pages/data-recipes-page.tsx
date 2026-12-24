@@ -254,7 +254,7 @@ function LearningRecipeCards({
   loadingTemplateId: string | null;
 }): ReactElement {
   return (
-    <div className="grid w-full gap-4 sm:grid-cols-2 xl:grid-cols-3 4xl:grid-cols-4">
+    <div className="grid w-full gap-4 sm:grid-cols-2 xl:grid-cols-3 4xl:grid-cols-[repeat(auto-fill,minmax(max(18rem,19%),1fr))]">
       {TEMPLATE_CARDS.map((template) => {
         const learningRecipe = template.learningRecipeId
           ? LEARNING_RECIPE_BY_ID.get(template.learningRecipeId)
@@ -452,7 +452,7 @@ export function DataRecipesPage(): ReactElement {
 
   return (
     <div className="min-h-[calc(100dvh-var(--studio-titlebar-height,0px))] bg-background">
-      <main className="mx-auto w-full max-w-7xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] page-top px-5 pb-8 max-sm:px-4 sm:px-9">
+      <main className="mx-auto w-full max-w-7xl 3xl:page-wide page-top px-5 pb-8 max-sm:px-4 sm:px-9">
         <GuidedTour {...tour.tourProps} />
         <div className="flex flex-wrap items-center justify-between gap-x-4">
           <div className="max-sm:contents">

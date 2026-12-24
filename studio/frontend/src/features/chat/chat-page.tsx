@@ -2609,11 +2609,12 @@ function ProjectLanding({
           className="relative flex min-h-0 min-w-0 flex-1 basis-0 overflow-y-auto px-5"
           style={
             {
-              ["--thread-max-width" as string]: "48rem",
+              ["--thread-max-width" as string]: "var(--custom-chat-max-width, 48rem)",
+              ["--thread-content-max-width" as string]: "var(--custom-chat-max-width, 46rem)",
             } as CSSProperties
           }
         >
-          <div className="mx-auto flex w-full max-w-[calc(44rem*var(--ui-space-scale,1))] flex-col self-start pt-[calc(120px*var(--ui-space-scale,1))] pb-20">
+          <div className="mx-auto flex w-full max-w-[var(--custom-chat-max-width,calc(44rem*var(--ui-space-scale,1)))] flex-col self-start pt-[calc(120px*var(--ui-space-scale,1))] pb-20">
             <div className="mb-12 flex items-center gap-4">
               <span className="flex size-13 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground/80">
                 <HugeiconsIcon
