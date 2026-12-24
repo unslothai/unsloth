@@ -376,6 +376,20 @@ def _backbone_of(causal_lm):
     return backbone
 
 
+def _rows_backbone_of(causal_lm):
+    """What the fused head calls: also the multimodal wrapper of a text run (Qwen3.5, Gemma 4), whose decoder layers sit
+    one level deeper."""
+    backbone = _backbone_of(causal_lm)
+    if backbone is not None:
+        return backbone
+    prefix = getattr(causal_lm, "base_model_prefix", None)
+    backbone = getattr(causal_lm, prefix, None) if isinstance(prefix, str) and prefix else None
+    if backbone is causal_lm or not isinstance(backbone, torch.nn.Module):
+        return None
+    decoder = getattr(backbone, "language_model", None)
+    return backbone if isinstance(getattr(decoder, "layers", None), torch.nn.ModuleList) else None
+
+
 def _decoder_device(causal_lm):
     """The card the decoder runs on, skipping cpu/meta parameters: the input embedding may sit in host RAM."""
     first = None
@@ -538,8 +552,11 @@ class _HookState:
         count_padding = False,
         pair_share = True,
         varlen = False,
+        rows_alone = False,
     ):
         self.causal_lm = causal_lm
+        self.rows_alone = rows_alone
+        self.rows_layouts = {}
         self.count_padding = count_padding
         self.pair_share = pair_share
         self.varlen = varlen
@@ -598,7 +615,10 @@ def _pre_hook(module, args, kwargs):
         return None
     # The fast decoder ignores logits_to_keep (Distillation passes it): pack, but never share.
     head_slice = any(kwargs.get(name) for name in _VARLEN_IGNORED_KWARGS)
-    if _unknown_kwarg_set({k: v for k, v in kwargs.items() if k not in _VARLEN_IGNORED_KWARGS}):
+    per_row = [name for name in _varlen_pack.PER_ROW_KWARGS if kwargs.get(name) is not None]
+    if _unknown_kwarg_set(
+        {k: v for k, v in kwargs.items() if k not in _VARLEN_IGNORED_KWARGS and k not in per_row}
+    ) or (per_row and not state.rows_alone):
         DECLINED_COUNT += 1
         return None
     if any(kwargs.get(name) is not None for name in _PASSTHROUGH_NONE if name != "causal_mask"):
@@ -612,6 +632,8 @@ def _pre_hook(module, args, kwargs):
     attention_mask = kwargs.get("attention_mask")
     if attention_mask is None or not isinstance(input_ids, torch.Tensor):
         return None
+    if per_row:
+        return _rows_alone_pre(module, state, kwargs)
     if (
         not state.pair_share
         or head_slice
@@ -693,7 +715,39 @@ def _packed_bucket():
         return None
 
 
+def _rows_alone_pre(module, state, kwargs):
+    """Every row but the last runs here, the last one in the hooked forward. Backward then works through the last
+    row's layers before the row before it, so one row's activations are alive at a time."""
+    if kwargs.get("output_hidden_states"):
+        return None
+    input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
+    key = (id(input_ids), id(attention_mask))
+    if key not in state.rows_layouts:
+        state.rows_layouts[key] = _varlen_pack.build_rows_layout(
+            input_ids, attention_mask, _varlen_pack.rows_alone_min_tokens()
+        )
+    layout = state.rows_layouts[key]
+    if layout is None:
+        return None
+    setattr(module, _STATE, None)
+    try:
+        hidden = [
+            _hidden_of(module(**_varlen_pack.row_kwargs(kwargs, layout, row)))
+            for row in range(len(layout.ids) - 1)
+        ]
+    finally:
+        setattr(module, _STATE, state)
+    state.pending.append(("alone", (layout, hidden), kwargs))
+    return (), _varlen_pack.row_kwargs(kwargs, layout, len(layout.ids) - 1)
+
+
 def _varlen_pre(module, state, kwargs):
+    if state.rows_alone:
+        alone = _rows_alone_pre(module, state, kwargs)
+        if alone is not None:
+            return alone
+    if not state.varlen:
+        return None
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
     layout = None
@@ -765,6 +819,10 @@ def _post_hook(module, args, kwargs, output):
     state = getattr(module, _STATE, None)
     if state is None or not state.pending:
         return None
+    if state.pending[-1][0] == "alone":
+        _, (layout, rows), _ = state.pending.pop()
+        _varlen_pack.ALONE_COUNT += 1
+        return _with_hidden(output, _varlen_pack.gather_rows([*rows, _hidden_of(output)], layout))
     if kwargs.get("prefix_seg_info") is None:
         if kwargs.get("packed_seq_lengths") is None or state.pending[-1][0] != "varlen":
             return None
@@ -888,7 +946,11 @@ def preference_prefix_share(
     pair_share = True,
 ):
     pair_share = pair_share and prefix_share_mode() != "off"
-    if (not pair_share and not _varlen_pack.varlen_packing_on()) or _cp_active():
+    if (
+        not pair_share
+        and not _varlen_pack.varlen_packing_on()
+        and not _varlen_pack.rows_alone_min_tokens()
+    ) or _cp_active():
         yield
         return
     if getattr(trainer, _ACTIVE, False):
@@ -922,7 +984,7 @@ def preference_prefix_share(
             device = _decoder_device(causal_lm)
             if device is None:
                 continue
-            backbone = _backbone_of(causal_lm)
+            backbone = _rows_backbone_of(causal_lm)
             if backbone is None or getattr(backbone, _STATE, None) is not None:
                 continue
             shared = (
@@ -933,7 +995,10 @@ def preference_prefix_share(
             varlen = _varlen_pack.varlen_model_eligible(
                 causal_lm, backbone, device
             ) and not _forwards_are_collective(causal_lm)
-            if not shared and not varlen:
+            rows_alone = _varlen_pack.rows_alone_eligible(
+                causal_lm, device
+            ) and not _forwards_are_collective(causal_lm)
+            if not shared and not varlen and not rows_alone:
                 continue
             if _distributed_world() > 1 and _verify_on():
                 # A rank-local verify forward would desynchronise sharded collectives.
@@ -941,7 +1006,9 @@ def preference_prefix_share(
                     setattr(backbone, _VERIFIED, True)
                 if varlen:
                     setattr(backbone, _varlen_pack._VERIFIED, True)
-            setattr(backbone, _STATE, _HookState(causal_lm, count_padding, shared, varlen))
+            setattr(
+                backbone, _STATE, _HookState(causal_lm, count_padding, shared, varlen, rows_alone)
+            )
             handles.append(
                 (
                     backbone,

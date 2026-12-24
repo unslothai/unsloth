@@ -160,3 +160,94 @@ def packed_kwargs(kwargs, layout):
     new_kwargs["packed_seq_lengths"] = layout.lengths
     new_kwargs.pop("cache_position", None)
     return new_kwargs
+
+
+# Rows run alone: one unpadded forward per row, so a layer's backward holds one row's activations, not the pair's.
+ALONE_COUNT = 0
+
+
+def rows_alone_min_tokens() -> int:
+    """0 is off; else the shortest row that runs alone (UNSLOTH_PREFERENCE_ROWS_ALONE)."""
+    value = os.environ.get("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return 0
+    try:
+        return max(int(value), 1)
+    except ValueError:
+        return _ROWS_ALONE_MIN_TOKENS
+
+
+_ROWS_ALONE_MIN_TOKENS = 1024
+# [rows, L] tensors beside input_ids that are cut with it.
+PER_ROW_KWARGS = ("token_type_ids", "mm_token_type_ids")
+
+
+@dataclass
+class RowsLayout:
+    ids: list  # [1, n] per row
+    ranks: list  # [L] per row: the column of the unpadded row each padded column reads
+    spans: list  # (start, stop) of each row's real tokens
+    kept: tuple  # the caller's tensors, so no id is reused
+
+
+def build_rows_layout(input_ids, attention_mask, min_tokens):
+    if input_ids.dim() != 2 or attention_mask.shape != input_ids.shape or input_ids.shape[0] < 2:
+        return None
+    if input_ids.is_floating_point() or input_ids.dtype == torch.bool or min_tokens < 1:
+        return None
+    keep = attention_mask.to(torch.bool)
+    n = keep.sum(dim = 1)
+    first = keep.to(torch.int8).argmax(dim = 1)
+    ar = torch.arange(input_ids.shape[1], device = input_ids.device)
+    contiguous = (keep == ((ar >= first.unsqueeze(1)) & (ar < (first + n).unsqueeze(1)))).all()
+    host = torch.cat([n.to(torch.long), first.to(torch.long), contiguous.to(torch.long).view(1)])
+    *host, contiguous = host.tolist()
+    counts, starts = host[: len(host) // 2], host[len(host) // 2 :]
+    if not contiguous or min(counts) < min_tokens:
+        return None
+    return RowsLayout(
+        ids = [input_ids[r : r + 1, s : s + c] for r, (s, c) in enumerate(zip(starts, counts))],
+        ranks = [(ar - s).clamp(0, c - 1) for s, c in zip(starts, counts)],
+        spans = [(s, s + c) for s, c in zip(starts, counts)],
+        kept = (input_ids, attention_mask),
+    )
+
+
+def row_kwargs(kwargs, layout, row):
+    new_kwargs = dict(kwargs)
+    new_kwargs["input_ids"] = layout.ids[row]
+    new_kwargs["attention_mask"] = None
+    new_kwargs.pop("cache_position", None)
+    start, stop = layout.spans[row]
+    for name in PER_ROW_KWARGS:
+        if new_kwargs.get(name) is not None:
+            new_kwargs[name] = new_kwargs[name][row : row + 1, start:stop]
+    return new_kwargs
+
+
+def gather_rows(hidden, layout):
+    return torch.stack(
+        [h[0].index_select(0, rank.to(h.device)) for h, rank in zip(hidden, layout.ranks)]
+    )
+
+
+def rows_alone_eligible(causal_lm, device) -> bool:
+    """Every row's hidden states depend on that row only, and a shorter row reads the same positions."""
+    if not rows_alone_min_tokens() or device is None or device.type != "cuda":
+        return False
+    cached = getattr(causal_lm, "_unsloth_rows_alone_eligible", None)
+    if cached is None:
+        from .dpo_prefix_share import _length_dependent_rope
+
+        config = getattr(causal_lm, "config", None)
+        text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
+        cached = bool(
+            text_config is not None
+            and not getattr(config, "is_encoder_decoder", False)
+            and not _length_dependent_rope(text_config)
+        )
+        try:
+            causal_lm._unsloth_rows_alone_eligible = cached
+        except Exception:
+            pass
+    return cached
