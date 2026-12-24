@@ -1440,6 +1440,7 @@ def test_a_folder_listed_in_another_case_can_go(chat):
 
 
 def _junction(monkeypatch, link, target):
+    """A real junction on Windows; elsewhere a link that looks like one to lstat and islink."""
     if os.name == "nt":
         subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)], check = True)
         return

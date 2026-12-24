@@ -662,6 +662,8 @@ class FileHistory:
             )
 
     def _folder_stays(self, workdir, rel, version, leaving) -> bool:
+        """Whether a folder is where the file ``rel`` goes and has to stay."""
+
         def unreadable(error):
             raise error
 
@@ -1016,6 +1018,7 @@ def _safe_write(workdir: str, rel: str, data: bytes, mode: Optional[int]) -> Non
 
 
 def _remove_empty_folder(name: str, dir_fd: Optional[int]) -> None:
+    """Fails at the first file or link inside."""
     if dir_fd is None:
         _require_plain_dir(name, f"'{os.path.basename(name)}'")
         for child in os.listdir(name):
