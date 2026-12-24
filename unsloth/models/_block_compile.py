@@ -7341,6 +7341,21 @@ def disable_block_compile(model):
     return count
 
 
+def pin_compile_on_one_rank():
+    """A compiled collective (context, tensor or expert parallel) reads torch.compiler.config.compile_on_one_rank, so its
+    graph guards on how the option is stored: per thread, and Inductor's first compile leaves a value behind in the main
+    thread only. The guard then fails between a layer's forward and its checkpoint recompute, which runs in a backward
+    thread, and torch raises CheckpointError. The value an environment variable forces is one for all threads: store the
+    current one there."""
+    try:
+        from torch.compiler import config
+        entry = config._config["compile_on_one_rank"]
+        if hasattr(entry, "env_value_force"):
+            entry.env_value_force = config.compile_on_one_rank
+    except (AttributeError, ImportError, KeyError):
+        pass  # older torch: no such option
+
+
 def patch_block_compile(model):
     """Compile every decoder-layer class of `model` as one region. Returns the classes wrapped."""
     # getattr: PeftModel delegates. The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -7361,6 +7376,8 @@ def patch_block_compile(model):
         or _zero3_partitioned()
     ):
         return []
+    if int(os.environ.get("WORLD_SIZE") or 1) > 1:
+        pin_compile_on_one_rank()
     ssm = os.environ.get("UNSLOTH_BLOCK_COMPILE_SSM", "0") == "1"
     compiled_layers = []
     gated = []
