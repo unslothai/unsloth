@@ -48,6 +48,22 @@ def test_models_without_a_host_table_keep_their_collator(monkeypatch):
     assert loader.collate_fn is collate
 
 
+@needs_zoo
+def test_a_streaming_dataset_without_a_length_is_read_ahead(monkeypatch):
+    from accelerate.data_loader import DataLoaderShard
+
+    class Stream(torch.utils.data.IterableDataset):
+        def __iter__(self):
+            return iter(torch.arange(3))
+
+    model, seen = torch.nn.Linear(1, 1), []
+    assert not _utils._read_tables_ahead(DataLoaderShard(Stream()), model)
+    monkeypatch.setattr(fts, "frozen_table_read_ahead", lambda model: seen.append)
+    loader = DataLoaderShard(Stream())
+    assert _utils._read_tables_ahead(loader, model)
+    assert len(list(loader)) == len(seen) == 3
+
+
 def test_the_trainer_asks_once():
     class Trainer:
         def get_train_dataloader(self):

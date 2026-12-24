@@ -8566,8 +8566,9 @@ def _read_tables_ahead(loader, model):
         from unsloth_zoo.frozen_table_store import frozen_table_read_ahead
     except ImportError:  # an older unsloth_zoo
         return False
-    # Accelerate's loader iterates the one it wraps.
-    loader = getattr(loader, "base_dataloader", None) or loader
+    # Accelerate's loader iterates the one it wraps. No truth test: a streaming loader has no len().
+    base = getattr(loader, "base_dataloader", None)
+    loader = loader if base is None else base
     collate = getattr(loader, "collate_fn", None)
     # Worker processes collate on their own, further ahead, and may have to pickle the collator.
     if model is None or not callable(collate) or getattr(loader, "num_workers", 0):

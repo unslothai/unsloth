@@ -630,7 +630,7 @@ def test_the_table_of_a_gguf_names_the_rows_of_a_later_batch(fixture, monkeypatc
     from unsloth_zoo import frozen_table_store as fts
 
     if not hasattr(fts, "frozen_table_read_ahead"):
-        pytest.skip("this unsloth_zoo reads no rows ahead")
+        pytest.skip(reason = "this unsloth_zoo reads no rows ahead")
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", "disk")
     model = _gguf_load(fixture[1])
     ((_, table),) = fts.iter_frozen_table_modules(model)
