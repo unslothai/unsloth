@@ -220,7 +220,11 @@ def test_the_check_before_the_download_agrees(monkeypatch, ram_gib, refused):
     assert (plan["incompatible_reason"] is not None) is refused
 
 
-def _gguf_plan(monkeypatch, gguf_gb):
+def _gguf_plan(
+    monkeypatch,
+    gguf_gb,
+    dtype = "bfloat16",
+):
     """``download_plan`` of a Qwen-Image GGUF (16.9 GB of encoder and VAE) over a canned Hub listing."""
     gb = 10**9
     repo, base, name = "unsloth/Qwen-Image-GGUF", "Qwen/Qwen-Image", "qwen-image-Q4_K_M.gguf"
@@ -247,7 +251,7 @@ def _gguf_plan(monkeypatch, gguf_gb):
         device = "cuda",
         backend = "rocm",
         vendor = "amd",
-        dtype = "bfloat16",
+        dtype = dtype,
         ordinal = None,
         is_cuda_torch_device = False,
         supports_model_cpu_offload = True,
@@ -273,6 +277,13 @@ def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, gguf_gb, pc, re
     assert plan["entries"] and plan["plan_failed"] is False
     assert (plan["incompatible_reason"] is not None) is refused
     assert (plan["incompatible_code"] == dm.UNIFIED_OVERSIZE_REFUSAL_CODE) is refused
+
+
+@pytest.mark.parametrize("dtype, refused", [("bfloat16", False), ("float32", True)])
+def test_a_gguf_is_priced_at_the_dtype_its_encoders_load_in(monkeypatch, dtype, refused):
+    _pc(monkeypatch, ram_gib = 64, platform = "win32")
+    plan = _gguf_plan(monkeypatch, 4, dtype)
+    assert (plan["incompatible_reason"] is not None) is refused
 
 
 def test_a_gguf_whose_family_has_no_size_table_is_not_judged_early(monkeypatch):

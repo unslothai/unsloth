@@ -19093,16 +19093,18 @@ class DiffusionBackend:
         gguf_filename: Optional[str],
         declared_files: Any,
         prequant_bytes: int,
+        dtype_scale: float = 1.0,
     ) -> tuple[Optional[int], Optional[int]]:
-        """(all, companions) as the load prices a GGUF: packed plus 5%, companions at 16-bit. (None, None) for a family
-        the size table does not know, where a repo stored in 32-bit would read as too large."""
+        """(all, companions) as the load prices a GGUF: packed plus 5%, companions at the load's dtype. (None, None) for
+        a family the size table does not know, where a repo stored in 32-bit would read as too large."""
         table = family_bf16_components_gb(fam, base)
         gguf_bytes = int(dict(declared_files).get(gguf_filename) or 0)
         if table is None or not gguf_bytes or getattr(fam, "single_file_is_pipeline", False):
             return None, None
         others = [(name, size) for name, size in declared_files if name != gguf_filename]
         companions = min(
-            companion_bytes_from_declared(base, others) or 0, int(sum(table[1:]) * 1000**3)
+            companion_bytes_from_declared(base, others, dtype_scale = dtype_scale) or 0,
+            int(sum(table[1:]) * 1000**3 * dtype_scale),
         ) + int(prequant_bytes or 0)
         return int(gguf_bytes * 1.05) + companions, companions
 
@@ -19141,7 +19143,7 @@ class DiffusionBackend:
             capacity = unified_capacity_memory(device_memory)
             if kind == "gguf":
                 resident_bytes, companion_bytes = self._declared_gguf_bytes(
-                    fam, base, gguf_filename, declared_files, prequant_bytes
+                    fam, base, gguf_filename, declared_files, prequant_bytes, dtype_scale
                 )
             else:
                 resident_bytes = resident_bytes_from_declared(
