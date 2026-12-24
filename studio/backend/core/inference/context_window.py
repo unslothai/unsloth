@@ -766,6 +766,7 @@ _DID_NOT_RUN_MARKERS = (
     "nothing ran",
     "nothing was run",
     "nothing was written",
+    "this call did not run",
 )
 
 
