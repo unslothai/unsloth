@@ -33,7 +33,6 @@ import type { KnowledgeBase } from "../types/rag";
 import { EmbeddingModelMenuChip, EmbeddingModelMenuList } from "./embedding-model-menu-picker";
 import { KnowledgeBaseDialog } from "./knowledge-base-dialog";
 
-/** The name picks this knowledge base alone; the box adds it to the ones picked, or takes it out. */
 function KnowledgeBaseMenuRow({
   name,
   picked,
@@ -43,7 +42,6 @@ function KnowledgeBaseMenuRow({
 }: {
   name: string;
   picked: boolean;
-  /** With one knowledge base there is nothing to combine. */
   several: boolean;
   onPick: () => void;
   onToggle: () => void;

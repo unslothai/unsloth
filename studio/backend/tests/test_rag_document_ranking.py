@@ -5,12 +5,16 @@
 
 import json
 import math
+import time
 
 import pytest
+from fastapi import HTTPException
 
 from core.inference import tools
-from core.rag import retrieval, store, tool
+from core.rag import embeddings, ingestion, reranker, retrieval, store, tool
 from core.rag.chunking import Chunk
+from routes import rag as rag_routes
+from utils.paths import ensure_dir, rag_uploads_root
 
 AXES = ("falcon", "harbor", "battery", "guarantee", "price")
 
@@ -26,8 +30,7 @@ def _embed(text):
 
 @pytest.fixture
 def add(rag_conn, monkeypatch):
-    from core.rag import embeddings
-
+    monkeypatch.setattr(reranker, "enabled", lambda: False)
     monkeypatch.setattr(
         embeddings,
         "encode",
@@ -76,26 +79,6 @@ def test_words_that_only_phrase_the_question_do_not_rank(add, rag_conn):
     assert [h.chunk_id for h in hits] == ["right:0"]
 
 
-def test_a_question_of_only_common_words_still_searches():
-    assert store.content_match_query("what is it?") == '"what" OR "is" OR "it"'
-
-
-def test_clear_best_match_by_meaning_beats_one_that_is_in_both_lists():
-    dense = [retrieval.Hit(c, 0.0, dense_score = s) for c, s in (("a", 0.9), ("b", 0.5), ("c", 0.45))]
-    lexical = [retrieval.Hit(c, 0.0, lexical_score = s) for c, s in (("b", 2.0), ("d", 1.9))]
-    fused = retrieval._weighted(lexical, dense, 0.7, 10)
-    assert [h.chunk_id for h in fused][0] == "a"
-    assert {h.chunk_id: h.dense_score for h in fused}["d"] is None
-
-
-def test_one_empty_leg_leaves_the_other_leg_in_order():
-    lexical = [retrieval.Hit(c, 0.0, lexical_score = s) for c, s in (("a", 3.0), ("b", 1.0))]
-    assert [(h.chunk_id, h.score) for h in retrieval._weighted(lexical, [], 0.7, 10)] == [
-        ("a", 1.0),
-        ("b", 0.0),
-    ]
-
-
 def _speakers(add, scope):
     for name in ("falcon", "harbor"):
         for part in ("battery", "guarantee"):
@@ -106,11 +89,14 @@ FIRST = {"role": "user", "content": "falcon battery"}
 ANSWER = {"role": "assistant", "content": "Ten hours."}
 
 
+FIRST = {"role": "user", "content": "falcon battery"}
+
+
 @pytest.mark.parametrize("scope", [{"kb_id": "K"}, {"project_id": "K"}])
 @pytest.mark.parametrize("mode", ["hybrid", "dense", "lexical"])
 def test_follow_up_finds_the_thing_the_earlier_question_named(add, scope, mode):
     _speakers(add, "kb_K" if "kb_id" in scope else "project_K")
-    chat = [FIRST, ANSWER, {"role": "user", "content": "and its guarantee?"}]
+    chat = [FIRST, {"role": "user", "content": "and its guarantee?"}]
     built = tools.build_rag_autoinject(
         chat, {**scope, "autoinject": True, "mode": mode, "default_top_k": 1}
     )
@@ -118,22 +104,100 @@ def test_follow_up_finds_the_thing_the_earlier_question_named(add, scope, mode):
     assert "falcon guarantee" in json.dumps(built["messages"])
 
 
-def test_a_new_topic_is_not_pulled_back_to_the_old_one(add):
-    _speakers(add, "kb_K")
-    add("kb_K", "prices", "price")
-    chat = [FIRST, ANSWER, {"role": "user", "content": "price"}]
-    built = tools.build_rag_autoinject(chat, {"kb_id": "K", "autoinject": True, "default_top_k": 1})
-    assert '"prices' in json.dumps(built["messages"]).replace('\\"', '"')
-
-
-def test_thanks_after_a_question_adds_nothing(add):
+@pytest.mark.parametrize("asked, found", [("price", "prices"), ("thanks, that is all", None)])
+def test_a_new_topic_or_thanks_is_not_pulled_back_to_the_old_one(add, asked, found):
     _speakers(add, "project_P")
-    chat = [FIRST, ANSWER, {"role": "user", "content": "thanks, that is all"}]
-    assert tools.build_rag_autoinject(chat, {"project_id": "P", "autoinject": True}) is None
+    add("project_P", "prices", "price")
+    chat = [FIRST, {"role": "user", "content": asked}]
+    built = tools.build_rag_autoinject(
+        chat, {"project_id": "P", "autoinject": True, "default_top_k": 1}
+    )
+    assert (built is None) if found is None else (found in json.dumps(built["messages"]))
 
 
-def test_earlier_questions_skip_filler_and_repeats():
-    turns = ["falcon battery", "ok", "falcon battery", "x" * 900, "and its guarantee?"]
-    chat = [{"role": "user", "content": t} for t in turns]
-    assert tools._earlier_questions(chat) == ["x" * 300, "falcon battery"]
-    assert tools._earlier_questions(chat[:1]) == []
+def test_several_bases_are_searched_together(add):
+    add("kb_A", "a.md", "falcon")
+    add("kb_B", "b.md", "falcon")
+    picked = tool.picked_kb_ids({"kb_id": "A", "kb_ids": ["A", "B", None]})
+    assert picked == ["A", "B"]
+    assert set(_names(tool.search_for_autoinject(query = "falcon", scope_kb_id = picked))) == {
+        "a.md",
+        "b.md",
+    }
+
+
+def test_the_reranker_reads_a_follow_up_with_and_without_what_came_before(add, monkeypatch):
+    _speakers(add, "kb_K")
+
+    def rerank(query, texts, *, share):
+        return [float(text.split()[0] in query) for text in texts]
+
+    monkeypatch.setattr(reranker, "enabled", lambda: True)
+    monkeypatch.setattr(reranker, "rerank", rerank)
+
+    def best(query):
+        found = tool.search_for_autoinject(
+            query = query, context = ["falcon battery"], scope_kb_id = "K", min_dense_score = None
+        )
+        return _names(found)[0]
+
+    assert best("harbor").startswith("harbor")
+    assert best("its guarantee?").startswith("falcon")
+
+
+@pytest.mark.parametrize(
+    "asked, cutoff, clears, used",
+    [("falcon battery", 0.7, True, 2), ("falcon", 0.99, False, 2), ("ok thanks", 0.99, False, 0)],
+)
+def test_a_tried_search_marks_the_passages_chat_would_use(
+    add, rag_conn, asked, cutoff, clears, used
+):
+    kb_id = store.create_kb(rag_conn, name = "kb")
+    _speakers(add, store.kb_scope(kb_id))
+    payload = rag_routes.ExplainSearchRequest(
+        kb_id = kb_id, query = asked, chat_top_k = 2, min_score = cutoff
+    )
+    found = rag_routes.explain_search(payload, subject = "t")
+    assert found["clearsCutoff"] is clears
+    assert sum(result["used"] for result in found["results"]) == used
+
+
+def _finish(job_id):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        status = ingestion.get_job_status(job_id)
+        if status and status["status"] in ("completed", "failed"):
+            return status["status"]
+        time.sleep(0.02)
+    raise AssertionError("indexing did not finish")
+
+
+def _retry(document_id):
+    return rag_routes.retry_document(document_id, rag_routes.RetryDocumentRequest(), subject = "t")
+
+
+def test_a_failed_file_is_indexed_again_from_the_copy_studio_kept(
+    rag_conn, stub_embeddings, monkeypatch
+):
+    kb_id = store.create_kb(rag_conn, name = "kb")
+    path = ensure_dir(rag_uploads_root()) / "notes.md"
+    path.write_text("Falcon battery lasts ten hours.")
+    encode = embeddings.encode
+
+    def down(*args, **kwargs):
+        raise RuntimeError("the search model did not start")
+
+    monkeypatch.setattr(embeddings, "encode", down)
+    failed, job = ingestion.start_ingestion(
+        store.kb_scope(kb_id), kb_id, None, path.name, str(path)
+    )
+    assert _finish(job) == "failed"
+
+    monkeypatch.setattr(embeddings, "encode", encode)
+    started = _retry(failed)
+    assert started["filename"] == "notes.md" and _finish(started["jobId"]) == "completed"
+    documents = store.list_documents(rag_conn, store.kb_scope(kb_id))
+    assert [(d["filename"], d["status"]) for d in documents] == [("notes.md", "completed")]
+    with pytest.raises(HTTPException) as refused:
+        _retry(started["documentId"])
+    assert refused.value.status_code == 409

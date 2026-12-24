@@ -125,7 +125,6 @@ import { useUploadQueue } from "./use-upload-queue";
 import { groupByLinkedFolder, useLinkedFolderNames } from "./linked-folder-groups";
 import { linkedFolderDocumentsSummary, unreadPagesNote } from "./source-folder-copy";
 
-/** The names of the picked knowledge bases, ids joined by a space; those not listed are left out. */
 function useKnowledgeBaseNames(kbIds: string): string[] {
   // Keyed by id: a drop during a switch must not name one KB and add to another.
   const [known, setKnown] = useState<{ kbIds: string; names: string[] } | null>(
@@ -160,7 +159,6 @@ function useKnowledgeBaseNames(kbIds: string): string[] {
 }
 const NO_NAMES: string[] = [];
 
-/** Watches one more picked knowledge base, so a send waits for its files as it does for the first's. */
 function KnowledgeBaseIndexingWatch({
   kbId,
   onChange,
@@ -1304,7 +1302,6 @@ export function ThreadDocumentsBar({
       return;
     }
     if (kbIds.length > 0) {
-      // With several picked, the dialog's list asks which one.
       const kbId = kbIds.length === 1 ? (kbIds[0] ?? null) : null;
       const files =
         intents.length === 1

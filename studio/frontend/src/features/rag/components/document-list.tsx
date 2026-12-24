@@ -130,7 +130,6 @@ function DocumentRow({
   );
 }
 
-/** Failed files come first, each with why it failed. */
 export function DocumentList({
   documents,
   dragging,

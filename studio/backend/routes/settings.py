@@ -3565,7 +3565,6 @@ class RerankerPayload(BaseModel):
 
 
 class RerankerResponse(BaseModel):
-    # What the owner chose; search uses the reranker only once ``downloaded`` is true as well.
     enabled: bool
     downloaded: bool
     repo: str
@@ -4578,7 +4577,6 @@ def update_embedding_device(
         embeddings.release_backend()
         from core.rag import reranker
 
-        # It runs on the same device.
         reranker.release()
     logger.info(
         "settings.embedding_device_updated subject=%s device=%s", current_subject, payload.device
@@ -4606,8 +4604,7 @@ def get_reranker(current_subject: str = Depends(get_current_subject)) -> Reranke
 def update_reranker(
     payload: RerankerPayload, current_subject: str = Depends(get_current_subject)
 ) -> RerankerResponse:
-    """Turn reranking of document search results on or off. This never downloads: the UI fetches the file
-    through the download manager, and reranking starts once it is on disk."""
+    """Never downloads: the UI fetches the file through the download manager."""
     from core.rag import reranker
 
     if payload.enabled and not _llama_runtime_available():

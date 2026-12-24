@@ -23,7 +23,6 @@ import { SettingsRow } from "./settings-row";
 
 const RERANKER_DOWNLOAD_SCOPE = "rag-reranker";
 
-/** Turning it on saves the choice first, so a download that ends with Settings closed still takes effect. */
 export function RerankerRow(): ReactElement {
   const t = useT();
   const [settings, setSettings] = useState<RerankerSettings | null>(null);
@@ -76,7 +75,6 @@ export function RerankerRow(): ReactElement {
       files: [target.file],
       inventoryKind: "gguf",
       expectedBytes: target.sizeBytes ?? 0,
-      // The reranker is looked up in the Models folder only.
       downloadDir: null,
     });
     if (outcome === "conflict") {

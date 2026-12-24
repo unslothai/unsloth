@@ -36,10 +36,8 @@ export type MessageCitations = {
 
 const CitationsContext = createContext<MessageCitations | null>(null);
 
-/** The numbered passages this reply was given; null for a reply that searched no documents. */
 export function useMessageCitations(enabled: boolean): MessageCitations | null {
   const aui = useAui();
-  // A signature, so the parts are parsed again only when a search is added or finishes.
   const signature = useAuiState(({ message }) =>
     enabled
       ? (message.parts as MessageParts)

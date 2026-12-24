@@ -3546,7 +3546,6 @@ def test_a_partly_read_scan_is_read_again_once_ocr_can_read_it(
     assert sync() == 1
     assert sync() == 1
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
-    # A page the vision model finds no text on is not tried at every sync.
     monkeypatch.setattr(captioner, "_ocr_one", lambda *a: None)
     assert sync() == 2
     assert sync() == 2

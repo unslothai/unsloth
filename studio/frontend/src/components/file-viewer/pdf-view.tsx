@@ -156,7 +156,6 @@ function PdfPage({
   index: number;
   width: number;
   aspect: number;
-  /** Text to mark once its text layer is drawn. */
   quote?: string;
   onGoTo?: (page: number) => void;
 }) {
@@ -164,7 +163,6 @@ function PdfPage({
   const boxRef = useRef<HTMLDivElement>(null);
   const [marks, setMarks] = useState<MarkBox[]>([]);
   const [layerDrawn, setLayerDrawn] = useState(0);
-  // Stable: react-pdf draws the text layer again for a new callback.
   const onLayerDrawn = useCallback(() => setLayerDrawn((n) => n + 1), []);
   useEffect(() => {
     const layer = quote && layerDrawn ? boxRef.current?.querySelector(".textLayer") : null;
@@ -280,7 +278,6 @@ function PdfPages({
   scrollElement: HTMLElement | null;
   place: RefObject<ListPlace | null>;
   target?: PageTarget;
-  /** The last target that named text to mark; stays after the reader scrolls on. */
   marked?: PageTarget;
   onApplied?: (target: PageTarget) => void;
   onPage?: (page: number) => void;

@@ -20,7 +20,6 @@ export interface RagDocument {
   filename: string;
   status: DocumentStatus;
   error?: string | null;
-  /** Pages of a PDF with nothing but pictures that no model could read. */
   unreadPages?: number[];
   numChunks?: number | null;
   kbId?: string | null;
@@ -53,7 +52,6 @@ export interface TriedPassage {
   filename: string;
   page: number | null;
   text: string;
-  /** Closeness in meaning, 0 to 1; null for a passage only the keywords found. */
   meaning: number | null;
   keywords: boolean;
   used: boolean;

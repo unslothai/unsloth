@@ -4,8 +4,7 @@
 const MIN_LETTERS = 12;
 const PROBE_LETTERS = 32;
 
-/** Letters and digits only, each with its place in `text`: indexing adds Markdown, joins hyphenated lines and
- *  expands ligatures, so nothing else can be relied on to match the page. */
+/** Indexing adds Markdown, joins hyphenated lines and expands ligatures, so only letters and digits compare. */
 function letters(text: string): { plain: string; at: number[] } {
   let plain = "";
   const at: number[] = [];
@@ -21,7 +20,6 @@ function letters(text: string): { plain: string; at: number[] } {
   return { plain, at };
 }
 
-/** Where `quote` stands in `text` as [start, end), or null when it is not there or too short to be sure of. */
 export function locateQuote(
   text: string,
   quote: string,
@@ -32,7 +30,6 @@ export function locateQuote(
   let start = page.plain.indexOf(wanted);
   let length = wanted.length;
   if (start < 0 && wanted.length > PROBE_LETTERS) {
-    // A table or a page break can split a sentence: its two ends still bracket it.
     const head = page.plain.indexOf(wanted.slice(0, PROBE_LETTERS));
     const tail =
       head < 0 ? -1 : page.plain.indexOf(wanted.slice(-PROBE_LETTERS), head);
@@ -53,7 +50,6 @@ export type MarkBox = {
   height: number;
 };
 
-/** The lines `quote` covers in a drawn page's text layer, as fractions of the page. */
 export function quoteBoxes(layer: Element, quote: string): MarkBox[] {
   const nodes: { node: Text; start: number }[] = [];
   let text = "";

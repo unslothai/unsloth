@@ -110,7 +110,6 @@ const REFRESH_RETRIES = 3;
 export function useRagDocuments(
   scope: RagDocumentScope | null,
   lister: Lister,
-  /** Lists files that failed earlier, for the places that manage them; a linked folder reports its own. */
   { keepFailed = false }: { keepFailed?: boolean } = {},
 ) {
   const [documents, setDocuments] = useState<TrackedDocument[]>([]);
@@ -135,7 +134,6 @@ export function useRagDocuments(
     if (docs.length === 0) return false;
     return docs.some((d) => d.status !== "completed" || (d.numChunks ?? 0) > 0);
   }, []);
-  // New row id -> the row it replaces, which the server keeps until the new one is indexed.
   const replacing = useRef<Map<string, string>>(new Map());
   // Lets the scope-change effect tell a real switch from lazy thread materialization mid-upload.
   const uploadInFlightRef = useRef(false);
@@ -229,7 +227,6 @@ export function useRagDocuments(
             });
           }
         }
-        // The first reading is listed again when the second one fails.
         if (replaced) void refreshRef.current({ quiet: true, silentErrors: true });
         forget();
       };

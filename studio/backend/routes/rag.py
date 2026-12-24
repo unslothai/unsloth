@@ -940,7 +940,6 @@ class ExplainSearchRequest(BaseModel):
     kb_id: str | None = None
     project_id: str | None = None
     top_k: int = Field(default = 10, ge = 1, le = 50)
-    # The chat's own retrieval settings, so the preview matches what chat does.
     chat_top_k: int = Field(default = 5, ge = 1, le = 50)
     min_score: float = Field(default = 0.7, ge = 0.0, le = 1.0)
     mode: Literal["hybrid", "dense", "lexical"] = "hybrid"

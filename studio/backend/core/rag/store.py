@@ -157,7 +157,6 @@ def _match_query(query: str) -> str:
 
 
 def content_match_query(query: str) -> str:
-    """``_match_query`` without the words that only phrase a question; all of them when nothing else is left."""
     tokens = _TOKEN.findall(query.lower())
     return _or_terms([t for t in tokens if t not in _ARCHIVE_STOPWORDS] or tokens)
 
@@ -360,7 +359,6 @@ def set_document_unread_pages(
     *,
     ocr_tried: bool = False,
 ) -> None:
-    """Scanned pages left out of a document's index; ``ocr_tried`` stops a folder rereading them forever."""
     value = json.dumps({"pages": sorted(pages), "ocr_tried": ocr_tried}) if pages else None
     conn.execute(
         "UPDATE documents SET unread_pages=? WHERE id=? AND unread_pages IS NOT ?",
@@ -375,7 +373,6 @@ def unread_pages(document: dict | sqlite3.Row | None) -> list[int]:
 
 
 def paths_waiting_for_ocr(conn: sqlite3.Connection, folder_id: str) -> set[str]:
-    """A linked folder's files whose scanned pages were skipped because nothing could read them yet."""
     rows = conn.execute(
         "SELECT ff.relative_path, d.unread_pages FROM linked_folder_files ff "
         "JOIN documents d ON d.id=ff.document_id "

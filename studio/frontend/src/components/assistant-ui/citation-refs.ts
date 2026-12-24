@@ -20,7 +20,6 @@ const MARKER = new RegExp(
 
 const SENTENCE_END = /[.!?。！？।؟]["'”’)\]]*(?=\s|$)|[。！？]|\n/g;
 
-/** The sentence `text` ends with, which is what a marker right after it backs up. */
 function lastSentence(text: string): string {
   const trimmed = text.trimEnd();
   let start = 0;
@@ -71,7 +70,6 @@ export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
           if (!cited.every((number) => known.has(number))) continue;
           const before = node.value.slice(at, match.index);
           said += before;
-          // The chip sits against the word it follows.
           if (before.trimEnd())
             out.push({ type: "text", value: before.trimEnd() });
           for (const number of new Set(cited)) {
@@ -116,7 +114,6 @@ export const rehypeCitationRefs: Plugin<[{ numbers: number[] }], Root> =
 const citedReplies = new Map<string, readonly number[]>();
 const MAX_CITED_REPLIES = 200;
 
-/** Read aloud gets a reply's text alone, so the chat notes here which numbers in it are citations. */
 export function rememberCitedReply(
   text: string,
   numbers: readonly number[],
@@ -127,7 +124,6 @@ export function rememberCitedReply(
     citedReplies.delete(citedReplies.keys().next().value as string);
 }
 
-/** `text` without its citation markers: those naming `numbers`, else those of the cited reply it is or holds. */
 export function withoutCitationMarkers(
   text: string,
   numbers?: readonly number[],
@@ -165,7 +161,6 @@ export function hasCitationMarker(
   return false;
 }
 
-// Words that carry no evidence. English only: elsewhere rarity among the passages does the same job.
 const COMMON = new Set(
   "a an and are as at be been but by can could did do does for from had has have how if in into is it its may more most must no not of on only or other our out over should so some such than that the their them then there these they this those through to under up use used was we were what when where which while who will with would you your document documents provided according based information passage source".split(
     " ",
@@ -180,7 +175,6 @@ function terms(text: string): string[] {
     if (UNSPACED.test(word)) {
       for (let i = 0; i + 1 < word.length; i++) out.push(word.slice(i, i + 2));
     } else if (/\p{N}/u.test(word)) out.push(word);
-    // A rough stem, so "charges" meets "charge".
     else if (word.length > 2 && !COMMON.has(word))
       out.push(word.length > 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word);
   }
@@ -199,7 +193,6 @@ export function splitSentences(text: string): string[] {
   return out;
 }
 
-/** The sentence of `passage` that shares most with `claim`, or null when none clearly does. */
 export function supportingSentence(
   claim: string,
   passage: string,
@@ -220,7 +213,6 @@ export function supportingSentence(
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 
-/** Finds the one passage that plainly holds what a sentence says; anything less certain gets none. */
 export function passageMatcher(
   passages: readonly NumberedPassage[],
 ): (sentence: string) => number | null {
@@ -252,7 +244,6 @@ export function passageMatcher(
       .sort((a, b) => b.share - a.share);
     const [first, second] = shares;
     if (!first || first.share < MIN_SHARE) return null;
-    // Overlapping passages repeat a sentence, and either is right; the first is the better match for the question.
     if (second && second.share === first.share)
       return Math.min(first.number, second.number);
     return first.number;
@@ -263,7 +254,6 @@ const PLAIN_LINE =
   /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
 const FENCE = /^\s*(```|~~~)/;
 
-/** Adds `[n]` after the sentences a passage plainly supports, for replies whose model cited nothing. */
 export function addMissingCitations(
   markdown: string,
   passages: readonly NumberedPassage[],
@@ -284,7 +274,6 @@ export function addMissingCitations(
       return sentences
         .map((sentence, i) => {
           const number = cited[i];
-          // One marker closes a run of sentences from the same passage.
           if (number == null || cited[i + 1] === number) return sentence;
           const body = sentence.trimEnd();
           return `${body} [${number}]${sentence.slice(body.length)}`;

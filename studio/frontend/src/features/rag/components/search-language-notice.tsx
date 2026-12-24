@@ -12,7 +12,6 @@ import { cn } from "@/lib/utils";
 import { useEffect, useState } from "react";
 import { checkSearchLanguage } from "../api/rag-api";
 
-/** Points out files in a language the search model was not made for, and the model that handles them. */
 export function SearchLanguageNotice({
   kbId,
   projectId,

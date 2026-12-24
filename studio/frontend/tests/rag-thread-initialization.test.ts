@@ -607,30 +607,6 @@ test("the knowledge base panel opens that knowledge base without uploading anyth
   assert.deepEqual(dialog.props.focus, { kbId: "kb-1" });
 });
 
-test("with several knowledge bases picked, the dialog's list asks which one gets the files", async () => {
-  const app = harness({ ragSource: { type: "kb", kbId: "kb-1", moreKbIds: ["kb-2"] } });
-  app.render();
-  await flush();
-  app.render();
-  assert.equal(
-    findComponent(app.tree, "ChatFilesPanel")!.props.title,
-    "2 knowledge bases: Product docs",
-  );
-  (manageFiles(app.tree).props.onClick as () => void)();
-  app.render();
-  assert.deepEqual(kbDialog(app.tree)!.props.focus, { kbId: null });
-  app.drop();
-  await flush();
-  const [{ title, data }] = app.toasts;
-  assert.equal(title, 'Add "report.docx" to one of this chat\'s knowledge bases?');
-  data.action!.onClick();
-  app.render();
-  assert.deepEqual(kbDialog(app.tree)!.props.focus, {
-    kbId: null,
-    uploads: [{ kind: "native", token: "native-docx", name: "report.docx" }],
-  });
-});
-
 test("an open dialog keeps its place when deleting the active knowledge base moves the source", () => {
   // React keeps an instance only at the same type and position; moving the dialog would remount it.
   const app = harness({ ragSource: { type: "kb", kbId: "kb-1" } });

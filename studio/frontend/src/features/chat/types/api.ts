@@ -752,7 +752,6 @@ export interface OpenAIChatCompletionsRequest {
   /** `kb_id` replaces `thread_id`; `project_id` combines with either. */
   rag_scope?: {
     kb_id?: string;
-    /** All of them, `kb_id` included, when more than one is picked. */
     kb_ids?: string[];
     project_id?: string;
     thread_id?: string;

@@ -191,7 +191,6 @@ export async function listKnowledgeBaseDocuments(
   return data.documents ?? [];
 }
 
-/** Runs chat's automatic search with the chat's own settings. */
 export function trySearch(
   scope: { kb_id: string } | { project_id: string },
   query: string,

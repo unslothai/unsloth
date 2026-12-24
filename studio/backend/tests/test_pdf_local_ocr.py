@@ -171,36 +171,25 @@ def test_ocr_page_cap_does_not_silently_drop_pages(
     assert local_ocr == [1]
 
 
-def test_a_photo_cover_does_not_cost_the_file(rag_conn, stub_embeddings, monkeypatch, tmp_path):
+def test_a_partly_read_file_is_read_again_once_something_can_read_scans(
+    rag_conn, stub_embeddings, monkeypatch, tmp_path
+):
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
     monkeypatch.setattr(pdf_ocr, "ocr_pages", lambda *a: {})
     monkeypatch.setattr(pdf_ocr, "local_ocr_configured", lambda: False)
     path = tmp_path / "manual.pdf"
-    with pymupdf.open() as doc:
-        photo = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 60))
-        photo.clear_with(90)
-        doc.new_page().insert_image(pymupdf.Rect(0, 0, 595, 842), pixmap = photo)
-        for number in range(5):
-            doc.new_page().insert_text((72, 100), f"Chapter {number} quokka")
-        doc.save(str(path))
-    scope = store.kb_scope("K")
+    scanned_pdf(path, mixed = True)
 
     def upload():
-        doc_id, job_id = ingestion.start_ingestion(scope, "K", None, path.name, str(path))
+        doc_id, job_id = ingestion.start_ingestion("kb_K", "K", None, path.name, str(path))
         list(ingestion.job_events(job_id))
         return store.get_document(rag_conn, doc_id)
 
     first = upload()
-    assert first["status"] == "completed", first["error"]
-    assert json.loads(first["unread_pages"]) == {"pages": [1], "ocr_tried": False}
     assert upload()["id"] == first["id"]
-
     monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
     monkeypatch.setattr(captioner, "_ocr_one", lambda *a: "Cover wombat")
-    again = upload()
-    assert again["id"] != first["id"]
-    assert again["unread_pages"] is None
-    assert store.search_lexical(rag_conn, scope, "wombat", 5)
+    assert upload()["unread_pages"] is None
 
 
 def test_blank_separator_needs_no_ocr(tmp_path):

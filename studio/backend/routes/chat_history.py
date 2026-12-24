@@ -151,7 +151,6 @@ class ChatRagKnowledgeBaseSource(BaseModel):
 
     type: Literal["kb"]
     kbId: str = Field(min_length = 1, max_length = 256)
-    # Searched together with kbId; omitted for a single pick, which older versions also accept.
     moreKbIds: Optional[list[Annotated[str, Field(min_length = 1, max_length = 256)]]] = Field(
         None, max_length = 50
     )

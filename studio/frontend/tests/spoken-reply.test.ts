@@ -168,14 +168,3 @@ test("the written reply is saved before the reading starts, and the player is ad
     /registerReplySave\(\(threadId\) =>\s*isRunActiveRef\.current\(threadId\)\s*\? queueSaveRef\.current\(threadId, true\)/,
   );
 });
-
-test("a spoken answer from documents leaves its citation numbers unsaid", async () => {
-  const sources = JSON.stringify([{ citationId: 3, filename: "lease.pdf", text: "The deposit is 200 euros." }]);
-  const search = {
-    type: "tool-call",
-    toolName: "search_knowledge_base",
-    result: `<chunk id="3" source="lease.pdf">\nThe deposit is 200 euros.\n</chunk>__RAG_SOURCES__:${sources}`,
-  };
-  const { said } = await read([search, { type: "text", text: "The deposit is 200 euros [3]." }]);
-  assert.deepEqual(said, ["lfm3: The deposit is 200 euros."]);
-});

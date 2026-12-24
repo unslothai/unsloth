@@ -1233,8 +1233,6 @@ def strip_result_for_model(
 
 
 class RagSearchProgress:
-    """Numbers passages on across a chat's searches, and notices when searches find nothing new."""
-
     __slots__ = ("_seen", "_stale", "_last_number")
 
     def __init__(self, conversation: Sequence[Mapping[str, Any]] = ()) -> None:

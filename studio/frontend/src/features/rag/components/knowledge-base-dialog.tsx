@@ -63,7 +63,6 @@ type View =
   | { kind: "documents"; kb: KnowledgeBase; uploads?: RagUploadItem[] };
 
 export interface KnowledgeBaseFocus {
-  /** Null opens the list; uploads then go to the one opened next. */
   kbId: string | null;
   uploads?: RagUploadItem[];
 }

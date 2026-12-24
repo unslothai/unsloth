@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Where a chat's document search looks. `moreKbIds` is absent for a single knowledge base. */
 export type RagSource =
   | { type: "thread" }
   | { type: "kb"; kbId: string; moreKbIds?: string[] };

@@ -91,7 +91,6 @@ def retrieve_dense(
     model_name: str | None = None,
     context: Sequence[str] = (),
 ) -> list[Hit]:
-    """``context`` leans the query vector toward earlier questions, so scores are against the blend."""
     k = k or config.TOP_K_DENSE
     effective = model_name or config.effective_embedding_model()
     vec, identity = _query_vector(query, effective)
@@ -164,7 +163,6 @@ def _rrf(
 
 
 def spread(scores: Sequence[float]) -> list[float]:
-    """Each score as its place between the worst (0) and the best (1)."""
     low, high = min(scores, default = 0.0), max(scores, default = 0.0)
     return [(s - low) / (high - low) if high > low else 1.0 for s in scores]
 
@@ -180,8 +178,7 @@ def _weighted(
     top_k: int,
     min_score: float = 0.0,
 ) -> list[Hit]:
-    """Unlike RRF this keeps how far ahead a hit is, so a clear best match in one leg outranks passages that
-    merely appear in both."""
+    """Unlike RRF, keeps how far ahead a hit is."""
     if not dense or not lexical:
         dense_weight = 1.0 if dense else 0.0
     by_meaning, by_word = _spread(dense, "dense_score"), _spread(lexical, "lexical_score")
@@ -224,8 +221,6 @@ def retrieve_documents(
     min_score: float = 0.0,
     context: Sequence[str] = (),
 ) -> list[Hit]:
-    """``retrieve_hybrid`` as uploaded documents are searched: question words ignored, legs fused by score, and
-    ``context`` (earlier questions) settling which of several equal matches a follow-up means."""
     return retrieve_hybrid(
         conn,
         scope,

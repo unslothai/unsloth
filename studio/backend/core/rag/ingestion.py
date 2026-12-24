@@ -377,7 +377,6 @@ def _embed_all(
 
 
 def _mostly_unread(unread: int, pages: list) -> bool:
-    """A cover photo or a few scans must not cost the file; half a file passed off as the whole must fail."""
     return unread > 0 and 2 * unread > len(pages)
 
 
@@ -386,7 +385,6 @@ def _scans_readable(ocr_on: bool) -> bool:
 
 
 def can_reread(doc: dict, ocr: bool | None) -> bool:
-    """Whether a document left pages out only because nothing could read scans when it was indexed."""
     unread = doc.get("unread_pages")
     if not unread or json.loads(unread)["ocr_tried"]:
         return False
@@ -679,7 +677,6 @@ def _run(
                 _progress(conn, job_id, "ocr", 0.25)
             elif can_caption:
                 _progress(conn, job_id, "captioning", 0.4)
-            # Too little would be read either way, so say so before spending minutes on OCR.
             if _mostly_unread(len(scanned_pages) - limit - caption_limit, pages):
                 covered = set(sorted(scanned_pages)[:limit])
                 if can_caption:

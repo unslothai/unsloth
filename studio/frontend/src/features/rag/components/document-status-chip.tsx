@@ -39,7 +39,6 @@ export function DocumentStatusChip({
   progress?: number | null;
   stage?: string | null;
   error?: string | null;
-  /** Picture pages left out of an indexed PDF; onRetry then reads the file again. */
   unreadPages?: number[];
   onRemove?: () => void;
   /** Makes the name a button that opens the source. */

@@ -49,7 +49,6 @@ SEARCH_KNOWLEDGE_BASE_TOOL = {
 
 
 def picked_kb_ids(rag_scope: dict) -> list[str]:
-    """The knowledge bases a request searches: ``kb_id``, then any more in ``kb_ids``."""
     more = rag_scope.get("kb_ids")
     ids = [rag_scope.get("kb_id"), *(more if isinstance(more, list) else [])]
     return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))
@@ -375,7 +374,6 @@ def _cover_documents(conn, documents, candidates, ranked, limit):
     return (selected + [hit for hit in ranked if hit.chunk_id not in selected_ids])[:limit]
 
 
-# Enough to hold the right passage nearly always, few enough to score in about a second on a GPU.
 _RERANKED_PASSAGES = 20
 _RERANK_CONTEXT_WEIGHT = 0.3
 
@@ -391,8 +389,7 @@ def _reranked(
     head, tail = hits[:_RERANKED_PASSAGES], hits[_RERANKED_PASSAGES:]
     rows = store_rows(conn, head)
     texts = [_row_value(rows.get(h.chunk_id), "text") or "" for h in head]
-    # Alone, a follow-up does not say what it is about; read after the earlier questions, a new subject loses to
-    # theirs. So it is scored both ways.
+    # Scored both ways: alone a follow-up lacks its subject, after earlier questions a new subject loses to theirs.
     asked = [query, "\n".join([*reversed(context), query])] if context else [query]
     passes = [reranker.rerank(q, texts, share = 1 / len(asked)) for q in asked]
     if None in passes:
@@ -435,7 +432,6 @@ def search_knowledge_base_with_sources(
         )
         if documents:
             pool = max(pool, config.TOP_K_LEXICAL + config.TOP_K_DENSE)
-        # The conversation archive keeps the rank fusion its own recall was tuned with.
         search = (
             retrieval.retrieve_hybrid if scope_conversation_id else retrieval.retrieve_documents
         )
@@ -467,7 +463,6 @@ def store_rows(conn, hits):
 
 
 def _clears_floor(conn, scope, query, hits, floor, model_name, context) -> bool:
-    """Whether the best passage for ``query`` alone is close enough for the turn to be about these documents."""
     scores = [h.dense_score for h in hits if h.dense_score is not None]
     if hits and (context or not scores):
         # Scores against a blended query, or none at all in keyword mode, need the plain question's own.
@@ -489,8 +484,8 @@ def search_for_autoinject(
     name_thread_documents: bool = True,
     context: Sequence[str] = (),
 ) -> tuple[str, list[dict]] | None:
-    """Returns None, meaning inject nothing, unless some hit's cosine clears min_dense_score. The floor only
-    decides whether to add passages: filtering them by it dropped parts of an answer that scored just under."""
+    """None, meaning inject nothing, unless a hit clears min_dense_score. The floor must not filter hits: that
+    dropped parts of an answer."""
     if not query or not query.strip():
         return None
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
@@ -546,7 +541,6 @@ def explain_search(
     scope_thread_id: str | None = None,
     mode: str = "hybrid",
 ) -> dict:
-    """What chat's automatic search does with ``query``, and which passages it would hand to the model."""
     from core.inference.instruction_pin import is_thin_query
 
     scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
@@ -567,7 +561,6 @@ def explain_search(
     with retrieval.query_vector_memo():
         chosen = used(min_dense_score)
         clears = bool(chosen)
-        # Chat never leaves a picked knowledge base unread, except for small talk.
         if not chosen and scope_kb_id and not is_thin_query(query):
             chosen = used(None)
         conn = rag_db.get_connection()

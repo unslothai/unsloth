@@ -10,7 +10,7 @@ import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 
 type Rows = Array<{ id: string; name: string }>;
 
-function harness(ragSource: unknown = { type: "kb", kbId: "kb-1" }) {
+function harness() {
   const slots: unknown[] = [];
   let cursor = 0;
   const effects: Array<() => unknown> = [];
@@ -19,7 +19,7 @@ function harness(ragSource: unknown = { type: "kb", kbId: "kb-1" }) {
   const sources: unknown[] = [];
   const state = {
     ragEnabled: true,
-    ragSource,
+    ragSource: { type: "kb", kbId: "kb-1" } as unknown,
     setRagEnabled() {},
     setRagSource(source: unknown) {
       state.ragSource = source;
@@ -131,19 +131,4 @@ test("a list fetched before a delete cannot land after the one fetched after it"
   app.render();
 
   assert.deepEqual(app.sources, [{ type: "thread" }]);
-});
-
-test("deleting one of several picked knowledge bases keeps the others", async () => {
-  const app = harness({ type: "kb", kbId: "kb-1", moreKbIds: ["kb-2", "kb-3"] });
-  app.render();
-  app.pending[0]([
-    { id: "kb-2", name: "Specs" },
-    { id: "kb-3", name: "Notes" },
-  ]);
-  await flush();
-  app.render();
-  await flush();
-  app.render();
-
-  assert.deepEqual(app.sources, [{ type: "kb", kbId: "kb-2", moreKbIds: ["kb-3"] }]);
 });

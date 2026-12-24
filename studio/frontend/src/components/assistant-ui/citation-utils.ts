@@ -11,7 +11,6 @@ export interface Citation {
   text: string;
   documentId?: string | null;
   chunkId?: string | null;
-  /** The number the model was given for it, unique in the chat; absent on results from older versions. */
   number?: number | null;
 }
 

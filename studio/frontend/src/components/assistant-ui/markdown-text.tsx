@@ -1644,7 +1644,6 @@ function MarkdownTextRenderer({
     () => searchImagesKey ? parseSearchImagesSignature(searchImagesKey) : EMPTY_SEARCH_IMAGES,
     [searchImagesKey],
   );
-  // Once the reply is whole: a model that cites its passages is taken at its word, another gets them matched.
   const citedText = useMemo(
     () =>
       citations && !isStreaming && !hasCitationMarker(text, new Set(citations.numbers))

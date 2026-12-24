@@ -17291,12 +17291,10 @@ def _last_searchable_text(messages):
 
 _FOLLOW_UP_QUESTIONS = 2
 _FOLLOW_UP_CHARS = 300
-# "And how much is it?" names less than a full question, so it scores lower against the right passage.
 _FOLLOW_UP_FLOOR_SLACK = 0.08
 
 
 def _earlier_questions(conversation: list[dict]) -> list[str]:
-    """The user turns just before the latest one, newest first, that name something to search for."""
     from core.inference import instruction_pin
 
     out: list[str] = []
@@ -17809,7 +17807,6 @@ def _build_rag_autoinject(
                     bool(found)
                     and thread_docs is not None
                     and any(s.get("documentId") in thread_docs for s in found[1])
-                    # Beside project hits, a scrap of the attachment can ride in without matching itself.
                     and _strong_thread_match()
                 )
                 if found and thread_docs and not grounded and rag_scope.get("project_id"):

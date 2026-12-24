@@ -595,7 +595,6 @@ def test_build_rag_autoinject_enabled_path_stays_unbudgeted(rag_conn, monkeypatc
     assert result is not None
     assert _injected_text(result).count("y" * 6000) == 4
     assert len(calls) == 1
-    # The first turn makes this one a follow-up.
     floor = inf_tools._autoinject_floor() - inf_tools._FOLLOW_UP_FLOOR_SLACK
     assert calls[0]["min_dense_score"] == floor
 

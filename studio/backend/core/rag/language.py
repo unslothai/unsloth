@@ -15,7 +15,6 @@ MULTILINGUAL_MODEL = "unsloth/embeddinggemma-2"
 _ENGLISH_ONLY = re.compile(r"(?:^|[-_/])en(?:[-_.]|$)|all-(?:minilm|mpnet)", re.IGNORECASE)
 _WORD = re.compile(r"[^\W\d_]+")
 _MIN_LETTERS = 40
-# Another script gives itself away sooner, and a Chinese sentence has few characters.
 _MIN_OTHER_SCRIPT = 10
 _SAMPLED_PASSAGES = 40
 _FOREIGN_SHARE = 0.2
@@ -49,7 +48,6 @@ _LATIN = (
 
 
 def is_foreign(text: str) -> bool:
-    """True only on evidence of another language, so code, tables and short notes count as English."""
     words = _WORD.findall(text.lower())
     letters = sum(map(len, words))
     latin = sum(len(w) for w in words if w[0] < "\u0250" or "\u1e00" <= w[0] <= "\u1eff")

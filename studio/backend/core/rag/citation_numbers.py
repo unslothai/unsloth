@@ -32,7 +32,6 @@ def cite_reminder(sources: Sequence[Mapping[str, Any]]) -> str:
 
 
 def renumber(text: str, sources: list[dict], after: int) -> str:
-    """Moves the passages of one search past ``after``, in ``sources`` and in the model's ``text``."""
     if after <= 0:
         return text
     parts, at = [], 0
@@ -43,7 +42,6 @@ def renumber(text: str, sources: list[dict], after: int) -> str:
         source["citationId"] = number + after
         header = f'<chunk id="{number}" source={quoteattr(source.get("filename") or "unknown")}'
         found = text.find(header, at)
-        # A result cut to fit the context can end before its last passages.
         if found < 0:
             continue
         parts += [text[at:found], f'<chunk id="{number + after}"']

@@ -933,9 +933,7 @@ _LTR_LETTER = rf"[^\W\d_{_ALEF}]"
 # After Arabic letters a sign or a dash is not part of a number (UAX #9, rules W2 and W4).
 _HEBREW_NUMBER = r"[-+\u2212±#$€£₪]?\d+(?:[-+\u2212±.,:/°′\u00a0\u066b\u066c]\d+)*[%٪‰°′″]*"
 _ARABIC_NUMBER = r"\d+(?:[.,:/\u00a0\u066b\u066c]\d+)*"
-# "B ,A" as drawn is the list "A, B" and not one phrase.
 _IN_PHRASE = rf"(?:(?!\s[,;\u060c]\S)[^{_ALEF}])*"
-# What keeps its order in a right-to-left line: a left-to-right phrase, or a number.
 _HEBREW_PIECES, _ARABIC_PIECES = (
     re.compile(
         rf"(?={_IN_PHRASE}{_LTR_LETTER})(?:{number}|{_LTR_LETTER})"
@@ -945,14 +943,11 @@ _HEBREW_PIECES, _ARABIC_PIECES = (
     for number in (_HEBREW_NUMBER, _ARABIC_NUMBER)
 )
 _CLOSING = re.compile(r"[^\w\s()\[\]{}]*[)\]}]")
-# Right-to-left words in a left-to-right line; "A, B" as drawn is a list in that order.
 _RTL_WORDS = re.compile(rf"{_ALEF}(?:(?:(?![,;]\s|{_LTR_LETTER}).)*{_ALEF})?", re.DOTALL)
 
 
 @dataclass(slots = True)
 class _Glyph:
-    """The text of one or more drawn glyphs and where they stand along their line."""
-
     text: str
     left: float
     right: float
@@ -983,7 +978,6 @@ def _stands_after(left: _Glyph, right: _Glyph) -> bool:
 
 
 def _rtl_glyphs(line: dict) -> list[_Glyph]:
-    """A line in MuPDF's order, with its right-to-left letters joined to words and correctly spelled."""
     dx, dy = line["dir"]
     chars = []
     for span in line["spans"]:
@@ -1042,7 +1036,6 @@ def _rtl_glyphs(line: dict) -> list[_Glyph]:
                 index += 1
             char.text = (letter.text if letter else "") + char.text
         else:
-            # A mark at this edge is on the letter before, except in a ligature with swapped names.
             while not named and start < len(thin) and thin[start].bidi == "NSM":
                 start += 1
         attach(thin[:start])
@@ -1050,12 +1043,10 @@ def _rtl_glyphs(line: dict) -> list[_Glyph]:
         thin = []
         glyphs.append(char)
     attach(thin)
-    # A mark drawn before the first letter of a word was not turned around with it.
     for mark, place in strays:
         word = list(itertools.takewhile(lambda g: g.rtl, glyphs[place:]))
         if word:
             min(word, key = lambda g: abs(g.middle - mark.left)).text += mark.text
-    # MuPDF turns Arabic-Indic numbers around like letters, but they are read from left to right.
     for number in re.finditer(_ARABIC_NUMBER, "".join(g.text[0] for g in glyphs)):
         if glyphs[number.start()].left > glyphs[number.end() - 1].left:
             glyphs[slice(*number.span())] = glyphs[slice(*number.span())][::-1]
@@ -1077,7 +1068,6 @@ def _rtl_glyphs(line: dict) -> list[_Glyph]:
 
 
 def _split_at_gaps(glyphs: list[_Glyph]) -> list[list[_Glyph]]:
-    """Glyphs that stand side by side, from left to right. MuPDF joins table cells into one line."""
     runs: list[list[_Glyph]] = []
     last = None
     for glyph in sorted((g for g in glyphs if not g.added), key = lambda g: g.left + g.right):
@@ -1095,7 +1085,6 @@ def _split_at_gaps(glyphs: list[_Glyph]) -> list[list[_Glyph]]:
 
 
 def _drawn_from_left(glyphs: list[_Glyph]) -> bool:
-    """True when a right-to-left word is listed after the one on its left."""
     last = None
     for glyph in glyphs:
         if glyph.rtl:
@@ -1108,7 +1097,6 @@ def _drawn_from_left(glyphs: list[_Glyph]) -> bool:
 
 
 def _read_run(run: list[_Glyph], rtl_line: bool, mirror: bool) -> str:
-    """Glyphs that stand from left to right, in the order they are read."""
     line = "".join(_ALEF if g.rtl else g.text[0] for g in run)
     pattern = _ARABIC_PIECES if any(g.bidi == "AL" for g in run) else _HEBREW_PIECES
     spans = [(0, len(run))] if rtl_line else [m.span() for m in _RTL_WORDS.finditer(line)]
@@ -1133,7 +1121,6 @@ def _read_run(run: list[_Glyph], rtl_line: bool, mirror: bool) -> str:
 
 
 def _rtl_reading_order(page, text: str) -> str:
-    """The page's ``text`` with its right-to-left lines in the order they are read."""
     import fitz
 
     if not _RTL_WORD.search(text):
@@ -1170,7 +1157,6 @@ def _rtl_reading_order(page, text: str) -> str:
         mostly_rtl = more_rtl("".join(g.text for g in run))
         if mostly_rtl and rtl_page:
             return True
-        # The lines of a paragraph share the edge they start from.
         left, right = run[0].left, run[-1].right
         lean = sum(abs(e[1] - right) < 1 for e in edges) - sum(abs(e[0] - left) < 1 for e in edges)
         if lean:
@@ -1186,7 +1172,6 @@ def _rtl_reading_order(page, text: str) -> str:
             for number, runs in split.items()
         }
 
-    # Some files name a bracket as it looks, which is the other one of its pair in right-to-left text.
     read_rows = read(mirror = False)
     brackets = "\n".join(read_rows.values())
     away, facing = r"[)\]}][^()\[\]{}]*[(\[{]", r"[(\[{][^()\[\]{}]*[)\]}]"

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Optional cross-encoder that re-scores the passages search found, on its own llama-server --reranking
-subprocess. Off by default; every failure returns None, so search keeps its own order."""
+"""Optional llama-server reranker for document search; any failure keeps the search order."""
 
 from __future__ import annotations
 
@@ -31,7 +30,6 @@ RERANK_VARIANT = os.environ.get("RAG_RERANK_GGUF_VARIANT", "").strip() or DEFAUL
 
 TIME_LIMIT_S = float(os.environ.get("RAG_RERANK_TIMEOUT_S", "20"))
 IDLE_S = float(os.environ.get("RAG_RERANK_IDLE_S", "300"))
-# A machine too slow or a server that will not start would otherwise delay every question.
 _PAUSE_S = 300.0
 # No new batch starts after this; passages left over rank below the scored ones.
 _SCORING_BUDGET_S = 10.0
@@ -44,7 +42,6 @@ _TEXT_TOKENS = 640
 
 
 def model_file() -> str:
-    """The one file fetched: ``<model>-<variant>.gguf``, as GGUF repos name them."""
     name = RERANK_REPO.rsplit("/", 1)[-1]
     if name.lower().endswith("-gguf"):
         name = name[: -len("-gguf")]
@@ -141,7 +138,6 @@ class _RerankServer(LlamaServerBackend):
         super()._spawn_once(use_gpu, model_name)
 
     def _shutdown(self) -> None:
-        # End a start or request in flight, or turning the setting off would wait for it.
         self._stopping = True
         proc = self._process
         if proc is not None:
@@ -152,7 +148,6 @@ class _RerankServer(LlamaServerBackend):
         super()._shutdown()
 
     def _request(self, path: str, payload: dict, deadline: float) -> dict:
-        """The base ``_post`` restarts a slow server and tries again, past any deadline."""
         for attempt in range(3):
             self._ensure_ready()
             try:
@@ -167,7 +162,6 @@ class _RerankServer(LlamaServerBackend):
             except _TRANSPORT_ERRORS:
                 if attempt == 2 or self._stopping:
                     raise
-                # A second crash is the GPU build failing on this input.
                 if self._server_exited() and attempt == 1:
                     self._fall_back_to_cpu()
                 self._restart()
@@ -211,9 +205,7 @@ class _RerankServer(LlamaServerBackend):
                 return self._rank_active(query, texts, deadline, share)
             except httpx.TimeoutException:
                 if cold:
-                    # The load took the time; the next question finds the server ready.
                     raise _Busy from None
-                # Stops the work too: a wedged server answers the next question no better.
                 with self._lifecycle_lock:
                     self._kill_process()
                 raise
@@ -224,7 +216,6 @@ class _RerankServer(LlamaServerBackend):
     def _rank_active(
         self, query: str, texts: list[str], deadline: float, share: float
     ) -> list[float]:
-        # A follow-up question comes last in the query.
         query = self._clip(query, _QUERY_TOKENS, deadline, keep_end = True)
         texts = [self._clip(text, _TEXT_TOKENS, deadline) for text in texts]
         stop = min(deadline, time.monotonic() + share * _SCORING_BUDGET_S)
@@ -280,7 +271,6 @@ class _Busy(Exception):
 _lock = threading.Lock()
 _server: _RerankServer | None = None
 _paused_until = 0.0
-# One question can search twice: with the relevance cut-off and then without, or once more to explain itself.
 _recent: OrderedDict[bytes, list[float]] = OrderedDict()
 _RECENT = 8
 
@@ -295,7 +285,6 @@ def loaded() -> bool:
 
 
 def release() -> None:
-    """Stops the reranker, ending a call in flight; the next question loads it again if still enabled."""
     global _server, _paused_until
     with _lock:
         server, _server = _server, None
@@ -328,7 +317,6 @@ def _rank(query: str, texts: list[str], deadline: float, share: float) -> list[f
         if server is not None and server._stopping:
             return None
         logger.warning("reranking failed; keeping the search order: %s", e)
-        # A refused input says nothing about the next one.
         if not isinstance(e, httpx.HTTPStatusError):
             with _lock:
                 if _server is server:
@@ -342,9 +330,8 @@ def rerank(
     *,
     share: float = 1.0,
 ) -> list[float] | None:
-    """One relevance score per text, in order, or None to keep the search order. Pass texts best first: on
-    a slow machine only the first ones are scored and the rest rank below them. ``share`` is this call's part
-    of the time one question may take. Never raises."""
+    """A score per text, or None to keep the search order. Pass texts best first: a slow machine scores only
+    the first ones."""
     if not texts:
         return []
     try:
@@ -356,7 +343,6 @@ def rerank(
                 return list(_recent[key])
         deadline = time.monotonic() + TIME_LIMIT_S
         result: list[list[float] | None] = []
-        # On its own thread, so a slow first load finishes for the next question while this one goes on.
         worker = account_thread(
             target = lambda: result.append(_rank(query, texts, deadline, share)),
             daemon = True,
