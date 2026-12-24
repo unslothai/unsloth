@@ -14,6 +14,8 @@ import torch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MOE = ("qwen3_moe", "mixtral", "olmoe", "qwen2_moe", "ernie4_5_moe")
+# Checkpoints with vision / audio towers, trained on text (tests/_tiny_mm.py).
+MULTIMODAL = ("qwen3_5", "gemma4", "gemma4_e2b", "gemma4_moe", "gemma4_unified", "muse_glimmer")
 DENSE = {
     "llama": ("Llama", {}),
     "qwen3": ("Qwen3", {"head_dim": 16}),
@@ -49,6 +51,9 @@ if not cfg.get("full"):
         model, r = 4, lora_alpha = 8, lora_dropout = 0, bias = "none", random_state = 3407,
         target_modules = cfg["targets"].split(","), **gc,
     )
+if cfg.get("words"):  # some model types pick a tokenizer class that does not read a word level file
+    from transformers import PreTrainedTokenizerFast
+    tok = PreTrainedTokenizerFast.from_pretrained(path)
 grads, times = {}, []
 def named():
     return {n: p for n, p in model.named_parameters() if p.requires_grad}
@@ -162,6 +167,16 @@ def checkpoint(
         return _checkpoint(family, path)
     _checkpoint("qwen3_moe", path)  # its tokenizer
     os.unlink(os.path.join(path, "model.safetensors"))
+    if family in MULTIMODAL:
+        import _tiny_mm
+
+        model = _tiny_mm.build(family, layers, lora = False)
+        model.generation_config = transformers.GenerationConfig(
+            pad_token_id = 1, eos_token_id = 2, bos_token_id = 3
+        )
+        model.save_pretrained(path)
+        open(os.path.join(path, "words"), "w").close()
+        return path
     prefix, extra = DENSE[family]
     extra = {k: v for k, v in extra.items() if v is not None}
     torch.manual_seed(0)
@@ -237,6 +252,7 @@ def train(
         {
             "path": path,
             "out": out,
+            "words": os.path.exists(os.path.join(path, "words")),
             "targets": "q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj",
             **cfg,
         }

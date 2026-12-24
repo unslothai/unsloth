@@ -6,7 +6,18 @@ losses, logged metrics, every gradient and the weights equal one process. CPU gl
 
 import pytest
 import torch
-from pp_gloo_train import MOE, checkpoint, close, merged, same_training, train
+from pp_gloo_train import MOE, MULTIMODAL, checkpoint, close, merged, same_training, train
+
+
+GRPO = dict(
+    num_generations = 4,
+    max_completion_length = 12,
+    max_prompt_length = 64,
+    temperature = 1.0,
+    learning_rate = 1e-2,
+    beta = 0.1,
+    router_aux_loss_coef = 0.0,  # Unsloth's GRPO forms none; its one-process CPU scorer would
+)
 
 
 def _same_logs(
@@ -52,17 +63,8 @@ def test_pp2_grpo_matches_one_process(family, tmp_path):
     pytest.importorskip("trl")
     checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")
-    args = dict(
-        num_generations = 4,
-        max_completion_length = 12,
-        max_prompt_length = 64,
-        temperature = 1.0,
-        learning_rate = 1e-2,
-        beta = 0.1,
-        router_aux_loss_coef = 0.0,  # Unsloth's GRPO forms none; its one-process CPU scorer would
-    )
-    [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = args)
-    two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = "grpo", args = args)
+    [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = GRPO)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = "grpo", args = GRPO)
     assert two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
     same_training(two, one, limit = 2e-4, loss = 1e-4)
     _same_logs(two, one)
@@ -97,6 +99,21 @@ def test_pp2_sft_with_another_loss_matches_one_process(args, tmp_path):
     two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
     assert two[0]["driver"]["steps"] >= 6, two[0]["driver"]
     same_training(two, one)
+
+
+@pytest.mark.parametrize("family", [f for f in MULTIMODAL if f != "gemma4_moe"])
+@pytest.mark.parametrize("trainer", ["dpo", "grpo"])
+def test_pp2_multimodal_checkpoints_train_on_text(trainer, family, tmp_path):
+    # The wrapper embeds the tokens on the last stage; Gemma 4 E2B's per-layer inputs are looked up by every stage.
+    pytest.importorskip("trl")
+    pytest.importorskip("transformers.models." + family.replace("_e2b", ""))
+    checkpoint(family, str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    args = dict(GRPO, max_completion_length = 8) if trainer == "grpo" else {}
+    [one] = train(str(tmp_path), "one", path, trainer = trainer, args = args)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = trainer, args = args)
+    assert trainer == "dpo" or two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
+    same_training(two, one, limit = 3e-4, loss = 1e-4)
 
 
 def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):
@@ -159,8 +176,8 @@ def test_pp4_grpo_matches_one_process(tmp_path):
     checkpoint("llama", str(tmp_path / "model"))
     path = str(tmp_path / "model")
     args = dict(num_generations = 4, max_completion_length = 12, beta = 0.1, learning_rate = 1e-2)
-    [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = args)
-    four = train(str(tmp_path), "four", path, "pp=4", 4, trainer = "grpo", args = args)
+    [one] = train(str(tmp_path), "one", path, trainer = "grpo", args = GRPO)
+    four = train(str(tmp_path), "four", path, "pp=4", 4, trainer = "grpo", args = GRPO)
     same_training(four, one, limit = 2e-4, loss = 1e-4)
 
 

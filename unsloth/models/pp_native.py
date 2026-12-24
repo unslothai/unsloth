@@ -2537,6 +2537,8 @@ class _PPStageModule(nn.Module):
         try:
             if received is not None:
                 self._take_over(received)
+            if embeds and ctx.ple is not None:
+                kwargs["per_layer_inputs"] = decoder.get_per_layer_inputs(ids, None)
             if embeds:
                 kwargs["inputs_embeds"] = decoder.get_input_embeddings()(kwargs.pop("input_ids"))
             if past is not None:

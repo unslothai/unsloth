@@ -561,6 +561,9 @@ class PipelineDriver:
         use_cache = bool(kwargs.pop("use_cache", False)) and not torch.is_grad_enabled()
         embeds = kwargs.pop("inputs_embeds", None)
         ids = kwargs.get("input_ids")
+        if self.ctx.ple is not None:
+            # A wrapper looks up its rank's layers only: every stage does it for its own, from the token ids.
+            kwargs.pop("per_layer_inputs", None)
         if ids is None:
             ids = self._embedded_ids(embeds)
         elif embeds is not None:
@@ -662,11 +665,6 @@ class PipelineDriver:
             raise NotImplementedError(
                 "Unsloth: pipeline parallel needs the token ids of a batch: inputs_embeds built outside the model "
                 "cannot reach the first stage."
-            )
-        if self.ctx.ple is not None:
-            raise NotImplementedError(
-                "Unsloth: pipeline parallel under this trainer does not support per-layer inputs computed outside "
-                "the decoder."
             )
         return ids
 
