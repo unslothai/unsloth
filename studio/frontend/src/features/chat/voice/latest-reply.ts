@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+export interface ReplyMessage {
+  role: string;
+  content: readonly { type: string; text?: string }[];
+  status?: { type: string };
+}
+
+/** The current turn's answer text; empty while its reply is not in the thread yet. */
+export function latestReplyText(messages: readonly ReplyMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role === "user") return "";
+    if (msg.role !== "assistant") continue;
+    return msg.content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("");
+  }
+  return "";
+}
+
+/** The store's run ends before the thread state shows the last tokens, by a whole reply on a fast model. */
+export function latestReplySettled(messages: readonly ReplyMessage[]): boolean {
+  const last = messages.at(-1);
+  return last?.role === "assistant" && last.status?.type !== "running";
+}

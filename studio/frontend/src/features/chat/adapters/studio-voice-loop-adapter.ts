@@ -130,6 +130,12 @@ export function voiceUtterancePending(): boolean {
   return utterancesPending > 0 || heldTurn !== null;
 }
 
+// Between a finished turn and its submit the composer is free but its text is not: a re-arm would clear it.
+let submitPending = false;
+export function voiceSubmitPending(): boolean {
+  return submitPending;
+}
+
 let openSession: DictationAdapter.Session | null = null;
 registerVoiceSessionEnd(() => openSession?.cancel());
 
@@ -230,6 +236,9 @@ function loadOncePerSession<T>(key: string, load: () => Promise<T>): Promise<T> 
   return pending;
 }
 
+// The load is retried every listen: a dismissed download prompt must not come back each time.
+let promptedStt: { epoch: number; model: string } | null = null;
+
 function forgetSessionLoad(key: string): void {
   sessionLoads.byKey.delete(key);
 }
@@ -284,10 +293,16 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       finish("cancelled");
       if (getVoiceMode() === "active") setTimeout(() => requestVoiceResume(), 0);
     };
-    const submitLater = () =>
+    const finishAndSubmit = (text: string) => {
+      submitPending = true;
+      emitSpeech(text, true);
+      finish("stopped", text);
       setTimeout(() => {
+        submitPending = false;
         if (!switchedOff()) requestVoiceSubmit();
+        else if (getVoiceMode() === "active") requestVoiceResume();
       }, 0);
+    };
     let prerollVoicedMs = 0;
     const bargeGate = createBargeGate(
       vadDisabled() ? BARGE_UNCONFIRMED_MS : BARGE_CONFIRMED_MS,
@@ -389,9 +404,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       if (heldTurn) {
         const text = heldTurn.text;
         heldTurn = null;
-        emitSpeech(text, true);
-        finish("stopped", text);
-        submitLater();
+        finishAndSubmit(text);
         return;
       }
       finish("stopped");
@@ -529,9 +542,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             dropSwitched();
             return;
           }
-          emitSpeech(transcript, true);
-          finish("stopped", transcript);
-          submitLater();
+          finishAndSubmit(transcript);
         } else {
           if (bargedIn) requestVoiceBargeAbort();
           finish("stopped");
@@ -577,7 +588,18 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         };
         void loadOncePerSession(`stt:${sttModel}`, () => loadSttModel(sttModel))
           .then(() => setSttLoaded(true))
-          .catch(() => setSttLoaded(false));
+          .catch((error: unknown) => {
+            setSttLoaded(false);
+            // Asked now, not after the first question: that one could not be transcribed.
+            if (
+              error instanceof SttModelNotDownloadedError &&
+              !switchedOff() &&
+              (promptedStt?.epoch !== offAtOpen || promptedStt.model !== sttModel)
+            ) {
+              promptedStt = { epoch: offAtOpen, model: sttModel };
+              requestSttDownload(sttModel);
+            }
+          });
         if (!vadDisabled()) {
           const model = vadModel();
           void loadOncePerSession(`vad:${model}`, () => loadVadModel(model))

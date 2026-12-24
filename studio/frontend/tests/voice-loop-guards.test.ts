@@ -107,7 +107,7 @@ test("Escape on the orb hides it without reaching the composer's cancel", () => 
 
 test("turning voice off mid-reveal stops the transcript reaching the composer", () => {
   const reveal = loop.slice(loop.indexOf("const stepChars = Math.max("));
-  const emitFinal = reveal.indexOf("emitSpeech(transcript, true);");
+  const emitFinal = reveal.indexOf("finishAndSubmit(transcript);");
   const offChecks = reveal.slice(0, emitFinal).match(/if \(switchedOff\(\)\) \{\s*dropSwitched\(\);/g) ?? [];
   assert.equal(offChecks.length, 2);
 });
@@ -172,7 +172,7 @@ test("a phrase still in VAD/STT holds the coalesced reply; an unmounted engine's
 
 test("a deferred submit is dropped when the turn was reset first; a sent transcript stops claiming later drafts", () => {
   assert.doesNotMatch(loop, /setTimeout\(\(\) => requestVoiceSubmit\(\), 0\)/);
-  assert.match(loop, /const submitLater = \(\) =>\s*setTimeout\(\(\) => \{\s*if \(!switchedOff\(\)\) requestVoiceSubmit\(\);\s*\}, 0\);/);
+  assert.match(loop, /submitPending = false;\s*if \(!switchedOff\(\)\) requestVoiceSubmit\(\);/);
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
   const clear = engine.slice(engine.indexOf("const releaseVoiceText = voiceTextReleaser();"));
   assert.ok(clear.length > 0 && clear.indexOf("releaseVoiceText();") < clear.indexOf("// First message"));

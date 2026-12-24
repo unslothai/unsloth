@@ -40,15 +40,22 @@ class FakeAudioContext {
   createMediaStreamSource() {
     return { connect() {}, disconnect() {} };
   }
+  static processor: { onaudioprocess: ((event: unknown) => void) | null } | null = null;
   createScriptProcessor() {
-    return { connect() {}, disconnect() {}, onaudioprocess: null };
+    const processor = { connect() {}, disconnect() {}, onaudioprocess: null };
+    FakeAudioContext.processor = processor;
+    return processor;
   }
   createGain() {
     return { gain: { value: 1 }, connect() {} };
   }
 }
 
-function world(options: { micDeviceId?: string; missing?: string } = {}) {
+function world(
+  options: { micDeviceId?: string; missing?: string; sttMissing?: boolean; transcript?: string } = {},
+) {
+  const sttPrompts: string[] = [];
+  class NotDownloaded extends Error {}
   const mic: { exact: string | null }[] = [];
   const streams: FakeStream[] = [];
   const loads = { stt: 0, vad: 0 };
@@ -113,18 +120,20 @@ function world(options: { micDeviceId?: string; missing?: string } = {}) {
         vadUnavailable: () => false,
       },
       "@/features/chat/voice/voice-loop-bridge": bridge,
-      "@/features/settings/stores/stt-download-prompt-store": { requestSttDownload: () => {} },
+      "@/features/settings/stores/stt-download-prompt-store": {
+        requestSttDownload: (model: string) => sttPrompts.push(model),
+      },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: { getState: () => settings },
       },
       "@/lib/toast": { toast: { error: () => {} } },
-      "./stt-errors": { SttModelNotDownloadedError: class extends Error {} },
+      "./stt-errors": { SttModelNotDownloadedError: NotDownloaded },
       "./studio-model-dictation-adapter": {
         loadSttModel: () => {
           loads.stt += 1;
-          return Promise.resolve();
+          return options.sttMissing ? Promise.reject(new NotDownloaded("missing")) : Promise.resolve();
         },
-        transcribeAudioBlob: () => Promise.resolve(""),
+        transcribeAudioBlob: () => Promise.resolve(options.transcript ?? ""),
       },
       "./studio-web-speech-dictation-adapter": {
         isMissingDeviceError: (error: { name?: string }) =>
@@ -132,7 +141,7 @@ function world(options: { micDeviceId?: string; missing?: string } = {}) {
       },
     },
   );
-  return { adapter, bridge, mic, streams, loads, settings };
+  return { adapter, bridge, mic, streams, loads, settings, sttPrompts };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -187,4 +196,44 @@ test("picking another mic mid-session reopens the stream", async () => {
   await turns(w.adapter, 2);
   assert.deepEqual(w.mic, [{ exact: null }, { exact: "usb-mic" }]);
   assert.equal(w.streams[0].track.stopped, true);
+});
+
+test("a finished turn blocks a re-arm until its transcript is submitted", async () => {
+  const w = world({ transcript: "What is two plus two?" });
+  w.bridge.setLoopMode("active");
+  const submits: boolean[] = [];
+  w.bridge.registerVoiceSubmit(() => submits.push(w.adapter.voiceSubmitPending()));
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  const loud = new Float32Array(4096).fill(0.2);
+  for (let i = 0; i < 3; i++) {
+    FakeAudioContext.processor?.onaudioprocess?.({ inputBuffer: { getChannelData: () => loud } });
+  }
+  // The composer lets go of the session here: a waiting re-arm used to start and clear the transcript.
+  const atEnd: boolean[] = [];
+  session.onSpeechEnd(() => atEnd.push(w.adapter.voiceSubmitPending()));
+  await session.stop();
+  assert.deepEqual(atEnd, [true]);
+  assert.deepEqual(submits, []);
+  await settle();
+  assert.deepEqual(submits, [false]);
+});
+
+test("a missing speech-to-text model is asked for when listening starts, once per session", async () => {
+  const w = world({ sttMissing: true });
+  w.bridge.setLoopMode("active");
+  for (let i = 0; i < 3; i++) {
+    const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+    await settle();
+    await settle();
+    session.cancel();
+  }
+  assert.deepEqual(w.sttPrompts, ["whisper"]);
+  w.bridge.setLoopMode("off");
+  w.bridge.setLoopMode("active");
+  const again = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  await settle();
+  again.cancel();
+  assert.deepEqual(w.sttPrompts, ["whisper", "whisper"]);
 });

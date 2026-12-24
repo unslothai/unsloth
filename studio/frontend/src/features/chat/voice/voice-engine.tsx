@@ -12,6 +12,7 @@ import {
   StudioVoiceLoopAdapter,
   clearHeldTurn,
   voiceWroteBox,
+  voiceSubmitPending,
   voiceTextReleaser,
   voiceUtterancePending,
   withoutVoiceText,
@@ -20,6 +21,7 @@ import { useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
 import { useChatActive } from "@/features/chat/runtime-provider";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { armDictationWhenFree } from "@/features/chat/voice/arm-dictation";
+import { latestReplySettled, latestReplyText } from "@/features/chat/voice/latest-reply";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import {
   getVoiceMode,
@@ -48,6 +50,8 @@ const VOICE_COALESCE_MS = 650;
 const VOICE_COALESCE_MAX_RETRIES = 15;
 const VOICE_HEARING_HOLD_MAX_MS = 30000;
 const SYNTH_GAP_MS = 350;
+const REPLY_SETTLE_POLL_MS = 50;
+const REPLY_SETTLE_MAX_MS = 2000;
 
 export { VoiceOrb };
 export { SttModelSelector } from "@/components/assistant-ui/stt-model-selector";
@@ -99,6 +103,8 @@ export const VoiceEngine: FC = () => {
     const wanted = () =>
       voiceModeRef.current === "active" &&
       hasChatModelRef.current &&
+      // The submit re-arms once it has read the box.
+      !voiceSubmitPending() &&
       rearmSeqRef.current === seq;
 
     const attempt = (waits = 0) => {
@@ -154,6 +160,11 @@ export const VoiceEngine: FC = () => {
   const streamBegunRef = useRef(false);
   const [streamSeq, setStreamSeq] = useState(0);
   const streamPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const replySettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelReplySettle = useCallback(() => {
+    if (replySettleTimerRef.current) clearTimeout(replySettleTimerRef.current);
+    replySettleTimerRef.current = null;
+  }, []);
 
   const latestAssistantIsReasoning = useCallback((): boolean => {
     const messages = auiRef.current.thread().getState().messages;
@@ -171,19 +182,10 @@ export const VoiceEngine: FC = () => {
   }, []);
   const [isReasoning, setIsReasoning] = useState(false);
 
-  const latestAssistantText = useCallback((): string => {
-    const messages = auiRef.current.thread().getState().messages;
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i];
-      if (msg.role !== "assistant") continue;
-      let text = "";
-      for (const part of msg.content as Array<{ type: string; text?: string }>) {
-        if (part.type === "text" && part.text) text += part.text;
-      }
-      return text;
-    }
-    return "";
-  }, []);
+  const latestAssistantText = useCallback(
+    (): string => latestReplyText(auiRef.current.thread().getState().messages),
+    [],
+  );
 
   const submitTranscript = useCallback(() => {
     if (voiceModeRef.current !== "active") return;
@@ -412,6 +414,7 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (isThreadRunning) {
+      cancelReplySettle();
       prevRunningAcrossMounts = true;
       if (voiceModeRef.current === "active") {
         const composer = auiRef.current.composer();
@@ -429,7 +432,6 @@ export const VoiceEngine: FC = () => {
       return;
     }
     if (!prevRunningAcrossMounts) return;
-    prevRunningAcrossMounts = false;
     setIsReasoning(false);
     const streamBegun = streamBegunRef.current;
     streamBegunRef.current = false;
@@ -438,29 +440,39 @@ export const VoiceEngine: FC = () => {
       clearInterval(streamPollRef.current);
       streamPollRef.current = null;
     }
-    if (voiceModeRef.current !== "active") return;
-    // No isSpeaking guard: beginStream supersedes, and skipping would dead-end the loop.
-
-    const text = latestAssistantText();
-    if (!text) {
-      // A run with no answer text still closes its stream, or listening never resumes.
-      if (streamBegun) endStreamRef.current("");
-      else resumeListen();
-      return;
-    }
-    if (streamBegun) {
-      endStreamRef.current(text);
-    } else {
-      speakRef.current(text);
-    }
-  }, [isThreadRunning, resumeListen, latestAssistantText]);
+    const deadline = Date.now() + REPLY_SETTLE_MAX_MS;
+    const closeReply = () => {
+      replySettleTimerRef.current = null;
+      const settled = latestReplySettled(auiRef.current.thread().getState().messages);
+      if (voiceModeRef.current === "active" && !settled && Date.now() < deadline) {
+        replySettleTimerRef.current = setTimeout(closeReply, REPLY_SETTLE_POLL_MS);
+        return;
+      }
+      prevRunningAcrossMounts = false;
+      if (voiceModeRef.current !== "active") return;
+      // No isSpeaking guard: beginStream supersedes, and skipping would dead-end the loop.
+      const text = latestAssistantText();
+      if (!text) {
+        // A run with no answer text still closes its stream, or listening never resumes.
+        if (streamBegun) endStreamRef.current("");
+        else resumeListen();
+        return;
+      }
+      if (streamBegun) {
+        endStreamRef.current(text);
+      } else {
+        speakRef.current(text);
+      }
+    };
+    closeReply();
+  }, [isThreadRunning, resumeListen, latestAssistantText, cancelReplySettle]);
 
   useEffect(() => {
     if (!isSpeaking) return;
     // The last session may still be in STT when the reply starts: arm when it ends, or barge-in is off for this reply.
     return armDictationWhenFree({
       busy: () => Boolean(auiRef.current.composer().getState().dictation),
-      wanted: () => voiceModeRef.current === "active",
+      wanted: () => voiceModeRef.current === "active" && !voiceSubmitPending(),
       start: () => auiRef.current.composer().startDictation(),
       subscribe: (listener) => auiRef.current.subscribe(listener),
     });
@@ -489,12 +501,13 @@ export const VoiceEngine: FC = () => {
       }
       // stop() drops the player's stream; a run ending after re-activation must speak, not close a dead stream.
       streamBegunRef.current = false;
+      cancelReplySettle();
       clearHeldTurn();
       stop();
       const composer = auiRef.current.composer();
       if (composer.getState().dictation) composer.stopDictation();
     }
-  }, [stop, primeAudio]);
+  }, [stop, primeAudio, cancelReplySettle]);
 
   // Chat stays mounted (inert) on other routes: leaving it ends voice so speech can't auto-send there.
   const chatActive = useChatActive();
@@ -513,12 +526,14 @@ export const VoiceEngine: FC = () => {
       streamPollRef.current = null;
     }
     streamBegunRef.current = false;
+    cancelReplySettle();
+    prevRunningAcrossMounts = false;
     clearHeldTurn();
     stop();
     const composer = auiRef.current.composer();
     if (composer.getState().dictation) composer.stopDictation();
     if (voiceModeRef.current === "active") resumeListen();
-  }, [stop, resumeListen]);
+  }, [stop, resumeListen, cancelReplySettle]);
 
   useEffect(() => {
     registerVoiceThreadReset(threadReset);
@@ -547,6 +562,7 @@ export const VoiceEngine: FC = () => {
       clearHeldTurn();
       if (voiceCoalesceTimerRef.current) clearTimeout(voiceCoalesceTimerRef.current);
       if (streamPollRef.current) clearInterval(streamPollRef.current);
+      if (replySettleTimerRef.current) clearTimeout(replySettleTimerRef.current);
     };
   }, []);
 
