@@ -459,7 +459,13 @@ def test_threading_import_is_present_for_the_lazy_fetch():
     assert isinstance(threading.Lock(), type(threading.Lock()))
 
 
-def test_shutdown_stands_the_post_warm_thread_down(monkeypatch):
+@pytest.fixture
+def _hardware_warm(monkeypatch):
+    import main as main_mod
+    monkeypatch.setattr(main_mod, "_startup_ml_warmup_features", frozenset({"hardware"}))
+
+
+def test_shutdown_stands_the_post_warm_thread_down(monkeypatch, _hardware_warm):
     """Work must not start for an application that has already stopped. The worker is parked
     in join_background_warm(), so a shutdown before the warm finishes reaches it no other way."""
     import main as main_mod
@@ -486,7 +492,7 @@ def test_shutdown_stands_the_post_warm_thread_down(monkeypatch):
     assert ran == [], f"post-warm work ran after shutdown: {ran}"
 
 
-def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch):
+def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch, _hardware_warm):
     """Negative control: standing down must not become never running."""
     import main as main_mod
     import utils.mlx_repair as mlx_mod
@@ -503,7 +509,7 @@ def test_the_post_warm_thread_still_works_without_a_shutdown(monkeypatch):
     assert ran == ["mlx", "folders"]
 
 
-def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch):
+def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch, _hardware_warm):
     """The replacement must do the work, not inherit a refusal: refusing while the old worker sat
     parked in the join left the restart with nothing."""
     import main as main_mod
@@ -542,7 +548,7 @@ def test_a_restart_gets_its_own_worker_while_the_old_one_is_parked(monkeypatch):
     assert ran == ["mlx", "folders"], f"the restarted lifespan did not get its deferred work: {ran}"
 
 
-def test_only_the_current_generation_does_the_work(monkeypatch):
+def test_only_the_current_generation_does_the_work(monkeypatch, _hardware_warm):
     """Two parked workers, one retired: exactly one must proceed."""
     import main as main_mod
     import utils.mlx_repair as mlx_mod

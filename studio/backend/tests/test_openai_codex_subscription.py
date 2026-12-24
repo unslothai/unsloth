@@ -207,7 +207,11 @@ def test_responses_conversion_stably_shortens_oversized_tool_call_ids():
                     }
                 ],
             },
-            {"role": "tool", "tool_call_id": oversized, "content": "done"},
+            {
+                "role": "tool",
+                "tool_call_id": oversized,
+                "content": [{"type": "image_url", "image_url": {"url": "https://x.test/a.png"}}],
+            },
         ]
     )
 
@@ -216,6 +220,7 @@ def test_responses_conversion_stably_shortens_oversized_tool_call_ids():
     assert len(call["call_id"]) == 64
     assert call["call_id"] == output["call_id"]
     assert call["call_id"].startswith(oversized[:31] + "_")
+    assert output["output"] == [{"type": "input_image", "image_url": "https://x.test/a.png"}]
 
 
 def test_cancelled_oauth_exchange_cannot_persist_credentials(monkeypatch):

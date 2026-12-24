@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Production project dialog, with native IPC and HTTP supplied by the Playwright driver.
+// Production project dialog and settings, with native IPC and HTTP supplied by the Playwright driver.
 import { createRoot } from "react-dom/client";
 import { useState } from "react";
 import {
@@ -11,7 +11,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { NewProjectDialog } from "@/features/chat/components/new-project-dialog";
-import { EditProjectDialog } from "@/features/chat/components/edit-project-dialog";
+import { ProjectSettingsPanel } from "@/features/chat/components/project-settings-panel";
 import { getChatProject } from "@/features/chat/api/chat-api";
 import type { ProjectRecord } from "@/features/chat/types";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -45,14 +45,12 @@ function App() {
             Edit project
           </button>
         )}
-        <EditProjectDialog
-          project={editing ? created : null}
-          onOpenChange={setEditing}
-          onDelete={() => {
-            setEditing(false);
-            setCreated(null);
-          }}
-        />
+        {editing && created && (
+          <div data-testid="settings">
+            <button onClick={() => setEditing(false)}>Close settings</button>
+            <ProjectSettingsPanel project={created} onDelete={() => setCreated(null)} />
+          </div>
+        )}
         <Toaster />
       </div>
     </TooltipProvider>

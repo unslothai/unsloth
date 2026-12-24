@@ -496,7 +496,7 @@ AREAS: dict[str, dict] = {
         "gone": ("gone", PANE),
         "covers": ["dropdown-menu-trigger:Open side panel"],
     },
-    "pane_activity": pane_tab("Activity"),
+    "pane_activity": pane_tab("Steps"),
     "pane_files": pane_tab("Files"),
     "pane_side_chat": pane_tab("Side chat"),
     "account_menu": {
@@ -651,6 +651,7 @@ NOT_AREAS = {
     "popover-trigger:Request failed": "the gate's API stub has no model runtime; this chip only shows a failed status call",
     "dropdown-menu-trigger:Open preset list": "inside the run settings panel, measured as run_settings",
     "dropdown-menu-trigger:Run settings for this model": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
+    "dropdown-menu-trigger:Attach files or connect apps": "inside the Activity sidebar, measured as chat_summary",
     "select-trigger:Inference engine": "in the run settings sheet (mounted off screen once a model is resident), measured as run_settings",
     "message-timing-trigger:Message timing": "a hover readout on the reply the stream area streamed; the seeded turns carry no timing",
 }
@@ -671,10 +672,10 @@ SHORTCUT_AREAS = {
     "newBrowserTab": "browser_pane",
     "reopenBrowserTab": "browser_pane",
     "openSidePanelActivity": "pane_activity",
-    # The to-do list is the top of the Activity tab.
     "openSidePanelPlan": "pane_activity",
     "openSidePanelFiles": "pane_files",
     "openSidePanelSideChat": "pane_side_chat",
+    "toggleSidePanel": "browser_pane",
     # The editor preview opens as a browser tab (#22785): the same pane, on its internal editor page.
     "toggleEditorPreview": "browser_pane",
 }
@@ -739,6 +740,7 @@ SHORTCUT_NOT_AREAS = {
         "toggleBrowserFullView",
         "openMcpServers",
         "openProjectPicker",
+        "openSidePanelChanges",
     ],
 }
 

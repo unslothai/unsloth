@@ -5,6 +5,10 @@
 export const SKILL_MENTION_PATTERN =
   /(^|\s)@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)(?=$|\s|[.,;:!?)](?:$|\s))/g;
 
+export function skillMentionNames(text: string): string[] {
+  return Array.from(text.matchAll(SKILL_MENTION_PATTERN), (match) => match[2] ?? "").filter(Boolean);
+}
+
 export interface SkillToolEntry {
   name: string;
   valid: boolean;

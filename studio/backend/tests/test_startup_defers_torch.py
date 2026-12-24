@@ -389,6 +389,18 @@ def test_a_broken_torch_counts_as_no_torch(monkeypatch):
     assert hw._has_torch() is False
 
 
+def test_finding_torch_makes_the_first_cpu_vector_math_call_on_one_element(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from utils.hardware import hardware as hw
+
+    _confine_the_torch_import_error(monkeypatch, hw)
+    calls = []
+    monkeypatch.setattr(torch.backends.mkl, "is_available", lambda: True)
+    monkeypatch.setattr(torch, "sqrt", lambda x: calls.append((x.numel(), x.device.type, x.dtype)))
+    assert hw._has_torch() is True
+    assert calls == [(1, "cpu", torch.float32)]
+
+
 def test_purge_partial_import_clears_the_zombie_and_leaves_live_ones():
     """A half-imported package must not survive into the retry."""
     import sys

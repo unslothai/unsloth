@@ -488,6 +488,11 @@ class DecodeSession:
 
     def free_others(self, pipe: Any) -> int:
         """Step (a). Returns how many things were released (0: nothing on the card to free)."""
+        if getattr(self.device, "type", None) == "mps" and not self.freed:
+            # Unified memory: moving weights to the host frees nothing, but a video GGUF's kept dense weights do.
+            from .diffusion_gguf_dense_cache import release_kept
+            self.freed = True
+            return int(release_kept("the video decode ran out of memory") > 0)
         if self.freed or pipe is None or getattr(self.device, "type", None) != "cuda":
             return 0
         self.freed = True
@@ -838,7 +843,7 @@ def _ladder_steps(
     return steps
 
 
-_STEP_TEXT = {"freed": "with the rest of the pipeline off the card", "eager": "on the eager path",
+_STEP_TEXT = {"room": "on the whole card", "freed": "with the rest of the pipeline off the card", "eager": "on the eager path",
               "tiled": "tiled at stock tile sizes", "offload": "with the VAE weights streamed from the host"}  # fmt: skip
 
 
@@ -846,6 +851,10 @@ def _climb(vae: Any, session: "DecodeSession", steps: list, attempt: Callable, s
            logger: Any) -> tuple:  # fmt: skip
     """Runs steps in order, each change via session once per logical decode (nested repeats
     skipped), then attempt(tiled, eager); returns (True, out, rung) or (False, None, None)."""
+    from .rocm_card_room import give_up
+
+    if steps and give_up(getattr(z, "device", None)):
+        steps = [("room", steps[0][1], False, False), *steps]
     for name, tiled, offload_vae, eager in steps:
         _release_cache(z, vae)
         if name == "freed":
@@ -1077,15 +1086,22 @@ def install(
                     if out is not None:
                         return out
                     _release_cache(z, vae)
-                try:
-                    return inner(z, *args, **kwargs)
-                except Exception as exc:  # noqa: BLE001
-                    if not is_oom(exc):
-                        raise
-                    gate_owned = not tiled_now and _outer_gate_owns_untiled(vae)
-                    drop_tracebacks(exc)
-                    holder.setdefault("first_oom", exc)
-                    stats["oom"] += 1
+                from .rocm_card_room import give_up
+
+                while True:
+                    try:
+                        return inner(z, *args, **kwargs)
+                    except Exception as exc:  # noqa: BLE001
+                        if not is_oom(exc):
+                            raise
+                        gate_owned = not tiled_now and _outer_gate_owns_untiled(vae)
+                        drop_tracebacks(exc)
+                        holder.setdefault("first_oom", exc)
+                        stats["oom"] += 1
+                    if not give_up(getattr(z, "device", None)):
+                        break
+                    _release_cache(z, vae)
+                    stats["room_retry"] = stats.get("room_retry", 0) + 1
                 out = split.decode(inner, z, args, kwargs)
                 if out is not None:
                     return out
@@ -1205,6 +1221,11 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
     if not callable(getattr(vae, "decode", None)):
         return False
 
+    def _free_dense_cache(z: Any) -> None:
+        if getattr(getattr(z, "device", None), "type", None) == "mps":
+            from .diffusion_gguf_dense_cache import make_room_for_decode
+            make_room_for_decode(vae, z)
+
     def make_scope(inner: Callable, layer: Any) -> Callable:
         def _try(args: tuple, kwargs: dict, failures: list) -> tuple:
             try:
@@ -1219,6 +1240,7 @@ def _install_scope(vae: Any, logger: Any = None) -> bool:
         def decode(*args: Any, **kwargs: Any) -> Any:
             if _compiling() or _scope_session(vae) is not None:
                 return inner(*args, **kwargs)
+            _free_dense_cache(args[0] if args else kwargs.get("z"))
             # Outermost: each chunk runs the full decode stack (OOM scope, tile choice, compiled path).
             chunk = vae_rows.row_chunk(vae, args[0] if args else kwargs.get("z"))
             if chunk is not None:

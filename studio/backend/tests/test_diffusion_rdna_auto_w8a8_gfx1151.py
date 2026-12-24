@@ -20,7 +20,7 @@ import core.inference.diffusion_native_quant as nq
 import core.inference.diffusion_transformer_quant as tq
 import core.inference.rocm_bf16 as rocm_bf16
 
-NEW = ("flux.3-klein", "z-image")
+NEW = ("flux.3-klein", "moss-image", "moss-image-base", "z-image")
 # families whose AUTO answer must not move anywhere
 UNCHANGED_NONE = (
     "flux.3-klein-base",
@@ -60,8 +60,10 @@ def test_gfx1151_auto_picks_w8a8_for_klein(monkeypatch, platform, family):
     _rocm(monkeypatch, platform = platform)
     reason = tq.rdna_auto_w8a8_reason(_target(), family)
     assert reason is not None and "gfx1151" in reason
-    # the same build an explicit int8 request takes there (W8A8, compiled tier)
-    assert tq.rdna_explicit_w8a8_reason(_target(), family) is not None
+    # Auto = the explicit int8 build (W8A8, compiled); MOSS-Image has no explicit row, its hosted file reads through it.
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) == (
+        not family.startswith("moss-image")
+    )
 
 
 @pytest.mark.parametrize("family", NEW)
@@ -77,7 +79,9 @@ def test_other_rocm_archs_keep_bf16_for_the_new_rows(monkeypatch, arch, family):
     # FLUX.3 Klein takes it on the RX 9060 XT too, on the compiled tier.
     takes = family == "flux.3-klein" and arch == "gfx1200"
     assert (tq.rdna_auto_w8a8_reason(_target(), family) is not None) is takes
-    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is takes
+    # an int8 picked by hand reads Klein's hosted file on the R9700 too; its AUTO keeps bf16
+    picked = takes or (family == "flux.3-klein" and arch == "gfx1201")
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is picked
     monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda _t: True)
     monkeypatch.setattr(tq._sys, "platform", "win32")
     assert tq.rdna_eager_w8a8_reason(_target(), family) is None
@@ -170,6 +174,8 @@ def test_auto_table_is_the_measured_set():
         "qwen-image",
         "qwen-image-2.1",
         "flux.3-klein",
+        "moss-image",
+        "moss-image-base",
         "z-image",
         "krea-2",
     }

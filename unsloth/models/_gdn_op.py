@@ -14,6 +14,11 @@ import torch
 import torch.nn.functional as F
 from torch.autograd.graph import saved_tensors_hooks
 
+try:
+    from ..kernels import dequant_cache as _dequant_cache
+except ImportError:
+    _dequant_cache = types.SimpleNamespace(KEEPING = [False])
+
 
 def _causal_depthwise_conv(
     x,
@@ -287,6 +292,17 @@ try:
         torch.Tensor,
         torch.Tensor,
     ]:
+        kept = (
+            None
+            if not _dequant_cache.KEEPING[0]
+            else _dequant_cache._KEPT.take(
+                "linear_attention",
+                [tuple(v.shape)] + [tuple(shape) for shape, _ in _chunk_meta(q, k, v, g)],
+                q.dtype,
+            )
+        )
+        if kept is not None:
+            return tuple(t.read() for t in kept)
         fwd, _, l2_fwd, _ = _FLA
         q, k, v, g, beta = (t.contiguous() for t in (q, k, v, g, beta))
         with torch.cuda.device(q.device):
@@ -306,7 +322,10 @@ try:
             )
             g_cum, o, A = res[0], res[1], res[2]
         # Fake metas are contiguous; keep the real outputs the same.
-        return tuple(t.contiguous() for t in (o.to(q.dtype), qn, q_rstd, kn, k_rstd, g_cum, A))
+        out = tuple(t.contiguous() for t in (o.to(q.dtype), qn, q_rstd, kn, k_rstd, g_cum, A))
+        if _dequant_cache.KEEPING[0]:
+            _dequant_cache._KEPT.keep("linear_attention", out)
+        return out
 
     @_gdn_chunk.register_fake
     def _gdn_chunk_fake(
