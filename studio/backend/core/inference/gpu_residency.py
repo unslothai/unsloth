@@ -210,6 +210,65 @@ def _media_load_frees_host_mib() -> int:
         return 0
 
 
+# Rough CUDA context cost, paid on whichever card loads; uncounted, two identical cards would take turns.
+_CUDA_CONTEXT_MIB = 400
+
+
+def media_load_frees_vram_mib() -> dict[int, int]:
+    """{physical GPU id: MiB} an image/video load frees first. Never raises; imports no engine, opens no CUDA context."""
+    freed: dict[int, int] = {}
+
+    def add(report: Any, scale: int = 1) -> None:
+        for gpu, amount in (report or {}).items():
+            if amount > 0:
+                freed[int(gpu)] = freed.get(int(gpu), 0) + int(float(amount) * scale)
+
+    try:
+        held = arb.residents()
+        if not held or current_policy() != "off":
+            return {}
+        routes = sys.modules.get("routes.inference")
+        if arb.CHAT in held and routes is not None:
+            slots = list(getattr(sys.modules.get("core.inference.model_slots"), "slots", ()))
+            llamas = [routes.get_llama_cpp_backend(), *(slot.llama for slot in slots)]
+            for llama in {id(llama): llama for llama in llamas}.values():
+                if llama.is_loaded:
+                    add(llama.gpu_footprint_gb(), 1024)
+        if any(owner in held for owner in MEDIA_OWNERS):
+            add(_own_cuda_mib())
+        for owner in MEDIA_OWNERS:
+            state = getattr(_media_engine(owner), "_state", None) if owner in held else None
+            server = getattr(state, "server", None)
+            if server is not None:
+                card = getattr(state, "physical_gpu_id", None)
+                if card is None:
+                    card = getattr(state, "split_physical_gpu_id", None)
+                add(server.reclaimable_params_vram_gb(card), 1024)
+        return {gpu: mib + _CUDA_CONTEXT_MIB for gpu, mib in freed.items()}
+    except Exception as exc:  # noqa: BLE001 - unsized: rank by what is free now, as before
+        logger.debug("gpu_residency: could not size the VRAM a media load frees: %s", exc)
+        return {}
+
+
+def _own_cuda_mib() -> dict[int, int]:
+    """{physical GPU id: MiB} this process reserves for image/video models, less the document embedder (always loaded)."""
+    torch = sys.modules.get("torch")
+    if torch is None or not torch.cuda.is_initialized():
+        return {}
+    from utils.hardware import hardware as hw
+
+    cards = hw.get_parent_visible_gpu_ids()[: int(torch.cuda.device_count())]
+    kept: dict[int, int] = {}
+    embedder = getattr(sys.modules.get("core.rag.embeddings"), "_model", None)
+    for weight in embedder.parameters() if embedder is not None else ():
+        if weight.device.type == "cuda":
+            kept[weight.device.index] = kept.get(weight.device.index, 0) + weight.nbytes
+    return {
+        int(card): max(0, int(torch.cuda.memory_reserved(o)) - kept.get(o, 0)) >> 20
+        for o, card in enumerate(cards)
+    }
+
+
 def outgoing_server_host_bytes() -> int:
     """Bytes a video load gives back first that this process's RSS does not show: its server processes'. Several models
     at a time: only the loaded video model is sure to go. Never raises. Page-locked RAM of an image model is not

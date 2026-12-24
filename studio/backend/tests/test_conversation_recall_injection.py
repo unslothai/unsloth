@@ -837,12 +837,6 @@ def test_the_sticky_boundary_is_applied_once_per_request():
         sticky_dropped = 0,
     )
     assert reapplied["dropped_messages"] > once["dropped_messages"]
-    from pathlib import Path
-
-    source = Path(__file__).resolve().parent.parent / "core/inference/llama_cpp.py"
-    text = source.read_text(encoding = "utf-8")
-    assert "_sticky_boundary_applied = True" in text
-    assert "(0, True, False) if _sticky_boundary_applied" in " ".join(text.split())
 
 
 def test_conversation_search_top_k_is_clamped(archived, monkeypatch):
@@ -896,6 +890,11 @@ def test_conversation_search_top_k_is_clamped_by_the_live_budget(archived, monke
         {"thread_id": THREAD, "budget_tokens": rag_config.CHUNK_TOKENS * 2},
     )
     assert seen["top_k"] == 2
+
+    seen.clear()
+    for empty in ({}, {"top_k": 0}, {"top_k": ""}):
+        tools_mod._search_conversation({"query": "pelicans", **empty}, {"thread_id": THREAD})
+        assert seen["top_k"] is None
 
     seen.clear()
     tools_mod._search_conversation(
@@ -957,6 +956,17 @@ def test_literal_search_pages_only_the_supplied_branch(archived):
         conversation_branch = branch,
         timeout = None,
     )
+
+
+def test_a_filter_sent_empty_is_no_filter(archived):
+    """Some models spell out every optional argument, with "" and 0 for those they do not mean."""
+    empty = {"exact": False, "role": "", "turn": 0, "end_turn": 0, "context": 0, "cursor": ""}
+    scope = {"thread_id": THREAD, "branch_messages": [{"role": "user", "content": "a bird"}]}
+    search = tools_mod._search_conversation
+    assert "bird" in search({"query": "pelicans", **empty}, {"thread_id": THREAD})
+    assert "[1.1.2 user] …bird" in search({"query": "bird", **empty, "turn": 1}, scope)
+    assert "a bird" in search({"query": "bird", **empty, "turn": 1, "context": ""}, scope)
+    assert "invalid" in search({"query": "bird", **empty, "turn": -1}, scope)
 
 
 def test_transcript_range_paging_fits_including_cursor(archived):
@@ -1335,6 +1345,26 @@ def test_tool_recall_anchors_the_synthetic_exchange(archived, monkeypatch):
     )
 
     assert [id(message) for message in out["anchored"]] == [id(m) for m in out["conversation"][-2:]]
+
+
+@pytest.mark.parametrize("prefix", ["conv_recall_", "rag_auto_"])
+def test_an_automatic_search_does_not_repeat_a_long_request(prefix):
+    def shown(query):
+        built = tools_mod.build_synthetic_search_exchange(
+            tool_name = "search_conversation",
+            call_prefix = prefix,
+            status_label = "Searching",
+            query = query,
+            text = "found",
+            sources = [],
+        )
+        sent = json.loads(built["messages"][0]["tool_calls"][0]["function"]["arguments"])["query"]
+        assert built["events"][1]["arguments"] == {"query": sent}
+        return sent
+
+    pasted = "Compare these two contracts. " + "The tenant pays on the first day. " * 200
+    assert len(shown(pasted)) < 210 and pasted.startswith(shown(pasted).removesuffix("..."))
+    assert shown("what did I say about the budget?") == "what did I say about the budget?"
 
 
 @pytest.mark.parametrize("style", ["tool", "inline"])

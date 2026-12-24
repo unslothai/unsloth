@@ -9,7 +9,7 @@ import codecs
 import copy
 import dataclasses
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 import fnmatch
 import functools
 import hashlib
@@ -80,6 +80,10 @@ _REQUEST_RESULT_BUDGET: ContextVar = ContextVar(
 )
 
 _REQUEST_TEXT: ContextVar = ContextVar("unsloth_request_text", default = "")
+# The hash of an output before a small window cut it.
+_WHOLE_OUTPUT: ContextVar = ContextVar("unsloth_whole_output", default = None)
+# None: the GGUF backend's tokenizer, if any.
+_REQUEST_COUNT_TEXT: ContextVar = ContextVar("unsloth_request_count_text", default = None)
 
 import uuid
 import time
@@ -143,6 +147,7 @@ from core.inference.mcp_client import (
     tool_visible_to,
     tools_stale,
 )
+from core.inference.mcp_images import _is_image_turn_note, is_synthetic_image_turn
 from storage import mcp_servers_db
 from utils.account_context import (
     account_thread,
@@ -168,6 +173,7 @@ from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
+from .science_packages import add_what_code_imports
 
 from loggers import get_logger
 
@@ -192,6 +198,7 @@ EMPTY_SEARCH_RESULTS = (
 EMPTY_PAGE_TEXT = "(page returned no readable text)"
 _UNREADABLE_PAGE = re.compile(
     r"\((?:PDF contains no extractable text[^()]*|PDF content could not be read as text"
+    r"|start \d+ is past the end of this page[^()]*"
     r"|[^()]*; not readable as text)\)"
 )
 
@@ -13856,7 +13863,6 @@ def _edit_file_create(
 # Each entry is a full scan of up to 16 MiB; bounds a model-generated batch.
 _MAX_EDITS_PER_CALL = 100
 
-# What a failed edit shows of the file, over all edits of the call that had no match.
 _NEAREST_CHARS = 2000
 _NEAREST_SHOWN = 3
 
@@ -13930,8 +13936,8 @@ def _edit_nearest(before: str, old: str, number: int, room: int) -> str:
 def _edit_not_found(
     before: str, edits: "list[tuple[str, str, bool]]", first: int, name: str
 ) -> str:
-    """Names every edit of the call that has no match and shows the text each comes nearest to: one
-    written from memory is mostly a few words off, and is sent again as it was if only told so."""
+    """Names each edit without a match and the text nearest to it: told only that it is off, a model
+    sends it again as it was."""
     missing = [n for n, (old, _, _) in enumerate(edits, 1) if n >= first and old not in before]
     error = (
         f"Error: edit {first}'s 'old_string' was not found in {name}. It must match the file byte "
@@ -14105,6 +14111,7 @@ def _edit_file_apply(
                     f"\nThe other {others} edit(s) of this call were not made. If they are still "
                     "needed, send them in a call of their own."
                 )
+            result = _with_syntax_error(result, name, edits[0][1], _REPAIR_BY_EDIT)
         return result
     for index, (old, new, _) in enumerate(edits, 1):
         if not old:
@@ -14162,7 +14169,7 @@ def _edit_file_apply(
             # The ./ form records the resolved sandbox path without adding another download chip.
             name = f"./{relative}"
     # Windowed around the first replacement, rather than diffing the whole file.
-    return _edit_file_receipt(
+    receipt = _edit_file_receipt(
         before,
         first_old,
         first_new,
@@ -14170,6 +14177,7 @@ def _edit_file_apply(
         total,
         change_at = change_at,
     )
+    return _with_syntax_error(receipt, os.path.basename(target), after, _REPAIR_BY_EDIT)
 
 
 WEB_SEARCH_TOOL = {
@@ -14228,7 +14236,7 @@ def _web_search_start(arguments) -> int:
     start = arguments.get("start") if isinstance(arguments, dict) else None
     try:
         return max(0, int(start or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -15676,7 +15684,13 @@ def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
 
 
 def _mcp_search_limit(limit) -> int:
-    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit):
+    # Some models write 0 for what they leave out.
+    if (
+        not limit
+        or not isinstance(limit, (int, float))
+        or limit is True
+        or not math.isfinite(limit)
+    ):
         return _MCP_TOOL_SEARCH_LIMIT
     return max(1, min(_MCP_TOOL_SEARCH_MAX_LIMIT, int(limit)))
 
@@ -16632,7 +16646,10 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
     request_text: str = "",
+    count_text = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16644,6 +16661,7 @@ def execute_tool(
     # A stale budget predates this turn's tool results, undercounting so the last result overflows.
     _REQUEST_RESULT_BUDGET.set(result_budget_tokens)
     _REQUEST_TEXT.set(request_text or "")
+    _REQUEST_COUNT_TEXT.set(count_text)
     from .skills import session_project_skills, set_project_skills
 
     # Read again for each call, so a change to the project's skills applies to the next one.
@@ -16746,15 +16764,15 @@ def execute_tool(
             read_skill_resource,
         )
 
-        # A model that spells out every optional argument sends null, not nothing.
-        resource = arguments.get("resource")
-        offset = arguments.get("offset")
+        # A model that spells out every optional argument sends null or "", not nothing.
+        resource = arguments.get("resource") or "SKILL.md"
+        offset = arguments.get("offset") or 0
 
         def page_that_fits(page_chars):
             page = read_skill_resource(
                 arguments.get("name") or "",
-                "SKILL.md" if resource is None else resource,
-                0 if offset is None else offset,
+                resource,
+                offset,
                 page_chars = page_chars,
             )
             return page if _fit_result_to_room(page, name) == page else None
@@ -17031,6 +17049,8 @@ def execute_tool(
                 include_images = search_images,
                 image_queries = image_queries,
                 start = start,
+                page_chars = page_chars,
+                page_out = page_out,
                 note = f"\n\n{own_file}{_NOT_READ}, and this search did not read it. {read_it}"
                 if own_file
                 else "",
@@ -17198,7 +17218,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
     transcript = (
         query == ""
         or arguments.get("exact") is True
-        or any(key in arguments for key in ("role", "turn", "end_turn", "context", "cursor"))
+        or any(arguments.get(key) for key in ("role", "turn", "end_turn", "context", "cursor"))
     )
     if not isinstance(query, str) or (not transcript and not query.strip()):
         return "Error: query is empty."
@@ -17217,7 +17237,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
-    requested = _opt_int((arguments or {}).get("top_k"))
+    requested = _opt_int((arguments or {}).get("top_k")) or None
     # Omitted top_k falls through to the configured default, not the ceiling.
     top_k = (
         None if requested is None else max(1, min(_MAX_CONVERSATION_SEARCH_TOP_K, int(requested)))
@@ -17483,6 +17503,55 @@ def _whole_doc_budget(scope: dict | None = None, conversation: list[dict] | None
     return min(budget, max(0, available))
 
 
+_DOCUMENT_MOVED_NOTE = (
+    "The full text of the attached files is in the newest search_knowledge_base result."
+)
+
+
+def _document_copies(conversation: list[dict], document: str) -> list[tuple[dict, str]]:
+    # What follows the attachments is project passages that nothing newer repeats.
+    return [
+        (msg, _DOCUMENT_MOVED_NOTE + msg["content"][len(document) :])
+        for msg in conversation
+        if msg.get("role") == "tool"
+        and msg.get("name") == "search_knowledge_base"
+        and isinstance(msg.get("content"), str)
+        and msg["content"].startswith(document)
+    ]
+
+
+def with_shorter_copies(messages: list[dict], copies: list[tuple[dict, str]]) -> list[dict]:
+    shorter = {id(msg): content for msg, content in copies}
+    return [{**msg, "content": shorter[id(msg)]} if id(msg) in shorter else msg for msg in messages]
+
+
+def _document_chunks(text: str) -> list[tuple[str, str]]:
+    chunks = [chunk.partition(">\n") for chunk in re.split(r'\n\n(?=<chunk id=")', text)]
+    return [(head, rest.rpartition("\n</chunk>")[0]) for head, _, rest in chunks]
+
+
+def document_excerpt(document: str, conversation: list[dict], rag_scope: dict | None) -> str:
+    """The passages a search finds in a sent document, under the numbers already cited."""
+    # On, the search has no budget of its own, which would charge turns the prompt has dropped.
+    scope = {**(rag_scope or {}), "autoinject": True}
+    found = build_rag_autoinject(conversation, scope, passages_only = True)
+    if not found:
+        return ""
+    chunks = _document_chunks(document)
+    kept: dict[int, str] = {}
+    for head, passage in _document_chunks(found["messages"][1]["content"]):
+        place = head.partition(" source=")[2]
+        # The document leaves out what a chunk repeats from the one before it.
+        same = [
+            i
+            for i, (at, body) in enumerate(chunks)
+            if body and passage.endswith(body) and at.partition(" source=")[2] == place
+        ]
+        if same:
+            kept[max(same, key = lambda i: len(chunks[i][1]))] = passage
+    return "\n\n".join(f"{chunks[i][0]}>\n{kept[i]}\n</chunk>" for i in sorted(kept))
+
+
 def _last_searchable_text(messages):
     """The most recent EARLIER user turn that names something to search for, or None."""
     try:
@@ -17500,7 +17569,7 @@ def _last_searchable_text(messages):
 def _last_user_text(conversation: list[dict]) -> str:
     """Plain text of the most recent user turn (text parts only)."""
     for msg in reversed(conversation):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or is_synthetic_image_turn(msg):
             continue
         content = msg.get("content")
         if isinstance(content, str):
@@ -17509,11 +17578,16 @@ def _last_user_text(conversation: list[dict]) -> str:
             parts = [
                 strip_attached_image_note(p.get("text", ""))
                 for p in content
-                if isinstance(p, dict) and p.get("type") in ("text", "input_text")
+                if isinstance(p, dict)
+                and p.get("type") in ("text", "input_text")
+                and not _is_image_turn_note(p.get("text"))
             ]
             return strip_current_date_update_note(" ".join(t for t in parts if t)).strip()
         return ""
     return ""
+
+
+_SHOWN_QUERY_CHARS = 200
 
 
 def build_synthetic_search_exchange(
@@ -17532,6 +17606,9 @@ def build_synthetic_search_exchange(
     import uuid as _uuid
 
     call_id = call_prefix + _uuid.uuid4().hex[:id_digits]
+    # The model reads the whole request right before this call: a long one would take its room twice.
+    if len(query) > _SHOWN_QUERY_CHARS:
+        query = query[:_SHOWN_QUERY_CHARS].rstrip() + "..."
     args = {"query": query}
     full_result = (
         text
@@ -17730,18 +17807,28 @@ def build_rag_autoinject(
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     """Pre-retrieves the latest turn for models that skip search_knowledge_base. Toggle rag_scope.autoinject or RAG_AUTOINJECT; floor RAG_AUTOINJECT_MIN_SCORE."""
     try:
         from core.rag.retrieval import query_vector_memo
     except Exception:  # noqa: BLE001 - the build reports an unavailable RAG stack itself
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
     # The thread retry, the hybrid retry and the dense probe re-ask the same query: encode it once.
     with query_vector_memo():
         return _build_rag_autoinject(
-            conversation, rag_scope, whole_document_only = whole_document_only
+            conversation,
+            rag_scope,
+            whole_document_only = whole_document_only,
+            passages_only = passages_only,
+            prompt_room = prompt_room,
         )
 
 
@@ -17792,11 +17879,24 @@ def _cover_thread_attachments(
     return [dict(hit) for hit in required + extra[:remaining]], len(required)
 
 
+def _document_exchange(query: str, text: str, sources: list[dict] | None) -> dict:
+    return build_synthetic_search_exchange(
+        tool_name = "search_knowledge_base",
+        call_prefix = "rag_auto_",
+        status_label = "Searching documents",
+        query = query,
+        text = text,
+        sources = sources,
+    )
+
+
 def _build_rag_autoinject(
     conversation: list[dict],
     rag_scope: dict | None,
     *,
     whole_document_only: bool = False,
+    passages_only: bool = False,
+    prompt_room: Callable[[list[dict]], int] | None = None,
 ) -> dict | None:
     enabled, whole_doc_requested = rag_autoinject_reaches_retrieval(conversation, rag_scope)
     if whole_document_only and not whole_doc_requested:
@@ -17833,14 +17933,17 @@ def _build_rag_autoinject(
         _opt_int(rag_scope.get("context_length") or rag_scope.get("max_context_tokens")) or 0
     )
 
+    # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
+    def price(text) -> float:
+        return _text_token_cost(text, ctx_tokens)
+
     def _fits(candidate_text, max_tokens) -> bool:
         # None means the estimate itself failed; zero is a measured no room left.
         if max_tokens is None:
             return True
         if max_tokens <= 0:
             return False
-        # Priced by the GGUF when possible, doubled otherwise, so dense ASCII is not undercharged.
-        return _text_token_cost(candidate_text, ctx_tokens) <= max_tokens
+        return price(candidate_text) <= max_tokens
 
     def _trim(
         hit_text,
@@ -17857,10 +17960,48 @@ def _build_rag_autoinject(
         return (rendered, kept) if _fits(rendered, max_tokens) else None
 
     # Under budget: thread docs whole, else top-K. KB exclusive; project sources stay top-K.
+    copies: list[tuple[dict, str]] = []
+    long_document = False
     if whole_doc_requested:
         try:
+            from core.rag import config as _rag_config
+
             budget = _whole_doc_budget(rag_scope, conversation)
-            whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            whole = None
+            if not passages_only:
+                whole = whole_document_context(scope_thread_id = thread_id, max_tokens = budget)
+            # Counting the prompt is for files over WHOLE_DOC_MAX_TOKENS only, so nothing else pays for it.
+            if (
+                whole is None
+                and not passages_only
+                and prompt_room is not None
+                and _rag_config.WHOLE_DOC_FILLS_CONTEXT
+                and _thread_document_ids(thread_id)
+                and not whole_document_context(
+                    scope_thread_id = thread_id, max_tokens = _rag_config.WHOLE_DOC_MAX_TOKENS
+                )
+            ):
+                document = whole_document_context(
+                    scope_thread_id = thread_id,
+                    max_tokens = prompt_room([{"role": "user", "content": query}]),
+                    count_tokens = lambda _text: 0,
+                )
+                if document is not None:
+                    copies = _document_copies(conversation, document[0])
+                    rest = with_shorter_copies(conversation, copies)
+                    free = prompt_room(rest)
+
+                    def price_in_prompt(text) -> float:
+                        exchange = _document_exchange(query, text, None)["messages"]
+                        try:
+                            return free - prompt_room([*rest, *exchange])
+                        except Exception:  # noqa: BLE001
+                            return float("inf")
+
+                    room = free - 512
+                    if room > 0 and price_in_prompt(document[0]) <= room:
+                        whole, budget, price = document, room, price_in_prompt
+                        long_document = True
         except Exception as exc:  # noqa: BLE001
             logger.warning("RAG whole-document context failed: %s", exc)
             whole = None
@@ -18053,16 +18194,11 @@ def _build_rag_autoinject(
     if text is None:
         return None
 
-    built = build_synthetic_search_exchange(
-        tool_name = "search_knowledge_base",
-        call_prefix = "rag_auto_",
-        status_label = "Searching documents",
-        query = query,
-        text = text,
-        sources = sources,
-    )
+    built = _document_exchange(query, text, sources)
     logger.info("RAG auto-inject: %d passage(s)", len(sources))
     built["whole_document"] = whole_document
+    built["earlier_copies"] = copies if whole_document else []
+    built["long"] = long_document
     return built
 
 
@@ -20013,14 +20149,30 @@ def set_local_tokenizer_applies(applies: bool) -> None:
     _LOCAL_TOKENIZER_APPLIES.set(bool(applies))
 
 
+class _RequestTokenizer:
+    """Stands in for the GGUF backend in `_loaded_token_counter`."""
+
+    is_loaded = True
+
+    def __init__(self, count_text, context_length: int):
+        self._count_text = count_text
+        self.context_length = context_length
+
+    def count_chat_tokens(self, messages, *_, **__) -> int:
+        return self._count_text(messages[0]["content"])
+
+
 def _loaded_token_counter(ctx: int):
     """Uses the GGUF backend only when its window matches, so other models are never priced by it."""
-    if not _LOCAL_TOKENIZER_APPLIES.get():
+    count_text = _REQUEST_COUNT_TEXT.get()
+    if count_text is None and not _LOCAL_TOKENIZER_APPLIES.get():
         return None
     try:
         from routes.inference import get_llama_cpp_backend  # noqa: PLC0415
 
-        llama = get_llama_cpp_backend()
+        llama = (
+            get_llama_cpp_backend() if count_text is None else _RequestTokenizer(count_text, ctx)
+        )
         if not getattr(llama, "is_loaded", False):
             return None
         if getattr(llama, "context_length", None) != ctx:
@@ -20240,11 +20392,11 @@ def _dense_char_limit(
 _PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
 _PAGE_MATCHES = "\n\nWhat the rest of the page says about the request:\n"
 _PAGE_READ_ON_RE = re.compile(
-    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)")
+    re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})")
     + rf"(?P<matches>{re.escape(_PAGE_MATCHES)}(?s:.+))?\Z"
 )
 # A recalled page read ends on the position to read on from, which later reads have passed.
-_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)"))
+_STALE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d{1,12})"))
 _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
@@ -20252,8 +20404,7 @@ _BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), r
 
 
 def _between_lines(text: str, cut: int) -> int:
-    """``cut``, or a little before it where a line, a sentence or at least a word ends: a fact split
-    over two reads is whole in neither."""
+    """``cut`` moved back to the end of a line, sentence or word: a fact split over two reads is lost."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
     since = cut - min(cut // 8, 400)
@@ -20286,15 +20437,13 @@ def _truncate_page_text(
 
 
 def _page_end(text: str, cut: int, max_chars: int, beside: int) -> int:
-    """Where the page ends with ``beside`` characters of matches: they take room the window has
-    left, else the page's own."""
+    """Where the page ends beside ``beside`` characters of matches."""
     room = max(0, _dense_char_limit(text, max_chars + beside) - beside)
     return min(cut, _between_lines(text, room))
 
 
 def _page_matches(text: str, cut: int, max_chars: int) -> str:
-    """Passages past ``cut`` that bear on the request, for the first read of a page only: they are
-    from all of the rest, so the reads that follow need not say them again."""
+    """Passages from all of the page past ``cut`` that bear on the request."""
     request = _REQUEST_TEXT.get()
     if not request or cut <= 0:
         return ""
@@ -20326,11 +20475,15 @@ def _fetch_page_text(
     cancel_event = None,
     website_policy: dict | None = None,
     start: int = 0,
+    page_out: dict | None = None,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
+    if page_out is not None:
+        # The text of a page can itself start like an error.
+        page_out["read"] = not isinstance(page, str)
     return _render_page(page, max_chars, start)
 
 
@@ -21100,16 +21253,20 @@ def _web_search(
     include_images: bool = False,
     image_queries = None,
     start: int = 0,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
     note: str = "",
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
+            max_chars = min(page_chars, _page_char_budget()) if page_chars else None,
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
             start = start,
+            **({} if page_out is None else {"page_out": page_out}),
         )
 
     subjects = _clean_image_queries(image_queries)
@@ -24914,6 +25071,8 @@ def _truncate(
     if limit is None:
         limit = _tool_result_char_budget()
     size = len(text) + omitted[0]
+    if (whole := _WHOLE_OUTPUT.get()) is not None:
+        whole[:] = [hash((text, size))]
     if omitted[0]:
         limit = min(limit, _SPILL_MAX_BYTES)
     cap, cost = limit, _appended_by_the_loop(text) + reserve_tokens
@@ -24934,8 +25093,10 @@ def _truncate(
     if _request_result_room() is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
-    if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        return text + hint
+    if limit <= 0:
+        from .tool_call_parser import starved_result_message  # noqa: PLC0415
+        if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
+            return text + hint
     if reader in _TOOL_TEXT_READERS:
         spill, complete = _save_reader_output(text, session_id, None)
         if limit > 0 and spill:
@@ -25031,6 +25192,55 @@ def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
     if not _model_text_fits(candidate):
         return result, False
     return candidate + envelope, True
+
+
+# Parsing this much takes about 50 ms, an ordinary file one or two.
+_SYNTAX_CHECK_MAX_BYTES = 256 * 1024
+_MAX_SYNTAX_CHECKS = 3
+_SYNTAX_LINES_BEFORE, _SYNTAX_LINES_AFTER = 4, 3
+# Only to a model that has the tool: a chat may offer python or the terminal alone.
+_REPAIR_BY_EDIT = "Repair them with edit_file"
+
+
+def _with_syntax_error(
+    result: str,
+    name: str,
+    source: "str | bytes",
+    repair: str = "Repair them",
+) -> str:
+    """The error and the lines around it as they stand, ready for an edit; only the error if both do not fit."""
+    if not name.endswith(".py") or len(source) > _SYNTAX_CHECK_MAX_BYTES:
+        return result
+    try:
+        # As bytes: a str keeps its BOM, which the parser refuses though the file runs.
+        source = source.encode() if isinstance(source, str) else source
+        ast.parse(source, name)
+        return result
+    except SyntaxError as exc:
+        where = f"line {exc.lineno}: " if exc.lineno else ""
+        note = f"{name} has a syntax error now and will not run: {where}{exc.msg}"
+        text = source.decode("utf-8-sig", "replace")
+        lines = re.split(r"\r\n|\r|\n", text.removesuffix("\n").removesuffix("\r"))
+        around = ""
+        if exc.lineno:
+            at = min(exc.lineno, len(lines))
+            first = max(1, at - _SYNTAX_LINES_BEFORE)
+            cut = _EDIT_FILE_DIFF_LINE_CHARS
+            # Marked, or a long line's start reads as a string that never ends.
+            shown = [
+                line if len(line) <= cut else f"{line[:cut]}... (+{len(line) - cut} chars)"
+                for line in lines[first - 1 : at + _SYNTAX_LINES_AFTER]
+            ]
+            around = f"\nLines {first} to {first + len(shown) - 1} of {name} are now:\n"
+            around += "\n".join(shown) + f"\n{repair} before you go on."
+    except (ValueError, RecursionError, MemoryError):
+        return result
+    for said in dict.fromkeys((note + around, note)):
+        # Defused as a line of its own: it starts with a file's name.
+        told, fits = _append_if_fits(result, _defuse_sentinels(f"\n{said}")[1:])
+        if fits:
+            return told
+    return result
 
 
 def _fit_result_to_room(
@@ -26767,6 +26977,33 @@ def _snapshot_differs(before: tuple, after: tuple) -> bool:
     return before[2] is not None and after[2] is not None and before[2] != after[2]
 
 
+def _read_changed_file(workdir: str, name: str) -> bytes:
+    """A file a call left in its workdir; no link is followed, and a pipe cannot block."""
+    dir_fd, leaf = _edit_file_parent(os.path.join(os.path.realpath(workdir), name), workdir, False)
+    try:
+        if dir_fd is None and _is_outside_workdir(leaf, workdir):
+            return b""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(leaf, flags | getattr(os, "O_BINARY", 0), dir_fd = dir_fd)
+        with os.fdopen(fd, "rb") as fh:
+            regular = S_ISREG(os.fstat(fd).st_mode)
+            return fh.read(_SYNTAX_CHECK_MAX_BYTES + 1) if regular else b""
+    finally:
+        if dir_fd is not None:
+            os.close(dir_fd)
+
+
+def _with_changed_files(result: str, sentinels: str, workdir: "str | None") -> str:
+    # A traceback of the command itself already says it.
+    if workdir and ".py" in sentinels and "SyntaxError" not in result:
+        files = json.loads(sentinels.partition("__FILES__:")[2].partition("\n")[0])
+        names = [entry["name"] for entry in files if entry["name"].endswith(".py")]
+        for name in names[:_MAX_SYNTAX_CHECKS]:
+            with contextlib.suppress(OSError):
+                result = _with_syntax_error(result, name, _read_changed_file(workdir, name))
+    return result + sentinels
+
+
 def _created_file_sentinels(
     workdir: str | None,
     before: "dict[str, tuple]",
@@ -26948,6 +27185,9 @@ def _python_exec(
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
     spill_dir = workdir if session_id else None
+    refusal = add_what_code_imports(code, cancel_event = cancel_event)
+    if refusal:
+        return refusal
     call_token = _call_started(workdir)
     # Snapshot mtimes to detect new and overwritten files.
     _before = _snapshot_and_history_begin(workdir, call_token, session_id)
@@ -27095,7 +27335,8 @@ def _python_exec(
 
         # Without an id every first turn shares `_default`, so a card would serve another chat's file.
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
 
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
@@ -27270,6 +27511,9 @@ def _bash_exec(
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)
         spill_dir = workdir if session_id else None
+        refusal = add_what_code_imports(command, workdir, cancel_event)
+        if refusal:
+            return refusal
         call_token = _call_started(workdir)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
@@ -27437,7 +27681,8 @@ def _bash_exec(
         )
         # Only for a chat that has an id (see _python_exec).
         if session_id:
-            result += _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
+            result = _with_changed_files(result, files, workdir)
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
 
