@@ -34,6 +34,7 @@ import {
   stepIndex,
 } from "../lib/pages";
 import { useOnboardingStore } from "../store";
+import { useChatImport } from "../use-chat-import";
 import { useDeviceSummary } from "../use-device-summary";
 import { LookStep } from "./look-steps";
 import { DoneStep, WelcomeStep } from "./onboarding-steps";
@@ -119,6 +120,9 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
     void saveOnboarding([...seen.current], completed).catch(() => {});
   }, []);
 
+  // Recorded first: imported chats look like an existing user's, whose setup is skipped on a reload.
+  const chatImport = useChatImport(() => record("welcome"));
+
   const skipAll = useCallback(() => {
     void saveOnboarding([...ONBOARDING_PAGES], true).catch(() => {});
     armPlusMenuHint();
@@ -184,7 +188,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
 
   const renderStep = (id: OnboardingPageId) =>
     id === "welcome" ? (
-      <WelcomeStep onSubmit={next} />
+      <WelcomeStep onSubmit={next} chatImport={chatImport} />
     ) : id === "look" ? (
       <LookStep />
     ) : (

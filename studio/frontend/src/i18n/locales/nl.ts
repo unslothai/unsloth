@@ -2060,7 +2060,6 @@ export const nl = {
       fromAppsDescription:
         "Deze apps zijn op deze computer gevonden. Controleer vóór het importeren wat je wilt overnemen.",
       lastImported: "Laatst geïmporteerd: {when}",
-      reviewFirst: "Beschikbare items controleren vóór het importeren",
       recents: "Chats buiten projecten",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -2097,6 +2096,25 @@ export const nl = {
       addedMcpServer: "1 MCP-server toegevoegd en uitgeschakeld gelaten.",
       addedMcpServers: "{count} MCP-servers toegevoegd en uitgeschakeld gelaten.",
       notFound: "Er zijn op deze computer geen chats van {source} gevonden.",
+      unreadable:
+        "{source} staat hier, maar de chats konden niet worden gelezen. Sluit de app en probeer het opnieuw.",
+      checkingApps: "Apps op deze computer zoeken…",
+      llamaCppDescription:
+        "De chats staan in je browser, dus exporteer ze eerst",
+      llamaCppTitle: "Importeren uit llama.cpp",
+      llamaCppIntro:
+        "llama.cpp bewaart chats in de browser waarin je het gebruikt, waar andere apps ze niet kunnen lezen. Exporteren duurt maar even.",
+      llamaCppOpen: "Open llama.cpp in de browser waarin je chat.",
+      llamaCppExport:
+        "Ga naar Settings > Data, kies Everything en klik op Export.",
+      llamaCppChoose:
+        "Kies hier het gedownloade bestand. Als je dit later opnieuw doet, komt alleen het nieuwe erbij.",
+      chooseFile: "Bestand kiezen…",
+      importAlreadyHere: "Al in Unsloth, niets nieuws: {count}.",
+      importKnown:
+        "Al in Unsloth: {updated} met nieuwe berichten, {unchanged} zonder wijzigingen.",
+      skippedChats:
+        "Overgeslagen: {count} zonder berichten of eerder uit Unsloth verwijderd.",
       fromFileSection: "Importeren uit bestanden",
       importFiles: "Bestanden…",
       importFolder: "Map…",
@@ -8216,6 +8234,13 @@ export const nl = {
       title: "Welkom bij Unsloth",
       titleName: "Welkom, {name}",
       body: "Draai en train open modellen, gewoon op je eigen computer.",
+    },
+    import: {
+      title: "Neem je chats mee",
+      body: "Gevonden op deze computer. De originelen blijven waar ze zijn.",
+      done: "Geïmporteerd. Je chats staan in de zijbalk.",
+      failed:
+        "Importeren uit {sources} is mislukt. Je kunt het opnieuw proberen in Instellingen.",
     },
     profile: {
       label: "Je naam",

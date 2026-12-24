@@ -1923,7 +1923,6 @@ export const de = {
       fromAppsDescription:
         "Diese Apps wurden auf diesem Computer gefunden. Prüfe vor dem Import, welche Inhalte du übernehmen möchtest.",
       lastImported: "Zuletzt importiert: {when}",
-      reviewFirst: "Verfügbare Inhalte vor dem Import prüfen",
       recents: "Chats außerhalb von Projekten",
       chatCount: "{count} Chats",
       chatCountOne: "1 Chat",
@@ -1960,6 +1959,25 @@ export const de = {
       addedMcpServer: "1 MCP-Server wurde deaktiviert hinzugefügt.",
       addedMcpServers: "{count} MCP-Server wurden deaktiviert hinzugefügt.",
       notFound: "Auf diesem Computer wurden keine Chats aus {source} gefunden.",
+      unreadable:
+        "{source} ist vorhanden, aber die Chats konnten nicht gelesen werden. Schließe die App und versuche es erneut.",
+      checkingApps: "Apps auf diesem Computer werden gesucht…",
+      llamaCppDescription:
+        "Die Chats liegen in deinem Browser, exportiere sie zuerst",
+      llamaCppTitle: "Aus llama.cpp importieren",
+      llamaCppIntro:
+        "llama.cpp speichert Chats in dem Browser, in dem du es nutzt. Andere Apps können sie dort nicht lesen. Der Export dauert nur einen Moment.",
+      llamaCppOpen: "Öffne llama.cpp in dem Browser, in dem du chattest.",
+      llamaCppExport:
+        "Gehe zu Settings > Data, wähle Everything und klicke auf Export.",
+      llamaCppChoose:
+        "Wähle hier die heruntergeladene Datei aus. Wenn du das später wiederholst, kommt nur Neues hinzu.",
+      chooseFile: "Datei auswählen…",
+      importAlreadyHere: "Bereits in Unsloth, nichts Neues: {count}.",
+      importKnown:
+        "Bereits in Unsloth: {updated} mit neuen Nachrichten, {unchanged} ohne Änderungen.",
+      skippedChats:
+        "Ausgelassen: {count} ohne Nachrichten oder bereits aus Unsloth gelöscht.",
       fromFileSection: "Aus Dateien importieren",
       importFiles: "Dateien…",
       importFolder: "Ordner…",
@@ -7837,6 +7855,13 @@ export const de = {
       title: "Willkommen bei Unsloth",
       titleName: "Willkommen, {name}",
       body: "Offene Modelle ausführen und trainieren, direkt auf deinem Computer.",
+    },
+    import: {
+      title: "Bring deine Chats mit",
+      body: "Auf diesem Computer gefunden. Die Originale bleiben, wo sie sind.",
+      done: "Importiert. Deine Chats sind in der Seitenleiste.",
+      failed:
+        "Import aus {sources} fehlgeschlagen. Du kannst es in den Einstellungen erneut versuchen.",
     },
     profile: {
       label: "Dein Name",

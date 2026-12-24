@@ -1922,7 +1922,6 @@ export const es = {
       fromAppsDescription:
         "Estas aplicaciones se han detectado en este equipo. Revisa qué quieres traer antes de importarlo.",
       lastImported: "Última importación: {when}",
-      reviewFirst: "Revisar los elementos disponibles antes de importar",
       recents: "Chats fuera de proyectos",
       chatCount: "{count} chats",
       chatCountOne: "1 chat",
@@ -1959,6 +1958,25 @@ export const es = {
       addedMcpServer: "Se ha añadido 1 servidor MCP desactivado.",
       addedMcpServers: "Se han añadido {count} servidores MCP desactivados.",
       notFound: "No se han encontrado chats de {source} en este equipo.",
+      unreadable:
+        "{source} está aquí, pero no se han podido leer sus chats. Ciérralo e inténtalo de nuevo.",
+      checkingApps: "Buscando aplicaciones en este ordenador…",
+      llamaCppDescription:
+        "Sus chats están en tu navegador, así que expórtalos primero",
+      llamaCppTitle: "Importar desde llama.cpp",
+      llamaCppIntro:
+        "llama.cpp guarda los chats en el navegador donde lo usas, y otras aplicaciones no pueden leerlos ahí. Exportarlos solo lleva un momento.",
+      llamaCppOpen: "Abre llama.cpp en el navegador donde chateas.",
+      llamaCppExport:
+        "Ve a Settings > Data, elige Everything y haz clic en Export.",
+      llamaCppChoose:
+        "Elige aquí el archivo descargado. Si lo repites más adelante, solo se añade lo nuevo.",
+      chooseFile: "Elegir archivo…",
+      importAlreadyHere: "Ya en Unsloth y sin novedades: {count}.",
+      importKnown:
+        "Ya en Unsloth: {updated} con mensajes nuevos, {unchanged} sin novedades.",
+      skippedChats:
+        "Omitidos: {count} sin mensajes o eliminados antes de Unsloth.",
       fromFileSection: "Importar desde archivos",
       importFiles: "Archivos…",
       importFolder: "Carpeta…",
@@ -7834,6 +7852,14 @@ export const es = {
       title: "Te damos la bienvenida a Unsloth",
       titleName: "Hola, {name}",
       body: "Ejecuta y entrena modelos abiertos, directamente en tu ordenador.",
+    },
+    import: {
+      title: "Trae tus chats",
+      body:
+        "Encontrados en este ordenador. Los originales se quedan donde están.",
+      done: "Importados. Tus chats están en la barra lateral.",
+      failed:
+        "No se ha podido importar desde {sources}. Puedes intentarlo de nuevo en Ajustes.",
     },
     profile: {
       label: "Tu nombre",

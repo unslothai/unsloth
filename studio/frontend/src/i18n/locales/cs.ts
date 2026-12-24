@@ -2049,7 +2049,6 @@ export const cs = {
       fromAppsDescription:
         "Tyto aplikace byly nalezeny v tomto počítači. Před importem zkontrolujte, co chcete přenést.",
       lastImported: "Poslední import: {when}",
-      reviewFirst: "Zkontrolovat dostupné položky před importem",
       recents: "Chaty mimo projekty",
       chatCount: "Počet chatů: {count}",
       chatCountOne: "1 chat",
@@ -2086,6 +2085,25 @@ export const cs = {
       addedMcpServer: "Byl přidán 1 server MCP ve vypnutém stavu.",
       addedMcpServers: "Přidáno serverů MCP: {count}. Všechny jsou vypnuté.",
       notFound: "V tomto počítači nebyly nalezeny žádné chaty z aplikace {source}.",
+      unreadable:
+        "Aplikace {source} je tu, ale její chaty se nepodařilo přečíst. Zavřete ji a zkuste to znovu.",
+      checkingApps: "Hledám aplikace v tomto počítači…",
+      llamaCppDescription:
+        "Chaty jsou uložené v prohlížeči, nejdřív je exportujte",
+      llamaCppTitle: "Import z llama.cpp",
+      llamaCppIntro:
+        "llama.cpp ukládá chaty do prohlížeče, ve kterém ho používáte, a jiné aplikace je tam nemohou přečíst. Export zabere jen chvíli.",
+      llamaCppOpen: "Otevřete llama.cpp v prohlížeči, ve kterém chatujete.",
+      llamaCppExport:
+        "Přejděte do Settings > Data, vyberte Everything a klikněte na Export.",
+      llamaCppChoose:
+        "Tady vyberte stažený soubor. Když to později zopakujete, přidá se jen to nové.",
+      chooseFile: "Vybrat soubor…",
+      importAlreadyHere: "Už v Unsloth a beze změny: {count}.",
+      importKnown:
+        "Už v Unsloth: s novými zprávami {updated}, beze změny {unchanged}.",
+      skippedChats:
+        "Vynecháno: {count} bez zpráv nebo dříve smazaných z Unsloth.",
       fromFileSection: "Importovat ze souborů",
       importFiles: "Soubory…",
       importFolder: "Složka…",
@@ -8178,6 +8196,13 @@ export const cs = {
       title: "Vítejte v Unsloth",
       titleName: "Vítejte, {name}",
       body: "Spouštějte a trénujte otevřené modely přímo na svém počítači.",
+    },
+    import: {
+      title: "Přeneste si své chaty",
+      body: "Nalezeno v tomto počítači. Originály zůstanou na svém místě.",
+      done: "Importováno. Chaty najdete v postranním panelu.",
+      failed:
+        "Import z {sources} se nezdařil. Zkusit to znovu můžete v Nastavení.",
     },
     profile: {
       label: "Vaše jméno",

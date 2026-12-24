@@ -2056,7 +2056,6 @@ export const pl = {
       fromAppsDescription:
         "Te aplikacje wykryto na tym komputerze. Przed importem sprawdź, co chcesz przenieść.",
       lastImported: "Ostatni import: {when}",
-      reviewFirst: "Sprawdź dostępne elementy przed importem",
       recents: "Czaty poza projektami",
       chatCount: "Czaty: {count}",
       chatCountOne: "1 czat",
@@ -2093,6 +2092,25 @@ export const pl = {
       addedMcpServer: "Dodano 1 serwer MCP w stanie wyłączonym.",
       addedMcpServers: "Dodano serwery MCP ({count}). Wszystkie są wyłączone.",
       notFound: "Na tym komputerze nie znaleziono czatów z aplikacji {source}.",
+      unreadable:
+        "Aplikacja {source} jest tutaj, ale nie udało się odczytać jej czatów. Zamknij ją i spróbuj ponownie.",
+      checkingApps: "Szukanie aplikacji na tym komputerze…",
+      llamaCppDescription:
+        "Czaty są w przeglądarce, więc najpierw je wyeksportuj",
+      llamaCppTitle: "Importuj z llama.cpp",
+      llamaCppIntro:
+        "llama.cpp przechowuje czaty w przeglądarce, w której go używasz, a inne aplikacje nie mogą ich tam odczytać. Eksport zajmuje tylko chwilę.",
+      llamaCppOpen: "Otwórz llama.cpp w przeglądarce, w której czatujesz.",
+      llamaCppExport:
+        "Przejdź do Settings > Data, wybierz Everything i kliknij Export.",
+      llamaCppChoose:
+        "Wybierz tutaj pobrany plik. Gdy powtórzysz to później, dodane zostaną tylko nowości.",
+      chooseFile: "Wybierz plik…",
+      importAlreadyHere: "Już w Unsloth, bez nowości: {count}.",
+      importKnown:
+        "Już w Unsloth: z nowymi wiadomościami {updated}, bez zmian {unchanged}.",
+      skippedChats:
+        "Pominięto: {count} bez wiadomości lub wcześniej usuniętych z Unsloth.",
       fromFileSection: "Importuj z plików",
       importFiles: "Pliki…",
       importFolder: "Folder…",
@@ -8212,6 +8230,13 @@ export const pl = {
       title: "Witaj w Unsloth",
       titleName: "Witaj, {name}",
       body: "Uruchamiaj i trenuj otwarte modele na własnym komputerze.",
+    },
+    import: {
+      title: "Przenieś swoje czaty",
+      body: "Znalezione na tym komputerze. Oryginały zostają na swoim miejscu.",
+      done: "Zaimportowano. Czaty są na pasku bocznym.",
+      failed:
+        "Nie udało się zaimportować z {sources}. Możesz spróbować ponownie w Ustawieniach.",
     },
     profile: {
       label: "Twoje imię",

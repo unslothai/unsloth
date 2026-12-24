@@ -25,8 +25,10 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { motion } from "motion/react";
 import { type ReactNode, useRef, useState } from "react";
 import { greetingName } from "../lib/pages";
+import type { ChatImport } from "../use-chat-import";
 import type { DeviceSummary } from "../use-device-summary";
 import { ConnectAccounts } from "./connect-accounts";
+import { ImportChats } from "./import-chats";
 import { Mascot, Row, Tile } from "./onboarding-ui";
 
 const AVATARS = [
@@ -72,7 +74,10 @@ function AvatarChoice({
   );
 }
 
-export function WelcomeStep({ onSubmit }: { onSubmit: () => void }) {
+export function WelcomeStep({
+  onSubmit,
+  chatImport,
+}: { onSubmit: () => void; chatImport: ChatImport }) {
   const t = useT();
   const displayName = useUserProfileStore((s) => s.displayName);
   const setDisplayName = useUserProfileStore((s) => s.setDisplayName);
@@ -227,6 +232,7 @@ export function WelcomeStep({ onSubmit }: { onSubmit: () => void }) {
           </p>
         ) : null}
       </div>
+      <ImportChats state={chatImport} />
     </div>
   );
 }

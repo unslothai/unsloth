@@ -2044,7 +2044,6 @@ export const id = {
       fromAppsDescription:
         "Aplikasi berikut terdeteksi di komputer ini. Tinjau konten yang akan dibawa sebelum mengimpor.",
       lastImported: "Terakhir diimpor: {when}",
-      reviewFirst: "Tinjau item yang tersedia sebelum mengimpor",
       recents: "Chat di luar proyek",
       chatCount: "{count} chat",
       chatCountOne: "1 chat",
@@ -2081,6 +2080,26 @@ export const id = {
       addedMcpServer: "1 server MCP ditambahkan dalam keadaan nonaktif.",
       addedMcpServers: "{count} server MCP ditambahkan dalam keadaan nonaktif.",
       notFound: "Chat dari {source} tidak ditemukan di komputer ini.",
+      unreadable:
+        "{source} ada di sini, tetapi chatnya tidak dapat dibaca. Tutup lalu coba lagi.",
+      checkingApps: "Mencari aplikasi di komputer ini…",
+      llamaCppDescription:
+        "Chatnya tersimpan di browser Anda, jadi ekspor dulu",
+      llamaCppTitle: "Impor dari llama.cpp",
+      llamaCppIntro:
+        "llama.cpp menyimpan chat di browser tempat Anda memakainya, dan aplikasi lain tidak dapat membacanya di sana. Mengekspornya hanya sebentar.",
+      llamaCppOpen: "Buka llama.cpp di browser yang Anda pakai untuk chat.",
+      llamaCppExport:
+        "Buka Settings > Data, pilih Everything, lalu klik Export.",
+      llamaCppChoose:
+        "Pilih file yang diunduh di sini. Jika diulang nanti, hanya yang baru yang ditambahkan.",
+      chooseFile: "Pilih file…",
+      importAlreadyHere:
+        "Sudah ada di Unsloth dan tidak ada yang baru: {count}.",
+      importKnown:
+        "Sudah ada di Unsloth: {updated} mendapat pesan baru, {unchanged} tidak berubah.",
+      skippedChats:
+        "Dilewati: {count} tanpa pesan atau pernah dihapus dari Unsloth.",
       fromFileSection: "Impor dari file",
       importFiles: "File…",
       importFolder: "Folder…",
@@ -8158,6 +8177,13 @@ export const id = {
       title: "Selamat datang di Unsloth",
       titleName: "Selamat datang, {name}",
       body: "Jalankan dan latih model terbuka, langsung di komputer Anda.",
+    },
+    import: {
+      title: "Bawa chat Anda",
+      body: "Ditemukan di komputer ini. Aslinya tetap di tempatnya.",
+      done: "Berhasil diimpor. Chat Anda ada di sidebar.",
+      failed:
+        "Tidak dapat mengimpor dari {sources}. Anda dapat mencoba lagi di Pengaturan.",
     },
     profile: {
       label: "Nama Anda",

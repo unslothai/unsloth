@@ -4,25 +4,23 @@
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 
-export const PRIMARY_IMPORT_SOURCES = ["claude", "codex", "cursor"] as const;
-// The first is the picker's default.
-export const OTHER_IMPORT_SOURCES = [
-  "gemini",
-  "hermes",
-  "opencode",
-  "dsh",
+/** Display order. */
+export const EXTERNAL_IMPORT_SOURCES = [
+  "claude",
+  "codex",
+  "cursor",
   "lmstudio",
   "ollama",
+  "strata",
   "jan",
+  "opencode",
+  "gemini",
+  "hermes",
   "pi",
-] as const;
-export const EXTERNAL_IMPORT_SOURCES = [
-  ...PRIMARY_IMPORT_SOURCES,
-  ...OTHER_IMPORT_SOURCES,
+  "dsh",
 ] as const;
 
 export type ExternalImportSource = (typeof EXTERNAL_IMPORT_SOURCES)[number];
-export type OtherImportSource = (typeof OTHER_IMPORT_SOURCES)[number];
 
 export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   cursor: "Cursor",
@@ -32,6 +30,7 @@ export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   dsh: "DeepSeek Harness",
   lmstudio: "LM Studio",
   ollama: "Ollama",
+  strata: "Strata",
   jan: "Jan",
   pi: "Pi",
   gemini: "Gemini CLI",
@@ -43,11 +42,15 @@ export type UnslothInstall = { path: string; chats: number };
 export type ExternalImportStatus = {
   available: boolean;
   chats: number;
+  /** The app is here, but its chats could not be read. */
+  unreadable?: boolean;
 };
 
 export type ExternalImportResult = {
   newChats: number;
   messages: number;
+  /** Chats with nothing to show, or deleted from Unsloth before. */
+  skipped: number;
   warnings: string[];
   instructionsAdded: boolean;
   mcpServersAdded: number;
@@ -70,6 +73,7 @@ export function loadExternalImportStatus(
 type ImportResponse = {
   new_chats: number;
   messages: number;
+  skipped?: number;
   warnings: string[];
   instructions_added?: boolean;
   mcp_servers_added?: number;
@@ -79,6 +83,7 @@ function toResult(result: ImportResponse): ExternalImportResult {
   return {
     newChats: result.new_chats,
     messages: result.messages,
+    skipped: result.skipped ?? 0,
     warnings: result.warnings,
     instructionsAdded: result.instructions_added ?? false,
     mcpServersAdded: result.mcp_servers_added ?? 0,

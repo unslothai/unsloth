@@ -2041,7 +2041,6 @@ export const tr = {
       fromAppsDescription:
         "Bu uygulamalar bu bilgisayarda bulundu. İçe aktarmadan önce neleri almak istediğini gözden geçir.",
       lastImported: "Son içe aktarma: {when}",
-      reviewFirst: "İçe aktarmadan önce mevcut öğeleri gözden geçir",
       recents: "Proje dışındaki sohbetler",
       chatCount: "{count} sohbet",
       chatCountOne: "1 sohbet",
@@ -2078,6 +2077,25 @@ export const tr = {
       addedMcpServer: "1 MCP sunucusu kapalı olarak eklendi.",
       addedMcpServers: "{count} MCP sunucusu kapalı olarak eklendi.",
       notFound: "Bu bilgisayarda {source} sohbetleri bulunamadı.",
+      unreadable:
+        "{source} burada, ancak sohbetleri okunamadı. Uygulamayı kapatıp yeniden deneyin.",
+      checkingApps: "Bu bilgisayardaki uygulamalar aranıyor…",
+      llamaCppDescription:
+        "Sohbetleri tarayıcınızda, bu yüzden önce dışa aktarın",
+      llamaCppTitle: "llama.cpp'den içe aktar",
+      llamaCppIntro:
+        "llama.cpp sohbetleri onu kullandığınız tarayıcıda saklar ve diğer uygulamalar onları orada okuyamaz. Dışa aktarmak yalnızca bir an sürer.",
+      llamaCppOpen: "Sohbet ettiğiniz tarayıcıda llama.cpp'yi açın.",
+      llamaCppExport:
+        "Settings > Data bölümüne gidin, Everything seçeneğini seçip Export'a tıklayın.",
+      llamaCppChoose:
+        "İndirilen dosyayı burada seçin. Bunu daha sonra yinelerseniz yalnızca yeni olanlar eklenir.",
+      chooseFile: "Dosya seç…",
+      importAlreadyHere: "Zaten Unsloth'ta, yeni bir şey yok: {count}.",
+      importKnown:
+        "Zaten Unsloth'ta: {updated} sohbete yeni mesaj eklendi, {unchanged} sohbette değişiklik yok.",
+      skippedChats:
+        "Atlandı: mesajı olmayan veya daha önce Unsloth'tan silinen {count} sohbet.",
       fromFileSection: "Dosyalardan içe aktar",
       importFiles: "Dosyalar…",
       importFolder: "Klasör…",
@@ -8154,6 +8172,13 @@ export const tr = {
       title: "Unsloth’a hoş geldiniz",
       titleName: "Hoş geldiniz, {name}",
       body: "Açık modelleri doğrudan bilgisayarınızda çalıştırın ve eğitin.",
+    },
+    import: {
+      title: "Sohbetlerinizi getirin",
+      body: "Bu bilgisayarda bulundu. Asılları yerinde kalır.",
+      done: "İçe aktarıldı. Sohbetleriniz kenar çubuğunda.",
+      failed:
+        "{sources} içe aktarılamadı. Ayarlar'dan yeniden deneyebilirsiniz.",
     },
     profile: {
       label: "Adınız",

@@ -1962,7 +1962,6 @@ export const he = {
       fromAppsSection: "ייבוא מאפליקציה אחרת",
       fromAppsDescription: "אפליקציות אלה זוהו במחשב הזה. עיין בתוכן שברצונך להעביר לפני הייבוא.",
       lastImported: "ייבוא אחרון: {when}",
-      reviewFirst: "עיון בפריטים הזמינים לפני הייבוא",
       recents: "צ'אטים מחוץ לפרויקטים",
       chatCount: "{count} צ'אטים",
       chatCountOne: "צ'אט אחד",
@@ -1998,6 +1997,23 @@ export const he = {
       addedMcpServer: "שרת MCP אחד נוסף במצב כבוי.",
       addedMcpServers: "נוספו {count} שרתי MCP במצב כבוי.",
       notFound: "לא נמצאו במחשב הזה צ'אטים מהמקור {source}.",
+      unreadable:
+        "האפליקציה {source} נמצאת כאן, אבל לא ניתן היה לקרוא את הצ'אטים שלה. סגרו אותה ונסו שוב.",
+      checkingApps: "מחפש אפליקציות במחשב הזה…",
+      llamaCppDescription: "הצ'אטים שלו שמורים בדפדפן, לכן יש לייצא אותם קודם",
+      llamaCppTitle: "ייבוא מ-llama.cpp",
+      llamaCppIntro:
+        "llama.cpp שומר צ'אטים בתוך הדפדפן שבו משתמשים בו, ואפליקציות אחרות לא יכולות לקרוא אותם שם. הייצוא לוקח רק רגע.",
+      llamaCppOpen: "פתחו את llama.cpp בדפדפן שבו אתם משוחחים.",
+      llamaCppExport:
+        "עברו אל Settings > Data, בחרו Everything ולחצו על Export.",
+      llamaCppChoose:
+        "בחרו כאן את הקובץ שהורד. אם תחזרו על זה בהמשך, יתווסף רק מה שחדש.",
+      chooseFile: "בחירת קובץ…",
+      importAlreadyHere: "כבר ב-Unsloth, ללא חידושים: {count}.",
+      importKnown:
+        "כבר ב-Unsloth: {updated} קיבלו הודעות חדשות, {unchanged} ללא שינוי.",
+      skippedChats: "הושמטו: {count} ללא הודעות או שנמחקו בעבר מ-Unsloth.",
       fromFileSection: "ייבוא מקבצים",
       importFiles: "קבצים…",
       importFolder: "תיקייה…",
@@ -7843,6 +7859,12 @@ export const he = {
       title: "ברוכים הבאים ל-Unsloth",
       titleName: "שלום, {name}",
       body: "הרצה ואימון של מודלים פתוחים, ישירות במחשב שלך.",
+    },
+    import: {
+      title: "הביאו את הצ'אטים שלכם",
+      body: "נמצאו במחשב הזה. המקור נשאר במקומו.",
+      done: "היבוא הושלם. הצ'אטים שלכם בסרגל הצד.",
+      failed: "הייבוא מ-{sources} נכשל. אפשר לנסות שוב בהגדרות.",
     },
     profile: {
       label: "השם שלך",
