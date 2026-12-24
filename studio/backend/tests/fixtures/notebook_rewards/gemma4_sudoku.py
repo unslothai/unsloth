@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
 # Reward code from the Unsloth Gemma 4 (E2B) Sudoku RL notebook (cells [10, 18, 20, 33, 35, 37, 39]), unchanged except
 # for the helper import from cell 25.
 from unsloth import check_python_modules, create_locked_down_function
