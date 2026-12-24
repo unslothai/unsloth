@@ -237,7 +237,8 @@ def client(library, monkeypatch):
     monkeypatch.setattr(desktop, "quit_app", lambda timeout = 30: True)
     monkeypatch.setattr(desktop, "open_app", calls["opened"].append)
 
-    def create_api_key(username, name, access, expect_gen):
+    def create_api_key(username, name, access, expect_gen, purpose):
+        assert purpose == route.storage.CLAUDE_DESKTOP_API_KEY_PURPOSE
         if expect_gen != "gen-1":
             raise route.storage.CredentialRotated("rotated")
         calls["minted"] = (username, name, access)
