@@ -54,7 +54,7 @@ def test_only_a_family_with_compared_pictures_leaves_the_stored_path():
         "flux.2-klein",
         "qwen-image-2.1",
         "z-image",
-        "qwen-image",
+        # its base is Edit 2511; ``qwen-image`` is the first release, only 2512 is taken (test_diffusion_gguf_int8_qwen_image)
         "qwen-image-edit",
     }
 

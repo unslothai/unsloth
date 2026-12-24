@@ -40,6 +40,11 @@ NOT_COMPARED = frozenset(
         "black-forest-labs/FLUX.2-klein-base-4B",
     }
 )
+# Of these families only this release was compared: the first Qwen-Image, Flash and the older Edit files stay as stored.
+COMPARED_RELEASE = {
+    "qwen-image": "qwen-image-2512",
+    "qwen-image-edit": "qwen-image-edit-2511",
+}
 STORED_FOR_LORA_REASON = "a LoRA is on, so the GGUF file runs as stored"
 FIRST_START_REASON = (
     "the first load with this card, driver and PyTorch runs the GGUF file as stored. Studio checks its INT8 kernels "
@@ -75,9 +80,24 @@ def takes(fam: Any, target: Any, gguf_filename: Optional[str], base_repo: Option
         and not getattr(fam, "single_file_is_pipeline", False)
         and family in FAMILIES
         and not any(named_variant_base(fam, n) in NOT_COMPARED for n in (base_repo, gguf_filename))
+        and _compared_release(family, gguf_filename, base_repo)
         and _rotated(family)
         and narrow_enough(gguf_filename)
     )
+
+
+def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
+    """The first of ``names`` that spells the model decides: a file of another release beside this one's base stays out."""
+    release = COMPARED_RELEASE.get(family)
+    if release is None:
+        return True
+
+    def fold(text: Optional[str]) -> str:
+        return "".join(c for c in (text or "").lower() if c.isalnum())
+
+    model = fold("qwen-image")
+    named = next((fold(n) for n in names if model in fold(n)), "")
+    return fold(release) in named
 
 
 def _rotated(family: Optional[str]) -> bool:

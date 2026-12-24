@@ -105,9 +105,7 @@ def _packed(model):
 @pytest.mark.parametrize(
     "repo, family",
     [
-        ("unsloth/Qwen-Image-GGUF", "qwen-image"),
         ("unsloth/Qwen-Image-2512-GGUF", "qwen-image"),
-        ("unsloth/Qwen-Image-Edit-2509-GGUF", "qwen-image-edit"),
         ("unsloth/Qwen-Image-Edit-2511-GGUF", "qwen-image-edit"),
     ],
 )
@@ -115,7 +113,8 @@ def test_a_4_bit_gguf_takes_the_int8_route(monkeypatch, repo, family):
     fam = detect_family(repo)
     assert fam.name == family
     stem = repo.split("/")[1].removesuffix("-GGUF").lower()
-    takes = lambda quant, card = CARD: gi8.takes(fam, card, f"{stem}-{quant}.gguf", fam.base_repo)  # noqa: E731
+    base = repo.removesuffix("-GGUF").replace("unsloth/", "Qwen/")
+    takes = lambda quant, card = CARD: gi8.takes(fam, card, f"{stem}-{quant}.gguf", base)  # noqa: E731
     assert takes("Q4_K_M") and takes("Q2_K")
     assert not takes("Q5_K_M") and not takes("Q8_0")
     assert not takes("Q4_K_M", types.SimpleNamespace(**{**vars(CARD), "dtype": torch.float16}))
@@ -126,20 +125,50 @@ def test_a_4_bit_gguf_takes_the_int8_route(monkeypatch, repo, family):
             assert not takes("Q4_K_M")
 
 
+@pytest.mark.parametrize(
+    "family, name, base, taken",
+    [
+        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
+        ("qwen-image", "qwen-image-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", False),
+        ("qwen-image", "Qwen-Image-Flash-Q4_K_M.gguf", "nvidia/Qwen-Image-Flash", False),
+        ("qwen-image", "Qwen_Image_2512-Q4_K_M.gguf", "Qwen/Qwen-Image", True),
+        ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image-2512", True),
+        ("qwen-image", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image", False),
+        ("qwen-image", "qwen-image-2512-Q4_K_M.gguf", None, True),
+        ("qwen-image-edit", "Qwen-Image-Edit-2509-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit-2509", False),
+        ("qwen-image-edit", "Qwen-Image-Edit-2509-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit-2511", False),
+        ("qwen-image-edit", "Qwen_Image_Edit-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit", False),
+        ("qwen-image-edit", "mine-Q4_K_M.gguf", "Qwen/Qwen-Image-Edit-2511", True),
+        ("qwen-image-edit", "mine-Q4_K_M.gguf", None, False),
+    ],
+)
+def test_only_the_compared_release_leaves_the_stored_path(family, name, base, taken):
+    assert gi8.takes(detect_family("", override = family), CARD, name, base) is taken
+
+
 def test_the_route_rotates_every_family_it_takes():
     """Unrotated INT8 costs accuracy: a family is in the rotation table, or ``mark`` rotates all it takes (group 0)."""
     for fam in _FAMILIES:
-        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", fam.base_repo):
+        if gi8.takes(fam, CARD, "m-Q4_K_M.gguf", gi8.COMPARED_RELEASE.get(fam.name, fam.base_repo)):
             group = tq.convrot_spec_for_scheme(tq.TQ_INT8, fam.name)[0]
             assert group == (0 if fam.name in gi8.ROTATED_BY_THE_ROUTE else 256)
 
 
-@pytest.mark.parametrize("family", ["qwen-image", "qwen-image-edit"])
-def test_the_image_side_is_int8_and_the_text_side_stays_16_bit(monkeypatch, family):
-    # Edit 2511 puts the input picture beside the output and gives its tokens a second timestep row.
-    edit = family == "qwen-image-edit"
-    model = _packed(_transformer(zero_cond_t = edit))
-    frames = [(1, 16, 16)] * (2 if edit else 1)
+@pytest.mark.parametrize(
+    "family, pictures, control",
+    [
+        ("qwen-image", 0, False),
+        ("qwen-image", 0, True),
+        ("qwen-image-edit", 1, False),
+        ("qwen-image-edit", 3, False),
+    ],
+)
+def test_the_image_side_is_int8_and_the_text_side_stays_16_bit(
+    monkeypatch, family, pictures, control
+):
+    # Edit 2511 puts the input pictures beside the output and gives their tokens a second timestep row.
+    model = _packed(_transformer(zero_cond_t = pictures > 0))
+    frames = [(1, 16, 16)] * (1 + pictures)
     g = torch.Generator().manual_seed(3)
     inputs = dict(
         hidden_states = torch.randn(1, 256 * len(frames), 64, generator = g).to(torch.bfloat16),
@@ -148,6 +177,9 @@ def test_the_image_side_is_int8_and_the_text_side_stays_16_bit(monkeypatch, fami
         img_shapes = [frames],
         return_dict = False,
     )
+    if control:  # a ControlNet's 16-bit outputs, added between the blocks
+        rows = [torch.randn(1, 256, DIM, generator = g).to(torch.bfloat16) for _ in range(2)]
+        inputs["controlnet_block_samples"] = rows
     monkeypatch.setattr(gc, "_guard", lambda compiled, eager, logger: eager)
     monkeypatch.setattr(w8, "_card_ready", lambda *a: True)
     gc.uninstall_all()
