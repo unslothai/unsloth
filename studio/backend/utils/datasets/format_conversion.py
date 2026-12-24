@@ -1369,12 +1369,26 @@ def convert_video_to_vlm_format(
     return converted
 
 
+_KEPT_TURN_FIELDS = ("name", "tool_calls", "tool_call_id", "reasoning_content", "thinking")
+
+
+def _kept_turn_fields(msg):
+    from .chat_templates import _drop_none_values, _json_cell
+
+    fields = {key: _drop_none_values(msg[key]) for key in _KEPT_TURN_FIELDS if msg.get(key)}
+    if "tool_calls" in fields:
+        fields["tool_calls"] = _json_cell(fields["tool_calls"])
+    return fields
+
+
 def _chat_turns(conversation):
     from .format_detection import PAIR_KEYS
 
     turns = []
     for msg in conversation:
-        if PAIR_KEYS <= msg.keys():
+        # Arrow gives every turn the keys of all turns, so only filled ones tell the shapes apart.
+        is_pair = PAIR_KEYS <= msg.keys() and any(msg[key] is not None for key in PAIR_KEYS)
+        if is_pair and not (msg.get("role") or msg.get("from")):
             turns.extend({"role": role, "content": msg[role]} for role in ("user", "assistant"))
         else:
             turns.append(msg)
@@ -1415,6 +1429,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     from PIL import Image
     from tqdm import tqdm
     from utils.account_context import current_account
+    from .chat_templates import _row_tools
 
     account = current_account()
     _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tiff")
@@ -1484,6 +1499,8 @@ def convert_sharegpt_with_images_to_vlm_format(
         """Resolve image data to a PIL Image."""
         if hasattr(image_data, "size") and hasattr(image_data, "mode"):
             return image_data
+        if isinstance(image_data, (bytes, bytearray)):
+            image_data = {"bytes": image_data}
         if isinstance(image_data, str):
             if image_data.startswith(("http://", "https://")):
                 return _fetch_row_image(image_data)
@@ -1537,7 +1554,7 @@ def convert_sharegpt_with_images_to_vlm_format(
             else:
                 content = [{"type": "text", "text": text}]
 
-            new_messages.append({"role": role, "content": content})
+            new_messages.append({"role": role, "content": content, **_kept_turn_fields(msg)})
 
         if not marker_count:
             roles = [turn["role"] for turn in _rename_turns(new_messages)]
@@ -1547,7 +1564,11 @@ def convert_sharegpt_with_images_to_vlm_format(
                 {"type": "image", "image": image} for image in pil_images
             ]
 
-        return {"messages": _with_system_column(new_messages, sample.get(system_column))}
+        tools = _row_tools(sample.get("tools"))
+        return {
+            "messages": _with_system_column(new_messages, sample.get(system_column)),
+            **({"tools": tools} if tools else {}),
+        }
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = []

@@ -1091,7 +1091,8 @@ def is_text_chat(value, part_types = ("text",)) -> bool:
         return False
     for turn in value:
         if not isinstance(turn, dict) or not any(
-            keys <= turn.keys() for keys in (_CHATML_KEYS, _SHAREGPT_KEYS, PAIR_KEYS)
+            keys <= turn.keys() and any(turn[key] is not None for key in keys)
+            for keys in (_CHATML_KEYS, _SHAREGPT_KEYS, PAIR_KEYS)
         ):
             return False
         content = turn.get("content")

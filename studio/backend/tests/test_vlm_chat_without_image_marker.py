@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import io
+
 import pytest
 from datasets import Dataset, Features, Value
 from datasets import Image as ImageFeature
@@ -130,6 +132,64 @@ def test_only_rows_without_a_marker_get_their_image_first(as_list, marker_first)
     step = 1 if marker_first else -1
 
     assert _format(Dataset.from_list([marked, plain][::step])) == expected[::step]
+
+
+@pytest.mark.parametrize("marker", ["<image>", ""], ids = ["marker", "no marker"])
+@pytest.mark.parametrize(
+    "column, chat", [("messages", _messages), ("conversations", _conversations)]
+)
+def test_turns_keep_their_text_beside_question_and_answer_pairs(column, chat, marker):
+    pair = [{"user": "Which?", "assistant": "B"}]
+    rows = Dataset.from_list(
+        [
+            {"image": _image(), column: chat(f"{marker}What is wrong?")},
+            {"image": _image(), column: pair},
+            {"image": _image(), column: chat(f"{marker}What is wrong?") + pair},
+        ]
+    )
+    asked = [("user", "Which?"), ("assistant", "B")]
+
+    assert _format(rows) == [CHAT, [("user", RED, "Which?"), asked[1]], CHAT + asked]
+
+
+def test_tool_calls_and_their_schemas_are_kept():
+    def _call(**arguments):
+        return [{"type": "function", "function": {"name": "zoom", "arguments": arguments}}]
+
+    def _row(**arguments):
+        turns = [
+            {"role": "user", "content": "Look."},
+            {"role": "assistant", "content": None, "tool_calls": _call(**arguments)},
+            {"role": "tool", "content": "Rust.", "tool_call_id": "c1", "name": "zoom"},
+            {"role": "assistant", "content": "Rust.", "reasoning_content": "Brown."},
+        ]
+        return {"image": _image(), "messages": turns, "tools": [{"name": "zoom"}]}
+
+    first, second = _run(Dataset.from_list([_row(x = 1), _row(y = 2)]))["dataset"]
+
+    assert [{k: v for k, v in turn.items() if k != "content"} for turn in first["messages"]] == [
+        {"role": "user"},
+        {"role": "assistant", "tool_calls": _call(x = 1)},
+        {"role": "tool", "tool_call_id": "c1", "name": "zoom"},
+        {"role": "assistant", "reasoning_content": "Brown."},
+    ]
+    assert second["messages"][1]["tool_calls"] == _call(y = 2)
+    assert first["tools"] == [{"type": "function", "function": {"name": "zoom"}}]
+
+
+@pytest.mark.parametrize("as_list", [False, True], ids = ["single", "list"])
+@pytest.mark.parametrize("image_column", ["image", "photo"])
+def test_parquet_image_bytes_are_decoded(image_column, as_list, tmp_path):
+    buffer = io.BytesIO()
+    _image().save(buffer, "PNG")
+    data = buffer.getvalue()
+    path = str(tmp_path / "rows.parquet")
+    row = {image_column: [data] if as_list else data, "messages": _messages()}
+    Dataset.from_list([row]).to_parquet(path)
+    rows = Dataset.from_parquet(path, cache_dir = str(tmp_path / "cache"))
+
+    assert check_dataset_format(rows, is_vlm = True)["requires_manual_mapping"] is False
+    assert _format(rows) == [CHAT]
 
 
 def test_rows_without_a_picture_are_left_out():
