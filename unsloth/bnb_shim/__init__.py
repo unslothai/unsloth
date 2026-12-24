@@ -130,7 +130,7 @@ _TRANSIENT_ERRORS = (
     "resource temporarily",
     "timed out",
     "interrupted",
-    # Windows policy refusals (winerror.h). Smart App Control often allows the same file from the next load on.
+    # Windows policy refusals (winerror.h); Smart App Control may allow the file on the next load.
     "winerror 577]",
     "winerror 1260]",
     "winerror 4551]",
@@ -346,7 +346,7 @@ def _probe_real(device_type):
         return False, False
     if native_kernels_ready(bitsandbytes, device_type):
         return False, True
-    # The import does not raise: bitsandbytes >= 0.46 keeps the load error in the stub it leaves as `lib`.
+    # The import does not raise on 0.46+: the load error sits in the stub left as `lib`.
     lib = getattr(sys.modules.get(f"{_NAME}.cextension"), "lib", None)
     if lib is None:
         # 0.45 only logs it, so on Windows it may have been a refusal.
