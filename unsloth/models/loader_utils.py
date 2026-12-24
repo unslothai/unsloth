@@ -3135,7 +3135,7 @@ def _offline_quantize_to_fp8(
             **({"modules_to_not_convert": skips} if skips else {}),
         )
         load_kwargs["quantization_config"] = qconfig
-        with keep_compile_settings(), sync_load_when_quantizing(qconfig, config):
+        with sync_load_when_quantizing(qconfig, config):
             model = auto_model.from_pretrained(
                 model_name,
                 config = config,
@@ -5836,25 +5836,27 @@ _ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 @contextlib.contextmanager
 def sync_load_when_quantizing(quantization_config, model_config):
     """Sync-load on-the-fly quantization: transformers 5.0-5.3 worker threads put full-precision
-    tensors on the card faster than they are quantized (5.4+ already loads these synchronously)."""
+    tensors on the card faster than they are quantized (5.4+ already loads these synchronously). Also keeps the
+    torch.compile settings, which torchao changes while it quantizes."""
     if getattr(quantization_config, "_unsloth_gguf_packed", False):
         # `gguf_packed = True`: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernels.
         from .gguf_packed import gguf_packed_load
         with gguf_packed_load():
             yield
         return
-    if (
-        quantization_config is None
-        or getattr(model_config, "quantization_config", None) is not None
-        or _ASYNC_LOAD_ENV in os.environ
-    ):
-        yield
-        return
-    os.environ[_ASYNC_LOAD_ENV] = "1"
-    try:
-        yield
-    finally:
-        os.environ.pop(_ASYNC_LOAD_ENV, None)
+    with keep_compile_settings():
+        if (
+            quantization_config is None
+            or getattr(model_config, "quantization_config", None) is not None
+            or _ASYNC_LOAD_ENV in os.environ
+        ):
+            yield
+            return
+        os.environ[_ASYNC_LOAD_ENV] = "1"
+        try:
+            yield
+        finally:
+            os.environ.pop(_ASYNC_LOAD_ENV, None)
 
 
 @contextlib.contextmanager

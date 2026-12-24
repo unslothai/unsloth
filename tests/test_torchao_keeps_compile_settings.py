@@ -42,6 +42,18 @@ def test_settings_come_back_also_after_an_error():
         inductor.fx_graph_cache = not cache
 
 
+def test_every_quantizing_load_keeps_them_also_when_it_fails():
+    # The one context manager around the from_pretrained calls that quantize: load_in_fp8, a TorchAoConfig from the
+    # user, and the reloads of both torchao exports.
+    from types import SimpleNamespace
+    with pytest.raises(RuntimeError):
+        with loader_utils.sync_load_when_quantizing(object(), SimpleNamespace()):
+            quantize_(torch.nn.Sequential(torch.nn.Linear(8, 8)), Int8WeightOnlyConfig())
+            assert inductor.coordinate_descent_tuning
+            raise RuntimeError
+    assert not inductor.coordinate_descent_tuning
+
+
 def _save(folder):
     from tokenizers import Tokenizer, models
     from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast

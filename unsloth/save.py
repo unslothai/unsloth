@@ -10467,7 +10467,7 @@ def _unsloth_save_torchao_with_given_config(
         # The original stays offloaded until the quantized copy is saved AND released, else both are resident at once and the restore OOMs.
         try:
             _collect_garbage(after = clean_gpu_cache)
-            with keep_compile_settings(), sync_load_when_quantizing(quantization_config, None):
+            with sync_load_when_quantizing(quantization_config, None):
                 quantized_model = auto_model.from_pretrained(
                     staging,
                     device_map = "auto",
@@ -11271,7 +11271,7 @@ def _unsloth_save_torchao(
         print(f"Unsloth: Quantizing the merged model to torchao {kind}...")
         dtype_kw = {"torch_dtype": torch.bfloat16} if HAS_TORCH_DTYPE else {"dtype": torch.bfloat16}
         _reload_qconfig = TorchAoConfig(quant_type = quant_type)
-        with keep_compile_settings(), sync_load_when_quantizing(_reload_qconfig, None):
+        with sync_load_when_quantizing(_reload_qconfig, None):
             quantized_model = auto_model.from_pretrained(
                 staging,
                 device_map = "auto",
