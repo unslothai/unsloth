@@ -153,10 +153,9 @@ class ActivationCaptureConfig:
         max_channels:      Number of hidden-state channels (dimensions) to
                            track per layer. Channels are sampled once at init
                            and kept fixed for the whole run so the JS side can
-                           display a stable grid.  Default: 64. A uniform
-                           random sample: an outlier or dead channel outside it
-                           never shows, so dead-neuron and outlier readings
-                           cover only the sampled channels.
+                           display a stable grid.  Default: 64. Without
+                           full_coverage, dead-neuron and outlier readings
+                           cover only these channels.
         capture_mlp_out:   If True, hook the MLP sub-module output in addition
                            to the full decoder-layer output.  Gives a more
                            "neuron-level" view but doubles storage.
@@ -270,7 +269,6 @@ class ActivationCapture:
                 break
 
         self._hidden_size = getattr(raw_cfg, "hidden_size", None)
-        # VLM configs (e.g. Gemma4) nest text dims under raw_cfg.text_config
         if self._hidden_size is None:
             _text_cfg = getattr(raw_cfg, "text_config", None)
             self._hidden_size = getattr(_text_cfg, "hidden_size", None)
@@ -585,7 +583,6 @@ class ActivationCapture:
         self._grad_sq.clear()
         self._should_capture = False
         if self._metadata is not None and self.config.full_coverage:
-            # Written once the first capture has chosen the pinned columns.
             self._metadata["captured_channels"] = self._sampled_channels
             self._metadata["pinned_channels"] = self._pinned
             self._metadata["full_coverage"] = True
@@ -649,7 +646,6 @@ class ActivationCapture:
         top_ratio, top_idx = ratio.topk(k, dim = 1)
         idx = torch.tensor(self._sampled_channels, device = mean_abs.device)
 
-        # One host transfer for the whole step.
         counts = torch.stack(
             [seen.sum(1), dead.sum(1), constant.sum(1), outlier.sum(1)], dim = 1
         ).float()
@@ -790,7 +786,6 @@ class ActivationCaptureCallback(TrainerCallback):
             return
         # The Trainer logs the mean over the steps since its last log: only a one-step window is this step's loss.
         one_step, self._steps_since_loss = self._steps_since_loss == 1, 0
-        # global_step has advanced past the captured step index by now.
         if self._pending and state.global_step == self.capture._step + 1:
             self.capture._loss = logs["loss"] if one_step else None
             self._flush_pending()

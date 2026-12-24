@@ -1117,7 +1117,6 @@ class TrainingStartRequest(BaseModel):
         _resolve_inventory_handle
     )
 
-    # Interpretability parameters
     enable_activation_capture: bool = Field(
         False,
         description = "Capture neuron activation statistics for interpretability visualizations",

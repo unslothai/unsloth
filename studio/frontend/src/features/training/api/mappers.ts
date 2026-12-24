@@ -570,7 +570,6 @@ export function buildTrainingStartPayload(
     tensorboard_dir: config.enableTensorboard
       ? config.tensorboardDir.trim() || null
       : null,
-    // The saved run config must not claim capture on a run that cannot produce any.
     enable_activation_capture:
       config.enableActivationCapture && activationCaptureApplies(config),
     // Spread only when sent: a run without a drafter posts exactly the fields it did before.

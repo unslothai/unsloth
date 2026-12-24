@@ -199,7 +199,6 @@ function drawHeatmap(
 
   const allVals: number[] = [];
   for (const key of layerKeys) {
-    // A non-finite sample is stored as null; it is drawn as missing, not ranked.
     for (const v of (values[key] ?? [])) if (Number.isFinite(v)) allVals.push(v);
   }
   allVals.sort((a, b) => a - b);
