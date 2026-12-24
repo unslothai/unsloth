@@ -206,6 +206,7 @@ from .diffusion_krea2 import (
     krea2_hub_patterns,
     load_krea2_pipeline,
 )
+from .family_name_match import model_identity
 from .diffusion_families import (
     ANIMA_TURBO_KEY,
     MINIMAX_H3_IMAGE_FAMILY_NAME,
@@ -1769,10 +1770,11 @@ def _image_variant_hint(
     repo_id: Optional[str],
     base: Optional[str],
 ) -> str:
-    """Include both repo_id and base: the variant marker usually lives in the base, not the GGUF repo."""
+    """Include both repo_id and base: the variant marker usually lives in the base, not the GGUF repo. A local path
+    counts from its model folder on: ``photo editing/`` above it says nothing about the model."""
     parts: list[str] = []
     for part in (family_name, single_file_name, repo_id, base):
-        text = (part or "").strip()
+        text = model_identity((part or "").strip())
         if text and text not in parts:
             parts.append(text)
     return " ".join(parts)

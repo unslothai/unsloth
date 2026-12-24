@@ -339,6 +339,7 @@ from .diffusion_precision import (
     te_quant_unsupported_reason,
     torchao_quantize_importable,
 )
+from .family_name_match import model_identity
 from .video_families import (
     VIDEO_CANCELLED_MSG,
     VIDEO_GENERATION_BUSY_MSG,
@@ -13295,7 +13296,7 @@ class VideoBackend:
 
         if repo_id.strip().lower() == LTX23_EXTRAS_REPO.lower():
             return True
-        text = f"{repo_id} {gguf_filename or ''}".lower()
+        text = f"{model_identity(repo_id)} {gguf_filename or ''}".lower()
         return "2.3" in text or "2_3" in text or "23b" in text
 
     def _fetch_te_prequant(
