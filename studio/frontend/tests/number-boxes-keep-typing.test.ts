@@ -29,6 +29,13 @@ function find(node: unknown, type: unknown): Node | null {
   return el.type === type ? el : find(el.props?.children, type);
 }
 
+function labelled(node: unknown, prop: string, label: string): Node | null {
+  if (Array.isArray(node)) return node.map((n) => labelled(n, prop, label)).find(Boolean) ?? null;
+  if (typeof node !== "object" || node === null) return null;
+  const { props } = node as Node;
+  return props?.[prop] === label ? (node as Node) : labelled(props?.children, prop, label);
+}
+
 const src = (path: string) => new URL(`../src/${path}`, import.meta.url);
 const parts = new Proxy({}, { get: (_, name) => name });
 
@@ -74,17 +81,38 @@ function load(hooks: ReturnType<typeof react>) {
         "./params-section-styles": { selectableOptionStateClassName: () => "" },
       },
     );
-    const row = (node: unknown): Node | null => {
-      if (Array.isArray(node)) return node.map(row).find(Boolean) ?? null;
-      if (typeof node !== "object" || node === null) return null;
-      const { props } = node as Node;
-      return props?.label === "studio.params.dropout" ? (node as Node) : row(props?.children);
-    };
     hooks.rewind();
-    const { props } = row(LoraParamsSection()) as Node;
+    const { props } = labelled(LoraParamsSection(), "label", "studio.params.dropout") as Node;
     return controls.ParamsSliderRow(props);
   };
-  return { dropoutRow, NumberInput };
+  const denoiseBox = (denoise: number, onChange: (denoise: number) => void) => {
+    const { HiresControls } = loadWithStubs<{ HiresControls: (p: Props) => Node }>(
+      src("features/images/hires-controls.tsx"),
+      {
+        ...shared,
+        "@/components/ui/info-hint": parts,
+        "@/components/ui/input": { Input: "input" },
+        "@/components/ui/select": parts,
+        "@/components/ui/switch": parts,
+        "@/hooks/use-number-draft": draft,
+        "./lib/hires-choice": {
+          effectiveUpscaler: () => "latent",
+          hiresGuidanceSupported: () => false,
+          hiresMinDenoiseFor: () => 0.05,
+          hiresTargetSize: () => ({ width: 1024, height: 1024 }),
+        },
+      },
+    );
+    const tree = HiresControls({
+      capability: { upscalers: [] },
+      choice: { enabled: true, denoise },
+      onChange: (choice: { denoise: number }) => onChange(choice.denoise),
+    });
+    const box = labelled(tree, "ariaLabel", "Hires denoise") as Node;
+    hooks.rewind();
+    return (box.type as (p: Props) => Node)(box.props);
+  };
+  return { dropoutRow, denoiseBox, NumberInput };
 }
 
 /** Types into a number input the way a browser and React do: a half-typed number reads as empty, and
@@ -141,3 +169,11 @@ for (const [keys, expected] of Object.entries(TYPED)) {
     assert.equal(Number(box), expected);
   });
 }
+
+test("the Hires denoise box keeps 0.3 when the lowest value is 0.05", () => {
+  const { denoiseBox } = load(react());
+  let value = 0.5;
+  const box = type(() => denoiseBox(value, (v) => (value = v)), "0.3");
+  assert.equal(value, 0.3);
+  assert.equal(box, "0.3");
+});
