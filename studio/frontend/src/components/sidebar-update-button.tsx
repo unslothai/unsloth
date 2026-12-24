@@ -28,8 +28,7 @@ export function SidebarUpdateButton({
       onClick={onClick}
       data-testid="sidebar-update-button"
       className={cn(
-        // Away from the icon's color, which on many accents is too close to stand out: deeper behind white.
-        "flex size-[calc(28px*var(--ui-space-scale,1))] items-center justify-center rounded-full bg-primary text-primary-foreground transition-[background-color,filter] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:hover:brightness-110 supports-[color:oklch(from_white_l_c_h)]:bg-[color-mix(in_oklab,var(--primary)_80%,oklch(from_var(--primary-foreground)_calc(1_-_l)_0_0))]",
+        "flex size-[calc(28px*var(--ui-space-scale,1))] items-center justify-center rounded-full bg-primary text-primary-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring enabled:hover:bg-primary/80",
         className,
       )}
     >
