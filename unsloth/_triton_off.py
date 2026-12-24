@@ -14,7 +14,7 @@ import sys
 import torch
 
 from ._windows_refused_libraries import came_from_refusal
-from .torch_native_fallback import _driver_ready, logger
+from .torch_native_fallback import _DRIVER, _driver_ready, logger
 
 IS_OFF = False
 
@@ -71,6 +71,7 @@ def switch_off():
             "for 4-bit): %s",
             error,
         )
+        _DRIVER["ready"] = False  # torch 2.13 / 2.14's overrides ask later: said already
     else:
         if _libcuda_is_linked_later() or _driver_ready():
             return False

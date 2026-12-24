@@ -67,8 +67,9 @@ if %(installed)r:
             return spec
     sys.meta_path.insert(0, Finder())
 import unsloth
-from unsloth import _triton_off
+from unsloth import _triton_off, torch_native_fallback
 from unsloth.kernels import cross_entropy_loss, fast_lora
+torch_native_fallback._driver_ready()  # as torch 2.13 / 2.14 ask at the first torch.bmm on a card
 from unsloth.models import llama, qwen3
 import unsloth_zoo.fused_losses.fused_linear as fused_linear
 kernels = [llama.fast_rms_layernorm, llama.fast_rope_embedding, qwen3.fast_qk_norm_rope, fast_lora.swiglu_fg_kernel,
@@ -106,8 +107,10 @@ def _import(
     )
     line = [x for x in p.stdout.splitlines() if x.startswith("R ")]
     assert line, p.stderr[-3000:]
-    said = f"Triton cannot {'load' if refused else 'build its C helper'}"
-    warnings = sum(said in x for x in p.stderr.splitlines())
+    warnings = sum("Triton cannot" in x for x in p.stderr.splitlines())
+    assert (
+        not warnings or f"Triton cannot {'load' if refused else 'build its C helper'}" in p.stderr
+    )
     if refused:
         assert "Windows Smart App Control blocked" in p.stderr
     return json.loads(line[0][2:]), warnings
