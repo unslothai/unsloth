@@ -160,6 +160,21 @@ def test_a_zero_int8_row_takes_the_lora():
     assert scale[3] == 0 and torch.equal(new[4:], scale[4:])
 
 
+def test_an_int8_row_that_outgrows_its_scale_gets_a_new_one():
+    codes = torch.zeros(4, 1024, dtype = torch.int8)
+    codes[:, 0] = 127
+    scale = torch.ones(4)
+    delta = torch.full((4, 1024), 0.25 / 127)
+    delta[1, 0] = 10 / 127
+    merged, new = lora_rounding.merge_bnb_8bit(
+        codes, scale, lambda start, stop: delta[start:stop], "a"
+    )
+    assert new.tolist() == pytest.approx([1, 137 / 127, 1, 1])
+    got = merged.float() * new[:, None] / 127
+    assert float(got[1, 0]) == pytest.approx(137 / 127, rel = 1e-2)
+    assert _share(got, codes.float() * scale[:, None] / 127, delta) > 0.9
+
+
 class _Tiny(nn.Module):
     def __init__(self, layer):
         super().__init__()
