@@ -16,6 +16,7 @@ import { useChatWelcomeShown } from "../chat-background/welcome.ts";
 import { isHolidayThemeId } from "../settings/lib/color-themes.ts";
 import { usePalette, useTheme } from "../settings/stores/theme-store.ts";
 import { stepDecorations } from "./compositor-steps.ts";
+import { clockDecorations } from "./frame-clock.ts";
 import { HolidayEmberWindow } from "./holiday-fireside.tsx";
 import { useHolidayDecor, useHolidayStore } from "./holiday-store.ts";
 import type { Snow } from "./snow-engine.ts";
@@ -137,11 +138,13 @@ export function HolidaySnowBand() {
 
 export function HolidaySnow({ page }: { page: "login" | "chat" | null }) {
   const login = page === "login";
-  const { dressed, snow, embers } = useHolidayDecor();
+  const { dressed, snow, embers, frost, lights } = useHolidayDecor();
+  const twinkling = lights || (frost && page === "chat");
   const welcome = useChatWelcomeShown();
   const showPill = login || (page === "chat" && welcome);
   const onHolidayPalette = isHolidayThemeId(usePalette().palette);
   useEffect(() => (dressed ? stepDecorations() : undefined), [dressed]);
+  useEffect(() => (twinkling ? clockDecorations() : undefined), [twinkling]);
   useEffect(() => (dressed ? followWindowCover() : undefined), [dressed]);
   return (
     <>

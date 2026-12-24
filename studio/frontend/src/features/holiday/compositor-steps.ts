@@ -40,11 +40,15 @@ export function stepEdge(now: number): number {
 
 const PREFIXES = ["holiday-", "deco-", "fireside-"];
 
+export function decorationName(name: string): boolean {
+  return PREFIXES.some((p) => name.startsWith(p));
+}
+
 export function endlessDecoration(a: Animation): boolean {
   const name = (a as Partial<CSSAnimation>).animationName;
   return (
     typeof name === "string" &&
-    PREFIXES.some((p) => name.startsWith(p)) &&
+    decorationName(name) &&
     a.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
   );
 }
@@ -178,7 +182,7 @@ function watch(): () => void {
     });
   };
   const onStart = (event: AnimationEvent) => {
-    if (PREFIXES.some((p) => event.animationName.startsWith(p))) {
+    if (decorationName(event.animationName)) {
       queue();
     }
   };

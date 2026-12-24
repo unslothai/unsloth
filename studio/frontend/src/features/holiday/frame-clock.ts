@@ -7,6 +7,7 @@ import { softwareCompositing } from "../chat-background/software-compositing.ts"
 import {
   STEP_MS,
   compositorSteps,
+  decorationName,
   endlessDecoration,
   stepEdge,
 } from "./compositor-steps.ts";
@@ -226,5 +227,40 @@ export function onHolidayFrame(frame: Frame): () => void {
       stepped = false;
       releaseLocked();
     }
+  };
+}
+
+const ASLEEP_AFTER_TICKS = 2 * RESCAN_TICKS;
+
+/** Run the clock for the CSS decorations alone: with snow and embers off, nothing else held them to its rate, and they
+ *  redrew the window at the display's. It sleeps while none is running (reduced motion, a page without them). */
+export function clockDecorations(): () => void {
+  if (compositorSteps()) {
+    return () => undefined;
+  }
+  let stop: (() => void) | undefined;
+  let idle = 0;
+  const frame = () => {
+    idle = locked.size > 0 ? 0 : idle + 1;
+    if (idle > ASLEEP_AFTER_TICKS) {
+      stop?.();
+      stop = undefined;
+    }
+  };
+  const wake = () => {
+    idle = 0;
+    stop ??= onHolidayFrame(frame);
+  };
+  const onStart = (event: AnimationEvent) => {
+    if (decorationName(event.animationName)) {
+      wake();
+    }
+  };
+  document.addEventListener("animationstart", onStart);
+  wake();
+  return () => {
+    document.removeEventListener("animationstart", onStart);
+    stop?.();
+    stop = undefined;
   };
 }
