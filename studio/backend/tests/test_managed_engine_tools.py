@@ -891,7 +891,6 @@ def test_plain_chat_reports_prompt_progress(monkeypatch, engine, asked):
     assert list(backend.generate_chat_response(messages, perf_callback = samples.append)) == ["hi"]
     assert payloads[0].get("return_progress", False) is asked
     assert [s["prompt_progress"]["processed"] for s in samples] == ([2048] if asked else [])
-    # A caller with no progress sink never asks for it.
     list(backend.generate_chat_response(messages))
     assert "return_progress" not in payloads[1]
 
