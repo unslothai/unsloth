@@ -260,3 +260,25 @@ def test_the_callers_own_optimizer_decides_the_cast(own, cast):
     ep_native._cast_auto_bf16_adapters(trainer)
     assert (model.weight.dtype == torch.bfloat16) is cast and model.bias.dtype == torch.float32
     assert not hasattr(model.weight, "_unsloth_auto_bf16_lora")
+
+
+def test_an_overridden_create_optimizer_keeps_float32():
+    pytest.importorskip("torch")
+    from transformers import Trainer
+
+    from unsloth.models import ep_native
+    from unsloth.optimizers.auto_fit import install_auto_fit_optimizer
+    from unsloth.trainer import UnslothTrainer
+
+    class Own(Trainer):
+        def create_optimizer(self, *args, **kwargs):
+            return super().create_optimizer(*args, **kwargs)
+
+    for cls, own in ((Trainer, False), (UnslothTrainer, False), (Own, True)):
+        trainer = object.__new__(cls)
+        assert ep_native._callers_method(trainer, "create_optimizer") is own
+        assert not ep_native._callers_method(trainer, "get_optimizer_cls_and_kwargs")
+        install_auto_fit_optimizer(
+            trainer
+        )  # Unsloth's own wrapper does not hide or fake an override
+        assert ep_native._callers_method(trainer, "create_optimizer") is own

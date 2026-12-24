@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import inspect
 import itertools
 import os
 import threading
@@ -2303,6 +2304,15 @@ def _ddp_reduces_any(model):
     return any(p.requires_grad and n not in ignored for n, p in model.named_parameters())
 
 
+def _callers_method(trainer, name):
+    """True when the caller overrides trainer.<name>: the optimizer it builds is unknown before DDP wraps."""
+    method = getattr(trainer, name, None)
+    if method is None:
+        return False
+    module = getattr(inspect.unwrap(method), "__module__", None) or ""
+    return module.split(".")[0] not in ("transformers", "trl", "unsloth", "unsloth_zoo")
+
+
 def _cast_auto_bf16_adapters(trainer):
     """The automatic bfloat16 expert LoRA (loader._auto_lora_dtype) under expert parallel: cast before accelerate
     wraps the model, as DDP's buckets keep the dtype they were built with (a later cast leaves each rank its own
@@ -2321,7 +2331,10 @@ def _cast_auto_bf16_adapters(trainer):
     prebuilt = getattr(trainer, "optimizer", None)
     if prebuilt is not None:
         rounds = _kind(_innermost_optimizer(prebuilt)) is not None
-    elif getattr(trainer, "optimizer_cls_and_kwargs", None) is not None:
+    elif getattr(trainer, "optimizer_cls_and_kwargs", None) is not None or any(
+        _callers_method(trainer, name)
+        for name in ("create_optimizer", "get_optimizer_cls_and_kwargs")
+    ):
         rounds = False
     if getattr(trainer, "lr_scheduler", None) is not None or _turned_off_in_optim_args(args):
         rounds = False  # the rounding is installed only when the Trainer builds the scheduler
