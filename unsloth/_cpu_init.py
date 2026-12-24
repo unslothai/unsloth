@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import separate_avx2_compile_cache
+
+separate_avx2_compile_cache()
+del separate_avx2_compile_cache
+
 from .import_fixes import fix_compressed_tensors_kv_cache_in_training
 
 fix_compressed_tensors_kv_cache_in_training()
@@ -311,6 +316,33 @@ def _import_without_triton(module, stub_models = False):
     return importlib.import_module(name)
 
 
+def _patch_cpu_lora_merge():
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+    except Exception:
+        return
+    original = BaseTuner._unload_and_optionally_merge
+    if getattr(original, "_unsloth_lora_merge_patched", False):
+        return
+
+    @functools.wraps(original)
+    def unload(self, *args, **kwargs):
+        if BaseTuner._unload_and_optionally_merge is not unload:
+            return original(self, *args, **kwargs)
+        BaseTuner._unload_and_optionally_merge = original
+        try:
+            _import_without_triton("models.lora_merge", stub_models = True).patch_peft_lora_merge()
+        except Exception as error:
+            print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+        return BaseTuner._unload_and_optionally_merge(self, *args, **kwargs)
+
+    unload._unsloth_lora_merge_patched = True
+    BaseTuner._unload_and_optionally_merge = unload
+
+
+_patch_cpu_lora_merge()
+
+
 def _gguf_packed_module():
     return _import_without_triton("models.gguf_packed")
 
@@ -354,6 +386,31 @@ def _restore_cpu_gguf_rope(model, args, kwargs, where):
         )
 
 
+@contextlib.contextmanager
+def _text_only_config_for_converter(model):
+    """The CPU export's converter runs read a text-only class (GLM-5.3-Flash, Muse Glimmer) as its published one."""
+    if getattr(getattr(model, "config", None), "model_type", None) not in (
+        "glm5_next_text",
+        "muse_glimmer_text",
+    ):
+        yield
+        return
+    from unsloth_zoo import llama_cpp
+
+    swapped, convert = _import_without_triton("save")._gguf_converter_text_only_config, None
+
+    @functools.wraps(llama_cpp.convert_to_gguf)
+    def with_swapped_config(model_name, input_folder, *args, **kwargs):
+        with swapped(input_folder):
+            return convert(model_name, input_folder, *args, **kwargs)
+
+    convert, llama_cpp.convert_to_gguf = llama_cpp.convert_to_gguf, with_swapped_config
+    try:
+        yield
+    finally:
+        llama_cpp.convert_to_gguf = convert
+
+
 def _attach_cpu_lora_gguf(model):
     merged_export = getattr(model, "save_pretrained_gguf", None)
     if merged_export is None or getattr(merged_export, "_unsloth_cpu_lora_gguf", False):
@@ -387,7 +444,10 @@ def _attach_cpu_lora_gguf(model):
             "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
         ).refuse_merged_deepseek_v41_gguf(self)
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
-        with _gguf_packed_module().gguf_source_tokenizer_for_export(self):
+        with (
+            _gguf_packed_module().gguf_source_tokenizer_for_export(self),
+            _text_only_config_for_converter(self),
+        ):
             return export(
                 save_directory, tokenizer, quantization_method = quantization_method, **kwargs
             )
@@ -632,9 +692,11 @@ def _cpu_model_config(name, adapter_base, where):
         return {}  # the load itself reports it
 
 
-def _register_cpu_glm5_next(config):
+def _register_cpu_text_only_class(config):
     if config.get("model_type") == "glm5_next_text":
         _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
+    elif config.get("model_type") == "muse_glimmer_text":
+        _import_without_triton("models.muse_glimmer").muse_glimmer_causal_lm()
 
 
 @contextlib.contextmanager
@@ -670,6 +732,14 @@ def _cpu_from_pretrained(
     from ._gguf_load import require_gguf_package
 
     require_gguf_package(kwargs.get("gguf_file"))
+    requested_name = kwargs.get("model_name", args[0] if args else None)
+    if requested_name is not None and not kwargs.get("gguf_file"):
+        from .models.nemochonk import resolve_nemochonk
+
+        hub_names = ("token", "revision", "cache_dir", "local_files_only")
+        resolved_name = resolve_nemochonk(requested_name, *map(kwargs.get, hub_names))
+        if resolved_name != requested_name:
+            args, kwargs = args[1:], {**kwargs, "model_name": resolved_name, "revision": None}
     packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
     where = {
         k: kwargs.get(k)
@@ -716,7 +786,7 @@ def _cpu_from_pretrained(
         config = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
-        _register_cpu_glm5_next(config)
+        _register_cpu_text_only_class(config)
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(

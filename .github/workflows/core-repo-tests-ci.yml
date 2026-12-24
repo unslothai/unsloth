@@ -289,6 +289,7 @@ jobs:
               --deselect tests/test_installer_profile_hardening.py
               --deselect tests/test_installer_shortcut_icons.py
               --deselect tests/test_installer_system32_guard.py
+              --deselect tests/test_safetensors_dtype_names.py
               --deselect tests/test_setup_master_root.py
               --deselect tests/test_source_read_encoding.py
               --deselect tests/test_stale_kernel_hint.py

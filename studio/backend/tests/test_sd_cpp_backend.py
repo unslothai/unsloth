@@ -1082,6 +1082,16 @@ def test_generate_progress_tracks_parsed_steps():
     assert b.generate_progress()["step"] == 4
 
 
+def test_a_log_line_with_the_same_total_is_not_a_step():
+    b = _loaded_backend()
+    b._gen = bk._SdGen(total_steps = 4)
+    b._on_log("[V] conditioning cache stored (1/4) --- conditioning_cache.h:134")
+    b._on_log("[I] generating image: 2/4 - seed 7 --- image.cpp:1029")
+    assert b.generate_progress()["step"] == 0 and b._gen.first_step_at == 0.0
+    b._on_log("  |======>        | 1/4 -  64.64s/it - ETA 03:13")
+    assert b.generate_progress()["step"] == 1
+
+
 def test_generate_publishes_progress_before_lora_resolution(monkeypatch):
     # LoRA resolution runs during pre-generate setup while _generate_lock is held, so a progress probe then must read ACTIVE.
     from core.inference import diffusion_lora
