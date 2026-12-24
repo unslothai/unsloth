@@ -603,6 +603,9 @@ OWN_TURN_STOP_POLL_MS = 500
 OWN_TURN_START_POLL_MS = 200
 OWN_TURN_POLL_MS = OWN_TURN_START_POLL_MS + OWN_TURN_STOP_POLL_MS
 
+# A new turn shows as running within about this; with less left than that, sending it cannot be measured.
+OWN_TURN_START_MIN_MS = 100
+
 # Total reserved out of the drain wait. The drain loop tests its deadline at the top, so
 # `stop_generation` also re-checks the clock before committing to a turn.
 OWN_TURN_RESERVE_MS = OWN_TURN_FIXED_MS + OWN_TURN_POLL_MS
@@ -782,6 +785,16 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
     messages_before = _ev(ctx, "() => window.__sb.dom.threadTotal()")
     ctx.page.fill('textarea[aria-label="Message input"]', OWN_TURN_TEXT)
     ctx.page.wait_for_timeout(80)
+    # Last look at the clock: a slow machine can open this slot late, and after Enter there is no way back.
+    needed_ms = OWN_TURN_START_MIN_MS + OWN_TURN_FIXED_AFTER_SEND_MS + OWN_TURN_STOP_POLL_MS
+    left_ms = remaining_ms()
+    if left_ms < needed_ms:
+        ctx.page.fill('textarea[aria-label="Message input"]', "")
+        return not_run(
+            f"this machine reached the send with {max(0.0, left_ms):.0f}ms of the slot left, and "
+            f"starting, stopping and removing a turn takes at least {needed_ms}ms, so nothing was sent",
+            slot_missed = True,
+        )
     ctx.page.keyboard.press("Enter")
     own_generation = True
     sent_at = time.monotonic()
