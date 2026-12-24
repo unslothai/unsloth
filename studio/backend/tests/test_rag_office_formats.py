@@ -1809,6 +1809,64 @@ def test_utf16_strict_workbook_is_searchable_after_upload(rag_home, stub_embeddi
         conn.close()
 
 
+def test_odt_drops_only_the_sections_and_paragraphs_that_are_hidden(tmp_path):
+    # As LibreOffice saves them: is-hidden is written only while the condition hides the content.
+    condition = 'text:condition="ooow:draft==1"'
+    path = _odf(
+        tmp_path / "policy.odt",
+        '<office:text><text:section text:display="none"><text:p>Old limit</text:p></text:section>'
+        f'<text:section text:display="condition" {condition} text:is-hidden="true">'
+        "<text:p>Draft limit</text:p></text:section>"
+        f'<text:section text:display="condition" {condition}><text:p>Limit: $120</text:p></text:section>'
+        f'<text:p><text:hidden-paragraph {condition} text:is-hidden="true"/>Internal</text:p>'
+        f"<text:p><text:hidden-paragraph {condition}/>Travel</text:p>"
+        f'<text:p><text:hidden-paragraph {condition} text:is-hidden="true"/>'
+        f"<text:hidden-paragraph {condition}/>Meals</text:p></office:text>",
+    )
+    assert _text(path) == "Limit: $120\nTravel\nMeals"
+
+
+def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
+    def row(attributes, *cells):
+        cells = "".join(
+            f'<table:table-cell office:value-type="string"><text:p>{cell}</text:p></table:table-cell>'
+            for cell in cells
+        )
+        return f"<table:table-row {attributes}>{cells}</table:table-row>"
+
+    path = _odf(
+        tmp_path / "sales.ods",
+        '<office:spreadsheet><table:table table:name="Sales">'
+        '<table:table-column/><table:table-column/><table:table-column table:visibility="collapse"/>'
+        + row("", "Region", "Q3", "Margin")
+        + row("", "North", "100", "0.2")
+        + row('table:visibility="filter"', "West", "300", "0.3")
+        + row('table:visibility="collapse"', "East", "50", "0.1")
+        + '<table:table-row-group table:display="false">'
+        + row("", "South", "75", "0.4")
+        + "</table:table-row-group></table:table>"
+        + '<table:table table:name="Old" table:display="false">'
+        + row("", "Archived")
+        + "</table:table></office:spreadsheet>",
+    )
+    assert _text(path) == (
+        "Sheet: Sales\nRegion | Q3 | Margin\nNorth | 100 | 0.2\nWest | 300 | 0.3\n"
+        "East | 50 | 0.1\nSouth | 75 | 0.4\nSheet: Old\nArchived"
+    )
+
+
+def test_ods_cell_skips_inline_image_data_but_keeps_its_caption(tmp_path):
+    path = _odf(
+        tmp_path / "status.ods",
+        '<office:spreadsheet><table:table table:name="Sales"><table:table-row><table:table-cell>'
+        '<text:p>Status: <draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data><text:p>Approved</text:p>"
+        "</draw:image></draw:frame> until March.</text:p>"
+        "</table:table-cell></table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: Sales\nStatus: Approved until March."
+
+
 def test_odt_skips_tracked_deletions_and_reads_nested_tables_once(tmp_path):
     path = _odf(
         tmp_path / "changes.odt",
@@ -1925,6 +1983,67 @@ def test_rtf_decodes_bytes_with_the_font_charset(tmp_path):
     assert _text(path) == "Hello Привет back α é"
 
 
+def test_rtf_ansi_font_is_cp1252_under_another_document_code_page(tmp_path):
+    """As TextEdit saves on a Chinese system."""
+    path = tmp_path / "textedit.rtf"
+    path.write_bytes(
+        b"{\\rtf1\\ansi\\ansicpg936\\cocoartf2870\n{\\fonttbl\\f0\\fswiss\\fcharset0 Helvetica;}\n"
+        b"{\\colortbl;\\red255\\green255\\blue255;}\n{\\*\\expandedcolortbl;;}\n"
+        b"\\f0\\fs24 \\cf0 H\\'e9llo \\'93world\\'94\\\n\\\n"
+        b"Tab\there \\uc0\\u26085 \\u26412 \\\n}"
+    )
+    assert _text(path) == "Héllo “world”\n\nTab\there 日本"
+
+
+def test_rtf_reads_word_fields_tables_and_double_byte_fonts(tmp_path):
+    path = tmp_path / "word.rtf"
+    path.write_bytes(
+        rb"{\rtf1\ansi\ansicpg1252\deff0\uc1{\fonttbl{\f0\fnil\fcharset134 SimSun;}"
+        rb"{\f1\fcharset0 Arial;}{\f2\fcharset128 MS Mincho;}{\f3\fcharset204 Arial;}}"
+        rb"{\header Page header\par}{\info{\title Secret title}}"
+        rb"\pard \'c4\'e3\'ba\'c3 \f1 caf\'e9\emdash\u8364?\u-10179?\u-8704?\{x\}\par"
+        rb'{\field{\*\fldinst{HYPERLINK "https://x.test"}}{\fldrslt link}}\par{\pict\bin4 }{\}}'
+        rb"\trowd\cellx100\cellx200\pard\intbl first\par second\par\cell b\cell\row"
+        # The second byte of the last character is an escaped backslash.
+        rb"\pard after\par more \f2\'83e\'83X\'83g\'83\\ \f3\'cf\plain\'c4\'e3\par}"
+    )
+    assert _text(path) == (
+        "你好 café\u2014€\U0001f600{x}\nlink\nfirst second | b\nafter\nmore テストソ П你"
+    )
+
+
+def test_rtf_lists_footnotes_after_the_text(tmp_path):
+    path = tmp_path / "brief.rtf"
+    path.write_bytes(
+        rb"{\rtf1\ansi\deff0{\fonttbl{\f0 Times;}}\pard The court held the clause void."
+        rb"{\cs15\super\chftn}{\footnote\pard\plain{\cs15\super\chftn} See Smith v. Jones, 512 U.S. 1 (1994).}\par"
+        rb" Second paragraph.{\super\chftn{\footnote{\super\chftn} Another note.}}\par"
+        # Starred, as LibreOffice and Pandoc write it.
+        rb" Third.{\super\chftn}{\*\footnote\chftn\~\plain\pard Starred note.}{\header{\footnote Header note.}}\par"
+        rb" Empty.{\super\chftn}{\footnote{\super\chftn}}\par}"
+    )
+    assert _text(path) == (
+        "The court held the clause void.[1]\nSecond paragraph.[2]\nThird.[3]\nEmpty.\n\n"
+        "Footnotes\n[1] See Smith v. Jones, 512 U.S. 1 (1994).\n[2] Another note.\n[3] Starred note."
+    )
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (rb"2024\u8211\endash 2026", "2024\u20132026"),
+        (rb"\u8364{\b 5000}", "\u20ac5000"),
+        (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
+        (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
+    ],
+    ids = ["control-word-fallback", "fallback-ends-at-group", "index-entries", "nested-cells"],
+)
+def test_rtf_control_words_leave_the_text_intact(tmp_path, body, expected):
+    path = tmp_path / "words.rtf"
+    path.write_bytes(rb"{\rtf1\ansi\uc1 " + body + b"}")
+    assert _text(path) == expected
+
+
 def test_rtf_prefers_the_unicode_branch_of_upr(tmp_path):
     path = tmp_path / "upr.rtf"
     path.write_bytes(rb"{\rtf1\ansi \upr{?}{\*\ud{\u1040?}} end}")
@@ -1951,6 +2070,13 @@ def test_rtf_cleans_up_a_long_run_in_linear_time(tmp_path, run, kept):
     text = _text(path)
     assert time.perf_counter() - started < 10
     assert text == f"a{kept}b\nc\nd"
+
+
+def test_text_named_rtf_is_refused(tmp_path):
+    path = tmp_path / "plain.rtf"
+    path.write_bytes(b"plain text")
+    with pytest.raises(ValueError, match = "not RTF"):
+        parsers.parse(str(path))
 
 
 def test_rtf_negative_binary_length_is_ignored(tmp_path):

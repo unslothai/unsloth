@@ -12,21 +12,15 @@ import {
 } from "./text-attachment-accept";
 import { readableText } from "./readable-text";
 
+import { SUPERSCRIPT_BASE_CHARS, isNoteReference, raiseSuperscript } from "./superscript";
 import {
   MAX_OPEN_DOCUMENT_ARCHIVE_BYTES,
   MAX_OPEN_DOCUMENT_XML_BYTES,
-  readOpenDocumentAttachmentContent,
-} from "./open-document";
-import { SUPERSCRIPT_BASE_CHARS, isNoteReference, raiseSuperscript } from "./superscript";
-import {
-  OPEN_DOCUMENT_SPREADSHEET_MIME,
-  OPEN_DOCUMENT_TEXT_MIME,
-  RTF_MIMES,
+  isOpenDocumentAttachmentName,
   isRtfAttachmentName,
   isServerDocumentAttachmentName,
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
-import { readRtfAttachmentContent } from "./rtf";
 import { pdfDataOptions } from "../../lib/pdf-data";
 
 export type AttachmentTextLabel =
@@ -55,7 +49,6 @@ const PDF_ATTACHMENT_RE = /\.pdf$/i;
 const OFFICE_TEMPLATE_NAME_RE = /\.(?:dot|pot)$/i;
 const DOCX_ATTACHMENT_RE = /\.docx$/i;
 const HTML_ATTACHMENT_RE = /\.x?html?$/i;
-const OPEN_DOCUMENT_ATTACHMENT_RE = /\.(ods|odt)$/i;
 const LABELLED_ATTACHMENT_TEXT_RE = /^\[(PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]\n/;
 const ATTACHMENT_TAG_OPEN_RE = /^<(attachment|pasted_text) name=[^\n]*>\n/;
 // Both wrappers start on the first line, so only a prefix is matched against.
@@ -465,27 +458,6 @@ export function isHtmlAttachment(
   contentType: string | undefined,
 ): boolean {
   return contentType === "text/html" || HTML_ATTACHMENT_RE.test(name ?? "");
-}
-
-export function isOpenDocumentAttachment(
-  name: string | undefined,
-  contentType: string | undefined,
-): boolean {
-  return (
-    contentType === OPEN_DOCUMENT_SPREADSHEET_MIME ||
-    contentType === OPEN_DOCUMENT_TEXT_MIME ||
-    OPEN_DOCUMENT_ATTACHMENT_RE.test(name ?? "")
-  );
-}
-
-export function isRtfAttachment(
-  name: string | undefined,
-  contentType: string | undefined,
-): boolean {
-  return (
-    RTF_MIMES.includes(contentType?.toLowerCase() ?? "") ||
-    isRtfAttachmentName(name ?? "")
-  );
 }
 
 // CompositeAttachmentAdapter takes the first matching accept, and text comes before documents.
@@ -2922,10 +2894,11 @@ export async function readAttachmentText(
   name: string,
   contentType: string | undefined,
 ): Promise<AttachmentText> {
-  // Before text, which claims a .mht sent as message/rfc822; a large .odt/.ods reuses its server read.
+  // Before text, which claims a .mht sent as message/rfc822.
   if (
     isServerDocumentAttachmentName(name) ||
-    (file.size > MAX_OPEN_DOCUMENT_ARCHIVE_BYTES && isOpenDocumentAttachment(name, contentType)) ||
+    isOpenDocumentAttachmentName(name) ||
+    isRtfAttachmentName(name) ||
     (OFFICE_TEMPLATE_NAME_RE.test(name) && (await isBinaryOfficeTemplate(file)))
   ) {
     const { extractServerDocumentText } = await import("./server-document");
@@ -2948,21 +2921,9 @@ export async function readAttachmentText(
       truncated: false,
     };
   }
-  // raw markup, not the extraction; kept before opendocument to match the adapters
+  // raw markup, not the extraction
   if (isHtmlAttachment(name, contentType)) {
     return { label: null, ...(await readBoundedHtml(file)) };
-  }
-  if (isOpenDocumentAttachment(name, contentType)) {
-    const { label, text } = await readOpenDocumentAttachmentContent(
-      file,
-      name,
-      contentType ?? "",
-    );
-    return { label, text, truncated: false };
-  }
-  if (isRtfAttachment(name, contentType)) {
-    const { label, text } = await readRtfAttachmentContent(file, name);
-    return { label, text, truncated: false };
   }
   if (isToolOnlyAttachmentName(name)) {
     return {
