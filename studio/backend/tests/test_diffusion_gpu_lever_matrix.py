@@ -45,7 +45,11 @@ from typing import Any, Callable, Optional
 
 import pytest
 
-from ._sparse_file import extend_sparse
+# The child process below puts this directory on sys.path and imports this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
 
 _TESTS = Path(__file__).resolve().parent
 _BACKEND = _TESTS.parent
