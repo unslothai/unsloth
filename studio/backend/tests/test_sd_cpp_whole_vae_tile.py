@@ -198,7 +198,6 @@ def shared_norm(pixel_tiles, monkeypatch):
 @pytest.mark.parametrize(
     "family, tile, size, want",
     [
-        # Strips over the whole width or height, as few as the room allows.
         ("flux.3-klein", 512, (1024, 1024), (1024, 256, 0.25)),
         ("z-image", 512, (1280, 720), (320, 720, 0.25)),
         ("z-image", 512, (720, 1280), (720, 320, 0.25)),
@@ -221,7 +220,6 @@ def shared_norm(pixel_tiles, monkeypatch):
     ],
 )
 def test_tiles_with_shared_statistics_are_strips(shared_norm, family, tile, size, want):
-    """These builds decode in two passes: the tile of the older ones would take about 45% longer."""
     flags = (*FLAGS, str(tile))
     got = args_mod.vae_tile_for_picture(flags, family, "shared", *size)
     assert got == want

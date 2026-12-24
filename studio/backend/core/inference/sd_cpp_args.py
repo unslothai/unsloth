@@ -1348,14 +1348,12 @@ def _vae_tile_pixels_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     return text is not None and VAE_TILE_PIXELS_HELP in " ".join(text.split())
 
 
-# Builds that normalize all tiles of a FLUX VAE with the statistics of the whole picture (fork #165) say so in the help of
-# --vae-tile-overlap. The first pass makes tiles of the old size about 45% slower, so there each picture gets the tile
-# that costs the least: strips as wide (or as high) as the picture, as few as the room allows, with little overlap.
+# Fork #165: tiles share the picture's normalization, at the price of a first pass. Few full-width strips win it back.
 VAE_SHARED_NORM_HELP = "tiles are normalized alike"
 VAE_SMALL_TILE = 256
 VAE_STRIP_OVERLAP = 64
 VaeTile = tuple[int, int, Optional[float]]
-# FLUX.1 and FLUX.2 VAEs; ``moss-image`` has one with a smaller decoder, whose whole decode was not measured.
+# ``moss-image``: a FLUX VAE whose whole decode was not measured.
 SHARED_NORM_VAE_FAMILIES = GROUP_NORM_VAE_FAMILIES | {"moss-image"}
 
 
@@ -1376,8 +1374,7 @@ def sd_cpp_vae_tiles_share_norm(binary: Optional[str]) -> bool:
 
 
 def shared_norm_vae_tile(width: int, height: int, tile: int) -> Optional[VaeTile]:
-    """(w, h, overlap) of the tile for a build with ``VAE_SHARED_NORM_HELP``, never more pixels than ``tile`` squared.
-    Squares of a quarter of the long side where strips would be too thin. None = keep ``tile``."""
+    """Strips of at most ``tile`` squared pixels, or squares where those would be too thin. None = keep ``tile``."""
     best: Optional[tuple[float, VaeTile]] = None
     for cut, span, wide in ((height, width, True), (width, height, False)):
         most = tile * tile // span // 16 * 16
