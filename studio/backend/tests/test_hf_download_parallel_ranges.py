@@ -41,6 +41,12 @@ def _range_of(header, size):
     return int(first), min(int(last) if last else size - 1, size - 1)
 
 
+class _HTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # The default of 5 drops a connection when all of a download's arrive at once; it is retried a second later.
+    request_queue_size = 64
+
+
 class _Server:
     def __init__(
         self,
@@ -129,8 +135,7 @@ class _Server:
             def do_GET(self):
                 self._reply(False)
 
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.httpd.daemon_threads = True
+        self.httpd = _HTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/file.gguf"
         threading.Thread(target = self.httpd.serve_forever, daemon = True).start()
 
