@@ -367,10 +367,13 @@ def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
     lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
     if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
         return "", ""
-    first, last = _shape(lines[0]), _shape(lines[-1])
-    like_last = (line for line in reversed(lines) if _same_kind(_shape(line), last))
-    alike = len([*islice(like_last, _ALIKE_RUN)]) == _ALIKE_RUN and not any(
-        _same_kind(_shape(line), first) for line in lines[1:]
+    # One line can be a whole result, so each is read once, and only when enough of them could be alike.
+    shape = lru_cache(None)(_shape)
+    like_last = (line for line in reversed(lines) if _same_kind(shape(line), shape(lines[-1])))
+    alike = (
+        len(lines) >= _ALIKE_RUN
+        and len([*islice(like_last, _ALIKE_RUN)]) == _ALIKE_RUN
+        and not any(_same_kind(shape(line), shape(lines[0])) for line in lines[1:])
     )
     return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
 
