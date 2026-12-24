@@ -64,7 +64,6 @@ _SIGNED_OUT = ("not logged in", "/login", "oauth token has expired", "invalid ap
 # Windows are kept apart from the listing: every reply replaces the listing.
 _catalog: dict[str, Any] = {"version": None, "models": {}, "windows": {}}
 _cli_versions: dict[tuple[str, float], Optional[str]] = {}
-# Lookups that found nothing: model (None: no listing at all) -> (expiry, _miss_state).
 _misses: dict[Optional[str], tuple[float, tuple]] = {}
 _probing: dict[tuple[asyncio.AbstractEventLoop, Optional[str]], asyncio.Future] = {}
 
@@ -267,7 +266,6 @@ async def _probe(
 
 
 def _miss_state(cli: str) -> tuple:
-    """What a miss depends on: a CLI update or a first sign-in makes it stale."""
     return _cli_key(cli), _catalog["version"], bool(_catalog["models"])
 
 
@@ -297,7 +295,6 @@ async def _look_up_once(
     cli: str,
     model: Optional[str] = None,
 ) -> None:
-    """Each probe starts a CLI: concurrent callers share one, and a miss is not retried at once."""
     key = (asyncio.get_running_loop(), model)
     task = _probing.get(key)
     if task is None:

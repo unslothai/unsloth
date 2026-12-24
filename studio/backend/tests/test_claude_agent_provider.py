@@ -1737,7 +1737,6 @@ def _window(model):
 
 
 def _info_as_launched(options):
-    # Claude Code adds the model it was launched with to its listing.
     model = getattr(options, "model", None)
     known = {None, *(m.get(key) for m in MODELS for key in ("value", "resolvedModel"))}
     return {**INFO, "models": MODELS + [{"value": model}] * (model not in known)}
@@ -1774,7 +1773,6 @@ def test_tool_turns_look_the_window_up_once(monkeypatch, tmp_path, executed, mod
     for _ in range(2):
         lines = _loop(ClaudeAgentTransport(model = model), served_window = served_window)
         assert "Done." in _content(lines)
-        # Another chat's reply, or a status check, lists the models without this one.
         claude_agent.remember_models(INFO)
 
     assert len(executed) == 10
@@ -1797,7 +1795,6 @@ def test_a_cli_that_does_not_start_is_not_started_for_every_lookup(monkeypatch, 
 
     assert set(asyncio.run(run())) == {claude_agent.FALLBACK_CONTEXT_WINDOW}
     assert len(sdk.clients) == 1
-    # Only the lookup is remembered: a reply still asks the CLI itself.
     assert "boom" in _error(_stream([U1], reasoning_effort = "high"))["message"]
     assert len(sdk.clients) == 2
 
@@ -1818,7 +1815,6 @@ def test_a_missed_window_is_looked_up_again_after_a_change(monkeypatch, tmp_path
         os.utime(tmp_path / "bin" / _CLI, (1, 1))
     elif change == "sign in":
         info["account"] = INFO["account"]
-        # What a reply does once its own connection is signed in.
         claude_agent.remember_models(info)
     elif change == "status":
         windows.clear()
@@ -1849,7 +1845,6 @@ def test_concurrent_lookups_share_one_probe(monkeypatch, tmp_path):
         calls = [asyncio.ensure_future(_window("opus")) for _ in range(4)]
         await asyncio.sleep(0)
         await asyncio.sleep(0)
-        # The first caller started it; its cancel must not end it for the others.
         calls[0].cancel()
         await asyncio.sleep(0)
         gate.set()
