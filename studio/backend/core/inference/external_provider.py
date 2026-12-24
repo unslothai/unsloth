@@ -19,7 +19,7 @@ import time
 import uuid
 import weakref
 import wave
-from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Union
+from typing import Any, AsyncGenerator, Callable, Literal, NamedTuple, Optional, Sequence, Union
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
@@ -43,6 +43,7 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.provider_model_capabilities import provider_model_capabilities
 from core.inference.providers import is_server_builtin_call
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from utils.first_token_timeout import (
@@ -134,6 +135,7 @@ _served_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = 
 _listed_windows: dict[tuple[str, str, str, str], tuple[float, Optional[int]]] = {}
 _progress_servers: dict[tuple[str, str, str, str], tuple[float, bool]] = {}
 _served_owners: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
+_published_efforts: dict[tuple[str, str, str, str], tuple[float, list[str]]] = {}
 _PROMPT_PROGRESS_OWNERS = frozenset({"llamacpp", "strata"})
 _served_templates: dict[tuple[str, str, str, str], tuple[float, Optional[str]]] = {}
 _served_engines: dict[
@@ -1875,7 +1877,10 @@ def _build_kimi_tool_end(
 
 
 def custom_reasoning_fields(
-    config: Optional[dict], enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    config: Optional[dict],
+    enable_thinking: Optional[bool],
+    reasoning_effort: Optional[str],
+    published_efforts: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Emit exactly one explicitly configured dialect. Disabled/corrupt config emits nothing."""
     if not config or not config["enabled"]:
@@ -1885,7 +1890,7 @@ def custom_reasoning_fields(
     if (
         not off
         and reasoning_effort is not None
-        and reasoning_effort not in {"low", "medium", "high"}
+        and reasoning_effort not in {"low", "medium", "high", *published_efforts}
     ):
         return {}
     effort = "none" if off else (reasoning_effort or "medium")
@@ -2594,7 +2599,12 @@ class ExternalProviderClient:
             _apply_fastflowlm_reasoning_controls(body, enable_thinking, reasoning_effort)
         elif self.provider_type == "custom":
             body.update(
-                custom_reasoning_fields(self.reasoning_config, enable_thinking, reasoning_effort)
+                custom_reasoning_fields(
+                    self.reasoning_config,
+                    enable_thinking,
+                    reasoning_effort,
+                    await self._published_wider_efforts(model, enable_thinking, reasoning_effort),
+                )
             )
 
         # OpenRouter's `reasoning` gates thinking; `*_MANDATORY_REASONING_MODELS` routes 400 on explicit off.
@@ -8484,6 +8494,36 @@ class ExternalProviderClient:
             await self.served_context_window(model)
             cached = _served_owners.get(key)
         return cached[1] if cached is not None and cached[0] > time.monotonic() else None
+
+    async def _published_wider_efforts(
+        self, model: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
+    ) -> list[str]:
+        config = self.reasoning_config
+        if (
+            not config
+            or not config["enabled"]
+            or config["style"] not in ("reasoning_effort", "reasoning")
+            or enable_thinking is False
+            or reasoning_effort not in ("minimal", "xhigh", "max")
+        ):
+            return []
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model)
+        cached = _published_efforts.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        try:
+            _, entries = await self._models_payload(_SERVED_WINDOW_TIMEOUT_S)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("No published levels from %s: %s", self.provider_type, type(exc).__name__)
+            return []
+        entry = [e for e in entries if e.get("id") == model][:1]
+        listed = provider_model_capabilities("custom", entry)
+        efforts = listed[0]["reasoning"]["supported_efforts"] if listed else []
+        for stale in [k for k, (expiry, _) in _published_efforts.items() if expiry <= now]:
+            del _published_efforts[stale]
+        _published_efforts[key] = (now + _SERVED_WINDOW_TTL_S, efforts)
+        return efforts
 
     @property
     def supports_mcp_match_exchange(self) -> bool:

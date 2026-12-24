@@ -1631,6 +1631,11 @@ export const fa = {
       failedToDeleteRun: "حذف اجرا ناموفق بود",
       failedToRenameChat: "تغییر نام گفتگو ناموفق بود",
       failedToRenameRun: "تغییر نام اجرا ناموفق بود",
+      filesKept: "کپی نشد: {names}",
+      filesKeptDescription: "در پوشهٔ قبلی گفتگو می‌مانند و مدل دیگر نمی‌تواند آن‌ها را آنجا باز کند.",
+      filesKeptOwnFolder: "این پروژه در پوشهٔ خود شما کار می‌کند، برای همین چیزی به آن اضافه نشد. فایل‌ها در پوشهٔ قبلی گفتگو می‌مانند و مدل دیگر نمی‌تواند آن‌ها را آنجا باز کند.",
+      filesRenamed: "با نام تازه کپی شد: {names}",
+      filesRenamedDescription: "فایل دیگری از پیش نام قبلی را داشت.",
     },
   },
   settings: {
@@ -5178,6 +5183,11 @@ export const fa = {
         dockerUpdateCommand: "دستور به‌روزرسانی Docker",
         dockerPullThenRecreate: "برای رفتن به جدیدترین ایمیج، آن را دریافت کنید، سپس کانتینر را حذف کنید و با همان دستور docker run و همان volumeها دوباره اجرا کنید. volumeها داده‌های Unsloth را نگه می‌دارند:",
         dockerPullCommand: "دستور docker pull",
+        dockerDataNotKept: "داده‌های Unsloth روی یک volume نام‌دار یا پوشه‌ای از میزبان نیست، بنابراین با حذف این کانتینر حساب، گفتگوها، پروژه‌ها و مدل‌های آموزش‌دیدهٔ شما از بین می‌روند.",
+        dockerCopyData: "برای نگه داشتن آن‌ها، پیش از رفتن به جدیدترین ایمیج آن‌ها را در یک volume جدید کپی کنید. این دستور ابتدا Unsloth را متوقف می‌کند. فایل‌هایی که در پوشه‌های دیگر کانتینر ذخیره شده‌اند کپی نمی‌شوند. در Windows آن را در خط فرمان (cmd) اجرا کنید، چون PowerShell ممکن است نسخهٔ کپی‌شده را خراب کند:",
+        dockerCopyDataCommand: "دستور کپی Docker",
+        dockerPullThenAddVolume: "سپس جدیدترین ایمیج را دریافت کنید، کانتینر را حذف کنید و با همان دستور docker run، همراه با گزینهٔ volume زیر، دوباره اجرا کنید:",
+        dockerVolumeOption: "گزینهٔ volume برای docker run",
         desktopReady: "به‌روزرسانی‌های برنامهٔ دسکتاپ",
         desktopReadyDescription:
           "بررسی کنید که آیا نسخهٔ جدیدتری از برنامهٔ دسکتاپ در دسترس است.",

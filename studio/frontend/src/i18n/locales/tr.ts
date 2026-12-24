@@ -1635,6 +1635,11 @@ export const tr = {
       failedToDeleteRun: "Çalıştırma silinemedi",
       failedToRenameChat: "Sohbet yeniden adlandırılamadı",
       failedToRenameRun: "Çalıştırma yeniden adlandırılamadı",
+      filesKept: "Kopyalanmadı: {names}",
+      filesKeptDescription: "Sohbetin önceki klasöründe kalıyorlar ve model artık onları orada açamıyor.",
+      filesKeptOwnFolder: "Bu proje kendi klasörünüzde çalışıyor, bu yüzden oraya hiçbir şey eklenmedi. Dosyalar sohbetin önceki klasöründe kalıyor ve model artık onları orada açamıyor.",
+      filesRenamed: "Yeni adla kopyalandı: {names}",
+      filesRenamedDescription: "Eski ad zaten başka bir dosyadaydı.",
     },
   },
   settings: {
@@ -5191,6 +5196,11 @@ export const tr = {
         dockerUpdateCommand: "Docker güncelleme komutu",
         dockerPullThenRecreate: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aynı docker run komutu ve aynı birimlerle yeniden başlatın. Birimler Unsloth'un verilerini korur:",
         dockerPullCommand: "docker pull komutu",
+        dockerDataNotKept: "Unsloth'un verileri adlandırılmış bir birimde veya ana makinedeki bir klasörde değil; bu nedenle bu kapsayıcı silindiğinde hesabınız, sohbetleriniz, projeleriniz ve eğitilen modelleriniz kaybolur.",
+        dockerCopyData: "Bunları korumak için en yeni imaja geçmeden önce yeni bir birime kopyalayın. Komut önce Unsloth'u durdurur. Kapsayıcının başka klasörlerine kaydedilen dosyalar kopyalanmaz. Windows'ta komutu Komut İstemi'nde (cmd) çalıştırın, çünkü PowerShell kopyayı bozabilir:",
+        dockerCopyDataCommand: "Docker kopyalama komutu",
+        dockerPullThenAddVolume: "Ardından en yeni imajı çekin, kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutuyla yeniden başlatın:",
+        dockerVolumeOption: "docker run birim seçeneği",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:
           "Daha yeni bir masaüstü uygulaması sürümü olup olmadığını denetleyin.",

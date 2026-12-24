@@ -4296,7 +4296,6 @@ class InferenceOrchestrator:
                 "managed",
                 "kwargs",
                 "diffusion_frames",
-                "perf_callback",
                 "n_probs",
             ):
                 kwargs.pop(key, None)
