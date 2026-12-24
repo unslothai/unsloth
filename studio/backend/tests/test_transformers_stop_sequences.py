@@ -616,7 +616,6 @@ def test_a_stop_quoted_in_a_native_reasoning_channel_does_not_end_the_reply(kind
 @pytest.mark.parametrize("vision", [False, True])
 @pytest.mark.parametrize("start", [" in rows", "\n    in rows"])
 def test_a_continued_reply_keeps_the_space_or_line_break_it_goes_on_with(vision, start):
-    """ "for cell" goes on with " in rows". Stripped, the file the model writes reads "for cellin"."""
     messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "for cell"}]
     whole = {}
     for continued in (False, True):
@@ -639,5 +638,4 @@ def test_a_continued_reply_keeps_the_space_or_line_break_it_goes_on_with(vision,
             else backend.generate_stream("PROMPT for cell", max_new_tokens = 8, continued = continued)
         )
         whole[continued] = list(reply)[-1]
-    # A reply of its own is trimmed as before; the end of either is, as the model writes it again.
     assert whole == {False: "in rows:", True: f"{start}:"}
