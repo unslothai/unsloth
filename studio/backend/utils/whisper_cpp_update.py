@@ -561,14 +561,16 @@ def _heal(model: Optional[str]) -> None:
         phase = _first_install_plan({"phase": None}, force_refresh = False)["phase"]
         if phase is None:
             return
-        if _transformers_download_active() or (model is None and _only_transformers_has_a_model()):
+        if _transformers_download_active() or (model is None and _transformers_only_models()):
             # The next dictation names the model to fetch; do not make it wait out the retry time.
             _heal_not_before = 0.0
             return
         if not (_resolve_prebuilt_for_host(force_refresh = True) or {}).get("prebuilt_available"):
             logger.info("whisper heal: no whisper.cpp release fits the installed llama.cpp yet")
             return
-        if model is not None and not _fetch_whisper_cpp_model(model):
+        if model is not None and not all(
+            map(_fetch_whisper_cpp_model, _transformers_only_models(model))
+        ):
             return
         from utils import llama_cpp_update
 
@@ -578,9 +580,7 @@ def _heal(model: Optional[str]) -> None:
             return
         try:
             # Again: a model fetched for Transformers since the first look would read as not downloaded.
-            if _transformers_download_active() or (
-                _only_transformers_has_a_model() if model is None else _lacks_model(model)
-            ):
+            if _transformers_download_active() or _transformers_only_models():
                 _heal_not_before = 0.0
                 return
             result = run_first_install_phase(phase, lambda *args, **kwargs: None)
@@ -602,27 +602,19 @@ def _lacks_whisper_cpp_file(model_id: str) -> bool:
     )
 
 
-def _lacks_model(model: str) -> bool:
-    from core.inference.stt_ggml_sidecar import resolve_ggml_model_id
-    return _lacks_whisper_cpp_file(resolve_ggml_model_id(model))
-
-
 def _transformers_download_active() -> bool:
     from core.inference import stt_sidecar
     return bool(stt_sidecar.download_status().get("downloading"))
 
 
-def _only_transformers_has_a_model() -> bool:
+def _transformers_only_models(first: Optional[str] = None) -> list[str]:
     from core.inference.stt_ggml_sidecar import GGML_STT_MODELS
-    return any(_lacks_whisper_cpp_file(model_id) for model_id in GGML_STT_MODELS)
+    return sorted(filter(_lacks_whisper_cpp_file, GGML_STT_MODELS), key = lambda m: m != first)
 
 
-def _fetch_whisper_cpp_model(model: str) -> bool:
+def _fetch_whisper_cpp_model(model_id: str) -> bool:
     from core.inference import stt_ggml_sidecar
 
-    model_id = stt_ggml_sidecar.resolve_ggml_model_id(model)
-    if not _lacks_whisper_cpp_file(model_id):
-        return True
     logger.info("whisper heal: downloading the dictation model for whisper.cpp", model = model_id)
     stt_ggml_sidecar.start_model_download(model_id)
     while stt_ggml_sidecar.download_status().get("downloading"):

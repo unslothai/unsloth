@@ -99,6 +99,13 @@ def test_the_model_in_use_is_there_before_the_engine_takes_over(host):
     assert host.steps == ["resolve", "download small", "install"]
 
 
+def test_every_model_only_transformers_has_is_fetched_the_one_in_use_first(host):
+    host.transformers_files = {"small", "tiny", "base"}
+    host.ggml_files = {"base"}
+    host.run("small")
+    assert host.steps == ["resolve", "download small", "download tiny", "install"]
+
+
 def test_a_failed_model_download_keeps_transformers(host):
     host.transformers_files, host.download_works = {"small"}, False
     host.run("small")
