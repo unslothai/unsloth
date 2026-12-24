@@ -317,11 +317,17 @@ def test_only_weights_still_on_the_host_go_up():
 
 # ------------------------------------------------------------------------------------------ integrated NVIDIA GPU (RTX Spark)
 @pytest.fixture
+def loaders():
+    """Imported before the ``spark`` stubs: a module that copies a stubbed name at import would keep it."""
+    pytest.importorskip("diffusers")
+    from core.inference import diffusion_minimax_h3_image, video
+
+    return diffusion_minimax_h3_image, video
+
+
+@pytest.fixture
 def spark(mapped, monkeypatch):
     """An integrated NVIDIA GPU on Windows, with a ring that records what it is given."""
-    # imported before the stubs below: modules that copy a stubbed name at import would keep it
-    from core.inference import diffusion_minimax_h3_image, video  # noqa: F401
-
     given: list = []
 
     def fake(
@@ -402,9 +408,8 @@ def test_loaders_with_a_plain_to_change_only_on_an_rtx_spark(mapped, spark, monk
     assert len(spark) == 1
 
 
-def test_the_h3_video_pipeline_goes_up_through_the_ring_on_an_rtx_spark(mapped, spark):
-    from core.inference import video
-
+def test_the_h3_video_pipeline_goes_up_through_the_ring_on_an_rtx_spark(loaders, mapped, spark):
+    _h3, video = loaders
     module = _module(*mapped[1])
     seen: list = []
 
@@ -418,9 +423,10 @@ def test_the_h3_video_pipeline_goes_up_through_the_ring_on_an_rtx_spark(mapped, 
     assert seen == [("cuda", 1)]  # the copies were ready when the pipeline moved
 
 
-def test_the_h3_image_encoder_goes_up_through_the_ring_on_an_rtx_spark(mapped, spark, monkeypatch):
-    from core.inference import diffusion_minimax_h3_image as h3
-
+def test_the_h3_image_encoder_goes_up_through_the_ring_on_an_rtx_spark(
+    loaders, mapped, spark, monkeypatch
+):
+    h3, _video = loaders
     module = _module(*mapped[1])
     monkeypatch.setattr(h3, "_share_h3_image_mapped_weights", lambda *a, **k: None)
     module.to = lambda device: spark.append(device)
