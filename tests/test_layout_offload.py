@@ -107,19 +107,56 @@ def test_install_needs_checkpointing(launch, monkeypatch):
     assert not calls and layout_offload.install(Model()) is None  # nothing asked, nothing done
 
 
-def test_fsdp2_takes_the_count_as_its_own_cpu_offload():
+def test_fsdp2_leaves_frozen_layers_to_the_swap_or_takes_the_count_itself(monkeypatch):
+    from unsloth.models.fsdp2_native import FSDP2Config
+
+    def yes(ok):
+        return ok
+
+    model = Model()
+    assert layout_offload.fsdp2_config(model, FSDP2Config(), yes) == FSDP2Config()
+    fits = []
+    monkeypatch.setattr(layout_offload, "_can_swap_frozen", lambda *a: fits[-1])
+    for count in (3, "auto"):
+        fits.append(True)
+        layout_offload.note(model, (count, 2))
+        config = layout_offload.fsdp2_config(model, FSDP2Config(), yes)
+        assert config == FSDP2Config(shard_frozen = False)
+        assert layout_offload.asked(model) == (count, 2)  # install takes it after shard_model
+        # Another rank cannot, or this one cannot, or the frozen weights must be sharded: FSDP2 offloads instead.
+        for here, agree, given in (
+            (True, lambda ok: False, FSDP2Config()),
+            (False, yes, FSDP2Config()),
+            (True, yes, FSDP2Config(shard_frozen = True)),
+        ):
+            fits.append(here)
+            layout_offload.note(model, (count, 2))
+            config = layout_offload.fsdp2_config(model, given, agree)
+            assert config.cpu_offload is True and config.cpu_offload_units == count
+            assert layout_offload.asked(model) is None
+    layout_offload.note(model, (3, 2))  # UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS=5 wins
+    explicit = FSDP2Config(cpu_offload = True, cpu_offload_units = 5)
+    assert layout_offload.fsdp2_config(model, explicit, yes) == explicit
+
+
+def test_a_rank_swaps_only_whole_frozen_weights_it_holds(monkeypatch):
     from unsloth.models.fsdp2_native import FSDP2Config
 
     model = Model()
-    assert layout_offload.fsdp2_config(model, FSDP2Config()) == FSDP2Config()
-    for count in (3, "auto"):
-        layout_offload.note(model, (count, 2))
-        config = layout_offload.fsdp2_config(model, FSDP2Config())
-        assert config.cpu_offload is True and config.cpu_offload_units == count
-        assert layout_offload.asked(model) is None
-    layout_offload.note(model, (3, 2))  # UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS=5 wins
-    explicit = FSDP2Config(cpu_offload = True, cpu_offload_units = 5)
-    assert layout_offload.fsdp2_config(model, explicit) == explicit
+    model.requires_grad_(False)
+    ask = lambda count = 2: layout_offload._can_swap_frozen(model, count, FSDP2Config())  # noqa: E731
+    assert ask() is False  # on the CPU here
+
+    class Card(torch.nn.Parameter):
+        device = torch.device("cuda", 0)
+
+    for layer in model.model.layers:
+        layer.up.weight = Card(layer.up.weight.data, requires_grad = False)
+    one = max(sum(p.nbytes for p in layer.parameters()) for layer in model.model.layers)
+    monkeypatch.setattr(layout_offload.StageHost, "_budget", staticmethod(lambda: 2 * one))
+    assert ask() is True and ask("auto") is True and ask(3) is False  # RAM for two layers
+    model.requires_grad_(True)
+    assert ask() is False  # full finetuning: nothing is frozen
 
 
 def _stage(

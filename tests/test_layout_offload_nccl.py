@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""offload_layers under every two-card layout trains what one card trains without it: losses, and the adapter each run
-saves. Two GPUs over NCCL; the script is a plain Unsloth script, the layout comes from UNSLOTH_PARALLEL alone."""
+"""offload_layers under every two-card layout trains what the same layout trains without it (losses and the saved
+adapter), with the losses of one card. Two GPUs over NCCL; the script is a plain Unsloth script, the layout comes from
+UNSLOTH_PARALLEL alone."""
 
 import functools
 import json
@@ -22,7 +23,7 @@ LAYOUTS = {
     "ep": "ep=2",
     "fsdp2": "dp=2,fsdp=1",
 }
-LAYERS, SWAPPED, STEPS = 4, 2, 3
+LAYERS, SWAPPED, STEPS = 8, 6, 3  # more swapped layers than GPU slots, so that they really stream
 
 
 def _model(path):
@@ -123,6 +124,10 @@ def _launch(
     if world == 2:
         env.update(WORLD_SIZE = "2", LOCAL_WORLD_SIZE = "2", MASTER_ADDR = "127.0.0.1",
                    MASTER_PORT = str(free_port()), UNSLOTH_PARALLEL = layout)  # fmt: skip
+        if layout.startswith("cp"):
+            env["UNSLOTH_BLOCK_COMPILE"] = (
+                "0"  # context parallel refuses compiled mixture-of-experts blocks
+            )
     command = [sys.executable, os.path.abspath(__file__), path, out, str(offload), str(accumulate)]
     ranks = [
         subprocess.Popen(
@@ -170,32 +175,31 @@ def _one_card(accumulate):
 @pytest.mark.parametrize("axis", list(LAYOUTS))
 def test_offload_layers_matches_one_card(axis):
     # Data parallel ranks (ep's too) read two micro-batches, which one card accumulates.
-    [want], weights = _one_card(2 if axis in ("dp", "ep", "fsdp2") else 1)
+    [want], _ = _one_card(2 if axis in ("dp", "ep", "fsdp2") else 1)
     path = _workdir()
-    results, got = _launch(
-        os.path.join(path, "model"), os.path.join(path, axis), SWAPPED, 1, LAYOUTS[axis]
+    (plain, weights), (results, got) = (
+        _launch(os.path.join(path, "model"), os.path.join(path, f"{axis}{n}"), n, 1, LAYOUTS[axis])
+        for n in (0, SWAPPED)
     )
     for r in results:
-        assert r["loss"] == pytest.approx(want["loss"], abs = 2e-4), (r["loss"], want["loss"])
-    if axis == "fsdp2":
-        assert [r["swapped"] for r in results] == [
-            SWAPPED,
-            SWAPPED,
-        ]  # its own CPU offload, as many blocks
-    elif axis == "pp":
+        assert r["loss"] == pytest.approx(plain[0]["loss"], abs = 1e-5), (r["loss"], plain[0]["loss"])
+        # The Trainer runs these cards in bf16, so another split of the matrices rounds differently.
+        assert r["loss"] == pytest.approx(want["loss"], abs = 5e-3), (r["loss"], want["loss"])
+    if axis == "pp":
         # The stages together swap what one process would.
+        import unsloth  # noqa: F401  (first)
         from unsloth_zoo.block_swap import swap_indices
+
         together = sorted(i for r in results for i in r["swapped"])
         assert together == sorted(swap_indices(LAYERS, SWAPPED, "spread"))
     else:
         assert all(len(r["swapped"]) == SWAPPED and r["copies"] > 0 for r in results), results
     if axis == "tp":
-        assert all(r["generated"] == want["generated"] for r in results)
+        assert all(r["generated"] == plain[0]["generated"] for r in results)
     assert set(got) == set(weights)
     for name, w in weights.items():
         assert got[name].shape == w.shape
-        # Adam moves an element whose gradient is rounding noise by up to the learning rate: compare whole tensors.
-        assert float((got[name] - w).norm()) <= 0.05 * float(w.norm()) + 2e-3 * STEPS, name
+        assert float((got[name] - w).norm()) <= 1e-3 * float(w.norm()) + 1e-6, name
 
 
 if __name__ == "__main__":

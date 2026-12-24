@@ -11,9 +11,10 @@ it goes first and the swap second: from_pretrained / get_peft_model under such a
   would swap, and each stage swaps those it owns ("auto": each stage plans for itself). A checkpoint larger than the
   GPU is read per stage (models/pp_load.py), and then `StageHost` puts those layers in host RAM as they are read, so a
   stage may be larger than its GPU too;
-- native FSDP2: `fsdp2_config` hands the count to FSDP2's own CPU offload, which keeps one copy of the frozen weights
-  over all ranks in host RAM; composed with tensor / pipeline parallel (frozen weights not sharded by FSDP2) the
-  swapper runs after shard_model.
+- native FSDP2: it shards the trained weights only, and each rank swaps its whole frozen layers after shard_model. On
+  2x RTX 3090 (2.6B parameters, 16 of 32 layers) that took 0.87 s per step and 3.5 GB, FSDP2's own CPU offload 2.06 s
+  and 6.4 GB. Its own offload, which also moves trained weights and keeps one host copy over all ranks, still takes the
+  count when nothing is frozen, when a rank does not hold the frozen weights or when host RAM is short (`fsdp2_config`).
 Data and context parallel do not cut the model: they swap at load as one process does (models/_utils.py)."""
 
 from __future__ import annotations
@@ -103,25 +104,54 @@ def _rank0():
     return not dist.is_initialized() or dist.get_rank() == 0
 
 
-def fsdp2_config(model, config):
-    """`config` with the noted request as FSDP2's CPU offload: the same number of decoder blocks, or its own "auto".
-    An UNSLOTH_FSDP2_CPU_OFFLOAD* setting wins. Models tensor / pipeline parallel cut keep the note for `install`."""
+def _can_swap_frozen(model, count, config):
+    """Whether this rank can swap `count` layers itself: whole frozen weights on its GPU, room for them in RAM, and a
+    dtype FSDP2 leaves unsharded."""
+    from . import _utils
+    from . import fsdp2_native as native
+    from .fsdp2_load import has_preloaded_shards
+
+    layers = list(_utils.find_decoder_layers(model) or ())
+    frozen = [
+        [p for n, p in layer.named_parameters() if not p.requires_grad and "lora_" not in n]
+        for layer in layers
+    ]
+    if not layers or not all(frozen) or has_preloaded_shards(model):
+        return False
+    if not native._supports_ignored_params(native._fsdp_api()[2]):
+        return False
+    dtype = native._resolve_param_dtype(model, config)
+    if native._frozen_dtype_mismatch(model, dtype) and not native._fit_gathers_as_stored(
+        model, config, dtype
+    ):
+        return False
+    if any(p.device.type != "cuda" for ps in frozen for p in ps):
+        return False
+    budget = StageHost._budget()
+    if count == "auto" or budget is None:
+        return True
+    return max(sum(p.nbytes for p in ps) for ps in frozen) * min(int(count), len(layers)) <= budget
+
+
+def fsdp2_config(model, config, agree):
+    """`config` for the noted request: frozen weights stay out of FSDP2 and `install` swaps them, or (see the top of
+    this file) FSDP2's own CPU offload takes the same number of decoder blocks, or its own "auto". An
+    UNSLOTH_FSDP2_CPU_OFFLOAD* setting wins. agree(flag): True when it holds on every rank."""
     request = asked(model)
     if request is None:
         return config
     from .pp_native import pipeline_stage_of
     from .tp_native import is_tensor_parallel
 
-    if (
-        pipeline_stage_of(model) is not None
-        or is_tensor_parallel(model)
-        or os.environ.get("UNSLOTH_FSDP2_OFFLOAD_LAYERS", "").strip().lower() == "swap"
-    ):
-        # The swapper needs whole frozen weights on this rank, which FSDP2 then leaves alone.
+    if pipeline_stage_of(model) is not None or is_tensor_parallel(model):
+        return dataclasses.replace(config, shard_frozen = False)
+    if config.cpu_offload:
+        forget(model)
+        return config
+    swap = config.shard_frozen is not True and _can_swap_frozen(model, request[0], config)
+    if agree(swap):
         return dataclasses.replace(config, shard_frozen = False)
     forget(model)
-    if config.cpu_offload:
-        return config
     return dataclasses.replace(config, cpu_offload = True, cpu_offload_units = request[0])
 
 

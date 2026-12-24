@@ -3017,9 +3017,6 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
             "wrap it again."
         )
     config = config or FSDP2Config.from_env()
-    from . import layout_offload
-
-    config = layout_offload.fsdp2_config(model, config)
     # Scored outside lm_head.forward, where FSDP2 doesn't gather it: shard it dense.
     for module in model.modules():
         if getattr(module, "_unsloth_packed_lm_head", False):
@@ -3079,8 +3076,13 @@ def shard_model(model, config: Optional[FSDP2Config] = None):
         torch.cuda.set_device(device)
     _warn_nccl2_memory(dist, device)
     mesh = config.mesh if config.mesh is not None else _default_mesh(device, dist)
+    from . import layout_offload
     from .fsdp2_load import begin_shard, finish_shard, gather_replicated
 
+    # offload_layers: who moves the layers, the same on every rank.
+    config = layout_offload.fsdp2_config(
+        model, config, lambda ok: _agree_over_ranks(dist, device, [ok], config.mesh)[0]
+    )
     # fsdp2_sharded_loading chunks -> full-shape meta placeholders until fully_shard (empty otherwise).
     pending, config = begin_shard(model, mesh, config)
     _sync_trainable_from_first_rank(model, dist, device, config.mesh)
