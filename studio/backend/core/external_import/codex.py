@@ -20,6 +20,7 @@ from core.external_import import (
     Transcript,
     clean_text,
     display_name,
+    fenced,
     file_times_ms,
     first_user_text,
     folder_name,
@@ -260,8 +261,7 @@ def _shell(record: str) -> str | None:
         return None
     command, code, output = match.groups()
     output = output.strip("\n")
-    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", output)), default = 0))
-    text = f"!{command}" + (f"\n\n{fence}\n{output}\n{fence}" if output.strip() else "")
+    text = f"!{command}" + (f"\n\n{fenced(output)}" if output.strip() else "")
     return text + (f"\n\nCommand exited with code {code}" if code != "0" else "")
 
 

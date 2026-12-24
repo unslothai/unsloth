@@ -396,6 +396,12 @@ def text_part(text: object) -> list[dict]:
     return [{"type": "text", "text": cleaned}] if cleaned else []
 
 
+def fenced(output: str) -> str:
+    """Command output as a code block, its fence longer than any run of backticks inside."""
+    fence = "`" * max(3, 1 + max(map(len, re.findall(r"`+", output)), default = 0))
+    return f"{fence}\n{output}\n{fence}"
+
+
 def with_reasoning(parts: list[dict], reasoning: object) -> list[dict]:
     """Thinking alone adds no turn: a re-import counts turns, and earlier builds skipped those."""
     cleaned = clean_text(reasoning) if isinstance(reasoning, str) else ""

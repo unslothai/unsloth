@@ -18,6 +18,7 @@ from core.external_import import (
     clean_text,
     dashed,
     display_name,
+    fenced,
     file_times_ms,
     first_user_text,
     folder_name,
@@ -128,10 +129,10 @@ def _shell_turn(text: str) -> str:
     text = _INJECTED.sub("", text)
     if typed := _BASH_INPUT.search(text):
         output = "\n".join(o.strip() for o in _BASH_OUTPUT.findall(text) if o.strip())
-        return f"!{typed.group(1).strip()}" + (f"\n\n```\n{output}\n```" if output else "")
+        return f"!{typed.group(1).strip()}" + (f"\n\n{fenced(output)}" if output else "")
     if _BASH_OUTPUT.search(text) and not _BASH_OUTPUT.sub("", text).strip():
         output = "\n".join(o.strip() for o in _BASH_OUTPUT.findall(text) if o.strip())
-        return f"```\n{output}\n```" if output else ""
+        return fenced(output) if output else ""
     return clean_text(text)
 
 

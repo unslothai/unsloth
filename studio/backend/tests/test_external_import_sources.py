@@ -161,6 +161,18 @@ def test_claude_drops_injected_notes_and_shows_shell_runs(claude_home):
     assert _thread(claude.SOURCE, "s1")["title"] == "Fix the header"
 
 
+def test_claude_fences_shell_output_that_contains_a_fence(claude_home):
+    output = "<bash-stdout>```py\nx\n```</bash-stdout>"
+    records = [
+        c_user("u1", f"<bash-input>cat a.md</bash-input>{output}", ts = _ts(0)),
+        c_user("u2", output, parent = "u1", ts = _ts(1)),
+    ]
+    _session(claude_home, records = records)
+    run_import(claude.SOURCE)
+    fenced = "````\n```py\nx\n```\n````"
+    assert _texts(claude.SOURCE, "s1") == [f"!cat a.md\n\n{fenced}", fenced]
+
+
 def test_claude_an_import_from_before_notes_were_dropped_only_gains_new_turns(
     claude_home, monkeypatch
 ):
@@ -283,6 +295,12 @@ def test_opencode_reads_the_2x_tables_first(opencode_db):
     rows = _messages(opencode.SOURCE, "ses_1")
     expected = ["Fix it (v2)", "a.py", "Done (v2).", "!ls\n\n```\na.py\n```"]
     assert [p.get("text") or p.get("result") for m in rows for p in m["content"]] == expected
+
+
+def test_opencode_fences_shell_output_that_contains_a_fence(opencode_db):
+    _sql(opencode_db, OPENCODE_V2.replace('"output": "a.py\\n"', '"output": "```py\\nx\\n```\\n"'))
+    run_import(opencode.SOURCE)
+    assert _texts(opencode.SOURCE, "ses_1")[-1] == "!ls\n\n````\n```py\nx\n```\n````"
 
 
 def _msg(tid, n, parent, role, content, **extra):

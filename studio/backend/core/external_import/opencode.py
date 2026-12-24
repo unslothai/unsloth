@@ -19,6 +19,7 @@ from core.external_import import (
     SourceProject,
     Transcript,
     clean_text,
+    fenced,
     first_user_text,
     folder_name,
     project_root,
@@ -197,7 +198,7 @@ def _v2_messages(
         elif row["type"] == "shell":
             output = data.get("output") if isinstance(data.get("output"), str) else ""
             text = f"!{data.get('command') or ''}" + (
-                f"\n\n```\n{output.strip()}\n```" if output.strip() else ""
+                f"\n\n{fenced(output.strip())}" if output.strip() else ""
             )
             turns.append((row["id"], "user", row["time_created"], [{"type": "text", "text": text}]))
         elif row["type"] == "assistant":

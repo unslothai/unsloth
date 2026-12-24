@@ -514,6 +514,13 @@ def test_pi_imports_shell_executions(monkeypatch, tmp_path):
     ]
 
 
+def test_pi_fences_shell_output_that_contains_a_fence(monkeypatch, tmp_path):
+    shell = _pi("e2", "e1", "bashExecution", [], command = "cat a.md", output = "```py\nx\n```")
+    entries = [_PI_HEAD, _pi("e1", None, "user", "Hi"), shell]
+    _write(_pi_session(monkeypatch, tmp_path), entries)
+    assert _imported(pi.SOURCE, "s1") == ["Hi", "Ran `cat a.md`\n````\n```py\nx\n```\n````"]
+
+
 @pytest.mark.parametrize("version", [1, 3])
 def test_pi_reimport_backfills_shell_executions_from_the_old_reader(monkeypatch, tmp_path, version):
     path = _pi_session(monkeypatch, tmp_path)
