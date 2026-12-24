@@ -470,6 +470,18 @@ def test_pdf_markdown_keeps_a_line_that_touches_a_table(tmp_path, monkeypatch, d
     assert lines == ["# Depot price list", *expected]
 
 
+@pytest.mark.parametrize("x, length", [(60, 32), (240, 12), (500, 9), (460, 12)])
+def test_pdf_markdown_splits_a_word_at_the_edge_of_a_table(tmp_path, monkeypatch, x, length):
+    word = "本合同自双方签字盖章之日起生效并在三年内保持有效除非任何一方提前"[:length]
+
+    def draw(page):
+        page.insert_text((x, 211), word, fontsize = 9, fontname = "china-s")
+
+    text = _text_of_a_page_with_a_table(tmp_path, monkeypatch, draw)
+    assert sorted(char for char in text if char in word) == sorted(word)
+    assert any(line and line in word for line in text.splitlines())
+
+
 def test_pdf_markdown_keeps_a_paragraph_beside_a_table_whole(tmp_path, monkeypatch):
     lines = ["The first line of the paragraph runs across the whole width of the page here now"]
     lines += [f"Paragraph line {i} beside the table" for i in range(1, 14)]

@@ -946,20 +946,23 @@ def _spans_outside_cells(textpage, tables, boxes) -> dict[tuple[int, int], list[
             near = [cell for cell in cells if _covered(line["bbox"], [(cell[0], 0)])]
             if not near:
                 continue
-            words = []
+            words, in_cells = [], False
             for span in line["spans"]:
-                chars = span.pop("chars")
-                for match in re.finditer(r"\S+", "".join(char["c"] for char in chars)):
+                chars, text, held = span.pop("chars"), "", False
+                for char in chars:
+                    # The later letters of a ligature have no width and go with its first.
+                    if char["bbox"][0] < char["bbox"][2]:
+                        held = _covered(char["bbox"], near)
+                    in_cells |= held and not char["c"].isspace()
+                    text += " " if held else char["c"]
+                for match in re.finditer(r"\S+", text):
                     rects = [fitz.Rect(char["bbox"]) for char in chars[slice(*match.span())]]
-                    held = sum(_covered(rect, near) for rect in rects) * 2 >= len(rects)
-                    words.append(
-                        (span, match.group(), functools.reduce(fitz.Rect.__or__, rects), held)
-                    )
-            if any(held for *_, held in words):
+                    words.append((span, match.group(), functools.reduce(fitz.Rect.__or__, rects)))
+            if in_cells:
                 # Words left between two cells are scraps; keep only what lies past the table.
-                words = [w for w in words if not w[3] and not _covered(w[2], boxes)]
+                words = [word for word in words if not _covered(word[2], boxes)]
             spans = []
-            for span, text, box, _ in words:
+            for span, text, box in words:
                 if spans and spans[-1]["origin"] == span["origin"]:
                     spans[-1]["text"] += f" {text}"
                     spans[-1]["bbox"] |= box
