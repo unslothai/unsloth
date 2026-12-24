@@ -16264,6 +16264,32 @@ def _hip_prompt_kernels_f16_kv(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     return _hip_prompt_kernels_resident(cmd, env) and _cpu_fa_f16_kv_on(cmd, env)
 
 
+# Measured on gfx1151 (UD-Q4_K_XL, 4 slots); GLM-4.7-Flash gained nothing, so it is not listed.
+_HIP_PROMPT_GFX11_MOE = {
+    "qwen35moe": (
+        (2048, 256),
+        (
+            "GGML_HIP_MOE_FFN_WMMA",
+            "GGML_HIP_GDN_CHUNK16",
+            "GGML_HIP_MM_F32_WMMA",
+            _HIP_FA_256_GROUP_ENV,
+        ),
+    ),
+    "lfm2moe": ((2048, 64), ("GGML_HIP_MOE_FFN_WMMA", "GGML_HIP_MM_F32_WMMA")),
+}
+
+
+def _hip_prompt_gfx11_moe(arch: str, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _extra_args_device(cmd, frozenset({"-m", "--model"})) or env.get("LLAMA_ARG_MODEL")
+    if not model or not _hip_prompt_kernels_f16_kv(cmd, env):
+        return False
+    from utils.models.gguf_metadata import read_gguf_ints  # noqa: PLC0415
+
+    keys = (f"{arch}.embedding_length", f"{arch}.expert_count")
+    dims = read_gguf_ints(str(model), keys)
+    return tuple(dims.get(key) for key in keys) == _HIP_PROMPT_GFX11_MOE[arch][0]
+
+
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
     """Both halves of the one-bit selection mask: libllama builds it, the ROCm attention kernel reads it."""
     return (
@@ -16883,6 +16909,21 @@ _PIN_OPT_INS = (
             hip_archs = _HIP_PROMPT_GFX11_ARCHS,
         )
         for name in (*_HIP_QWEN4_PROMPT_KERNELS, _HIP_FA_256_GROUP_ENV)
+    ),
+    *(
+        _PinOptIn(
+            name,
+            name.replace("GGML_", "UNSLOTH_"),
+            _GGML_GPU_LIB_GLOBS["hip"],
+            frozenset({arch}),
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            requires = () if name == _HIP_PROMPT_GFX11_ENV else (_HIP_PROMPT_GFX11_ENV,),
+            when = functools.partial(_hip_prompt_gfx11_moe, arch),
+            gpu_only = True,
+            hip_archs = _HIP_PROMPT_GFX11_ARCHS,
+        )
+        for arch, (_, names) in _HIP_PROMPT_GFX11_MOE.items()
+        for name in (_HIP_PROMPT_GFX11_ENV, *names)
     ),
     # Gemma-4-26B-A4B UD-Q4_K_XL whole on one R9700: 8K / 35K / 100K prompts +23% / +75% / +167%, decode level, KLD within
     # today's own spread. The expert types keep the dense Gemma 4 sizes out, which were not measured.
