@@ -397,7 +397,8 @@ def _target(backend, request: LlamaBenchRequest) -> tuple[str, str, Optional[str
     downloaded models, so a client can't name any other file."""
     from core.inference.llama_cpp import _extra_args_set_any_flag
     from core.inference.local_model_resolver import resolve_local_gguf_for_switch
-    from utils.models.model_config import _find_local_gguf_by_variant, detect_gguf_model
+    from hub.services.models.ollama import is_ollama_manifest_ref
+    from routes.inference import _resolve_target_gguf_file
 
     loaded = backend.is_loaded and backend.gguf_path
     chats = request.model in (None, backend.model_identifier) and (
@@ -415,12 +416,15 @@ def _target(backend, request: LlamaBenchRequest) -> tuple[str, str, Optional[str
         raise _conflict("Load a GGUF model first")
     name = f"{request.model}:{request.variant}" if request.variant else request.model
     found = resolve_local_gguf_for_switch(name)
-    path = found and (
-        _find_local_gguf_by_variant(found[0], found[1]) if found[1] else detect_gguf_model(found[0])
-    )
+    try:
+        path = found and _resolve_target_gguf_file(found[0], found[1])
+    except (OSError, ValueError):  # an Ollama tag removed since the models were listed
+        path = None
     if not path:
         raise _conflict("Pick a downloaded GGUF model. llama-bench can't run this one.")
-    return path, request.model, found[1]
+    # An Ollama pick is an internal reference; the run is shown under the tag's own name.
+    model = found[2] if is_ollama_manifest_ref(found[0]) else request.model
+    return path, model, found[1]
 
 
 def _owner_only() -> None:

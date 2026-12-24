@@ -336,6 +336,34 @@ def test_a_pick_runs_from_disk_without_loading_into_chat(bench, monkeypatch, tmp
     assert unloads == [] and benchmarks_routes._lease is None
 
 
+def test_an_ollama_pick_runs_its_blob_under_the_tag_name(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+
+    from hub.services.models import ollama
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    from test_ollama_manifest_load_resolution import _write_ollama_store
+
+    root = tmp_path / "ollama"
+    tag = _write_ollama_store(root)
+    monkeypatch.setattr(ollama, "ollama_model_dirs", lambda: [root])
+    row = ollama.scan_ollama_dir(root)[0]
+    monkeypatch.setattr(
+        "core.inference.local_model_resolver.resolve_local_gguf_for_switch",
+        lambda name: (row.load_id, None, row.model_id) if name == row.load_id else None,
+    )
+    chat = SimpleNamespace(is_loaded = False, gguf_path = None, model_identifier = None, hf_variant = None)
+    pick = llama_bench.LlamaBenchRequest(model = row.load_id)
+    path, model, variant = llama_bench._target(chat, pick)
+    assert Path(path).read_bytes() == b"GGUF-not-really"
+    assert (model, variant) == ("ollama/llama3:latest", None)
+
+    tag.unlink()
+    with pytest.raises(HTTPException) as refused:
+        llama_bench._target(chat, pick)
+    assert refused.value.status_code == 409
+
+
 def test_a_run_waits_out_a_load_that_passed_the_fence_first(bench, monkeypatch):
     client, _, unloads = bench
     monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {None: 1})

@@ -14,7 +14,7 @@ type Job = Omit<typeof RUNNING, "error" | "notice"> & {
   notice: string | null;
 };
 
-function world(server: { job: Job | null; reads?: "fail"; start?: () => Promise<Job> }) {
+function world(server: { job: Job | null; reads?: "fail"; lists?: "fail"; start?: () => Promise<Job> }) {
   const calls = { starts: [] as unknown[][], lists: 0 };
   const { useLlamaBenchStore } = loadWithStubs<{
     useLlamaBenchStore: {
@@ -42,6 +42,7 @@ function world(server: { job: Job | null; reads?: "fail"; start?: () => Promise<
         },
         listLlamaBenchRuns: async () => {
           calls.lists++;
+          if (server.lists === "fail") throw new Error("offline");
           return [];
         },
         cancelLlamaBench: async () => undefined,
@@ -76,6 +77,20 @@ test("a run that ended while the page was closed is still reported, once", async
   assert.equal(state().error, "Out of memory. Load it again.");
   await state().refresh();
   assert.equal(calls.lists, 1);
+});
+
+test("a failed read of the saved runs is retried", async () => {
+  const server: Parameters<typeof world>[0] = {
+    job: { ...RUNNING, status: "done" },
+    lists: "fail",
+  };
+  const { state, calls } = world(server);
+  await state().refresh();
+  server.lists = undefined;
+  await state().refresh();
+  assert.equal(calls.lists, 2);
+  await state().refresh();
+  assert.equal(calls.lists, 2);
 });
 
 test("a failed read keeps following the run", async () => {

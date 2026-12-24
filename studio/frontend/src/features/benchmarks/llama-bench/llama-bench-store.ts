@@ -42,7 +42,8 @@ interface LlamaBenchState {
   setConfig: (patch: Partial<LlamaBenchConfig>) => void;
   /** Reads the server's state; the tab calls it every second while a run is going. */
   refresh: () => Promise<void>;
-  loadRuns: () => Promise<void>;
+  /** Resolves to whether the list could be read. */
+  loadRuns: () => Promise<boolean>;
   start: (pick: { model: string; variant: string | null } | null) => Promise<void>;
   cancel: () => Promise<void>;
   show: (id: string | null) => void;
@@ -82,15 +83,14 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           return;
         const failed =
           job.status === "error" ? (job.error ?? "llama-bench failed") : null;
-        set({
-          reportedId: job.id,
-          error: [failed, job.notice].filter(Boolean).join(" ") || null,
-        });
-        await get().loadRuns();
+        set({ error: [failed, job.notice].filter(Boolean).join(" ") || null });
+        // Its rows show from the saved list from now on, so a failed read is retried next time.
+        if (await get().loadRuns()) set({ reportedId: job.id });
       },
       loadRuns: async () => {
         const runs = await listLlamaBenchRuns().catch(() => null);
         if (runs) set({ runs });
+        return runs !== null;
       },
       start: async (pick) => {
         if (isRunning(get())) return;
