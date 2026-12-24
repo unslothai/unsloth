@@ -20,7 +20,6 @@ __all__ = ["install_parallel_gguf_reads", "read_mapped_bytes"]
 
 _BLOCK = 4 << 20
 _MIN_BYTES = 2 * _BLOCK
-_SAMPLE = 64
 _THREADS = 8
 _PIECE = 32 << 20  # read with one thread count, and timed
 _TRIAL_BYTES = 64 << 20  # per thread count, before the choice
@@ -82,12 +81,39 @@ def _choice_for(path):
         return _CHOICES[device]
 
 
+def _identity(file):
+    stat = os.fstat(file.fileno())
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _path_identity(path):
+    try:
+        with open(path, "rb", buffering = 0) as file:
+            return _identity(file)
+    except Exception:
+        return None
+
+
+def _remember_file(mapped):
+    """Note which file a map shows: its path may name another one by the time it is read."""
+
+    @functools.wraps(mapped)
+    def _mapped(path, *args, **kwargs):
+        before = _path_identity(path)
+        blob = mapped(path, *args, **kwargs)
+        if isinstance(blob, np.memmap) and before == _path_identity(blob.filename):
+            blob._unsloth_identity = before
+        return blob
+
+    return _mapped
+
+
 def _address(array):
     return array.__array_interface__["data"][0]
 
 
 def _file_range(view):
-    """(path, offset) of a contiguous uint8 slice of a memory mapped file, else None."""
+    """(path, offset, identity) of a contiguous uint8 slice of a file mapped by `_remember_file`, else None."""
     if not isinstance(view, np.memmap) or view.dtype != np.uint8 or view.ndim != 1:
         return None
     if view.size and view.strides != (1,):
@@ -99,8 +125,10 @@ def _file_range(view):
         return None
     if root.mode != "r":  # a private map may hold edits the file lacks
         return None
-    path = getattr(root, "filename", None)
-    return None if path is None else (path, int(root.offset) + _address(view) - _address(root))
+    path, identity = root.filename, getattr(root, "_unsloth_identity", None)
+    if path is None or identity is None:
+        return None
+    return path, int(root.offset) + _address(view) - _address(root), identity
 
 
 def read_mapped_bytes(view):
@@ -116,33 +144,24 @@ def _read_mapped_bytes(view):
     size = 0 if where is None else int(view.size)
     if size < _MIN_BYTES:
         return None
-    path, start = where
+    path, start, identity = where
     out = torch.empty(size, dtype = torch.uint8)
-    array = out.numpy()
-    target = memoryview(array)
+    target = memoryview(out.numpy())
     choice = _choice_for(path)
     for begin in range(0, size, _PIECE):
         piece = target[begin : begin + _PIECE]
         threads = choice.next()
         started = time.perf_counter()
-        _read_piece(path, start + begin, piece, threads)
+        _read_piece(path, start + begin, piece, threads, identity)
         choice.record(threads, len(piece), time.perf_counter() - started)
-        if not _same_samples(array, view, begin, begin + len(piece)):
-            return None
     return out
 
 
-def _same_samples(array, view, begin, end):
-    """Whether the path still names the mapped file: it may have been replaced since."""
-    return all(
-        np.array_equal(array[at : at + _SAMPLE], view[at : at + _SAMPLE])
-        for at in (*range(begin, end, _BLOCK), end - _SAMPLE)
-    )
-
-
-def _read_block(path, offset, target):
+def _read_block(path, offset, target, identity):
     done = 0
     with open(path, "rb", buffering = 0) as file:
+        if _identity(file) != identity:
+            raise OSError(f"{path} is no longer the mapped file")
         file.seek(offset)
         while done < len(target):
             count = file.readinto(target[done:])
@@ -151,11 +170,11 @@ def _read_block(path, offset, target):
             done += count
 
 
-def _read_piece(path, offset, target, threads):
+def _read_piece(path, offset, target, threads, identity):
     if threads == 1:
-        return _read_block(path, offset, target)
+        return _read_block(path, offset, target, identity)
     reads = [
-        _pool().submit(_read_block, path, offset + begin, target[begin : begin + _BLOCK])
+        _pool().submit(_read_block, path, offset + begin, target[begin : begin + _BLOCK], identity)
         for begin in range(0, len(target), _BLOCK)
     ]
     wait(reads)  # none may still write into the buffer when it is dropped
@@ -168,7 +187,8 @@ def install_parallel_gguf_reads(reader_module):
     tensor_class = getattr(reader_module, "LazyGgufTensor", None)
     dtypes = getattr(reader_module, "_TORCH_DTYPE", None)
     original = getattr(tensor_class, "__getitem__", None)
-    if original is None or not isinstance(dtypes, dict):
+    mapped = getattr(reader_module, "_mapped", None)
+    if original is None or not callable(mapped) or not isinstance(dtypes, dict):
         return False
     if getattr(original, "_unsloth_parallel_read", False):
         return True
@@ -183,5 +203,6 @@ def install_parallel_gguf_reads(reader_module):
         return raw.reshape(self.shape)
 
     __getitem__._unsloth_parallel_read = True
+    reader_module._mapped = _remember_file(mapped)
     tensor_class.__getitem__ = __getitem__
     return True

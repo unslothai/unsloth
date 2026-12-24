@@ -22,6 +22,10 @@ except ImportError:  # transformers < 5.18
     reader = None
 
 
+def _map(path, mode = "r"):
+    return fast._remember_file(lambda name: np.memmap(name, mode = mode, dtype = np.uint8))(path)
+
+
 @pytest.fixture
 def blob(tmp_path, monkeypatch):
     monkeypatch.setattr(fast, "_BLOCK", 1 << 12)
@@ -32,7 +36,7 @@ def blob(tmp_path, monkeypatch):
     data = np.random.default_rng(0).integers(0, 256, 200_003, dtype = np.uint8)
     path = tmp_path / "model.gguf"
     path.write_bytes(data.tobytes())
-    return data, np.memmap(path, mode = "r", dtype = np.uint8)
+    return data, _map(path)
 
 
 @pytest.fixture
@@ -47,6 +51,7 @@ def patched(monkeypatch):
         return original(self, index)
 
     monkeypatch.setattr(reader.LazyGgufTensor, "__getitem__", stock)
+    monkeypatch.setattr(reader, "_mapped", reader._mapped)
     assert fast.install_parallel_gguf_reads(reader) and fast.install_parallel_gguf_reads(reader)
     return calls
 
@@ -67,7 +72,8 @@ def test_unusual_views_take_the_stock_copy(blob):
     assert fast.read_mapped_bytes(mapped[::2]) is None
     assert fast.read_mapped_bytes(data) is None  # not a file
     assert fast.read_mapped_bytes(torch.from_numpy(data)) is None
-    private = np.memmap(mapped.filename, mode = "c", dtype = np.uint8)
+    assert fast.read_mapped_bytes(np.memmap(mapped.filename, mode = "r", dtype = np.uint8)) is None
+    private = _map(mapped.filename, "c")
     private[:] = 0
     assert fast.read_mapped_bytes(private) is None
 
@@ -76,7 +82,11 @@ def test_unusual_views_take_the_stock_copy(blob):
 def test_a_replaced_file_takes_the_stock_copy(blob):
     data, mapped = blob
     other = Path(mapped.filename).with_suffix(".new")
-    other.write_bytes((data ^ 255).tobytes())
+    changed = data.copy()
+    changed[100] ^= 255
+    other.write_bytes(changed.tobytes())
+    stat = os.stat(mapped.filename)
+    os.utime(other, ns = (stat.st_atime_ns, stat.st_mtime_ns))
     os.replace(other, mapped.filename)
     assert fast.read_mapped_bytes(mapped[:]) is None
 
@@ -87,6 +97,7 @@ def test_any_failed_block_takes_the_stock_copy(blob, monkeypatch, error, threads
     data, mapped = blob
     monkeypatch.setattr(fast._ThreadChoice, "next", lambda self: threads)
     if error is None:  # a file cut short
+        monkeypatch.setattr(fast, "_identity", lambda file: mapped._unsloth_identity)
         real = open
 
         def cut(path, *args, **kwargs):
@@ -98,10 +109,10 @@ def test_any_failed_block_takes_the_stock_copy(blob, monkeypatch, error, threads
     else:
         read = fast._read_block
 
-        def fail_late(path, offset, target):
+        def fail_late(path, offset, target, identity):
             if offset + len(target) == len(data):
                 raise error("late")
-            read(path, offset, target)
+            read(path, offset, target, identity)
 
         monkeypatch.setattr(fast, "_read_block", fail_late)
     assert fast.read_mapped_bytes(mapped[:]) is None
@@ -125,6 +136,15 @@ def test_tensors_equal_transformers_own(blob, patched, ggml_type):
     assert torch.equal(got.reshape(-1).view(torch.uint8), want.view(torch.uint8))
     got.zero_()  # a private copy: the file and later reads keep their values
     assert torch.equal(lazy[...].reshape(-1).view(torch.uint8), want.view(torch.uint8))
+
+
+def test_a_whole_file_loads_through_the_patched_reader(blob, patched):
+    data, mapped = blob
+    info = reader.TensorInfo("t", (40, 400), 0, 64, 64_000)
+    header = reader.GgufHeader(str(mapped.filename), "llama", (info,), 32)
+    got = reader.load_gguf_state_dict(header)["t"][...]
+    assert not patched
+    assert np.array_equal(got.reshape(-1).view(torch.uint8).numpy(), data[96 : 96 + 64_000])
 
 
 def test_off_switch_and_failed_reads_use_the_stock_copy(blob, patched, monkeypatch):
