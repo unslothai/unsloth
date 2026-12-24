@@ -6616,6 +6616,9 @@ class SdCppDiffusionBackend:
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
             return
+        # A log line counts other things ("[V] conditioning cache stored (1/4)"): at 4 steps that read as step 1.
+        if line.startswith("["):
+            return
         for a, b in _STEP_RE.findall(line):
             a, b = int(a), int(b)
             if gen.passes:

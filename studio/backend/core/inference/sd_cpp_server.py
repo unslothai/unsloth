@@ -31,6 +31,7 @@ from core.inference.sd_cpp_engine import (
     _sd_cpp_command_summary,
     _verbose_native_logs,
     binary_accelerator,
+    iter_sd_cpp_records,
     runtime_env,
 )
 from utils.native_path_leases import child_env_without_native_path_secret
@@ -514,7 +515,8 @@ class SdCppServer:
         """Drains stdout (no deadlock); keeps a tail, feeds each line to the step callback."""
         try:
             assert proc.stdout is not None
-            for raw in proc.stdout:
+            # By record: the engine ends a progress text without a line break, so a line read gets it one step late.
+            for raw in iter_sd_cpp_records(proc.stdout):
                 line = raw.rstrip()
                 if not line:
                     continue
