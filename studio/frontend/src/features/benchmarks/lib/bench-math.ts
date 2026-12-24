@@ -732,8 +732,12 @@ export function pinFromServed(
     served.speculative_type_served == null && typeof served.spec_fallback_reason === "string" && served.spec_fallback_reason
       ? "none"
       : served.speculative_type_served;
+  // Chat's own --spec-type stays on every row, so there is nothing for Auto to change.
+  const extras = base.llama_extra_args ?? [];
+  const extrasSetSpec = stripFlags(extras, SPEC_MODE_VALUE_FLAGS, SPEC_MODE_BOOL_FLAGS).length !== extras.length;
   if (
     !SPEC_SWEEPS.has(sweep) &&
+    !extrasSetSpec &&
     canonicalSpec(served.speculative_type as string | null) === "auto" &&
     typeof ran === "string" &&
     ran !== "default"
@@ -771,6 +775,14 @@ export function looksOutOfMemory(message: string): boolean {
   // The last two are Studio's own refusals before llama-server starts (GpuMemoryShortError).
   return /out of memory|OOM|failed to allocate|couldn't allocate memory|cudaMalloc|hipMalloc|ErrorOutOfDeviceMemory|not enough (video )?memory|needs? about [\d.]+ Gi?B|only [\d.]+ Gi?B (is free|remains)/i.test(
     message,
+  );
+}
+
+/** Out of memory on the GPU. When system RAM ran out instead, a GPU-heavier row needs less of it. */
+export function looksOutOfVram(message: string): boolean {
+  return (
+    looksOutOfMemory(message) &&
+    !/outside the GPU|ggml_backend_cpu_buffer|allocate CPU/i.test(message)
   );
 }
 
@@ -966,6 +978,7 @@ export interface RunResult {
   draftN: number | null;
   draftAccepted: number | null;
   loadMs: number | null;
+  /** When the reply ended, epoch ms. With wallMs it places the request inside its rep. */
   at: number;
   /** Requests in flight together in this run (a parallel row's slot count), and which one this is. */
   streams?: number | null;
@@ -1114,7 +1127,7 @@ export function aggregate(
   }
   const known = new Map(variants.map((v) => [v.label, v]));
   // With streams in flight together, count every stream's tokens over the run's wall time.
-  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
+  const concurrent = isConcurrent(results, variants);
   const rows: AggRow[] = [];
   for (const [label, list] of byLabel) {
     list.sort((a, b) => a.rep - b.rep);
@@ -1135,18 +1148,14 @@ export function aggregate(
     const decodeRate = seconds > 0 ? tokens / seconds : (mean(rates) ?? 0);
     let throughput: number | null = null;
     if (concurrent) {
-      // A stream's turns add up and the slowest stream sets the rep; an unknown token count drops the rep.
+      // An unknown token count drops the rep.
       let totalTokens = 0;
       let totalMs = 0;
       for (const rep of new Set(list.map((r) => r.rep))) {
         const inRep = list.filter((r) => r.rep === rep);
         if (inRep.some((r) => r.genTokens === null)) continue;
-        const walls = new Map<number, number>();
-        for (const r of inRep) {
-          totalTokens += r.genTokens ?? 0;
-          walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
-        }
-        totalMs += Math.max(0, ...walls.values());
+        for (const r of inRep) totalTokens += r.genTokens ?? 0;
+        totalMs += repSpanMs(inRep);
       }
       throughput = totalMs > 0 ? (totalTokens / totalMs) * 1000 : null;
       // One stream's decode rate is not a concurrent row's throughput: no countable rep, no row.
@@ -1293,18 +1302,32 @@ export function spilled(rate: number, warmup: boolean, fastest: number, decode =
   return (decode > 0 && decode < FLOOR_TPS) || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
 }
 
-/** One rep's rate, counted as the row is: every stream's tokens over the slowest stream's wall
- *  (its turns summed) when the run is concurrent, else tokens over decode time. */
+/** A parallel slots sweep, told by its rows: the ones with several streams may all have failed. */
+function isConcurrent(results: RunResult[], variants: Variant[]): boolean {
+  return (
+    variants.some((v) => v.load.n_parallel !== undefined) ||
+    results.some((r) => !r.warmup && (r.streams ?? 1) > 1)
+  );
+}
+
+/** How long a rep's requests took, first start to last end, so streams that start late or pause
+ *  between turns don't count as running together. Never under the slowest stream's own turns. */
+function repSpanMs(list: RunResult[]): number {
+  const walls = new Map<number, number>();
+  for (const r of list) walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
+  const start = Math.min(...list.map((r) => r.at - r.wallMs));
+  const end = Math.max(...list.map((r) => r.at));
+  return Math.max(0, end - start, ...walls.values());
+}
+
+/** One rep's rate, counted as the row is: every stream's tokens over the rep's span when the run
+ *  is concurrent, else tokens over decode time. */
 export function repRate(list: RunResult[], concurrent: boolean): number | null {
   if (concurrent) {
     if (list.some((r) => r.genTokens === null)) return null;
     let tokens = 0;
-    const walls = new Map<number, number>();
-    for (const r of list) {
-      tokens += r.genTokens ?? 0;
-      walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
-    }
-    const wall = Math.max(0, ...walls.values());
+    for (const r of list) tokens += r.genTokens ?? 0;
+    const wall = repSpanMs(list);
     return wall > 0 ? (tokens / wall) * 1000 : null;
   }
   let tokens = 0;
@@ -1324,7 +1347,7 @@ export function runSeries(
   variants: Variant[],
 ): RunSeries[] {
   const out: RunSeries[] = [];
-  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
+  const concurrent = isConcurrent(results, variants);
   for (const v of variants) {
     // A rep can hold several records (a session's turns, a parallel row's streams): one point per rep.
     const reps = new Map<number, RunResult[]>();

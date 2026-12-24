@@ -68,15 +68,17 @@ export async function deleteBenchRun(id: string): Promise<void> {
 export class BenchLeaseHeldError extends Error {}
 
 /** Claim the GPU for a run. Resolves to the outside generations counted so far; rejects with
- * BenchLeaseHeldError when a run in another tab or on another device holds it. */
+ * BenchLeaseHeldError when a run in another tab or on another device holds it. `renew` also rejects
+ * when the lease lapsed and another load ran meanwhile. */
 export async function takeBenchLease(
   holder: string,
+  renew = false,
   kind: "sweep" | "llama-bench" | "evals" = "sweep",
 ): Promise<number> {
   const res = await authFetch("/api/benchmarks/lease", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ holder, kind }),
+    body: JSON.stringify({ holder, kind, renew }),
   });
   if (res.status === 409) {
     const body = await res.json().catch(() => null);

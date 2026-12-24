@@ -11120,20 +11120,23 @@ def _extra_args_ngram_rows_n_max(
 def _served_spec(
     spec_flags: Optional[Iterable[str]], extra_args: Optional[Iterable[str]]
 ) -> tuple[Optional[str], Optional[int]]:
-    """Spec mode and draft depth on the launched argv; extras come after the built flags, so theirs win."""
+    """Spec mode and draft depth on the launched argv; extras come after the built flags, so theirs win.
+    Repeated --spec-type flags add up in llama.cpp, so every type is reported, comma-separated."""
     from core.inference.llama_server_args import _flag_name
 
     def mode(raw_args: Optional[Iterable[str]]) -> Optional[str]:
         args = [str(a) for a in raw_args or ()]
-        found = None
+        kinds: list[str] = []
         for i, raw in enumerate(args):
             flag = _flag_name(raw)
             if flag == "--spec-default":
-                found = "default"
-            elif flag == "--spec-type":
+                return "default"
+            if flag == "--spec-type":
                 _, eq, inline = raw.partition("=")
-                found = inline if eq else (args[i + 1] if i + 1 < len(args) else None)
-        return found
+                value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
+                kinds += [k.strip() for k in value.split(",") if k.strip()]
+        kinds = list(dict.fromkeys(kinds))
+        return ",".join([k for k in kinds if k != "none"] or kinds[:1]) or None
 
     kind = mode(extra_args) or mode(spec_flags)
     if not kind or not any(t in kind for t in ("draft", "mtp")):

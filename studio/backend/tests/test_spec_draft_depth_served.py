@@ -40,6 +40,16 @@ def test_pass_through_spec_flags_report_their_own_mode_and_depth():
     assert _served_spec([], extras) == ("draft-mtp", 3)
 
 
+def test_repeated_spec_types_add_up_as_llama_cpp_reads_them():
+    extras = ["--spec-type", "draft-mtp", "--spec-type=ngram-mod", "--spec-draft-n-max", "3"]
+    assert _served_spec([], extras) == ("draft-mtp,ngram-mod", 3)
+    # "none" adds nothing beside a real type.
+    assert _served_spec([], ["--spec-type", "none", "--spec-type", "ngram-mod"]) == (
+        "ngram-mod",
+        None,
+    )
+
+
 def test_no_drafter_no_depth_even_with_extras():
     assert _served_spec(["--spec-type", "none"], ["--spec-draft-n-max", "3"]) == ("none", None)
 

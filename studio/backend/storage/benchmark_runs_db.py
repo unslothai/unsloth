@@ -177,19 +177,24 @@ def _result_params(run_id: str, result: dict[str, Any]) -> tuple:
 
 def _row_rate(rows: list[sqlite3.Row], concurrent: bool) -> float | None:
     if concurrent:
-        # A stream's chat-session turns run one after another, so its wall is their sum; the rep
-        # lasts as long as its slowest stream. A rep with a stream of unknown token count is left
+        # As the page's repSpanMs: a rep lasts from its first request's start to its last one's end,
+        # and never less than its slowest stream's turns added up. A rep with a stream of unknown token count is left
         # out, as the page's aggregate does, rather than counted as zero tokens.
         unknown = {r["rep"] for r in rows if r["gen_tokens"] is None}
         tokens = 0.0
         stream_wall: dict[tuple[int, int], float] = {}
+        starts: dict[int, float] = {}
+        ends: dict[int, float] = {}
         for r in rows:
             if r["rep"] in unknown:
                 continue
             tokens += r["gen_tokens"] or 0
             key = (r["rep"], r["stream"] or 0)
-            stream_wall[key] = stream_wall.get(key, 0.0) + (r["wall_ms"] or 0)
-        rep_wall: dict[int, float] = {}
+            wall_ms = r["wall_ms"] or 0
+            stream_wall[key] = stream_wall.get(key, 0.0) + wall_ms
+            starts[r["rep"]] = min(starts.get(r["rep"], r["at"]), r["at"] - wall_ms)
+            ends[r["rep"]] = max(ends.get(r["rep"], r["at"]), r["at"])
+        rep_wall: dict[int, float] = {rep: end - starts[rep] for rep, end in ends.items()}
         for (rep, _), w in stream_wall.items():
             rep_wall[rep] = max(rep_wall.get(rep, 0.0), w)
         wall = sum(rep_wall.values())
@@ -219,13 +224,14 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
         means: dict[str, dict[str, float]] = {}
         ranges: dict[str, dict[str, list[float]]] = {}
         run_ids = [row["id"] for row in rows]
-        # The row's rate is total tokens over total decode time, as the page's aggregate; a run with
-        # streams in flight together counts every stream's tokens over each run's wall time instead.
+        sweeps = {row["id"]: row["sweep"] for row in rows}
+        # The row's rate is total tokens over total decode time, as the page's aggregate; a parallel
+        # slots run counts every stream's tokens over each run's wall time instead.
         # Scoped to the listed runs so the scan does not grow with every run ever stored.
         placeholders = ",".join("?" for _ in run_ids)
         measured = (
             conn.execute(
-                "SELECT run_id, variant, rep, streams, stream, gen_tokens, tps, client_tps, wall_ms"
+                "SELECT run_id, variant, rep, streams, stream, gen_tokens, tps, client_tps, wall_ms, at"
                 f" FROM benchmark_results WHERE warmup = 0 AND run_id IN ({placeholders})",
                 run_ids,
             ).fetchall()
@@ -237,7 +243,7 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
             by_run.setdefault(r["run_id"], []).append(r)
         for run_id, results in by_run.items():
             counts[run_id] = len(results)
-            concurrent = any((r["streams"] or 1) > 1 for r in results)
+            concurrent = sweeps[run_id] == "parallel"
             by_variant: dict[str, list[sqlite3.Row]] = {}
             for r in results:
                 by_variant.setdefault(r["variant"], []).append(r)

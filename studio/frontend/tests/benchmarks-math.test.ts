@@ -37,6 +37,7 @@ import {
   headline,
   highlights,
   looksOutOfMemory,
+  looksOutOfVram,
   ngramArgs,
   offloadDemand,
   offloadVariants,
@@ -748,14 +749,13 @@ test("a chat session's settings read as one line", () => {
 });
 
 test("the run-by-run chart has one point per rep, however many turns or streams it held", () => {
-  const variants: Variant[] = [{ label: "Auto", load: {} }, { label: "2 parallel slots", load: { n_parallel: 2 } }];
   const series = runSeries(
     [
       result("Auto", 1, 100, { genTokens: 100, turn: 0 }),
       result("Auto", 1, 50, { genTokens: 300, turn: 1 }),
       result("Auto", 2, 80, { genTokens: 100, turn: 0 }),
     ],
-    variants,
+    [{ label: "Auto", load: {} }],
   );
   assert.deepEqual(
     series[0].points.map((p) => [p.seq, Number(p.value.toFixed(3))]),
@@ -768,7 +768,7 @@ test("the run-by-run chart has one point per rep, however many turns or streams 
     [0, 1].map((k) =>
       result("2 parallel slots", 0, 90, { genTokens: 256, streams: 2, stream: k, wallMs: 2000 + k * 500 }),
     ),
-    variants,
+    [{ label: "2 parallel slots", load: { n_parallel: 2 } }],
   );
   assert.deepEqual(concurrent.map((s) => s.points.map((p) => [p.seq, p.value])), [[[1, 512 / 2.5]]]);
 });
@@ -1115,4 +1115,37 @@ test("a held speculative mode keeps chat's draft minimum, a row's own mode drops
   const kv = withPin({ label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } }, pin);
   assert.deepEqual(variantLoad(base, kv, true).llama_extra_args, ["--spec-draft-n-min", "2"]);
   assert.deepEqual(variantLoad(base, MTP3).llama_extra_args, []);
+});
+
+test("streams that barely overlap are timed over the whole rep", () => {
+  const variant: Variant = { label: "2 parallel slots", load: { n_parallel: 2 } };
+  // 1 s each, the second starting as the first ends: 512 tokens over 2 s, not over 1 s.
+  const list = [0, 1].map((k) =>
+    result("2 parallel slots", 1, 300, { streams: 2, stream: k, wallMs: 1000, at: 10_000 + k * 1000 }),
+  );
+  assert.equal(repRate(list, true), 256);
+  assert.equal(aggregate(list, [variant], null)[0].mean, 256);
+});
+
+test("a slots sweep left with its one-slot row still counts wall time", () => {
+  const variant: Variant = { label: "1 parallel slot", load: { n_parallel: 1 } };
+  const row = result(variant.label, 1, 200, { streams: 1, genTokens: 16, wallMs: 2000 });
+  assert.equal(aggregate([row], [variant], null)[0].mean, 8);
+  assert.equal(runSeries([row], [variant])[0].points[0].value, 8);
+});
+
+test("running out of system RAM is not running out of VRAM", () => {
+  const host =
+    "This model and context need about 40 GB of commit (RAM plus page file) outside the GPU, and only about 12 GB is free after keeping 2 GB for the rest of the system, so Windows would run out of memory part way through the load.";
+  assert.equal(looksOutOfMemory(host), true);
+  assert.equal(looksOutOfVram(host), false);
+  assert.equal(looksOutOfVram("cudaMalloc failed: out of memory"), true);
+  assert.equal(looksOutOfVram("Chat completion answered 400: model not loaded"), false);
+});
+
+test("a sweep that holds chat's own --spec-type leaves it alone", () => {
+  const base = { max_seq_length: 8192, llama_extra_args: ["--spec-type", "draft-mtp", "--spec-type", "ngram-mod"] };
+  const served = { speculative_type: null, speculative_type_served: "draft-mtp,ngram-mod", spec_draft_n_max_served: 3 };
+  assert.deepEqual(pinFromServed("kv", base, served), {});
+  assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, served).speculative_type, "mtp+ngram");
 });

@@ -29,6 +29,8 @@ _lease_lock = threading.Lock()
 _lease: Optional[dict[str, Any]] = None
 # Admitted loads still running, by lease header: a new lease waits them out.
 _loads_in_flight: dict[Optional[str], int] = {}
+# A sweep's loads waiting for its own previous work, which hold off a new lease too.
+_loads_waiting: dict[str, int] = {}
 # A sweep's own generations still running, by lease header.
 _generations_in_flight: dict[str, int] = {}
 # Bounds the wait for a dropped generation to end; past it the load route answers as usual.
@@ -160,6 +162,8 @@ def remove_run(run_id: str, current_subject: str = Depends(get_current_subject))
 class BenchmarkLease(BaseModel):
     holder: str = Field(min_length = 8, max_length = 64, pattern = r"^[A-Za-z0-9_-]+$")
     kind: Literal["sweep", "llama-bench", "evals"] = "sweep"
+    # A running sweep's heartbeat, which must not start a lease of its own.
+    renew: bool = False
 
 
 def _held_by_other(holder: str, now: float) -> bool:
@@ -198,6 +202,15 @@ def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current
                     "kind": _lease["kind"],
                     "message": "Another benchmark is running in another tab or on another device. "
                     "Stop it or let it finish first.",
+                },
+            )
+        if lease.renew and not (_lease and _lease["holder"] == lease.holder):
+            raise HTTPException(
+                status_code = 409,
+                detail = {
+                    "error": "lease_lost",
+                    "message": "Its hold on the server ran out, so the loaded model may have "
+                    "changed since. Run it again.",
                 },
             )
         renewing = _lease and _lease["holder"] == lease.holder and _lease["expires"] > now
@@ -279,7 +292,10 @@ def capabilities(
         if caps.get("found")
         else None
     )
-    out: dict[str, Any] = {"draft_cache_type": draft_cache}
+    out: dict[str, Any] = {
+        "draft_cache_type": draft_cache,
+        "ngram_mod_flavor": caps.get("ngram_mod_flavor"),
+    }
     if drafters:
         from core.inference import model_slots
         from routes.inference import _loaded_satisfies, get_llama_cpp_backend
@@ -341,6 +357,14 @@ _request_holder: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
 )
 
 
+def _forget_expired_sweep(holder: Optional[str]) -> None:
+    """Something else is taking the server after a suspended sweep's lease ran out: its next renewal
+    must fail, or its rows would go on under other settings. Call with the lock held."""
+    global _lease
+    if _lease and _lease["holder"] != holder and _lease["expires"] <= time.monotonic():
+        _lease = None
+
+
 def admit_chat_eviction() -> Callable[[], None]:
     """Called before the GPU arbiter unloads chat for an image or video model: mid-run that would
     take the server from under a sweep or an eval. Media routes answer a RuntimeError with 409.
@@ -358,7 +382,12 @@ def _holder_is_loading(holder: Optional[str]) -> bool:
 
 
 def _loads_pending(holder: Optional[str]) -> bool:
-    return any(n > 0 for h, n in _loads_in_flight.items() if h != holder)
+    return any(
+        n > 0
+        for pending in (_loads_in_flight, _loads_waiting)
+        for h, n in pending.items()
+        if h != holder
+    )
 
 
 def _admit_load(holder: Optional[str]) -> tuple[Optional[bool], Optional[str]]:
@@ -372,44 +401,50 @@ def _admit_load(holder: Optional[str]) -> tuple[Optional[bool], Optional[str]]:
             return False, refused
         if holder is not None and _loads_in_flight.get(holder):
             return None, None
+        _forget_expired_sweep(holder)
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
         return True, None
 
 
 async def _admit_load_in_turn(holder: Optional[str]) -> Optional[str]:
-    """The refusal, or None once admitted. A runner's restore after Stop must land after the
-    variant load it abandoned, not race it."""
-    while True:
-        admitted, refused = _admit_load(holder)
-        if admitted is not None:
+    """The refusal, or None once admitted. A runner's restore must land after the variant load or
+    the reply it abandoned, not race it. A closing tab has let its lease go by then, so the wait
+    itself keeps a new run out."""
+    if holder is None:
+        return _admit_load(holder)[1]
+    with _lease_lock:
+        if refused := _swap_refusal(holder):
             return refused
-        await asyncio.sleep(0.1)
+        _loads_waiting[holder] = _loads_waiting.get(holder, 0) + 1
+    try:
+        await _own_generations_done(holder)
+        while True:
+            admitted, refused = _admit_load(holder)
+            if admitted is not None:
+                return refused
+            await asyncio.sleep(0.1)
+    finally:
+        _step(_loads_waiting, holder, -1)
 
 
 async def _own_generations_done(holder: Optional[str]) -> None:
-    """A closing tab sends its restore while the reply it drops is still unwinding, and the load
-    route refuses a load during a generation."""
+    """The load route refuses a load during a generation, and a dropped reply takes a moment to end."""
     deadline = time.monotonic() + GENERATION_DRAIN_SECONDS
     while _generations_in_flight.get(holder) and time.monotonic() < deadline:
         await asyncio.sleep(0.05)
 
 
-def _count_generation(holder: str, step: int) -> None:
+def _step(counts: dict, holder: Optional[str], by: int) -> None:
     with _lease_lock:
-        n = _generations_in_flight.get(holder, 0) + step
+        n = counts.get(holder, 0) + by
         if n > 0:
-            _generations_in_flight[holder] = n
+            counts[holder] = n
         else:
-            _generations_in_flight.pop(holder, None)
+            counts.pop(holder, None)
 
 
 def _load_done(holder: Optional[str]) -> None:
-    with _lease_lock:
-        n = _loads_in_flight.get(holder, 0) - 1
-        if n > 0:
-            _loads_in_flight[holder] = n
-        else:
-            _loads_in_flight.pop(holder, None)
+    _step(_loads_in_flight, holder, -1)
 
 
 SWEEP_BUSY_DETAIL = (
@@ -477,7 +512,6 @@ class BenchmarkTrafficMiddleware:
                 return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
-                await _own_generations_done(holder)
                 if refused := await _admit_load_in_turn(holder):
                     from starlette.responses import JSONResponse
                     await JSONResponse({"detail": refused}, status_code = 409)(scope, receive, send)
@@ -513,10 +547,10 @@ class BenchmarkTrafficMiddleware:
             ):
                 note_inference_request(holder)
                 if holder is not None:
-                    _count_generation(holder, 1)
+                    _step(_generations_in_flight, holder, 1)
                     try:
                         await self.app(scope, receive, send)
                     finally:
-                        _count_generation(holder, -1)
+                        _step(_generations_in_flight, holder, -1)
                     return
         await self.app(scope, receive, send)
