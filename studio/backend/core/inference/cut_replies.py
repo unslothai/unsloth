@@ -210,11 +210,12 @@ class CutReplies:
         # A few words each time end the run too.
         self._taken += max(tokens, _reply_floor(self._window))
 
-    def steps(self, count: int) -> Iterator[None]:
-        """``count`` steps of the loop. The rest of a cut reply is no step of its own."""
-        while count > 0:
-            count -= not (self.text or self.stopped)
-            yield
+    def steps(self, count: int) -> Iterator[int]:
+        """The numbers of ``count`` steps of the loop. The rest of a cut reply is no step of its own."""
+        step = -1
+        while step + 1 < count:
+            step += not (self.text or self.stopped)
+            yield step
 
     def joined(self, stream: Iterable) -> Iterator:
         try:

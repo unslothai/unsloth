@@ -705,6 +705,14 @@ def test_the_rest_of_a_reply_is_no_step(monkeypatch):
     assert len(ran) == 3 and _shown(events)[-1] == "Finished."
 
 
+def test_the_rest_of_a_reply_has_the_number_of_its_step():
+    cut, seen = CutReplies(2048), []
+    for step in cut.steps(3):
+        seen.append(step)
+        cut.text = "cut" if seen == [0] else ""
+    assert seen == [0, 0, 1, 2]
+
+
 def test_the_history_holds_a_shortened_call_once_and_whole(monkeypatch):
     writer = _Writer([_CALLS["xml"](_PAGE), _CALLS["xml"]("a"), "Finished."], 4096)
     branches = []

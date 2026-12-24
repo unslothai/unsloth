@@ -887,7 +887,7 @@ def run_safetensors_tool_loop(
         else 0
     )
     cut_replies = cut_replies or CutReplies(None)
-    for iteration, _ in enumerate(cut_replies.steps(max_tool_iterations + _extra_iters + 1)):
+    for iteration in cut_replies.steps(max_tool_iterations + _extra_iters + 1):
         if cancel_event is not None and cancel_event.is_set():
             return
         # Whether this turn ran a tool; a no-op-only turn stays False and doesn't consume budget.
