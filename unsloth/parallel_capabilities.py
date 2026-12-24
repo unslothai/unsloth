@@ -1799,7 +1799,7 @@ CELLS = (
             None,
             None,
             None,
-            note = "models/tp_native.py refuses swapped layers (tp_refuse_offload_layers)"
+            note = "the block swap check of models/tp_native.py refuses swapped layers"
             + _NO_BLOCK_SWAP,
         ),
         Cell(
