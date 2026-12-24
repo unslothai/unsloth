@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GGUF tensors are read by several threads: same bytes, dtypes and shapes as transformers' own copy."""
-
 import importlib.util
 import os
 from pathlib import Path
@@ -18,7 +16,7 @@ _spec.loader.exec_module(fast)
 
 try:
     import transformers.integrations.gguf.reader as reader
-except ImportError:  # transformers < 5.18
+except ImportError:
     reader = None
 
 
@@ -61,16 +59,15 @@ def patched(monkeypatch):
 )
 def test_same_bytes(blob, start, size):
     data, mapped = blob
-    # A slice of a slice, as expert parallel loading cuts a stack.
     got = fast.read_mapped_bytes(mapped[start:][:size])
     assert got.dtype == torch.uint8 and np.array_equal(got.numpy(), data[start : start + size])
 
 
 def test_unusual_views_take_the_stock_copy(blob):
     data, mapped = blob
-    assert fast.read_mapped_bytes(mapped[:100]) is None  # small
+    assert fast.read_mapped_bytes(mapped[:100]) is None
     assert fast.read_mapped_bytes(mapped[::2]) is None
-    assert fast.read_mapped_bytes(data) is None  # not a file
+    assert fast.read_mapped_bytes(data) is None
     assert fast.read_mapped_bytes(torch.from_numpy(data)) is None
     assert fast.read_mapped_bytes(np.memmap(mapped.filename, mode = "r", dtype = np.uint8)) is None
     private = _map(mapped.filename, "c")
@@ -96,7 +93,7 @@ def test_a_replaced_file_takes_the_stock_copy(blob):
 def test_any_failed_block_takes_the_stock_copy(blob, monkeypatch, error, threads):
     data, mapped = blob
     monkeypatch.setattr(fast._ThreadChoice, "next", lambda self: threads)
-    if error is None:  # a file cut short
+    if error is None:
         monkeypatch.setattr(fast, "_identity", lambda file: mapped._unsloth_identity)
         real = open
 
@@ -127,14 +124,14 @@ def test_tensors_equal_transformers_own(blob, patched, ggml_type):
     lazy = reader.LazyGgufTensor(view, ggml_type, shape)
     got = lazy[...]
     assert not patched
-    lazy[0]  # an index other than [...] is left to transformers
+    lazy[0]
     assert len(patched) == 1
     patched.clear()
     want = torch.from_numpy(data[32 : 32 + 64_000].copy())
     want = want.view(dtype) if dtype else want
     assert got.dtype == want.dtype and got.shape == shape
     assert torch.equal(got.reshape(-1).view(torch.uint8), want.view(torch.uint8))
-    got.zero_()  # a private copy: the file and later reads keep their values
+    got.zero_()
     assert torch.equal(lazy[...].reshape(-1).view(torch.uint8), want.view(torch.uint8))
 
 
@@ -163,7 +160,6 @@ def test_off_switch_and_failed_reads_use_the_stock_copy(blob, patched, monkeypat
 
 @pytest.mark.parametrize("speed", [{1: 100, 8: 60}, {1: 100, 8: 900}])
 def test_a_drive_keeps_the_faster_way(speed):
-    """A hard disk where eight readers seek against each other stays with one; a fast drive uses all."""
     choice = fast._ThreadChoice(8)
     faster = max(speed, key = speed.get)
 
@@ -176,10 +172,7 @@ def test_a_drive_keeps_the_faster_way(speed):
     assert sorted(tried) == [1, 1, 8, 8]
     assert {read(fast._PIECE) for _ in range(20)} == {faster}
     read(fast._TRIAL_EVERY)
-    assert {read(fast._PIECE) for _ in range(4)} == {
-        1,
-        8,
-    }  # checked again: the page cache may have run out
+    assert {read(fast._PIECE) for _ in range(4)} == {1, 8}
     assert read(fast._PIECE) == faster
 
 

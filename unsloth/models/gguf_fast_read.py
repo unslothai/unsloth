@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Read GGUF tensors with several threads: transformers' own copy faults a memory map in page by page, ~0.5 GB/s.
-
-A hard disk or a network drive may prefer one thread, so the first pieces of a file system are timed both ways. Small
-tensors, anything unusual and any failed read take the stock copy. UNSLOTH_GGUF_PARALLEL_READ=0 turns it off."""
+"""Read GGUF tensors with several threads: transformers' own copy faults a memory map in page by page, ~0.5 GB/s."""
 
 import functools
 import mmap
@@ -21,12 +18,12 @@ __all__ = ["install_parallel_gguf_reads", "read_mapped_bytes"]
 _BLOCK = 4 << 20
 _MIN_BYTES = 2 * _BLOCK
 _THREADS = 8
-_PIECE = 32 << 20  # read with one thread count, and timed
-_TRIAL_BYTES = 64 << 20  # per thread count, before the choice
+_PIECE = 32 << 20
+_TRIAL_BYTES = 64 << 20
 _TRIAL_EVERY = 8 << 30
 _LOCK = threading.Lock()
 _POOL = []
-_CHOICES = {}  # file system -> _ThreadChoice
+_CHOICES = {}
 
 
 def _enabled():
@@ -43,8 +40,6 @@ def _pool():
 
 
 class _ThreadChoice:
-    """1 or `threads` readers, whichever read this file system faster lately."""
-
     def __init__(self, threads):
         self.threads = threads
         self._start_trial()
@@ -95,8 +90,6 @@ def _path_identity(path):
 
 
 def _remember_file(mapped):
-    """Note which file a map shows: its path may name another one by the time it is read."""
-
     @functools.wraps(mapped)
     def _mapped(path, *args, **kwargs):
         before = _path_identity(path)
@@ -113,7 +106,6 @@ def _address(array):
 
 
 def _file_range(view):
-    """(path, offset, identity) of a contiguous uint8 slice of a file mapped by `_remember_file`, else None."""
     if not isinstance(view, np.memmap) or view.dtype != np.uint8 or view.ndim != 1:
         return None
     if view.size and view.strides != (1,):
@@ -132,7 +124,6 @@ def _file_range(view):
 
 
 def read_mapped_bytes(view):
-    """A new uint8 tensor with the bytes of `view`, or None when it should be copied the stock way."""
     try:
         return _read_mapped_bytes(view)
     except Exception:
@@ -183,7 +174,6 @@ def _read_piece(path, offset, target, threads, identity):
 
 
 def install_parallel_gguf_reads(reader_module):
-    """Patch transformers' LazyGgufTensor (>= 5.18). Idempotent; returns whether it is installed."""
     tensor_class = getattr(reader_module, "LazyGgufTensor", None)
     dtypes = getattr(reader_module, "_TORCH_DTYPE", None)
     original = getattr(tensor_class, "__getitem__", None)
