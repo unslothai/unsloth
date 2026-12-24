@@ -863,6 +863,8 @@ def _nf4_linear(module) -> bool:
 
 
 def _nf4_base_convertible(model) -> bool:
+    from ..kernels.int8_lora import _fp8_row_base
+
     seen = False
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
@@ -873,7 +875,8 @@ def _nf4_base_convertible(model) -> bool:
         if weight is None:
             continue
         if _nf4_linear(module):
-            seen = True
+            # FP8 layers only follow a 4-bit base: an all-FP8 model keeps its own kernels.
+            seen = seen or not _fp8_row_base(module)
         elif (
             type(weight).__name__ == "Int8Params"
             or getattr(weight, "quant_state", None) is not None

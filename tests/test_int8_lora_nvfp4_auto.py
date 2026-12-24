@@ -294,6 +294,7 @@ def test_fp8_layers_beside_nvfp4_ones_do_not_turn_int8_off(geforce, monkeypatch)
     # An FP8 layer with block scales has no int8 route here: the whole model stays as it was.
     model[-1].base_layer.block_size = [128, 128]
     assert not f8t._nf4_base_convertible(model)
+    assert not f8t._nf4_base_convertible(torch.nn.Sequential(_Lora(_fp8_row_linear())))
 
 
 @pytest.mark.parametrize("N, K, rows", [(300, 256, 128), (100, 128, 4096)])
@@ -322,6 +323,7 @@ def test_detach_gives_the_fp8_layer_its_own_methods_back():
     base(x)  # no int8 codes off the GPU: the layer's own forward runs
     assert calls and calls[0] is x
     base.__dict__["_unsloth_fp8_lora"].module_methods["forward"] = own[0]
+    detach_fp8_lora_base(base)
     detach_fp8_lora_base(base)
     assert (base.forward, base._apply) == own and "_unsloth_fp8_lora" not in base.__dict__
     assert base.weight.dtype == torch.float8_e4m3fn
