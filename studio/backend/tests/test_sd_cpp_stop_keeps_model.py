@@ -244,6 +244,18 @@ def test_stop_while_the_engine_starts_again_keeps_the_model(rig):
     assert rig.status()["loaded"] is True and _Call(rig, "after").done().error is None
 
 
+def test_unload_while_the_engine_starts_again_leaves_no_engine(rig):
+    _stop_mid_step(rig)
+    rig.flag("slow").touch()
+    call = _Call(rig, "next")
+    _wait(lambda: rig._pending_server is not None and rig._pending_server.is_alive())
+    starting = rig._pending_server
+    assert rig.unload()["loaded"] is False
+    assert call.done().error == DIFFUSION_CANCELLED_MSG
+    assert not starting.is_alive() and rig._pending_server is None and rig._replacing_server is None
+    assert rig.status()["loaded"] is False and not bk._tree_in_use(rig)
+
+
 def test_a_model_moved_to_the_cpu_starts_there_again(rig):
     rig._state = dataclasses.replace(rig._state, device = "mps", offload_flags = ("--mmap",))
     rig._cpu_backend_forced = True

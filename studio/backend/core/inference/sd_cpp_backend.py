@@ -6167,7 +6167,14 @@ class SdCppDiffusionBackend:
             if self._replacing_server is old_server:
                 self._replacing_server = None
 
-    def _hand_over_replacement(self, state: _SdState, server: SdCppServer, old_server: Any) -> None:
+    def _hand_over_replacement(
+        self,
+        state: _SdState,
+        server: SdCppServer,
+        old_server: Any,
+        *,
+        same_placement: bool = False,
+    ) -> None:
         """Publish a restarted sd-server into ``_state`` in the same locked step that drops it from
         ``_pending_server``, so an unload always sees it in one of the two. Only while ``_state`` still holds the
         server being replaced: when an unload cleared it or a superseding load replaced it, stop the replacement
@@ -6181,8 +6188,9 @@ class SdCppDiffusionBackend:
             if published:
                 self._state = state
                 # The primary restarted (another backend, a VRAM budget, a lost device): replicas started from the
-                # old placement would repeat its failure, so they go.
-                self._retire_replicas_locked()
+                # old placement would repeat its failure, so they go. After a Stop nothing failed: they stay.
+                if not same_placement:
+                    self._retire_replicas_locked()
             else:
                 self._reserve_stop()
         if not published:
@@ -6301,7 +6309,7 @@ class SdCppDiffusionBackend:
             )
             if started is not None:
                 state = replace(state, server = started)
-                self._hand_over_replacement(state, started, old_server)
+                self._hand_over_replacement(state, started, old_server, same_placement = True)
                 return state
             logger.warning("sd-server could not start again; clearing loaded state")
         with self._lock:
