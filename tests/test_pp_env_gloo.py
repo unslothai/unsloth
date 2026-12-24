@@ -174,11 +174,11 @@ def _case_units(rank, world, tmp):
             return None
 
     # A loss other than the schedule's causal LM loss: the last stage runs the trainer's own step (pp_driver.py),
-    # which has no tensor parallel stages yet.
+    # which has no native FSDP2 replicas.
     import types
 
-    tensor = types.SimpleNamespace(
-        tp = 2, dp = 1, pp = 2, fsdp2 = False, schedule = "1f1b", env_vars = "UNSLOTH_PP_SIZE=2"
+    fsdp2 = types.SimpleNamespace(
+        tp = 1, dp = 2, pp = 2, fsdp2 = True, schedule = "1f1b", env_vars = "UNSLOTH_PP_SIZE=2"
     )
     for name, cls in (
         ("dpo", DPOTrainer),
@@ -188,7 +188,7 @@ def _case_units(rank, world, tmp):
         out[name] = (
             pp_env.driver_reason(cls, args),
             _raised(lambda: pp_env.pp_trainer_refusals(cls, args, lay)),
-            _raised(lambda: pp_env.pp_trainer_refusals(cls, args, tensor)),
+            _raised(lambda: pp_env.pp_trainer_refusals(cls, args, fsdp2)),
         )
     out["scheduled"] = [
         pp_env.driver_reason(cls, args) for cls in (PlainSubclass, transformers.Trainer)
@@ -843,10 +843,10 @@ def test_pp_env_layout_and_refusals():
         ("grpo", "computes its own loss"),
         ("custom_loss", "overrides compute_loss"),
     ):
-        reason, alone, tensor = res[key]
+        reason, alone, fsdp2 = res[key]
         assert why in reason and alone is None, res[key]
-        assert why in tensor and "tensor parallel stages" in tensor, res[key]
-        assert "UNSLOTH_PP_SIZE=2" in tensor, res[key]
+        assert why in fsdp2 and "native FSDP2 over the replicas" in fsdp2, res[key]
+        assert "UNSLOTH_PP_SIZE=2" in fsdp2, res[key]
     assert res["scheduled"] == [None, None], res["scheduled"]
     assert res["plain"] is None and res["trainer"] is None, (res["plain"], res["trainer"])
     assert res["best"] is None, res["best"]

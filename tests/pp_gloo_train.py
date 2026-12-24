@@ -63,6 +63,17 @@ if not cfg.get("full"):
 if cfg.get("words"):  # some model types pick a tokenizer class that does not read a word level file
     from transformers import PreTrainedTokenizerFast
     tok = PreTrainedTokenizerFast.from_pretrained(path)
+if cfg.get("compile") and not gpu:  # aot_eager stands in for inductor, no fused kernels
+    from unsloth.models import _block_compile as bc
+    real_compile, available = torch.compile, torch.cuda.is_available
+    def aot_eager(fn, **kwargs):
+        kwargs.pop("options", None)
+        return real_compile(fn, **{**kwargs, "backend": "aot_eager"})
+    bc.torch.cuda.is_available, bc.torch.compile = lambda: True, aot_eager
+    try:
+        assert bc.patch_block_compile(model)
+    finally:
+        bc.torch.cuda.is_available, bc.torch.compile = available, real_compile
 grads, times = {}, []
 def whole(tensor):
     return (tensor.full_tensor() if hasattr(tensor, "full_tensor") else tensor).cpu().clone()

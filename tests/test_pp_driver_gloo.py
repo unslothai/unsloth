@@ -113,7 +113,8 @@ def test_pp2_multimodal_checkpoints_train_on_text(trainer, family, tmp_path):
     [one] = train(str(tmp_path), "one", path, trainer = trainer, args = args)
     two = train(str(tmp_path), "two", path, "pp=2", 2, trainer = trainer, args = args)
     assert trainer == "dpo" or two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
-    same_training(two, one, limit = 3e-4, loss = 1e-4)
+    # The tiny Gemma 4's norms amplify fp32 rounding between the sampled steps.
+    same_training(two, one, limit = 1e-3 if family == "gemma4_unified" else 3e-4, loss = 1e-4)
 
 
 def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):

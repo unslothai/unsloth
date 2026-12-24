@@ -1654,6 +1654,8 @@ def _layer_call_format(decoder, layers_name):
                 formats.add("tensor")
             elif f"{out}[0]" in text:
                 formats.add("tuple")
+            elif isinstance(first, ast.Name) and f"{first.id} = {out}" in text.splitlines():
+                formats.add("tensor")  # `out = layer(hidden, ...); hidden = out` (Qwen3-VL)
         # A layer handed to a checkpoint function would run the pass-through inside the checkpoint.
         for node in ast.walk(body):
             if (
