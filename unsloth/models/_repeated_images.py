@@ -60,6 +60,8 @@ def _plan(images):
     if len(distinct) == len(images):
         return None
     counts = [len(row) for row in distinct] if nested[0] else [1] * len(distinct)
+    if sum(counts) == len(counts) and 0 in counts:
+        return None  # e.g. rows of 2 and 0 images: per-image and per-row outputs look the same
     return distinct, (nested[0], *slots), inverse, counts
 
 
@@ -130,7 +132,8 @@ def repeated_images_once(processing_class):
         yield
         return
 
-    done = {}  # distinct images and options -> (return_tensors, output) of an earlier call in this step
+    # Holds the distinct images too: _key can be an id(), which must not be reused within the step.
+    done = {}  # distinct images and options -> (return_tensors, output, distinct images)
 
     def processed(distinct, keys, kwargs):
         """The output for the distinct images, and whether an earlier call made it."""
@@ -142,7 +145,7 @@ def repeated_images_once(processing_class):
         if had is not None and had[0] is None:  # the rollout asks for lists, scoring for tensors
             return type(had[1])(data = dict(had[1]), tensor_type = wanted), True
         output = original(distinct, **kwargs)
-        done[(keys, options)] = (wanted, output)
+        done[(keys, options)] = (wanted, output, distinct)
         return output, False
 
     def preprocess(

@@ -3,8 +3,10 @@
 
 """GRPO / RLOO repeat each prompt's images: the image processor sees each distinct one once, with the same output."""
 
+import gc
 import importlib.util
 import pathlib
+import weakref
 
 import pytest
 import torch
@@ -143,6 +145,38 @@ def test_rows_with_several_images(monkeypatch):
             out = processor(images = flat, return_tensors = "pt")
             assert all(once._same(full[key], out[key]) for key in full)
     assert (once.STATS["images"], once.STATS["processed"], once.STATS["reused"]) == (16, 3, 3)
+
+
+def test_rows_without_images_do_not_shift_the_others():
+    class PerRow:
+        def preprocess(self, images, **kwargs):
+            values = [sum(float(np.asarray(x).mean()) for x in row) for row in images]
+            return transformers.BatchFeature({"pixel_values": torch.tensor(values)})
+
+    processor = PerRow()
+    a, b, c = image(0), image(1), image(2)
+    for rows in ([[a], [a], [b], [b]], [[a, b], [a, b], [], []], [[a, b], [], [c], [], [a, b]]):
+        full = PerRow().preprocess(rows)["pixel_values"]
+        for _ in range(2):
+            with once.repeated_images_once(Holder(processor)):
+                assert torch.equal(processor.preprocess(rows)["pixel_values"], full)
+
+
+def test_images_known_by_identity_live_as_long_as_their_output():
+    class Sizes:
+        def preprocess(self, images, **kwargs):
+            return transformers.BatchFeature({"width": torch.tensor([x.size[0] for x in images])})
+
+    processor = Sizes()
+    with once.repeated_images_once(Holder(processor)):
+        row = Image.new("P", (5, 4))  # palette images are compared by id()
+        alive = weakref.ref(row)
+        processor.preprocess([row, row])
+        del row
+        gc.collect()
+        assert alive() is not None  # else a new image could get its id, and its output
+    gc.collect()
+    assert alive() is None
 
 
 def test_a_step_does_not_see_the_images_of_the_step_before(monkeypatch):
