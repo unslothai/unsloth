@@ -894,6 +894,11 @@ _MODULE_PIN_REQUEST_ATTR = "_unsloth_background_module_pins_requested"
 _MODULE_PIN_MIN_BYTES = 1 << 30
 
 
+def _module_pins_in_background() -> bool:
+    # native Windows: 2.3 GB less free RAM at the lowest point on an RTX 5090, cause open
+    return sys.platform != "win32"
+
+
 def request_background_module_pins(pipe: Any, spare_mib: int = 0) -> None:
     """Ask the next whole-module offload apply on ``pipe`` to page-lock off the request path when the weights fit the pin
     budget with ``spare_mib`` left for what the first request still copies into RAM."""
@@ -1018,6 +1023,7 @@ def _defer_module_pins(
     if (
         spare is None
         or _env_off(MODULE_BACKGROUND_PIN_ENV)
+        or not _module_pins_in_background()
         or _pin_mode() == "off"
         or not _background_pin_enabled(device)
     ):

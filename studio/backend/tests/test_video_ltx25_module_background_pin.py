@@ -47,6 +47,7 @@ def placed(fake, monkeypatch):  # noqa: F811
     monkeypatch.delenv("UNSLOTH_DIFFUSION_MODULE_BACKGROUND_PIN", raising = False)
     monkeypatch.delenv(dm.BACKGROUND_PIN_ENV, raising = False)
     monkeypatch.setattr(dm, "_MODULE_PIN_MIN_BYTES", 1, raising = False)
+    monkeypatch.setattr(dm, "_module_pins_in_background", lambda: True, raising = False)
     monkeypatch.setattr(dm, "_pin_budget_mib", lambda *_a, **_k: 64 << 10)
     monkeypatch.setattr(dm, "trim_host_heap_after_pin", lambda *_a, **_k: None)
 
@@ -242,6 +243,22 @@ def test_the_bytes_still_to_lock_count_while_the_pin_runs(placed, monkeypatch):
 )
 def test_the_switches_keep_the_old_order(placed, monkeypatch, switch):
     monkeypatch.setenv(switch, "0")
+    pipe = placed()
+    assert dm.start_background_pins(pipe) == 0
+    pipe.connectors._hf_hook.pre_forward(pipe.connectors, torch.zeros(1, 8))
+    assert _locked(pipe.connectors) and not _locked(pipe.transformer)
+
+
+@pytest.mark.parametrize("platform, expected", [("win32", False), ("linux", True)])
+def test_only_native_windows_leaves_it_off(monkeypatch, platform, expected):
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", platform)
+        found = dm._module_pins_in_background()
+    assert found is expected
+
+
+def test_where_it_is_off_the_old_order_stays(placed, monkeypatch):
+    monkeypatch.setattr(dm, "_module_pins_in_background", lambda: False)
     pipe = placed()
     assert dm.start_background_pins(pipe) == 0
     pipe.connectors._hf_hook.pre_forward(pipe.connectors, torch.zeros(1, 8))
