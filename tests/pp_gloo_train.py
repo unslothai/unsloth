@@ -7,7 +7,6 @@ weights and logged metrics of the two."""
 
 import json
 import os
-import socket
 import subprocess
 import sys
 
@@ -187,6 +186,7 @@ def train(
         "UNSLOTH_FORCE_CPU",
         "UNSLOTH_DISABLE_CPU_FALLBACK",
         "UNSLOTH_FSDP2",
+        "UNSLOTH_COMPILE_DISABLE",  # an earlier test's import of unsloth on a CPU leaves it at 1
     )
     full = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("UNSLOTH_P")}
     full.update(
@@ -204,9 +204,8 @@ def train(
     for key in ("RANK", "LOCAL_RANK", "WORLD_SIZE", "LOCAL_WORLD_SIZE"):
         full.pop(key, None)
     if world > 1:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        from tests._rendezvous_port import free_port
+        port = free_port()
         full.update(
             UNSLOTH_PARALLEL = layout,
             MASTER_ADDR = "127.0.0.1",

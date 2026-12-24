@@ -215,6 +215,7 @@ def _train(
         "UNSLOTH_FORCE_CPU",
         "UNSLOTH_DISABLE_CPU_FALLBACK",
         "UNSLOTH_FSDP2",
+        "UNSLOTH_COMPILE_DISABLE",  # an earlier test's import of unsloth on a CPU leaves it at 1
     )
     env = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("UNSLOTH_P")}
     env.update(
