@@ -1428,29 +1428,54 @@ class TestRocm10:
         assert "ARG ROCM_BASE_SUFFIX=\n" in body
         assert "FROM rocm/dev-ubuntu-24.04:${ROCM_VERSION}${ROCM_BASE_SUFFIX}\n" in body
 
-    def test_a_rocm10_image_carries_no_bitsandbytes(self, tmp_path):
-        """bitsandbytes ships no ROCm 10 library, so 4-bit cannot load on 10.x torch."""
+    @pytest.mark.parametrize(
+        "rocm, gfx, removed",
+        [("10.1.0", "", False), ("10.1.0", "gfx1151", False), ("6.3.4", "gfx906", True)],
+    )
+    def test_only_a_gfx906_build_removes_bitsandbytes(self, tmp_path, rocm, gfx, removed):
+        """ROCm 10.1 torch reports HIP 7.16, which bitsandbytes serves with its rocm715 library."""
         docker = open(_DOCKERFILE, encoding = "utf-8").read()
-        assert "elif grep -q '^ROCM_VERSION=10\\.' /etc/unsloth-rocm-build; then" in docker
-        assert 'WANT_BNB = BUILD_GFX != "gfx906" and not BUILD_ROCM.startswith("10.")' in docker
-        import importlib.util
+        start = docker.index("RUN if grep -q '^ROCM_GFX=gfx906$'")
+        step = docker[start + len("RUN ") : docker.index("\n\n", start)]
+        rc, record, err = _resolve_torch_source(tmp_path, rocm, gfx)
+        assert rc == 0, err
+        (tmp_path / "rec").write_text(record)
+        venv = tmp_path / "venv"
+        (venv / "bin").mkdir(parents = True)
+        _stub(str(venv / "bin" / "python"), f'echo "$@" >> "{tmp_path}/pip"\n')
+        script = step.replace("/etc/unsloth-rocm-build", str(tmp_path / "rec"))
+        env = {"PATH": os.environ["PATH"], "VENV": str(venv)}
+        subprocess.run(["sh", "-c", script], env = env, check = True, capture_output = True)
+        calls = (tmp_path / "pip").read_text()
+        assert ("uninstall -y bitsandbytes" in calls) is removed, calls
+        assert ("--force-reinstall" in calls) is not removed, calls
+        assert 'WANT_BNB = BUILD_GFX != "gfx906"\n' in docker
 
-        spec = importlib.util.spec_from_file_location("smoke_test_rocm", _SMOKE)
-        smoke = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(smoke)
-        for record, want in [
-            ("TORCH_INDEX_URL=x\nROCM_GFX=\nROCM_VERSION=7.2.4\n", True),
-            ("TORCH_INDEX_URL=x\nROCM_GFX=gfx906\nROCM_VERSION=6.3.4\n", False),
-            ("TORCH_INDEX_URL=x\nROCM_GFX=\nROCM_VERSION=10.1.0\n", False),
-            ("TORCH_INDEX_URL=x\nROCM_GFX=gfx1151\nROCM_VERSION=10.1.0\n", False),
-        ]:
-            path = tmp_path / f"rec{len(os.listdir(tmp_path))}"
-            path.write_text(record)
-            real_open = open
-            smoke.open = lambda p, *a, _path = path, **k: real_open(
-                _path if p == "/etc/unsloth-rocm-build" else p, *a, **k
-            )
-            assert smoke._bnb_expected() is want, record
+    @pytest.mark.parametrize(
+        "gfx, gtvs, want",
+        [
+            ("", ("100302",), "10.3.0"),
+            ("", ("100300",), "unset"),
+            ("", ("100302", "110000"), "unset"),
+            ("gfx1032", ("100302",), "unset"),
+        ],
+    )
+    def test_a_gfx103x_runs_as_gfx1030_unless_its_kernels_are_installed(
+        self, tmp_path, gfx, gtvs, want
+    ):
+        """AMD's ROCm 10 torch lists gfx1031-1036 whichever device wheels are installed."""
+        _, record, _ = _resolve_torch_source(tmp_path, "10.1.0", gfx)
+        kw = TestRocmEntrypoint._gfx103x_host(
+            tmp_path, *gtvs, archs = "gfx1030 gfx1031 gfx1032 gfx1034 gfx1035 gfx1036 gfx1100"
+        )
+        rc, ran, err = _entrypoint(
+            tmp_path,
+            env_extra = {"UNSLOTH_KFD_TOPOLOGY": str(tmp_path / "topo")},
+            build_info_text = record,
+            **kw,
+        )
+        assert rc == 0 and ran, err
+        assert (tmp_path / "ran").read_text().strip() == want, err
 
     def test_the_local_script_routes_rocm10_to_whl_next(self):
         local = open(os.path.join(_DOCKER, "test_locally-rocm.sh"), encoding = "utf-8").read()
@@ -1460,7 +1485,7 @@ class TestRocm10:
         fake = tmp_path / "fake"
         (fake / "torch" / "cuda").mkdir(parents = True)
         (fake / "torch" / "__init__.py").write_text(
-            "__version__ = '2.14.0+rocm10.1.0'\nclass version:\n    hip = '10.1.0'\nfrom . import cuda\n"
+            "__version__ = '2.14.0+rocm10.1.0'\nclass version:\n    hip = '7.16.26385'\nfrom . import cuda\n"
         )
         (fake / "torch" / "cuda" / "__init__.py").write_text(
             f"class _P:\n    gcnArchName = '{arch}'\n"
@@ -1483,7 +1508,7 @@ class TestRocm10:
         assert rc == 0 and ran, err
         assert "AMD device kernels for gfx1201 on ROCm 10.1.0" in err, err
         assert "runs best on AMD's per-arch wheels" not in err, err
-        assert "load_in_4bit is unavailable" in err, err
+        assert "load_in_4bit" not in err, err
         (tmp_path / "b").mkdir()
         _, record_one, _ = _resolve_torch_source(tmp_path, "10.1.0", "gfx1151")
         rc, ran, err = _entrypoint(

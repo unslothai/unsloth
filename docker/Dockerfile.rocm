@@ -15,8 +15,7 @@
 #   ROCM_GFX=gfx1151 bash docker/build.sh --rocm      # or --gfx gfx1151
 # ROCm 10.1 (opt-in) uses the 10.1.0-full base and AMD's multi-arch whl-next index,
 # torch 2.14 with one device extra per arch (all of the above but gfx906, or the one
-# ROCM_GFX names). bitsandbytes has no ROCm 10 library yet, so it is left out and
-# load_in_4bit is unavailable:
+# ROCM_GFX names):
 #   ROCM_VERSION=10.1.0 bash docker/build.sh --rocm
 #
 # Single-stage: ROCm publishes no runtime-only base, so a split saves nothing.
@@ -171,12 +170,10 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # PR #1887); the fallback is the first PyPI release with it, since 0.49.x and
 # below produce NaNs at decode shape on every AMD GPU. Same URL and fallback
 # as install.sh's _install_bnb_rocm(). No wheel carries gfx906 kernels, so a
-# gfx906 build ships without bitsandbytes (as install.sh does).
+# gfx906 build ships without bitsandbytes (as install.sh does). ROCm 10.1 torch
+# still reports HIP 7.16, so bitsandbytes loads its rocm715 library there.
 RUN if grep -q '^ROCM_GFX=gfx906$' /etc/unsloth-rocm-build; then \
         echo "gfx906: no prebuilt bitsandbytes kernels; removing bitsandbytes from the stack"; \
-        ${VENV}/bin/python -m pip uninstall -y bitsandbytes || true; \
-    elif grep -q '^ROCM_VERSION=10\.' /etc/unsloth-rocm-build; then \
-        echo "ROCm 10: bitsandbytes ships no ROCm 10 library; removing it from the stack"; \
         ${VENV}/bin/python -m pip uninstall -y bitsandbytes || true; \
     else \
         _BNB_WHL="https://github.com/bitsandbytes-foundation/bitsandbytes/releases/download/continuous-release_main/bitsandbytes-1.33.7.preview-py3-none-manylinux_2_24_x86_64.whl" \
@@ -206,10 +203,8 @@ assert torch.version.hip is not None, (
 )
 print(f"OK: torch {torch.__version__}  HIP {torch.version.hip}")
 
-BUILD_INFO = open("/etc/unsloth-rocm-build").read()
-BUILD_GFX = re.search(r"^ROCM_GFX=(.*)$", BUILD_INFO, re.M).group(1)
-BUILD_ROCM = re.search(r"^ROCM_VERSION=(.*)$", BUILD_INFO, re.M).group(1)
-WANT_BNB = BUILD_GFX != "gfx906" and not BUILD_ROCM.startswith("10.")
+BUILD_GFX = re.search(r"^ROCM_GFX=(.*)$", open("/etc/unsloth-rocm-build").read(), re.M).group(1)
+WANT_BNB = BUILD_GFX != "gfx906"
 REQUIRED = [
     "torch", "unsloth", "unsloth-zoo",
     "transformers", "trl", "peft", "accelerate",
@@ -260,9 +255,9 @@ else:
     try:
         version("bitsandbytes")
     except PackageNotFoundError:
-        print("OK: gfx906 build carries no bitsandbytes" if BUILD_GFX == "gfx906" else "OK: ROCm 10 build carries no bitsandbytes")
+        print("OK: gfx906 build carries no bitsandbytes")
     else:
-        raise SystemExit("FAIL: a gfx906 or ROCm 10 build must not carry bitsandbytes")
+        raise SystemExit("FAIL: a gfx906 build must not carry bitsandbytes")
 PY
 
 # Strip __pycache__ and bundled test suites to shrink the layer.

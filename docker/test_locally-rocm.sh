@@ -27,7 +27,7 @@ SKIP_BUILD=0
 SKIP_NOTEBOOK=0
 ROCM_VERSION="${ROCM_VERSION:-7.2.4}"
 case "$ROCM_VERSION" in
-    10.*) TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://stable.repo.amd.com/rocm/whl-next/}" ;;  # no pytorch.org leaf
+    10.*) TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://stable.repo.amd.com/rocm/whl-next/}" ;;
     *) TORCH_INDEX_URL="${TORCH_INDEX_URL:-https://download.pytorch.org/whl/rocm${ROCM_VERSION%.*}}" ;;
 esac
 ROCM_GFX="${ROCM_GFX:-}"

@@ -17,8 +17,8 @@
 # gfx906 (Radeon VII / MI50) needs the last base that carries it, and --gfx gfx906
 # leaves out bitsandbytes (no prebuilt gfx906 kernels):
 #   ROCM_VERSION=6.3.4 ./build.sh --rocm --gfx gfx906
-# ROCm 10.1.0 (opt-in, no bitsandbytes so no load_in_4bit) builds on the 10.1.0-full
-# base with torch 2.14 from AMD's whl-next index; --gfx narrows it to one arch:
+# ROCm 10.1.0 (opt-in) builds on the 10.1.0-full base with torch 2.14 from AMD's
+# whl-next index; --gfx narrows it to one arch:
 #   ROCM_VERSION=10.1.0 ./build.sh --rocm
 set -euo pipefail
 
@@ -53,7 +53,7 @@ if [[ $ROCM -eq 1 ]]; then
     ROCM_BASE_SUFFIX=""
     case "$ROCM_VERSION" in
         10.1.0)
-            # pytorch.org has no rocm10.x leaf; the Dockerfile pins AMD's whl-next set.
+            # The Dockerfile pins AMD's whl-next set, which pytorch.org's rocm10.1 leaf lacks.
             ROCM_WHL_NEXT="https://stable.repo.amd.com/rocm/whl-next/"
             if [[ -n "${TORCH_INDEX_URL:-}" && "$TORCH_INDEX_URL" != "$ROCM_WHL_NEXT" ]]; then
                 echo "ROCM_VERSION=${ROCM_VERSION} takes torch from ${ROCM_WHL_NEXT} only (TORCH_INDEX_URL=${TORCH_INDEX_URL})" >&2
@@ -121,7 +121,7 @@ if [[ $ROCM -eq 1 ]]; then
     echo "  ROCm           ${ROCM_VERSION}  Python ${PYTHON_VERSION}"
     if [[ -n "$ROCM_BASE_SUFFIX" ]]; then
         echo "  base           rocm/dev-ubuntu-24.04:${ROCM_VERSION}${ROCM_BASE_SUFFIX}"
-        echo "  torch index    ${TORCH_INDEX_URL} (device extras: ${ROCM_GFX:-every arch in Dockerfile.rocm}; no bitsandbytes)"
+        echo "  torch index    ${TORCH_INDEX_URL} (device extras: ${ROCM_GFX:-every arch in Dockerfile.rocm})"
     elif [[ "$ROCM_GFX" == gfx906 ]]; then
         echo "  torch index    ${TORCH_INDEX_URL} (gfx906: no bitsandbytes)"
     elif [[ -n "$ROCM_GFX" ]]; then

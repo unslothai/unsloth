@@ -307,11 +307,17 @@ if [[ -z "$IMAGE_GFX" && -z "${HSA_OVERRIDE_GFX_VERSION:-}" && "$UNSLOTH_ROCM_DE
         _gfx103x=("${_gfx_igpu[@]}")
     fi
     if [[ ${#_gfx103x[@]} -gt 0 ]]; then
-        _wheel_archs=" $(python - 2>/dev/null <<'PY' || true
+        if [[ "$IMAGE_TORCH_SPEC" == *device-gfx* ]]; then
+            # AMD's ROCm 10 torch lists every arch it can take kernels for, installed or not.
+            _wheel_archs="${IMAGE_TORCH_SPEC%%]*}"
+            _wheel_archs="${_wheel_archs//[,-]/ } "
+        else
+            _wheel_archs=" $(python - 2>/dev/null <<'PY' || true
 import torch
 print(" ".join(torch.cuda.get_arch_list()))
 PY
 ) "
+        fi
         _missing=()
         for _gfx in "${_gfx103x[@]}"; do
             [[ "$_wheel_archs" == *" $_gfx "* ]] || _missing+=("$_gfx")
@@ -414,9 +420,6 @@ rocm10_devices = set(re.findall(r"device-(gfx[0-9a-z]+)", os.environ.get("IMAGE_
 # Every arch whl-next publishes a device extra for (Dockerfile.rocm's 10.1.0 check).
 ROCM10_ARCHES = {"gfx908", "gfx90a", "gfx942", "gfx950", "gfx1010", "gfx1011", "gfx1012", "gfx1200", "gfx1201", "gfx1250"}
 ROCM10_ARCHES |= {f"gfx103{i}" for i in range(7)} | {f"gfx110{i}" for i in range(4)} | {f"gfx115{i}" for i in range(4)}
-if here >= (10, 0):
-    print(f"NOTE: ROCm {image_rocm} image: no bitsandbytes (it has no ROCm 10 library yet), so")
-    print("      load_in_4bit is unavailable; train 16-bit LoRA (load_in_4bit=False).")
 
 # gfx -> (family, note). Families only: the marketing-name tables live in
 # install.sh and studio/, and are kept in parity by their own test.
