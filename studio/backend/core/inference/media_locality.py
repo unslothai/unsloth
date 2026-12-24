@@ -297,12 +297,18 @@ def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] =
     return True
 
 
-# Components a hosted pre-quantized seed replaces; their configs are still read from the snapshot.
-_SEEDED_COMPONENTS = ("transformer", "text_encoder")
+# Components a hosted pre-quantized seed can replace; their configs are still read from the snapshot.
+_SEEDED_COMPONENTS = (
+    "transformer",
+    "transformer_2",
+    "text_encoder",
+    "text_encoder_2",
+    "text_encoder_3",
+)
 
 
 def seeded_cache_repo(path: Any) -> Optional[str]:
-    """Hub repo id of a snapshot staged for a pre-quantized seed (only dense transformer and/or
+    """Hub repo id of a snapshot staged for a pre-quantized seed (only dense denoiser and/or
     text-encoder weights missing), or None; all else the loader opens, configs and tokenizer included, must be there."""
     import json
     try:

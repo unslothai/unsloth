@@ -127,8 +127,8 @@ def test_a_complete_snapshot_keeps_loading_from_its_path(tmp_path):
     assert locality.seeded_cache_repo(snapshot) is None
 
 
-def test_a_mirrored_base_id_resolves_to_its_downloaded_mirror(monkeypatch):
-    pick = MediaModelPick(REPO, "/hub/models--unsloth--FLUX.2-klein-4B/snapshots/abc123")
+def test_a_mirrored_base_id_resolves_to_its_downloaded_mirror(tmp_path, monkeypatch):
+    pick = MediaModelPick(REPO, str(_snapshot(tmp_path)))
     monkeypatch.setattr(mmi, "_cached_index", lambda task: {REPO.lower(): pick})
     assert (
         mmi.resolve_local_media_model("black-forest-labs/FLUX.2-klein-4B", task = mmi.IMAGE_TASK)
@@ -137,6 +137,23 @@ def test_a_mirrored_base_id_resolves_to_its_downloaded_mirror(monkeypatch):
     assert mmi.resolve_local_media_model(REPO, task = mmi.IMAGE_TASK) is pick
     # an id with no mirror still answers only for itself
     assert mmi.resolve_local_media_model("someone/other-model", task = mmi.IMAGE_TASK) is None
+
+
+def test_a_base_id_does_not_resolve_to_a_quantized_file_in_its_mirror(tmp_path, monkeypatch):
+    # unsloth/Z-Image-GGUF is the mirror of Tongyi-MAI/Z-Image and also holds the GGUF quants
+    mirror = "unsloth/Z-Image-GGUF"
+    single = tmp_path / "single"
+    single.mkdir()
+    _weights(single / "model-FP8.safetensors")
+    for pick, found in (
+        (MediaModelPick(mirror, mirror, "z-image-Q4_K_M.gguf", "gguf"), False),
+        (MediaModelPick(mirror, str(single)), False),
+        (mmi._AMBIGUOUS, False),
+        (MediaModelPick(mirror, str(_snapshot(tmp_path, mirror))), True),
+    ):
+        monkeypatch.setattr(mmi, "_cached_index", lambda task, p = pick: {mirror.lower(): p})
+        resolved = mmi.resolve_local_media_model("Tongyi-MAI/Z-Image", task = mmi.IMAGE_TASK)
+        assert resolved is (pick if found else None)
 
 
 def test_a_downloaded_base_wins_over_its_mirror(monkeypatch):
@@ -184,6 +201,29 @@ def test_a_video_snapshot_with_a_seeded_text_encoder_is_planned_against_its_repo
     assert seen == [WAN]
     _plan_with(monkeypatch, [{"repo_id": WAN}])
     assert locality.missing_download_bytes(arb.VIDEO, pick) == 5
+
+
+def test_a_seeded_second_denoiser_or_encoder_is_planned_against_its_repo(tmp_path, monkeypatch):
+    """Wan 2.2 A14B seeds both experts; FLUX.1 seeds its T5 encoder, text_encoder_2."""
+    for owner, repo, spec in (
+        (arb.VIDEO, "unsloth/Wan2.2-T2V-A14B-FP8", {"transformer_2": _WAN_INDEX["transformer"]}),
+        (
+            arb.DIFFUSION,
+            "unsloth/FLUX.1-schnell",
+            {"text_encoder_2": ["transformers", "T5EncoderModel"]},
+        ),
+    ):
+        snapshot = _snapshot(tmp_path, repo)
+        (snapshot / "model_index.json").write_text(json.dumps({**_WAN_INDEX, **spec}))
+        config = snapshot / next(iter(spec)) / "config.json"
+        config.parent.mkdir()
+        config.write_text("{}")
+        seen = _plan_with(monkeypatch, [])
+        pick = MediaModelPick(repo, str(snapshot))
+        assert locality.missing_download_bytes(owner, pick) == 0
+        assert seen == [repo]
+        config.unlink()
+        assert locality.missing_download_bytes(owner, pick) == UNSIZED_MISSING
 
 
 @pytest.mark.parametrize(
