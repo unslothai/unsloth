@@ -268,6 +268,7 @@ const UNLINKABLE =
   /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|\$\$[\s\S]*?(?:\$\$|$)|(`+)(?!`)[^\n]*?[^`\n]\1(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g;
 
 function withCitedLinks(text: string, citations: unknown): string {
+  if (objects(citations).length === 0) return text;
   // Claude counts an emoji as one character.
   const offsets = [0];
   for (const character of text) offsets.push(offsets[offsets.length - 1] + character.length);

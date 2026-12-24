@@ -463,7 +463,7 @@ function linkSources(parts: unknown[], sources: unknown): void {
   const texts = (parts as Dict[]).filter((part) => part.type === "text");
   if (urls.size === 0 || texts.length === 0) return;
   const written = new Set(
-    JSON.stringify(parts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
+    JSON.stringify(texts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
   );
   for (const part of texts) {
     // [1] with a definition of its own is a link the answer wrote.

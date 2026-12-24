@@ -1207,6 +1207,16 @@ test("the numbers in a web answer link to the sources Open WebUI shows for them"
   );
 });
 
+test("a source only a tool call names is still listed under the answer", () => {
+  const output = [
+    { type: "function_call", call_id: "c", name: "fetch_url", arguments: '{"url":"https://a.example/1"}' },
+    { type: "message", content: [{ type: "output_text", text: "Corner." }] },
+  ];
+  assert.deepEqual(answerWith({ content: "", output, sources: [webSource("https://a.example/1")] }).at(-1), {
+    type: "text", text: "Corner.\n\n([a.example](<https://a.example/1>))",
+  });
+});
+
 test("source numbers inside formulas and link addresses are left alone", () => {
   const sources = [webSource("https://a.example/1")];
   const kept = "$a[1]$, \\(b[1]\\), $$\nc[1]\n$$ and [API](https://docs.example/?v[1]=a_(b)) cost $5 ";
