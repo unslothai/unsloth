@@ -18,6 +18,7 @@ import { WrenchIcon } from "@/lib/wrench-icon";
 import { decideClawApproval } from "../api";
 import { approvalAction, approvalOrigin } from "../approval-text";
 import type { ClawApproval } from "../types";
+import { useClawStore } from "../store";
 import { useNow } from "../use-now";
 import { elapsedLabel } from "./claw-state";
 import { useClawView } from "./use-claw-view";
@@ -25,7 +26,7 @@ import { useClawView } from "./use-claw-view";
 function settledLabel(approval: ClawApproval, t: ReturnType<typeof useT>): string {
   if (approval.outcome === "allowed" || approval.outcome === "denied") {
     const verb = approval.outcome === "allowed" ? "allowed" : "denied";
-    const where = approval.by === "telegram" ? "Telegram" : "Unsloth";
+    const where = approval.by === "telegram" ? "Telegram" : "Studio";
     return t(`claw.approvals.settled.${verb}${where}` as TranslationKey);
   }
   return t(`claw.approvals.settled.${approval.outcome ?? "cancelled"}` as TranslationKey);
@@ -54,6 +55,7 @@ export function ApprovalIcon({ id }: { id: string }): ReactElement {
 export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactElement {
   const t = useT();
   const { openConversation } = useClawView();
+  const current = useClawStore((state) => state.status?.thread_id ?? null);
   const [sending, setSending] = useState(false);
   const [open, setOpen] = useState(false);
   const now = useNow(1000);
@@ -87,7 +89,7 @@ export function ApprovalItem({ approval }: { approval: ClawApproval }): ReactEle
             <button
               type="button"
               title={t("claw.approvals.showInThread")}
-              onClick={() => openConversation(null)}
+              onClick={() => openConversation(approval.thread_id === current ? null : approval.thread_id)}
               className="cursor-pointer underline-offset-2 hover:text-foreground hover:underline"
             >
               {from}

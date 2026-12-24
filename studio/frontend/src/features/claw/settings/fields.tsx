@@ -42,7 +42,7 @@ export function NumberInput({
       return;
     }
     const parsed = Math.round(Number(draft));
-    if (!Number.isFinite(parsed)) {
+    if (draft.trim() === "" || !Number.isFinite(parsed)) {
       setDraft(text(value));
       return;
     }
