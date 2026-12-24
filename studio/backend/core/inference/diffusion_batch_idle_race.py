@@ -24,6 +24,7 @@ released whenever it rests between idle spells.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import os
 import threading
@@ -79,6 +80,60 @@ def idle_seconds() -> float:
     if value != value:  # NaN
         value = _IDLE_S
     return max(0.0, min(_IDLE_MAX_S, value))
+
+
+_COMPILES: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "unsloth_idle_render_compiles", default = False
+)
+
+
+def may_compile() -> bool:
+    return bool(_COMPILES.get())
+
+
+_STEPS_LEFT: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "unsloth_idle_render_steps", default = None
+)
+
+
+def step_ended() -> None:
+    left = _STEPS_LEFT.get()
+    if left is not None:
+        left[0] -= 1
+        if left[0] <= 0:
+            raise Preempted()
+
+
+@contextlib.contextmanager
+def idle_render(steps: Optional[list] = None):
+    """An idle render, not the race's: a request stops it, it is no user activity, it may compile.
+    Yields ``stopped()``, or None when busy; ``steps`` is a one-item list, counted down in place."""
+    with _COND:
+        busy = bool(_STATE["active"] or _STATE["running"] or _work_in_flight())
+        if not busy:
+            _PREEMPT.clear()
+            _STATE["running"] = True
+            started = _clock()
+    if busy:
+        yield None
+        return
+
+    def stopped() -> bool:
+        last = _STATE["last_activity"]
+        return _PREEMPT.is_set() or (last is not None and last > started)
+
+    tokens = _RACING.set(True), _COMPILES.set(True), _STEPS_LEFT.set(steps)
+    try:
+        yield stopped
+    finally:
+        _STEPS_LEFT.reset(tokens[2])
+        _COMPILES.reset(tokens[1])
+        _RACING.reset(tokens[0])
+        with _COND:
+            _STATE["running"] = False
+            _PREEMPT.clear()
+            _RENDERS.clear()
+            _COND.notify_all()
 
 
 def racing() -> bool:
@@ -390,6 +445,12 @@ def track(cancel: Any) -> None:
             cancel.set()
 
 
+def tracked(cancel: Any) -> bool:
+    """Whether ``cancel`` is a render Studio started itself, not a user's."""
+    with _COND:
+        return cancel in _RENDERS
+
+
 def untrack(cancel: Any) -> None:
     with _COND:
         _RENDERS.discard(cancel)
@@ -421,7 +482,11 @@ def _work_in_flight() -> int:
 def _int8_defer_busy() -> bool:
     try:
         from . import diffusion_int8_cutlass_defer as defer
-        return bool(defer.pending()) or bool(defer.status().get("running"))
+
+        # A pending refresh: the next render drops and re-records the graphs, so it is a user's, not the race's.
+        return (
+            bool(defer.pending()) or bool(defer.status().get("running")) or defer.refresh_pending()
+        )
     except Exception:  # noqa: BLE001
         return False
 

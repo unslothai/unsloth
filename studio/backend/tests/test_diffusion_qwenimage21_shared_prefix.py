@@ -24,6 +24,21 @@ def _stock_after(monkeypatch):
     q.uninstall()
 
 
+@pytest.fixture(autouse = True)
+def _rows_round_alike(monkeypatch):
+    """The CPU math library can round identical rows of a batch differently, so multiply them one at a time."""
+    linear = torch.nn.functional.linear
+
+    def by_row(
+        x,
+        weight,
+        bias = None,
+    ):
+        return torch.cat([linear(row.clone(), weight, bias) for row in x.split(1)])
+
+    monkeypatch.setattr(torch.nn.functional, "linear", by_row)
+
+
 def _model():
     torch.manual_seed(0)
     m = qmod.QwenImage21Transformer2DModel(

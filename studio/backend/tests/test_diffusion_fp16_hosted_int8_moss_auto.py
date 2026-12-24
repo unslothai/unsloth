@@ -31,9 +31,12 @@ T4_FP32 = types.SimpleNamespace(device = "cuda", dtype = torch.float32, ordinal 
 T4_FP16 = types.SimpleNamespace(device = "cuda", dtype = torch.float16, ordinal = 0)
 STANDARD = (12976, 11427)
 KAGGLE = (32102, 29800)
+# What a Kaggle T4 host had free when Studio checked, with its server already running.
+KAGGLE_SERVER_UP = (32102, 24308)
+HOST_16GB = (16000, 14000)
 HIGH_RAM = (52223, 50118)
 HUGE = (1 << 20, 1 << 20)
-SMALL_HOSTS = (STANDARD, KAGGLE)
+SMALL_HOSTS = (STANDARD, HOST_16GB)
 OTHER_CAPS = ((8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0))
 
 
@@ -68,7 +71,7 @@ def host(monkeypatch):
     return types.SimpleNamespace(ram = ram, cap = cap)
 
 
-@pytest.mark.parametrize("ram", [HIGH_RAM, HUGE])
+@pytest.mark.parametrize("ram", [KAGGLE_SERVER_UP, KAGGLE, HIGH_RAM, HUGE])
 @pytest.mark.parametrize("target", [T4_FP32, T4_FP16])
 def test_auto_reads_the_hosted_convrot_build_for_moss_on_a_host_that_covers_its_peak(
     host, ram, target
@@ -179,6 +182,8 @@ def test_a_host_below_the_measured_peak_keeps_the_per_row_build(host, ram, targe
 def test_the_gate_is_the_measured_peak_plus_the_small_host_reserve(host):
     fam = _fam(MOSS, "moss-image")
     peak = FH.FP16_CARD_HOSTED_INT8_AUTO_HOST_PEAK_MIB["moss-image"]
+    # At least the measured memory the system cannot drop, below the resident peak that counts mapped file pages.
+    assert 16685 <= peak < 23735
     total = 52223
     need = peak + SH.host_reserve_mib(total)
     host.ram["now"] = (total, need)
@@ -190,7 +195,7 @@ def test_the_gate_is_the_measured_peak_plus_the_small_host_reserve(host):
 
 
 def test_the_gate_reads_the_small_host_helper(host, monkeypatch):
-    host.ram["now"] = (29000, 29000)
+    host.ram["now"] = (20000, 20000)
     assert FH.hosted_auto_host_ram_shortfall(_fam(MOSS, "moss-image")) is not None
 
 

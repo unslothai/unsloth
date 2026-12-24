@@ -592,6 +592,52 @@ def test_task_heads_stay_out_of_the_rewritten_plan_only_for_task_loads():
     assert "modules_to_not_convert" not in other.quantization_config
 
 
+@pytest.mark.parametrize("as_dict", [True, False])
+def test_fresh_task_heads_stay_out_of_a_4bit_checkpoint(as_dict):
+    from transformers import (
+        AutoModelForCausalLM,
+        AutoModelForSequenceClassification,
+        AutoModelForTokenClassification,
+    )
+    from unsloth.models.modelopt_fp8 import keep_task_heads_out_of_bnb
+
+    def config(
+        skip,
+        architecture = "Qwen3ForCausalLM",
+        method = "bitsandbytes",
+    ):
+        quant = {"quant_method": method, "load_in_4bit": True, "llm_int8_skip_modules": skip}
+        return SimpleNamespace(
+            architectures = [architecture],
+            quantization_config = quant if as_dict else SimpleNamespace(**quant),
+        )
+
+    def skipped(config):
+        quant = config.quantization_config
+        return quant["llm_int8_skip_modules"] if as_dict else quant.llm_int8_skip_modules
+
+    for auto_model in (AutoModelForSequenceClassification, AutoModelForTokenClassification):
+        loaded = config(["lm_head"])
+        assert keep_task_heads_out_of_bnb(loaded, auto_model)
+        assert keep_task_heads_out_of_bnb(loaded, auto_model)
+        assert skipped(loaded) == [
+            "lm_head",
+            "score",
+            "classifier",
+            "classification_head",
+            "qa_outputs",
+        ]
+    for untouched, auto_model in (
+        (config(["lm_head"]), AutoModelForCausalLM),
+        (config(["lm_head"], "Qwen3ForSequenceClassification"), AutoModelForSequenceClassification),
+        (config(["lm_head"], method = "gptq"), AutoModelForSequenceClassification),
+        (config(None), AutoModelForSequenceClassification),
+    ):
+        before = skipped(untouched)
+        assert not keep_task_heads_out_of_bnb(untouched, auto_model)
+        assert skipped(untouched) == before
+
+
 @pytest.mark.parametrize(
     "task",
     [
@@ -645,6 +691,7 @@ def test_both_loaders_keep_task_heads_out_of_the_rewrite():
     )
     vision_source = inspect.getsource(vision.FastBaseModel.from_pretrained)
     assert "keep_task_heads_unquantized(auto_config, auto_model, model_class)" in vision_source
+    assert "keep_task_heads_out_of_bnb(auto_config, auto_model, model_class)" in vision_source
 
 
 @needs_per_tensor_fp8

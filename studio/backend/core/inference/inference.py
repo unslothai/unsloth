@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional, Union, Generator, Tuple
 from utils.models import ModelConfig, get_base_model_from_lora
 from utils.paths import is_model_cached
+from utils.torch_thread import generation_thread
 from utils.transformers_dtype import dtype_kwargs
 from utils.utils import format_error_message
 from utils.hardware import (
@@ -40,8 +41,13 @@ from core.inference.runtime_context import (
     runtime_context_length,
 )
 from core.inference.message_content import content_to_text, named_turn
-from core.inference.speech_wav import join_speech, speech_item
+from core.inference.speech_wav import speech_item
 from core.inference.model_ids import is_deepseek_ocr
+from core.inference.lfm3_speech import (
+    _SPEECH_REPLY_SYSTEM_PROMPT,
+    _tts_system_prompt,
+    split_for_speech,
+)
 from core.inference.lfm3_conv_fallback import disable_lfm3_triton_conv_where_unsupported
 from core.inference.chat_eos import (
     chat_eos_repair,
@@ -521,6 +527,7 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         self._normalizer = make_reasoning_normalizer(
             markers, in_reasoning = in_reasoning, continued = continued
         )
+        self.continued = continued
         # The raw decode keeps the markers, so a stop filter over it can skip the thought.
         self.reply_thought = _mlx_reply_thought(markers = markers, opened = in_reasoning)
         self._cancel_event = cancel_event
@@ -610,6 +617,7 @@ class _StopSequenceStreamer:
         self.sequences = _mlx_stop_sequences(stop, thought)
         self.matched = threading.Event()
         self.token_ids = []
+        self.ids_before = getattr(streamer, "ids_before", [])
         self.text = ""
         self.settled = ""
         self.prefix_offset = 0
@@ -685,7 +693,7 @@ class _StopSequenceStreamer:
         if token_matched and not matched:
             if self.read_offset < len(self.token_ids):
                 # As end() does on a natural EOS: unresolved bytes still belong to the reply.
-                self.text = self._decode(self.token_ids)
+                self.text = self._decode_reply()
             cut = len(self.text) - start
         matched = matched or token_matched
         self.cut = start + cut
@@ -713,10 +721,20 @@ class _StopSequenceStreamer:
         )
         return self.streamer.tokenizer.decode(token_ids, **decode_kwargs)
 
+    def _decode_reply(
+        self,
+        start = 0,
+        end = None,
+    ):
+        token_ids = self.token_ids[start:end]
+        if start or not self.ids_before:
+            return self._decode(token_ids)
+        return self._decode([*self.ids_before, *token_ids])[len(self._decode(self.ids_before)) :]
+
     def _decode_new_tokens(self):
         # Re-decoding the whole reply each token is quadratic; decode a short window.
-        prefix = self._decode(self.token_ids[self.prefix_offset : self.read_offset])
-        window = self._decode(self.token_ids[self.prefix_offset :])
+        prefix = self._decode_reply(self.prefix_offset, self.read_offset)
+        window = self._decode_reply(self.prefix_offset)
         if (
             self.cleans_up
             and window.startswith(prefix)
@@ -726,11 +744,11 @@ class _StopSequenceStreamer:
             # permanently, so re-read a few tokens behind the join.
             wider = max(0, self.read_offset - _CLEANUP_SPAN_TOKENS)
             if wider < self.prefix_offset:
-                wide_prefix = self._decode(self.token_ids[wider : self.read_offset])
+                wide_prefix = self._decode_reply(wider, self.read_offset)
                 # Splicing onto text the prefix does not end is worse than the divergence; use the short window.
                 if self.settled.endswith(wide_prefix):
                     prefix = wide_prefix
-                    window = self._decode(self.token_ids[wider:])
+                    window = self._decode_reply(wider)
         if window.endswith("\ufffd"):
             # Bytes still arriving can rewrite the window (unfinished emoji shows as U+FFFD), so wait for them.
             tail = window[len(prefix) :] if window.startswith(prefix) else ""
@@ -738,7 +756,7 @@ class _StopSequenceStreamer:
             return
         if not window.startswith(prefix):
             # New tokens can rewrite settled text, e.g. space cleanup; rebuild it from every token and rescan.
-            self.settled = self._decode(self.token_ids)
+            self.settled = self._decode_reply()
             self.prefix_offset = max(0, len(self.token_ids) - 4)
             self.read_offset = len(self.token_ids)
             self.scan_from = 0
@@ -767,7 +785,7 @@ class _StopSequenceStreamer:
         self.finished = True
         if not self.matched.is_set() and self.read_offset < len(self.token_ids):
             # Bytes that never resolved still belong to the reply, as a full decode shows.
-            self.text = self._decode(self.token_ids)
+            self.text = self._decode_reply()
         # A natural end releases a partial unmatched stop and unresolved bytes.
         self._publish(self.cut if self.matched.is_set() else len(self.text))
         # Caches are empty as put() feeds raw text, so end() only closes reasoning and sends the sentinel.
@@ -884,32 +902,6 @@ def _audio_chat_auto_model(config):
     return getattr(transformers, "AutoModelForMultimodalLM", None)
 
 
-# Audio sampling stays with each checkpoint's generation_config: LFM3-Audio and -Omni differ.
-_SPEECH_REPLY_SYSTEM_PROMPT = "Respond with interleaved text and audio."
-_TTS_LOCALES = {
-    "ar": "Arabic",
-    "da": "Danish",
-    "de": "German",
-    "el": "Greek",
-    "en": "American English",
-    "en-us": "American English",
-    "en-gb": "British English",
-    "fi": "Finnish",
-    "fr": "French",
-    "he": "Hebrew",
-    "it": "Italian",
-    "ja": "Japanese",
-    "ko": "Korean",
-    "nl": "Dutch",
-    "pl": "Polish",
-    "pt": "Portuguese",
-    "es": "Spanish",
-    "sv": "Swedish",
-    "tr": "Turkish",
-    "zh": "Chinese",
-}
-
-
 def _speech_codec(model, processor):
     """The processor's bundled codec when the model speaks (LFM3-Audio / -Omni), else None."""
     codec = getattr(processor, "audio_tokenizer", None)
@@ -920,19 +912,23 @@ def _speech_codec(model, processor):
     return codec
 
 
-def _tts_system_prompt(language: Optional[str], audio_options: Optional[dict]) -> str:
-    """The model card's TTS prompt; an unknown language falls back to American English."""
-    lang = str(language or "").strip()
-    locale = _TTS_LOCALES.get(lang.lower().replace("_", "-")) or next(
-        (name for name in _TTS_LOCALES.values() if name.lower() == lang.lower()),
-        "American English",
-    )
-    voice = str((audio_options or {}).get("voice") or "").strip().lower()
-    return f"Perform TTS in {locale} using a {'male' if voice == 'male' else 'female'} voice."
-
-
 class _SpeechStopped(Exception):
     pass
+
+
+def _speech_stop_streamer(cancel_event):
+    """LFM3's generate refuses stopping_criteria; a streamer raising on put ends it."""
+    from transformers.generation.streamers import BaseStreamer
+
+    class _StopOnCancel(BaseStreamer):
+        def put(self, value):
+            if cancel_event.is_set():
+                raise _SpeechStopped
+
+        def end(self):
+            pass
+
+    return _StopOnCancel()
 
 
 def _speech_event_streamers(events, cancel_event, stopped):
@@ -1046,9 +1042,10 @@ def _processor_takes_text_first(processor) -> bool:
 
 # LlamaModel_fast_forward cuts input_ids at max_seq_length, so decoding past it crashes; FastModel's stock forward does not.
 def _truncates_past_window(model) -> bool:
-    return any(
+    modules = getattr(model, "modules", None)
+    return callable(modules) and any(
         getattr(getattr(type(module), "forward", None), "__name__", "") == "LlamaModel_fast_forward"
-        for module in model.modules()
+        for module in modules()
     )
 
 
@@ -1742,6 +1739,11 @@ class InferenceBackend:
 
             self._resolve_chat_eos(model_name)
             self._load_chat_template_info(model_name)
+            loaded = self.models[model_name]
+            loaded["truncates_past_window"] = _truncates_past_window(loaded["model"])
+            loaded["counts_prompts"] = not (
+                loaded.get("diffusion_lm_profile") or is_deepseek_ocr(loaded["model"])
+            )
 
             self.active_model_name = model_name
             self.loading_models.discard(model_name)
@@ -2282,7 +2284,81 @@ class InferenceBackend:
                 messages = _without_image_parts(messages)
 
         # Text path: messages are already in ChatML format from eval.py.
+        _, formatted_prompt, markers, bos_probe = self._render_text_prompt(
+            messages,
+            system_prompt,
+            tools = tools,
+            enable_thinking = enable_thinking,
+            reasoning_effort = reasoning_effort,
+            preserve_thinking = preserve_thinking,
+            continue_final_message = continue_final_message,
+        )
+        reasoning_channel_markers, reasoning_channel_markers_resolved = markers
+        yield from self.generate_stream(
+            formatted_prompt,
+            temperature,
+            top_p,
+            top_k,
+            min_p,
+            max_new_tokens,
+            repetition_penalty,
+            cancel_event = cancel_event,
+            _adapter_state = _adapter_state,
+            presence_penalty = presence_penalty,
+            reasoning_channel_markers = reasoning_channel_markers,
+            reasoning_channel_markers_resolved = reasoning_channel_markers_resolved,
+            continued = bool(continue_final_message and trailing_assistant_text(messages)),
+            preserve_tool_tokens = bool(tools)
+            if tool_protocol_active is None
+            else tool_protocol_active,
+            add_special_tokens = bos_probe is None,
+            stop = stop,
+            _bos_probe = bos_probe,
+        )
 
+    def count_chat_tokens(
+        self,
+        messages: list,
+        system_prompt: str = "",
+        *,
+        tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        images: Optional[list] = None,
+        audios: Optional[list] = None,
+        **_unused,
+    ) -> int:
+        if not (self.models.get(self.active_model_name) or {}).get("counts_prompts"):
+            raise RuntimeError("The loaded model's prompts cannot be counted.")
+        if images or audios:
+            raise RuntimeError("Pictures and audio of this model cannot be counted.")
+        tokenizer, prompt, _markers, bos_probe = self._render_text_prompt(
+            messages,
+            system_prompt,
+            tools = tools,
+            enable_thinking = enable_thinking,
+            reasoning_effort = reasoning_effort,
+            preserve_thinking = preserve_thinking,
+        )
+        inputs = _tokenize_prompt(tokenizer, prompt, bos_probe is None, bos_probe)
+        return int(inputs["input_ids"].shape[1])
+
+    def _render_text_prompt(
+        self,
+        messages: list,
+        system_prompt: str = "",
+        *,
+        tools: Optional[list] = None,
+        enable_thinking: Optional[bool] = None,
+        reasoning_effort: Optional[str] = None,
+        preserve_thinking: Optional[bool] = None,
+        continue_final_message: bool = False,
+    ) -> tuple:
+        """(tokenizer, prompt, (reasoning markers, resolved), BOS probe)."""
+        model_info = self.models[self.active_model_name]
+        tokenizer = model_info.get("tokenizer") or model_info.get("processor")
+        tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
         try:
             from utils.datasets import (
                 MODEL_TO_TEMPLATE_MAPPER,
@@ -2397,28 +2473,11 @@ class InferenceBackend:
 
         # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
         bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
-        add_special_tokens = bos_probe is None
-
-        yield from self.generate_stream(
+        return (
+            tokenizer,
             formatted_prompt,
-            temperature,
-            top_p,
-            top_k,
-            min_p,
-            max_new_tokens,
-            repetition_penalty,
-            cancel_event = cancel_event,
-            _adapter_state = _adapter_state,
-            presence_penalty = presence_penalty,
-            reasoning_channel_markers = reasoning_channel_markers,
-            reasoning_channel_markers_resolved = reasoning_channel_markers_resolved,
-            continued = bool(continue_final_message and trailing_assistant_text(template_messages)),
-            preserve_tool_tokens = bool(tools)
-            if tool_protocol_active is None
-            else tool_protocol_active,
-            add_special_tokens = add_special_tokens,
-            stop = stop,
-            _bos_probe = bos_probe,
+            (reasoning_channel_markers, reasoning_channel_markers_resolved),
+            bos_probe,
         )
 
     def _generate_deepseek_ocr_response(
@@ -2811,7 +2870,7 @@ class InferenceBackend:
                         except Exception:
                             pass
 
-            thread = threading.Thread(target = generate_fn)
+            thread = generation_thread(generate_fn)
             thread.start()
 
             output = think_prefix
@@ -2839,7 +2898,7 @@ class InferenceBackend:
                         if not thread.is_alive():
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, bool(continue_partial)
                             )
                             break
                         if cancel_deadline is not None:
@@ -2851,13 +2910,13 @@ class InferenceBackend:
                                 break
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, bool(continue_partial)
                             )
                             break
                         continue
                     if new_token:
                         output, cleaned = self._append_stream_delta(
-                            output, new_token, active_stop_token_ids
+                            output, new_token, active_stop_token_ids, bool(continue_partial)
                         )
                         yield cleaned
             finally:
@@ -3019,7 +3078,7 @@ class InferenceBackend:
                         except Exception:
                             pass
 
-            thread = threading.Thread(target = generate_fn)
+            thread = generation_thread(generate_fn)
             thread.start()
 
             output = ""
@@ -3220,31 +3279,129 @@ class InferenceBackend:
         ).to(model.device)
         prompt_len = int(inputs["input_ids"].shape[1])
         budget = generation_budget_within_context(model, prompt_len, max_new_tokens)
+        # Unset: the free window, capped as the MLX path caps it.
         return (
             inputs,
             prompt_len,
             budget if max_new_tokens else min(budget, UNSET_GENERATION_BUDGET),
         )
 
-    def _speak_text(self, text, max_new_tokens, use_adapter, cancel_event, language, audio_options):
+    def _speak_text(
+        self,
+        text,
+        max_new_tokens,
+        use_adapter,
+        cancel_event,
+        language,
+        audio_options,
+        seed = None,
+    ):
+        """The loaded LFM3 model reads ``text`` aloud in its TTS mode: ``(wav_bytes, sample_rate)``."""
         from core.inference.audio_errors import AudioGenerationCancelledError
 
-        conversation = [
-            {"role": "system", "content": _tts_system_prompt(language, audio_options)},
-            {"role": "user", "content": text},
+        system = {"role": "system", "content": _tts_system_prompt(language, audio_options)}
+        conversations = [
+            [system, {"role": "user", "content": part}] for part in split_for_speech(text)
         ]
-        speech = [
-            item
-            for item in self._stream_speech(
-                conversation, "<|audio_start|>", max_new_tokens, use_adapter, cancel_event
-            )
-            if isinstance(item, dict)
-        ]
-        if cancel_event is not None and cancel_event.is_set():
+        result = self._generate_speech(
+            conversations, "<|audio_start|>", max_new_tokens, use_adapter, cancel_event, seed
+        )
+        if result is None:
             raise AudioGenerationCancelledError("Audio generation cancelled")
-        if not speech:
+        _, wav, sample_rate = result
+        if not wav:
             raise RuntimeError("The model returned no speech.")
-        return join_speech(speech)
+        if self.last_generation_stats is not None:
+            self.last_generation_stats["seed"] = seed
+        return wav, sample_rate
+
+    def _generate_speech(
+        self,
+        conversations,
+        prefill,
+        max_new_tokens,
+        use_adapter,
+        cancel_event,
+        seed = None,
+    ):
+        """Render each conversation with the assistant turn opened by ``prefill`` and generate them
+        as one clip. Returns ``(text, wav_bytes or None, sample_rate)``, or None once stopped."""
+        import numpy as np
+
+        from core.inference.audio_codecs import _numpy_to_wav_bytes
+        from core.inference.native_audio import _seeded_torch_rng
+
+        model_info = self.models[self.active_model_name]
+        model = model_info["model"]
+        processor = model_info.get("processor") or model_info.get("tokenizer")
+        codec = _speech_codec(model, processor)
+        if codec is None:
+            raise RuntimeError("The loaded model cannot answer in speech.")
+        prompts = [
+            self._speech_inputs(model, processor, conversation, prefill, max_new_tokens)
+            for conversation in conversations
+        ]
+        kwargs = dict(do_sample = False, return_dict_in_generate = True)
+        if cancel_event is not None:
+            stopper = _speech_stop_streamer(cancel_event)
+            kwargs.update(streamer = stopper, audio_streamer = stopper)
+        raw_tokenizer = getattr(processor, "tokenizer", processor)
+        sample_rate = int(getattr(codec.config, "sampling_rate", None) or 24000)
+        texts, waveforms, prompt_tokens, spent, cut = [], [], 0, 0, False
+        timer = GenerationTimer()
+        with (
+            self._generation_lock,
+            self._adapter_scope(use_adapter),
+            _seeded_torch_rng(seed, model.device),
+        ):
+            if cancel_event is not None and cancel_event.is_set():
+                return None
+            timer.start()
+            try:
+                for inputs, prompt_len, limit in prompts:
+                    if texts and max_new_tokens:
+                        limit = min(limit, max_new_tokens - spent)
+                        if limit <= 0:
+                            cut = True
+                            break
+                    out = model.generate(**inputs, **kwargs, max_new_tokens = limit)
+                    generated = int(out.sequences.shape[1]) - prompt_len
+                    prompt_tokens, spent = prompt_tokens + prompt_len, spent + generated
+                    cut = cut or generated >= limit
+                    texts.append(
+                        raw_tokenizer.decode(
+                            out.sequences[0, prompt_len:], skip_special_tokens = True
+                        ).strip()
+                    )
+                    lengths = getattr(out, "audio_lengths", None)
+                    frames = int(lengths[0]) if lengths is not None else 0
+                    if frames > 0:
+                        device = next(model.parameters()).device
+                        if next(codec.parameters()).device != device:
+                            codec.to(device = device)
+                        with torch.inference_mode():
+                            codes = out.audio_codes[:1, :, :frames]
+                            waveform = codec.decode(codes).audio_values[0]
+                        waveforms.append(waveform.float().cpu().numpy().flatten())
+            except _SpeechStopped:
+                return None
+            finally:
+                timer.finish()
+            wav = None
+            if waveforms:
+                wav = _numpy_to_wav_bytes(np.concatenate(waveforms), sample_rate)
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        self._record_generation_stats(
+            prompt_tokens = prompt_tokens,
+            completion_tokens = spent,
+            max_new_tokens = None,
+            timer = timer,
+        )
+        # A silent part among spoken ones is missing speech too.
+        self.last_generation_stats["truncated"] = cut or 0 < len(waveforms) < len(texts)
+        text = " ".join(filter(None, texts))
+        return text, wav, sample_rate
 
     def generate_whisper_response(
         self,
@@ -3332,28 +3489,36 @@ class InferenceBackend:
                 continued = continued,
             )
         stream_tokenizer = NativeToolTokenDecoder(tokenizer) if preserve_tool_tokens else tokenizer
-        return IncrementalTextIteratorStreamer(
+        streamer = IncrementalTextIteratorStreamer(
             stream_tokenizer,
             skip_prompt = skip_prompt,
             skip_special_tokens = not preserve_tool_tokens,
             timeout = timeout,
         )
+        streamer.continued = continued
+        return streamer
 
     def _append_stream_delta(
         self,
         output: str,
         new_token: str,
         stop_token_ids = None,
+        continued: bool = False,
     ):
         """Append a streamer delta and apply response-boundary cleanup."""
         output += new_token
-        return output, self._clean_generated_text(output, stop_token_ids = stop_token_ids)
+        cleaned = self._clean_generated_text(output, stop_token_ids = stop_token_ids)
+        if continued and cleaned:
+            # "for" goes on with " word": stripped, the joined reply reads "forword".
+            cleaned = output[: len(output) - len(output.lstrip())] + cleaned
+        return output, cleaned
 
     def _drain_streamer_tail(
         self,
         streamer,
         output: str,
         stop_token_ids = None,
+        continued: bool = False,
     ):
         """Drain queued streamer text after the producer exits."""
         while True:
@@ -3365,7 +3530,7 @@ class InferenceBackend:
                 return output
             if new_token:
                 output, cleaned = self._append_stream_delta(
-                    output, new_token, stop_token_ids = stop_token_ids
+                    output, new_token, stop_token_ids = stop_token_ids, continued = continued
                 )
                 yield cleaned
 
@@ -3585,7 +3750,7 @@ class InferenceBackend:
 
             err: dict[str, str] = {}
             gen_outputs: dict = {}
-            thread = threading.Thread(target = generate_fn)
+            thread = generation_thread(generate_fn)
             thread.start()
 
             output = think_prefix
@@ -3613,7 +3778,7 @@ class InferenceBackend:
                         if not thread.is_alive():
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, continued
                             )
                             break
                         if cancel_deadline is not None:
@@ -3625,13 +3790,13 @@ class InferenceBackend:
                                 break
                             generation_complete = True
                             output = yield from self._drain_streamer_tail(
-                                stop_streamer, output, active_stop_token_ids
+                                stop_streamer, output, active_stop_token_ids, continued
                             )
                             break
                         continue
                     if new_token:
                         output, cleaned = self._append_stream_delta(
-                            output, new_token, active_stop_token_ids
+                            output, new_token, active_stop_token_ids, continued
                         )
                         yield cleaned
             finally:
@@ -3686,7 +3851,7 @@ class InferenceBackend:
     ) -> Tuple[bytes, int]:
         """Args unused: reserved for native audio models; codec TTS has no instructions, language or seed.
         A chat model that speaks (LFM3) reads the text aloud in its TTS mode, in ``language``."""
-        del instructions, seed
+        del instructions
         if not self.active_model_name:
             raise RuntimeError("No active model")
 
@@ -3699,7 +3864,7 @@ class InferenceBackend:
             raise RuntimeError(f"Model {self.active_model_name} is not an audio model")
         if audio_type == "audio_vlm" and model_info.get("speaks"):
             return self._speak_text(
-                text, max_new_tokens, use_adapter, cancel_event, language, audio_options
+                text, max_new_tokens, use_adapter, cancel_event, language, audio_options, seed
             )
 
         top_k = self._normalize_top_k(top_k)

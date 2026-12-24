@@ -254,3 +254,16 @@ def test_chunked_path_matches(monkeypatch):
     monkeypatch.setattr(ref, "_CHUNK_ELEMS", 256 * 4)
     chunked = ref.dequantize_gguf(torch.from_numpy(raw), t, shape, dtype = torch.float32)
     assert torch.equal(full, chunked)
+
+
+@pytest.mark.parametrize("name", list(ref.GGML_TYPE_IDS))
+def test_decode_leaves_packed_bytes_unchanged(name):
+    # Decoders scale and sign their unpacked temporaries in place; the packed weight must never be written.
+    rng = np.random.default_rng(7)
+    block = ref.GGML_BLOCK[ref.GGML_TYPE_IDS[name]][0]
+    raw, shape = make_blocks(name, 4, 2 if block > 1 else 64, rng)
+    packed = torch.from_numpy(raw)
+    before = packed.clone()
+    for dtype in (torch.float32, torch.bfloat16):
+        ref.dequantize_gguf(packed, ref.GGML_TYPE_IDS[name], shape, dtype = dtype)
+        assert torch.equal(packed, before)

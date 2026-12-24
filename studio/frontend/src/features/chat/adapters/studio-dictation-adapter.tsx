@@ -23,9 +23,9 @@ import {
   sttEngineStatusFor,
   sttQuantDownloaded,
 } from "./studio-model-dictation-adapter";
+import { stopActiveSpeech } from "../voice/active-speech";
 import { PcmRecorder } from "./pcm-recorder";
 import {
-  discardClipOnRelease,
   discardClipWhenModelChanges,
   listenForAudioClip,
 } from "./studio-audio-clip-adapter";
@@ -35,30 +35,31 @@ import {
 } from "./studio-web-speech-dictation-adapter";
 import { getVoiceMode, startVoiceListen } from "../voice/voice-loop-bridge";
 
-// one live session lets Escape cancel because assistant-ui only exposes stop, which transcribes.
+// assistant-ui only exposes stop, which transcribes.
 let activeSession: StudioDictationSession | null = null;
 
-/** discards the active dictation without transcribing; safe when idle. */
-export function cancelActiveStudioDictation(): void {
+export function activeStudioDictation(): StudioDictationSession | null {
+  return activeSession;
+}
+
+function cancelActiveRecording(): void {
   const session = activeSession;
   activeSession = null;
-  session?.cancel();
+  const phase = session?.progress?.get().phase ?? "recording";
+  if (phase === "recording") session?.cancel();
 }
 
 type AudioClipTarget = {
   add: (file: File) => Promise<unknown> | unknown;
   attached: () => readonly { name: string; type: string; size: number }[];
 };
-type RegisteredClipTarget = AudioClipTarget & { onRelease: Set<() => void> };
 // Compare registers none, so it keeps transcribing.
-let audioClipTarget: RegisteredClipTarget | null = null;
+let audioClipTarget: AudioClipTarget | null = null;
 
 export function setMicAudioClipTarget(target: AudioClipTarget): () => void {
-  const entry: RegisteredClipTarget = { ...target, onRelease: new Set() };
-  audioClipTarget = entry;
+  audioClipTarget = target;
   return () => {
-    if (audioClipTarget === entry) audioClipTarget = null;
-    for (const listener of [...entry.onRelease]) listener();
+    if (audioClipTarget === target) audioClipTarget = null;
   };
 }
 
@@ -95,17 +96,20 @@ export class StudioDictationAdapter implements DictationAdapter {
   private readonly chatId: string | null | undefined;
   private readonly language: string | undefined;
   private readonly detectLanguage: boolean;
+  private readonly voiceLoop: boolean;
 
   constructor(
     options: {
       chatId?: string | null;
       language?: string;
       detectLanguage?: boolean;
+      voiceLoop?: boolean;
     } = {},
   ) {
     this.chatId = options.chatId;
     this.language = options.language;
     this.detectLanguage = options.detectLanguage === true;
+    this.voiceLoop = options.voiceLoop !== false;
   }
 
   static isSupported(
@@ -122,8 +126,8 @@ export class StudioDictationAdapter implements DictationAdapter {
 
   listen(): StudioDictationSession {
     const session = this.createSession();
-    // Cancel the old session so it cannot hold the mic or save an undiscardable transcript.
-    cancelActiveStudioDictation();
+    cancelActiveRecording();
+    stopActiveSpeech();
     activeSession = session;
     const clear = () => {
       if (activeSession === session) {
@@ -132,12 +136,21 @@ export class StudioDictationAdapter implements DictationAdapter {
     };
     session.onSpeechEnd(clear);
     session.onEnd?.(clear);
+    const resume = session.resume?.bind(session);
+    if (resume) {
+      session.resume = () => {
+        if (activeSession !== session) cancelActiveRecording();
+        stopActiveSpeech();
+        activeSession = session;
+        resume();
+      };
+    }
     return session;
   }
 
   private createSession(): StudioDictationSession {
-    // First, whatever the mic target; a null chatId (annotations, Compare) keeps plain dictation.
-    if (this.chatId !== null && getVoiceMode() === "active") {
+    // First, whatever the mic target; a null chatId (annotations, Compare) and the side chat keep plain dictation.
+    if (this.voiceLoop && this.chatId !== null && getVoiceMode() === "active") {
       const session = startVoiceListen();
       if (session) return session;
     }
@@ -158,14 +171,13 @@ export class StudioDictationAdapter implements DictationAdapter {
       );
       const session = listenForAudioClip(clipTarget.add, room);
       discardClipWhenModelChanges(session, useChatRuntimeStore);
-      discardClipOnRelease(session, clipTarget.onRelease);
       return session;
     }
     const { dictationEngine } = useVoiceSettingsStore.getState();
     if (usesRecordedAudio(dictationEngine)) {
       if (dictationEngine === "custom" && !customSttConfigured()) {
         throw new Error(
-          "Custom transcription is not configured. Pick a connection and model in Settings → Voice.",
+          "Custom transcription is not configured. Pick a provider and model in Settings → Voice.",
         );
       }
       if (StudioModelDictationAdapter.isSupported()) {
@@ -211,7 +223,7 @@ export function notifyStudioDictationUnavailable(
   }
   if (dictationEngine === "custom" && !customSttConfigured()) {
     toast.error("Custom transcription isn't configured.", {
-      description: "Pick a connection and model in Voice settings.",
+      description: "Pick a provider and model in Voice settings.",
     });
     return;
   }

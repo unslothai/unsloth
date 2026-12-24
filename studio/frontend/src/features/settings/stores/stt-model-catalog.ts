@@ -91,6 +91,24 @@ export const STT_MODEL_REPOS: Record<DefaultSttModel, string> = {
     AUDIO_CPP_DICTATION_MODELS.map((model) => [model.key, model.id]),
   ) as Record<AudioCppSttKey, string>),
 };
+export function sttPickerModels(
+  downloadedAudioCpp: readonly string[],
+): readonly SttModel[] {
+  const listed = new Set(
+    STT_PICKER_MODELS.flatMap((model) => [
+      model.toLowerCase(),
+      (STT_MODEL_REPOS[model as DefaultSttModel] ?? model).toLowerCase(),
+    ]),
+  );
+  const extra = downloadedAudioCpp.filter((id) => {
+    const key = id.toLowerCase();
+    if (listed.has(key)) return false;
+    listed.add(key);
+    return true;
+  });
+  return [...STT_PICKER_MODELS, ...extra];
+}
+
 export const DEFAULT_STT_MODEL: DefaultSttModel = "qwen3-asr-0.6b";
 const LEGACY_DEFAULT_STT_MODEL = "small";
 

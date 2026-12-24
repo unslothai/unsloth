@@ -6,6 +6,7 @@ import test from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsxRuntime from "react/jsx-runtime";
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 // Any import the test does not care about: callable, and every property is another one of these.
@@ -56,4 +57,14 @@ test("the voice controls in the composer never submit the composer form", () => 
     { voiceMode: "active", voiceOrbState: "listening", voiceOrbCollapsed: true },
   ).VoiceControlButton;
   assert.deepEqual(submitButtons(renderToStaticMarkup(React.createElement(collapsed))), []);
+});
+
+test("the side chat never mounts a second voice loop, orb or Voice row, and keeps plain dictation", () => {
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.equal((thread.match(/= useVoiceRequested\(\) && !inSideChat;/g) ?? []).length, 2);
+  assert.doesNotMatch(thread, /= useVoiceRequested\(\);/);
+  assert.equal((thread.match(/const voiceAvailable = voiceLoopSupported\(\) && !inSideChat;/g) ?? []).length, 2);
+  assert.match(thread, /if \(!inSideChat\) noteTypedSend\(\);/);
+  const provider = readSrc("features/chat/runtime-provider.tsx");
+  assert.match(provider, /new StudioDictationAdapter\(\{ voiceLoop: !detached \}\)/);
 });

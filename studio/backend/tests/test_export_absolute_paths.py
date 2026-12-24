@@ -221,6 +221,8 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "ConvertQ4NXRequest",
         "ExportDiffusionLoRARequest",
         "ExportLoRAAdapterRequest",
+        "ExportRunRequest",
+        "ExportRunStatus",
         "LlmCompressorExportProbeResponse",
         "ExportDecisionInfoResponse",
         "MoeInfoResponse",
@@ -237,7 +239,6 @@ def _install_lightweight_backend_stubs(monkeypatch):
         "ExportSizeResponse",
         "GgufVariantDetail",
         "GgufVariantsResponse",
-        "ScanFolderInfo",
         "AddScanFolderRequest",
     ):
         setattr(models_models, name, object)

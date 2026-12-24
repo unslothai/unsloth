@@ -10,6 +10,19 @@ from _playwright_robust import start_vite, stop_process, wait_for_smoke_page
 from playwright_chat_query import BASE, BROWSER, PORT, fixture
 
 
+def open_editor_preview(page):
+    """Open the editor preview the way this viewport offers it.
+
+    Since #24570 desktop chats open it from the side panel's new tab page; mobile keeps the
+    header's "Editor preview" button. Either way the first attempt waits for the page to settle."""
+    panel = page.get_by_role("button", name = "Open side panel", exact = True)
+    preview = page.get_by_role("button", name = "Editor preview", exact = True)
+    panel.or_(preview).first.wait_for(state = "visible")
+    if panel.count():
+        panel.click()
+    preview.click()
+
+
 def run(browser):
     context, _ = fixture(browser)
     try:
@@ -19,7 +32,7 @@ def run(browser):
         page.route("**/api/inference/status", lambda r: r.fulfill(json = {"loaded": False}))
         page.route("**/api/chat/settings", lambda r: r.fulfill(json = {"settings": {}}))
         page.goto(BASE + "/chat", wait_until = "domcontentloaded")
-        page.get_by_role("button", name = "Editor preview", exact = True).click()
+        open_editor_preview(page)
         encoded = page.evaluate(
             """() => {
                 const decode = window.createImageBitmap.bind(window);

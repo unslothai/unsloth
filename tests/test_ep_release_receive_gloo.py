@@ -33,6 +33,14 @@ SEQ = 64
 def _instrument(ep_native, tp_native, skew):
     """Weakrefs to each received hidden-row buffer; the expert call records how many are still alive."""
     received, alive_at_experts = [], []
+    a2a = ep_native._a2a
+
+    def owned_a2a(x, send, recv, group):
+        # Gloo's worker thread drops its finished work (which holds the output tensor) only after wait() returns,
+        # so a weakref to that tensor can still be alive at the expert call. Probe a copy only the product holds.
+        return a2a(x, send, recv, group).clone()
+
+    ep_native._a2a = owned_a2a
     exchange = ep_native._Exchange
     apply = exchange.apply
 

@@ -23,10 +23,10 @@ test("token counting waits for the initial skills discovery", () => {
     /if \(pending\) await Promise\.race\(\[pending\.catch\(\(\) => undefined\), deadline\]\);/,
   );
   assert.match(SKILLS_API_SOURCE, /let stale = !snapshot\.initialized;/);
-  assert.match(CHAT_ADAPTER_SOURCE, /await settleSkillsForText\(userTexts\(messages\)\.join\("\\n"\)\);/);
+  assert.match(CHAT_ADAPTER_SOURCE, /skillToolNames\(\s*await skillsForTools\(ragProjectId, messages\),/);
   assert.match(
     CHAT_ADAPTER_SOURCE,
-    /const skillTools = skillToolNames\(\s*skillsForTools\(\),\s*codeToolsEnabled,\s*userTexts\(messages\),\s*\);/,
+    /const skillTools = skillToolNames\(\s*await skillsForTools\(ragProjectId, messages\),\s*codeToolsEnabled,\s*userTexts\(messages\),\s*toolsEnabled \|\| mcpEnabledForChat \|\| ragOn,\s*\);/,
   );
 });
 
@@ -59,11 +59,11 @@ test("request building waits for skills and preserves the launcher tool catalog"
   );
   assert.match(
     payloadBuilder,
-    /if \(supportsStudioToolsForThisTurn\) \{\s*\/\/[^\n]*\n\s*await settleSkillsForText\(userTexts\(outboundMessages\)\.join\("\\n"\)\);/,
+    /supportsStudioToolsForThisTurn\s*\? await skillsForTools\(\s*await resolveProjectId\(resolvedThreadId, readThreadRecord\),\s*outboundMessages,/,
   );
   assert.match(
     payloadBuilder,
-    /const skillTools = skillToolNames\(\s*skillsForTools\(\),\s*codeToolsEnabled,\s*userTexts\(outboundMessages\),\s*\);/,
+    /const skillTools = skillToolNames\([\s\S]{0,400}?: \[\],\s*codeToolsEnabled,\s*userTexts\(outboundMessages\),\s*toolsEnabled \|\| mcpEnabledForChat \|\| ragEnabled \|\| projectRagEnabled,\s*\);/,
   );
   assert.match(
     payloadBuilder,
@@ -88,6 +88,6 @@ test("the count passes the counted history so a Tools-off @mention is priced lik
   );
   assert.match(
     refresh,
-    /buildLocalTokenCountExtras\(\s*payloadThreadId,\s*countHistory\.messages,\s*rolling,\s*\)/,
+    /buildLocalTokenCountExtras\(\s*payloadThreadId,\s*countHistory\.messages,\s*rolling,\s*runMessages,\s*\)/,
   );
 });

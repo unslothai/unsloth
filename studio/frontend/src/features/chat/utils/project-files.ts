@@ -23,13 +23,13 @@ export function addToChatText(path: string): string {
   return `File: ${path}`;
 }
 
-export const CHANGE_STATUS_LABELS: Record<ProjectChangeStatus, string> = {
-  modified: "Modified",
-  added: "Added",
-  deleted: "Deleted",
-  renamed: "Renamed",
-  untracked: "Untracked",
-  conflicted: "Conflicted",
+export const CHANGE_STATUS_LETTERS: Record<ProjectChangeStatus, string> = {
+  modified: "M",
+  added: "A",
+  deleted: "D",
+  renamed: "R",
+  untracked: "U",
+  conflicted: "C",
 };
 
 export type ChangeTone = "amber" | "green" | "red" | "neutral";

@@ -28,6 +28,11 @@ from hub.utils.gguf import (
 )
 from hub.utils.paths import is_valid_repo_id as _is_valid_repo_id
 from utils.audio_tokens import detect_local_tts_audio_type
+from utils.checkpoint_config import (
+    has_checkpoint_config,
+    holds_mistral_release,
+    mistral_release_config,
+)
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
 ModelType = Literal["text", "vision", "audio", "embeddings"]
@@ -96,7 +101,7 @@ def _is_model_directory(d: Path) -> bool:
         return False
 
     try:
-        has_config = (d / "config.json").exists() or (d / "adapter_config.json").exists()
+        has_config = has_checkpoint_config(d) or (d / "adapter_config.json").exists()
         if not has_config:
             return False
         return any(_is_weight_file(f) for f in d.iterdir() if f.is_file())
@@ -340,7 +345,7 @@ def _local_transformers_can_chat(path: Path) -> Optional[bool]:
     except OSError:
         return None
 
-    config = _read_local_json_object(path / "config.json")
+    config = _read_local_json_object(path / "config.json") or mistral_release_config(path)
     if not config:
         return None
 
@@ -505,6 +510,12 @@ def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
         return "This GGUF could not be read."
 
 
+PRECISION_FOLDERS_TRAIN_BLOCK_REASON = (
+    "This download holds only MLX precision folders; training needs the root checkpoint."
+)
+RELEASE_TRAIN_BLOCK_REASON = "Training needs a converted copy of this model, with a config.json."
+
+
 def _capabilities_for_format(
     model_format: ModelFormat,
     source: str,
@@ -513,6 +524,7 @@ def _capabilities_for_format(
     requires_variant: bool = False,
     can_chat_override: Optional[bool] = None,
     gguf_path: Optional[str | Path] = None,
+    checkpoint_path: Optional[Path] = None,
 ) -> LocalModelCapabilities:
     is_complete = not partial
     can_chat = model_format in {"gguf", "safetensors", "adapter", "checkpoint"}
@@ -523,6 +535,8 @@ def _capabilities_for_format(
     if model_format == "gguf" and is_complete and gguf_path is not None:
         train_block_reason = _gguf_train_block_reason(gguf_path)
         can_train = train_block_reason is None
+    elif can_train and checkpoint_path is not None and holds_mistral_release(checkpoint_path):
+        can_train, train_block_reason = False, RELEASE_TRAIN_BLOCK_REASON
     return LocalModelCapabilities(
         can_train = can_train,
         train_block_reason = train_block_reason,
@@ -969,6 +983,7 @@ def _local_model_info(
             requires_variant = requires_variant,
             can_chat_override = can_chat_override,
             gguf_path = load_path if model_format == "gguf" else None,
+            checkpoint_path = scan_path,
         ),
     )
 
@@ -1041,7 +1056,7 @@ def _classify_local_path(
         files = [
             f for f in files if f.suffix.lower() != ".safetensors" or not is_image_lora_file(f)
         ]
-    has_config = (scan_path / "config.json").is_file() if scan_path.is_dir() else False
+    has_config = has_checkpoint_config(scan_path) if scan_path.is_dir() else False
     has_adapter_config = (
         (scan_path / "adapter_config.json").is_file() if scan_path.is_dir() else False
     )

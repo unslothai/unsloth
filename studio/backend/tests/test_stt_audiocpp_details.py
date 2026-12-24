@@ -28,6 +28,7 @@ QWEN3 = f"{AUDIO_CPP_REPO}/Qwen3-ASR-0.6B-GGUF"
 MOSS = f"{AUDIO_CPP_REPO}/MOSS-Transcribe-Diarize-GGUF"
 NIAGARA = f"{AUDIO_CPP_REPO}/Niagara-ASR-GGUF"
 NEMOTRON = f"{AUDIO_CPP_REPO}/Nemotron-3.5-ASR-Streaming-0.6B-GGUF"
+TRANSCRIBE = f"{AUDIO_CPP_REPO}/Nemotron-3.5-Transcribe-30B-A4B-GGUF"
 PARAKEET = f"{AUDIO_CPP_REPO}/Parakeet-TDT-0.6B-v3-GGUF"
 ALIGNER_FILE = "Qwen3-ForcedAligner-0.6B-GGUF/qwen3-forced-aligner-0.6b-q8_0.gguf"
 ALIGNER_KEY = "qwen3_asr.forced_aligner_model_path"
@@ -76,6 +77,23 @@ FAKE_SERVER = textwrap.dedent(
                 return self.reply(500, {"error": {"message": "decoder exploded"}})
             if entry["family"] == "moss_transcribe_diarize":
                 return self.reply(200, MOSS)
+            if entry["family"] == "nemotron_transcribe":
+                options = req.get("options") or {}
+                known = {"instruct", "language", "return_timestamps", "diarization", "max_tokens"}
+                if unknown := sorted(set(options) - known):
+                    message = f"unknown Nemotron Transcribe request option: {unknown[0]}"
+                    return self.reply(400, {"error": {"message": message}})
+                payload = {"text": "<spk:0> Hi there. <spk:1> Hello.", "sample_rate": 16000}
+                if options.get("diarization"):
+                    spans = [("Hi", 0, 4800), ("there", 4800, 9600), ("Hello", 11200, 16000)]
+                    payload["words"] = [
+                        {"word": w, "start_sample": a, "end_sample": b} for w, a, b in spans
+                    ]
+                    payload["speaker_turns"] = [
+                        {"start_sample": 0, "end_sample": 10400, "speaker_id": "speaker_0"},
+                        {"start_sample": 10400, "end_sample": 16000, "speaker_id": "speaker_1"},
+                    ]
+                return self.reply(200, payload)
             payload = {"text": "Concord returned.", "language": "English"}
             if entry["family"] == "owsm_ctc":
                 payload["language"] = language  # it echoes the language it was sent, "auto" included
@@ -97,12 +115,26 @@ FAKE_SERVER = textwrap.dedent(
 )
 
 
-def _add(hub, rel, family):
-    path = _put(_snapshot(hub), rel, _gguf_bytes(family = family))
+def _add(
+    hub,
+    rel,
+    family,
+    spec = None,
+):
+    path = _put(_snapshot(hub), rel, _gguf_bytes(family = family, spec = spec))
     acm.forget()
     with acm._resolve_lock:
         acm._downloaded_cache.clear()
     return path
+
+
+# From audio.cpp's model_specs/nemotron_transcribe.json, which lists no "prompt".
+_TRANSCRIBE_OPTIONS = ("instruct", "language", "return_timestamps", "diarization", "max_tokens")
+_TRANSCRIBE_SPEC = {
+    "schema_version": 1,
+    "tasks": ["asr"],
+    "options": {"request": [{"name": n, "type": "string"} for n in _TRANSCRIBE_OPTIONS]},
+}
 
 
 class Fake:
@@ -126,6 +158,12 @@ def fake(tmp_path, monkeypatch, hub):
         "Nemotron-3.5-ASR-Streaming-0.6B-GGUF/nemotron-3.5-asr-streaming-0.6b-q8_0.gguf",
         "nemotron_asr",
     )
+    _add(
+        hub,
+        "Nemotron-3.5-Transcribe-30B-A4B-GGUF/nemotron-transcribe-IQ4_NL.gguf",
+        "nemotron_transcribe",
+        _TRANSCRIBE_SPEC,
+    )
     _add(hub, "Parakeet-TDT-0.6B-v3-GGUF/parakeet-tdt-0.6b-v3-q8_0.gguf", "parakeet_tdt")
     root = tmp_path / "fake"
     root.mkdir()
@@ -143,6 +181,7 @@ def fake(tmp_path, monkeypatch, hub):
         return real_popen(command, *args, **kwargs)
 
     monkeypatch.setattr(srv.subprocess, "Popen", launch)
+    monkeypatch.setattr(acm, "runtime_knows_family", lambda family: True)
     monkeypatch.setattr(srv, "ensure_binary", lambda: str(binary))
     monkeypatch.setattr(srv, "model_runtime_problem", lambda model, binary = None: None)
     monkeypatch.setattr(
@@ -333,6 +372,25 @@ def test_moss_retries_a_looped_short_clip_at_the_full_budget_and_keeps_its_words
     assert sent[0] < stt._MOSS_DEFAULT_MAX_TOKENS and sent[1] == stt._MOSS_DEFAULT_MAX_TOKENS
 
 
+def test_a_short_clip_retry_keeps_the_prompt_and_never_passes_a_cap_the_caller_set(
+    fake, side, source, monkeypatch
+):
+    sent = []
+
+    def post_json(self, path, payload, **kwargs):
+        sent.append((payload["options"]["max_tokens"], payload.get("text")))
+        raise srv.AudioCppRequestError(500, "reached max_tokens before EOS")
+
+    monkeypatch.setattr(srv.AudioCppServer, "post_json", post_json)
+    monkeypatch.setattr(stt, "_wav_rate_and_duration", lambda _path: (16000, 2.0))
+    side.transcribe_path(source, MOSS, None, options = {"prompt": "Unsloth"})
+    assert len(sent) == 2 and {text for _, text in sent} == {"Unsloth"}
+    sent.clear()
+    with pytest.raises(stt.SttEngineUnavailableError):
+        side.transcribe_path(source, MOSS, None, options = {"max_tokens": 9})
+    assert sent == [(9, None)]
+
+
 def test_a_load_that_would_restart_the_server_waits_for_an_open_live_session(fake, side):
     side.load(QWEN3)
     side._live_open = 1
@@ -396,6 +454,47 @@ def test_moss_budget_is_left_out_when_a_strict_spec_has_no_max_tokens(fake):
     qwen3 = stt.resolve_audio_cpp_stt_model(QWEN3)
     assert stt._request_options(qwen3, False, 900.0) == {}
     assert stt._request_options(qwen3, True, 900.0) == stt._TIMESTAMP_OPTIONS
+
+
+def test_callers_prompt_and_options_reach_nemotron_transcribe(fake, side, source):
+    options = {"diarization": True, "prompt": "Tag speakers"}
+    result = side.transcribe_path(source, TRANSCRIBE, "en", prompt = "form", options = options)
+    (body,) = fake.bodies
+    assert body["text"] == "Tag speakers" and body["options"] == {"diarization": True}
+    assert options["prompt"] == "Tag speakers"
+    assert result["text"] == "<spk:0> Hi there. <spk:1> Hello."
+    assert [(s["text"], s["speaker"]) for s in result["segments"]] == [
+        ("Hi there.", "speaker_0"),
+        ("Hello.", "speaker_1"),
+    ]
+    assert [w["speaker"] for w in result["words"]] == ["speaker_0", "speaker_0", "speaker_1"]
+    assert result["speaker_turns"] == [
+        {"start": 0.0, "end": 0.65, "speaker": "speaker_0"},
+        {"start": 0.65, "end": 1.0, "speaker": "speaker_1"},
+    ]
+
+
+def test_a_plain_prompt_is_a_hint_and_never_replaces_an_instruction(fake, side, source):
+    side.transcribe(source.read_bytes(), QWEN3, "en", prompt = "Unsloth, GGUF")
+    result = side.transcribe(source.read_bytes(), TRANSCRIBE, "en", prompt = "Unsloth, GGUF")
+    hinted, body = fake.bodies
+    assert hinted["text"] == "Unsloth, GGUF"
+    assert "text" not in body and "options" not in body
+    assert not {"segments", "words", "speaker_turns"} & set(result)
+
+
+def test_an_unknown_option_is_the_callers_error(fake, side, source):
+    with pytest.raises(SttAudioDecodeError, match = "request option: beams"):
+        side.transcribe_path(source, TRANSCRIBE, None, options = {"beams": 4})
+    assert stt.runtime_inference_failure() is None
+
+
+def test_a_prompt_the_model_lists_as_an_option_stays_one(fake, side, source, monkeypatch):
+    entry = replace(stt.resolve_audio_cpp_stt_model(MOSS), request_keys = frozenset({"prompt"}))
+    monkeypatch.setattr(stt, "resolve_audio_cpp_stt_model", lambda model: entry)
+    side.transcribe_path(source, MOSS, None, options = {"prompt": "p", "max_tokens": 9})
+    (body,) = fake.bodies
+    assert body["options"] == {"prompt": "p", "max_tokens": 9} and "text" not in body
 
 
 def test_qwen3_aligner_is_downloaded_loaded_once_and_kept(fake, side, source, hub, monkeypatch):

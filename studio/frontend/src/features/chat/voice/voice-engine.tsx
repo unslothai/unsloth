@@ -120,6 +120,7 @@ import {
 import { chatModelSpeaks, isChatModelVoice, voiceHearsAudio } from "@/features/chat/voice/voice-models";
 import { voiceServing } from "@/features/chat/voice/voice-slot";
 import { storeVoiceLoopPorts } from "./voice-loop-store";
+import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { pauseOutputSpectrum } from "@/features/chat/voice/voice-spectrum";
 import { voiceTrace } from "@/features/chat/voice/voice-trace";
@@ -525,7 +526,7 @@ export const VoiceEngine: FC = () => {
       turnTools:
         browserAgentToolsForTurn().length > 0 ||
         computerUseToolsForTurn().length > 0 ||
-        localMediaToolsForTurn(rt).length > 0,
+        localMediaToolsForTurn({ ...rt, createImageEnabled: useCreateImageStore.getState().enabled }).length > 0,
     });
     const turnAudio =
       !visual &&

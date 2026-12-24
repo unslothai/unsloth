@@ -59,7 +59,7 @@ def _batch(name, calls):
     )
 
 
-def _run_one_call(
+def _run_batch(
     monkeypatch,
     *,
     context_overflow,
@@ -104,6 +104,11 @@ def _run_one_call(
     )
     results = [e.get("result", "") for e in events if e.get("type") == "tool_end"]
     assert received, "the tool never ran"
+    return received, results
+
+
+def _run_one_call(monkeypatch, **kwargs):
+    received, results = _run_batch(monkeypatch, **kwargs)
     return received[0], results
 
 
@@ -124,11 +129,11 @@ def test_compaction_off_still_honours_a_smaller_output_cap(monkeypatch):
     assert budget == int((_CTX - 4096) * 0.99) - _SPENT
 
 
-def test_compaction_on_keeps_the_fit_target(monkeypatch):
+def test_compaction_on_lets_a_result_cross_the_threshold(monkeypatch):
     budget, _ = _run_one_call(monkeypatch, context_overflow = "truncate_oldest")
 
-    # 0.99 * 120K - 120.5K: the fit compaction trims to, unchanged.
-    assert budget == 0
+    # The next fit compacts past the threshold, so the result may cross it (#25533).
+    assert budget == (int((_CTX - _reply_floor(_CTX)) * 0.99) - _SPENT) // 2
 
 
 def test_compaction_off_keeps_the_reserve_while_media_is_unpriced(monkeypatch):
@@ -183,3 +188,26 @@ def test_compaction_off_keeps_the_reserve_when_pending_calls_are_estimated(monke
     on, _ = _run_one_call(monkeypatch, context_overflow = "truncate_oldest", count = _count, calls = 2)
 
     assert off == on
+
+
+def test_a_parallel_batch_prices_its_pending_calls_exactly(monkeypatch):
+    # Refuses what llama-server does: two trailing assistant messages.
+    rejected = []
+
+    def _count(
+        messages,
+        _unused = None,
+        tools = None,
+        **_k,
+    ):
+        roles = [m.get("role") for m in messages]
+        if roles[-2:] == ["assistant", "assistant"]:
+            rejected.append(roles)
+            raise RuntimeError("Cannot have 2 or more assistant messages at the end of the list.")
+        return _SPENT if tools is not None else 100 * messages[-1]["content"].count("call_")
+
+    budgets, _ = _run_batch(monkeypatch, context_overflow = None, count = _count, calls = 3)
+
+    assert rejected == []
+    room = int((_CTX - _reply_floor(_CTX)) * 0.99)
+    assert budgets == [(room - _SPENT - 200) // 3, (room - _SPENT - 100) // 2, room - _SPENT]

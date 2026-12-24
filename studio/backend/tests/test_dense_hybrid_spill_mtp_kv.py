@@ -131,6 +131,44 @@ def test_a_spilled_dense_hybrid_steps_kv_and_keeps_mtp(tmp_path, monkeypatch):
     assert backend.spec_fallback_reason is None
 
 
+@pytest.mark.parametrize(
+    "switch, supported, override, expected",
+    [
+        (None, True, None, "128"),
+        ("1", True, None, "128"),
+        ("0", True, None, None),
+        ("off", True, None, None),
+        (None, False, None, None),
+        (None, True, "64", None),
+    ],
+)
+def test_dense_mtp_prompt_width(tmp_path, monkeypatch, switch, supported, override, expected):
+    if switch is None:
+        monkeypatch.delenv("UNSLOTH_DENSE_MTP_SMALL_UBATCH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_DENSE_MTP_SMALL_UBATCH", switch)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 40 * 1024)
+    )
+    monkeypatch.delenv("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", raising = False)
+    if override:
+        monkeypatch.setenv("LLAMA_ARG_SPEC_DRAFT_N_UBATCH", override)
+    backend, gguf = _hybrid_27b(tmp_path)
+    backend.probe_server_capabilities()["supports_spec_draft_n_ubatch"] = supported
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary: "cuda")
+    cmd = kvstep.placement._launch(
+        backend,
+        gguf,
+        n_ctx = 0,
+        n_parallel = 4,
+        n_parallel_from_default = True,
+        speculative_type = "auto",
+    )["cmd"]
+    assert kvstep._flag(cmd, "--spec-draft-n-ubatch") == expected, cmd
+    assert kvstep._flag(cmd, "--spec-draft-n-max") == "1"
+    assert kvstep._flag(cmd, "--ubatch-size") is None
+
+
 def test_the_kv_step_switch_restores_the_stand_down(tmp_path, monkeypatch):
     monkeypatch.setattr(
         lc.LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: 40 * 1024)
