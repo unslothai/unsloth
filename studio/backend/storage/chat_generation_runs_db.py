@@ -383,6 +383,17 @@ def _run_fields(row: sqlite3.Row, request_payload: Any) -> dict[str, Any]:
     }
 
 
+# A run from an older version holds the whole request in its own row.
+_REQUEST_JSON_SQL = "COALESCE(q.request_json, r.request_json)"
+_RUNS_SQL = "chat_generation_runs r LEFT JOIN chat_generation_requests q ON q.run_id=r.id"
+# Ahead of r.*, which has it without the messages: a lookup by name takes the first match.
+_SELECT_RUN = f"SELECT {_REQUEST_JSON_SQL} AS request_json, r.* FROM {_RUNS_SQL}"
+
+
+def _request_without_messages(request: dict[str, Any]) -> str:
+    return _dumps_payload({key: value for key, value in request.items() if key != "messages"})
+
+
 def _run_from_row(row: sqlite3.Row) -> dict[str, Any]:
     return _run_fields(row, _loads(row["request_json"], {}))
 
@@ -596,7 +607,7 @@ def create_run(
     try:
         conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         if existing is not None:
@@ -708,7 +719,7 @@ def create_run(
                     user_message_id,
                     assistant_message_id,
                     request_hash,
-                    request_json,
+                    _request_without_messages(request_payload),
                     worker_token,
                     created,
                     created,
@@ -726,8 +737,12 @@ def create_run(
                     "This thread already has an active generation"
                 ) from exc
             raise
+        conn.execute(
+            "INSERT INTO chat_generation_requests (run_id, request_json) VALUES (?, ?)",
+            (run_id, request_json),
+        )
         _append_events_locked(conn, run_id, [("run.created", {"status": "queued"})])
-        row = conn.execute("SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)).fetchone()
+        row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         _commit(conn, notify = True, run_id = run_id)
         return _run_from_row(row), True
     except Exception:
@@ -742,12 +757,12 @@ def get_run(run_id: str, owner_subject: str | None = None) -> dict[str, Any] | N
     try:
         if owner_subject is None:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?",
+                f"{_SELECT_RUN} WHERE id=?",
                 (run_id,),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=? AND owner_subject=?",
+                f"{_SELECT_RUN} WHERE id=? AND owner_subject=?",
                 (run_id, owner_subject),
             ).fetchone()
         return _run_from_row(row) if row is not None else None
@@ -782,8 +797,9 @@ def get_run_frame(run_id: str) -> tuple[dict[str, Any], str] | None:
     try:
         row = _execute_splice(
             conn,
-            "SELECT *, {} AS splice_ok FROM chat_generation_runs WHERE id=?",
-            "request_json",
+            f"SELECT {_REQUEST_JSON_SQL} AS request_json, r.*, {{}} AS splice_ok"
+            f" FROM {_RUNS_SQL} WHERE id=?",
+            _REQUEST_JSON_SQL,
             (run_id,),
         ).fetchone()
         if row is None:
@@ -820,12 +836,12 @@ def get_worker_run(
     try:
         if worker_token is None:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?",
+                f"{_SELECT_RUN} WHERE id=?",
                 (run_id,),
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=? AND worker_token=?",
+                f"{_SELECT_RUN} WHERE id=? AND worker_token=?",
                 (run_id, worker_token),
             ).fetchone()
         if row is None:
@@ -877,7 +893,7 @@ def list_active(thread_id: str) -> list[dict[str, Any]]:
     conn = _connect()
     try:
         rows = conn.execute(
-            """SELECT * FROM chat_generation_runs
+            f"""{_SELECT_RUN}
                WHERE thread_id=?
                  AND status IN ('queued','running','cancelling')
                ORDER BY created_at, id""",
@@ -958,7 +974,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
     conn = _connect()
     try:
         conn.execute("BEGIN IMMEDIATE")
-        sql = "SELECT * FROM chat_generation_runs WHERE id=?"
+        sql = f"{_SELECT_RUN} WHERE id=?"
         args: tuple[Any, ...] = (run_id,)
         if owner_subject is not None:
             sql += " AND owner_subject=?"
@@ -978,9 +994,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
                 "UPDATE chat_generation_runs SET cancel_requested=1, updated_at=? WHERE id=?",
                 (now_ms(), run_id),
             )
-            row = conn.execute(
-                "SELECT * FROM chat_generation_runs WHERE id=?", (run_id,)
-            ).fetchone()
+            row = conn.execute(f"{_SELECT_RUN} WHERE id=?", (run_id,)).fetchone()
         if status in TERMINAL_STATUSES or status == "cancelling":
             conn.commit()
             return _run_from_row(row)
@@ -1007,7 +1021,7 @@ def request_cancel(run_id: str, owner_subject: str | None = None) -> dict[str, A
             _append_events_locked(conn, run_id, [("run.cancelling", {"status": "cancelling"})])
             _sync_assistant_status_locked(conn, run_id, "cancelling")
         updated_row = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         _commit(conn, notify = True, run_id = run_id)
@@ -1035,7 +1049,7 @@ def finish_run(
     try:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=? AND worker_token=?",
+            f"{_SELECT_RUN} WHERE id=? AND worker_token=?",
             (run_id, worker_token),
         ).fetchone()
         if row is None:
@@ -1065,7 +1079,7 @@ def finish_run(
         )
         _sync_assistant_status_locked(conn, run_id, status, quote_cut)
         updated = conn.execute(
-            "SELECT * FROM chat_generation_runs WHERE id=?",
+            f"{_SELECT_RUN} WHERE id=?",
             (run_id,),
         ).fetchone()
         _commit(conn, notify = True, run_id = run_id)

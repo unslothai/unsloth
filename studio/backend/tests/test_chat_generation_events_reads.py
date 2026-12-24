@@ -97,6 +97,32 @@ def test_chunk_only_batches_do_not_parse_the_request(running_run, monkeypatch):
     assert len(frame_reads) == 3
 
 
+def test_a_streamed_batch_does_not_touch_the_messages_sent_to_the_model(running_run):
+    """Each batch updates the run row; with a long chat in that row, one reply read 900 MB/s."""
+    conn = runs_db._connect()
+    try:
+        row = conn.execute("SELECT request_json FROM chat_generation_runs").fetchone()
+        assert row["request_json"] == '{"model":"local","stream":true}'
+    finally:
+        conn.close()
+    worker_run, _owner, _token = runs_db.get_worker_run("run-1")
+    for run in (runs_db.get_run("run-1"), runs_db.list_active("thread-1")[0], worker_run):
+        assert len(run["requestPayload"]["messages"]) == 20
+
+
+def test_a_run_from_an_older_version_keeps_its_whole_request(running_run):
+    conn = runs_db._connect()
+    try:
+        whole = '{"messages":[{"role":"user","content":"old"}],"model":"local"}'
+        conn.execute("DELETE FROM chat_generation_requests")
+        conn.execute("UPDATE chat_generation_runs SET request_json=?", (whole,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert runs_db.get_run("run-1")["requestPayload"] == json.loads(whole)
+    assert whole in runs_db.get_run_frame("run-1")[1]
+
+
 def test_run_frames_match_encoding_the_parsed_run(running_run):
     runs_db.append_events("run-1", running_run, [("tool.status", {"name": "web"})])
     runs_db.finish_run("run-1", worker_token = running_run, status = "completed", finish_reason = "stop")
@@ -150,7 +176,7 @@ def test_run_frame_falls_back_for_a_stored_request_that_is_not_one_line_of_json(
 ):
     conn = runs_db._connect()
     try:
-        conn.execute("UPDATE chat_generation_runs SET request_json=? WHERE id='run-1'", (stored,))
+        conn.execute("UPDATE chat_generation_requests SET request_json=?", (stored,))
         conn.commit()
     finally:
         conn.close()
