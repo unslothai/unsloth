@@ -335,6 +335,7 @@ def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
         ("<end_working_out><SOLUTION>1,234.5</SOLUTION>", "#### 1234.5", 3.5),
         ("<SOLUTION>9</SOLUTION> then <SOLUTION>72</SOLUTION>", "#### 72", 3.5),
         ("<SOLUTION>none</SOLUTION> 72", "#### 72", -2.5),
+        ("<SOLUTION>72</SOLUTION><SOLUTION>unknown</SOLUTION>", "#### 72", -2.5),
         ("<SOLUTION>-$72</SOLUTION>", "#### -72", 3.5),
         ("<SOLUTION>\u221272</SOLUTION>", "#### -72", 3.5),
         ("<SOLUTION>\n- 72</SOLUTION>", "#### 72", 3.5),
