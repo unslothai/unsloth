@@ -10,6 +10,7 @@ and repairs that torch exactly as it does for a main venv. Nothing runs jobs in 
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -54,7 +55,19 @@ def _install_torch(vendor: str) -> None:
 
     stack.USE_UV = stack._bootstrap_uv()
     if vendor == "rocm":
+        # The marker holds what the main install keeps in its manifest: which bitsandbytes was
+        # installed. Without it every run downloads the wheel again.
+        marker = Path(sys.prefix) / _MARKER
+        try:
+            stack._PASS_EVIDENCE = dict(json.loads(marker.read_text()))
+        except (OSError, ValueError, TypeError):
+            stack._PASS_EVIDENCE = {}
         stack._ensure_rocm_torch()
+        record = {
+            "bnb_rocm": stack._BNB_ROCM_PASS_PROVENANCE,
+            "bnb_rocm_asset": stack._BNB_ROCM_PASS_ASSET,
+        }
+        marker.write_text(json.dumps(record))
         return
     if not stack._has_usable_nvidia_gpu():
         return
@@ -64,7 +77,10 @@ def _install_torch(vendor: str) -> None:
     index_url = stack._detect_cuda_torch_index_url()
     if index_url is not None:
         specs = stack._cuda_repair_torch_specs(index_url, stack._CUDA_TORCH_PKG_SPEC)
-        stack.pip_install("CUDA torch", *specs, "--index-url", index_url, constrain = False)
+        # Forced: a torch that no longer imports can still have metadata that satisfies the specs.
+        stack.pip_install(
+            "CUDA torch", "--force-reinstall", *specs, "--index-url", index_url, constrain = False
+        )
 
 
 def build(root: Path) -> int:

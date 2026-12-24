@@ -30,11 +30,22 @@ if [ "$1" = venv ]; then
 fi
 [ "$2" = install ] || exit 0
 [ -z "$STUB_FAIL" ] || exit 1
-index="" python=""
+index="" python="" bnb=""
+case "$*" in *bitsandbytes*) bnb=1 ;; esac
 while [ $# -gt 0 ]; do
     case "$1" in --index-url|--default-index) index="$2" ;; --python) python="$2" ;; esac
     shift
 done
+if [ -n "$bnb" ]; then
+    "$python" - <<'PY'
+import pathlib, sysconfig
+info = pathlib.Path(sysconfig.get_path("purelib")) / "bitsandbytes-1.33.7.preview.dist-info"
+info.mkdir(exist_ok=True)
+(info / "METADATA").write_text("Metadata-Version: 2.1\nName: bitsandbytes\nVersion: 1.33.7.preview\n")
+(info / "RECORD").write_text("bitsandbytes-1.33.7.preview.dist-info/METADATA,,\n")
+PY
+    exit
+fi
 [ -n "$index" ] || exit 0
 "$python" - "$index" <<'PY'
 import pathlib, sys, sysconfig
@@ -162,6 +173,28 @@ def test_a_re_run_does_not_download_a_healthy_venv_again(host):
     host.log.write_text("")
     assert host.run().returncode == 0
     assert not host.torch_installs()
+
+
+def test_a_re_run_does_not_download_the_rocm_bitsandbytes_again(host):
+    host.main_torch("cuda")
+    assert host.run().returncode == 0
+    assert "bitsandbytes" in host.log.read_text()
+    host.log.write_text("")
+    assert host.run().returncode == 0
+    assert "bitsandbytes" not in host.log.read_text()
+
+
+def test_a_cuda_torch_that_no_longer_imports_is_reinstalled(host):
+    host.main_torch("rocm")
+    assert host.run().returncode == 0
+    host.log.write_text("")
+    (init,) = (host.root / "unsloth_studio_cuda").glob(
+        "lib/python*/site-packages/torch/__init__.py"
+    )
+    init.write_text("raise ImportError")
+    assert host.run().returncode == 0
+    (install,) = host.torch_installs()
+    assert " --reinstall " in install
 
 
 def test_a_failed_update_keeps_the_working_venv(host):
