@@ -180,6 +180,8 @@ function blocked(t: Target, wallpaper: HTMLElement): boolean {
         parseFloat(getComputedStyle(host).getPropertyValue("--studio-chat-settings-docked-width")) > 0
       : host.closest('[data-windows-glass-frame]') !== null) ||
     host.closest('[data-mobile="true"]') !== null ||
+    // An unpinned Desktop sidebar slides out over the chat, whose text is then in the backdrop.
+    host.closest('[data-collapsible="zero"]') !== null ||
     host.closest('[data-slot="sidebar"]')?.getAttribute("data-variant") !== "sidebar" ||
     document.querySelector('[data-slot="page-wallpaper-blur"]') !== null ||
     wallpaper.querySelector("video, canvas, iframe, [data-entering], [data-departing]") !== null

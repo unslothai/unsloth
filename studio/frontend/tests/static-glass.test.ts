@@ -417,6 +417,7 @@ test("the live blur stays wherever the copy cannot match it", () => {
     ["a video wallpaper", (w) => w.wallpaper.append(new El("video"))],
     ["an image painted between the wallpaper and the sidebar", (w) => (w.container.computed.backgroundImage = "url(x.png)")],
     ["the floating sidebar over the chat", (w) => w.sidebar.attrs.set("data-variant", "floating")],
+    ["the unpinned Desktop sidebar held out over the chat", (w) => w.sidebar.attrs.set("data-collapsible", "zero")],
     ["the Desktop frame without glass", (w) => w.container.attrs.set("data-windows-glass-frame", "true")],
     ["the Desktop frame over docked Run settings", (w) => {
       desktopFrame(w);
