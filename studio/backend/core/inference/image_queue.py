@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """In-process image queue on the event loop (no lock): one job at a time, or two where the loaded model gives each of
-two cards a whole picture."""
+two cards a whole picture. Lost on server restart; each account sees and edits only its own jobs."""
 
 from __future__ import annotations
 
@@ -203,8 +203,11 @@ class ImageGenerationQueue:
     def direct_started(self, account_id: str) -> None:
         self._turns.started(account_id)
 
-    def running(self) -> bool:
-        return any(job.status == RUNNING for job in self._jobs)
+    def direct_must_wait(self, account_id: str) -> bool:
+        return not self.direct_goes_first(account_id) or (
+            _turns_on()
+            and any(j.status == RUNNING and j.account_id != account_id for j in self._jobs)
+        )
 
     def _next(self) -> Optional[ImageJob]:
         return next(iter(self.waiting()), None)

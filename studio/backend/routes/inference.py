@@ -60243,7 +60243,7 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
     if queue is None:
         return
     account = sequence[0]
-    if not queue.direct_goes_first(account):
+    if queue.direct_must_wait(account):
         from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
         from core.inference.generation_ticket import GenerationTicket
 
@@ -60251,8 +60251,8 @@ async def _take_image_turn(sequence: tuple[Any, str]) -> None:
         stop = (account, ticket)
         _xy_grid_stops.append(stop)
         try:
-            # Also while any job renders: beside another account's render this run's prompt would not be enhanced.
-            while not queue.direct_goes_first(account) or queue.running():
+            # Also while its job renders: beside another account's render this run's prompt would not be enhanced.
+            while queue.direct_must_wait(account):
                 _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
                 await asyncio.sleep(0.25)
                 if ticket.cancelled():
@@ -62462,7 +62462,8 @@ async def enqueue_diffusion_image(
     request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
-    each of two cards a whole picture); accounts take turns. A model swapped meanwhile fails the job rather than reloading."""
+    each of two cards a whole picture); accounts take turns. A job runs only on the model loaded when it was
+    queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull

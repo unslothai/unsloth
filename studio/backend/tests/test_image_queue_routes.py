@@ -937,3 +937,32 @@ def test_a_run_refused_after_its_wait_does_not_hold_its_accounts_queue(gated, mo
     assert two.replies["run"] == 409 and not order
     assert not inference_routes._direct_sequences
     busy["on"] = False
+
+
+def test_a_run_that_comes_after_the_other_picture_started_waits_for_its_end(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    job = two.queue("theirs")
+    _until(lambda: order == ["theirs"])
+    sending = two.runs(["run"])
+    _gate(gates, "run").set()
+    _until(lambda: inference_routes._xy_grid_stops)
+    time.sleep(0.4)
+    assert inference_routes._direct_image_runs == 0
+    _gate(gates, "theirs").set()
+    sending.join(10)
+    assert two.replies == {"run": 200} and two.status(job) == "done"
+
+
+def test_an_accounts_own_running_job_does_not_make_its_run_wait(gated, monkeypatch):
+    client, gates, order, _ = gated
+    two = _TwoAccounts(client, monkeypatch)
+    assert client.post(QUEUE, json = {"prompt": "own"}).status_code == 200
+    _until(lambda: order == ["own"])
+    sending = two.runs(["run"])
+    _until(lambda: inference_routes._direct_image_runs == 1)
+    assert not inference_routes._xy_grid_stops
+    _gate(gates, "run").set()
+    _gate(gates, "own").set()
+    sending.join(10)
+    assert two.replies == {"run": 200}
