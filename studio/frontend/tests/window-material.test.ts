@@ -354,7 +354,6 @@ test("glass tints the user's bubble and thread code blocks like the composer, wi
 	assert.match(bubble, /var\(--glass-composer-fill\)[^;]*var\(--glass-composer-floor\)\) \+ 9%\)/);
 	assert.match(code, /var\(--glass-composer-fill\)[^;]*var\(--glass-pane-floor\)\) \+ 9%\)/);
 	for (const block of [bubble, code]) assert.doesNotMatch(block, /backdrop-filter/);
-	// Strength 0% clears both.
 	for (const block of [bubble, code])
 		assert.match(block, /\* var\(--glass-opacity, 1\) \* var\(--glass-on, 1\)\)\), transparent\)/);
 });

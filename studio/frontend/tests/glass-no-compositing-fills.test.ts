@@ -29,7 +29,7 @@ test("without compositing the sidebar, composer, menu and dialog glass fills are
   assert.match(root, /--glass-read-floor:\s*96%\s*!important/);
   // Beats the inline --glass-opacity the strength slider writes on <html>.
   assert.match(root, /--glass-opacity:\s*1\s*!important/);
-  // The user's bubble and code blocks also scale their fill by --glass-on, which is 0 at strength 0%.
+  // Scales the user's bubble and code block fills; 0 at strength 0%.
   assert.match(root, /--glass-on:\s*1\s*!important/);
   const fill = (selectorEnd: string, prop: string) => {
     const r = rules.find(
