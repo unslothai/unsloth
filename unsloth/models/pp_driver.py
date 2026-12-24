@@ -1190,7 +1190,13 @@ def install(trainer, stage):
     ):
         trainer.__dict__[name] = types.MethodType(method, trainer)
     # Trainer code that runs the model outside a step (DPO's reference log-probabilities of a whole dataset).
-    for name in ("_precompute_ref_logps",):
+    # Older TRL loops over the batches in get_train_dataloader and calls one of the per batch names; inside a step
+    # they run as they are.
+    for name in (
+        "_precompute_ref_logps",
+        "compute_ref_log_probs",
+        "compute_reference_log_probs",
+    ):
         method = getattr(trainer, name, None)
         if callable(method):
             trainer.__dict__[name] = lambda *a, _m = method, **k: driver.run(lambda: _m(*a, **k))

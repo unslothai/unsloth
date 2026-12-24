@@ -119,6 +119,10 @@ def test_pp2_multimodal_checkpoints_train_on_text(trainer, family, tmp_path):
     # The wrapper embeds the tokens on the last stage; Gemma 4 E2B's per-layer inputs are looked up by every stage.
     pytest.importorskip("trl")
     pytest.importorskip("transformers.models." + family.replace("_e2b", ""))
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip("4.x: TRL's DPO wants a processor, and the pipeline refuses these models' loss")
     checkpoint(family, str(tmp_path / "model"))
     path = str(tmp_path / "model")
     args = dict(GRPO, max_completion_length = 8) if trainer == "grpo" else {}
@@ -127,6 +131,18 @@ def test_pp2_multimodal_checkpoints_train_on_text(trainer, family, tmp_path):
     assert trainer == "dpo" or two[1]["driver"]["decode_steps"] > 0, two[1]["driver"]
     # The tiny Gemma 4's norms amplify fp32 rounding between the sampled steps.
     same_training(two, one, limit = 1e-3 if family == "gemma4_unified" else 3e-4, loss = 1e-4)
+
+
+@pytest.mark.parametrize("trainer", ["dpo", "kto"])
+def test_pp2_precomputed_reference_scores_match_one_process(trainer, tmp_path):
+    # TRL <= 0.29 scores the reference batch by batch in get_train_dataloader, outside a training step.
+    pytest.importorskip("trl")
+    checkpoint("llama", str(tmp_path / "model"))
+    path = str(tmp_path / "model")
+    kw = dict(trainer = trainer, args = dict(precompute_ref_log_probs = True))
+    [one] = train(str(tmp_path), "one", path, **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, **kw)
+    same_training(two, one, limit = 3e-5)
 
 
 def test_pp2_x_ddp2_dpo_replicas_match_the_mean_of_two_batches(tmp_path):

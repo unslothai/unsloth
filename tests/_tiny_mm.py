@@ -212,7 +212,6 @@ def config_for(arch, layers = 4):
         "qwen3_5": _qwen3_5_config,
         "gemma4_unified": _gemma4_unified_config,
         "muse_glimmer": _muse_glimmer_config,
-        "gemma3": _gemma3_config,
         "qwen3_vl": _qwen3_vl_config,
     }[arch](layers)
 
