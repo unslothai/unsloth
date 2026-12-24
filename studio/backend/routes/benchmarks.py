@@ -209,13 +209,20 @@ def _drafter_offered(backend, kind: str) -> Optional[bool]:
     without fetching it. None when that can't be told (a loose local file, an unanswered listing)."""
     from core.inference import llama_cpp as lc
 
-    pick = lc._is_dspark_drafter_path if kind == "dspark" else lc._is_root_dflash_drafter_path
     path = getattr(backend, "_gguf_path", None)
+    repo = getattr(backend, "_hf_repo", None)
+    # Qwen4 ships its DFlash file under MTP/, where any other model's is a weight.
+    qwen4 = lc._is_qwen4_family([repo, path])
+
+    def pick(name: str) -> bool:
+        if kind == "dspark":
+            return lc._is_dspark_drafter_path(name)
+        return lc._is_dflash_sidecar_path(name, qwen4)
+
     if path:
         snap = lc._snapshot_dir_of(path)
         if snap is not None and any(pick(n) for n in lc._gguf_snapshot_files(snap)):
             return True
-    repo = getattr(backend, "_hf_repo", None)
     if not repo:
         return None
     try:
