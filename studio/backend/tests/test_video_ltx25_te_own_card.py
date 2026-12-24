@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """LTX-2.5 on two cards of one model: when every split was refused and the denoiser streams on the first card, the text
-encoder worker holds the second one between prompts. It takes that card last and gives it back first. CPU."""
+encoder worker moves to the second one after the first prompt and stays. It takes that card last and gives it back
+first. CPU."""
 
 from __future__ import annotations
 
@@ -86,9 +87,10 @@ def _client(card = 1):
     client = v25.Ltx25TextEncoderClient.__new__(v25.Ltx25TextEncoderClient)
     client.own_card, client.last_encode, client.config = (
         card,
-        {"own_card": True},
+        {},
         {"device": "cuda:0"},
     )
+    client._own_state, client.renders = SimpleNamespace(value = 1), 2
     return client
 
 
@@ -98,6 +100,18 @@ def test_keep_multiple_models_turned_on_later_asks_for_the_card_back(host):
     host.kept = True
     assert client.wanted_own_card() is None and not client.on_own_card()
     assert _client(None).wanted_own_card() is None
+
+
+@pytest.mark.parametrize("what", ["the first render", "nothing moved yet", "no worker"])
+def test_the_denoiser_still_makes_room_for_an_encode_beside_it(host, what):
+    client = _client()
+    if what == "the first render":
+        client.renders = 1
+    elif what == "nothing moved yet":
+        client._own_state.value = 0
+    else:
+        client._own_state = None
+    assert client.wanted_own_card() == WANT and not client.on_own_card()
 
 
 def test_no_denoiser_block_leaves_for_an_encode_on_the_other_card(host):
@@ -132,15 +146,14 @@ class _Encoder(torch.nn.Module):
 
 @pytest.fixture
 def cards(monkeypatch):
-    """Two fake cards: a copy to one is a host copy tagged in ``on``."""
-    state = SimpleNamespace(room = 14000, on = set(), current = 0, fail = None)
+    """Two fake cards: a copy to one is a counted host copy."""
+    state = SimpleNamespace(room = 14000, copies = 0, current = 0, fail = None)
 
     def copy(tensor, device):
         if state.fail is not None:
             raise state.fail
-        out = tensor.clone()
-        state.on.add(id(out))
-        return out
+        state.copies += 1
+        return tensor.clone()
 
     monkeypatch.setattr(worker, "_to_device", copy)
     monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
@@ -156,12 +169,33 @@ def _run(
     model,
     want,
     encode = None,
+    now = True,
+    moved = True,
 ):
-    return worker._encode_settled(config, model, want, encode or (lambda: config["device"]))
+    """One prompt, after the worker had time to move (``moved``) since the one before."""
+    if moved and want is not None:
+        worker._move_while_idle(config, model, want, _Queue())
+    return worker._encode_settled(config, model, want, encode or (lambda: config["device"]), now)
+
+
+class _Queue:
+    """A request arrives after ``left`` more tensors."""
+
+    def __init__(self, left = 99):
+        self.left = left
+
+    def empty(self):
+        self.left -= 1
+        return self.left >= 0
 
 
 def _config():
-    return {"device": "cuda:0", "resident": False, "budget_mib": 9000}
+    return {
+        "device": "cuda:0",
+        "resident": False,
+        "budget_mib": 9000,
+        "_own_state": SimpleNamespace(value = 0),
+    }
 
 
 def _home(config, model, host_data):
@@ -169,6 +203,8 @@ def _home(config, model, host_data):
         config["device"] == "cuda:0"
         and config["resident"] is False
         and config["budget_mib"] == 9000
+        and config["_own_state"].value == 0
+        and "_own_ahead" not in config
         and all(p.data.data_ptr() == q for p, q in zip(model.parameters(), host_data))
     )
 
@@ -216,12 +252,130 @@ def test_a_card_that_filled_up_later_is_given_back_and_the_prompt_still_encoded(
         _run(config, model, WANT, lambda: (_ for _ in ()).throw(ValueError("other")))
 
 
-def test_a_stop_while_it_moves_puts_it_back(cards):
-    model, config = _Encoder(), _config()
-    host_data = [p.data.data_ptr() for p in model.parameters()]
-    cards.fail = worker._Stopped()
+class _Deep(torch.nn.Module):
+    """Ten layers of 1 MiB, so a move can be interrupted."""
+
+    def __init__(self):
+        super().__init__()
+        self.layers = torch.nn.ModuleList(torch.nn.Linear(512, 512, bias = False) for _ in range(10))
+
+
+def _pointers(model):
+    return [p.data.data_ptr() for p in model.parameters()]
+
+
+def test_the_first_render_encodes_beside_the_denoiser_and_never_waits(cards):
+    model, config = _Deep(), _config()
+    host_data = _pointers(model)
+    assert _run(config, model, WANT, now = False, moved = False) == "cuda:0" and cards.copies == 0
+    # its negative prompt follows at once, then another one when everything is there already
+    worker._move_while_idle(config, model, WANT, _Queue(1))
+    assert cards.copies == 1
+    assert _run(config, model, WANT, now = False) == "cuda:0" and cards.copies == 10
+    assert _pointers(model) == host_data and cards.current == 0
+    assert _run(config, model, WANT) == "cuda:1" and cards.copies == 10
+
+
+@pytest.mark.parametrize("there, device, copies", [(4, "cuda:0", 4), (5, "cuda:1", 10)])
+def test_a_prompt_during_the_move_waits_only_for_the_smaller_half(cards, there, device, copies):
+    model, config = _Deep(), _config()
+    host_data = _pointers(model)
+    worker._move_while_idle(config, model, WANT, _Queue(there))
+    assert cards.copies == there and _pointers(model) == host_data
+    assert config["_own_state"].value == (device == "cuda:1")
+    assert _run(config, model, WANT, moved = False) == device and cards.copies == copies
+    assert _run(config, model, WANT) == "cuda:1" and cards.copies == 10  # no tensor twice
+
+
+def test_a_stop_while_a_prompt_waits_keeps_what_is_there(cards, monkeypatch):
+    model, config = _Deep(), _config()
+    host_data = _pointers(model)
+    worker._move_while_idle(config, model, WANT, _Queue(7))
+    left = [2]
+
+    def stop():
+        left[0] -= 1
+        if left[0] < 0:
+            raise worker._Stopped
+
+    monkeypatch.setattr(worker, "_check_stop", stop)
     with pytest.raises(worker._Stopped):
-        _run(config, model, WANT)
-    assert _home(config, model, host_data)
+        _run(config, model, WANT, moved = False)
+    assert cards.copies == 9 and _pointers(model) == host_data and config["device"] == "cuda:0"
+    monkeypatch.setattr(worker, "_check_stop", lambda: None)
+    assert _run(config, model, WANT) == "cuda:1" and cards.copies == 10
+
+
+def test_a_stopped_request_does_not_stop_the_move(cards, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(worker, "_to_device", lambda tensor, device: tensor.clone())
+    monkeypatch.setattr(worker, "_discrete_card", lambda device: True)
+    monkeypatch.setattr(worker, "_encode_room_mib", lambda config, reserved = None: 14000)
+    monkeypatch.setitem(worker._STOP, "upto", SimpleNamespace(value = 3))
+    monkeypatch.setitem(worker._STOP, "id", 3)
+    model, config = _Deep(), _config()
+    worker._move_while_idle(config, model, WANT, _Queue())
+    assert config["_own_ahead"]["whole"]
+
+
+def test_an_error_while_it_moves_leaves_the_encoder_beside_the_denoiser(cards):
+    model, config = _Deep(), _config()
+    host_data = _pointers(model)
+    cards.fail = RuntimeError("a bad read")
+    assert _run(config, model, WANT) == "cuda:0" and _home(config, model, host_data)
     cards.fail = None
-    assert _run(config, model, WANT) == "cuda:1"
+    assert _run(config, model, WANT) == "cuda:0" and cards.copies == 0
+
+
+def test_keep_multiple_models_turned_on_during_the_move_frees_the_card(cards):
+    model, config = _Deep(), _config()
+    host_data = _pointers(model)
+    worker._move_while_idle(config, model, WANT, _Queue(7))
+    assert _run(config, model, None) == "cuda:0" and _home(config, model, host_data)
+
+
+class _Requests(list):
+    """The worker's queue: ``during`` tensors of the move pass before the next request is there."""
+
+    during = 0
+
+    def empty(self):
+        self.during -= 1
+        return self.during >= 0
+
+    def get(self):
+        return self.pop(0)
+
+
+@pytest.mark.parametrize("during, copies", [(0, 0), (4, 4), (99, 10)])
+def test_the_worker_answers_first_then_moves_and_leaves_at_once_on_unload(
+    cards, monkeypatch, during, copies
+):
+    model, replies, when = _Deep(), [], []
+    config = SimpleNamespace(sizes = 1)
+    model.config = config
+    monkeypatch.setattr(worker, "_activate_sidecar", lambda path: None)
+    monkeypatch.setattr(worker, "_bind_device", lambda config: None)
+    monkeypatch.setattr(worker, "_load", lambda config: (None, model))
+    monkeypatch.setattr(
+        worker,
+        "_encode_on",
+        lambda tokenizer, model, config, *a, **k: (torch.ones(1), torch.ones(1), config["device"]),
+    )
+
+    def put(reply):
+        replies.append(reply)
+        when.append(cards.copies)
+
+    requests = _Requests(
+        [
+            {"type": "encode", "id": 1, "prompts": ["a"], "own_card": WANT, "own_card_now": False},
+            {"type": "shutdown"},
+        ]
+    )
+    requests.during = during
+    worker.run_text_encoder_worker(
+        cmd_queue = requests, resp_queue = SimpleNamespace(put = put), config = _config()
+    )
+    assert [r["type"] for r in replies] == ["ready", "embeds"] and when == [0, 0]
+    assert replies[1]["device"] == "cuda:0" and not requests and cards.copies == copies

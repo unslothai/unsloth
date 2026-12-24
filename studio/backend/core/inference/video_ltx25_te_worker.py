@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+import time
 import traceback
 from typing import Any, Optional
 
@@ -1878,55 +1879,142 @@ def _encode_on(
     return embeds_host, mask_host, device
 
 
-def _settle_on_own_card(config: dict, model: Any, want: Optional[dict]) -> None:
+def _own_card_state(config: dict, value: int) -> None:
+    """Tells the server whether the next prompt after the first render is encoded on the second card."""
+    state = config.get("_own_state")
+    if state is not None:
+        state.value = value
+
+
+def _drop_ahead(config: dict, refused: bool = False) -> None:
+    ahead = config.pop("_own_ahead", None)
+    _own_card_state(config, 0)
+    if refused:
+        config["_own_refused"] = True
+    if ahead is not None:
+        ahead["ready"].clear()
+        _empty_accelerator_cache(ahead["card"])
+
+
+def _copy_ahead(
+    config: dict,
+    model: Any,
+    want: Optional[dict],
+    paused: Any = None,
+) -> None:
+    """Copy the encoder to ``want``'s card, one tensor after the other, while the model still encodes from the host.
+    ``paused()`` ends the pass, the next one goes on from there. A card without the room, or one that ran out of it, is
+    not tried again: the encoder then runs beside the denoiser, as without a second card."""
+    if want is None or config.get("_own_refused") or config.get("resident"):
+        return  # resident: also while the card is held
+    ahead = config.get("_own_ahead")
+    if ahead is not None and ahead["whole"]:
+        return
+    if ahead is None:
+        index = _card_index(want.get("device"), want.get("uuid"))
+        card = f"cuda:{index}"
+        if not _discrete_card(card) or not _onloads_whole(model):
+            config["_own_refused"] = True
+            return
+        from core.inference.diffusion_te_embed_host import keep_on_host
+
+        if not config.get("_embed_host_bytes"):
+            config["_embed_host_bytes"] = keep_on_host(model, mapped_only = False)
+        need = _tensors_mib([model], skip_host_embedding = True)
+        room = _encode_room_mib(
+            {"device": card, "vram_reserve_share": config.get("vram_reserve_share")}
+        )
+        fits = room is not None and room >= need + STREAM_ENCODE_FIT_MARGIN_MIB
+        print(
+            f"video.ltx25_te: {card} is free: the encoder {'moves to it' if fits else 'does not fit'} "
+            f"(needs {need + STREAM_ENCODE_FIT_MARGIN_MIB} MiB, room {room} MiB)",
+            file = sys.stderr,
+            flush = True,
+        )
+        if not fits:
+            _drop_ahead(config, refused = True)
+            return
+        ahead = {
+            "card": card,
+            "index": index,
+            "need": need,
+            "ready": {},
+            "bytes": 0,
+            "whole": False,
+        }
+        config["_own_ahead"] = ahead
+    copier, ready = _Onload(ahead["card"]), ahead["ready"]
+    try:
+        with _file_reads(model, True):
+            for tensor in _onload_host_tensors(model):
+                data = tensor.data
+                hit = ready.get(id(tensor))
+                if hit is not None and hit[0] == data.data_ptr():
+                    continue
+                if paused is not None and paused():
+                    return
+                ready[id(tensor)] = (data.data_ptr(), copier._copy(id(tensor), data))
+                if hit is None:
+                    ahead["bytes"] += data.numel() * data.element_size()
+                if ahead["bytes"] >> 19 >= ahead["need"]:
+                    _own_card_state(config, 1)
+        ahead["whole"] = True
+        _own_card_state(config, 1)
+    except Exception as exc:
+        if not _is_out_of_memory(exc):
+            raise
+        oom = True
+    else:
+        oom = False
+    if oom:
+        # Outside the handler: its traceback holds the copy that failed.
+        _drop_ahead(config, refused = True)
+
+
+def _settle_on_own_card(
+    config: dict,
+    model: Any,
+    want: Optional[dict],
+    now: bool = True,
+) -> None:
     """Hold the encoder on ``want``'s card between prompts, or give that card back when the server stops asking for it.
 
-    The hold is one whole onload left open: the host keeps its file view, so leaving copies nothing and holding adds no
-    host memory. A card without the room, or one that ran out of it, is not tried again: the encoder then runs beside
-    the denoiser, as without a second card."""
-    if config.get("_own_hold") is not None:
-        if want is None:
+    ``now`` is False in the first render after a load: its prompts are encoded beside the denoiser, and
+    ``_copy_ahead`` moves the encoder afterwards. Later prompts wait for the rest of a move that is half done.
+    The hold is one whole onload left open: the host keeps its file view, so leaving copies nothing."""
+    if want is None:
+        if config.get("_own_hold") is not None:
             _leave_own_card(config)
+        elif config.get("_own_ahead") is not None:
+            _drop_ahead(config)
         return
-    if want is None or config.get("_own_refused") or config.get("resident"):
+    ahead = config.get("_own_ahead")
+    if config.get("_own_hold") is not None or not now or ahead is None:
+        return
+    if ahead["bytes"] >> 19 < ahead["need"]:
+        return
+    _copy_ahead(config, model, want)
+    if config.get("_own_ahead") is None:
         return
     import torch
 
-    index = _card_index(want.get("device"), want.get("uuid"))
-    card = f"cuda:{index}"
-    if not _discrete_card(card) or not _onloads_whole(model):
-        config["_own_refused"] = True
-        return
-    from core.inference.diffusion_te_embed_host import keep_on_host
-
-    if not config.get("_embed_host_bytes"):
-        config["_embed_host_bytes"] = keep_on_host(model, mapped_only = False)
-    need = _tensors_mib([model], skip_host_embedding = True) + STREAM_ENCODE_FIT_MARGIN_MIB
-    room = _encode_room_mib(
-        {"device": card, "vram_reserve_share": config.get("vram_reserve_share")}
-    )
-    hold = _Onload(card) if room is not None and room >= need else None
-    if hold is not None:
-        try:
-            hold.add([model])
-        except BaseException as exc:
-            hold.restore()
-            hold = None
-            if not _is_out_of_memory(exc):
-                raise
+    card, hold = ahead["card"], _Onload(ahead["card"], ahead["ready"])
+    try:
+        hold.add([model])
+    except BaseException as exc:
+        hold.restore()
+        if not _is_out_of_memory(exc):
+            raise
+        hold = None
     if hold is None:
-        _empty_accelerator_cache(card)
-        config["_own_refused"] = True
-    else:
-        config["_own_home"] = {k: config.get(k) for k in ("device", "resident", "budget_mib")}
-        config.update(_own_hold = hold, device = card, resident = True, budget_mib = None)
-        torch.cuda.set_device(index)
-    print(
-        f"video.ltx25_te: {card} is free: the encoder "
-        f"{'stays on it' if hold is not None else 'does not fit'} (needs {need} MiB, room {room} MiB)",
-        file = sys.stderr,
-        flush = True,
-    )
+        _drop_ahead(config, refused = True)
+        return
+    config.pop("_own_ahead")
+    hold.ready = {}
+    config["_own_home"] = {k: config.get(k) for k in ("device", "resident", "budget_mib")}
+    config.update(_own_hold = hold, device = card, resident = True, budget_mib = None)
+    torch.cuda.set_device(ahead["index"])
+    print(f"video.ltx25_te: the encoder stays on {card}", file = sys.stderr, flush = True)
 
 
 def _leave_own_card(config: dict) -> None:
@@ -1934,16 +2022,23 @@ def _leave_own_card(config: dict) -> None:
 
     hold, card = config.pop("_own_hold"), config["device"]
     config.update(config.pop("_own_home"))
+    _own_card_state(config, 0)
     hold.restore()
     _empty_accelerator_cache(card)
     torch.cuda.set_device(torch.device(config["device"]).index or 0)
     print(f"video.ltx25_te: the encoder left {card}", file = sys.stderr, flush = True)
 
 
-def _encode_settled(config: dict, model: Any, want: Optional[dict], encode: Any) -> Any:
+def _encode_settled(
+    config: dict,
+    model: Any,
+    want: Optional[dict],
+    encode: Any,
+    now: bool = True,
+) -> Any:
     """``encode()`` after ``_settle_on_own_card``; a card that has filled up since is given back and the prompt encoded
     beside the denoiser."""
-    _settle_on_own_card(config, model, want)
+    _settle_on_own_card(config, model, want, now)
     if config.get("_own_hold") is None:
         return encode()
     try:
@@ -1954,6 +2049,29 @@ def _encode_settled(config: dict, model: Any, want: Optional[dict], encode: Any)
     config["_own_refused"] = True
     _leave_own_card(config)
     return encode()
+
+
+def _move_while_idle(config: dict, model: Any, want: dict, cmd_queue: Any) -> None:
+    """The copies of ``_copy_ahead`` between two requests: a new request, or the end of the worker, waits for one tensor."""
+    _STOP["id"] = sys.maxsize  # a Stop belongs to a request
+    began = time.monotonic()
+    before = (config.get("_own_ahead") or {}).get("bytes", 0)
+    failed = None
+    try:
+        _copy_ahead(config, model, want, lambda: not cmd_queue.empty())
+    except Exception as exc:  # noqa: BLE001 -- the encoder still runs beside the denoiser
+        failed = str(exc)
+    if failed is not None:
+        _drop_ahead(config, refused = True)
+        print(f"video.ltx25_te: the encoder does not move ({failed})", file = sys.stderr, flush = True)
+    ahead = config.get("_own_ahead")
+    if ahead is not None and ahead["bytes"] > before:
+        print(
+            f"video.ltx25_te: {ahead['bytes'] >> 20} of {ahead['need']} MiB on {ahead['card']} after "
+            f"{time.monotonic() - began:.1f} s",
+            file = sys.stderr,
+            flush = True,
+        )
 
 
 # "0": the worker keeps its cached Metal memory between prompts, as before.
@@ -2412,7 +2530,10 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
             }
         )
         return
+    want: Optional[dict] = None
     while True:
+        if want is not None:
+            _move_while_idle(config, model, want, cmd_queue)
         msg = cmd_queue.get()
         kind = msg.get("type") if isinstance(msg, dict) else None
         if kind == "shutdown" or kind is None:
@@ -2420,6 +2541,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
         if kind != "encode":
             continue
         _STOP.update(upto = config.get("_stop_upto"), id = msg.get("id") or 0)
+        want = msg.get("own_card")
         stopped = False
         try:
             config["_pin_host"] = bool(msg.get("pin_host"))
@@ -2442,6 +2564,7 @@ def run_text_encoder_worker(*, cmd_queue: Any, resp_queue: Any, config: dict) ->
                         msg.get("server_reserved_mib"),
                         **({"rows": True} if rows else {}),
                     ),
+                    now = bool(msg.get("own_card_now")),
                 )
             _send_conditioning(
                 resp_queue,

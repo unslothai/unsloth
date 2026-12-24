@@ -1576,6 +1576,8 @@ class Ltx25TextEncoderClient:
         self._inflight: Optional[int] = None
         # Shared with the worker, which drops requests up to this id. Never reset between requests: ids only grow.
         self._stop_upto: Any = None
+        # Shared with the worker: 1 once it holds the second card, or enough of the encoder is there to wait for the rest.
+        self._own_state: Any = None
         self._lock = threading.Lock()
         self._prompt_cache = None
         self._row_namespace = uuid.uuid4().hex
@@ -1614,6 +1616,7 @@ class Ltx25TextEncoderClient:
             self._cmd = ctx.Queue()
             self._resp = ctx.Queue()
             self._stop_upto = None
+            self._own_state = RawValue("b", 0)
             if (os.environ.get(TE_STOP_ENV) or "").strip().lower() not in (
                 "0",
                 "off",
@@ -1627,7 +1630,11 @@ class Ltx25TextEncoderClient:
                 kwargs = {
                     "cmd_queue": self._cmd,
                     "resp_queue": self._resp,
-                    "config": {**self.config, "_stop_upto": self._stop_upto},
+                    "config": {
+                        **self.config,
+                        "_stop_upto": self._stop_upto,
+                        "_own_state": self._own_state,
+                    },
                 },
                 daemon = True,
             )
@@ -1831,7 +1838,9 @@ class Ltx25TextEncoderClient:
         return {"device": device, "uuid": _cuda_device_uuid(device)}
 
     def on_own_card(self) -> bool:
-        return bool(self.last_encode.get("own_card")) and self.wanted_own_card() is not None
+        """Whether the next prompt is encoded there, so the denoiser keeps its room on the first card."""
+        there = self._own_state is not None and self._own_state.value and self.renders > 1
+        return bool(there) and self.wanted_own_card() is not None
 
     def stop_if_busy(self) -> bool:
         """Stop a worker still running an abandoned encode, freeing its card memory; the next encode restarts it."""
@@ -1940,6 +1949,8 @@ class Ltx25TextEncoderClient:
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
                     "server_anon_mib": _server_anon_mib(),
                     "own_card": self.wanted_own_card(),
+                    # The first render's prompts are encoded beside the denoiser; the encoder moves after them.
+                    "own_card_now": self.renders > 1,
                     # Encoder pin waits on server's first-render pins, so their RAM stays free.
                     "pin_host": self.renders > 1,
                     "compact": compact,
@@ -1995,6 +2006,8 @@ class Ltx25TextEncoderClient:
                     "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
                     "server_anon_mib": _server_anon_mib(),
                     "own_card": self.wanted_own_card(),
+                    # The first render's prompts are encoded beside the denoiser; the encoder moves after them.
+                    "own_card_now": self.renders > 1,
                     "pin_host": self.renders > 1,
                     "compact": compact,
                 }
