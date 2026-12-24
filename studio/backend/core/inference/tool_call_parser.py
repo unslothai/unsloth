@@ -270,11 +270,24 @@ _STANDING_PROMISE = re.compile(
 )
 
 
+# "Let me list the six codes in order:" with the list under it is an answer, not work left to do.
+_ANNOUNCED_ANSWER = re.compile(
+    r"(?i)\b(?:let me|i['’]ll|i\s+will|i['’]m\s+going\s+to|i\s+am\s+going\s+to)\s+"
+    r"(?:(?:now|then|just|simply|finally|also)\s+)*"
+    r"(?:compile|present|provide|report|give|state|say|summari[sz]e|recap|answer|write\s+(?:down|out|them)"
+    # Listing files is what `ls` does.
+    r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?)\b))\b"
+    r"[^\n]*(?=\n\s*\S(?:.|\n){40})"
+)
+
+
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
     if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
         return False
     stripped = _STANDING_PROMISE.sub("", stripped).strip()
+    if shown:
+        stripped = _ANNOUNCED_ANSWER.sub("", stripped).strip()
     if INTENT_SIGNAL.search(stripped) is None:
         return False
     # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
