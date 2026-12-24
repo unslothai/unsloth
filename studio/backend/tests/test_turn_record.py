@@ -1203,3 +1203,60 @@ def test_one_very_long_line_does_not_slow_the_record_down():
     start = time.process_time()
     draft.attach(kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True)
     assert time.process_time() - start < 20
+
+
+def _hotel(name, price):
+    work = "drain lamp hedge fence roof pump stove bench gutter cellar boiler ladder".split()
+    notes = [
+        f"{name}, note {k}: the {work[k % 12]} near number {k * 37} was looked at."
+        for k in range(1, 40)
+    ]
+    notes.insert(20, f"A night at {name} costs {price} crowns, and the hotel has a pool.")
+    return f"# {name}\n" + "\n".join(notes)
+
+
+def _left_of(
+    request,
+    dropped,
+    room = 700,
+):
+    request = [{"role": "user", "content": request}]
+    newest = call(99, body = "The bank opens at nine.", query = "bank")
+    branch = [*request, *(message for part in dropped for message in part), *newest]
+    kept = [*request, *newest]
+    draft = TurnRecord(lambda: branch).open(branch, request)
+    prompt, _ = draft.attach(
+        kept, kept, count(kept), room = room, count_tokens = count, searchable = True
+    )
+    return json.dumps(prompt)
+
+
+@pytest.mark.parametrize("page_read", [True, False])
+def test_what_is_read_three_times_is_still_quoted(page_read):
+    prices = {"Alder House": 411, "Birch Inn": 297, "Cedar Lodge": 443}
+
+    def read(index, name):
+        body = _hotel(name, prices[name])
+        if page_read:
+            return call(index, body = body, url = f"https://example.org/{name.split()[0]}")
+        return call(index, "terminal", body, command = f"cat {name.split()[0]}.txt")
+
+    text = _left_of(
+        "Give the price of a night at each hotel.",
+        [read(i, name) for i, name in enumerate([*prices] * 3)],
+    )
+    assert [price for price in prices.values() if f"costs {price} crowns" not in text] == []
+
+
+def test_a_word_in_the_title_of_one_page_still_asks_for_the_others():
+    prices = {"Alder House": 411, "Birch Inn": 297, "Cedar Lodge": 443, "Dune Hotel": 526}
+    pages = [
+        call(i, body = _hotel(name, price), url = f"https://example.org/{i}")
+        for i, (name, price) in enumerate(prices.items())
+    ]
+    index = "Title: Wigan\nURL: https://example.org/wigan\nSnippet: Consumer Price Index figures"
+    pages.insert(1, call(9, body = index, query = "price of a night"))
+    text = _left_of(
+        "Here are the hotels. Read every page to the end. Give the price of each.", pages
+    )
+    assert [price for price in prices.values() if f"costs {price} crowns" not in text] == []

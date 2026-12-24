@@ -96,6 +96,7 @@ _ALIKE_RUN = 5
 _RARE_ENOUGH = 0.25
 # A word this many passages use, or this share of them, does not tell one passage from the others.
 _COMMON = 3
+_TITLE_PASSAGES = 8
 _COMMON_SHARE = 0.25
 # Passages stand out from at least this many results, which mostly have to read alike.
 _ALIKE_RESULTS = 6
@@ -453,6 +454,10 @@ def _blocks(body: str):
             offset += len(line) + 1
 
 
+def _name(heading: str) -> str:
+    return heading.strip().lstrip("#").strip()
+
+
 def _units(
     dropped: list[_Exchange],
     source_of: list[int],
@@ -461,6 +466,8 @@ def _units(
 ) -> list[_Unit]:
     """The passages of the dropped results. ``visible``: lines in the prompt already, how often each."""
     rows: list[tuple[int, Optional[int], str, str]] = []
+    # What a call returned again is still one passage, not one that many results repeat.
+    told: set = set()
     scanned = 0
     for exchange, source in reversed(list(zip(dropped, source_of))):
         scanned += len(exchange.text)
@@ -469,15 +476,26 @@ def _units(
         start, end, _ = exchange.page
         long = start or end != math.inf or len(exchange.text) > _SHORT_PAGE_CHARS
         placed = exchange.url and long
-        found = [
-            (source, start + offset if placed else None, lead, text)
-            for offset, lead, text in _blocks(exchange.text)
-        ]
+        call = exchange.url or (exchange.name, str(exchange.arguments))
+        found = []
+        for offset, lead, text in _blocks(exchange.text):
+            if (call, start + offset, text) not in told:
+                told.add((call, start + offset, text))
+                found.append((source, start + offset if placed else None, lead, text))
         if exchange.note:
             found += [(source, None, _OWN, text) for _, _, text in _blocks(exchange.note)]
         rows[:0] = found
     # A line most passages repeat says nothing about any one of them.
     repeated = Counter(line for *_, text in rows for line in set(text.split("\n")))
+
+    # The title of a page stands above every passage of it, so it tells none of them apart.
+    under = Counter((source, _name(lead)) for source, _, lead, _ in rows if _HEADING.match(lead))
+    passages = Counter(source for source, *_ in rows)
+    titles = {
+        source: name
+        for (source, name), count in under.items()
+        if name and count > max(_TITLE_PASSAGES, passages[source] / 2)
+    }
 
     def few_say(line: str) -> bool:
         """Two pages can give the same value; what more of them say is no value."""
@@ -497,12 +515,18 @@ def _units(
         if not any(line.strip() for line in kept):
             continue
         leads = 0 < len(lead) <= _LEAD_CHARS and lead not in kept
-        text = "\n".join([lead, *kept] if leads else kept).strip()
+        said = "\n".join(kept)
+        text = f"{lead}\n{said}".strip() if leads else said.strip()
         if (text, source) in seen or text in seen and (own or not any(map(few_say, kept))):
             continue
         seen.update((text, (text, source)))
         # A number alone is in every log and says nothing about what it counts.
-        features = _features(text, wanted) if _LETTER.search(text) else frozenset()
+        said = (
+            said.replace(titles[source], " ")
+            if lead and titles.get(source) == _name(lead)
+            else text
+        )
+        features = _features(said, wanted) if _LETTER.search(text) else frozenset()
         units.append(_Unit(source, len(units), where, text, features, own))
     shapes = [_DIGITS.sub("0", unit.text) for unit in units]
     alike, most = Counter(shapes), math.log(1 + len(units))
