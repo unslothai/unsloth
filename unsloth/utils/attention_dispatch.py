@@ -123,6 +123,8 @@ _XFORMERS_FP32_UNSUPPORTED = (
 
 # Math-only ROCm calls (gfx1200) whose (..., Lq, Lk) scores exceed this many bytes run in row chunks.
 _ROCM_MATH_SCORES_BUDGET = 256 << 20
+# torch takes the first six positionally; scale and enable_gqa are keyword-only.
+_SDPA_POSITIONAL = 6
 _SDPA_ARG_NAMES = (
     "query",
     "key",
@@ -155,7 +157,7 @@ def _math_sdpa_rows(*part):
 
 def _rocm_chunked_math_sdpa(sdpa, args, kwargs):
     """sdpa(*args, **kwargs) in query-row chunks when its scores exceed the budget, else None."""
-    if len(args) > len(_SDPA_ARG_NAMES) or torch.compiler.is_compiling():
+    if len(args) > _SDPA_POSITIONAL or torch.compiler.is_compiling():
         return None
     call = dict(zip(_SDPA_ARG_NAMES, args))
     if set(call) & set(kwargs) or set(kwargs) - set(_SDPA_ARG_NAMES):

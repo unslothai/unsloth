@@ -614,6 +614,16 @@ def test_chunked_math_sdpa_leaves_small_calls_alone():
     )
 
 
+def test_chunked_math_sdpa_leaves_keyword_only_args_to_torch(monkeypatch):
+    # scale passed positionally is a TypeError in torch, so chunking must not accept it.
+    monkeypatch.setattr(ad, "_ROCM_MATH_SCORES_BUDGET", 4 * 12 * 4 * 3)
+    q = torch.randn(1, 4, 12, 8)
+    args = (q, q, q, None, 0.0, True, 0.3)
+    assert ad._rocm_chunked_math_sdpa(F.scaled_dot_product_attention, args, {}) is None
+    with pytest.raises(TypeError):
+        F.scaled_dot_product_attention(*args)
+
+
 @pytest.mark.parametrize("entry", ["unsloth", "hugging_face"])
 def test_refused_rocm_sdpa_runs_math_in_row_chunks(rocm, monkeypatch, entry):
     verdict, seen = rocm
