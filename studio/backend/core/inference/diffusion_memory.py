@@ -4101,6 +4101,15 @@ def streams_companions_unpinned(plan: Any) -> bool:
     return bool((getattr(plan, "estimates", None) or {}).get(STREAM_COMPANIONS_UNPINNED_KEY))
 
 
+def _companion_widens_from_host(module: Any) -> bool:
+    """bf16 CPU ``LTX2TextConnectors`` behind ``widen_from_host_`` stream slices from RAM without copy-back."""
+    try:
+        from .video_ltx25_lowram import connectors_widen_from_host
+        return connectors_widen_from_host(module)
+    except Exception:  # noqa: BLE001 -- fallback keeps prior placement
+        return False
+
+
 def _run_once_companions_pin(dit_mib: int, leaf_mib: int, companion_mib: int, device: Any) -> bool:
     """Pin budget fits the companions too; unpinned streaming is slower than resident."""
     forced = str(os.environ.get(GROUP_OFFLOAD_PIN_ENV, "")).strip().lower()
@@ -13064,6 +13073,13 @@ def _apply_group_offload(
             )
         for name, module in companions.items():
             if not companions_pinned:
+                if (
+                    _companion_widens_from_host(module)
+                    and host_pinning_allowed(onload)
+                    and _stream_companion_unpinned(module, onload, logger)
+                ):
+                    installed += 1
+                    continue
                 # host RAM short: resident, as before (streaming them unpinned costs more than it frees here)
                 module.to(onload)
                 continue
@@ -13828,7 +13844,7 @@ def _apply_streaming_offload(
         for comp_name, module in companions.items():
             # unpinned rather than resident only when the plan fits with them off the card alone
             if comp_name not in streamed and not (
-                stream_companions_unpinned
+                (stream_companions_unpinned or _companion_widens_from_host(module))
                 and host_pinning_allowed(onload)
                 and _stream_companion_unpinned(module, onload, logger)
             ):
