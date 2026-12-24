@@ -7854,6 +7854,34 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
     return out_dir
 
 
+def _newer_lora_gguf_converter(converter, base_config_dir, model):
+    """`converter`, or the latest llama.cpp release's one when the installed one does not know the base model.
+
+    unsloth_zoo decides as for a merged export: not when the user pinned a llama.cpp or is offline, and from its
+    converter cache, so the installed folder stays as it is."""
+    try:
+        from unsloth_zoo.llama_cpp import _newer_converter_for
+    except ImportError:
+        return converter  # older unsloth_zoo: the converter names the unsupported model itself
+    architectures = None
+    if base_config_dir is not None:
+        try:
+            with open(os.path.join(base_config_dir, "config.json"), encoding = "utf-8") as f:
+                architectures = json.load(f).get("architectures")
+        except (OSError, ValueError):
+            pass
+    architectures = architectures or getattr(getattr(model, "config", None), "architectures", None)
+    if not architectures:
+        return converter
+    newer = _newer_converter_for(
+        architectures[0], os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
+    )
+    if newer is None:
+        return converter
+    newer_converter = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
+    return newer_converter if os.path.isfile(newer_converter) else converter
+
+
 @_model_parallel_refuses_save("save_pretrained_gguf")
 def _unsloth_save_lora_gguf(
     model,
@@ -8023,6 +8051,7 @@ def _unsloth_save_lora_gguf(
                 cmd += ["--base-model-id", base_model_id]
             if loaded_via_remote_code:
                 cmd.append("--trust-remote-code")
+            converter = cmd[1] = _newer_lora_gguf_converter(converter, local_base, model)
 
             env = os.environ.copy()
             _apply_token_to_child_env(env, token, explicit = token_is_explicit)
