@@ -5996,6 +5996,9 @@ class SdCppDiffusionBackend:
                         height,
                     )
                     width, height = redraw.size
+                    # sd.cpp samples only this share of the steps and counts those.
+                    sampled = min(int(int(steps) * redraw.strength), int(steps) - 1) + 1
+                    self._gen = _batch_gen((sampled,), batch_size)
                 elif width is None or height is None:
                     raise ValueError("width and height are required for this workflow.")
                 else:

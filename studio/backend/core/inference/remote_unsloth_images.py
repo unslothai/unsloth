@@ -37,6 +37,8 @@ _PROBE_TIMEOUT = httpx.Timeout(4.0, connect = 2.5)
 _CALL_TIMEOUT = httpx.Timeout(10.0, connect = 5.0)
 _TRANSFER_TIMEOUT = httpx.Timeout(120.0, connect = 5.0)
 _READING_TTL_S = 5.0
+# An old answer stands until a new one comes: a picked computer that blinked out would hand Generate to this one.
+_READING_KEPT_S = 3600.0
 _LIST_WAIT_S = 0.4
 _POLL_S = 0.5
 _PREVIEW_WATCH_S = 3.0
@@ -138,7 +140,7 @@ async def read_all(
     """``peers`` values resolve in a worker thread: a host name lookup can block for seconds."""
     now = time.monotonic()
     loop = asyncio.get_running_loop()
-    for key in [k for k, (at, _) in _readings.items() if now - at > 60.0]:
+    for key in [k for k, (at, _) in _readings.items() if now - at > _READING_KEPT_S]:
         _readings.pop(key, None)
 
     async def read(key: tuple, target: Callable[[], tuple[str, dict]]) -> None:
