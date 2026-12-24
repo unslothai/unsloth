@@ -1129,6 +1129,11 @@ def is_text_chat(
 
 
 def _image_column(row, columns):
+    def _holds_picture(value):
+        if isinstance(value, dict) and "bytes" in value and not value["bytes"]:
+            return False
+        return _is_image_value(value) and not isinstance(value, str)
+
     cells = {
         col: [
             value
@@ -1143,7 +1148,7 @@ def _image_column(row, columns):
         if (
             col.lower() in ("image", "images", "img")
             and len(images) == count
-            and all(_is_image_value(value) and not isinstance(value, str) for value in images)
+            and all(_holds_picture(value) for value in images)
         ):
             return col
     return columns[0]

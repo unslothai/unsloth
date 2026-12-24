@@ -440,6 +440,15 @@ def test_two_addresses_are_not_replaced_by_one_picture():
 
 
 @pytest.mark.parametrize("marker", ["", "<image>\n"])
+def test_an_address_is_not_replaced_by_a_record_without_the_picture(marker):
+    url = "https://example.invalid/a.png"
+    record = {"bytes": None, "path": url}
+    rows = [{"images": [url], "image": record, "messages": _messages(f"{marker}What is wrong?")}]
+
+    assert detect_vlm_dataset_structure(rows)["image_column"] == "images"
+
+
+@pytest.mark.parametrize("marker", ["", "<image>\n"])
 @pytest.mark.parametrize("address", ["https://example.invalid/a.png", "images/001.png"])
 @pytest.mark.parametrize("mask", ["image_mask", "mask image", "depth"])
 def test_an_address_is_not_replaced_by_the_mask_beside_it(mask, address, marker):
