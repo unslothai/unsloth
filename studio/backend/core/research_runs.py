@@ -39,17 +39,18 @@ from core.inference.stream_errors import stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
     _PAGE_READ_ON_RE,
-    EMPTY_SEARCH_RESULTS,
     RAG_SOURCES_SENTINEL,
     execute_mcp_tool,
     is_unreadable_page,
     execute_tool,
+    found_nothing,
     is_high_risk_tool_call,
     mcp_search_tools,
     mcp_thread_scope,
 )
 from core.inference.web_access_policy import check_url_access, website_policy_prompt
 from core.research.parsing import (
+    _closing_fence,
     _MAX_PREVIEW_LABELS,
     _next_unused_seed_action,
     _normalize_research_state,
@@ -1216,11 +1217,7 @@ def _research_step_failed(web_result: str, rag_sources: list[dict]) -> bool:
     """empty searches must report missing evidence even when the tool succeeds."""
     if rag_sources:
         return False
-    return (
-        is_tool_error(web_result)
-        or web_result.strip() in EMPTY_SEARCH_RESULTS
-        or is_unreadable_page(web_result)
-    )
+    return is_tool_error(web_result) or found_nothing(web_result) or is_unreadable_page(web_result)
 
 
 def _preferred_step_error(current: str, candidate: str) -> str:
@@ -1265,11 +1262,12 @@ def _with_partly_read_note(report: str, sources: list[dict], unread: dict) -> st
         for source in sources
         if source["url"] in unread
     )
-    return (
-        f"{report}\n\n*Read only in part, because of length: {links}*"
-        if report and links
-        else report
-    )
+    if not (report and links):
+        return report
+    # A report cut off inside a code block would swallow the note.
+    if fence := _closing_fence(report):
+        report += f"\n{fence}"
+    return f"{report}\n\n*Read only in part, because of length: {links}*"
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:

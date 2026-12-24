@@ -258,8 +258,17 @@ def _private_host_mib(server: Any) -> int:
         return 0
     try:
         if sys.platform.startswith("linux"):
+            # RssShmem has the weights the driver page-locked (measured: a llama-server without memory mapping).
             with open(f"/proc/{pid}/status", encoding = "utf-8") as status:
-                return next(int(ln.split()[1]) >> 10 for ln in status if ln.startswith("RssAnon:"))
+                rss = {
+                    ln.split(":")[0]: int(ln.split()[1]) for ln in status if ln.startswith("Rss")
+                }
+            shared = rss.get("RssShmem", 0)
+            try:
+                shared -= _ram_disk_kib(pid) if shared else 0
+            except Exception:  # noqa: BLE001 - the maps are unreadable: count only what is surely its own
+                shared = 0
+            return (rss["RssAnon"] + max(0, shared)) >> 10
         import psutil
 
         info = psutil.Process(pid).memory_info()
@@ -268,6 +277,25 @@ def _private_host_mib(server: Any) -> int:
         return min(int(info.rss), int(getattr(info, "private", 0))) >> 20
     except Exception:  # noqa: BLE001 - gone or unreadable
         return 0
+
+
+def _ram_disk_kib(pid: int) -> int:
+    """KiB of files on a RAM disk that ``pid`` maps: they count as its shared memory and stay when it ends."""
+    from core.inference.diffusion_small_host import _RAM_FILESYSTEMS, _fs_type
+
+    sizes: dict[str, int] = {}
+    with open(f"/proc/{pid}/maps", encoding = "utf-8", errors = "replace") as maps:
+        for line in maps:
+            parts = line.split(None, 5)
+            path = parts[5].rstrip("\n") if len(parts) == 6 else ""
+            # "/dev/zero (deleted)" is page-locked memory, no file.
+            if not path.startswith("/") or path.endswith(" (deleted)"):
+                continue
+            if not path.startswith("/dev/") or path.startswith("/dev/shm/"):
+                start, end = parts[0].split("-")
+                sizes[path] = sizes.get(path, 0) + (int(end, 16) - int(start, 16) >> 10)
+    big = {path: kib for path, kib in sizes.items() if kib >= 16 << 10}
+    return sum(kib for path, kib in big.items() if _fs_type(path) in _RAM_FILESYSTEMS)
 
 
 def _media_engine(owner: str) -> Any:

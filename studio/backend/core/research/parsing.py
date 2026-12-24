@@ -305,3 +305,21 @@ def _report_after_boundary(text: str, boundary: str) -> str | None:
     if boundary_line is None:
         return None
     return "".join(lines[boundary_line + 1 :]).strip()
+
+
+def _closing_fence(text: str) -> str:
+    """The line that closes the code block the text ends in, if it ends in one."""
+    closing = ""
+    for line in text.splitlines():
+        fence = _MARKDOWN_FENCE.match(line)
+        if fence is None:
+            continue
+        token, rest = fence.group(1), line[fence.end() :]
+        if closing:
+            opened = closing.lstrip(" \t>")
+            if token[0] == opened[0] and len(token) >= len(opened) and not rest.strip():
+                closing = ""
+        elif token[0] != "`" or "`" not in rest:
+            # A list marker becomes its indent, or the closing line would open a block of its own.
+            closing = re.sub(r"[^>\s]", " ", line[: fence.start(1)]) + token
+    return closing

@@ -19,7 +19,7 @@ from storage import studio_db
 LINKED = "https://example.org/long-page"
 QUESTION = f"Summarize {LINKED}"
 SEARCH = "Title: Similar\nURL: https://other.test/tools\nSnippet: A list of similar tools."
-BODY = "".join(f"Paragraph {i:04}. The survey covers site {i:04}.\n" for i in range(1000))
+BODY = "".join(f"Paragraph {i:04}. The survey covers {i:04}.\n" for i in range(1000))
 CITED = f"[{LINKED}]({LINKED})"
 FINISH = {"action": "finish", "title": "done"}
 
@@ -235,6 +235,18 @@ def test_reading_on_skips_nothing_on_a_page_full_of_links(research_home, monkeyp
     assert re.findall(r"entry\d{4}", text) == words
 
 
+def test_reading_on_joins_parts_that_end_between_lines(research_home, monkeypatch):
+    page = "".join(f"Line {i:04} of the uneven page now.\n" for i in range(1000))
+    _create()
+    finished, calls, _ = _process(
+        monkeypatch, [_fetch(start = 12000), _fetch()], pages = [("text", LINKED, page)]
+    )
+
+    parts = [step["result"]["excerpt"].split("\n", 1)[1] for step in finished["steps"]]
+    assert "".join(parts) == page
+    assert calls[1]["start"] == len(parts[0]) < 12000 and parts[0].endswith("\n")
+
+
 def test_a_page_that_fits_adds_nothing_to_the_prompts(research_home, monkeypatch):
     _create()
     page = BODY[:11_000]
@@ -408,3 +420,22 @@ def test_a_long_page_does_not_crowd_other_pages_out_of_the_report(
         prompt = prompts[phase][0][1]
         assert "The answer is on the shorter page." in prompt
         assert len(_parts(prompt)) == 4
+
+
+@pytest.mark.parametrize(
+    "cut, closing",
+    [
+        ("Text.\n\n```python\nx = 1", "```"),
+        ("~~~~\n```\nx = 1", "~~~~"),
+        ("- ```python\n  x = 1", "  ```"),
+        ("> ```python\n> x = 1", "> ```"),
+        ("```python\nx = 1\n```", None),
+        ("Uses ``` in a sentence.", None),
+    ],
+)
+def test_the_note_stays_out_of_a_code_block_the_report_was_cut_in(cut, closing):
+    source = {"url": LINKED, "title": LINKED}
+    noted = worker._with_partly_read_note(cut, [source], {LINKED: (1, 2)})
+
+    body = f"{cut}\n{closing}" if closing else cut
+    assert noted == f"{body}\n\n*Read only in part, because of length: {CITED}*"

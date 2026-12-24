@@ -597,6 +597,29 @@ def step_graph_bakes_eager_w8a8(pipe: Any) -> bool:
         return False
 
 
+def _pad_rocm_weights(
+    pipe: Any,
+    family: Any,
+    logger: Any,
+    *,
+    rearm: bool = False,
+) -> int:
+    try:
+        from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+        return sum(
+            rocm_weight_pitch.install(
+                getattr(pipe, name, None),
+                logger,
+                family = family if isinstance(family, str) else getattr(family, "name", None),
+                rearm = rearm,
+            )
+            for name in ("transformer", "transformer_2", "unet")
+        )
+    except Exception as exc:  # noqa: BLE001 - contiguous weights stay
+        _warn(logger, "rocm weight pitch", exc)
+        return 0
+
+
 def apply_speed_optims(
     pipe: Any,
     target: Any,
@@ -604,6 +627,7 @@ def apply_speed_optims(
     is_gguf: bool,
     family: Any,
     speed_mode: str = SPEED_OFF,
+    deferred: bool = False,
     cache_active: bool = False,
     offload_active: bool = False,
     cuda_graph_default: bool = True,
@@ -649,9 +673,12 @@ def apply_speed_optims(
     # Stability, not speed, so also before the `off` return.
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":
+        # A deferred Auto load (`off` until image 3 compiles) keeps the shipped ROCm tables + Windows conv warm-up;
+        # an explicit `off` (or UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0) still uninstalls both.
+        keep_rocm_tables = mode != SPEED_OFF or (deferred and rocm_auto_eager(target))
         try:
             from . import diffusion_rocm_tunableop as rocm_tunableop
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_tunableop.uninstall(pipe)
             else:
                 rocm_tunableop.install_for_pipe(pipe, getattr(target, "device", None), logger)
@@ -659,7 +686,7 @@ def apply_speed_optims(
             _warn(logger, "rocm tunableop", exc)
         try:
             from . import diffusion_rocm_miopen_db as rocm_miopen_db
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_miopen_db.uninstall(pipe)
             else:
                 rocm_miopen_db.install_for_pipe(pipe, getattr(target, "device", None), logger)
@@ -670,6 +697,8 @@ def apply_speed_optims(
     # TF32 (max) and cudnn.benchmark (any non-off CUDA load) are process-global; the caller restores them so a later
     # `off` load never inherits them.
     if mode == SPEED_OFF:
+        if getattr(target, "backend", None) == "rocm" and keep_rocm_tables:
+            applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
         # Bit-identical, so "off" keeps it: torchao's eager int8 Linear is ~3x a bf16 one on sm_120.
         if _install_eager_int8_gemm(
             pipe, logger, offload_active = offload_active, denoiser_offloaded = denoiser_offloaded
@@ -700,18 +729,7 @@ def apply_speed_optims(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only, MIOpen stays
             _warn(logger, "rocm triton conv3d", exc)
-        try:
-            from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
-            applied["rocm_weight_pitch"] = sum(
-                rocm_weight_pitch.install(
-                    getattr(pipe, name, None),
-                    logger,
-                    family = family if isinstance(family, str) else getattr(family, "name", None),
-                )
-                for name in ("transformer", "transformer_2", "unet")
-            )
-        except Exception as exc:  # noqa: BLE001 - contiguous weights stay
-            _warn(logger, "rocm weight pitch", exc)
+        applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
     applied["vae_single_frame"] = _vae_single_frame(pipe, logger)
     # Lossless: a channels-last VAE speeds up its convs with no numeric change.
     applied["channels_last"] = _vae_channels_last(
@@ -747,6 +765,9 @@ def apply_speed_optims(
             # A U-Net fuses QKV before its whole-module compile; DiTs fuse on max only.
             if _denoiser_unet(pipe) is not None:
                 applied["fused_qkv"] = _fuse_qkv(pipe, logger)
+                if applied["fused_qkv"] and getattr(target, "backend", None) == "rocm":
+                    # A deferred load padded at picture 1; the fused projections are new, contiguous weights.
+                    _pad_rocm_weights(pipe, family, logger, rearm = True)
             applied["compiled"] = _compile_repeated_blocks(
                 pipe,
                 logger,

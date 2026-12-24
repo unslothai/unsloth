@@ -9,8 +9,13 @@ export function queuedJobs(jobs: readonly ImageQueueJob[]): ImageQueueJob[] {
   return jobs.filter((job) => job.status === "queued");
 }
 
+/** More than one where two cards render a picture each. */
+export function runningJobs(jobs: readonly ImageQueueJob[]): ImageQueueJob[] {
+  return jobs.filter((job) => job.status === "running");
+}
+
 export function runningJob(jobs: readonly ImageQueueJob[]): ImageQueueJob | null {
-  return jobs.find((job) => job.status === "running") ?? null;
+  return runningJobs(jobs)[0] ?? null;
 }
 
 /** Whether the queue still has work, so the page keeps polling and Generate keeps lining up behind it. */
