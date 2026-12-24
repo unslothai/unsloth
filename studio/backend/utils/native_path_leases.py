@@ -142,6 +142,13 @@ def run_without_native_path_secret(
         for key, value in environment.items():
             os.environ[key] = value
 
+    # A worker is a new process: Smart App Control may refuse its libraries too.
+    try:
+        from utils.subprocess_compat import survive_refused_windows_libraries
+        survive_refused_windows_libraries()
+    except Exception:
+        pass
+
     # Before transformers is imported: a late sentencepiece sentinel breaks tokenizer loads.
     try:
         from utils.sentencepiece_guard import disable_sentencepiece_on_windows
