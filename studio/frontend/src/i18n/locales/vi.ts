@@ -1639,6 +1639,11 @@ export const vi = {
       failedToDeleteRun: "Không thể xóa lượt chạy",
       failedToRenameChat: "Không thể đổi tên cuộc trò chuyện",
       failedToRenameRun: "Không thể đổi tên lượt chạy",
+      filesKept: "Không được sao chép: {names}",
+      filesKeptDescription: "Các tệp vẫn ở thư mục trước đó của cuộc trò chuyện, nơi mô hình không mở được nữa.",
+      filesKeptOwnFolder: "Dự án này làm việc trong thư mục của riêng bạn nên không có gì được thêm vào đó. Các tệp vẫn ở thư mục trước đó của cuộc trò chuyện, nơi mô hình không mở được nữa.",
+      filesRenamed: "Đã sao chép với tên mới: {names}",
+      filesRenamedDescription: "Một tệp khác đã dùng tên cũ.",
     },
   },
   settings: {
@@ -2044,7 +2049,6 @@ export const vi = {
       fromAppsDescription:
         "Đã phát hiện các ứng dụng này trên máy tính. Hãy xem lại nội dung cần chuyển trước khi nhập.",
       lastImported: "Lần nhập gần nhất: {when}",
-      reviewFirst: "Xem lại các mục có sẵn trước khi nhập",
       recents: "Cuộc trò chuyện ngoài dự án",
       chatCount: "{count} cuộc trò chuyện",
       chatCountOne: "1 cuộc trò chuyện",
@@ -2080,7 +2084,26 @@ export const vi = {
       addedInstructions: "Đã thêm hướng dẫn vào bộ nhớ.",
       addedMcpServer: "Đã thêm 1 máy chủ MCP ở trạng thái tắt.",
       addedMcpServers: "Đã thêm {count} máy chủ MCP ở trạng thái tắt.",
-      notFound: "Không tìm thấy cuộc trò chuyện nào từ {source} trên máy tính này.",
+      notFound:
+        "Không tìm thấy ứng dụng nào khác có cuộc trò chuyện trên máy tính này.",
+      unreadable:
+        "{source} có ở đây nhưng không đọc được các cuộc trò chuyện. Hãy đóng ứng dụng rồi thử lại.",
+      checkingApps: "Đang tìm ứng dụng trên máy tính này…",
+      llamaCppDescription:
+        "Các cuộc trò chuyện nằm trong trình duyệt, nên hãy xuất chúng trước",
+      llamaCppTitle: "Nhập từ llama.cpp",
+      llamaCppIntro:
+        "llama.cpp lưu cuộc trò chuyện trong trình duyệt bạn dùng, nơi các ứng dụng khác không đọc được. Việc xuất chỉ mất một lát.",
+      llamaCppOpen: "Mở llama.cpp trong trình duyệt bạn dùng để trò chuyện.",
+      llamaCppExport: "Vào Settings > Data, chọn Everything rồi nhấp Export.",
+      llamaCppChoose:
+        "Chọn tệp đã tải xuống tại đây. Nếu làm lại sau này, chỉ phần mới được thêm vào.",
+      chooseFile: "Chọn tệp…",
+      importAlreadyHere: "Đã có trong Unsloth, không có gì mới: {count}.",
+      importKnown:
+        "Đã có trong Unsloth: {updated} có tin nhắn mới, {unchanged} không có gì mới.",
+      skippedChats:
+        "Bỏ qua: {count} không có tin nhắn hoặc đã xóa khỏi Unsloth trước đây.",
       fromFileSection: "Nhập từ tệp",
       importFiles: "Tệp…",
       importFolder: "Thư mục…",
@@ -5228,6 +5251,11 @@ export const vi = {
         dockerUpdateCommand: "Lệnh cập nhật Docker",
         dockerPullThenRecreate: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume. Các volume giữ dữ liệu của Unsloth:",
         dockerPullCommand: "Lệnh docker pull",
+        dockerDataNotKept: "Dữ liệu của Unsloth không nằm trên volume có tên hay thư mục trên máy chủ, nên tài khoản, cuộc trò chuyện, dự án và mô hình đã huấn luyện của bạn sẽ mất khi container này bị xóa.",
+        dockerCopyData: "Để giữ lại, hãy sao chép chúng vào một volume mới trước khi chuyển sang image mới nhất. Lệnh này dừng Unsloth trước. Các tệp lưu trong thư mục khác của container sẽ không được sao chép. Trên Windows, hãy chạy lệnh trong Command Prompt (cmd), vì PowerShell có thể làm hỏng bản sao:",
+        dockerCopyDataCommand: "Lệnh sao chép Docker",
+        dockerPullThenAddVolume: "Sau đó pull image mới nhất, xóa container và khởi động lại bằng cùng lệnh docker run, thêm tùy chọn volume bên dưới:",
+        dockerVolumeOption: "Tùy chọn volume của docker run",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
           "Kiểm tra xem có phiên bản ứng dụng máy tính mới hơn không.",
@@ -7998,19 +8026,11 @@ export const vi = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Đang cập nhật backend...",
-    updatingUnslothAndBackend: "Đang cập nhật Unsloth và backend...",
-    downloadingApp: "Đang tải xuống bản cập nhật ứng dụng...",
-    installing: "Đang cài đặt bản cập nhật...",
+    updatingUnslothAndBackend: "Đang cập nhật Unsloth và backend",
+    installing: "Đang cài đặt bản cập nhật",
+    restartWhenDone: "Unsloth sẽ khởi động lại khi cài đặt xong.",
     failed: "Cập nhật thất bại",
-    updating: "Đang cập nhật...",
-    updatingBackendDetail:
-      "Quá trình này có thể mất vài phút. Không đóng ứng dụng.",
-    percentDownloaded: "Đã tải xuống {percent}%",
-    restartShortly: "Ứng dụng sẽ sớm khởi động lại.",
     failedDetail: "Đã xảy ra lỗi trong quá trình cập nhật.",
-    downloadingFile: "Đang tải xuống {file}",
-    downloadingAppLabel: "Đang tải xuống bản cập nhật ứng dụng",
     skipRestart: "Bỏ qua & Khởi động lại",
     banner: {
       dismiss: "Đóng thông báo cập nhật ứng dụng",
@@ -8189,6 +8209,15 @@ export const vi = {
       title: "Chào mừng đến với Unsloth",
       titleName: "Chào mừng, {name}",
       body: "Chạy và huấn luyện mô hình mở ngay trên máy tính của bạn.",
+    },
+    import: {
+      title: "Mang theo trò chuyện",
+      body: "Tìm thấy trên máy tính này. Bản gốc vẫn ở nguyên chỗ cũ.",
+      doneTitle: "Đã nhập",
+      doneBody: "Các cuộc trò chuyện nằm ở thanh bên",
+      failed: "Không thể nhập từ {sources}. Bạn có thể thử lại trong Cài đặt.",
+      partial:
+        "Không thể nhập một số cuộc trò chuyện từ {sources}. Bạn có thể thử lại trong Cài đặt.",
     },
     profile: {
       label: "Tên của bạn",
@@ -8405,6 +8434,7 @@ export const vi = {
       droppedImagesFailed: "Không thể đính kèm hình ảnh đã thả",
       droppedDocumentFailed: "Không thể đính kèm tài liệu đã thả",
       audioReadFailed: "Không thể đọc tệp âm thanh đó.",
+      loadChatFailed: "Không thể tải cuộc trò chuyện này",
       prepareAttachmentsFailed: "Không thể chuẩn bị tệp đính kèm",
       removeOrRetryFile: "Hãy gỡ tệp hoặc thử lại, rồi gửi tin nhắn.",
       sendWithoutFile: "Gửi không kèm tệp",
@@ -8687,6 +8717,8 @@ export const vi = {
     edit: "Chỉnh sửa",
     editResponse: "Sửa câu trả lời",
     continueResponse: "Tiếp tục câu trả lời",
+    continueBlockedByTools: "Không khả dụng cho câu trả lời đã dùng công cụ",
+    continueBlockedBySources: "Không khả dụng cho câu trả lời có nguồn trích dẫn",
     refresh: "Làm mới",
     readAloud: "Đọc to",
     stopReading: "Dừng đọc",
