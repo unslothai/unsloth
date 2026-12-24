@@ -1229,6 +1229,7 @@ def settle_int8_lora_auto(model, inputs):
         raise
     for module in model.modules():
         module.__dict__.pop("_unsloth_fused_lora_forward", None)
+    _enable_lora_first_peft_forward(model)
     # enable_fp8_lora (for_training) must not convert it again.
     owner.__dict__["_unsloth_int8_lora_auto_small_batch"] = tokens
     for target in (model, owner):
@@ -1362,6 +1363,7 @@ def _undo_int8_lora_conversion(model, owner, failure):
             f"Unsloth: undoing a failed int8 LoRA base conversion ({failure}) failed too: {error}. "
             "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps the 4-bit kernels."
         ) from error
+    _enable_lora_first_peft_forward(model)
 
 
 def _nf4_int8_fits(model, bases, reserve):
@@ -2946,6 +2948,11 @@ def reattach_fp8_lora_on_train(model):
 def _frozen_base_lora_forward():
     from ..kernels import fast_lora
     return fast_lora.frozen_base_lora_forward if fast_lora.frozen_base_fused_enabled() else None
+
+
+def _enable_lora_first_peft_forward(model):
+    from ..kernels import fast_lora
+    return fast_lora.enable_lora_first_peft_forward(model)
 
 
 def _int8_tower_skips(model):

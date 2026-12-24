@@ -2390,6 +2390,10 @@ class LoRA_W(torch.autograd.Function):
         )
         d_bias = _lora_bias_grad(dY, S) if ctx.has_bias else None
 
+        if not _grad_needed(ctx, 0):
+            # First trained layer: no base GEMM (nor 4-bit decode) for an input gradient nobody reads.
+            return None, None, None, _t(d_A), _t(d_B), None, None, d_bias, None, None
+
         if getattr(ctx, "fused", False) and (
             _fused_reused(ctx, dY.dtype) or _lora_fused_ok(W, W_quant, dY.dtype)
         ):
@@ -2572,7 +2576,7 @@ def _lora_first_declined(proj, x, args, kwargs, plain):
             return "hooks"
     device = x.device
     for weight in (base.weight, lora_A.weight, lora_B.weight):
-        if weight.device != device:
+        if weight.device != device or weight.is_meta:
             return "devices"
     return None
 

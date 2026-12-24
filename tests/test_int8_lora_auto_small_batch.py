@@ -8,6 +8,7 @@ import types
 import pytest
 import torch
 
+from unsloth.kernels.fast_lora import lora_first_peft_forward
 from unsloth.models import float8_training as f8t
 
 
@@ -107,7 +108,7 @@ def test_small_micro_batch_goes_back_to_bf16(capsys, hidden, batch, seq):
         base = lora.base_layer
         assert "_unsloth_fp8_lora" not in base.__dict__
         assert "forward" not in base.__dict__
-        assert "_unsloth_fused_lora_forward" not in base.__dict__
+        assert base.__dict__["_unsloth_fused_lora_forward"] is lora_first_peft_forward
     assert model.__dict__["_unsloth_fp8_lora_bases"] == ()
     assert model._unsloth_int8_lora_auto is False
     assert "bfloat16" in capsys.readouterr().out

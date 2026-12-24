@@ -274,6 +274,48 @@ def test_other_dtypes_arguments_and_one_token_keep_peft():
     assert FL.LORA_FIRST_PEFT_STATS["fused"] == 1
 
 
+@pytest.mark.parametrize("config", [{}, {"lora_dropout": 0.25}, {"lora_bias": True}])
+def test_an_input_without_gradient_costs_no_base_gemm(config):
+    """The first trained layer: PEFT's forward never computes that input gradient either."""
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class _BaseGemms(TorchDispatchMode):
+        count = 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            shapes = [tuple(a.shape) for a in args if isinstance(a, torch.Tensor)]
+            if "mm" in func.overloadpacket.__name__ and (OUT, IN) in shapes:
+                self.count += 1
+            return func(*args, **(kwargs or {}))
+
+    grads = []
+    for needs_grad in (True, False):
+        _, layer = _model(size = 0.05, **config)
+        layer.train()
+        torch.manual_seed(3)
+        y = layer(_x().requires_grad_(needs_grad))
+        with _BaseGemms() as gemms:
+            y.sum().backward()
+        assert gemms.count == needs_grad
+        grads.append({n: p.grad for n, p in layer.named_parameters() if p.grad is not None})
+    assert FL.LORA_FIRST_PEFT_STATS == {"fused": 2}
+    assert grads[0].keys() == grads[1].keys()
+    assert all(torch.equal(grads[0][n], grads[1][n]) for n in grads[0])
+
+
+def test_a_meta_model_keeps_peft():
+    model, layer = _model()
+    model.to("meta")
+    y = layer(torch.empty(2, 4, IN, device = "meta", dtype = torch.bfloat16))
+    assert y.shape == (2, 4, OUT) and FL.LORA_FIRST_PEFT_STATS == {"devices": 1}
+
+
 def test_the_vllm_rounding_scope_keeps_peft():
     from unsloth.kernels.utils import vllm_lora_rounding
 
