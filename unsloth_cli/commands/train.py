@@ -144,8 +144,6 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
         _holds_images,
         _is_audio_value,
         _is_image_value,
-        detect_video_columns,
-        video_sample,
     )
 
     features = getattr(dataset, "features", None) or {}
@@ -210,13 +208,10 @@ def _media_columns_hold_media(dataset, detected) -> tuple[bool, bool]:
             for value in values(column)
         )
 
-    def video():
-        # Video columns join the image list; their values, not names, already decided them.
-        first = next(iter(dataset), None) if detected.get("is_video") else None
-        return isinstance(first, dict) and bool(detect_video_columns(video_sample(dataset, first)))
-
     return (
-        any(image(column) for column in detected.get("multimodal_columns", [])) or video(),
+        # The detector finds video by cell value, never by column name, so its answer needs no second look.
+        bool(detected.get("is_video"))
+        or any(image(column) for column in detected.get("multimodal_columns", [])),
         any(audio(column) for column in detected.get("audio_columns", [])),
     )
 
