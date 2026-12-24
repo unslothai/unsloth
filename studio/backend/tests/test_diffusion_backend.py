@@ -12495,6 +12495,12 @@ def test_windows_split_batch_places_the_model_for_one_image(fake_runtime, tmp_pa
         return restore
 
     monkeypatch.setattr(dmod, "release_resident_groups", release)
+    graphs = []
+    monkeypatch.setattr(
+        dmod,
+        "_release_graphs_for_guard",
+        lambda state, kw, rebuild, logger: graphs.append(kw["batch_size"]) or kw,
+    )
     monkeypatch.setattr(
         dmod,
         "measured_request_extra_mib",
@@ -12507,6 +12513,8 @@ def test_windows_split_batch_places_the_model_for_one_image(fake_runtime, tmp_pa
     )
     backend.generate(prompt = "a sloth", width = 1024, height = 1024, steps = 4, batch_size = 8)
     assert moves == [("out", 3_500), ("back", 3_500), *["image"] * 8]
+    # Idle graph memory is given up for the batch, or else for one image of it.
+    assert graphs == [8, 1]
 
 
 def test_dense_quant_candidate_replan_prices_the_streamed_encoder_tier(

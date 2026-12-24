@@ -5261,7 +5261,7 @@ def _guard_refuses(guard_kwargs: dict) -> bool:
 
 
 def _place_for_one_image(
-    pipe: Any, restore: Callable[[], None], need_mib: int, solo_kwargs: dict, logger: Any
+    pipe: Any, restore: Optional[Callable], need_mib: int, solo_kwargs: dict, logger: Any
 ) -> tuple[Optional[Callable[[], None]], bool]:
     """``(restore still owed, moved)``: pins back what ``restore`` streamed out for a whole batch, except the
     ``need_mib`` one image needs, unless the guard would then refuse that image."""
@@ -22179,14 +22179,13 @@ class DiffusionBackend:
                             solo_release_mib = extra_mib
                             _, extra_mib = take_deferred_restore(state.pipe, extra_mib)
                             extra_mib = max(0, int(extra_mib) - te_yield_mib)
-                            if restore_resident is not None:
-                                restore_resident, moved = _place_for_one_image(
-                                    state.pipe, restore_resident, extra_mib, guard_kwargs, logger
-                                )
-                                if moved:
-                                    guard_kwargs = _guard_kwargs()
-                                    if guard_capture_gen is not None:
-                                        guard_release_mib = solo_release_mib
+                            restore_resident, moved = _place_for_one_image(
+                                state.pipe, restore_resident, extra_mib, guard_kwargs, logger
+                            )
+                            if moved:
+                                guard_kwargs = _guard_kwargs()
+                                if guard_capture_gen is not None:
+                                    guard_release_mib = solo_release_mib
                     try:
                         verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                     except ImageActivationShortfallError:
