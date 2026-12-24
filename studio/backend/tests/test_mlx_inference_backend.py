@@ -4768,7 +4768,9 @@ def test_mlx_batch_rows_plan_a_raw_completion_prompt_untemplated(monkeypatch):
     backend._make_row_cache = lambda: None
     assert backend._batch_prompt_row(plan.prompt, None)[1] == [1, 2, 3]
     kwargs = []
-    monkeypatch.setattr(type(backend._tokenizer), "decode", lambda _t, _i, **kw: kwargs.append(kw))
+    monkeypatch.setattr(
+        type(backend._tokenizer), "decode", lambda _t, _i, **kw: kwargs.append(kw) or ""
+    )
     plan.stream._decode([7])
     assert kwargs[-1]["clean_up_tokenization_spaces"] is False
     monkeypatch.setattr(backend, "_render_vlm_prompt", lambda *_a, **_k: pytest.fail("templated"))

@@ -2998,6 +2998,26 @@ def _mlx_stream_detokenizer(source):
     return independent
 
 
+def _id_before(tokenizer) -> Optional[int]:
+    """An id of a letter, to decode the first piece of a continued reply after."""
+    try:
+        return int(tokenizer.encode("a", add_special_tokens = False)[-1])
+    except Exception as exc:  # noqa: BLE001 -- third-party tokenizers vary; the space is lost as before
+        logger.debug("MLX: no id to decode a continued reply after (%s)", exc)
+        return None
+
+
+def _begin_inside_a_text(detokenizer, tokenizer) -> None:
+    """These drop the space their text begins with. A reply that goes on after "for" needs it."""
+    before = _id_before(tokenizer) if detokenizer is not None else None
+    if before is None:
+        return
+    detokenizer.add_token(before)
+    if not detokenizer.last_segment.endswith("a"):
+        # Held until the next word starts, where it would be shown.
+        detokenizer.reset()
+
+
 @functools.cache
 def _eager_spm_detokenizer_class():
     from mlx_lm.tokenizer_utils import SPMStreamingDetokenizer
@@ -3081,7 +3101,16 @@ class _MlxStreamedText:
     Neither a denoised block, which names one id for many, nor a missing detokenizer leaves ids to
     rebuild from; the runtime's own text stands and the allowlist cannot speak for it."""
 
-    def __init__(self, detokenizer, decoder, tokenizer, stop_ids):
+    def __init__(
+        self,
+        detokenizer,
+        decoder,
+        tokenizer,
+        stop_ids,
+        continued = False,
+    ):
+        if continued:
+            _begin_inside_a_text(detokenizer, tokenizer)
         self._detokenizer = detokenizer
         self._decoder = decoder
         self._tokenizer = tokenizer
@@ -3173,7 +3202,10 @@ class _ReplyText:
         decoder = None,
         stop_ids = (),
         prefix = "",
+        after: Optional[int] = None,
     ):
+        # The id before a continued reply: SentencePiece drops the space of a decode's first piece.
+        self._after = after
         self._tokenizer = tokenizer
         self._decode_kwargs = decode_kwargs
         self._decoder = decoder
@@ -3190,12 +3222,13 @@ class _ReplyText:
         else:
             self._text = IncrementalDecode(None, fallback = decoder.decode)
         self._count = 0
+        self._lead = 0 if self._after is None else len(self._text.feed(self._after))
         self.text = ""
 
     def feed(self, token_id) -> str:
         self._count += 1
-        before = self._text.text
-        whole = self._text.feed(token_id)
+        before = self._text.text[self._lead :]
+        whole = self._text.feed(token_id)[self._lead :]
         if self._decoder is not None and token_id in self._stop_ids:
             if not closes_an_open_envelope(self._prefix + whole, whole[len(before) :]):
                 whole = before
@@ -3204,7 +3237,7 @@ class _ReplyText:
 
     @property
     def stable_text(self):
-        return getattr(self._text, "stable_text", "")
+        return getattr(self._text, "stable_text", "")[self._lead :]
 
     def __call__(self, ids) -> str:
         if len(ids) == self._count + 1:
@@ -9282,6 +9315,7 @@ class MLXInferenceBackend:
                 native_token_decoder,
                 self._tokenizer,
                 stop_token_ids,
+                continued = _resumed_partial,
             )
             if preserve_native_channels
             else None
@@ -9291,6 +9325,7 @@ class MLXInferenceBackend:
             reply_text = None
         elif native_token_decoder is not None:
             reply_text = _ReplyText(
+                after = _id_before(self._tokenizer) if _resumed_partial else None,
                 decoder = native_token_decoder,
                 stop_ids = stop_token_ids,
                 prefix = think_prefix,
@@ -9311,6 +9346,7 @@ class MLXInferenceBackend:
                         else {}
                     ),
                 ),
+                after = _id_before(self._tokenizer) if _resumed_partial else None,
             )
         normalizer = (
             make_reasoning_normalizer(
@@ -9669,6 +9705,7 @@ class MLXInferenceBackend:
                 native_token_decoder,
                 self._tokenizer,
                 stop_token_ids,
+                continued = _resumed_partial,
             )
             if preserve_native_channels
             else None
@@ -9678,6 +9715,7 @@ class MLXInferenceBackend:
             decode = None
         elif native_token_decoder is not None:
             decode = _ReplyText(
+                after = _id_before(self._tokenizer) if _resumed_partial else None,
                 decoder = native_token_decoder,
                 stop_ids = stop_token_ids,
                 prefix = think_prefix,
@@ -9696,6 +9734,7 @@ class MLXInferenceBackend:
                         else {}
                     ),
                 ),
+                after = _id_before(self._tokenizer) if _resumed_partial else None,
             )
         if max_new_tokens is None:
             max_tokens = self._unset_generation_budget(prompt, prompt_ids)
@@ -10181,8 +10220,11 @@ class MLXInferenceBackend:
                 token_decoder,
                 self._tokenizer,
                 _mlx_stop_token_ids(self._tokenizer, self._model),
+                continued = _continued,
             )
             _require_row_detokenizer(streamed)
+        elif _continued:
+            raise RowRefused("the batch drops the space a continued reply begins with")
 
         return _VLMRowPlan(
             prompt = batch_ids if batch_ids is not None else prompt,
@@ -10425,7 +10467,13 @@ class MLXInferenceBackend:
             else None
         )
         vlm_streamed_text = (
-            _MlxStreamedText(vlm_detokenizer, vlm_token_decoder, self._tokenizer, vlm_stop_ids)
+            _MlxStreamedText(
+                vlm_detokenizer,
+                vlm_token_decoder,
+                self._tokenizer,
+                vlm_stop_ids,
+                continued = vlm_continued,
+            )
             if vlm_token_decoder is not None
             else None
         )
@@ -10563,11 +10611,15 @@ class MLXInferenceBackend:
                         ) as responses,
                         _vlm_prefill_scope(live, session),
                     ):
-                        raw_ids = [] if prompt_ids is not None else None
+                        decodes = prompt_ids is not None or (
+                            vlm_continued and vlm_streamed_text is None
+                        )
+                        raw_ids = [] if decodes else None
                         raw_text = (
                             _ReplyText(
                                 self._tokenizer,
                                 dict(skip_special_tokens = True, clean_up_tokenization_spaces = False),
+                                after = _id_before(self._tokenizer) if vlm_continued else None,
                             )
                             if raw_ids is not None
                             else None

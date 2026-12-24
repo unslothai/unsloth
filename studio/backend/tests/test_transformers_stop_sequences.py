@@ -610,3 +610,33 @@ def test_a_stop_quoted_in_a_native_reasoning_channel_does_not_end_the_reply(kind
     output = "".join(wrapped)
     assert wrapped.matched.is_set()
     assert "Leo: hi" in output and output.rstrip().endswith("Sure.")
+
+
+@pytest.mark.parametrize("vision", [False, True])
+@pytest.mark.parametrize("start", [" in rows", "\n    in rows"])
+def test_a_continued_reply_keeps_the_space_or_line_break_it_goes_on_with(vision, start):
+    """ "for cell" goes on with " in rows". Stripped, the file the model writes reads "for cellin"."""
+    messages = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "for cell"}]
+    whole = {}
+    for continued in (False, True):
+        backend, _ = _backend([start, ":", " \n"], _Processor() if vision else _Tokenizer())
+        backend.format_chat_prompt = lambda *_args, **_kwargs: "PROMPT for cell"
+        reply = (
+            backend._generate_vision_response(
+                messages = messages,
+                system_prompt = "",
+                image = None,
+                temperature = 0.0,
+                top_p = 1.0,
+                top_k = 0,
+                min_p = 0.0,
+                max_new_tokens = 8,
+                repetition_penalty = 1.0,
+                continue_final_message = continued,
+            )
+            if vision
+            else backend.generate_stream("PROMPT for cell", max_new_tokens = 8, continued = continued)
+        )
+        whole[continued] = list(reply)[-1]
+    # A reply of its own is trimmed as before; the end of either is, as the model writes it again.
+    assert whole == {False: "in rows:", True: f"{start}:"}
