@@ -195,6 +195,74 @@ def _from_pretrained(auto_model, model_path, trust_remote_code):
         )
 
 
+def _lora_rounding():
+    # By file: importing the unsloth package would patch the transformers this process quantizes with.
+    import importlib.util
+
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "lora_rounding.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_lora_rounding", source)
+    rounding = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rounding)
+    return rounding
+
+
+def _grid(module, rounding):
+    """(scale per weight, ascending values) of a module's quantized weight grid, or None for a format not known here."""
+    import torch
+    from compressed_tensors.quantization.lifecycle.forward import dequantize
+
+    args = module.quantization_scheme.weights
+    kind, bits = str(getattr(args.type, "value", args.type)), int(args.num_bits)
+    if not args.symmetric:
+        return None
+    if kind == "float" and bits == 8:
+        values = rounding.fp8_values()
+    elif kind == "float" and bits == 4:
+        values = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0])
+        values = torch.cat([-values.flip(0)[:-1], values])
+    elif kind == "int":
+        values = torch.arange(-(1 << (bits - 1)), 1 << (bits - 1)).float()
+    else:
+        return None
+    weight = module.weight
+    # What a code of 1 decodes to is the scale, whatever the layout of the scales.
+    scale = dequantize(
+        torch.ones_like(weight, dtype = torch.float32),
+        module.weight_scale.float(),
+        None,
+        args = args,
+        global_scale = getattr(module, "weight_global_scale", None),
+    )
+    return scale, values
+
+
+def _keep_lora(model, path):
+    """Round the merged weights of a base that already sat on the export's grid so that the LoRA in `path` survives.
+    Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are."""
+    import torch
+    from safetensors import safe_open
+
+    rounding = _lora_rounding()
+    done = 0
+    with safe_open(path, "pt") as factors, torch.no_grad():
+        names = {key[: -len(".lora_A")] for key in factors.keys() if key.endswith(".lora_A")}
+        for name, module in model.named_modules():
+            if name not in names or getattr(module, "weight_scale", None) is None:
+                continue
+            weight, grid = module.weight, _grid(module, rounding)
+            A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
+            if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):
+                continue
+            scale, values = grid
+            rounded = rounding.round_merged_on_grid(
+                weight.data, lambda start, stop: B[start:stop] @ A, scale, values, name
+            )
+            if rounded is not None:
+                weight.data.copy_(rounded)
+                done += 1
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required = True, help = "merged 16bit HF checkpoint dir")
@@ -208,6 +276,7 @@ def main():
     ap.add_argument("--is-vlm", action = "store_true")
     ap.add_argument("--trust-remote-code", action = "store_true")
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
+    ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
     args = ap.parse_args()
 
@@ -309,6 +378,22 @@ def main():
             )
     else:
         oneshot(model = model, recipe = _make_recipe())
+
+    if args.lora:
+        try:
+            kept = _keep_lora(model, args.lora)
+        except Exception as e:
+            kept = 0
+            print(
+                f"Unsloth: could not round for the LoRA ({type(e).__name__}: {e}); a small LoRA can be rounded away "
+                "when the model was trained on weights of this same format.",
+                flush = True,
+            )
+        if kept:
+            print(
+                f"Unsloth: {kept} layers already were in this format before training; rounded them so that the LoRA is kept.",
+                flush = True,
+            )
 
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}

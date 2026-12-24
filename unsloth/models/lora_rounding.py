@@ -13,6 +13,7 @@ Moving only the codes that carry most of the LoRA adds less error, but always in
 LoRA in Q5_K that kept half of the learned answers, rounding by chance nearly all of them."""
 
 import functools
+import json
 import math
 import os
 import zlib
@@ -29,6 +30,9 @@ __all__ = [
     "nearest_keeps_gguf",
     "round_16bit",
     "sample_rows",
+    "fp8_values",
+    "keep_lora_in_torchao",
+    "round_merged_on_grid",
     "GGUF_CODE_TYPES",
 ]
 
@@ -157,6 +161,100 @@ def _nf4_nearest_is_better(base, delta, values, scale, block):
     nearest = ((nearest - base) * delta).sum()
     held = ((want.clamp(-scale, scale) - base) * delta).sum()
     return bool((total > 0) & ((nearest >= _NEAREST_KEEPS * total) | (nearest > held)))
+
+
+# Mean distance of the base from the nearest value of the target grid, in steps: weights that were never on it have 0.25.
+# The 16-bit copy and a row maximum the LoRA moved leave weights that were on it below 0.1.
+_ON_GRID = 0.15
+
+
+@torch.no_grad()
+def round_merged_on_grid(merged, delta_rows, scale, values, key):
+    """Values of the grid `values * scale` for a 2-D weight `merged` = base + LoRA, or None where round to nearest
+    keeps the LoRA: a base that is not on that grid, or a large LoRA. A quantizer that rounds the result to nearest returns it."""
+    rows, cols = merged.shape
+    values = values.to(device = merged.device, dtype = torch.float32)
+    middles = (values[1:] + values[:-1]) / 2
+    out = torch.empty_like(merged)
+    step = max(1, _CHUNK_ELEMENTS // cols)
+    for start in range(0, rows, step):
+        part = slice(start, min(start + step, rows))
+        size = scale[part].float()
+        delta = delta_rows(part.start, part.stop).to(merged.device)
+        base = merged[part].float() - delta
+        codes = torch.bucketize(base / torch.where(size > 0, size, 1.0), middles, out_int32 = True)
+        on_grid = values[codes] * size
+        if start == 0:
+            gap = (
+                values[(codes + 1).clamp_(max = len(values) - 1)] - values[codes - (codes > 0).int()]
+            ) * size
+            inside = gap > 0
+            if ((base - on_grid).abs() / gap.where(inside, 1.0) * 2)[inside].mean() > _ON_GRID:
+                return None
+            near = torch.bucketize(
+                (on_grid + delta) / torch.where(size > 0, size, 1.0), middles, out_int32 = True
+            )
+            kept = ((values[near] * size - on_grid) * delta).sum()
+            if kept >= _NEAREST_KEEPS * delta.square().sum():
+                return None
+        chance = _chance(key, part.start, *delta.shape, merged.device)
+        codes = _round_uneven(codes, on_grid, delta, values, size, chance)
+        out[part] = (values[codes] * size).to(out.dtype)
+    return out
+
+
+def fp8_values():
+    values = torch.arange(256, dtype = torch.uint8).view(torch.float8_e4m3fn).float()
+    return values[values.isfinite()].unique()
+
+
+@torch.no_grad()
+def keep_lora_in_torchao(model, checkpoint, factors):
+    """Round torchao's FP8 / INT8 Linear weights of `model` again where the base was already on their grid, so that the
+    LoRA in the safetensors file `factors` survives. `checkpoint`: folder of the merged 16-bit weights they were made
+    from. Returns how many layers that were."""
+    from safetensors import safe_open
+
+    index = os.path.join(checkpoint, "model.safetensors.index.json")
+    if os.path.isfile(index):
+        with open(index, encoding = "utf-8") as file:
+            files = json.load(file)["weight_map"]
+    else:
+        with safe_open(os.path.join(checkpoint, "model.safetensors"), "pt") as file:
+            files = dict.fromkeys(file.keys(), "model.safetensors")
+    done = 0
+    with safe_open(factors, "pt") as lora:
+        names = {key[: -len(".lora_A")] for key in lora.keys() if key.endswith(".lora_A")}
+        for name, module in model.named_modules():
+            weight = module._parameters.get("weight") if name in names else None
+            codes, scale = getattr(weight, "qdata", None), getattr(weight, "scale", None)
+            if codes is None or scale is None or codes.is_meta or f"{name}.weight" not in files:
+                continue
+            zero = getattr(weight, "zero_point", None)
+            if zero is not None and zero.any():
+                continue
+            if codes.dtype == torch.float8_e4m3fn:
+                values = fp8_values()
+            elif codes.dtype == torch.int8:
+                values = torch.arange(-128, 128).float()
+            else:
+                continue
+            with safe_open(os.path.join(checkpoint, files[f"{name}.weight"]), "pt") as file:
+                merged = file.get_tensor(f"{name}.weight")
+            if merged.shape != codes.shape or scale.shape != (codes.shape[0], 1):
+                continue
+            merged = merged.to(codes.device).float()
+            A, B = (lora.get_tensor(f"{name}.lora_{x}").to(codes.device) for x in "AB")
+            scale = scale.float()
+            rounded = round_merged_on_grid(
+                merged, lambda start, stop: B[start:stop] @ A, scale, values, name
+            )
+            if rounded is None:
+                continue
+            rounded = rounded / torch.where(scale > 0, scale, 1.0)
+            codes.copy_((rounded.round() if codes.dtype == torch.int8 else rounded).to(codes.dtype))
+            done += 1
+    return done
 
 
 def _bnb_absmax(state):
