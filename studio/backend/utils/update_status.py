@@ -177,7 +177,6 @@ def _project_folders() -> list[Path]:
         # The owner's own choice of folder is not for other accounts to see.
         roots.extend(owner_project_workspaces_roots() if is_owner_context() else ())
     except Exception:  # noqa: BLE001
-        # Unreadable settings must not hide the warning about the rest.
         pass
     return [root for i, root in enumerate(roots) if not any(map(root.is_relative_to, roots[:i]))]
 

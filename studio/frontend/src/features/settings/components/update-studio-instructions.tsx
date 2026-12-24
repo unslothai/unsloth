@@ -41,7 +41,6 @@ function dockerCopyCommand(image: string, read: string, volume: string): string 
 function dockerCopyDataCommands(docker: DockerInstall, home: string): string[] {
   const { image, ephemeralProjects = [], ephemeralSkills: skills } = docker;
   const readHome = `tar -c -C ${inContainerShell(home)} .`;
-  // New images read skills from the home.
   const readSkills = skills
     ? ` -C ${inContainerShell(skills.slice(0, skills.lastIndexOf("/")))} skills`
     : "";

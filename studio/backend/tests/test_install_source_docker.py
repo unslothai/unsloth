@@ -235,7 +235,6 @@ def test_projects_and_skills_an_older_image_kept_outside_the_home(
     assert run_as(member, partial(ephemeral_home, key = "projects")) == [str(projects)]
     monkeypatch.setattr(project_workspace_settings, "_stored_settings", lambda: 1 / 0)
     assert ephemeral_home(key = "projects") == [str(projects)]
-    # Newer images link the old skills folder into the home.
     skills.rmdir()
     skills.symlink_to(ephemeral_home.home)
     assert ephemeral_home(key = "skills") is None

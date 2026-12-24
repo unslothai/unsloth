@@ -10,7 +10,6 @@ import re
 import sys
 
 MOUNTINFO = "/proc/self/mountinfo"
-# An unnamed Docker, Podman or nerdctl volume, or a Kubernetes emptyDir.
 _THROWAWAY_ROOT = re.compile(r"/[0-9a-f]{64}/_data$|/kubernetes\.io~empty-dir/")
 
 

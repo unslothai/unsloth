@@ -147,7 +147,6 @@ test("the copy fills a new volume and leaves a used one untouched", { skip: proc
     for (const folder of [bin, home, volume]) mkdirSync(folder);
     writeFileSync(join(home, "studio.db-wal"), "new");
     writeFileSync(join(bin, "supervisorctl"), "#!/bin/sh\n", { mode: 0o755 });
-    // `docker exec NAME cmd...` and `docker run --rm -i -v V:/data --entrypoint sh IMAGE -c SCRIPT`, on the host.
     const docker = `#!/bin/sh\nif [ "$1" = exec ]; then shift 2; exec "$@"; fi\nexec sh -c "$(printf %s "\${10}" | sed "s#/data#${volume}#g")"\n`;
     writeFileSync(join(bin, "docker"), docker, { mode: 0o755 });
     const shown = commands({
