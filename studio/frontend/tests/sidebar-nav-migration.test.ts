@@ -190,17 +190,19 @@ test("Appearance joins the account menu once, then a hidden one stays hidden", a
   assert.equal(visible(migrateAppearanceMenuDefault(hidden, version, version)), false);
 });
 
-const V9_LAYOUT: SidebarNavItemPref[] = DEFAULT_CUSTOMIZATION.sidebarNav.map(({ id, pinned }) => ({ id, pinned }));
+const V9_LAYOUT = sanitizeCustomization({
+  sidebarNav: ["hub", "projects", "library", "images", "video", "audio", "train", "recipes", "export", "api"].map((id) => ({
+    id,
+    pinned: ["hub", "projects", "library", "images", "train"].includes(id),
+  })),
+}).sidebarNav;
 
-test("an untouched sidebar takes the shorter More menu, and keeps a choice made for Projects", () => {
-  for (const [auto, expected] of [
-    [["projects"], ["projects", "recipes"]],
-    [[], ["recipes"]],
-  ]) {
+test("an untouched sidebar takes the new More order, and keeps a choice made for Projects", () => {
+  for (const auto of [["projects"], []]) {
     const stored = sanitizeCustomization({ sidebarNav: V9_LAYOUT, sidebarNavAuto: auto });
     const migrated = migrateShippedSidebarNavDefault(stored, 9, 10);
     assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
-    assert.deepEqual(migrated.sidebarNavAuto, expected);
+    assert.deepEqual(migrated.sidebarNavAuto, auto);
   }
 });
 

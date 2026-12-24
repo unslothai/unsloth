@@ -4918,7 +4918,6 @@ export const ja = {
       checkpointTooltip:
         "ファインチューニングする Laya のチェックポイントです。多くのデータセットには多言語が適しています。",
       datasetTooltip: "モデルのファインチューニングに使う学習データです。",
-      createDataset: "データセットを作成",
       hfTokenDescription:
         "アクセス制限付きまたは非公開のモデルとデータセットに必要です。",
       uploadLocalLabel: "ローカルファイルをアップロード",

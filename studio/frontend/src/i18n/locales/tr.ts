@@ -5260,7 +5260,6 @@ export const tr = {
       datasetLabel: "Veri kümesi",
       datasetTooltip:
         "Modele ince ayar yapmak için kullanılan eğitim verileri.",
-      createDataset: "Veri kümesi oluştur",
       hfTokenDescription:
         "Erişimi kısıtlı veya özel modeller ve veri kümeleri için gereklidir.",
       uploadLocalLabel: "Yerel dosya yükle",

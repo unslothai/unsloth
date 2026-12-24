@@ -5046,7 +5046,6 @@ export const zhTW = {
       checkpointTooltip: "要微調的 Laya 檢查點。「多語言」適合大多數資料集。",
       datasetLabel: "資料集",
       datasetTooltip: "用來微調模型的訓練資料。",
-      createDataset: "建立資料集",
       hfTokenDescription: "存取受限或私人的模型與資料集時需要。",
       uploadLocalLabel: "上傳本機檔案",
       sourceBrowse: "瀏覽",

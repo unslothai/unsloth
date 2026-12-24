@@ -17,10 +17,9 @@ const {
 
 const PROJECTS = { id: "projects", pinned: true } as const;
 
-const OFF = { projectsSection: "off", trainAvailable: true } as const;
-const SHOWN = { ...OFF, projectsSection: "shown" } as const;
-const AWAY = { ...OFF, projectsSection: "away" } as const;
-const NO_TRAIN = { ...OFF, trainAvailable: false } as const;
+const OFF = { projectsSection: "off" } as const;
+const SHOWN = { projectsSection: "shown" } as const;
+const AWAY = { projectsSection: "away" } as const;
 
 test("the Projects row stands down only while its section is on", () => {
   assert.equal(sidebarNavRowPlace(PROJECTS, ["projects"], SHOWN), "hidden");
@@ -32,16 +31,9 @@ test("the Projects row stands down only while its section is on", () => {
   );
 });
 
-test("Recipes sits on the Train page, and in More where there is no Train page", () => {
-  const recipes = { id: "recipes", pinned: false } as const;
-  assert.equal(sidebarNavRowPlace(recipes, ["recipes"], OFF), "hidden");
-  assert.equal(sidebarNavRowPlace(recipes, ["recipes"], NO_TRAIN), "more");
-  assert.equal(sidebarNavRowPlace(recipes, [], OFF), "more", "an arranged sidebar keeps its row");
-});
-
 test("a choice in Customize sidebar outlives the rule", () => {
-  const decided = sidebarNavAutoAfterChoice(["projects", "recipes"], "projects");
-  assert.deepEqual(decided, ["recipes"]);
+  const decided = sidebarNavAutoAfterChoice(["projects"], "projects");
+  assert.deepEqual(decided, []);
   for (const place of ["sidebar", "more", "hidden"] as const) {
     const item = sidebarNavItemAt("projects", place);
     assert.equal(sidebarNavRowPlace(item, decided, SHOWN), place);
@@ -49,11 +41,11 @@ test("a choice in Customize sidebar outlives the rule", () => {
   }
 });
 
-test("only Projects and Recipes have a rule; every other row reads its own pref", () => {
+test("only Projects has a rule; every other row reads its own pref", () => {
   for (const id of ["hub", "images", "train", "api"] as const) {
-    for (const context of [OFF, SHOWN, AWAY, NO_TRAIN]) {
+    for (const context of [OFF, SHOWN, AWAY]) {
       assert.equal(
-        sidebarNavRowPlace({ id, pinned: true }, ["projects", "recipes"], context),
+        sidebarNavRowPlace({ id, pinned: true }, ["projects"], context),
         "sidebar",
       );
     }
@@ -64,24 +56,24 @@ test("only Projects and Recipes have a rule; every other row reads its own pref"
   assert.deepEqual(sanitized.sidebarNavAuto, ["projects"]);
 });
 
-test("the shipped More menu holds seven pages", () => {
+test("the shipped More menu keeps Recipes and Export low", () => {
   const places = DEFAULT_CUSTOMIZATION.sidebarNav.map((item) => [
     item.id,
     sidebarNavRowPlace(item, DEFAULT_CUSTOMIZATION.sidebarNavAuto, SHOWN),
   ]);
   const at = (place: string) => places.filter(([, p]) => p === place).map(([id]) => id);
   assert.deepEqual(at("sidebar"), ["hub", "library", "images", "train"]);
-  assert.deepEqual(at("more"), ["video", "audio", "export", "api", "tasks", "translate", "characters"]);
-  assert.deepEqual(at("hidden"), ["projects", "recipes", "monitor", "assistants"]);
+  assert.deepEqual(at("more"), ["video", "audio", "api", "tasks", "translate", "characters", "recipes", "export", "monitor", "assistants"]);
+  assert.deepEqual(at("hidden"), ["projects"]);
 });
 
 test("an install that never chose gets the rule, one that chose keeps its choice", () => {
-  assert.deepEqual(sanitizeCustomization({}).sidebarNavAuto, ["projects", "recipes"]);
-  assert.deepEqual(DEFAULT_CUSTOMIZATION.sidebarNavAuto, ["projects", "recipes"]);
+  assert.deepEqual(sanitizeCustomization({}).sidebarNavAuto, ["projects"]);
+  assert.deepEqual(DEFAULT_CUSTOMIZATION.sidebarNavAuto, ["projects"]);
   assert.deepEqual(
     sanitizeCustomization({ sidebarNav: [...DEFAULT_CUSTOMIZATION.sidebarNav] })
       .sidebarNavAuto,
-    ["projects", "recipes"],
+    ["projects"],
   );
   const unpinned = sanitizeCustomization({
     sidebarNav: DEFAULT_CUSTOMIZATION.sidebarNav.map((entry) =>
@@ -152,7 +144,7 @@ test("the sidebar and the customizer resolve the row the same way", async () => 
   );
   assert.match(
     sidebar,
-    /sidebarNavRowPlace\(item, sidebarNavAuto, \{\s*projectsSection,\s*trainAvailable: !trainBlocked,\s*\}\)/,
+    /sidebarNavRowPlace\(item, sidebarNavAuto, \{ projectsSection \}\)/,
   );
   assert.match(
     sidebar,

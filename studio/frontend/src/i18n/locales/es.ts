@@ -5015,7 +5015,6 @@ export const es = {
       checkpointTooltip:
         "El checkpoint de Laya que se ajustará. Multilingüe sirve para la mayoría de los conjuntos de datos.",
       datasetTooltip: "Los datos de entrenamiento usados para ajustar el modelo.",
-      createDataset: "Crear un dataset",
       hfTokenDescription:
         "Necesario para modelos y conjuntos de datos restringidos o privados.",
       uploadLocalLabel: "Sube un archivo local",

@@ -5039,7 +5039,6 @@ export const he = {
       trainAsDecision: "מודל החלטות",
       datasetLabel: "מערך נתונים",
       datasetTooltip: "נתוני האימון המשמשים לכוונון עדין של המודל.",
-      createDataset: "יצירת מערך נתונים",
       hfTokenDescription: "נדרש עבור מודלים ומערכי נתונים פרטיים או מוגבלים.",
       uploadLocalLabel: "העלה קובץ מקומי",
       sourceBrowse: "עיון",

@@ -5152,7 +5152,6 @@ export const sv = {
       trainAsDecision: "Beslutsmodell",
       datasetLabel: "Datauppsättning",
       datasetTooltip: "Träningsdata som används för att finjustera modellen.",
-      createDataset: "Skapa ett dataset",
       hfTokenDescription:
         "Krävs för begränsade eller privata modeller och datauppsättningar.",
       uploadLocalLabel: "Ladda upp en lokal fil",

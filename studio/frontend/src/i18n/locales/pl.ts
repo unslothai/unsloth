@@ -5311,7 +5311,6 @@ export const pl = {
         "Punkt kontrolny Laya do dostrojenia. Wersja wielojęzyczna pasuje do większości zbiorów danych.",
       datasetLabel: "Zbiór danych",
       datasetTooltip: "Dane treningowe używane do dostrojenia modelu.",
-      createDataset: "Utwórz zbiór danych",
       hfTokenDescription:
         "Wymagany dla chronionych lub prywatnych modeli i zbiorów danych.",
       uploadLocalLabel: "Prześlij plik lokalny",

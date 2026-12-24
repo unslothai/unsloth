@@ -200,12 +200,12 @@ FRONTEND_SHIPPED_SIDEBAR_NAV = [
     ("video", False),
     ("audio", False),
     ("train", True),
-    ("recipes", False),
-    ("export", False),
     ("api", False),
     ("tasks", False),
     ("translate", False),
     ("characters", False),
+    ("recipes", False),
+    ("export", False),
     ("monitor", False),
     ("assistants", False),
 ]
@@ -227,12 +227,10 @@ def test_customization_sidebar_nav_defaults_match_shipped_layout():
 
 def test_customization_sidebar_nav_keeps_hidden_rows():
     p = PersonalizationPayload.model_validate(
-        _sidebar_nav(
-            [{"id": "video", "pinned": False, "hidden": True}, {"id": "monitor", "pinned": False}]
-        )
+        _sidebar_nav([{"id": "video", "pinned": False, "hidden": True}])
     )
     hidden = {i.id for i in p.appearance.customization.sidebarNav if i.hidden}
-    assert hidden == {"video", "assistants"}
+    assert hidden == {"video"}
 
 
 def test_customization_sidebar_nav_preserves_order_and_normalizes():
@@ -253,12 +251,12 @@ def test_customization_sidebar_nav_preserves_order_and_normalizes():
         ("images", True),
         ("audio", False),
         ("train", True),
-        ("recipes", False),
-        ("export", False),
         ("api", False),
         ("tasks", False),
         ("translate", False),
         ("characters", False),
+        ("recipes", False),
+        ("export", False),
         ("monitor", False),
         ("assistants", False),
     ]

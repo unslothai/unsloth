@@ -3553,12 +3553,7 @@ export function AppSidebar() {
     : null;
 
   const navRowPlace = (item: SidebarNavItemPref) =>
-    sidebarNavRowPlace(item, sidebarNavAuto, {
-      projectsSection,
-      trainAvailable: !trainBlocked,
-    });
-  const navRowHidden = (id: SidebarNavItemId) =>
-    sidebarNav.some((item) => item.id === id && navRowPlace(item) === "hidden");
+    sidebarNavRowPlace(item, sidebarNavAuto, { projectsSection });
 
   const navRows: Record<SidebarNavItemId, NavRowDef> = {
     projects: {
@@ -3643,10 +3638,7 @@ export function AppSidebar() {
     train: {
       icon: TestTubeOutlineIcon,
       label: t("shell.navigation.train"),
-      active:
-        pathname === "/studio" ||
-        pathname.startsWith("/studio/") ||
-        (isRecipesRoute && navRowHidden("recipes")),
+      active: pathname === "/studio" || pathname.startsWith("/studio/"),
       disabled: trainBlocked && !fullInstall,
       dimmed: trainBlocked && fullInstall !== null,
       tooltip: fullInstall
@@ -3817,10 +3809,7 @@ export function AppSidebar() {
     characters: {
       icon: MaskTheater02Icon,
       label: t("shell.navigation.characters"),
-      active:
-        pathname === "/characters" ||
-        pathname.startsWith("/characters/") ||
-        (pathname === "/assistants" && navRowHidden("assistants")),
+      active: pathname === "/characters" || pathname.startsWith("/characters/"),
       onClick: () => {
         navigateFromRow({ to: "/characters" });
         closeMobileIfOpen();

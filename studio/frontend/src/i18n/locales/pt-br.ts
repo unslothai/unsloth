@@ -4989,7 +4989,6 @@ export const ptBR = {
       checkpointTooltip:
         "O checkpoint do Laya que será ajustado. Multilíngue serve para a maioria dos conjuntos de dados.",
       datasetTooltip: "Os dados de treinamento usados para ajustar o modelo.",
-      createDataset: "Criar um dataset",
       hfTokenDescription:
         "Necessário para modelos e conjuntos de dados restritos ou privados.",
       uploadLocalLabel: "Envie um arquivo local",

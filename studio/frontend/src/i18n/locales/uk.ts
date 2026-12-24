@@ -5296,7 +5296,6 @@ export const uk = {
       datasetLabel: "Набір даних",
       datasetTooltip:
         "Дані для навчання, що використовуються для донавчання моделі.",
-      createDataset: "Створити набір даних",
       hfTokenDescription:
         "Потрібно для закритих або приватних моделей і наборів даних.",
       uploadLocalLabel: "Вивантажити локальний файл",

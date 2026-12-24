@@ -5259,7 +5259,6 @@ export const id = {
         "Checkpoint Laya yang akan di-fine-tune. Multibahasa cocok untuk sebagian besar dataset.",
       datasetLabel: "Dataset",
       datasetTooltip: "Data pelatihan yang digunakan untuk fine-tune model.",
-      createDataset: "Buat dataset",
       hfTokenDescription:
         "Diperlukan untuk model dan dataset yang dibatasi (gated) atau pribadi.",
       uploadLocalLabel: "Unggah file lokal",

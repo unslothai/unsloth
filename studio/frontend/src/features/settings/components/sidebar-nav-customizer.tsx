@@ -27,7 +27,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { usePlatformStore } from "@/config/env";
 import { AiSpeechIcon, TestTubeOutlineIcon, AssistantIcon } from "@/lib/hugeicons-derived";
 import { useT } from "@/i18n";
 import type { TranslationKey } from "@/i18n";
@@ -188,12 +187,8 @@ export function SidebarNavCustomizer() {
   const { projects, hasLoaded } = useChatProjects();
   const projectsSectionShowing =
     organizeBy === "project" && !sectionHidden && (projects.length > 0 || hasLoaded);
-  const trainAvailable = usePlatformStore(
-    (s) => s.capabilitiesUnknown() || !s.isTrainUnavailable(),
-  );
   const context: SidebarNavContext = {
     projectsSection: projectsSectionShowing ? "shown" : "off",
-    trainAvailable,
   };
   const moreCount = sidebarNav.filter(
     (item) => sidebarNavRowPlace(item, sidebarNavAuto, context) === "more",

@@ -91,14 +91,13 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "video",
   "audio",
   "train",
-  "recipes",
-  "export",
   "api",
   // Last and under "More", so they join every saved layout without moving anything.
   "tasks",
   "translate",
-  // Same: appended unpinned, so assistant-only users see no change.
   "characters",
+  "recipes",
+  "export",
   "monitor",
   // Appended unpinned like the rows above, so saved layouts keep their order.
   "assistants",
@@ -114,13 +113,12 @@ export type SidebarNavItemPref = {
 
 export type SidebarNavPlace = "sidebar" | "more" | "hidden";
 
-export const SIDEBAR_NAV_AUTO_ITEM_IDS = ["projects", "recipes"] as const satisfies
+export const SIDEBAR_NAV_AUTO_ITEM_IDS = ["projects"] as const satisfies
   readonly SidebarNavItemId[];
 
 export type SidebarNavContext = {
   /** "away": the section is on, but this page replaces it. */
   projectsSection: "shown" | "away" | "off";
-  trainAvailable: boolean;
 };
 
 /** Rows in `auto` follow a rule until a choice in Customize sidebar drops them. */
@@ -132,9 +130,6 @@ export function sidebarNavRowPlace(
   if (item.id === "projects" && auto.includes("projects")) {
     if (context.projectsSection === "off") return "sidebar";
     return context.projectsSection === "shown" ? "hidden" : "more";
-  }
-  if (item.id === "recipes" && auto.includes("recipes")) {
-    return context.trainAvailable ? "hidden" : "more";
   }
   if (item.hidden) return "hidden";
   return item.pinned ? "sidebar" : "more";
@@ -173,16 +168,6 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   monitor: false,
   assistants: false,
 };
-
-const SIDEBAR_NAV_DEFAULT_HIDDEN: ReadonlySet<SidebarNavItemId> = new Set([
-  "monitor",
-  "assistants",
-]);
-
-function defaultSidebarNavItem(id: SidebarNavItemId): SidebarNavItemPref {
-  if (SIDEBAR_NAV_DEFAULT_HIDDEN.has(id)) return sidebarNavItemAt(id, "hidden");
-  return sidebarNavItemAt(id, SIDEBAR_NAV_DEFAULT_PINNED[id] ? "sidebar" : "more");
-}
 
 /** Every previously shipped layout, so a migration can tell an untouched install from an
  * arranged one. */
@@ -246,6 +231,18 @@ const SHIPPED_SIDEBAR_NAV_DEFAULTS: SidebarNavItemPref[][] = [
     { id: "export", pinned: false },
     { id: "api", pinned: false },
   ],
+  [
+    { id: "hub", pinned: true },
+    { id: "projects", pinned: true },
+    { id: "library", pinned: true },
+    { id: "images", pinned: true },
+    { id: "video", pinned: false },
+    { id: "audio", pinned: false },
+    { id: "train", pinned: true },
+    { id: "recipes", pinned: false },
+    { id: "export", pinned: false },
+    { id: "api", pinned: false },
+  ],
 ];
 
 export const MAX_IMPORTED_FONTS = 3;
@@ -284,6 +281,7 @@ export type AppearanceCustomization = {
   codeLigatures: boolean;
   sidebarMenu: SidebarMenuItemPref[];
   sidebarNav: SidebarNavItemPref[];
+  /** Rows still following their automatic rule; only Projects has one. */
   sidebarNavAuto: SidebarNavItemId[];
 };
 
@@ -317,7 +315,10 @@ export const DEFAULT_CUSTOMIZATION: AppearanceCustomization = {
     id,
     visible: SIDEBAR_MENU_DEFAULT_VISIBLE[id],
   })),
-  sidebarNav: SIDEBAR_NAV_ITEM_IDS.map(defaultSidebarNavItem),
+  sidebarNav: SIDEBAR_NAV_ITEM_IDS.map((id) => ({
+    id,
+    pinned: SIDEBAR_NAV_DEFAULT_PINNED[id],
+  })),
   sidebarNavAuto: [...SIDEBAR_NAV_AUTO_ITEM_IDS],
 };
 
@@ -442,12 +443,12 @@ function sanitizeSidebarNav(value: unknown): SidebarNavItemPref[] {
   }
   // Ids added after the payload was written land at the end with their default.
   for (const id of SIDEBAR_NAV_ITEM_IDS) {
-    if (!seen.has(id)) items.push(defaultSidebarNavItem(id));
+    if (!seen.has(id)) items.push({ id, pinned: SIDEBAR_NAV_DEFAULT_PINNED[id] });
   }
   return items;
 }
 
-/** `undefined` predates this field; only an untouched layout gets the rules. */
+/** `undefined` predates this field; only an untouched layout gets the Projects rule. */
 function sanitizeSidebarNavAuto(
   value: unknown,
   nav: SidebarNavItemPref[],
@@ -533,15 +534,11 @@ export function sanitizeCustomization(value: unknown): AppearanceCustomization {
 }
 
 function isUntouchedSidebarNav(nav: SidebarNavItemPref[]): boolean {
-  const order = (items: SidebarNavItemPref[]) =>
-    JSON.stringify(items.map(({ id, pinned }) => [id, pinned]));
-  // Older layouts gain the rows hidden by default, so those are no sign of a choice.
-  if (nav.some((item) => item.hidden && !SIDEBAR_NAV_DEFAULT_HIDDEN.has(item.id))) return false;
-  const stored = order(nav);
-  if (stored === order(DEFAULT_CUSTOMIZATION.sidebarNav)) return true;
+  const stored = JSON.stringify(nav);
+  if (stored === JSON.stringify(DEFAULT_CUSTOMIZATION.sidebarNav)) return true;
   // Sanitize each layout too, since the stored one has gained later ids.
   return SHIPPED_SIDEBAR_NAV_DEFAULTS.some(
-    (layout) => order(sanitizeSidebarNav(layout)) === stored,
+    (layout) => JSON.stringify(sanitizeSidebarNav(layout)) === stored,
   );
 }
 
@@ -556,9 +553,6 @@ export function migrateShippedSidebarNavDefault(
     ? {
         ...customization,
         sidebarNav: [...DEFAULT_CUSTOMIZATION.sidebarNav],
-        sidebarNavAuto: SIDEBAR_NAV_AUTO_ITEM_IDS.filter(
-          (id) => id === "recipes" || customization.sidebarNavAuto.includes(id),
-        ),
       }
     : customization;
 }

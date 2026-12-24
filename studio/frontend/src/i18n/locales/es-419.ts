@@ -5327,7 +5327,6 @@ export const es419 = {
       datasetLabel: "Conjunto de datos",
       datasetTooltip:
         "Los datos de entrenamiento que se usan para ajustar el modelo.",
-      createDataset: "Crear un dataset",
       hfTokenDescription:
         "Necesario para modelos y conjuntos de datos restringidos o privados.",
       uploadLocalLabel: "Subir un archivo local",

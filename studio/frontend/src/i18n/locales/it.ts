@@ -5018,7 +5018,6 @@ export const it = {
       datasetLabel: "Dataset",
       datasetTooltip:
         "I dati di addestramento usati per il fine-tuning del modello.",
-      createDataset: "Crea un dataset",
       hfTokenDescription:
         "Necessario per modelli e dataset privati o con accesso limitato.",
       uploadLocalLabel: "Carica un file locale",

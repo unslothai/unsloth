@@ -5023,7 +5023,6 @@ export const de = {
       checkpointTooltip:
         "Der Laya-Checkpoint, der feinabgestimmt wird. Multilingual passt zu den meisten Datensätzen.",
       datasetTooltip: "Die Trainingsdaten für die Feinabstimmung des Modells.",
-      createDataset: "Datensatz erstellen",
       hfTokenDescription:
         "Erforderlich für zugriffsbeschränkte oder private Modelle und Datensätze.",
       uploadLocalLabel: "Lokale Datei hochladen",

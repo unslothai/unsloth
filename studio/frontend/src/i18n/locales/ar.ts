@@ -4965,7 +4965,6 @@ export const ar = {
       checkpointTooltip:
         "نقطة تحقق Laya التي سيتم ضبطها. يناسب الإصدار متعدد اللغات معظم مجموعات البيانات.",
       datasetTooltip: "بيانات التدريب المستخدمة لضبط النموذج.",
-      createDataset: "إنشاء مجموعة بيانات",
       hfTokenDescription:
         "مطلوب للنماذج ومجموعات البيانات المقيّدة أو الخاصة.",
       uploadLocalLabel: "حمّل ملفًا محليًا",

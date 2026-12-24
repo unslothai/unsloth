@@ -4938,7 +4938,6 @@ export const ko = {
       checkpointTooltip:
         "파인튜닝할 Laya 체크포인트입니다. 대부분의 데이터셋에는 다국어가 적합합니다.",
       datasetTooltip: "모델을 파인튜닝하는 데 사용하는 학습 데이터입니다.",
-      createDataset: "데이터셋 만들기",
       hfTokenDescription:
         "액세스가 제한되거나 비공개인 모델 및 데이터 세트에 필요합니다.",
       uploadLocalLabel: "로컬 파일 업로드",

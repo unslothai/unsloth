@@ -5279,7 +5279,6 @@ export const cs = {
         "Kontrolní bod Laya, který chcete doladit. Vícejazyčný vyhovuje většině datových sad.",
       datasetLabel: "Datová sada",
       datasetTooltip: "Trénovací data použitá k doladění modelu.",
-      createDataset: "Vytvořit datovou sadu",
       hfTokenDescription:
         "Vyžadováno pro chráněné nebo soukromé modely a datové sady.",
       uploadLocalLabel: "Nahrát místní soubor",

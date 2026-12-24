@@ -5309,7 +5309,6 @@ export const nl = {
       datasetLabel: "Dataset",
       datasetTooltip:
         "De trainingsgegevens waarmee het model wordt gefinetuned.",
-      createDataset: "Dataset maken",
       hfTokenDescription:
         "Vereist voor afgeschermde of privémodellen en -datasets.",
       uploadLocalLabel: "Een lokaal bestand uploaden",

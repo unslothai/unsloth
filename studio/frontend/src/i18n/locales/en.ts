@@ -4986,7 +4986,6 @@ export const en = {
         "The Laya checkpoint to fine-tune. Multilingual suits most datasets.",
       datasetLabel: "Dataset",
       datasetTooltip: "The training data used to fine-tune the model.",
-      createDataset: "Create a dataset",
       hfTokenDescription: "Required for gated or private models and datasets.",
       uploadLocalLabel: "Upload a local file",
       sourceBrowse: "Browse",

@@ -4887,7 +4887,6 @@ export const zhCN = {
       checkpointLabel: "检查点",
       checkpointTooltip: "要微调的 Laya 检查点。多语言版本适合大多数数据集。",
       datasetTooltip: "用于微调模型的训练数据。",
-      createDataset: "创建数据集",
       hfTokenDescription: "访问受限或私有模型和数据集时需要。",
       uploadLocalLabel: "上传本地文件",
       sourceBrowse: "浏览",
