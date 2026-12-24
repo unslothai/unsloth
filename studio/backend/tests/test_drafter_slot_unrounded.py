@@ -23,7 +23,6 @@ pytestmark = pytest.mark.xdist_group("test_drafter_slot_unrounded")
 _CELLS = [
     (card, free)
     for card, frees in {
-        # Every third MiB where the plan flipped, and past the point where it goes to two slots for good.
         "rocm-linux|qwen4_35b_a3b_iq3xxs|v24": range(17868, 18010, 3),
         # Embedded MTP on a free NVIDIA card: a resident plan keeps its drafter.
         "cuda-linux|qwen4_35b_a3b_iq3xxs|v24": range(19860, 20100, 80),
@@ -77,6 +76,5 @@ def test_every_plan_keeps_its_drafter(plans):
 
 
 def test_long_plans_read_prompts_in_groups(plans):
-    # llama.cpp groups micro-batches only where they divide its batch of 2048: 1536 read prompts at 0.75 to 0.82x.
     long = [(ctx, ub) for ctx, _, _, ub in plans["rocm"] if ctx > 65536]
     assert long and all(2048 % ub == 0 for _, ub in long), long

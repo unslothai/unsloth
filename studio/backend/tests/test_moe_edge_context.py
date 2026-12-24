@@ -187,7 +187,6 @@ def test_a_plan_above_32k_stays_on_the_card(plans):
 
 
 def test_radeon_cards_keep_the_long_context_too(plans):
-    # Qwen3.6-35B-A3B on a RX 7900 XTX: 8,448 tokens with 22,276 MiB free, 248,832 with 22,200.
     off, one = plans
     key = ("rocm-linux", _Q36, 22276)
     assert (off[key].ctx < 16384, off[key].slots) == (True, 1)
@@ -200,6 +199,5 @@ def test_qwen4_on_a_radeon_is_not_capped_at_64k(plans):
         was, now = (p["rocm-linux", _IQ3, free] for p in plans)
         assert (was.ctx, was.slots, was.cache) == (65536, 2, "auto")
         assert now.ctx > 130000 and (now.slots, now.cache, now.drafter) == (2, "auto", True)
-    # With everything on the card nothing changes.
     key = ("rocm-linux", _IQ3, 18600)
     assert off[key].cache is None and one[key].argv == off[key].argv

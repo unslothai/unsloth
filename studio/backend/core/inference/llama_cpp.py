@@ -15655,8 +15655,7 @@ _LLAMA_COMMON_LIB_GLOBS = (
 )
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
 _GEMMA4_ARCHS = frozenset({"gemma4"})
-# Timed on an RTX 3090 (Gemma 4 on a T4, _MOE_EDGE_GEMMA_MAX_CTX) and a Radeon AI PRO R9700: writing 0.74 to 0.87x, 4K
-# prompts 0.68 to 0.82x there. Qwen4 joins on ROCm only: on the RTX 3090 a longer context read prompts at 0.84x.
+# Qwen4 joins on ROCm only: on an RTX 3090 a longer context read prompts at 0.84x.
 _MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS | _GEMMA4_ARCHS
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
@@ -46610,7 +46609,6 @@ class LlamaCppBackend:
                             getattr(self, "_architecture", None) in _MOE_EDGE_ARCHS
                             or _moe_edge_qwen4
                         )
-                        # On ROCm the cache band gives these models the cache; a spill without it starts today's plan.
                         and (
                             _moe_edge_gpu == "rocm"
                             or _moe_edge_gpu == "cuda"
@@ -46625,8 +46623,6 @@ class LlamaCppBackend:
                     if getattr(self, "_architecture", None) in _GEMMA4_ARCHS:
                         _moe_edge_max_ctx = _MOE_EDGE_GEMMA_MAX_CTX
                     elif _moe_edge_qwen4:
-                        # Its plan of 65,536 tokens has the experts in RAM already. On an R9700 148,480 tokens in as many
-                        # slots wrote 1.14x and read 4K to 32K prompts 1.01 to 1.07x as fast.
                         _moe_edge_max_ctx = _QWEN4_SPILL_CTX_CAP
 
                     def _qwen4_spill_reach(
@@ -51334,8 +51330,7 @@ class LlamaCppBackend:
                                 gpu_indices = gpu_indices,
                                 tensor_parallel = tensor_parallel,
                             )
-                            # 1536 does not divide the batch of 2048, so llama.cpp reads the prompt ungrouped. R9700, 148K
-                            # and 4 slots: 4K to 32K prompts 0.75 to 0.82x of the 64K plan at 1536, 1.01 to 1.07x at 1024.
+                            # 1536 does not divide llama.cpp's batch of 2048, so it reads prompts ungrouped.
                             _skip_rocm = (
                                 self._architecture == "qwen4exp"
                                 and effective_ctx > _QWEN4_SPILL_CTX_CAP
