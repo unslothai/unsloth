@@ -9972,13 +9972,22 @@ const AssistantActionBar: FC = () => {
   );
 };
 
-// A character reply shows the model in its name line instead.
-const FloatingResponseModelBadge: FC = () =>
-  useInCharacterReply() ? null : (
+// A character reply shows the model in its name line instead; the folded tools row owns it otherwise.
+const FloatingResponseModelBadge: FC = () => {
+  const fold = useChatPreferencesStore((s) => s.foldToolActivityIntoThinking);
+  const visibility = useChatPreferencesStore((s) => s.toolVisibility);
+  const hasReasoning = useAuiState(({ message }) =>
+    message.parts.some((part) => part.type === "reasoning"),
+  );
+  if (useInCharacterReply() || (fold && visibility !== "expanded" && hasReasoning)) {
+    return null;
+  }
+  return (
     <div className="pointer-events-none relative h-0 min-w-0">
       <MessageResponseModelBadge className="absolute -top-6 left-0 max-w-[min(22rem,100%)]" />
     </div>
   );
+};
 
 const UserMessageAudio: FC<{ align?: SentMessageAlign }> = ({ align = "end" }) => {
   const audioName = useAuiState(({ message }) =>

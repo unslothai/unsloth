@@ -390,13 +390,19 @@ test("output and approvals are never folded away", () => {
   assert.match(toolGroup, /if \(!underThinking\) \{\n\s*return group;\n\s*\}/);
 });
 
-test("the preference ships off and survives a reload", () => {
+test("the preference ships on and survives a reload", () => {
   const prefs = readSrc("features/chat/stores/chat-preferences-store.ts");
-  assert.match(prefs, /foldToolActivityIntoThinking: false,/);
+  assert.match(prefs, /foldToolActivityIntoThinking: true,/);
   assert.match(
     prefs,
-    /foldToolActivityIntoThinking:\n\s*saved\?\.foldToolActivityIntoThinking \?\? false,/,
+    /foldToolActivityIntoThinking:\n\s*saved\?\.foldToolActivityIntoThinking \?\? true,/,
   );
+});
+
+test("the folded tools row carries the model name and web sources", () => {
+  const reasoning = readSrc("components/assistant-ui/reasoning.tsx");
+  assert.match(reasoning, /MessageResponseModelBadge className="ml-auto/);
+  assert.match(reasoning, /foldLead && isOpen && foldedToolCount > 0 \? \(\s*<div className="mt-2">\s*<SourcesGroup \/>/);
 });
 
 test("the setting is in the Chat tab and findable", () => {

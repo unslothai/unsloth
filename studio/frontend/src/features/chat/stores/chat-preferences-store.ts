@@ -142,7 +142,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
         set({ thinkingVisibility }),
       toolVisibility: DEFAULT_TOOL_VISIBILITY,
       setToolVisibility: (toolVisibility) => set({ toolVisibility }),
-      foldToolActivityIntoThinking: false,
+      foldToolActivityIntoThinking: true,
       setFoldToolActivityIntoThinking: (foldToolActivityIntoThinking) =>
         set({ foldToolActivityIntoThinking }),
       followUpQuestions: false,
@@ -212,7 +212,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
             DEFAULT_TOOL_VISIBILITY,
           ),
           foldToolActivityIntoThinking:
-            saved?.foldToolActivityIntoThinking ?? false,
+            saved?.foldToolActivityIntoThinking ?? true,
           followUpQuestions: saved?.followUpQuestions === true,
           pastedTextMinChars: normalisePastedTextMinChars(
             saved?.pastedTextMinChars,
