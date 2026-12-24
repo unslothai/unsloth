@@ -36,6 +36,7 @@ ALL = (
     "GGML_CPU_Q4K_ROUTE4",
     "GGML_ALLOC_NEMO_PAIR",
     "LLAMA_NEMOCHONK_LM_MIX",
+    "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_Q35_ORDER",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
@@ -859,6 +860,44 @@ def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
     assert _run(binary, mtp, env = {view: "0"}, arch = "qwen35") == ([], {view: "0"})
     monkeypatch.setenv("UNSLOTH_MTP_DRAFT_HEAD_VIEW", "off")
     assert _run(binary, mtp, arch = "qwen35") == ([], {})
+
+
+def test_nemochonk_draft_head_on_the_windows_plan_for_32gb_with_mapped_experts(
+    tmp_path, monkeypatch
+):
+    mapped, head = "LLAMA_MOE_CACHE_INGRAPH_MAPPED", "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK"
+    rows, share = "LLAMA_MTP_DRAFT_HEAD_EXTRA", "LLAMA_SHARE_COMPUTE_BUFFERS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (mapped, head, rows)})
+    plan = [*MTP, *CACHE]
+
+    def run(
+        args = plan,
+        shared = "1",
+        free = (30991,),
+        binary = binary,
+        **kw,
+    ):
+        env = {share: shared, **kw.pop("env", {})}
+        return _run(binary, args, env = env, arch = "nemochonk", gpu_free_mib = free, **kw)
+
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert run() == ([mapped, head], {share: "1", mapped: "1", head: "1", rows: "512"})
+    assert run([*plan, "--load-mode", "none"])[0] == []  # 128 GB of RAM
+    assert run(shared = "0")[0] == run(CACHE)[0] == [mapped]
+    for free in ((24100,), (28672,), (33793,), (30991, 30991), None):
+        assert run(free = free)[0] == [mapped], free
+    assert run(n_gpus = 2)[0] == run(backend = "rocm")[0] == []
+    done, env = run(env = {rows: "0"})
+    assert head in done and env[rows] == "0"
+    assert run(env = {head: "0"})[1][head] == "0"
+    early = tmp_path / "early"
+    early.mkdir()
+    assert run(binary = _build(early, {"libllama.so.1.1.1": (mapped, head)}))[0] == [mapped]
+    monkeypatch.setenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD", "0")
+    assert run()[0] == [mapped]
+    monkeypatch.delenv("UNSLOTH_NEMOCHONK_MTP_DRAFT_HEAD")
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    assert run()[0] == [mapped]
 
 
 def test_q35_order_dense_qwen35_on_one_cuda_gpu(tmp_path, monkeypatch):
