@@ -312,7 +312,6 @@ jobs:
               tests/test_aut*[!o].py
               tests/test_fp8*[!o].py
               tests/test_ada*[!o].py
-              tests/test_gc_skip_auto_dist_c*.py
               --deselect tests/test_dataset_audio_playlists.py
               --deselect tests/test_datasets_audio_fallback.py
               --deselect tests/test_decision_gguf.py
@@ -342,6 +341,7 @@ jobs:
               tests/test_off*.py
               tests/test_pef*.py
               tests/test_lor*[!o].py
+              tests/test_gc_skip_auto_dist_c*.py
               tests/test_pyt*.py
     steps: &shard_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
