@@ -243,14 +243,11 @@ def _http_code(exc: BaseException) -> Optional[str]:
 
 
 def _error_type(exc: BaseException) -> Optional[str]:
-    """The Decision API's own error code."""
     detail = getattr(exc, "detail", None)
     return detail.get("error_type") if isinstance(detail, dict) else None
 
 
 class _Swap:
-    """What this call changed, for its result text."""
-
     def __init__(self) -> None:
         from core.inference.gpu_arbiter import DIFFUSION
 
@@ -381,11 +378,9 @@ async def _exclusive(
 
 
 async def _reload_chat(chat, snap) -> Optional[str]:
-    """None on success, else why the chat model is not back."""
     from fastapi import HTTPException
 
     from utils.multi_model_settings import saved_multi_model_mode
-
     try:
         # Not under this call's own mode: "off" would unload an idle image or video model too.
         with saved_multi_model_mode():
@@ -469,7 +464,6 @@ async def _unload_named(owner: str, load_token: str, subject: str) -> None:
 
 
 async def _unload_media(swap: "_Swap", subject: str) -> None:
-    """Unloads or cancels this call's load, and waits out a switch still setting it up."""
     await _unload_named(swap.owner, swap.load_token, subject)
     end = time.monotonic() + _RESTORE_WAIT_S
     while _switch_lock(swap.owner).locked() and time.monotonic() < end:
@@ -552,7 +546,6 @@ def _answers_this_chat(name: str) -> bool:
     if own is not None and active_generations.count(
         None, include_external = False
     ) == active_generations.count(None, {own}, include_external = False):
-        # The chat runs on an external provider.
         return False
     slot = next((s for s in list(model_slots.slots) if own in s.generations), None)
     return model_slots.in_slot(slot, lambda: _primary_serves(name))
@@ -605,7 +598,6 @@ async def _swap_and_render(
         subject = current_account().username
 
         async def on_seat(model: str, run) -> str:
-            # Load through unload takes turns: a second call on this model would be cut off by the unload.
             return await _locked(
                 deadline,
                 abort,
@@ -659,7 +651,6 @@ async def _swap_and_render(
     valid, mode = _unload_mode(arguments)
     if not valid:
         return ERR_UNLOAD_ARG
-    # Before the chat model is unloaded for a load that could make nothing.
     refusal = await asyncio.to_thread(_needs_media_input, swap.owner, pick)
     if refusal is not None:
         return refusal
@@ -926,7 +917,6 @@ _STT_TASK = "automatic-speech-recognition"
 
 
 async def _catalog_row(name: str):
-    """The downloaded model row Studio's picker shows for ``name``, or None."""
     from routes.inference import _cached_local_catalog
 
     wanted = name.strip().lower()
@@ -1003,7 +993,6 @@ async def _unload_llm(name: str, subject: str) -> None:
 
 
 def _switch_request(label: str):
-    """An in-process request that may load its model."""
     from core.scheduled_tasks.scheduler import _producer_request
     from routes.inference import allow_model_switch_for_request
 
@@ -1063,7 +1052,6 @@ def _unloaded_note(swap: "_Swap", name: str) -> str:
 
 
 def _with_note(text: str, note: str) -> str:
-    """The note goes above a file envelope, which has to stay last."""
     body, sep, files = text.partition("\n__FILES__")
     return f"{body}\n\n{note}" + sep + files
 
@@ -1184,7 +1172,6 @@ async def _speak_tts(
         return "Error: " + detail, False
     finally:
         end_in_process_request(request.scope, answered = wav is not None)
-    # The Audio page keeps it too, as for the speech route.
     await asyncio.to_thread(_persist_tts_clip, wav, rate, text, served, audio_type)
     root = os.path.realpath(workdir)
     os.makedirs(root, exist_ok = True)
@@ -1324,7 +1311,6 @@ def _music_request(name: str, prompt: str, arguments: dict):
     from routes.inference import _audio_model_label, _audio_music_body_problem
 
     model = next(m for m in downloaded_models("music") if m.id == name)
-    # "sfx" for a model that only makes sound effects.
     song = model.music.mode("song")
     lyrics = str(arguments.get("lyrics") or "")
     fields = {"workflow": "music", "model": name, "text": prompt, "mode": "song" if song else "sfx"}
