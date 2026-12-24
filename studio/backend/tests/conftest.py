@@ -521,8 +521,8 @@ def _forget_hub_gguf_listings():
 
 @pytest.fixture(autouse = True)
 def _forget_provider_connections():
-    # A connection pooled on a finished test's event loop fails a later request with "Event loop is closed".
-    # Setup, not teardown: a client built while a test's patches are active would keep them (proxy, fake httpx).
+    # Pooled connections from a finished test's event loop fail later requests ("Event loop is closed").
+    # Setup, not teardown: a client built while a test's patches are active would keep them.
     provider = sys.modules.get("core.inference.external_provider")
     if provider is None:
         return
