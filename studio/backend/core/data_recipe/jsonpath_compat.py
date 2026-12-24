@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""JSONPath (RFC 9535) in Python. Data Designer's ``jsonpath`` template filter imports jsonpath_rust_bindings, whose
-unsigned library Smart App Control can refuse on Windows, and then no recipe runs. A recipe must not depend on the
-system, so this also does what that library does where it differs from the RFC (marked "As the library")."""
+"""RFC 9535 JSONPath, for when Smart App Control refuses jsonpath_rust_bindings. "As the library" marks copied quirks."""
 
 from __future__ import annotations
 
@@ -35,7 +33,6 @@ _MULTI_LINE = re.compile(r"(?<!\\)\(\?[a-zA-Z]*m")
 _PATTERN_SECONDS = 5
 
 
-# What one step finds: () is a path that is not there, a list may hold any number of values, also none.
 def _children(node):
     if isinstance(node, dict):
         node = list(node.values())
@@ -80,7 +77,7 @@ def _same(a, b):
 
 def _equal(a, b):
     if _number(a) and _number(b):
-        return abs(a - b) < sys.float_info.epsilon  # As the library.
+        return abs(a - b) < sys.float_info.epsilon
     return _same(a, b)
 
 
@@ -102,12 +99,12 @@ _COMPARE = {
 def _pattern(text, whole):
     import regex
 
-    if whole:  # As the library: with "a|b" only the outer ends are held.
+    if whole:
         text = ("" if text.startswith("^") else "^") + text + ("" if text.endswith("$") else "$")
     text = text.replace(
         "\b", r"\b"
     )  # As the library: a word boundary, where JSON reads a backspace.
-    # Python's $ also matches before a line break at the end. The library's does so only with (?m).
+    # Python's $ also matches before a final newline, the library's only with (?m).
     if not _MULTI_LINE.search(text):
         text = _END_SIGN.sub(lambda part: r"\Z" if part[0] == "$" else part[0], text)
     try:
@@ -126,7 +123,7 @@ def _finds(whole):
             return (
                 compiled is not None and compiled.search(text, timeout = _PATTERN_SECONDS) is not None
             )
-        except TimeoutError:  # the library's patterns cannot take that long
+        except TimeoutError:
             raise ValueError(f"the pattern {pattern!r} takes too long") from None
 
     return function
@@ -138,14 +135,12 @@ def _one(nodes):
 
 def _length(nodes):
     if nodes != () and len(nodes) != 1:
-        return len(nodes)  # As the library: the RFC allows one value only.
+        return len(nodes)
     value = _one(nodes)
     return len(value) if isinstance(value, (str, list, dict)) else _NOTHING
 
 
 def _with_two(ask, first = object):
-    """The library's own functions. Both arguments must give one value, the second one a list."""
-
     def function(left, right):
         both = [*left, *right]
         return (
@@ -158,7 +153,6 @@ def _with_two(ask, first = object):
     return function
 
 
-# name -> (what it gives, how many arguments, the function of the nodes of each)
 _FUNCTIONS = {
     "length": ("value", 1, _length),
     "count": ("value", 1, lambda nodes: _NOTHING if nodes == () else len(nodes)),
@@ -174,8 +168,6 @@ _FUNCTIONS = {
 
 
 class _Parser:
-    """Every part becomes a function (document, current node) -> result."""
-
     def __init__(self, text):
         self.text, self.at = text, 0
 
@@ -212,7 +204,6 @@ class _Parser:
         return lambda document: steps(document, document)
 
     def segments(self):
-        """(steps, whether it can only ever give one node)"""
         steps, single = [], True
         while True:
             start = self.at
@@ -239,7 +230,6 @@ class _Parser:
                         return ()
                     nodes = [below for each in nodes for below in _with_descendants(each)]
                     several = True
-                # As the library: all that the first selector finds, then the second.
                 found = [pick(document, each) for pick in selectors for each in nodes]
                 if not several:
                     found = [each for each in found if each != ()]
@@ -365,7 +355,7 @@ class _Parser:
             self.at = start
             if kind == "literal":
                 self.fail("a comparison")
-            # As the library: an empty text, list or object does not count as there, a number function never does.
+            # As the library: an empty text, list or object is not there; length and count never are.
             inner = {
                 "logical": left,
                 "nodes": lambda *at: _there(left(*at)),
@@ -381,7 +371,6 @@ class _Parser:
         return lambda *at: _one(run(*at))
 
     def operand(self):
-        """(what it gives, whether that is at most one node, how to get it)"""
         if self.take("@"):
             run, single = self.segments()
             return "nodes", single, run
@@ -438,7 +427,6 @@ def _parse(query):
 
 
 def _as_json(value):
-    """What the library turns the data into: names in order, tuples and sets as lists, NaN as None."""
     if isinstance(value, dict):
         return {key: _as_json(value[key]) for key in sorted(value, key = str)}
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -455,7 +443,6 @@ class Finder:
 
 
 def use_python_jsonpath_on_windows() -> None:
-    """Also over an installed library: loading it is what Windows refuses, with a notification."""
     if sys.platform == "win32" and _LIBRARY not in sys.modules:
         module = types.ModuleType(_LIBRARY)
         module.__spec__ = importlib.machinery.ModuleSpec(_LIBRARY, None)
