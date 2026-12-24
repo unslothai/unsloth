@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "../../../i18n/en/surfaces.ts";
+import type { TranslationKey } from "@/i18n";
 import { formatExtraArgs } from "../model-config/llama-extra-args";
 import {
   type PerModelConfig,
@@ -11,12 +13,15 @@ import {
   CTX_CHECKPOINTS_MIN,
   KV_CACHE_DTYPES,
   LOAD_MODES,
+  MLX_KV_QUANTS,
   N_BATCH_MAX,
   N_BATCH_MIN,
   N_PARALLEL_MAX,
   N_PARALLEL_MIN,
   SPECULATIVE_TYPES,
+  savedContextPin,
 } from "../model-config/per-model-config";
+import { MLX_ONLY_SPEC_TYPES } from "@/lib/speculative-modes";
 import { validSharedExtraArgs } from "./extra-args";
 
 type Validator = (value: unknown) => boolean;
@@ -35,6 +40,16 @@ const choice = (value: unknown, values: readonly unknown[]): boolean =>
 const boolean: Validator = (value) => typeof value === "boolean";
 
 const gpuId: Validator = (value) => integer(value, 0, 255);
+const mlxOffload = nullable(
+  (value) =>
+    value === "off" ||
+    (typeof value === "number" &&
+      Number.isFinite(value) &&
+      value > 0 &&
+      value <= 1),
+);
+// Mirrors LoadRequest.engram_precision.
+const ENGRAM_PRECISION = /^[A-Za-z0-9_]{1,32}$/;
 const cacheType = nullable(
   (value) => value === "f16" || choice(value, KV_CACHE_DTYPES),
 );
@@ -45,17 +60,30 @@ export type SharedConfigKey = Exclude<
   | "chatTemplateOverride"
   | "tensorSplit"
   | "maxSeqLength"
-  | "mlxKvQuant"
   | "mlxInt8Prefill"
+  | "mlxAnePrefill"
+  | "mlxFastVerify"
+  | "mlxPreserveDtype"
+  | "npuPowerMode"
+  | "npuPrefillChunkLen"
+  | "npuImgPreResize"
   | "engine"
   | "enginePrecision"
   | "engineParallelism"
+  | "engineKvCacheDtype"
+  | "engineSeed"
+  | "engineGpuMemoryUtilization"
+  | "engineMtp"
+  | "engineParallelRequests"
+  | "loadIn4bit"
+  // A named drafter can be a local directory.
+  | "specDraftModel"
 >;
 type Field = { label: string; valid: Validator; error?: string };
 
 export const SHARED_CONFIG_FIELDS: Record<SharedConfigKey, Field> = {
   customContextLength: {
-    label: "Context length",
+    label: "Context",
     valid: nullable((value) =>
       integer(value, CONTEXT_LENGTH_MIN, 2_147_483_647),
     ),
@@ -63,7 +91,9 @@ export const SHARED_CONFIG_FIELDS: Record<SharedConfigKey, Field> = {
   kvCacheDtype: { label: "KV cache type", valid: cacheType },
   speculativeType: {
     label: "Speculative decoding",
-    valid: nullable((value) => choice(value, SPECULATIVE_TYPES)),
+    valid: nullable((value) =>
+      choice(value, [...SPECULATIVE_TYPES, ...MLX_ONLY_SPEC_TYPES]),
+    ),
   },
   specDraftNMax: {
     label: "Draft tokens",
@@ -108,6 +138,16 @@ export const SHARED_CONFIG_FIELDS: Record<SharedConfigKey, Field> = {
   },
   tensorParallel: { label: "Tensor parallel", valid: boolean },
   disableVision: { label: "Disable vision", valid: boolean },
+  engramPrecision: {
+    label: "Engram table",
+    // A link spells null as "null", which must not read as a precision of that name.
+    valid: nullable(
+      (value) =>
+        typeof value === "string" &&
+        value !== "null" &&
+        ENGRAM_PRECISION.test(value),
+    ),
+  },
   llamaExtraArgs: {
     label: "Extra arguments",
     valid: nullable(validSharedExtraArgs),
@@ -139,13 +179,67 @@ export const SHARED_CONFIG_FIELDS: Record<SharedConfigKey, Field> = {
   },
   selectedGpuIndexKind: {
     label: "GPU device index type",
-    valid: nullable((value) => value === "physical" || value === "vulkan"),
+    valid: nullable(
+      (value) =>
+        value === "physical" || value === "vulkan" || value === "cuda_device",
+    ),
   },
+  mlxKvQuant: {
+    label: "KV cache quantization",
+    valid: nullable((value) => choice(value, MLX_KV_QUANTS)),
+  },
+  mlxPleOffload: { label: "PLE on disk", valid: mlxOffload },
+  mlxExpertOffload: { label: "Experts on disk", valid: mlxOffload },
 };
 
 export const SHARED_CONFIG_KEYS = Object.keys(
   SHARED_CONFIG_FIELDS,
 ) as SharedConfigKey[];
+
+export type SharedRunFormat = "gguf" | "mlx";
+
+const MLX_ONLY_KEYS: readonly SharedConfigKey[] = [
+  "mlxKvQuant",
+  "mlxPleOffload",
+  "mlxExpertOffload",
+];
+const FORMAT_KEYS: Record<SharedRunFormat, readonly SharedConfigKey[]> = {
+  gguf: SHARED_CONFIG_KEYS.filter((key) => !MLX_ONLY_KEYS.includes(key)),
+  mlx: [
+    "customContextLength",
+    "speculativeType",
+    "specDraftNMax",
+    "nParallel",
+    "reasoningBudget",
+    "reasoningBudgetMessage",
+    "nBatch",
+    "nUbatch",
+    "cacheRam",
+    "disableVision",
+    ...MLX_ONLY_KEYS,
+  ],
+};
+
+export function sharedConfigKeys(
+  format: SharedRunFormat,
+): readonly SharedConfigKey[] {
+  return FORMAT_KEYS[format];
+}
+
+export function validSharedField(
+  format: SharedRunFormat,
+  key: SharedConfigKey,
+  value: unknown,
+): boolean {
+  return (
+    SHARED_CONFIG_FIELDS[key].valid(value) &&
+    !(
+      format === "gguf" &&
+      key === "speculativeType" &&
+      choice(value, MLX_ONLY_SPEC_TYPES)
+    )
+  );
+}
 
 export function isSharedConfigKey(key: string): key is SharedConfigKey {
   return Object.hasOwn(SHARED_CONFIG_FIELDS, key);
@@ -154,21 +248,36 @@ export function isSharedConfigKey(key: string): key is SharedConfigKey {
 export function formatSharedConfigValue(
   key: SharedConfigKey,
   config: Partial<PerModelConfig>,
+  t: (key: TranslationKey) => string,
 ): string {
   if (key === "llamaExtraArgs") {
-    return formatExtraArgs(config.llamaExtraArgs) || "No extra arguments";
+    return (
+      formatExtraArgs(config.llamaExtraArgs) ||
+      t("modelConfigPage.sharedConfig.noExtraArgs")
+    );
   }
   const value = config[key];
   return value == null
-    ? "Default"
+    ? t("modelConfigPage.sharedConfig.defaultValue")
     : typeof value === "string" && value !== ""
       ? value
       : JSON.stringify(value);
 }
 
+export function sharedRunConfigBaseline(
+  config: PerModelConfig,
+  patch: Partial<PerModelConfig>,
+  format?: "mlx",
+): PerModelConfig {
+  return format === "mlx" && Object.hasOwn(patch, "customContextLength")
+    ? { ...config, customContextLength: savedContextPin(config) }
+    : config;
+}
+
 export function mergeSharedRunConfig(
   defaults: PerModelConfig,
   patch: Partial<PerModelConfig>,
+  format?: "mlx",
 ): PerModelConfig {
   const provided = Object.fromEntries(
     SHARED_CONFIG_KEYS.filter((key) => Object.hasOwn(patch, key))
@@ -190,6 +299,10 @@ export function mergeSharedRunConfig(
     provided.gpuLayers === -1
   ) {
     provided.tensorSplit = null;
+  }
+  // MLX pins live only in customContextLength; older records used maxSeqLength.
+  if (format === "mlx" && Object.hasOwn(provided, "customContextLength")) {
+    provided.maxSeqLength = null;
   }
   return { ...defaults, ...provided };
 }

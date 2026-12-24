@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat, useTimeZone, withTimeFormat } from "@/lib/time-format";
+import { ChevronDownStandardIcon, ChevronRightStandardIcon, ChevronUpStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -19,29 +21,31 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { isTauri } from "@/lib/api-base";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
+import { createHaystackCache, haystackHasTerms, searchTerms } from "@/lib/search-match";
 import { cn } from "@/lib/utils";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  ArrowDown01Icon,
-  ArrowRight01Icon,
-  ArrowUp01Icon,
   Cancel01Icon,
-  Delete02Icon,
+  Edit03Icon,
   FilterMailIcon,
-  Folder01Icon,
   InternetIcon,
   LinkSquare02Icon,
   MoreHorizontalIcon,
-  PencilEdit02Icon,
   Search01Icon,
 } from "@hugeicons/core-free-icons";
+import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { DateRange } from "react-day-picker";
 import { hostOf } from "./address";
 import { BookmarkEditPopover, bookmarkTitle, removeBookmarkWithUndo } from "./bookmarks";
 import { type Bookmark, useBrowserBookmarksStore } from "./bookmarks-store";
 import { ClearBrowsingDataDialog } from "./clear-data-dialog";
+import { threadOfChatKey } from "./editor-preview-tab";
+import { EditorPreviewPanel } from "@/features/chat/editor-preview/editor-preview-panel";
 import { type DownloadItem, type HistoryItem, useBrowserHistoryStore } from "./history-store";
+import { formatSize, revealLabelKey } from "./download-format";
+import { openTarget } from "./download-open";
 import { LinkContextMenu, MenuRow } from "./link-context-menu";
 import { nativeDownloadsExist, revealNativeDownload } from "./native-downloads";
 import { SiteFavicon } from "./site-favicon";
@@ -58,22 +62,6 @@ function addDays(day: number, days: number): number {
   const date = new Date(day);
   date.setDate(date.getDate() + days);
   return date.getTime();
-}
-
-function formatSize(bytes: number, locale: string): string {
-  const units = ["byte", "kilobyte", "megabyte", "gigabyte"] as const;
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1000 && unit < units.length - 1) {
-    value /= 1000;
-    unit++;
-  }
-  return new Intl.NumberFormat(locale, {
-    style: "unit",
-    unit: units[unit],
-    unitDisplay: "short",
-    maximumFractionDigits: value < 10 && unit > 0 ? 1 : 0,
-  }).format(value);
 }
 
 function PageShell({
@@ -138,13 +126,10 @@ function Row({
   title: string;
   detail: string;
   time: string;
-  /** The page it came from, for the right-click menu; null for a file from chat. */
   url: string | null;
   onOpen?: () => void;
   onRemove: () => void;
-  /** Rows of the right-click menu ahead of Remove, and what to do with focus as it closes. */
   menu?: { rows: ReactNode; onCloseAutoFocus?: (event: Event) => void };
-  /** Something placed over the row, such as the anchor of a popover it opens. */
   anchor?: ReactNode;
 }) {
   const t = useT();
@@ -155,18 +140,18 @@ function Row({
       extra={
         <>
           {menu?.rows}
-          <MenuRow icon={Delete02Icon} onSelect={onRemove}>
+          <MenuRow icon={TrashIcon} onSelect={onRemove}>
             {t("browser.pages.remove")}
           </MenuRow>
         </>
       }
     >
-      <li className="group/row relative flex items-center gap-1 rounded-xl pr-1 hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]">
+      <li className="group/row relative flex items-center gap-1 rounded-md pr-1 hover:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)] data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_calc(4%*var(--contrast-wash-gain,1)),transparent)]">
         <button
           type="button"
           onClick={onOpen}
           disabled={!onOpen}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default"
         >
           {icon}
           <span className="min-w-0 flex-1">
@@ -179,7 +164,7 @@ function Row({
           type="button"
           aria-label={t("browser.pages.remove")}
           onClick={onRemove}
-          className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100"
+          className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground opacity-0 hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100"
         >
           <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
         </button>
@@ -234,7 +219,6 @@ const RANGE_LABELS = {
   month: { menu: "browser.pages.lastMonth", heading: "browser.pages.lastMonth" },
 } as const;
 
-/** The visit times a range keeps: from `since` up to but not including `until`. */
 function rangeBounds(range: HistoryRange, dates: DateRange | undefined): { since: number; until: number } {
   const today = startOfDay(Date.now());
   if (range === "today") return { since: today, until: Infinity };
@@ -270,7 +254,7 @@ function HistoryRow({
       tabId={tabId}
       extra={
         <MenuRow
-          icon={Delete02Icon}
+          icon={TrashIcon}
           onSelect={() => useBrowserHistoryStore.getState().removeVisit(item.id)}
         >
           {t("browser.pages.removeFromHistory")}
@@ -311,7 +295,7 @@ function HistoryRow({
               type="button"
               aria-label={t("browser.pages.pageActions", { title })}
               className={cn(
-                "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 HOVER_WASH,
                 OPEN_WASH,
                 "data-[state=open]:text-foreground",
@@ -326,7 +310,7 @@ function HistoryRow({
               {t("browser.pages.openPage")}
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => useBrowserHistoryStore.getState().removeVisit(item.id)}>
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} />
+              <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} />
               {t("browser.pages.removeFromHistory")}
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -341,7 +325,7 @@ function DayCard({ label, children }: { label: string; children: ReactNode }) {
   const t = useT();
   const [open, setOpen] = useState(true);
   return (
-    <section className={cn("overflow-hidden rounded-xl border border-border", CARD_WASH)}>
+    <section className={cn("overflow-hidden rounded-2xl border border-border", CARD_WASH)}>
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
@@ -351,7 +335,7 @@ function DayCard({ label, children }: { label: string; children: ReactNode }) {
       >
         <h2 className="text-ui-14 font-medium text-foreground">{label}</h2>
         <HugeiconsIcon
-          icon={open ? ArrowUp01Icon : ArrowDown01Icon}
+          icon={open ? ChevronUpStandardIcon : ChevronDownStandardIcon}
           strokeWidth={2}
           className="size-4 text-muted-foreground"
         />
@@ -366,17 +350,17 @@ function PageCrumbs({ current }: { current: string }) {
   const t = useT();
   const openSettings = (tab?: "browser") => useSettingsDialogStore.getState().openDialog(tab);
   const crumb =
-    "cursor-pointer rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+    "cursor-pointer rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
   return (
     <nav className="flex items-center gap-2 px-6 pt-4 text-ui-14" aria-label={current}>
       <button type="button" className={crumb} onClick={() => openSettings()}>
         {t("settings.dialog.title")}
       </button>
-      <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3.5 text-muted-foreground" />
+      <HugeiconsIcon icon={ChevronRightStandardIcon} strokeWidth={2} className="size-3.5 text-muted-foreground" />
       <button type="button" className={crumb} onClick={() => openSettings("browser")}>
         {t("browser.settingsTitle")}
       </button>
-      <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3.5 text-muted-foreground" />
+      <HugeiconsIcon icon={ChevronRightStandardIcon} strokeWidth={2} className="size-3.5 text-muted-foreground" />
       <span className="text-foreground" aria-current="page">
         {current}
       </span>
@@ -449,7 +433,7 @@ function SearchWithFilter({
                   range !== "all" && "text-foreground",
                 )}
               >
-                <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5" />
+                <HugeiconsIcon icon={FilterMailIcon} strokeWidth={1.75} className="size-5 -translate-y-[0.5px]" />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent
@@ -487,7 +471,7 @@ function SearchWithFilter({
           </DropdownMenu>
         </label>
       </PopoverAnchor>
-      <PopoverContent align="end" sideOffset={6} className="browser-menu w-auto rounded-2xl p-0">
+      <PopoverContent align="end" sideOffset={6} className="browser-menu w-auto rounded-xl p-0">
         <Calendar
           mode="range"
           selected={dates}
@@ -533,6 +517,7 @@ function useDays<Item>(
 }
 
 const visitTime = (item: HistoryItem) => item.visitedAt;
+const titleUrlHaystack = createHaystackCache((item: { title: string; url: string }) => [item.title, item.url]);
 
 function HistoryPage({ tabId }: { tabId: string }) {
   const t = useT();
@@ -543,15 +528,22 @@ function HistoryPage({ tabId }: { tabId: string }) {
   const { range, heading } = filter;
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [clearOpen, setClearOpen] = useState(false);
-  const needle = query.trim().toLowerCase();
+  const deferredQuery = useDeferredValue(query);
+  const listTerms = useMemo(() => searchTerms(deferredQuery), [deferredQuery]);
+  const needle = deferredQuery.trim() !== "";
   const [limit, setLimit] = useState(HISTORY_PAGE_ROWS);
   const matches = useCallback(
-    (item: HistoryItem) =>
-      !needle || item.title.toLowerCase().includes(needle) || item.url.toLowerCase().includes(needle),
-    [needle],
+    (item: HistoryItem) => listTerms.length === 0 || haystackHasTerms(titleUrlHaystack(item), listTerms),
+    [listTerms],
   );
   const { groups, more } = useDays(history, visitTime, matches, filter.bounds, limit);
-  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, { timeStyle: "short" }), [locale]);
+  const clock = useTimeFormat();
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock and zone are the triggers.
+  const timeFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
+    [locale, clock, zone],
+  );
   const selected = useMemo(() => {
     const ids = new Set(history.map((item) => item.id));
     return new Set([...selection].filter((id) => ids.has(id)));
@@ -654,14 +646,6 @@ function HistoryPage({ tabId }: { tabId: string }) {
   );
 }
 
-/** Each platform's own name for showing a file in its folder. */
-function revealLabelKey() {
-  const platform = typeof navigator === "undefined" ? "" : navigator.userAgent;
-  if (/Mac/i.test(platform)) return "browser.pages.showInFinder" as const;
-  if (/Windows/i.test(platform)) return "browser.pages.showInExplorer" as const;
-  return "browser.pages.showInFolder" as const;
-}
-
 /** Desktop downloads missing from disk, by native id; rechecked on window focus. */
 function useMissingDownloads(downloads: DownloadItem[]) {
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
@@ -686,7 +670,7 @@ function useMissingDownloads(downloads: DownloadItem[]) {
 }
 
 const ROW_ACTION = cn(
-  "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+  "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   HOVER_WASH,
 );
 
@@ -694,12 +678,12 @@ function DownloadRow({
   item,
   time,
   deleted,
-  onRevealFailed,
+  onActionFailed,
 }: {
   item: DownloadItem;
   time: string;
   deleted: boolean;
-  onRevealFailed: () => void;
+  onActionFailed: () => void;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -712,11 +696,14 @@ function DownloadRow({
     ? () =>
         void revealNativeDownload(nativeId).catch(() => {
           toast.error(t("browser.pages.revealFailed", { name: item.name }));
-          onRevealFailed();
+          onActionFailed();
         })
     : undefined;
-  // Files aren't kept; the row reopens the source page.
-  const open = item.url ? () => useBrowserStore.getState().openUrl(item.url ?? "", { newTab: true }) : undefined;
+  // As the Downloads button opens it: the saved file on the desktop, else this session's copy or the source page.
+  const open = openTarget({ ...item, nativeId, keptId: item.id }, (name) => {
+    toast.error(t("browser.downloads.openFailed", { name }));
+    onActionFailed();
+  });
   return (
     <LinkContextMenu
       url={item.url}
@@ -727,7 +714,7 @@ function DownloadRow({
               {revealLabel}
             </MenuRow>
           ) : null}
-          <MenuRow icon={Delete02Icon} onSelect={remove}>
+          <MenuRow icon={TrashIcon} onSelect={remove}>
             {t("browser.pages.removeFromHistory")}
           </MenuRow>
         </>
@@ -749,7 +736,7 @@ function DownloadRow({
         >
           <span
             className={cn(
-              "flex size-10 shrink-0 items-center justify-center rounded-lg",
+              "flex size-10 shrink-0 items-center justify-center rounded-md",
               "bg-[color-mix(in_oklab,var(--foreground)_calc(6%*var(--contrast-wash-gain,1)),transparent)]",
             )}
           >
@@ -800,10 +787,9 @@ function DownloadRow({
   );
 }
 
-const nameMatches = (needle: string) => (item: DownloadItem) =>
-  !needle ||
-  item.name.toLowerCase().includes(needle) ||
-  (item.url?.toLowerCase().includes(needle) ?? false);
+const downloadHaystack = createHaystackCache((item: DownloadItem) => [item.name, item.url]);
+const nameMatches = (terms: readonly string[]) => (item: DownloadItem) =>
+  terms.length === 0 || haystackHasTerms(downloadHaystack(item), terms);
 
 function DownloadsPage() {
   const t = useT();
@@ -811,10 +797,17 @@ function DownloadsPage() {
   const downloads = useBrowserHistoryStore((state) => state.downloads);
   const [query, setQuery] = useState("");
   const filter = useRangeFilter();
-  const needle = query.trim().toLowerCase();
-  const matches = useMemo(() => nameMatches(needle), [needle]);
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const needle = terms.length > 0;
+  const matches = useMemo(() => nameMatches(terms), [terms]);
   const { groups } = useDays(downloads, downloadTime, matches, filter.bounds);
-  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale, { timeStyle: "short" }), [locale]);
+  const clock = useTimeFormat();
+  const zone = useTimeZone();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: clock and zone are the triggers.
+  const timeFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, withTimeFormat({ timeStyle: "short" }, locale)),
+    [locale, clock, zone],
+  );
   const { missing, recheck } = useMissingDownloads(downloads);
   return (
     <div className="size-full overflow-auto bg-background">
@@ -855,7 +848,7 @@ function DownloadsPage() {
                     item={item}
                     time={timeFormat.format(item.downloadedAt)}
                     deleted={item.nativeId !== undefined && missing.has(item.nativeId)}
-                    onRevealFailed={recheck}
+                    onActionFailed={recheck}
                   />
                 ))}
               </DayCard>
@@ -891,7 +884,7 @@ function BookmarkRow({ bookmark, tabId, time }: { bookmark: Bookmark; tabId: str
         menu={{
           rows: (
             <MenuRow
-              icon={PencilEdit02Icon}
+              icon={Edit03Icon}
               onSelect={() => {
                 editChosen.current = true;
                 setEditing(true);
@@ -918,13 +911,11 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   const locale = useLocale();
   const bookmarks = useBrowserBookmarksStore((state) => state.bookmarks);
   const [query, setQuery] = useState("");
-  const needle = query.trim().toLowerCase();
+  const terms = useMemo(() => searchTerms(query), [query]);
+  const needle = terms.length > 0;
   const groups = useMemo(() => {
     const matches = needle
-      ? bookmarks.filter(
-          (bookmark) =>
-            bookmark.title.toLowerCase().includes(needle) || bookmark.url.toLowerCase().includes(needle),
-        )
+      ? bookmarks.filter((bookmark) => haystackHasTerms(titleUrlHaystack(bookmark), terms))
       : bookmarks;
     return (["toolbar", "other"] as const)
       .map((folder) => ({
@@ -932,7 +923,7 @@ function BookmarksPage({ tabId }: { tabId: string }) {
         items: matches.filter((bookmark) => bookmark.folder === folder),
       }))
       .filter((group) => group.items.length > 0);
-  }, [bookmarks, needle, t]);
+  }, [bookmarks, needle, terms, t]);
   const dateFormat = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: "medium" }), [locale]);
   return (
     <PageShell title={t("browser.pages.bookmarks")} query={query} onQueryChange={setQuery} empty={bookmarks.length === 0}>
@@ -952,8 +943,14 @@ function BookmarksPage({ tabId }: { tabId: string }) {
   );
 }
 
+function EditorPage({ tabId }: { tabId: string }) {
+  const chat = useBrowserStore((state) => state.tabs.find((tab) => tab.id === tabId)?.chat ?? "");
+  return <EditorPreviewPanel threadId={threadOfChatKey(chat)} />;
+}
+
 export function InternalPageView({ page, tabId }: { page: InternalPage; tabId: string }) {
   if (page === "history") return <HistoryPage tabId={tabId} />;
   if (page === "bookmarks") return <BookmarksPage tabId={tabId} />;
+  if (page === "editor") return <EditorPage tabId={tabId} />;
   return <DownloadsPage />;
 }

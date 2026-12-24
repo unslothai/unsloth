@@ -8,6 +8,8 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+from .stop_pacing import StopRequested
+
 DECODE_ATTRS = ("vae", "audio_vae")
 
 
@@ -17,13 +19,8 @@ def decode_phase(
     on_decode: Any,
     attrs: "tuple[str, ...]" = DECODE_ATTRS,
 ):
-    """Call ``on_decode`` (at most once, must not raise) when a decoder is first entered.
-
-    The decode runs inside ``pipe()`` after the last step callback, so nothing outside can see it.
-    This is a HOST position: denoise kernels may still be queued, so a caller moving the step count
-    must treat it as a boundary mark (``_CompletedStepTicker.mark_boundary``). Wrappers are removed
-    on every exit, restoring any compiled decode the speed layer put in the instance ``__dict__``.
-    """
+    """Calls on_decode once at decoder entry; an exception it raises skips the decode; host position may trail
+    queued kernels"""
     fired = {"done": False}
     restore: list = []
 
@@ -34,6 +31,9 @@ def decode_phase(
                 on_decode()
             return original(*args, **kwargs)
 
+        _decode.__wrapped__ = (
+            original  # the decode stack stays walkable (diffusion_vae_oom checks its scope)
+        )
         return _decode
 
     for name in attrs:
@@ -62,9 +62,13 @@ def decode_phase(
 
 
 @contextlib.contextmanager
-def denoise_phase(pipe: Any, on_denoise: Any):
-    """Call ``on_denoise`` once when the loop is entered: every diffusers pipeline opens
-    ``self.progress_bar`` right after the prompt encode and latent setup. A HOST position."""
+def denoise_phase(
+    pipe: Any,
+    on_denoise: Any = None,
+    *,
+    before_loop: Any = None,
+):
+    """Call on_denoise once at loop entry, where diffusers opens progress_bar. before_loop may raise a Stop."""
     original = getattr(pipe, "progress_bar", None)
     if not callable(original):
         yield
@@ -73,10 +77,14 @@ def denoise_phase(pipe: Any, on_denoise: Any):
     had_own = "progress_bar" in getattr(pipe, "__dict__", {})
 
     def _progress_bar(*args: Any, **kwargs: Any) -> Any:
-        if not fired["done"]:
+        if before_loop is not None:
+            before_loop()
+        if on_denoise is not None and not fired["done"]:
             fired["done"] = True
             try:
                 on_denoise()
+            except StopRequested:
+                raise
             except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                 pass
         return original(*args, **kwargs)

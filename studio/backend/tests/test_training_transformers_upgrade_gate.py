@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The upgrade preflight the Train tab runs before it starts a worker.
-
-A training start on a model whose ``model_type`` no installed transformers ships used
-to be accepted and then killed at model load ("... is not supported yet in
-transformers==5.3.0"). Chat asks first, through /validate; training could not reuse that
-route (it resolves a ModelConfig, picks a GPU placement and runs the chat coexistence
-guard), so it asks here instead.
-"""
+"""The Train tab's upgrade preflight must catch a model_type the installed transformers lacks."""
 
 import asyncio
 import sys
@@ -40,13 +33,10 @@ def _stub(
     upgrade = None,
     latest_tier = False,
     trust_remote_code = False,
+    tokenizer_only_remote_code = False,
     inspected = None,
 ):
-    """Answer the three preflights the route composes, and nothing else.
-
-    ``inspected`` collects every target the preflights were pointed at, so a test can
-    assert WHICH copy of the model was read.
-    """
+    """Answers only the three preflights; inspected records each target, to check which copy was read."""
     inf_mod = _route()
     import utils.transformers_latest as latest_mod
     import utils.transformers_version as tv
@@ -73,6 +63,11 @@ def _stub(
     )
     monkeypatch.setattr(latest_mod, "check_upgrade_for_model", _check_upgrade)
     monkeypatch.setattr(tv, "latest_tier_active_for", _latest_tier)
+    monkeypatch.setattr(tv, "_remote_lora_base", lambda *a, **kw: None)
+    config = {"model_type": "muse_glimmer", "num_experts": 64}
+    if trust_remote_code and not tokenizer_only_remote_code:
+        config["auto_map"] = {"AutoConfig": "configuration_muse.MuseConfig"}
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
     monkeypatch.setattr(
         "utils.models.model_config.get_base_model_from_lora_identifier", lambda *a, **k: None
     )
@@ -126,8 +121,7 @@ def test_dev_only_upgrade_does_not_claim_16bit(monkeypatch):
 
 
 def test_already_routed_model_reports_16bit_without_an_upgrade(monkeypatch):
-    # The second run on a provisioned sidecar: nothing to install, still no 4-bit. The
-    # Configure preview reads "QLoRA - 4-bit" without this, understating the run's VRAM.
+    # Provisioned sidecar: still no 4-bit, or the preview understates VRAM.
     inf_mod = _stub(monkeypatch, upgrade = None, latest_tier = True)
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is False
@@ -145,17 +139,87 @@ def test_supported_model_needs_nothing(monkeypatch):
 
 
 def test_custom_code_fallback_is_reported(monkeypatch):
-    # Feeds the dialog's "continue with custom code" way out, exactly as /validate does.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
-    assert _call(inf_mod).requires_trust_remote_code is True
+    response = _call(inf_mod)
+    assert response.requires_trust_remote_code is True
+    assert response.custom_code_fallback is True
+
+
+def test_tokenizer_only_custom_code_is_no_fallback(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    response = _call(inf_mod)
+    assert response.requires_transformers_upgrade is True
+    assert response.custom_code_fallback is False
+    assert response.forces_16bit is True
+    assert response.requires_trust_remote_code is True
+
+
+def test_custom_config_on_a_sub_config_keeps_the_fallback(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    config = {
+        "model_type": "muse_glimmer",
+        "text_config": {"auto_map": {"AutoConfig": "configuration_muse.MuseTextConfig"}},
+    }
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: config)
+    assert _call(inf_mod).custom_code_fallback is True
+
+
+def test_adapter_without_config_is_judged_by_its_base(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    base_config = {"model_type": "muse_glimmer"}
+    monkeypatch.setattr(
+        "utils.models.model_config.get_base_model_from_lora_identifier",
+        lambda *a, **k: "unsloth/Muse-Glimmer-30B",
+    )
+    monkeypatch.setattr(
+        tv,
+        "_load_config_json",
+        lambda target, *a, **kw: base_config if target == "unsloth/Muse-Glimmer-30B" else None,
+    )
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").custom_code_fallback is False
+
+
+def test_unreadable_base_config_keeps_the_fallback_for_an_adapter(monkeypatch):
+    inf_mod = _stub(
+        monkeypatch, upgrade = UPGRADE, trust_remote_code = True, tokenizer_only_remote_code = True
+    )
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(
+        "utils.models.model_config.get_base_model_from_lora_identifier",
+        lambda *a, **k: "unsloth/Muse-Glimmer-30B",
+    )
+    monkeypatch.setattr(
+        tv,
+        "_load_config_json",
+        lambda target, *a, **kw: None
+        if target == "unsloth/Muse-Glimmer-30B"
+        else {"model_type": "muse_glimmer"},
+    )
+    assert _call(inf_mod, model = "someone/muse-glimmer-lora").custom_code_fallback is True
+
+
+def test_unreadable_config_keeps_the_custom_code_fallback(monkeypatch):
+    inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(tv, "_load_config_json", lambda *a, **kw: None)
+    assert _call(inf_mod).custom_code_fallback is True
 
 
 def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkeypatch):
-    # The dialog offers "continue with custom code" for these, and taking it installs
-    # nothing: the worker runs on the current transformers and loads bnb 4-bit. Claiming
-    # 16-bit would tell the preview 4-bit is unavailable when it is not, oversizing the
-    # run's VRAM. /validate exempts these the same way (_install_only_upgrade is gated
-    # on `not requires_trust_remote_code`).
+    # "Continue with custom code" installs nothing and loads bnb 4-bit; /validate exempts
+    # these too.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     response = _call(inf_mod)
     assert response.requires_transformers_upgrade is True
@@ -163,8 +227,7 @@ def test_a_merely_offered_upgrade_keeps_4bit_when_custom_code_can_load_it(monkey
 
 
 def test_an_active_sidecar_forces_16bit_even_with_custom_code(monkeypatch):
-    # No install to decline: the sidecar already routes this model, and it trains 16-bit
-    # whatever the repo ships.
+    # An active sidecar already routes the model and trains 16-bit, whatever the repo ships.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True, latest_tier = True)
     assert _call(inf_mod).forces_16bit is True
 
@@ -205,10 +268,7 @@ def _cached_snapshot(
 
 
 def test_a_pinned_snapshot_is_what_gets_inspected(monkeypatch, tmp_path):
-    # The gate used to be handed the Hub identifier for a cached model, while the
-    # remote-code gate and the worker both load the pinned snapshot
-    # (resolve_training_model_load_target returns model_snapshot_path or model_name). A
-    # repo's current config.json says nothing about the snapshot this run opens.
+    # The worker loads the pinned snapshot, so inspect that, not the Hub's current config.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -223,13 +283,11 @@ def test_a_pinned_snapshot_is_what_gets_inspected(monkeypatch, tmp_path):
 
     assert inspected, "the route must inspect something"
     assert all(target == str(snapshot) for target in inspected), inspected
-    # The identifier still names the answer, for display and base-model resolution.
     assert response.model_name == "org/model"
 
 
 def test_a_selected_cache_directory_resolves_to_its_snapshot(monkeypatch, tmp_path):
-    # prefer_local_cache without an exact pin, the second branch of the scan route's
-    # precedence: the selected cache directory resolves to the snapshot inside it.
+    # With prefer_local_cache and no exact pin, a cache directory resolves to its snapshot.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -245,12 +303,8 @@ def test_a_selected_cache_directory_resolves_to_its_snapshot(monkeypatch, tmp_pa
 
 
 def test_the_lora_base_is_resolved_from_the_pinned_snapshot(monkeypatch, tmp_path):
-    # The worker resolves a LoRA's base from its load target
-    # (core/training/worker.py: get_base_model_from_lora_identifier(load_target)) and the
-    # scan route does the same. Reading the Hub identifier instead asks the current
-    # adapter_config.json which base to judge while the run loads the pinned snapshot's,
-    # so a repo that repointed base_model_name_or_path since the pin was taken gets every
-    # answer for a base the run never opens.
+    # Resolve a LoRA's base from the load target, as the worker does, not the Hub's
+    # current adapter_config.json.
     resolved_from: list = []
     inf_mod = _stub(monkeypatch, upgrade = None)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -273,11 +327,7 @@ def test_the_lora_base_is_resolved_from_the_pinned_snapshot(monkeypatch, tmp_pat
 
 
 def test_a_known_cached_model_with_no_path_still_resolves_its_snapshot(monkeypatch, tmp_path):
-    # A cached inventory row can carry a null cachePath and the Train tab still sends
-    # prefer_local_cache for it. _resolve_model_snapshot searches every cache root for
-    # exactly that case, as routes/models.py and /train/start both rely on; requiring a
-    # path here judged those selections on the repo's current architecture while the
-    # worker loads the snapshot.
+    # A cached row can carry a null cachePath; _resolve_model_snapshot searches every root.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
     snapshot = _cached_snapshot(monkeypatch, tmp_path)
@@ -300,8 +350,7 @@ def test_an_unpinned_model_is_still_checked_by_identifier(monkeypatch):
 
 
 def test_an_unresolvable_pin_falls_back_to_the_identifier(monkeypatch, tmp_path):
-    # _model_config_inspection_target 404s for a snapshot that is gone. This preflight is
-    # additive, so it answers about the identifier rather than failing the start.
+    # A gone snapshot 404s; the preflight is additive, so answer about the identifier.
     inspected: list = []
     inf_mod = _stub(monkeypatch, upgrade = None, inspected = inspected)
 
@@ -317,10 +366,7 @@ def test_an_unresolvable_pin_falls_back_to_the_identifier(monkeypatch, tmp_path)
 
 
 def test_an_exact_4bit_resume_is_flagged_before_the_install_is_offered(monkeypatch):
-    # effective_training_load_in_4bit RAISES for this config once the latest sidecar
-    # routes the model, and that sidecar is a persistent overlay: consenting to the
-    # install on the way into a resume strands the checkpoint for good. The caller needs
-    # to know before it shows the dialog.
+    # A sidecar install on resume strands the checkpoint, so flag it before the dialog.
     inf_mod = _stub(monkeypatch, upgrade = UPGRADE, trust_remote_code = True)
     monkeypatch.setattr(
         "storage.studio_db.get_run",
@@ -332,9 +378,7 @@ def test_an_exact_4bit_resume_is_flagged_before_the_install_is_offered(monkeypat
     )
 
     assert _call(inf_mod, resume_run_id = "run-42").install_breaks_exact_resume is True
-    # No run named, no claim: a fresh start has no checkpoint to strand.
     assert _call(inf_mod).install_breaks_exact_resume is False
-    # An unknown run is not one to suppress an install for.
     assert _call(inf_mod, resume_run_id = "missing").install_breaks_exact_resume is False
 
 
@@ -361,13 +405,8 @@ def test_route_is_off_the_openai_compatible_mount():
     assert "/transformers-upgrade-check" not in {route.path for route in inf_mod.router.routes}
 
 
-# The tests above prove the gate fires. These pin the far more common case where it
-# must not: everything that worked before it existed still behaving as it did.
-
-
 def test_an_old_client_sends_the_identifier_alone():
-    # Every added field has to be optional, or a frontend built before them (an
-    # in-place upgrade mid-restart) fails validation on a payload the route once took.
+    # Added fields must be optional for frontends built before them.
     from models.inference import TransformersUpgradeCheckRequest
 
     request = TransformersUpgradeCheckRequest(model_name = MODEL)
@@ -377,8 +416,6 @@ def test_an_old_client_sends_the_identifier_alone():
 
 
 def test_a_minimal_response_reads_as_the_pre_gate_behaviour():
-    # What an older client sees and a newer one falls back to: no upgrade, no
-    # precision claim, no refusal.
     from models.inference import TransformersUpgradeCheckResponse
 
     response = TransformersUpgradeCheckResponse(model_name = MODEL)
@@ -405,8 +442,7 @@ def test_a_minimal_response_reads_as_the_pre_gate_behaviour():
 def test_forces_16bit_over_every_combination(
     monkeypatch, latest_tier, installable, custom_code, expected
 ):
-    # The preview draws its VRAM claim from this field, so a wrong cell is a wrong
-    # number in front of the user. Exhaustive rather than sampled.
+    # The preview's VRAM figure reads this field, so every combination is tested exhaustively.
     upgrade = None
     if installable or custom_code:
         upgrade = {
@@ -430,8 +466,7 @@ def test_forces_16bit_over_every_combination(
     ],
 )
 def test_a_failing_preflight_never_escapes_the_route(monkeypatch, failure):
-    # The additive promise, and the only thing behind it: this route runs in front of
-    # every start, so a raise here fails a start for a model that loads fine.
+    # This route runs before every start, so it must never raise.
     inf_mod = _route()
     import utils.transformers_latest as latest_mod
     import utils.transformers_version as tv
@@ -463,3 +498,53 @@ def test_the_route_is_behind_authentication():
         "current_subject"
     ]
     assert subject.default is not inspect.Parameter.empty
+
+
+def _validate_body():
+    src = (Path(_BACKEND_DIR) / "routes" / "inference.py").read_text(encoding = "utf-8")
+    return src.split("async def validate_model", 1)[1].split("\nasync def ", 1)[0]
+
+
+def test_chat_validate_narrows_the_fallback_before_its_16bit_flip():
+    body = _validate_body()
+    call = body.index("_custom_code_can_stand_in(")
+    assert "security_targets" in body[call : call + 200]
+    assert body.index("_requires_trust_remote_code_for_model(_t") < call
+    assert call < body.index("Mirror /load's latest-sidecar 16-bit flip")
+    assert "custom_code_fallback = await _custom_code_can_stand_in(" in body
+    assert "requires_trust_remote_code = await _custom_code_can_stand_in(" not in body
+    flip = body.split("Mirror /load's latest-sidecar 16-bit flip", 1)[1]
+    assert "not custom_code_fallback" in flip.split("_guard_chat_load_against_training", 1)[0]
+    assert "requires_trust_remote_code = requires_trust_remote_code," in body
+    assert "custom_code_fallback = custom_code_fallback" in body
+
+
+def _stand_in(
+    monkeypatch,
+    configs,
+    requires = True,
+    upgrade = UPGRADE,
+    targets = (MODEL,),
+):
+    inf_mod = _route()
+    import utils.transformers_version as tv
+
+    monkeypatch.setattr(
+        inf_mod, "_hf_offline_if_unreachable", lambda: __import__("contextlib").nullcontext()
+    )
+    monkeypatch.setattr(tv, "_load_config_json", lambda target, *a, **kw: configs.get(target))
+    from models.inference import TransformersUpgradeInfo
+
+    info = TransformersUpgradeInfo(**upgrade) if upgrade else None
+    return asyncio.run(inf_mod._custom_code_can_stand_in(requires, info, list(targets), None))
+
+
+def test_chat_validate_tokenizer_only_auto_map_is_no_fallback(monkeypatch):
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "muse_glimmer"}}) is False
+
+
+def test_chat_validate_keeps_a_real_custom_config(monkeypatch):
+    config = {"model_type": "muse_glimmer", "auto_map": {"AutoConfig": "configuration_muse.C"}}
+    assert _stand_in(monkeypatch, {MODEL: config}) is True
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, upgrade = None) is True
+    assert _stand_in(monkeypatch, {MODEL: {"model_type": "x"}}, requires = False) is False

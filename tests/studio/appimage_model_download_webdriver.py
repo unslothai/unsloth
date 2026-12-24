@@ -5,10 +5,12 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -90,21 +92,14 @@ def _wait_for(
             last = _execute(base, session_id, script)
             if last:
                 return last
-        except Exception as error:  # The webview can reload while startup hands off.
+        except Exception as error:
             last = str(error)
         time.sleep(0.25)
     raise AssertionError(f"Timed out waiting for {description}; last result: {last!r}")
 
 
-# The quant list is fetched once per expanded row, by an effect keyed on [repoId, localSource, refreshKey, hfToken].
-# Its .catch() calls setError and stops: there is no automatic retry, by design, and the row offers a Retry button
-# instead. So one transient transport blip at the moment the row expands leaves the row showing an error for the rest
-# of the run, and waiting longer cannot help -- nothing is still in flight. Observed as "Unsloth isn't running --
-# please relaunch it." rendered inside the FLUX.2-klein-4B row while /api/health kept answering for another 49 seconds,
-# on a job that fails on roughly three runs in four across unrelated branches.
-#
-# Clicking Retry is what a user does and what the row is built for. Bounded, and the listing error is reported if the
-# retries run out, so a backend that is genuinely unreachable still fails the run rather than looping.
+# The quant list fetch has no automatic retry and the row shows a Retry button, so a transient
+# blip needs a click. Bounded, so a genuinely unreachable backend still fails.
 _VARIANT_RETRY_ATTEMPTS = 3
 _VARIANT_ERROR_TEXT = (
     "const box=[...document.querySelectorAll('div')].find("
@@ -137,7 +132,7 @@ def _wait_for_quantization(
         except AssertionError:
             error_text = _execute(base, session_id, _VARIANT_ERROR_TEXT) or ""
             if not error_text:
-                raise  # No listing error on screen, so retrying would prove nothing.
+                raise
             last_error = error_text
             print(
                 f"[appimage-e2e] quant listing failed (attempt {attempt}/"
@@ -147,12 +142,36 @@ def _wait_for_quantization(
             if attempt == _VARIANT_RETRY_ATTEMPTS:
                 break
             if not _execute(base, session_id, _VARIANT_RETRY_CLICK):
-                break  # The button went away; let the assertion below carry the text.
+                break
             time.sleep(1.0)
     raise AssertionError(
         f"Timed out waiting for {description} after {_VARIANT_RETRY_ATTEMPTS} listing "
         f"attempts. The row reported: {last_error!r}"
     )
+
+
+def backend_list_routes() -> list[str]:
+    """GET routes of the real backend that answer a list; the app crashes on ``{}`` there."""
+    backend = REPO_ROOT / "studio" / "backend"
+    main = (backend / "main.py").read_text(encoding = "utf-8")
+    # These two answer a list but declare no response_model.
+    routes = {"/api/engines", "/api/mcp/servers/research-tools"}
+    for name, prefix in re.findall(r'include_router\((\w+)_router, prefix = "([^"]+)"', main):
+        source = backend / "routes" / f"{name}.py"
+        if not source.is_file():
+            continue
+        for node in ast.walk(ast.parse(source.read_text(encoding = "utf-8"))):
+            if not (
+                isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get" and node.args
+            ):
+                continue
+            model = next((k.value for k in node.keywords if k.arg == "response_model"), None)
+            path = getattr(node.args[0], "value", None)
+            if model is None or not isinstance(path, str) or "{" in path:
+                continue
+            if ast.unparse(model).lower().startswith("list["):
+                routes.add(prefix + path)
+    return sorted(routes)
 
 
 def _write_backend_fixture(home: Path, request_log: Path) -> None:
@@ -179,6 +198,7 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
             REPO_ID = {REPO_ID!r}
             FILENAME = {FILENAME!r}
             MODEL_BYTES = {MODEL_BYTES}
+            LIST_ROUTES = {backend_list_routes()!r}
             REQUEST_LOG = {str(request_log.resolve())!r}
             token = os.environ.get("UNSLOTH_STUDIO_DESKTOP_OWNER_TOKEN", "")
             root_path = os.path.expanduser("~/.unsloth/studio/share/studio_install_id")
@@ -350,7 +370,15 @@ def _write_backend_fixture(home: Path, request_log: Path) -> None:
                         return self.send_json({{"current_checkpoint": None, "is_vision": False, "is_peft": False, "is_export_active": False}})
                     if path in ("/api/chat/threads", "/api/chat/projects"):
                         return self.send_json({{"threads": []}} if path.endswith("threads") else {{"projects": []}})
-                    return self.send_json({{}})
+                    # As the real routes answer an account with no character chats: `{{}}` reads as a broken index and scene.
+                    if path == "/api/characters/chat-index":
+                        return self.send_json({{"chats": {{}}}})
+                    if path.startswith("/api/characters/chats/"):
+                        self.send_response(204)
+                        self.send_header("Access-Control-Allow-Origin", "tauri://localhost")
+                        self.end_headers()
+                        return
+                    return self.send_json([] if path in LIST_ROUTES else {{}})
 
                 def do_POST(self):
                     path = urlparse(self.path).path
@@ -605,10 +633,13 @@ def main() -> None:
         created = _request(base, "POST", "/session", capabilities, timeout = 60)
         session_id = str(created["value"]["sessionId"])
 
+        # The splash can finish before the session attaches, so the app shell counts as rendered too;
+        # the handoff wait below still has to see the splash gone.
         _wait_for(
             base,
             session_id,
-            "return document.body && document.body.innerText.includes('Starting Unsloth')",
+            "return !!document.body && (document.body.innerText.includes('Starting Unsloth')"
+            " || !!document.querySelector('[data-testid^=\"nav-row-\"]'))",
             "the packaged frontend to render",
         )
         _wait_for(
@@ -706,7 +737,6 @@ def main() -> None:
         )
         assert clicked, "Could not click the seeded FLUX model row"
 
-        # Some catalog states show a format level before the quantization level.
         time.sleep(0.25)
         _execute(
             base,
@@ -773,7 +803,6 @@ def main() -> None:
             timeout = 15,
         )
 
-        # Verify the packaged WebKit view exposes the required media formats.
         media = json.loads(
             _execute(
                 base,
@@ -847,6 +876,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        # Preserve the rendered text whenever a late assertion fails.
         print(f"AppImage E2E evidence: {ART_DIR.resolve()}", file = sys.stderr)
         raise

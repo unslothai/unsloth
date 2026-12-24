@@ -12,6 +12,7 @@ import {
   listCachedDatasets,
   listLocalDatasets,
   listLocalModels,
+  listUnslothModels,
 } from "./api";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { ensureHiddenModelMatchers } from "../lib/hidden-models";
@@ -24,12 +25,14 @@ import {
   inventoryRefreshDecision,
   nextRevalidationStamp,
 } from "./inventory-freshness";
+import { shareRows } from "./share-rows";
 
 export type DeviceInventorySource =
   | "cachedGguf"
   | "cachedModels"
   | "cachedDatasets"
   | "localModels"
+  | "unslothModels"
   | "localDatasets";
 
 export type DeviceInventoryRows = {
@@ -37,6 +40,7 @@ export type DeviceInventoryRows = {
   cachedModels: CachedModelRepo[];
   cachedDatasets: CachedDatasetRepo[];
   localModels: LocalModelInfo[];
+  unslothModels: LocalModelInfo[];
   localDatasets: LocalDatasetInfo[];
 };
 
@@ -110,6 +114,7 @@ export const useDeviceInventoryStore = create<DeviceInventoryState>(() => ({
   cachedModels: emptySource<CachedModelRepo[]>(),
   cachedDatasets: emptySource<CachedDatasetRepo[]>(),
   localModels: emptySource<LocalModelInfo[]>(),
+  unslothModels: emptySource<LocalModelInfo[]>(),
   localDatasets: emptySource<LocalDatasetInfo[]>(),
 }));
 
@@ -140,6 +145,8 @@ function fetchErrorMessage(
       return "Couldn't scan cached datasets";
     case "localModels":
       return "Couldn't scan local models";
+    case "unslothModels":
+      return "Couldn't scan trained and exported models";
     case "localDatasets":
       return "Couldn't scan local datasets";
     default:
@@ -157,22 +164,27 @@ function logInventorySourceFailure(
   console.warn(`Inventory source "${source}" failed to refresh:`, error);
 }
 
+/** Model rows land only once the hidden-model matchers have, as readers filter with them. */
 async function runSourceFetch<K extends DeviceInventorySource>(
   source: K,
   hfToken?: string | null,
 ): Promise<InventorySourceFetchResult<K>> {
   switch (source) {
     case "cachedGguf": {
-      await ensureHiddenModelMatchers();
-      const result = await fetchCachedGgufInventory(hfToken);
+      const [result] = await Promise.all([
+        fetchCachedGgufInventory(hfToken),
+        ensureHiddenModelMatchers(),
+      ]);
       return {
         rows: result.cached as DeviceInventoryRows[K],
         scanConfirmed: result.scan_confirmed !== false,
       };
     }
     case "cachedModels": {
-      await ensureHiddenModelMatchers();
-      const result = await fetchCachedModelsInventory(hfToken);
+      const [result] = await Promise.all([
+        fetchCachedModelsInventory(hfToken),
+        ensureHiddenModelMatchers(),
+      ]);
       return {
         rows: result.cached as DeviceInventoryRows[K],
         scanConfirmed: result.scan_confirmed !== false,
@@ -184,12 +196,20 @@ async function runSourceFetch<K extends DeviceInventorySource>(
         scanConfirmed: true,
       };
     case "localModels": {
-      await ensureHiddenModelMatchers();
+      const [result] = await Promise.all([
+        listLocalModels(),
+        ensureHiddenModelMatchers(),
+      ]);
       return {
-        rows: (await listLocalModels()).models as DeviceInventoryRows[K],
+        rows: result.models as DeviceInventoryRows[K],
         scanConfirmed: true,
       };
     }
+    case "unslothModels":
+      return {
+        rows: (await listUnslothModels()).models as DeviceInventoryRows[K],
+        scanConfirmed: true,
+      };
     case "localDatasets":
       return {
         rows: (await listLocalDatasets()).datasets as DeviceInventoryRows[K],
@@ -259,8 +279,7 @@ export function fetchInventorySource<K extends DeviceInventorySource>(
     return Promise.resolve(current.rows);
   }
 
-  // Carry `ready` across refetches so a stale-but-known state doesn't flip to "loading" and
-  // flash a spinner; keep showing prior rows until the success path lands fresh data.
+  // Carry `ready` across refetches so known state does not flash a spinner.
   updateSourceState(source, {
     loading: true,
     ready: current.ready,
@@ -273,9 +292,13 @@ export function fetchInventorySource<K extends DeviceInventorySource>(
 
   const refreshStartedAt = Date.now();
   const request = runSourceFetch(source, options.hfToken)
-    .then(({ rows, scanConfirmed }) => {
+    .then(({ rows: fetched, scanConfirmed }) => {
+      let rows = fetched;
       if (useDeviceInventoryStore.getState()[source].key === key) {
         const refreshedAt = Date.now();
+        const stored = useDeviceInventoryStore.getState()[source]
+          .rows as DeviceInventoryRows[K];
+        rows = shareRows(stored, fetched);
         updateSourceState(source, {
           rows,
           loading: false,
@@ -303,8 +326,6 @@ export function fetchInventorySource<K extends DeviceInventorySource>(
     })
     .catch((error) => {
       if (useDeviceInventoryStore.getState()[source].key === key) {
-        // Preserve prior `ready` on failure so a transient background-refetch
-        // error doesn't blank consumers that already hold good rows.
         updateSourceState(source, {
           loading: false,
           ready: current.ready,

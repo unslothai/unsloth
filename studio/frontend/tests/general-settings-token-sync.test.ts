@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -16,17 +15,8 @@ const tabUrl = new URL(
   import.meta.url,
 );
 
-// Every update-banner preference the tab can import, read off the module itself: #12893 added
-// the audio.cpp banner to the tab after this test pinned three names, and every case failed on
-// the missing export. Setters are no-ops and readers say the banner is hidden.
-const updateBannerPrefStub = Object.fromEntries(
-  [
-    ...readFileSync(
-      new URL("../src/hooks/use-llama-update-pref.ts", import.meta.url),
-      "utf8",
-    ).matchAll(/^export function (\w+)/gm),
-  ].map(([, name]) => [name, name.startsWith("set") ? () => undefined : () => false]),
-);
+// The tab only reads the key list for its reset; the rows are a stubbed component.
+const notificationPrefStub = { NOTIFICATION_PREF_KEYS: [] };
 
 type EffectSlot = {
   cleanup?: () => void;
@@ -118,6 +108,7 @@ function generalTab(initialToken: string) {
     "@/components/ui/button": componentStub,
     "@/components/ui/dialog": componentStub,
     "@/components/ui/input": { Input: "Input" },
+    "@/components/ui/select": componentStub,
     "@/components/ui/switch": componentStub,
     "@/features/chat": {
       useChatRuntimeStore: Object.assign(
@@ -125,6 +116,7 @@ function generalTab(initialToken: string) {
         { getState: () => runtime },
       ),
     },
+    "@/features/chat-background": { resetChatBackground: async () => true },
     "@/features/chat/stores/sidebar-organization-keys": {
       SIDEBAR_ORGANIZATION_STORAGE_KEY: "sidebar-order",
     },
@@ -145,7 +137,8 @@ function generalTab(initialToken: string) {
       emitTrainingRunsChanged: noop,
       TRAINING_UI_PREFERENCE_KEYS: [],
     },
-    "@/hooks/use-llama-update-pref": updateBannerPrefStub,
+    "@/hooks/floating-panel-position": { FLOATING_PANEL_POSITION_KEYS: {} },
+    "@/hooks/use-notification-frequency": notificationPrefStub,
     "@/hooks": {
       useHfTokenValidation: () => ({
         isValid: false,
@@ -155,11 +148,34 @@ function generalTab(initialToken: string) {
     },
     "@/i18n": { LOCALE_STORAGE_KEY: "locale", useT: () => translate },
     "@/lib/api-base": { isTauri: false },
+    "@/lib/spellcheck": {
+      SPELLCHECK_STORAGE_KEY: "unsloth_spellcheck",
+      setSpellCheck: noop,
+      useSpellCheck: () => true,
+    },
+    "@/lib/temperature-unit": {
+      TEMPERATURE_UNIT_STORAGE_KEY: "unsloth_temperature_unit",
+      setTemperatureUnit: noop,
+      useTemperatureUnit: () => "C",
+    },
+    "@/lib/time-format": {
+      TIME_FORMAT_STORAGE_KEY: "unsloth_time_format",
+      TIME_ZONE_STORAGE_KEY: "unsloth_time_zone",
+      setTimeFormat: noop,
+      useTimeFormat: () => "system",
+    },
     "@/lib/toast": { toast: { success: noop, error: noop } },
     "@/lib/utils": {
       cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
     },
     "lucide-react": componentStub,
+    "@/lib/tick-icon": { Tick02Icon: {} },
+    "@/lib/llama-cpp-name": {
+      UNSLOTH_LLAMA_CPP_NAME: "Unsloth optimized llama.cpp",
+    },
+    "@hugeicons/react": { HugeiconsIcon: "HugeiconsIcon" },
+    "@hugeicons/core-free-icons": new Proxy({}, { get: () => ({}) }),
+    "@/lib/folder-icons": new Proxy({}, { get: () => ({}) }),
     "../api/helper-precache": {
       loadHelperPrecacheSettings: never,
       updateHelperPrecacheSettings: never,
@@ -178,6 +194,18 @@ function generalTab(initialToken: string) {
       loadCloseToTray: noop,
       updateCloseToTray: noop,
     },
+    "../api/keep-awake": {
+      loadKeepAwake: noop,
+      updateKeepAwake: noop,
+    },
+    "../api/tray-icon": {
+      loadTrayIconVisible: noop,
+      updateTrayIconVisible: noop,
+    },
+    "../api/hide-from-dock": {
+      loadHideFromDock: noop,
+      updateHideFromDock: noop,
+    },
     "../api/launch-at-login": {
       loadLaunchAtLogin: noop,
       updateLaunchAtLogin: noop,
@@ -188,16 +216,30 @@ function generalTab(initialToken: string) {
       LIBRARY_SETTINGS_STORAGE_KEY: "library-settings",
       LIBRARY_VIEW_STORAGE_KEY: "library-view",
     },
+    "../lib/client-prefs-pending": {
+      readPending: () => ({ scale: false, browser: false }),
+      writePending: () => undefined,
+    },
+    "../components/full-install-dialog": componentStub,
     "../components/change-password-dialog": componentStub,
+    "../components/desktop-port-row": componentStub,
     "../components/desktop-repair-control": componentStub,
     "../components/desktop-update-control": componentStub,
     "../components/documents-rag-section": componentStub,
     "../components/language-select": componentStub,
+    "../components/time-zone-select": componentStub,
+    "../components/download-speed-limit-row": componentStub,
     "../components/download-transport-row": componentStub,
+    "../components/developer-mode-section": componentStub,
+    "../components/engine-versions-section": componentStub,
     "../components/hub-settings-section": componentStub,
+    "../components/ml-warmup-section": componentStub,
+    "../components/notification-frequency-select": componentStub,
     "../components/settings-row": componentStub,
     "../components/settings-section": componentStub,
+    "../components/spellcheck-language-row": componentStub,
     "../components/studio-version-section": componentStub,
+    "../use-desktop-app-version": { useDesktopAppVersion: noop },
     "../hooks/use-desktop-boolean-setting": {
       useDesktopBooleanSetting: () => ({
         error: null,

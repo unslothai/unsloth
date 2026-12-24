@@ -94,7 +94,7 @@ function normalizeEdge(
       ? getDefaultDataSourceHandle(layoutDirection)
       : getDefaultSemanticSourceHandle(layoutDirection);
   const semanticTargetDefault =
-    target?.kind === "llm"
+    (target?.kind === "llm" || target?.kind === "image")
       ? getDefaultDataTargetHandle(layoutDirection)
       : getDefaultSemanticTargetHandle(layoutDirection);
   let sourceHandle = getDefaultDataSourceHandle(layoutDirection);
@@ -111,11 +111,10 @@ function normalizeEdge(
       isDataTargetHandle(targetHandleNormalized)
         ? targetHandleNormalized ?? semanticTargetDefault
         : semanticTargetDefault;
-    // LLM nodes only expose data lane handles; coerce legacy semantic handles.
     if (source?.kind === "llm" && isSemanticSourceHandle(sourceHandle)) {
       sourceHandle = semanticSourceDefault;
     }
-    if (target?.kind === "llm" && isSemanticTargetHandle(targetHandle)) {
+    if ((target?.kind === "llm" || target?.kind === "image") && isSemanticTargetHandle(targetHandle)) {
       targetHandle = semanticTargetDefault;
     }
   } else {

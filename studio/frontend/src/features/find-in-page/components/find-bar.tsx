@@ -8,7 +8,6 @@ import { cn } from "@/lib/utils";
 import { MessageCircleIcon } from "@/lib/hugeicons-derived";
 import { Cancel01Icon, InternetIcon, Search01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-// lucide supplies the directional arrows used throughout the app.
 import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useFindInPage } from "../hooks/use-find-in-page.ts";
@@ -20,7 +19,7 @@ import {
   findTargetsVersion,
   subscribeFindTargets,
 } from "../lib/find-targets.ts";
-import { isFindScopeBackgrounded } from "../lib/find-backgrounded.ts";
+import { isFindHosted, isFindScopeBackgrounded } from "../lib/find-backgrounded.ts";
 import {
   resolveDismissiblePortalSurfaces,
   resolveFindScope,
@@ -38,22 +37,18 @@ export type FindBarProps = {
   clearPendingSteps: () => void;
 };
 
-/** Keep the caret in the field when a walk button is clicked. */
 function keepFocusInField(event: { preventDefault: () => void }): void {
   event.preventDefault();
 }
 
-/** Show the start of a long query again once the field loses focus. */
 function rewindToStart(event: { currentTarget: HTMLInputElement }): void {
   const input = event.currentTarget;
   input.setSelectionRange(0, 0);
   input.scrollLeft = 0;
 }
 
-/** The wash reads on both the light and dark find-bar surfaces. */
 const FIND_BUTTON_CLASS = "size-8 hover:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]";
 
-/** Coalesce a typing burst before the DOM search/highlight work runs. */
 export const FIND_QUERY_SETTLE_MS = 100;
 
 function useSettledQuery(query: string): [string, () => void] {
@@ -69,7 +64,6 @@ function useSettledQuery(query: string): [string, () => void] {
   return [settled, () => setSettled(query)];
 }
 
-/** Searches a find target (the browser's page) as `useFindInPage` searches the chat; the target does the matching. */
 function useTargetFind(target: FindTarget | undefined, query: string) {
   useEffect(() => {
     if (!target) return;
@@ -83,12 +77,13 @@ function useTargetFind(target: FindTarget | undefined, query: string) {
   return {
     count: result.count,
     active: result.active,
+    capped: result.capped === true,
+    truncated: result.truncated === true,
     next: () => target?.step(1),
     previous: () => target?.step(-1),
   };
 }
 
-/** The on-demand UI and engine for an open find session. */
 // biome-ignore lint/style/noDefaultExport: React.lazy requires the component as a default export.
 export default function FindBar({
   query,
@@ -106,9 +101,9 @@ export default function FindBar({
 
   const [completedQuery, setCompletedQuery] = useState<string | null>(null);
   const queryPending = query !== settledQuery;
-  // The targets with something to search; a target that loses its page hands the bar back to chat.
   useSyncExternalStore(subscribeFindTargets, findTargetsVersion);
   const targets = availableFindTargets();
+  const hosted = isFindHosted();
   const target = scope === null ? undefined : targets.find((candidate) => candidate.id === scope);
   useEffect(() => {
     if (scope !== null && !findTarget(scope)?.available()) setScope(null);
@@ -118,7 +113,7 @@ export default function FindBar({
   // A target that can only step (a native page) reports no count; its walk stays open.
   const pageCount = page.count ?? (settledQuery ? 1 : 0);
   const { count, active, capped, truncated, next, previous } = target
-    ? { ...page, count: pageCount, capped: false, truncated: false }
+    ? { ...page, count: pageCount }
     : chat;
   const uncounted = target !== undefined && page.count === null;
 
@@ -179,14 +174,12 @@ export default function FindBar({
     queryPending,
     settledQuery,
   ]);
-  // Hand focus back to whatever had it, usually the composer, so closing a search leaves the reader
-  // typing. Declared above the focus effect so it reads `activeElement` before the field takes it.
+  // Declared above the focus effect so it reads `activeElement` before the field takes it.
   const barRef = useRef<HTMLDivElement>(null);
   const originRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     const active = document.activeElement as HTMLElement | null;
-    // First answer only, and never anything in the bar: StrictMode replays this effect, and by the
-    // second run the field has focus, so the bar would try to hand focus back to its own input.
+    // StrictMode replays this effect, so take the first answer and never the bar's own input.
     if (
       originRef.current === null &&
       active !== null &&
@@ -197,16 +190,13 @@ export default function FindBar({
     return () => {
       const origin = originRef.current;
       if (!origin?.isConnected || typeof origin.focus !== "function") return;
-      // Only when closing dropped focus on the floor. Anywhere else and the reader moved it.
       const focused = document.activeElement;
       if (focused !== null && focused !== document.body) return;
-      origin.focus();
+      origin.focus({ preventScroll: true });
     };
   }, []);
 
-  // Capture on the window so closing the bar cannot carry on to another bare-Escape action. A
-  // modal owns Escape while it backgrounds the scope; a transient popover/menu/listbox owns its
-  // first Escape. Persistent monitor panels deliberately do not trap the find bar.
+  // Capture on window so closing the bar cannot trigger another Escape action.
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || isImeComposing(event)) return;
@@ -221,7 +211,6 @@ export default function FindBar({
     return () => window.removeEventListener("keydown", onEscape, true);
   }, [close]);
 
-  // Every press of the chord, not just the one that opened the bar, selects the current query.
   // biome-ignore lint/correctness/useExhaustiveDependencies: each token requests a fresh focus/select.
   useEffect(() => {
     const input = inputRef.current;
@@ -231,23 +220,21 @@ export default function FindBar({
   }, [focusToken, restoreSelection]);
 
   const searching = query.length > 0;
-  // A pending query has no count of its own yet, so the settled one's zero must not disable the
-  // walk: `stepWhenSettled` queues the press and runs it once the count arrives.
+  // A pending query has no count yet; `stepWhenSettled` queues the press until it arrives.
   const canStep = searching && (count > 0 || queryPending);
   const counter =
     searching && !queryPending && !uncounted
-      ? `${count === 0 ? 0 : active + 1}/${count}${capped ? "+" : ""}`
+      ? `${count === 0 ? 0 : active + 1}/${count}${capped || (target && truncated) ? "+" : ""}`
       : "";
 
   return (
-    // `data-find-skip` keeps the bar out of its own index: without it every keystroke finds itself.
+    // `data-find-skip` keeps the bar out of its own index.
     <div
       ref={barRef}
       data-find-skip=""
       // biome-ignore lint/a11y/useSemanticElements: this landmark contains the field and its navigation controls.
       role="search"
       aria-label={t("shell.find.label")}
-      // Scoped: 5.5rem more for the scope buttons and divider, so the field keeps its width.
       data-scoped={targets.length > 0 ? "" : undefined}
       className="find-bar-surface fixed top-[calc(var(--studio-content-top-inset,0px)+3.5rem)] right-4 z-50 flex h-13 w-[calc(22.25rem*var(--ui-space-scale,1))] max-w-[calc(100vw-2rem)] items-center gap-1 rounded-full pr-4 pl-4.5 data-scoped:w-[calc(27.75rem*var(--ui-space-scale,1))] sm:w-[calc(28.25rem*var(--ui-space-scale,1))] sm:data-scoped:w-[calc(33.75rem*var(--ui-space-scale,1))]"
     >
@@ -264,8 +251,7 @@ export default function FindBar({
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
-            // The Enter committing an IME candidate arrives here too; taken, it walks to the next
-            // match and throws away the word.
+            // An IME candidate commit Enter arrives here too and must not walk.
             if (isImeComposing(event.nativeEvent)) return;
             event.preventDefault();
             stepWhenSettled(event.shiftKey ? -1 : 1);
@@ -277,13 +263,11 @@ export default function FindBar({
         spellCheck={false}
         autoComplete="off"
         autoCorrect="off"
-        // The query keeps its colour with no matches: the 0/0 counter beside it
-        // already says so, and recolouring the text reads as a typing error.
         className="min-w-0 flex-1 bg-transparent text-ui-15 outline-none placeholder:text-muted-foreground"
       />
       <span
         aria-live="polite"
-        title={truncated ? t("shell.find.truncated") : undefined}
+        title={truncated ? t(target ? "library.preview.documentTruncated" : "shell.find.truncated") : undefined}
         className={cn(
           "min-w-12 shrink-0 pr-3 text-right text-muted-foreground text-sm tabular-nums",
           truncated && "cursor-help underline decoration-dotted",
@@ -315,7 +299,7 @@ export default function FindBar({
       >
         <ArrowDownIcon strokeWidth={1.75} className="size-[calc(18px*var(--ui-space-scale,1))]" />
       </Button>
-      {targets.length > 0
+      {targets.length > 0 && !hosted
         ? [null, ...targets.map((candidate) => candidate.id)].map((id) => {
             const label = t(id === null ? "shell.find.searchChat" : "shell.find.searchBrowser");
             const selected = scope === id;
@@ -344,7 +328,7 @@ export default function FindBar({
             );
           })
         : null}
-      {targets.length > 0 ? <span aria-hidden={true} className="mx-1 h-5 w-px shrink-0 bg-border" /> : null}
+      {targets.length > 0 && !hosted ? <span aria-hidden={true} className="mx-1 h-5 w-px shrink-0 bg-border" /> : null}
       <Button
         variant="ghost"
         size="icon"

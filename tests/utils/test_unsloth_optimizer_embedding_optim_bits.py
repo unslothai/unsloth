@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-#
-# embedding_learning_rate must keep nn.Embedding Adam state 32-bit under adamw_8bit, as Trainer does.
 
 from types import MethodType, SimpleNamespace
 
@@ -58,3 +56,11 @@ def test_embedding_state_stays_32_bit_under_adamw_8bit(embedding_learning_rate):
     embedding = model.model.embed_tokens.modules_to_save["default"].weight
     assert optimizer.state[embedding]["state1"].dtype == torch.float32
     assert optimizer.state[model.proj.weight]["state1"].dtype == torch.uint8
+
+
+def test_embedding_overrides_do_not_reach_the_next_test():
+    bnb = pytest.importorskip("bitsandbytes")
+    manager = bnb.optim.GlobalOptimManager.get_instance()
+    assert not manager.pid2config
+    assert not manager.index2config
+    assert not manager.module_weight_config_triple

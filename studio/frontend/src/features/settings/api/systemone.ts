@@ -3,13 +3,19 @@
 
 import { authFetch } from "@/features/auth";
 import {
-  formatFastApiDetail,
+  formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
 import type { DecisionResponse } from "../lib/decision-request";
+import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 export type SystemOneDevice = "cpu" | "gpu";
-export type SystemOneBackend = "auto" | "llama.cpp" | "pytorch";
+export type SystemOneBackend = "auto" | "llama.cpp" | "mlx" | "pytorch";
+
+/** The runtime name as the settings page shows it. */
+export function decisionRuntimeLabel(backend: string): string {
+  return backend === "mlx" ? "MLX" : backend;
+}
 
 export type SystemOneModel = {
   name: string;
@@ -38,12 +44,14 @@ export type SystemOneSettings = {
   error: string | null;
   mcpUrl: string;
   backend: SystemOneBackend;
+  mlxAvailable: boolean;
   nativeCtx: number;
   effectiveBackend: string | null;
   loadedBackend: string | null;
   fallbackReason: string | null;
   inputModalities: string[];
   layout: string | null;
+  hasGgufForm: boolean;
 };
 
 export type SystemOneConnection = {
@@ -67,6 +75,7 @@ export type SystemOneSettingsPatch = {
   device?: SystemOneDevice;
   backend?: SystemOneBackend;
   nativeCtx?: number;
+  inputModalities?: string[];
   expectedEnabled?: boolean;
   expectedModel?: string;
 };
@@ -116,6 +125,8 @@ type ApiSystemOneSettings = {
   mcp_url: string;
   backend?: SystemOneBackend;
   // biome-ignore lint/style/useNamingConvention: API schema
+  mlx_available?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
   native_ctx?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   effective_backend?: string | null;
@@ -126,6 +137,8 @@ type ApiSystemOneSettings = {
   // biome-ignore lint/style/useNamingConvention: API schema
   input_modalities?: string[];
   layout?: string | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  has_gguf_form?: boolean;
 };
 
 type ApiSystemOneDownloadPlan = {
@@ -159,10 +172,20 @@ function publishSystemOneSettings(settings: SystemOneSettings) {
 }
 
 function toApiPatch(patch: SystemOneSettingsPatch) {
-  const { expectedEnabled, expectedModel, nativeCtx, ...settings } = patch;
+  const {
+    expectedEnabled,
+    expectedModel,
+    nativeCtx,
+    inputModalities,
+    ...settings
+  } = patch;
   return {
     ...settings,
     ...(nativeCtx !== undefined && { native_ctx: nativeCtx }),
+    ...(inputModalities !== undefined && {
+      // biome-ignore lint/style/useNamingConvention: API schema
+      input_modalities: inputModalities,
+    }),
     ...(expectedEnabled !== undefined && {
       expected_enabled: expectedEnabled,
     }),
@@ -196,12 +219,14 @@ function fromApi(settings: ApiSystemOneSettings): SystemOneSettings {
     error: settings.error,
     mcpUrl: settings.mcp_url,
     backend: settings.backend ?? "auto",
+    mlxAvailable: settings.mlx_available ?? false,
     nativeCtx: settings.native_ctx ?? 16384,
     effectiveBackend: settings.effective_backend ?? null,
     loadedBackend: settings.loaded_backend ?? null,
     fallbackReason: settings.fallback_reason ?? null,
     inputModalities: settings.input_modalities ?? ["text"],
     layout: settings.layout ?? null,
+    hasGgufForm: settings.has_gguf_form ?? false,
   };
 }
 
@@ -232,6 +257,14 @@ export async function updateSystemOneSettings(
       "Failed to save Decision API settings",
     ),
   );
+}
+
+export async function tryFineTuneInDecisionApi(runName: string): Promise<void> {
+  const { model } = await updateSystemOneSettings({
+    enabled: true,
+    model: `laya-ft:${runName}`,
+  });
+  useSettingsDialogStore.getState().openDecisionTry(model);
 }
 
 export async function validateSystemOneSettings(
@@ -352,10 +385,7 @@ export async function runDecision(
       detail && typeof detail === "object"
         ? (detail as Record<string, unknown>)
         : {};
-    const message =
-      (typeof fields.message === "string" ? fields.message : null) ??
-      formatFastApiDetail(detail) ??
-      res.statusText;
+    const message = formatApiErrorBody(data) ?? res.statusText;
     const loading = res.status === 503 && fields.error_type === "model_loading";
     if (!loading || Date.now() > deadline || signal.aborted) {
       throw new DecisionError(message, res.status);

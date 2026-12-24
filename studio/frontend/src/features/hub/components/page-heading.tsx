@@ -12,8 +12,7 @@ type PageHeadingProps = {
   onTitleClick?: () => void;
 };
 
-const TITLE_CLASS =
-  "text-ui-30 font-semibold leading-[1.04] tracking-[-0.028em] text-foreground sm:text-ui-34";
+const TITLE_CLASS = "page-title";
 
 export function PageHeading({
   title,
@@ -22,14 +21,14 @@ export function PageHeading({
   onTitleClick,
 }: PageHeadingProps) {
   return (
-    <div className={cn("page-title-halo min-w-0", className)}>
+    <div className={cn("min-w-0", className)}>
       {onTitleClick ? (
         <button
           type="button"
           onClick={onTitleClick}
           className={cn(
             TITLE_CLASS,
-            "cursor-pointer rounded-md text-left outline-none transition-opacity hover:opacity-80 focus-visible:ring-1 focus-visible:ring-ring",
+            "cursor-pointer rounded-full text-left outline-none transition-opacity hover:opacity-80 focus-visible:ring-1 focus-visible:ring-ring",
           )}
         >
           {title}

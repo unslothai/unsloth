@@ -314,7 +314,7 @@ def _tokens(
     ids = torch.randint(3, cfg["vocab_size"], (batch, length), generator = g)
     eos = cfg["eos_token_id"]
     ids[0, 5] = eos
-    ids[0, 6] = eos  # back-to-back EOS
+    ids[0, 6] = eos
     if batch > 1:
         ids[1, 11] = eos
     return ids
@@ -512,7 +512,8 @@ def test_ngram_history_follows_beam_reorder_and_crop(tiny):
         out = model(input_ids = swapped[:, 9:10], past_key_values = cache, use_cache = True)
         torch.testing.assert_close(out.logits[:, -1], full[:, 9], atol = 1e-4, rtol = 1e-4)
         cache = out.past_key_values
-        cache.crop(9)
+        # Negative = tokens to remove: the only form transformers >= 5.27 accepts, and valid before.
+        cache.crop(9 - cache.get_seq_length())
         out = model(input_ids = swapped[:, 9:11], past_key_values = cache, use_cache = True)
         torch.testing.assert_close(out.logits[:, -1], full[:, 10], atol = 1e-4, rtol = 1e-4)
 

@@ -24,6 +24,8 @@ const originals = loadWithStubs<typeof import("../src/features/chat/attachment-o
         return { sha256: SHA, sizeBytes: 3 };
       },
     },
+    "@/lib/audio-utils": {},
+    "@/lib/base64-bytes": {},
   },
 );
 const { persistAttachmentOriginals, reuseStagedUpload, withAttachmentOriginal } = originals;
@@ -99,10 +101,26 @@ test("kept files across the history name their sandbox copy once each", () => {
   assert.equal(book.content.length, 1);
 });
 
+test("an .epub's note follows its content: inlined text, or an older tool-only placeholder", () => {
+  const inlined = {
+    ...kept("book.epub", "d".repeat(64)),
+    content: [{ type: "text", text: "<attachment name=book.epub>\nChapter one\n</attachment>" }],
+  };
+  const older = {
+    ...kept("old.epub", "e".repeat(64)),
+    content: [{ type: "text", text: "[old.epub: only the python tool can read this file]" }],
+  };
+  const { messages } = withSandboxAttachmentPaths([{ attachments: [inlined, older] }]);
+  const note = (i: number) =>
+    (messages[0]!.attachments[i] as { content: Part[] }).content[0]!.text;
+  assert.match(note(0), /^\[book\.epub: its text is below/);
+  assert.match(note(1), /^\[old\.epub is saved at /);
+});
+
 test("a thread past the request's limit carries its most recent files, not none", () => {
   const one = (i: number) => kept(`f${i}.parquet`, i.toString(16).padStart(64, "0"));
   const all = Array.from({ length: 70 }, (_, i) => ({ attachments: [one(i)] }));
-  all.push({ attachments: [one(0)] }); // Attached again late, so it counts as recent.
+  all.push({ attachments: [one(0)] });
   const { messages, sandboxAttachments } = withSandboxAttachmentPaths(all);
   assert.equal(sandboxAttachments.length, 64);
   assert.deepEqual(
@@ -126,7 +144,8 @@ test("a document outside the kept types is uploaded only for the python tool", a
   assert.ok("file" in (await send("a.pdf", false, true)));
   assert.ok("file" in (await send("a.pdf", true, true)));
   await send("t.parquet", true, false, { original });
-  assert.deepEqual(uploads, ["data.csv"]);
+  assert.deepEqual((await send("train.ipynb", false) as { original?: unknown }).original, original);
+  assert.deepEqual(uploads, ["data.csv", "train.ipynb"]);
 });
 
 test("a queued text file is uploaded before the python sandbox request", async () => {
@@ -164,7 +183,7 @@ test("only a python turn asks for copies, and every tool-only file has a reader"
   const adapter = read("api/chat-adapter.ts");
   assert.match(
     adapter,
-    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = renderedMessages/,
+    /supportsStudioToolsForThisTurn &&\s*studioLocalCodeTools\.includes\("python"\)\s*\? withSandboxAttachmentPaths\(survivingMessages\)[^;]*;\s*(\/\/[^\n]*\n\s*)*(?:const|let) outboundMessages = (?:characterOutbound\(characterRun, )?renderedMessages/,
   );
   assert.equal(adapter.split("{ sandbox_attachments: sandboxAttachments }").length, 3);
   for (const extension of TOOL_ONLY_ATTACHMENT_EXTENSIONS.split(",")) {

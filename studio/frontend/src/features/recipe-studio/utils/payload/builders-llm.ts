@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { normalizeTypedNumber } from "@/lib/typed-number";
 import type {
   LlmConfig,
   LlmMcpProviderConfig,
@@ -157,7 +158,7 @@ export function buildLlmMcpProvider(
   }
   return {
     // biome-ignore lint/style/useNamingConvention: api schema
-    provider_type: "streamable_http",
+    provider_type: provider.provider_type,
     name,
     endpoint,
     // biome-ignore lint/style/useNamingConvention: api schema
@@ -186,12 +187,12 @@ export function buildLlmToolConfig(
   const allowTools = (config.allow_tools ?? [])
     .map((value) => value.trim())
     .filter(Boolean);
-  const maxToolCallTurnsRaw = config.max_tool_call_turns?.trim();
+  const maxToolCallTurnsRaw = normalizeTypedNumber(config.max_tool_call_turns ?? "", true);
   const maxToolCallTurns =
     maxToolCallTurnsRaw && Number.isFinite(Number(maxToolCallTurnsRaw))
       ? Number(maxToolCallTurnsRaw)
       : 5;
-  const timeoutRaw = config.timeout_sec?.trim();
+  const timeoutRaw = normalizeTypedNumber(config.timeout_sec ?? "");
   const timeoutSec =
     timeoutRaw && Number.isFinite(Number(timeoutRaw))
       ? Number(timeoutRaw)

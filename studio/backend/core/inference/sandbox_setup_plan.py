@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""What it takes to get OS isolation on this computer, and whether Unsloth can do it from Settings.
-
-Detection only: nothing here runs a privileged command.
-"""
+"""Detects OS isolation support and setup needs from Settings; never runs a privileged command."""
 
 from __future__ import annotations
 
@@ -270,12 +267,16 @@ def _linux_elevation() -> tuple[str | None, str | None]:
 
 
 def _bwrap_state() -> str:
-    """As the launcher sees it: "trusted", "missing", or "shadowed" (PATH finds an untrusted copy first)."""
+    """As the launcher sees it: "trusted", "missing", "shadowed" (PATH finds an untrusted copy first),
+    or "refused" (a pinned or namespace-hidden copy, which installing would not change)."""
     from . import sandbox_linux
 
     try:
         sandbox_linux._trusted_bwrap_path()
         return "trusted"
+    except sandbox_linux.BwrapUntrustedError as exc:
+        if exc.pinned or exc.hidden_root:
+            return "refused"
     except Exception:  # noqa: BLE001 - any refusal means the launcher will not run it
         pass
     if shutil.which("bwrap") is None or trusted_system_binary("bwrap") is None:
@@ -289,6 +290,8 @@ def _linux_plan() -> SetupPlan:
     reason = os_sandbox.linux_unavailable_remediation()
     manager = _package_manager()
     state = _bwrap_state()
+    if state == "refused":
+        return SetupPlan(platform = sys.platform, reason = reason)
     if state == "shadowed":
         # Installing changes nothing: the system copy is there, PATH just finds another one first.
         return SetupPlan(
@@ -332,13 +335,15 @@ def _linux_plan() -> SetupPlan:
 
 # Same floor as mxc_probe: older Windows has no MXC ProcessContainer to run.
 MXC_MIN_WINDOWS_BUILD = 26100
+# SetupPlan.elevation when only an administrator can finish the setup and Studio will not prompt.
+ADMIN_MANUAL = "admin-manual"
 
 
 def windows_runtime_unsupported() -> str | None:
-    """None when this Windows can run MXC; else "arch" (not x64) or "build" (older than 26100)."""
-    import platform
+    """None when this Windows can run MXC; else "arch" (not x64 or ARM64) or "build" (older than 26100)."""
+    from .wsl_host import native_machine
 
-    if platform.machine().lower() not in ("amd64", "x86_64"):
+    if native_machine() not in ("x86_64", "arm64"):
         return "arch"
     try:
         build = sys.getwindowsversion().build
@@ -347,13 +352,44 @@ def windows_runtime_unsupported() -> str | None:
     return "build" if build < MXC_MIN_WINDOWS_BUILD else None
 
 
+from .mxc_runtime import BUILTIN_CONTAINER_MIN_UBR  # noqa: E402
+
+
+def windows_builtin_container_update() -> tuple[str, str] | None:
+    """(this PC's build, the first build with the built-in container) when a Windows update adds it, else None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+
+        version = sys.getwindowsversion()
+        # The table is Windows 11 only: Server 2025 shares build 26100 but has no BaseContainer.
+        if version.product_type != 1:  # VER_NT_WORKSTATION
+            return None
+        build = version.build
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        ) as key:
+            ubr = int(winreg.QueryValueEx(key, "UBR")[0])
+    except (OSError, ValueError, TypeError, AttributeError):  # unreadable: say nothing
+        return None
+    needed = BUILTIN_CONTAINER_MIN_UBR.get(build)
+    if needed is None or ubr >= needed:
+        return None
+    from .mxc_runtime import builtin_container_api_present
+
+    if builtin_container_api_present():  # Windows already has it, whatever the build table says
+        return None
+    return f"{build}.{ubr}", f"{build}.{needed}"
+
+
 def windows_runtime_supported() -> bool:
-    """The MXC runtime Unsloth installs is built for x64 Windows 11 build 26100 or newer."""
+    """The MXC runtime Unsloth installs is built for x64 and ARM64 Windows 11 build 26100 or newer."""
     return windows_runtime_unsupported() is None
 
 
 _UNSUPPORTED_NOTES = {
-    "arch": "The MXC runtime is built for x64 Windows, and this PC is not x64.",
+    "arch": "The MXC runtime is built for x64 and ARM64 Windows, and this PC is neither.",
     "build": (
         f"The MXC sandbox needs Windows 11 build {MXC_MIN_WINDOWS_BUILD} (24H2) or newer, "
         "and this PC runs an older build."
@@ -364,7 +400,7 @@ _UNSUPPORTED_NOTES = {
 def windows_runtime_installed() -> bool:
     from . import mxc_runtime
     try:
-        mxc_runtime.installation_identity()
+        mxc_runtime.verified_installation_identity()
     except Exception:  # noqa: BLE001 - no runtime yet
         return False
     return True
@@ -413,6 +449,22 @@ def _windows_plan() -> SetupPlan:
     unsupported = windows_runtime_unsupported()
     if unsupported is not None:
         return SetupPlan(platform = sys.platform, reason = _UNSUPPORTED_NOTES[unsupported])
+    if not mxc_runtime.selected_pin().has_host_prep:
+        # MXC 1.1.0 runs only in Windows' built-in container: no fallback sandbox to allow or prepare.
+        step = tuple(windows_runtime_install_command())
+        # windows-setup, which Chat and Settings already offer; a rerun re-probes 1.1.0 and may move to 1.0.1.
+        return SetupPlan(
+            platform = sys.platform,
+            action = WINDOWS_SETUP,
+            steps = (step,),
+            manual_command = powershell_command((step,)),
+            reason = (
+                "MXC is installed, but its live check did not pass; installing again checks which MXC "
+                "this Windows can run."
+                if windows_runtime_installed()
+                else "The MXC runtime is not installed."
+            ),
+        )
     installed = windows_runtime_installed()
     missing = None
     if installed:
@@ -425,9 +477,13 @@ def _windows_plan() -> SetupPlan:
     steps: list[tuple[str, ...]] = []
     if not installed:
         steps.append(tuple(windows_runtime_install_command()))
-    if not installed or missing is None or missing:
-        steps.append(tuple(mxc_probe.host_prep_command()))
-    manual = powershell_command(steps)
+    needs_prep = not installed or missing is None or bool(missing)
+    prep_step = tuple(mxc_probe.host_prep_command())
+    # Studio never opens a UAC prompt itself: unless it already runs elevated, the owner runs this step.
+    prep_here = mxc_runtime.host_prep_runs_here()
+    if needs_prep and prep_here:
+        steps.append(prep_step)
+    manual = powershell_command([*steps, *([] if prep_here or not needs_prep else [prep_step])])
     if locked_off:
         return SetupPlan(
             platform = sys.platform,
@@ -436,6 +492,20 @@ def _windows_plan() -> SetupPlan:
                 f"{mxc_policy.DACL_FALLBACK_ENV} is set in the environment Unsloth runs in and keeps "
                 "MXC's AppContainer tier off."
             ),
+        )
+    if not steps and opted_in and needs_prep and installed:
+        # Allowed, but only an administrator can finish it: the command, never a prompt.
+        again = missing is not None and list(missing) == ["prepare-null-device"]
+        return SetupPlan(
+            platform = sys.platform,
+            elevation = ADMIN_MANUAL,
+            manual_command = manual,
+            reason = (
+                "This PC needs its administrator step again after the restart"
+                if again
+                else "This PC still needs its one-time administrator step"
+            )
+            + ": run the command shown in an administrator PowerShell, then switch to High.",
         )
     if not steps and opted_in:
         return SetupPlan(
@@ -457,10 +527,17 @@ def _windows_plan() -> SetupPlan:
         )
     elif installed and missing is None:
         parts.append("Unsloth could not tell whether this PC had its administrator step")
+    if needs_prep and not prep_here and installed and (missing is None or missing):
+        parts.append("run the command shown in an administrator PowerShell")
     return SetupPlan(
         platform = sys.platform,
         action = WINDOWS_SETUP,
-        elevation = "uac" if any("--prepare-host" in step for step in steps) else None,
+        elevation = (
+            "uac"
+            if any("--prepare-host" in step for step in steps)
+            and not mxc_runtime.process_elevated()
+            else None
+        ),
         steps = tuple(steps),
         manual_command = manual,
         reason = _sentence("; ".join(parts)),
@@ -492,6 +569,9 @@ def setup_fields_for(
     blocked = None
     if plan.action and not can_run:
         blocked = "not_owner" if not owner else "not_local" if not local else "no_elevation"
+    elif not plan.action and plan.elevation == ADMIN_MANUAL:
+        # The command is what to run; "only the owner can install it" would misread for the owner.
+        blocked = "no_elevation" if owner else "not_owner"
     # Windows commands leak this install's paths (account name, home): owner only.
     command = plan.manual_command if owner or not sys.platform.startswith("win") else ""
     return {
@@ -514,7 +594,8 @@ def can_run_here(plan: SetupPlan, *, owner: bool, local: bool) -> bool:
         return False
     if plan.action == LINUX_INSTALL:
         return linux_install_allowed(local = local)[0]
-    return local
+    # A Windows setup that prompts nothing here (the opt-in, a runtime install) works from any owner session.
+    return local or plan.elevation is None
 
 
 def linux_install_allowed(*, local: bool, force: bool = False) -> tuple[bool, str | None]:
@@ -527,6 +608,9 @@ def remote_start_allowed(operation: str) -> bool:
     """Whether a request that is not direct-local may start `operation`: only where no prompt appears here."""
     if operation == WINDOWS_RUNTIME:
         return True
+    if operation == WINDOWS_SETUP and sys.platform == "win32":
+        plan = detect(force = True)
+        return plan.action == WINDOWS_SETUP and plan.elevation is None
     return (
         operation == LINUX_INSTALL
         and sys.platform.startswith("linux")

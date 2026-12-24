@@ -1,18 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- The hub index would put the Hub pages in the startup bundle.
+import { formatBytes } from "@/features/hub/lib/format";
 import {
   consumeNativePathToken,
   nativeFileName,
   registerNativeAttachmentPath,
   useNativeDropTarget,
 } from "@/features/native-intents";
-import { FolderPlusIcon } from "@/lib/hugeicons-derived";
+import { translate, useT } from "@/i18n";
+import { MAX_FOLDER_FILES, filesFromDrop } from "@/lib/dropped-folders";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { FileEmpty02Icon } from "@hugeicons/core-free-icons";
+import { FileEmpty02Icon, PlusSignIcon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { XIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   announceProjectSourcesUpdated,
@@ -20,9 +22,11 @@ import {
   noteProjectWork,
   uploadProjectDocument,
 } from "../api/rag-api";
+import { watchIngestion } from "../api/save-markdown-source";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  partitionSupported,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  isSupportedLibrarySourceName,
+  partitionLibrarySupported,
 } from "./source-drop-policy";
 import {
   addStagedSources,
@@ -37,44 +41,23 @@ import { resolveVisionOverrides } from "./vision-overrides";
 
 export type { StagedSource };
 
-function formatSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const shown =
-    value >= 10 || unit === 0
-      ? String(Math.round(value))
-      : value.toFixed(1).replace(/\.0$/, "");
-  return `${shown} ${units[unit]}`;
-}
-
-// Projects created with staged files, so the landing can open on Sources.
 const projectsWithPendingSources = new Set<string>();
 
 export function markProjectSourcesPending(projectId: string): void {
   projectsWithPendingSources.add(projectId);
 }
 
-/** Whether this project was just created with staged sources. Read-only, so it
- * is safe in a render pass that React may replay. */
+/** Read-only, so it is safe in a render pass that React may replay. */
 export function hasProjectSourcesPending(projectId: string): boolean {
   return projectsWithPendingSources.has(projectId);
 }
 
-/** Drop the marker once the landing has committed. */
 export function consumeProjectSourcesPending(projectId: string): void {
   projectsWithPendingSources.delete(projectId);
 }
 
-// Landings mounted now, counted, so a caller can tell whether a marker would still be read.
 const mountedProjectLandings = new Map<string, number>();
 
-/** Call from the landing's mount effect; returns the cleanup. */
 export function noteProjectLandingMounted(projectId: string): () => void {
   mountedProjectLandings.set(projectId, (mountedProjectLandings.get(projectId) ?? 0) + 1);
   return () => {
@@ -97,9 +80,7 @@ export async function uploadStagedSources(
   if (staged.length === 0) return;
   invalidateProjectSources(projectId);
   markProjectSourcesPending(projectId);
-  // Counted as project work for the whole batch: a tab opening the new project
-  // holds no row for a file still uploading, so without this it reports nothing
-  // indexing and lets a send go out ahead of the sources it was created with.
+  // Counted as project work so another tab gates sends on files still uploading.
   noteProjectWork(projectId, 1);
   try {
     await uploadStaged(projectId, staged);
@@ -119,7 +100,7 @@ async function uploadStaged(
   for (const entry of staged) {
     try {
       if (isExpired(entry, Date.now())) {
-        throw new Error("The drop expired. Add it again from the project.");
+        throw new Error(translate("projectDialog.sources.dropExpired"));
       }
       // Leases are short-lived, so mint one per file as its turn comes up.
       const source =
@@ -131,12 +112,14 @@ async function uploadStaged(
               ).nativePathLease,
             };
       const result = await uploadProjectDocument(projectId, source, ocr, caption);
-      // Same bytes under another name: the backend hashes content, so this is
-      // the document already uploaded. Say so rather than imply a new source.
+      // The backend hashes content, so this is a document already uploaded under another name.
       if (documentIds.has(result.documentId)) merged.push(entry.name);
-      else documentIds.add(result.documentId);
+      else {
+        documentIds.add(result.documentId);
+        void watchIngestion(projectId, result.jobId, result.filename || entry.name);
+      }
     } catch (error) {
-      toast.error(`Couldn't upload ${entry.name}`, {
+      toast.error(translate("projectDialog.sources.uploadFailed", { name: entry.name }), {
         description: error instanceof Error ? error.message : String(error),
       });
     }
@@ -144,14 +127,13 @@ async function uploadStaged(
   if (merged.length > 0) {
     toast.info(
       merged.length === 1
-        ? `${merged[0]} matched a file already added`
-        : `${merged.length} files matched files already added`,
-      { description: "Identical contents are stored once." },
+        ? translate("projectDialog.sources.matchedOne", { name: merged[0] })
+        : translate("projectDialog.sources.matchedOther", { count: merged.length }),
+      { description: translate("projectDialog.sources.matchedDescription") },
     );
   }
 }
 
-/** Create-project drop area: stages files until the project exists. */
 export function ProjectSourceDropzone({
   staged,
   onChange,
@@ -161,23 +143,20 @@ export function ProjectSourceDropzone({
   staged: StagedSource[];
   onChange: (next: StagedSource[]) => void;
   disabled?: boolean;
-  /** Native drops register asynchronously and reach `onChange` only once they
-   * settle. Create must wait, or it commits without the files just dropped. */
+  /** Native drops settle asynchronously; Create must wait or it commits without them. */
   onPendingChange?: (pending: boolean) => void;
 }) {
+  const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
   // Count enter/leave pairs: children fire dragleave on the parent.
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
-  // Registering a native drop is async, so the props captured when it started
-  // are stale by the time it resolves. Merge against these instead.
+  // Native drop registration is async, so merge against these rather than stale props.
   const stagedRef = useRef(staged);
   stagedRef.current = staged;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  // Radix unmounts the dialog content on close, so a cancel takes this
-  // component down before the reset below reaches it. Set on setup, or
-  // StrictMode's replayed cleanup would leave it false forever.
+  // Set on setup, or StrictMode's replayed cleanup would leave it false forever.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -185,10 +164,7 @@ export function ProjectSourceDropzone({
       mounted.current = false;
     };
   }, []);
-  // The dialog can stay mounted across close, so an unmount flag alone cannot
-  // see a cancel. Any array this component did not hand off is an external
-  // reset, and a drop still registering is no longer wanted. Identity, not
-  // length: `reset()` swaps in a fresh array even when it was already empty.
+  // Any array this component did not hand off is an external reset (by identity, not length).
   const generation = useRef(0);
   const handedOff = useRef<StagedSource[] | null>(null);
   useEffect(() => {
@@ -197,10 +173,8 @@ export function ProjectSourceDropzone({
     generation.current += 1;
   }, [staged]);
 
-  /** Hand a list to the owner without reading it back as an external reset. */
   const commit = useCallback((next: StagedSource[]) => {
-    // The ref too, not just on the next render: two drops settling in one tick
-    // would both merge against the old list and the second would lose the first.
+    // Update the ref now: two drops settling in one tick would otherwise lose the first.
     stagedRef.current = next;
     handedOff.current = next;
     onChangeRef.current(next);
@@ -211,14 +185,12 @@ export function ProjectSourceDropzone({
   const pending = useRef(0);
   const addPending = useCallback((delta: number) => {
     pending.current += delta;
-    // A drop from a previous mount must not answer for the live dropzone: its
-    // "done" would re-enable Create while the current drop is still pending.
+    // A drop from a previous mount must not re-enable Create for the live dropzone.
     if (!mounted.current) return;
     onPendingChangeRef.current?.(pending.current > 0);
   }, []);
 
-  // Prune desktop drops whose token TTL has lapsed, so Create never commits a
-  // project against sources the native layer has already pruned.
+  // Prune desktop drops past their token TTL, so Create never commits against sources already pruned.
   useEffect(() => {
     const expiries = staged
       .map(nativeExpiryMs)
@@ -233,15 +205,15 @@ export function ProjectSourceDropzone({
         const dropped = current.length - kept.length;
         toast.info(
           dropped === 1
-            ? "A dropped file expired"
-            : `${dropped} dropped files expired`,
-          { description: "Drag them in again to add them." },
+            ? t("projectDialog.sources.droppedExpiredOne")
+            : t("projectDialog.sources.droppedExpiredOther", { count: dropped }),
+          { description: t("projectDialog.sources.droppedExpiredDescription") },
         );
       },
       Math.max(0, Math.min(...expiries) - EXPIRY_GRACE_MS - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [staged, commit]);
+  }, [staged, commit, t]);
 
   const addSources = useCallback(
     (incoming: StagedSource[], unsupported: string[]) => {
@@ -251,27 +223,28 @@ export function ProjectSourceDropzone({
       if (unsupported.length > 0) {
         toast.info(
           unsupported.length === 1
-            ? `Can't add ${unsupported[0]}`
-            : `Can't add ${unsupported.length} files`,
-          { description: "Supported types: documents and source code files" },
+            ? t("projectDialog.sources.cantAddOne", { name: unsupported[0] })
+            : t("projectDialog.sources.cantAddOther", { count: unsupported.length }),
+          { description: t("projectDialog.sources.supportedHint") },
         );
       }
-      // Name, size and mtime can in principle match for two different files, so
-      // never drop one without saying so.
+      // Name, size and mtime can match for two different files, so never drop one silently.
       if (duplicates.length > 0) {
         toast.info(
           duplicates.length === 1
-            ? `${duplicates[0]} is already added`
-            : `${duplicates.length} files were already added`,
+            ? t("projectDialog.sources.alreadyAddedOne", { name: duplicates[0] })
+            : t("projectDialog.sources.alreadyAddedOther", {
+                count: duplicates.length,
+              }),
         );
       }
     },
-    [commit],
+    [commit, t],
   );
 
   const addFiles = useCallback(
     (files: FileList | File[]) => {
-      const { supported, unsupported } = partitionSupported(
+      const { supported, unsupported } = partitionLibrarySupported(
         Array.from(files),
         (file) => file.name,
       );
@@ -283,17 +256,14 @@ export function ProjectSourceDropzone({
   const addNativePaths = useCallback(
     async (paths: string[]) => {
       const claimed = generation.current;
-      const { supported, unsupported } = partitionSupported(
+      const { supported, unsupported } = partitionLibrarySupported(
         paths,
         nativeFileName,
       );
-      // Per path, so one rejected file does not discard the rest of the drop.
       addPending(1);
       const settled = await Promise.allSettled(
         supported.map(registerNativeAttachmentPath),
       ).finally(() => addPending(-1));
-      // Cleared or closed while registering: let the tokens lapse rather than
-      // refill a draft the next dialog would open on.
       if (!mounted.current || claimed !== generation.current) return;
       const staged = settled.flatMap((result) =>
         result.status === "fulfilled" ? [stagedFromIntent(result.value)] : [],
@@ -302,22 +272,22 @@ export function ProjectSourceDropzone({
       const failed = settled.length - staged.length;
       if (failed > 0) {
         toast.error(
-          failed === 1 ? "Couldn't add a dropped file" : `Couldn't add ${failed} dropped files`,
+          failed === 1
+            ? t("projectDialog.sources.addDroppedFailedOne")
+            : t("projectDialog.sources.addDroppedFailedOther", { count: failed }),
         );
       }
     },
-    [addSources, addPending],
+    [addSources, addPending, t],
   );
 
-  // Stay claimed while disabled: unregistering hands the drop to the chat-wide
-  // handler, which would attach it to the chat behind the dialog.
+  // Stay claimed while disabled, or the chat-wide handler attaches the drop to the chat behind.
   const nativeDropRef = useNativeDropTarget({
     onDrop: (paths) => {
-      // Claimed but refusing, so say so: returning quietly made the file
-      // vanish with no border and no message (#9036).
+      // Claimed but refusing, so tell the user instead of making the file vanish.
       if (disabled) {
-        toast.error("Sources are still uploading", {
-          description: "Wait for them to finish, then drop again.",
+        toast.error(t("projectDialog.sources.stillUploading"), {
+          description: t("projectDialog.sources.stillUploadingDescription"),
         });
         return;
       }
@@ -333,13 +303,12 @@ export function ProjectSourceDropzone({
 
   return (
     <div className="space-y-2.5">
-      <p className="text-ui-15 font-medium text-foreground">Sources</p>
-      {/* Panel is the drop target; the inner button owns the click so staged
-          rows can carry their own remove buttons. */}
+      <p className="text-ui-15 font-medium text-foreground">
+        {t("projectDialog.sources.title")}
+      </p>
       <div
         ref={nativeDropRef}
-        // preventDefault runs even while disabled: nothing else on the page cancels a file drop, so
-        // the browser would navigate to the file and kill the uploads in flight.
+        // preventDefault even while disabled, or the browser navigates to the file and kills uploads.
         onDragEnter={(e) => {
           e.preventDefault();
           if (disabled) return;
@@ -359,11 +328,38 @@ export function ProjectSourceDropzone({
           e.preventDefault();
           if (disabled) return;
           endDrag();
-          addFiles(Array.from(e.dataTransfer.files ?? []));
+          const claimed = generation.current;
+          addPending(1);
+          void filesFromDrop(e.dataTransfer, isSupportedLibrarySourceName)
+            .then(
+              ({ files, truncated, hadFolder }) => {
+                if (!mounted.current || claimed !== generation.current) return;
+                if (hadFolder && files.length === 0) {
+                  toast.info(t("projectDialog.sources.noSupportedInFolder"), {
+                    description: t("projectDialog.sources.supportedHint"),
+                  });
+                  return;
+                }
+                if (truncated > 0) {
+                  toast.info(
+                    t("projectDialog.sources.addedFirst", {
+                      count: MAX_FOLDER_FILES,
+                    }),
+                    {
+                      description: t("projectDialog.sources.addedFirstDescription"),
+                    },
+                  );
+                }
+                addFiles(files);
+              },
+              () => toast.error(t("projectDialog.sources.readFolderFailed")),
+            )
+            .finally(() => addPending(-1));
         }}
         className={cn(
-          "rounded-[22px] border border-border transition-colors dark:border-[rgb(255_255_255_/_calc(0.1*var(--contrast-edge-gain,1)))]",
-          dragging && "border-primary/60 bg-primary/5",
+          "rounded-2xl border border-border transition-colors dark:border-[rgb(255_255_255_/_calc(0.1*var(--contrast-edge-gain,1)))]",
+          dragging &&
+            "border-wash-30 bg-wash-3 dark:border-wash-60 dark:bg-wash-5",
           disabled && "opacity-60",
         )}
       >
@@ -371,7 +367,7 @@ export function ProjectSourceDropzone({
           ref={inputRef}
           type="file"
           multiple={true}
-          accept={RAG_SOURCE_UPLOAD_ACCEPT}
+          accept={RAG_LIBRARY_UPLOAD_ACCEPT}
           className="hidden"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
@@ -382,18 +378,18 @@ export function ProjectSourceDropzone({
         {staged.length === 0 ? (
           <button
             type="button"
-            aria-label="Add sources"
+            aria-label={t("projectDialog.sources.add")}
             disabled={disabled}
             onClick={() => inputRef.current?.click()}
-            className="flex w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-[22px] px-6 py-12 text-center transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex w-full cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl px-6 py-12 text-center transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             <HugeiconsIcon
-              icon={FolderPlusIcon}
+              icon={PlusSignIcon}
               strokeWidth={1.75}
               className="size-6 text-muted-foreground"
             />
             <span className="text-sm text-muted-foreground">
-              Add files every chat in this project can read
+              {t("projectDialog.sources.emptyHint")}
             </span>
           </button>
         ) : (
@@ -402,7 +398,7 @@ export function ProjectSourceDropzone({
               {staged.map((entry) => (
                 <li
                   key={entry.id}
-                  className="flex items-center gap-2.5 rounded-[10px] px-2.5 py-2 hover:bg-muted/50"
+                  className="flex items-center gap-2.5 rounded-md px-2.5 py-2 hover:bg-muted/50"
                 >
                   <HugeiconsIcon
                     icon={FileEmpty02Icon}
@@ -417,19 +413,19 @@ export function ProjectSourceDropzone({
                     {entry.name}
                   </span>
                   <span className="shrink-0 text-ui-11 text-muted-foreground">
-                    {formatSize(entry.size)}
+                    {entry.size > 0 ? formatBytes(entry.size) : ""}
                   </span>
                   <button
                     type="button"
                     data-reload-snapshot-sensitive
-                    aria-label={`Remove ${entry.name}`}
+                    aria-label={t("projectDialog.removeItem", { name: entry.name })}
                     disabled={disabled}
                     onClick={() =>
                       commit(staged.filter((row) => row.id !== entry.id))
                     }
                     className="shrink-0 rounded-full text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
                   >
-                    <XIcon className="size-3.5" />
+                    <HugeiconsIcon icon={Cancel01Icon} className="size-3.5" />
                   </button>
                 </li>
               ))}
@@ -438,14 +434,14 @@ export function ProjectSourceDropzone({
               type="button"
               disabled={disabled}
               onClick={() => inputRef.current?.click()}
-              className="flex items-center justify-center gap-2 rounded-[10px] py-2 text-ui-13 font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              className="flex items-center justify-center gap-2 rounded-md py-2 text-ui-13 font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
               <HugeiconsIcon
-                icon={FolderPlusIcon}
+                icon={PlusSignIcon}
                 strokeWidth={1.75}
                 className="size-4"
               />
-              Add files
+              {t("projectDialog.sources.addFiles")}
             </button>
           </div>
         )}

@@ -11,7 +11,7 @@ import {
   newBridgeToken,
 } from "../src/features/chat/mcp-apps/mcp-ui.ts";
 
-// The shim and resize fallback run in a browser in tests/studio/playwright_mcp_app_bridge_smoke.py.
+// Shim and resize fallback run in tests/studio/playwright_mcp_app_bridge_smoke.py.
 const frame = readFileSync(
   new URL("../src/features/chat/mcp-apps/mcp-app-frame.tsx", import.meta.url),
   "utf8",
@@ -22,13 +22,12 @@ test("the frame is sandboxed without same-origin and talks only through the port
   assert.doesNotMatch(frame, /allow-same-origin"/);
   assert.match(frame, /data\?\.__unslothMcpApp !== frame\.token/);
   assert.match(frame, /port\.onmessage = handler;/);
-  // Exactly one window listener: the handshake. Protocol traffic is never read off the window.
   assert.equal(frame.match(/addEventListener\("message"/g)?.length, 1);
 });
 
 test("a widget's tools/call is sent as approved only when the user said so", () => {
   const sends = [...frame.matchAll(/\bsend\(([^)]*)\)/g)].map((m) => m[1]);
-  assert.deepEqual(sends.sort(), ["alwaysAllowed", "true"]);
+  assert.deepEqual(sends.sort(), ["alwaysAllowed, grant", "true"]);
   assert.match(
     frame,
     /if \(!allow\) \{\s*return \{[^\n]*DECLINED[^\n]*\n\s*\}\s*const result = await send\(true\);/,
@@ -96,7 +95,7 @@ test("the host advertises each server method the bridge proxies", () => {
 test("Always allow is granted only after the approved call went through", () => {
   assert.match(
     frame,
-    /const result = await send\(true\);[\s\S]{0,300}if \(always\) \{\n\s*useChatRuntimeStore\.getState\(\)\.allowToolAlways\(scope, toolKey\);/,
+    /const choiceVersion = [^\n]+\n\s*if \(!allow\) \{[\s\S]{0,120}const result = await send\(true\);[\s\S]{0,300}if \(always && runtime\.chatPermissionChoiceVersion === choiceVersion\) \{\n\s*runtime\.allowToolAlways\(scope, toolKey, connection\);/,
   );
   assert.equal(frame.match(/allowToolAlways\(/g)?.length, 1);
 });

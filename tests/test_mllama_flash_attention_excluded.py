@@ -34,7 +34,12 @@ def _tiny_mllama():
 def test_mllama_resolves_off_flash_even_when_flash_is_available(monkeypatch):
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
     model_class, config = _tiny_mllama()
-    assert _utils._model_class_supports_flash_attention(model_class)
+    # Transformers <= 5.18 declares flash support here (later versions declare none), so only
+    # Unsloth's own exclusion keeps Mllama off flash there.
+    if not _utils._model_class_supports_flash_attention(model_class):
+        monkeypatch.setattr(model_class, "_supports_flash_attn", True)
+        monkeypatch.setattr(model_class, "_supports_flash_attn_2", True, raising = False)
+        assert _utils._model_class_supports_flash_attention(model_class)
     impl = _utils.resolve_attention_implementation(model_class, config, supports_sdpa = True)
     assert impl in ("sdpa", "eager")
     assert _utils._get_flash_attention_disable_reason(config) is not None
@@ -65,9 +70,7 @@ def test_flash_entries_of_a_mapping_fall_back(monkeypatch):
     assert impl == {"": "sdpa", "vision_config": "eager"}
 
 
-# has_real_cuda(), not torch.cuda.is_available(): tests/_zoo_aggressive_cuda_spoof.py patches
-# the latter to True process-wide, which would un-skip this on a CPU-only box. The CUDA probe
-# rather than has_real_accelerator() because the body allocates on "cuda".
+# has_real_cuda(): the zoo CUDA spoof patches torch.cuda.is_available() True process-wide.
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_mllama_image_forward_runs_on_the_resolved_implementation(monkeypatch):
     monkeypatch.setattr(_utils, "HAS_FLASH_ATTENTION", True)
@@ -114,7 +117,7 @@ def test_mapping_entries_keep_the_backend_exclusions(monkeypatch):
 
 
 def test_mapping_fallback_is_applied_per_key(monkeypatch):
-    # A large-head VLM falls back to {"": sdpa, text_config: flex}; a dict request must not collapse it to sdpa.
+    # A large-head VLM falls back to {"": sdpa, text_config: flex}; a dict must not collapse it.
     if not hasattr(transformers, "Qwen2VLConfig"):
         pytest.skip("needs transformers with Qwen2-VL")
     from transformers.models.qwen2_vl.modeling_qwen2_vl import Qwen2VLForConditionalGeneration

@@ -24,6 +24,7 @@ def isolated_auth_db(tmp_path, monkeypatch):
     monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
     monkeypatch.setattr(storage, "_bootstrap_password", None)
     monkeypatch.setattr(storage, "_api_key_pbkdf2_salt_cache", None)
+    monkeypatch.setattr(storage, "_identity_secret_cache", None)
     storage._reset_api_key_hash_cache()
     yield
     storage._reset_api_key_hash_cache()
@@ -54,9 +55,6 @@ def subject_of(token):
     """Run the real FastAPI auth dependency against a bearer token."""
     credentials = HTTPAuthorizationCredentials(scheme = "Bearer", credentials = token)
     return asyncio.run(get_current_subject(credentials))
-
-
-# --- validate_api_key (storage layer) ---------------------------------------
 
 
 def test_unexpired_key_validates():
@@ -92,12 +90,24 @@ def test_revoked_key_rejected():
     assert storage.validate_api_key(raw) is None
 
 
+def test_recovery_requires_the_matching_credential_even_for_the_same_name():
+    seed_user()
+    raw, row = storage.create_api_key(
+        username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
+    )
+
+    other, _ = storage.create_api_key(
+        username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
+    )
+    assert not storage.revoke_matching_api_key(int(row["id"]), other)
+    assert storage.validate_api_key(raw) is not None
+    assert storage.revoke_matching_api_key(int(row["id"]), raw)
+    assert storage.validate_api_key(raw) is None
+
+
 def test_unknown_key_rejected():
     seed_user()
     assert storage.validate_api_key(storage.API_KEY_PREFIX + secrets.token_hex(16)) is None
-
-
-# --- get_current_subject (route dependency) ---------------------------------
 
 
 def test_dependency_accepts_unexpired_key():
@@ -111,9 +121,6 @@ def test_dependency_rejects_expired_key_as_401():
         subject_of(make_key(iso_from_now(seconds = -1)))
     assert exc.value.status_code == 401
     assert exc.value.detail == "Invalid or expired API key"
-
-
-# --- JWT access-token expiry ------------------------------------------------
 
 
 def test_dependency_accepts_unexpired_jwt():
@@ -131,13 +138,10 @@ def test_dependency_rejects_expired_jwt_as_401():
     assert exc.value.detail == "Invalid or expired token"
 
 
-# --- derivation cache: speeds repeats without bypassing checks --------------
-
-
 def test_cache_skips_pbkdf2_on_repeat(monkeypatch):
     seed_user()
     raw = make_key(iso_from_now(days = 1))
-    assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME  # warms cache
+    assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
 
     calls = {"n": 0}
     real = storage._pbkdf2_api_key
@@ -149,7 +153,7 @@ def test_cache_skips_pbkdf2_on_repeat(monkeypatch):
     monkeypatch.setattr(storage, "_pbkdf2_api_key", counting)
     assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
     assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
-    assert calls["n"] == 0  # served from cache, KDF not re-run
+    assert calls["n"] == 0
 
 
 def test_cache_does_not_bypass_revocation():
@@ -159,25 +163,22 @@ def test_cache_does_not_bypass_revocation():
         name = "revoke-after-cache",
         expires_at = iso_from_now(days = 1),
     )
-    assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME  # cached
+    assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
     storage.revoke_api_key(storage.DEFAULT_ADMIN_USERNAME, int(row["id"]))
-    assert storage.validate_api_key(raw) is None  # cache hit still re-checks is_active
+    assert storage.validate_api_key(raw) is None
 
 
 def test_cache_does_not_bypass_expiry():
-    # Same shape as test_cache_does_not_bypass_revocation: warm the cache on a key that is
-    # comfortably valid, then expire it in the row and re-validate. Expiring it by wall
-    # clock instead would race the first call against the KDF, which on a loaded runner can
-    # outlast any margin short enough to keep the sleep cheap.
+    # Expire via the row, not wall clock, to avoid racing the KDF.
     seed_user()
     raw, row = storage.create_api_key(
         username = storage.DEFAULT_ADMIN_USERNAME,
         name = "expire-after-cache",
         expires_at = iso_from_now(days = 1),
     )
-    assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME  # cached
+    assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
     cache_id = storage._api_key_cache_id(raw)
-    assert cache_id in storage._api_key_hash_cache  # the second call takes the cache path
+    assert cache_id in storage._api_key_hash_cache
 
     conn = storage.get_connection()
     try:
@@ -189,7 +190,7 @@ def test_cache_does_not_bypass_expiry():
     finally:
         conn.close()
 
-    assert storage.validate_api_key(raw) is None  # cache hit still re-checks expires_at
+    assert storage.validate_api_key(raw) is None
 
 
 def test_unknown_key_not_cached():
@@ -197,7 +198,7 @@ def test_unknown_key_not_cached():
     bogus = storage.API_KEY_PREFIX + secrets.token_hex(16)
     assert storage.validate_api_key(bogus) is None
     cache_id = storage._api_key_cache_id(bogus)
-    assert cache_id not in storage._api_key_hash_cache  # spam can't grow the cache
+    assert cache_id not in storage._api_key_hash_cache
 
 
 def test_create_api_key_route_stores_tz_aware_expiry():
@@ -210,5 +211,49 @@ def test_create_api_key_route_stores_tz_aware_expiry():
         expires_at = iso_from_now(days = 30),
     )
     parsed = _dt.fromisoformat(row["expires_at"])
-    assert parsed.tzinfo is not None  # tz-aware: comparison in validate_api_key won't raise
+    assert parsed.tzinfo is not None
     assert storage.validate_api_key(raw) == storage.DEFAULT_ADMIN_USERNAME
+
+
+@pytest.mark.parametrize("sealed", [False, True])
+def test_desktop_key_after_password_reset(tmp_path, monkeypatch, sealed):
+    from unsloth_cli.commands import studio
+    from routes import claude_desktop as route
+
+    seed_user()
+    monkeypatch.setattr(studio, "STUDIO_HOME", tmp_path)
+    monkeypatch.setattr(route.desktop, "root", lambda: tmp_path / "Claude-3p")
+    monkeypatch.setattr(route.desktop, "pids", lambda: [])
+    raw, row = storage.create_api_key(
+        username = storage.DEFAULT_ADMIN_USERNAME, name = "Claude Desktop"
+    )
+    key_id = int(row["id"])
+    proof = storage.desktop_key_proof(key_id, raw)
+    route.desktop.connect(
+        "http://127.0.0.1:8888",
+        raw,
+        "model",
+        key_id = key_id,
+        key_created_at = row["created_at"],
+        key_proof = proof,
+        key_row_proof = storage.desktop_key_proof(key_id, row["created_at"]),
+    )
+    if sealed:
+        profile = route.desktop._paths()[0]
+        profile.write_text(profile.read_text("utf-8").replace(raw, "__sealed__:v1:opaque"), "utf-8")
+        route.desktop.disconnect(keep_key = True)
+    conn = storage.get_connection()
+    try:
+        studio._cli_update_password(
+            conn, storage.DEFAULT_ADMIN_USERNAME, "new-password-123", revoke_api_keys = True
+        )
+    finally:
+        conn.close()
+    assert not storage.revoke_matching_api_key(key_id, raw)
+    with monkeypatch.context() as foreign:
+        foreign.setattr(storage, "_identity_secret_cache", secrets.token_bytes(32))
+        assert not storage.revoke_matching_api_key(key_id, raw, proof)
+        assert not route._revoke(route.desktop.state())
+    assert not storage.revoke_matching_api_key(key_id, raw + "changed", proof)
+    route._disconnect(False)
+    assert not route.desktop.connected()

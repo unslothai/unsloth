@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// MiniMax-H3's Diffusers INT8 row versus its GGUF (stable-diffusion.cpp) row. The catalog's static
-// tiers send a 48 GB card with ~77 GiB available RAM to the GGUF row, which measured 3.2x slower than
-// the INT8 path. The backend now reports the tiers it can actually run (`/api/system.diffusers_offload_tiers`);
-// the picker unions them with the catalog's, so they widen and never narrow.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -17,6 +12,7 @@ import {
   groupForRepoId,
   pickDefaultArtifact,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
+import { curatedPickerFit } from "../src/features/model-picker/components/model-selector/media-picker-fit.ts";
 
 const H3 = "MiniMaxAI/MiniMax-H3";
 const h3Group = groupForRepoId(H3, VIDEO_CATALOG);
@@ -24,20 +20,17 @@ if (!h3Group)
   throw new Error("MiniMax-H3 group missing from the video catalog");
 const h3 = h3Group;
 const notDownloaded = () => false;
-// The shape /api/system reports, after normalisation. Values mirror the backend table.
 const EXTRA = {
   "minimaxai/minimax-h3": [
     { gpuGb: 14, systemRamGb: 66, requiresQuantisedStreaming: true },
   ],
 };
 
-// GiB as the picker sees them: nvidia-smi MiB / 1024, psutil available / 1024**3.
 const HOSTS = {
   ada48: { gpuGb: 47.99, systemRamGb: 77 },
   rtx3090: { gpuGb: 24, systemRamGb: 80 },
   a100_40: { gpuGb: 39.39, systemRamGb: 72 },
   g4: { gpuGb: 95.59, systemRamGb: 160 },
-  // 16 / 12 GB cards on a 96 GB RAM desktop (~88 GiB available).
   card16: { gpuGb: 15.99, systemRamGb: 88 },
   card12: { gpuGb: 12, systemRamGb: 88 },
 };
@@ -86,10 +79,7 @@ test("GGUF stays the fallback when RAM, VRAM or streaming cannot fit", () => {
   const cases = [
     { gpuGb: 8, systemRamGb: 120, quantisedStreaming: true },
     { gpuGb: 48, systemRamGb: 40, quantisedStreaming: true },
-    // The page's default request (1344x768, default length) needs ~13.5 GiB, so a 12 GB card keeps GGUF as its
-    // default; the Diffusers row still renders 960x544 there when chosen.
     { gpuGb: 12, systemRamGb: 88, quantisedStreaming: true },
-    // A 64 GB RAM desktop (~58 GiB available) is under the measured 70 GB streamed-set floor.
     { gpuGb: 12, systemRamGb: 58, quantisedStreaming: true },
     { gpuGb: 24, systemRamGb: 58, quantisedStreaming: true },
     { gpuGb: 48, systemRamGb: 120, quantisedStreaming: false },
@@ -102,6 +92,47 @@ test("GGUF stays the fallback when RAM, VRAM or streaming cannot fit", () => {
       isDownloaded: notDownloaded,
     });
     assert.equal(pick.format, "gguf", JSON.stringify(c));
+  }
+});
+
+test("a 12 GB card takes the INT8 row once the backend reports its tier, unless the GGUF is already there", () => {
+  const budget = {
+    ...HOSTS.card12,
+    systemRamGb: 54,
+    quantisedStreaming: true,
+    extraOffloadFitTiers: {
+      "minimaxai/minimax-h3": [
+        { gpuGb: 14, systemRamGb: 38, requiresQuantisedStreaming: true },
+        { gpuGb: 11.5, systemRamGb: 38, requiresQuantisedStreaming: true },
+      ],
+    },
+  };
+  for (const gpuGb of [12, 11.99, 11.94]) {
+    assert.equal(
+      pickDefaultArtifact(h3, { ...budget, gpuGb, isDownloaded: notDownloaded })
+        .format,
+      "bf16",
+      String(gpuGb),
+    );
+  }
+  assert.equal(curatedArtifactFitsDevice(H3, VIDEO_CATALOG, budget), true);
+  const row = curatedPickerFit(H3, VIDEO_CATALOG, budget);
+  assert.equal(row?.status, "offload");
+  assert.equal(row && "ramGb" in row ? row.ramGb : undefined, 38);
+  const before = { ...budget, extraOffloadFitTiers: EXTRA };
+  assert.equal(curatedPickerFit(H3, VIDEO_CATALOG, before)?.status, "exceeds");
+  const hasGguf = (id: string) => id === "unsloth/MiniMax-H3-GGUF";
+  for (const other of [
+    { isDownloaded: hasGguf },
+    { isDownloaded: notDownloaded, systemRamGb: 28 },
+    { isDownloaded: notDownloaded, gpuGb: 8 },
+    { isDownloaded: notDownloaded, quantisedStreaming: false },
+  ]) {
+    assert.equal(
+      pickDefaultArtifact(h3, { ...budget, ...other }).format,
+      "gguf",
+      JSON.stringify(other),
+    );
   }
 });
 

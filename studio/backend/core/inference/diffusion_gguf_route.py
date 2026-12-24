@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Let a GGUF pick whose memory plan offloads load the cached hosted int8 / fp8 checkpoint under that offload.
-
-Only a pre-quantised checkpoint, never a dense bf16 build; ``auto`` takes it only when cached and only for GGUFs less
-accurate than it. Device eligibility (CUDA bf16) is the caller's.
-"""
+"""Under offload, auto uses a cached pre-quantised int8/fp8 checkpoint only for GGUFs less accurate
+than it; never a dense bf16 build; device eligibility is the caller's."""
 
 from __future__ import annotations
 
@@ -66,8 +63,7 @@ def gguf_offload_prequant_placement(
     prequant_cached: bool,
     torchao_offload_plan: Any,
 ) -> tuple[Optional[Any], Optional[str]]:
-    """``(placement, None)`` to swap, ``(None, reason)`` to keep the GGUF by this rule, ``(None, None)`` when it
-    does not apply."""
+    """(placement, None) swaps; (None, reason) keeps GGUF; (None, None) when not applicable."""
     if not gguf_offload_prequant_enabled():
         return None, None
     if candidate is None or not bool(getattr(candidate, "prequant", False)) or not scheme:

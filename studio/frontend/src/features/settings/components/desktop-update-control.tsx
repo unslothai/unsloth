@@ -11,18 +11,6 @@ function formatDesktopVersion(version: string): string {
   return version.startsWith("v") ? version : `v${version}`;
 }
 
-export function DesktopUpdateNote(): ReactElement | null {
-  const t = useT();
-  const update = useTauriUpdateController();
-  if (!update) return null;
-  return (
-    <p className="pb-1 text-xs text-muted-foreground leading-relaxed">
-      {t("settings.about.update.desktopManaged")}
-    </p>
-  );
-}
-
-// Lives in General, under the version rows it acts on. Desktop-only: outside Tauri there is no controller.
 export function DesktopUpdateControl(): ReactElement | null {
   const t = useT();
   const update = useTauriUpdateController();
@@ -46,11 +34,14 @@ export function DesktopUpdateControl(): ReactElement | null {
     label = t("settings.about.update.desktopAvailable", {
       version: formatDesktopVersion(update.info.version),
     });
-    description = update.isExternalServer
-      ? t("settings.about.update.desktopExternalServer")
-      : update.updatePolicyMode === "manual_linux_package"
+    description =
+      update.updatePolicyMode === "manual_linux_package"
         ? t("settings.about.update.desktopManualInstall")
-        : t("settings.about.update.desktopAvailableDescription");
+        : update.isExternalServer
+          ? t("settings.about.update.desktopExternalServer", {
+              port: update.externalServerPort ?? "",
+            })
+          : t("settings.about.update.desktopAvailableDescription");
   } else if (checkFailed) {
     label = t("settings.about.update.desktopCheckFailed");
     // Keep the raw reason: failures come from the network, HTTP, manifest or updater.
@@ -66,7 +57,9 @@ export function DesktopUpdateControl(): ReactElement | null {
   const action = available
     ? update.updatePolicyMode === "manual_linux_package"
       ? t("settings.about.update.openReleasePage")
-      : t("settings.about.update.updateNow")
+      : update.isExternalServer
+        ? t("settings.about.update.stopServerAndUpdate")
+        : t("settings.about.update.updateNow")
     : checkFailed
       ? t("settings.about.update.retryCheck")
       : update.hasChecked
@@ -78,23 +71,21 @@ export function DesktopUpdateControl(): ReactElement | null {
       label={label}
       description={<span aria-live="polite">{description}</span>}
     >
-      {available && update.isExternalServer ? null : (
-        <Button
-          size="sm"
-          variant={available ? "default" : "outline"}
-          disabled={busy}
-          aria-busy={busy}
-          onClick={() => {
-            if (available) {
-              void update.installUpdate();
-            } else {
-              void update.checkForUpdate();
-            }
-          }}
-        >
-          {checking ? t("settings.about.update.checking") : action}
-        </Button>
-      )}
+      <Button
+        size="sm"
+        variant={available ? "dark" : "outline"}
+        disabled={busy}
+        aria-busy={busy}
+        onClick={() => {
+          if (available) {
+            void update.installUpdate();
+          } else {
+            void update.checkForUpdate();
+          }
+        }}
+      >
+        {checking ? t("settings.about.update.checking") : action}
+      </Button>
     </SettingsRow>
   );
 }

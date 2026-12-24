@@ -2,19 +2,18 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readdirSync } from "node:fs";
 import { register } from "node:module";
 import test from "node:test";
 
-// lib/api-base derives `isTauri` once, at module evaluation, from globals that must
-// already be in place. clipboard-resolver.mjs copies a "?bust=N" key down the import
-// chain so each case gets its own evaluation of copy-to-clipboard + api-base, and
-// swaps @tauri-apps/plugin-clipboard-manager for a stub.
+import { readSrc } from "./helpers/kit.ts";
+import { type StubElement, loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
+
+// api-base derives isTauri at module evaluation; the resolver busts the import chain per case
+// and stubs the Tauri clipboard plugin.
 register("./helpers/clipboard-resolver.mjs", import.meta.url);
 
-// A file:// URL, not a native path. `import()` takes a URL or a relative
-// specifier, and on Windows fileURLToPath gives a "D:\..." path, which the default
-// ESM loader rejects with ERR_UNSUPPORTED_ESM_URL_SCHEME. The "?bust=N" suffix
-// below also only means anything on a URL.
+// Must be a file:// URL: Windows native paths fail with ERR_UNSUPPORTED_ESM_URL_SCHEME.
 const MODULE = new URL("../src/lib/copy-to-clipboard.ts", import.meta.url).href;
 
 type StubMode = "ok" | "write-fails" | "module-missing";
@@ -26,19 +25,15 @@ type Recorder = {
   removed: number;
   nativeWrites: string[];
   clipboardData: string[];
-  /** How the copy event was taken over: capture phase, cancelled, not re-dispatched. */
   copyHandling: string[];
   copyListeners: number;
 };
 
 type EnvOptions = {
   tauri: boolean;
-  /** How the stubbed Tauri plugin behaves once it is reached. */
   stub?: StubMode;
-  /** "absent" drops navigator.clipboard entirely, as an insecure context does. */
   clipboard?: "ok" | "reject" | "absent";
   execCommandResult?: boolean;
-  /** Whether execCommand("copy") dispatches a copy event, as every current browser does. */
   copyEvent?: boolean;
 };
 
@@ -52,10 +47,6 @@ function define(name: string, value: unknown) {
   });
 }
 
-/**
- * Install the globals copy-to-clipboard and api-base read, then import a fresh copy
- * of the module under test. Returns the module plus a recorder of every writer.
- */
 async function load(options: EnvOptions) {
   const {
     tauri,
@@ -75,7 +66,6 @@ async function load(options: EnvOptions) {
     copyHandling: [],
     copyListeners: 0,
   };
-  // Listener -> capture flag; as in the DOM, removal must repeat the flag to match.
   const listeners = new Map<(event: unknown) => void, boolean>();
 
   const windowStub: Record<string, unknown> = {
@@ -125,7 +115,6 @@ async function load(options: EnvOptions) {
       }
       recorder.copyListeners = listeners.size;
     },
-    // Only the copy event carries text here; the stub has no selection to copy.
     execCommand(command: string) {
       recorder.execCommands.push(command);
       if (copyEvent) {
@@ -159,8 +148,6 @@ async function load(options: EnvOptions) {
           },
   });
 
-  // A fresh array per case, not a truncated shared one: the stub resolves
-  // `control.calls` at call time, so a late write cannot reach an earlier recorder.
   generation += 1;
   const control = ((globalThis as Record<string, unknown>).__TAURI_CLIPBOARD_STUB__ ??=
     {}) as { calls: string[]; mode: StubMode };
@@ -169,16 +156,16 @@ async function load(options: EnvOptions) {
 
   const mod = (await import(`${MODULE}?bust=${generation}`)) as {
     copyToClipboard: (text: string) => Promise<boolean>;
+    copyToClipboardFrom: (load: () => Promise<string>) => Promise<boolean>;
   };
   const api = (await import(
     `${new URL("../src/lib/api-base.ts", import.meta.url).href}?bust=${generation}`
   )) as { isTauri: boolean };
 
   assert.equal(api.isTauri, tauri, "isTauri did not match the staged environment");
-  return { copyToClipboard: mod.copyToClipboard, recorder };
+  return { ...mod, recorder };
 }
 
-// Silence the module's console.warn on the deliberate-failure cases.
 const realWarn = console.warn;
 test.before(() => {
   console.warn = () => {};
@@ -190,11 +177,7 @@ test.after(() => {
 test("web build writes through navigator.clipboard before yielding", async () => {
   const { copyToClipboard, recorder } = await load({ tauri: false });
 
-  // Not awaited yet: an async function runs synchronously up to its first await, so
-  // if the Tauri gate yielded, writeText would still be unreached at this point and
-  // the browser would have dropped transient activation by the time it ran. Snapshot
-  // before awaiting, and drain before asserting, so a failure cannot leave the
-  // continuation writing into the next case's recorder.
+  // Not awaited yet: writeText must run before the first await to keep transient activation.
   const pending = copyToClipboard("hello");
   const writtenInGesture = [...recorder.webWrites];
   const nativeInGesture = recorder.nativeWrites.length;
@@ -252,12 +235,22 @@ test("execCommand fallback reports failure when no copy event carried the text",
   assert.equal(recorder.copyListeners, 0);
 });
 
+test("execCommand fallback succeeds when WebKit returns false after the copy event wrote", async () => {
+  const { copyToClipboard, recorder } = await load({
+    tauri: false,
+    clipboard: "absent",
+    execCommandResult: false,
+  });
+
+  assert.equal(await copyToClipboard("hello"), true);
+  assert.deepEqual(recorder.clipboardData, ["hello"]);
+});
+
 test("Tauri build copies natively and never touches navigator.clipboard", async () => {
   const { copyToClipboard, recorder } = await load({ tauri: true });
 
   assert.equal(await copyToClipboard("model/path.gguf"), true);
   assert.deepEqual(recorder.nativeWrites, ["model/path.gguf"]);
-  // Exactly one writer per call, so nothing is left in flight to clobber a later copy.
   assert.deepEqual(recorder.webWrites, []);
   assert.deepEqual(recorder.execCommands, []);
 });
@@ -294,6 +287,7 @@ test("copyToClipboard reports failure when every writer fails", async () => {
     tauri: false,
     clipboard: "reject",
     execCommandResult: false,
+    copyEvent: false,
   });
 
   assert.equal(await copyToClipboard("hello"), false);
@@ -337,4 +331,91 @@ test("empty and non-string input returns false and touches no writer", async () 
     assert.deepEqual(recorder.execCommands, []);
     assert.equal(recorder.appended, 0);
   }
+});
+
+/** Load a src module over the real clipboard helper and copy hook; its other imports are inert. */
+function loadCopier(path: string, clipboard: object, seen: { copied: unknown[]; toasts: string[] }) {
+  const stubs: Record<string, unknown> = {
+    react: {
+      useState: (value: unknown) => [value, (next: unknown) => seen.copied.push(next)],
+      useRef: (current: unknown) => ({ current }),
+      useCallback: (fn: unknown) => fn,
+      useEffect() {},
+    },
+    "react/jsx-runtime": stubJsxRuntime(),
+    "@/lib/copy-to-clipboard": clipboard,
+    "@/i18n": { useT: () => (key: string) => key },
+    sonner: { toast: { success: (m: string) => seen.toasts.push(m), error: (m: string) => seen.toasts.push(m) } },
+  };
+  const src = (name: string) => new URL(`../src/${name}`, import.meta.url);
+  stubs["@/hooks/use-copy-feedback"] = loadWithStubs(src("hooks/use-copy-feedback.ts"), stubs);
+  const inert = new Proxy({}, { get: () => () => null });
+  return loadWithStubs<Record<string, (props: never) => unknown>>(
+    src(path),
+    new Proxy(stubs, { has: () => true, get: (all, name: string) => all[name] ?? inert }),
+  );
+}
+
+function findElement(node: unknown, match: (el: StubElement) => boolean): StubElement | undefined {
+  if (Array.isArray(node)) return node.map((child) => findElement(child, match)).find(Boolean);
+  const el = node as StubElement | null;
+  if (!el?.props) return undefined;
+  return match(el) ? el : findElement(el.props.children, match);
+}
+
+const LINK = "https://example.com/authorize";
+const PLAIN_HTTP_COPIERS = [
+  {
+    path: "features/connectors/connector-connect.tsx",
+    component: "SignInWaiting",
+    props: { name: "Notion", state: { status: "waiting", authorizationUrl: LINK } },
+    match: (el: StubElement) => "data-connector-copy-link" in el.props,
+    toasts: ["linkMenu.linkCopied"],
+  },
+  {
+    path: "features/connectors/connector-layout.tsx",
+    component: "CopyField",
+    props: { id: "redirect", value: LINK },
+    match: (el: StubElement) => el.type === "button",
+    toasts: [],
+  },
+];
+
+for (const { path, component, props, match, toasts } of PLAIN_HTTP_COPIERS) {
+  test(`${component} copies without navigator.clipboard, as over plain HTTP`, async () => {
+    const { recorder, ...clipboard } = await load({ tauri: false, clipboard: "absent" });
+    const seen = { copied: [], toasts: [] };
+    const button = findElement(loadCopier(path, clipboard, seen)[component](props as never), match);
+
+    await (button?.props.onClick as () => unknown)();
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.deepEqual(recorder.clipboardData, [LINK]);
+    assert.deepEqual(seen.toasts, toasts);
+  });
+}
+
+test("useCopyFeedback takes text or a loader, and a second copy restarts the tick", async (t) => {
+  const { recorder, ...clipboard } = await load({ tauri: false });
+  const seen = { copied: [] as unknown[], toasts: [] };
+  const { useCopyFeedback } = loadCopier("hooks/use-copy-feedback.ts", clipboard, seen);
+  const { copy } = useCopyFeedback(1500 as never) as { copy: (value: unknown) => Promise<boolean> };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  assert.equal(await copy("first"), true);
+  t.mock.timers.tick(1000);
+  assert.equal(await copy(async () => "second"), true);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(seen.copied, [true, true]);
+  t.mock.timers.tick(500);
+  assert.deepEqual(seen.copied, [true, true, false]);
+  assert.deepEqual(recorder.webWrites, ["first", "second"]);
+});
+
+test("no other module writes text through navigator.clipboard", () => {
+  const direct = readdirSync(new URL("../src/", import.meta.url), { recursive: true, encoding: "utf8" })
+    .map((file) => file.replaceAll("\\", "/"))
+    .filter((file) => /\.tsx?$/.test(file) && /navigator\??\.clipboard\s*\??\.writeText\(/.test(readSrc(file)));
+  // The Translate auto-copy must not steal focus mid-typing, so it skips the execCommand fallback.
+  assert.deepEqual(direct.sort(), ["features/translate/translate-store.ts", "lib/copy-to-clipboard.ts"]);
 });

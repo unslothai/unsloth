@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import contextlib
+import copy
 import functools
 import json
 import os
@@ -19,26 +20,28 @@ _FLOATS = (torch.float32, torch.float16, torch.bfloat16)
 
 @contextlib.contextmanager
 def _tf32(enabled):
+    # torch >= 2.9: reading allow_tf32 raises once fp32_precision was set (transformers 5 tf32=True), and writing it
+    # pins matmul off "none" so a later global fp32_precision="tf32" no longer reaches it. The new API restores exactly.
     flags = torch.backends.cuda.matmul
-    old = flags.allow_tf32
-    flags.allow_tf32 = enabled
+    if hasattr(flags, "fp32_precision"):
+        name, value = "fp32_precision", "tf32" if enabled else "ieee"
+    else:
+        name, value = "allow_tf32", enabled
+    old = getattr(flags, name)
+    setattr(flags, name, value)
     try:
         yield
     finally:
-        flags.allow_tf32 = old
+        setattr(flags, name, old)
 
 
 _EPS32 = torch.finfo(torch.float32).eps / 2  # unit roundoff u
 
 
 def _orthonormalize_(Y, shift, failures, householder):
-    """Y <- Y R^-1 in place, fp32 shifted CholeskyQR (Fukaya et al. 2020); no host sync.
-
-    Columns are scaled to unit norm first (Gram diagonal = 1, no overflow). The shift is Rump-Ogita's
-    breakdown bound 2.2 (n + 1) u tr(G) plus a sqrt(m) u n allowance for the Gram's rounding error.
-    Breakdown flags are appended to `failures` and checked once per call; any breakdown reruns the
-    whole call with Householder QR, which cannot fail on finite input.
-    """
+    """Y <- Y R^-1 in place via fp32 shifted CholeskyQR (Fukaya et al. 2020), no host sync; columns
+    unit-normed first; shift is Rump-Ogita's 2.2 (n + 1) u tr(G) plus sqrt(m) u n for the Gram's
+    rounding error; breakdowns in failures rerun with Householder QR."""
     if householder:
         Y.copy_(torch.linalg.qr(Y).Q)
         return
@@ -192,10 +195,18 @@ def mica_basis(W, r):
 
 
 def _routed(base):
-    # Routed compressed-tensors linears: loader_utils' wrapper (the saved original) densifies them first.
-    return type(base).__name__ == "_UnslothNVFP4Linear" or getattr(
-        base, "_unsloth_compressed_tensors_fp8", False
+    # Routed compressed-tensors linears: loader_utils' wrapper (the saved original) densifies them first. Packed
+    # GGUF linears: gguf_packed's wrapper refuses inits that rewrite the base, which stays in its GGUF blocks.
+    return (
+        type(base).__name__ == "_UnslothNVFP4Linear"
+        or getattr(base, "_unsloth_compressed_tensors_fp8", False)
+        or getattr(base, "_unsloth_gguf_packed_linear", False)
     )
+
+
+def _pp_placeholder(weight):
+    # pipeline_sharded_loading's zero-stride stand-in for a weight another pipeline rank reads.
+    return bool(getattr(weight, "_unsloth_pp_placeholder", False))
 
 
 def _check_float_weight(weight, init):
@@ -219,12 +230,7 @@ def _pissa_init(self, adapter_name, init_lora_weights):
     _check_float_weight(weight, init_lora_weights)
     dtype = weight.dtype
     r = self.r[adapter_name]
-    if (
-        dtype not in _FLOATS
-        or r > min(weight.shape)
-        or weight.device.type == "meta"
-        or not torch.isfinite(weight).all()
-    ):
+    if dtype not in _FLOATS or r > min(weight.shape) or weight.device.type == "meta":
         return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
     if init_lora_weights == "pissa":
         n_iter, n_oversamples = 6, None
@@ -234,6 +240,11 @@ def _pissa_init(self, adapter_name, init_lora_weights):
             return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
         # PEFT's svd_lowrank(q = r, niter = N), device-independent so reloads rebuild the same residual.
         n_iter, n_oversamples = int(parts[-1]), 0
+    if _pp_placeholder(weight):
+        # Other stage owns it, inits from real weight; split drops its adapter; no global RNG.
+        return
+    if not torch.isfinite(weight).all():
+        return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
     _STATE["pissa"] = True
     self._unsloth_fast_pissa = getattr(self, "_unsloth_fast_pissa", set()) | {adapter_name}
     W = transpose(weight.to(torch.float32), self.fan_in_fan_out)
@@ -258,6 +269,8 @@ def _mica_init(self, adapter_name):
         return _ORIGINAL["mica_init"](self, adapter_name)
     weight = self.get_base_layer().weight
     _check_float_weight(weight, "mica")
+    if _pp_placeholder(weight):
+        return  # another pipeline stage owns this layer (see _pissa_init)
     r = self.r[adapter_name]
     if (
         self.lora_B[adapter_name].weight.device.type == "meta"
@@ -284,6 +297,41 @@ _LOCK = threading.RLock()
 SIDECAR = "unsloth_lora_init.json"
 
 
+def _rewrites_base(init):
+    # LoRA inits that write the base weight (residual or requantized base), matched as LoraLayer.update_layer does.
+    if not isinstance(init, str):
+        return False
+    return (
+        init.startswith(("pissa", "corda", "astra"))
+        or init.lower() == "olora"
+        or init in ("loftq", "lora_ga")
+    )
+
+
+def guard_copied_adapter_init():
+    """Zero-init a copied-config adapter (TRL "ref") so PiSSA/OLoRA/CorDA/LoftQ don't rewrite the base again."""
+    try:
+        from peft import PeftModel
+    except ImportError:
+        return
+    original = PeftModel.add_adapter
+    if getattr(original, "_unsloth_copied_init", False):
+        return
+
+    @functools.wraps(original)
+    def add_adapter(self, adapter_name, peft_config, *args, **kwargs):
+        configs = getattr(self, "peft_config", None) or {}
+        if _rewrites_base(getattr(peft_config, "init_lora_weights", None)) and any(
+            peft_config is existing for existing in configs.values()
+        ):
+            peft_config = copy.copy(peft_config)
+            peft_config.init_lora_weights = True
+        return original(self, adapter_name, peft_config, *args, **kwargs)
+
+    add_adapter._unsloth_copied_init = True
+    PeftModel.add_adapter = add_adapter
+
+
 @contextlib.contextmanager
 def fast_lora_init(force = False):
     """Swap PEFT's LoraLayer.pissa_init / mica_init for the fast versions during get_peft_model.
@@ -292,6 +340,7 @@ def fast_lora_init(force = False):
     keeps PEFT's own SVD unless `force` (reloading an adapter that recorded the fast path).
     """
     global _STATE
+    guard_copied_adapter_init()
     with _LOCK:
         if _ORIGINAL:
             # Nested use keeps the outer swap.
@@ -322,9 +371,27 @@ def fast_lora_init(force = False):
             _ORIGINAL.clear()
 
 
+def fast_pissa_adapters(model):
+    """Adapters for which a local layer actually took Unsloth's PiSSA path."""
+    names = set()
+    for module in model.modules():
+        names.update(getattr(module, "_unsloth_fast_pissa", ()))
+    return names
+
+
+def write_fast_pissa_markers(save_directory, names):
+    """Bind the residual-base algorithm to the final PEFT files, including named adapters."""
+    for name in names:
+        folder = save_directory if name == "default" else os.path.join(save_directory, name)
+        weights = _adapter_weights(folder)
+        if weights is not None:
+            # A later ordinary save into this folder leaves the marker but no digest match.
+            with open(os.path.join(folder, SIDECAR), "w", encoding = "utf-8") as f:
+                json.dump({"pissa": "unsloth_randomized_svd", "sha256": _sha256(weights)}, f)
+
+
 def record_fast_pissa(model):
-    """PEFT re-runs PiSSA when loading an adapter, and only the same algorithm rebuilds the residual base
-    training saw: saves of this model mark their adapter folders so Unsloth's loaders can tell."""
+    """PEFT re-runs PiSSA on load; marked saves let Unsloth loaders use the same algorithm."""
     original = model.save_pretrained
     if getattr(original, "_unsloth_fast_pissa", False):
         return
@@ -333,19 +400,7 @@ def record_fast_pissa(model):
     def save_pretrained(save_directory, *args, **kwargs):
         out = original(save_directory, *args, **kwargs)
         if kwargs.get("is_main_process", True):
-            # Only fast-path adapters; PEFT saves "default" at the root, others in a subfolder.
-            fast = set()
-            for module in model.modules():
-                fast |= getattr(module, "_unsloth_fast_pissa", set())
-            for name in fast:
-                folder = save_directory if name == "default" else os.path.join(save_directory, name)
-                weights = _adapter_weights(folder)
-                if weights is not None:
-                    # Digest: a later ordinary save into this folder leaves the marker but not a match.
-                    with open(os.path.join(folder, SIDECAR), "w", encoding = "utf-8") as f:
-                        json.dump(
-                            {"pissa": "unsloth_randomized_svd", "sha256": _sha256(weights)}, f
-                        )
+            write_fast_pissa_markers(save_directory, fast_pissa_adapters(model))
         return out
 
     save_pretrained._unsloth_fast_pissa = True
@@ -427,9 +482,6 @@ def _calibration_functions():
 def patch_peft_calibration_eager():
     import functools
     import sys
-
-    if not hasattr(torch.compiler, "set_stance"):
-        return
     for module, name in _calibration_functions():
         original = getattr(module, name, None)
         if original is None or getattr(original, "_unsloth_eager", False):
@@ -441,8 +493,27 @@ def patch_peft_calibration_eager():
             __original = original,
             **kwargs,
         ):
-            with torch.compiler.set_stance("force_eager"):
-                return __original(*args, **kwargs)
+            # Runs before get_peft_model, so the tokenizer still pads left; labelled training forwards drop the mask.
+            model = args[0] if args else kwargs.get("model")
+            masked = []
+            if isinstance(model, torch.nn.Module):
+                masked = [
+                    m
+                    for m in model.modules()
+                    if not getattr(m, "_unsloth_keep_padding_mask", False)
+                ]
+            for m in masked:
+                m._unsloth_keep_padding_mask = True
+            try:
+                with (
+                    torch.compiler.set_stance("force_eager")
+                    if hasattr(torch.compiler, "set_stance")
+                    else contextlib.nullcontext()
+                ):
+                    return __original(*args, **kwargs)
+            finally:
+                for m in masked:
+                    m._unsloth_keep_padding_mask = False
 
         eager._unsloth_eager = True
         # vars(), not getattr: getattr on lazy modules (transformers) imports submodules.

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""One-time AppContainer read grants on Studio's runtime folders for MXC's AppContainer + DACL tier.
-
-On that tier wxc-exec grants every readonly path per launch with an inheritable ACE, which Windows
-propagates to every file below it and reverts on exit, so a Python environment costs 10+ s per
-command (microsoft/mxc#572). wxc-exec skips a path whose DACL already grants ALL APPLICATION PACKAGES
-read and execute, as Windows ships C:\\Windows and Program Files. Granting that once on the runtime
-folders Studio owns lets every later launch skip the walk. Read and execute only, never write.
-"""
+"""Read/execute-only AppContainer grant on runtime folders lets wxc-exec skip the per-launch ACE walk."""
 
 from __future__ import annotations
 
@@ -39,9 +32,10 @@ _CONTAINER_INHERIT = 0x2
 _INHERIT_ONLY = 0x8
 _INHERITED = 0x10
 _lock = threading.Lock()
-# Root -> folder identity whose whole tree passed the credential scan in this process; a folder
-# replaced at the same path, or a new process, scans again.
+# Root-to-folder identity that passed the credential scan this process; a replaced folder rescans.
 _scanned: dict[str, dict[str, int] | None] = {}
+# Root -> folder identity whose grant Windows refused in this process; skipped until restart.
+_refused: dict[str, dict[str, int] | None] = {}
 
 
 class ReadGrantError(RuntimeError):
@@ -82,7 +76,7 @@ def _transaction():
         except Timeout as exc:
             # Another Studio process is still granting: its tree may be half propagated.
             raise ReadGrantError(
-                f"another Studio process holds the MXC read-grant record: {exc}"
+                f"another Unsloth process holds the MXC read-grant record: {exc}"
             ) from exc
         except OSError as exc:
             # No lock file means no process can be granting through this record either.
@@ -203,12 +197,7 @@ def _identity(root: str) -> dict[str, int] | None:
 
 
 def _read_execute_covered(aces: list[tuple[int, int]]) -> bool:
-    """Check this folder and inheritable file/directory access separately.
-
-    Windows' standard Program Files ACL splits (RX) on the folder from
-    inherit-only (OI)(CI)(GR,GE) on children. Generic rights in the latter
-    must be mapped to file rights before comparing them with (RX).
-    """
+    """Inherit-only ACEs carry generic rights, which must map to file rights before comparing with RX."""
     folder = files = directories = 0
     for mask, flags in aces:
         if mask & 0x10000000:  # GENERIC_ALL
@@ -233,11 +222,7 @@ def _read_execute_covered(aces: list[tuple[int, int]]) -> bool:
 
 
 def _package_aces(path: str) -> tuple[bool, bool]:
-    """(covers, explicit) for ALL APPLICATION PACKAGES on the folder's own DACL.
-
-    covers: inheritable read and execute is granted. explicit: the folder carries its own ACE for
-    that SID. Raises OSError when the DACL cannot be read, so an unknown ACL is never modified.
-    """
+    """Raises OSError when the DACL cannot be read, so an unknown ACL is never modified."""
     import ctypes
     from ctypes import wintypes
 
@@ -353,6 +338,14 @@ def _revoke(root: str) -> tuple[bool, str]:
     return _icacls(root, "/remove:g", f"*{ALL_APPLICATION_PACKAGES}")
 
 
+def _root_untouched(root: str) -> bool:
+    """icacls writes the root before propagating, so a refusal there changed nothing (#12941)."""
+    try:
+        return not _package_aces(root)[1]
+    except OSError:
+        return False
+
+
 def _save_quietly(record: dict) -> None:
     """Persist a record change after the ACL already matches it; a failed write only costs a retry."""
     try:
@@ -362,11 +355,7 @@ def _save_quietly(record: dict) -> None:
 
 
 def _pending_grant_has_no_explicit_aces(root: str, identity: dict) -> bool:
-    """Prove a failed attempt left no explicit package ACE anywhere in its tree.
-
-    Checking only the root would miss an interrupted propagation or rollback.
-    Unknown ACLs and reparse points keep the recovery record intact.
-    """
+    """Checks the whole tree, since an interrupted propagation can leave ACEs in children; unknown ACLs or reparse points keep the record intact"""
     pending = [root]
     try:
         while pending:
@@ -397,7 +386,7 @@ def _revoke_recorded_root(record: dict, key: str) -> str:
     if current != record[key].get("identity"):
         # Moved, replaced, or reached through a new junction: revoking would edit a folder Studio never touched.
         logger.warning(
-            "Not revoking the MXC read grant on %s: it is no longer the folder Studio granted", key
+            "Not revoking the MXC read grant on %s: it is no longer the folder Unsloth granted", key
         )
         record.pop(key)
         return "dropped"
@@ -405,20 +394,22 @@ def _revoke_recorded_root(record: dict, key: str) -> str:
         # Only inherited Windows permissions remain; none belong to Studio.
         record.pop(key)
         return "dropped"
+    # Read before revoking: a failed /remove:g may clear the root and still leave descendants.
+    never_landed = record[key].get("state") == "pending" and _root_untouched(key)
     ok, output = _revoke(key)
     if ok:
         record.pop(key)
         _scanned.pop(key, None)
         return "revoked"
+    if never_landed:
+        record.pop(key)
+        return "dropped"
     logger.warning("Could not remove the persistent MXC read grant from %s: %s", key, output)
     return "failed"
 
 
 def _ensure_root(record: dict, root: str) -> bool:
-    """Grant one root if it is eligible; True when wxc-exec will skip it. Saves the record as it goes.
-
-    Raises ReadGrantError when a grant Studio started may be half propagated and cannot be settled.
-    """
+    """Raises ReadGrantError when a grant may be half propagated and cannot be settled."""
     key = os.path.normcase(root)
     entry = record.get(key)
     pending = entry is not None and entry.get("state") == "pending"
@@ -464,6 +455,8 @@ def _ensure_root(record: dict, root: str) -> bool:
         return True
     if covers and not pending:
         return True
+    if entry is None and _refused.get(key) == current:
+        return False
     if explicit and entry is None:
         # Someone else set an entry for that group here; /remove:g on opt-out would take theirs too.
         logger.info(
@@ -499,12 +492,20 @@ def _ensure_root(record: dict, root: str) -> bool:
         _save_quietly(record)
         logger.info("Granted ALL APPLICATION PACKAGES read access to %s once", root)
         return True
-    # A partly propagated grant would let wxc-exec skip files the container cannot read. The pending
-    # entry stays on disk until the rollback is known to have hit the folder Studio granted.
+    # A partial grant lets wxc-exec skip unreadable files; pending entry stays until rollback lands
     if _identity(root) != identity:
         raise ReadGrantError(
             f"the MXC read grant on {root} failed ({output}) and the folder changed"
         )
+    if _root_untouched(root):
+        # e.g. Store Python under WindowsApps (TrustedInstaller): the rollback is refused too.
+        record.pop(key, None)
+        _save_quietly(record)
+        _refused[key] = identity
+        logger.info(
+            "Keeping the per-launch MXC grant for %s: Windows refused it (%s)", root, output
+        )
+        return False
     restored, restore_output = _revoke(root)
     if not restored:
         raise ReadGrantError(
@@ -517,11 +518,7 @@ def _ensure_root(record: dict, root: str) -> bool:
 
 
 def ensure(roots: list[str]) -> tuple[str, ...]:
-    """Give ``roots`` a persistent read grant where eligible; returns the roots wxc-exec will skip.
-
-    A root that cannot be granted keeps MXC's per-launch grant, which is only slower. Raises
-    ReadGrantError only when a grant is left in an unknown state.
-    """
+    """Roots that cannot be granted keep the slower per-launch grant; raises only on unknown state."""
     if not _on_windows():
         return ()
     if not enabled():
@@ -577,11 +574,7 @@ class WorkloadLease:
 
 
 def hold() -> WorkloadLease | None:
-    """Mark a launch as relying on the grants from spawn to exit, across Studio processes.
-
-    Raises ReadGrantError when the lease cannot be recorded: a launch that may skip wxc-exec's own
-    grant must not run with nothing stopping a revocation under it.
-    """
+    """Leases grants from spawn to exit across processes; raises if unrecorded, since a launch that may skip the wxc-exec grant must not run unguarded"""
     if not _on_windows():
         return None
     path = _leases_dir() / f"{os.getpid()}-{uuid.uuid4().hex}"
@@ -597,23 +590,43 @@ def hold() -> WorkloadLease | None:
     return WorkloadLease(path, handle)
 
 
-def hold_if_needed() -> WorkloadLease | None:
-    """A lease for every MXC launch or probe, so no revocation runs under it.
+def hold_before_build() -> tuple[WorkloadLease | None, bool]:
+    """(lease, tried) for a launch or probe that may run on the DACL tier, so no revocation runs under it.
 
-    Taken while a switch is off too: a revocation deferred for a running workload leaves the entries
-    in place (wxc-exec then skips its own grant), and a switch turned on before the request is built
-    installs them. Only a launch that needs the grants refuses when the lease cannot be recorded.
+    With the fallback off the request carries allowDaclMutation false, so wxc-exec cannot pick that tier,
+    the only one that skips its own grant where a recorded ACE covers a path: no lease is needed.
     """
     from . import mxc_policy
 
     refresh_saved_switches()
-    needed = mxc_policy.dacl_fallback_enabled() and enabled()
+    if not mxc_policy.dacl_fallback_enabled():
+        return None, False
+    return _hold(needed = enabled()), True
+
+
+def hold_if_needed() -> WorkloadLease | None:
+    return hold_before_build()[0]
+
+
+def _hold(*, needed: bool) -> WorkloadLease | None:
     try:
         return hold()
     except ReadGrantError:
         if needed:
             raise
         return None
+
+
+def hold_for_request(request, held: WorkloadLease | None, *, tried: bool) -> WorkloadLease | None:
+    """Leases a request built with DACL allowed after hold_before_build saw it off; never retries a tried lease."""
+    if held is not None or tried:
+        return held
+    config = request.get("config") if isinstance(request, dict) else None
+    fallback = config.get("fallback") if isinstance(config, dict) else None
+    if isinstance(fallback, dict) and fallback.get("allowDaclMutation") is True:
+        refresh_saved_switches()
+        return _hold(needed = enabled())
+    return None
 
 
 def refresh_saved_switches() -> None:
@@ -637,11 +650,7 @@ def _revoke_if_turned_off() -> None:
 
 
 def revoke_recorded() -> tuple[str, ...]:
-    """Remove every grant Studio recorded; returns the roots that were restored.
-
-    Waits while an MXC workload holds a lease: its container may read through these ACEs, so the
-    last lease to release finishes the job.
-    """
+    """Waits on any MXC lease, since its container may still read through these ACEs."""
     if not _on_windows() or not record_path().exists():
         return ()
     restored: list[str] = []

@@ -6,8 +6,8 @@
 import ast
 import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from typing import Union
+from types import MethodType, ModuleType, SimpleNamespace
+from typing import Optional, Union
 from unittest.mock import Mock
 
 import pytest
@@ -16,11 +16,14 @@ import structlog
 
 def _module_level_dependencies(tree):
     """Defaults and annotations are evaluated at def time, so exec needs the module-level
-    names the signature reads."""
+    names the signature reads, plus the helpers the LoRA setup calls."""
     return [
         node
         for node in tree.body
-        if (isinstance(node, ast.FunctionDef) and node.name == "normalize_gradient_checkpointing")
+        if (
+            isinstance(node, ast.FunctionDef)
+            and node.name in ("normalize_gradient_checkpointing", "_loftq_peft_kwargs")
+        )
         or (
             isinstance(node, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == "_UNSET" for t in node.targets)
@@ -40,14 +43,22 @@ def test_audio_lora_setup_accepts_real_structlog(monkeypatch, audio_type):
         for n in trainer.body
         if isinstance(n, ast.FunctionDef) and n.name == "prepare_model_for_training"
     )
-    namespace = {"logger": structlog.get_logger(), "Union": Union}
+    namespace = {"logger": structlog.get_logger(), "Optional": Optional, "Union": Union}
     adapter = Mock(return_value = SimpleNamespace(config = object()))
     fast_model = SimpleNamespace(get_peft_model = adapter)
     module = ModuleType("unsloth")
     module.FastModel = fast_model
     monkeypatch.setitem(sys.modules, "unsloth", module)
     namespace["FastLanguageModel"] = fast_model
-    body = _module_level_dependencies(tree) + [method]
+    # The real precision report, not a stub: it runs after get_peft_model on every LoRA path (#21700).
+    helpers = [
+        n
+        for n in trainer.body
+        if isinstance(n, ast.FunctionDef)
+        and n.name in ("_report_low_precision", "_low_precision_requested")
+    ]
+    assert len(helpers) == 2, "UnslothTrainer precision helpers moved"
+    body = _module_level_dependencies(tree) + helpers + [method]
     exec(compile(ast.Module(body = body, type_ignores = []), str(source), "exec"), namespace)
     model = SimpleNamespace(config = object())
     progress = Mock()
@@ -59,7 +70,12 @@ def test_audio_lora_setup_accepts_real_structlog(monkeypatch, audio_type):
         should_stop = False,
         _update_progress = progress,
         _use_gradient_checkpointing = "unsloth",
+        _offload_peft_kwargs = lambda: {},
+        lora_base_precision = None,
+        qat_scheme = None,
     )
+    for name in ("_report_low_precision", "_low_precision_requested"):
+        setattr(instance, name, MethodType(namespace[name], instance))
 
     assert namespace["prepare_model_for_training"](instance) is True
     adapter.assert_called_once()

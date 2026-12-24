@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import os
-import socket
 import sys
 
 import pytest
@@ -18,9 +17,37 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "two gloo rank
 
 
 def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    from tests._rendezvous_port import free_port
+    return free_port()
+
+
+def test_grpo_serializes_split_device_backward_only():
+    from unsloth.models.rl import _wrap_grpo_ddp_gradient_sync
+
+    class Trainer:
+        def training_step(self, model, x):
+            loss = model(x).sum()
+            loss.backward()
+            return loss.detach()
+
+    _wrap_grpo_ddp_gradient_sync(Trainer)
+    trainer = Trainer()
+    model = torch.nn.Linear(3, 1, bias = False)
+    observed = []
+    model.weight.register_hook(
+        lambda grad: observed.append(torch.autograd.is_multithreading_enabled())
+    )
+    x = torch.ones(1, 3)
+    with torch.autograd.grad_mode.set_multithreading_enabled(True):
+        for devices in ((1, "cuda:1"), ("cpu", 0), (0, torch.device("cuda:1"))):
+            model.hf_device_map = dict(enumerate(devices))
+            torch.testing.assert_close(trainer.training_step(model, x), model(x).sum())
+            assert torch.autograd.is_multithreading_enabled()
+        with pytest.raises(RuntimeError):
+            trainer.training_step(model, torch.ones(1, 4))
+        assert torch.autograd.is_multithreading_enabled()
+    assert observed == [True, True, False]
+    torch.testing.assert_close(model.weight.grad, 3 * x)
 
 
 def test_grpo_training_step_averages_gradients_like_ddp():
@@ -41,9 +68,5 @@ def test_grpo_training_step_averages_gradients_like_ddp():
         mean, local = torch.tensor(mean), torch.tensor(local)
         torch.testing.assert_close(torch.tensor(grads["bypass"]), mean, rtol = 1e-6, atol = 1e-7)
         torch.testing.assert_close(torch.tensor(grads["oversized"]), mean, rtol = 1e-6, atol = 1e-7)
-        torch.testing.assert_close(
-            torch.tensor(grads["through_ddp"]), mean, rtol = 1e-6, atol = 1e-7
-        )  # not averaged twice
-        torch.testing.assert_close(
-            torch.tensor(grads["no_sync"]), local
-        )  # DDP does not reduce inside no_sync either
+        torch.testing.assert_close(torch.tensor(grads["through_ddp"]), mean, rtol = 1e-6, atol = 1e-7)
+        torch.testing.assert_close(torch.tensor(grads["no_sync"]), local)

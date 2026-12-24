@@ -48,7 +48,12 @@ def research_home(tmp_path, monkeypatch):
 
 
 def _claimed_run(
-    supervisor, plan_steps: list[dict], max_steps: int, website_policy: dict | None
+    supervisor,
+    plan_steps: list[dict],
+    max_steps: int,
+    website_policy: dict | None,
+    *,
+    model: str = "local-model",
 ) -> dict:
     research_db.create_run(
         run_id = "run-1",
@@ -57,8 +62,8 @@ def _claimed_run(
         user_message_id = "user-1",
         assistant_message_id = None,
         config = {
-            "model": "local-model",
-            "inferenceRequest": {"model": "local-model"},
+            "model": model,
+            "inferenceRequest": {"model": model},
             "ragScope": None,
             "instructions": "",
             "question": "what happened?",
@@ -99,7 +104,6 @@ def _run(
     async def fake_stream_completion(run, messages, **kwargs):
         if kwargs.get("phase") == "synthesis":
             return REPORT, "", "stop", None
-        # Unparseable, so every step falls back to the next unused plan seed.
         return "not json", "", "stop", None
 
     monkeypatch.setattr(worker, "execute_tool", fake_execute_tool)

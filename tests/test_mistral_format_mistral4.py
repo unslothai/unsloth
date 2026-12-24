@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Tiny checkpoints written under Mistral's tensor names (as in vLLM's MistralLarge3 mapper
-and the real Large-3 shard headers) load through the view and match the source model.
-The module is exec'd from its file so `import unsloth` (needs an accelerator) is avoided.
-"""
+"""Tiny checkpoints under Mistral's tensor names must load through the view and match the source."""
 
 import importlib.util
 import json
@@ -183,7 +180,7 @@ TINY_PARAMS = {
     },
 }
 
-# Mistral name -> transformers name, written out independently of the module under test.
+# Mistral name -> transformers name, written independently of the module under test.
 _ATTN = {
     "attention.wq_a": "self_attn.q_a_proj",
     "attention.q_a_norm": "self_attn.q_a_layernorm",
@@ -300,7 +297,6 @@ def test_large3_params_translate_to_mistral4():
             "q_a_proj",
         ],
     }
-    # transformers accepts it and derives the MLA head sizes Mistral lists.
     config = Mistral4Config(**{k: v for k, v in cfg.items() if k != "quantization_config"})
     assert config.head_dim == LARGE3_PARAMS["head_dim"] == config.qk_head_dim
 
@@ -358,8 +354,11 @@ def test_bf16_checkpoint_loads_exactly(tmp_path, hub_cache):
     view = mf.prepare_mistral_format_checkpoint(str(source))
     assert view is not None and mf.is_mistral_format_view(view)
     assert str(hub_cache.parent) in view
-    assert not any(n.endswith(".safetensors") for n in os.listdir(view))  # nothing copied
-    assert mf.prepare_mistral_format_checkpoint(str(source)) == view  # reused
+    # No weight copies: shards are links to the source (transformers >= 5.27 refuses absolute
+    # shard paths in an index, so the view links them under their relative names).
+    shards = [n for n in os.listdir(view) if n.endswith(".safetensors")]
+    assert shards and all(os.path.samefile(os.path.join(view, n), source / n) for n in shards)
+    assert mf.prepare_mistral_format_checkpoint(str(source)) == view
 
     with mf._mistral_format_conversions():
         model = Mistral4ForCausalLM.from_pretrained(view, dtype = torch.float32)
@@ -447,6 +446,96 @@ def test_index_shards_outside_the_repo_are_refused(tmp_path, hub_cache, shard):
     assert mf.prepare_mistral_format_checkpoint(str(src)) is None
 
 
+@pytest.mark.parametrize(
+    "shard", ["../victim.safetensors", "a/../../victim.safetensors", "/tmp/victim.safetensors"]
+)
+def test_link_into_view_refuses_names_outside_the_view(tmp_path, shard):
+    # The helper removes whatever sits at its target, so it must not trust its caller's check.
+    view = tmp_path / "view"
+    view.mkdir()
+    victim = tmp_path / "victim.safetensors"
+    victim.write_bytes(b"keep")
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    with pytest.raises(ValueError, match = "leaves the checkpoint view"):
+        mf._link_shard_into_view(str(view), shard, str(source))
+    assert victim.read_bytes() == b"keep"
+    assert (
+        mf._link_shard_into_view(str(view), "sub/ok.safetensors", str(source))
+        == "sub/ok.safetensors"
+    )
+    assert (view / "sub" / "ok.safetensors").read_bytes() == b"weights"
+
+
+def test_link_into_view_resolves_a_relative_source(tmp_path, monkeypatch):
+    # A relative cache_dir gives relative snapshot paths; the link must not resolve against the view.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "shard.safetensors").write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    name = mf._link_shard_into_view(str(view), "shard.safetensors", "cache/shard.safetensors")
+    assert name == "shard.safetensors"
+    assert (view / "shard.safetensors").read_bytes() == b"weights"
+
+
+def test_link_into_view_keeps_a_hard_link_and_replaces_a_stale_entry(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    (view / "shard.safetensors").write_bytes(b"stale")
+    real_symlink = os.symlink
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+
+    def no_remove(path):
+        raise AssertionError(f"removed {path}")
+
+    # A second rank finds the hard link already in place and leaves it alone.
+    monkeypatch.setattr(mf.os, "remove", no_remove)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+    monkeypatch.setattr(mf.os, "symlink", real_symlink)
+
+
+def test_link_into_view_leaves_no_temp_link_when_another_rank_linked_first(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    real_samefile = os.path.samefile
+    seen = []
+
+    def racing_samefile(a, b):
+        # The other rank links the shard right after this rank's first check.
+        if not seen:
+            seen.append(1)
+            os.link(source, view / "shard.safetensors")
+            return False
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(mf.os.path, "samefile", racing_samefile)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert sorted(os.listdir(view)) == ["shard.safetensors"]
+
+
 def test_redirect_retries_with_the_view(monkeypatch):
     calls = []
 
@@ -465,7 +554,7 @@ def test_redirect_retries_with_the_view(monkeypatch):
     model, tok = from_pretrained("mistralai/Mistral-Large-3", revision = "abc")
     assert calls == [("mistralai/Mistral-Large-3", "abc"), ("/views/large3", None)]
     calls.clear()
-    model, tok = from_pretrained(model_name = "org/other")  # keyword form too
+    model, tok = from_pretrained(model_name = "org/other")
     assert calls == [("org/other", None), ("/views/large3", None)]
 
 
@@ -506,7 +595,6 @@ def test_fp8_checkpoint_dequantizes_exactly_and_loads_natively(tmp_path, hub_cac
         assert mf.prepare_mistral_format_checkpoint(str(tmp_path / "fp8")) is None
         return
 
-    # Reference weights: the dequantized values put back into the transformers layout.
     inter = params["moe"]["expert_hidden_dim"]
     with torch.no_grad():
         sd = reference.state_dict()
@@ -574,7 +662,6 @@ def test_fp8_checkpoint_dequantizes_exactly_and_loads_natively(tmp_path, hub_cac
 
 
 def test_redirect_without_a_view_retries_the_same_call_with_conversions():
-    # Raised for a view or an adapter trained on one: same arguments, conversions on.
     calls = []
 
     @mf.mistral_format_redirect
@@ -684,7 +771,7 @@ def test_lora_adapter_trained_on_a_view_reloads_in_a_fresh_process(tmp_path):
         )
         assert run.returncode == 0, run.stdout[-3000:] + run.stderr[-3000:]
     with open(adapter / "adapter_config.json") as f:
-        assert json.load(f)["base_model_name_or_path"] == str(src)  # portable: not the local view
+        assert json.load(f)["base_model_name_or_path"] == str(src)
     trained, reloaded = torch.load(adapter / "train.pt"), torch.load(adapter / "reload.pt")
     assert torch.equal(trained, torch.load(adapter / "reload_lm.pt"))
     assert torch.equal(trained, reloaded)
@@ -718,7 +805,6 @@ def _tiny_tekken(path):
         json.dump(tekken, f)
 
 
-# config.pattern of the Large-3 tekken.json.
 LARGE3_TEKKEN_PATTERN = (
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+|"
     r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*|"
@@ -742,7 +828,6 @@ def test_tekken_only_checkpoint_gets_a_bos_tokenizer(tmp_path, hub_cache):
     text = "hello world 12 é"
     ids = tok(text).input_ids
     n_special = 16
-    # BOS, then byte-level BPE over the inner vocab shifted past the special tokens.
     assert ids[:4] == [1, n_special + 256 + 3, n_special + 256 + 8, n_special + ord(" ")]
     assert tok.decode(ids, skip_special_tokens = True) == text
     assert (tok.bos_token, tok.eos_token, tok.pad_token) == ("<s>", "</s>", "<pad>")
@@ -803,7 +888,7 @@ def test_view_downloads_honour_cache_dir(tmp_path, monkeypatch):
 
 
 def test_adapter_retry_on_a_view_base_refuses_fast_inference(tmp_path, monkeypatch):
-    # An adapter whose base became a view retries with no new path: vLLM cannot read it either.
+    # vLLM cannot read a view either, so no retry with a new path.
     monkeypatch.setattr(mf, "_mistral_format_conversions", _null_context)
     (tmp_path / mf._VIEW_MARKER).write_text("{}")
 

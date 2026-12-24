@@ -1,23 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unsloth-owned tool execution loop for the ChatGPT Codex subscription transport.
-
-The loop itself now lives in ``core.inference.studio_tool_loop`` and is shared
-with every other external provider. What stays here is the Codex transport: the
-app-server call signature, its conversation-affinity ids, and the encrypted
-reasoning replay that only this provider emits.
-"""
+"""Codex transport only; the shared tool loop lives in core.inference.studio_tool_loop."""
 
 from __future__ import annotations
 
 import threading
 
 from dataclasses import dataclass
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from core.inference.openai_codex_client import OpenAICodexClient
+from core.inference.cloud_compaction import is_context_overflow_error
+from core.inference.openai_codex_client import CodexTransportError, OpenAICodexClient
+from core.inference.prompt_usage import PromptUsage
+from core.inference.sse_control_frames import sanitize_provider_sse_line
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
     ToolLoopRun,
@@ -38,6 +35,10 @@ class CodexRunContext:
     continue_final_message: bool = False
     supports_vision: bool = False
     promoted_image_parts: tuple = ()
+    max_tokens: int | None = None
+    context_window: int | None = None
+    message_fitter: Callable[..., AsyncIterator] | None = None
+    prompt_usage: PromptUsage | None = None
 
 
 @dataclass(frozen = True)
@@ -50,24 +51,21 @@ class CodexToolPolicy:
     bypass_permissions: bool
     rag_scope: dict[str, Any] | None
     nudge_tool_calls: bool | None = None
+    deduplicate_tool_calls: bool | None = None
     sandbox_level: str = "high"
 
 
 class CodexTransport:
-    """One Codex turn as OpenAI-shaped SSE lines.
-
-    Codex emits structured ``delta.tool_calls`` and never writes a call as text,
-    so text-form healing stays off: there is nothing to repair, and running the
-    healer would only add a buffering window to a stream that does not need one.
-    """
-
     heals_text_tool_calls = False
+    sanitizes_provider_frames = True
 
     def __init__(self, client: OpenAICodexClient, run: CodexRunContext) -> None:
         self._client = client
         self._run = run
+        self.prompt_usage = run.prompt_usage
+        self.sent_messages = None
 
-    def stream(
+    async def stream(
         self,
         *,
         messages: list[dict[str, Any]],
@@ -75,18 +73,57 @@ class CodexTransport:
         tool_choice: Any,
         cancel_event: threading.Event,
     ) -> AsyncIterator[str]:
-        return self._client.stream(
-            provider_id = self._run.provider_id,
-            thread_id = self._run.thread_id,
-            messages = messages,
-            model = self._run.model,
-            max_tokens = None,
-            reasoning_effort = self._run.reasoning_effort,
-            response_format = self._run.response_format,
-            tools = tools,
-            tool_choice = tool_choice,
-            cancel_event = cancel_event,
-        )
+        if self.prompt_usage is not None:
+            self.prompt_usage.prepare(self._client, self._run.model, tools, tool_choice)
+        original = messages
+        max_tokens = self._run.max_tokens
+        refusal = None
+        while True:
+            if self._run.message_fitter:
+                async for step in self._run.message_fitter(
+                    original, tools, messages if refusal else None
+                ):
+                    if isinstance(step, str):
+                        yield step
+                    elif step is None:
+                        raise refusal
+                    else:
+                        messages, max_tokens = step
+            if cancel_event.is_set():
+                return
+            self.sent_messages = messages
+            stream = self._client.stream(
+                provider_id = self._run.provider_id,
+                thread_id = self._run.thread_id,
+                messages = messages,
+                model = self._run.model,
+                max_tokens = max_tokens,
+                reasoning_effort = self._run.reasoning_effort,
+                response_format = self._run.response_format,
+                tools = tools,
+                tool_choice = tool_choice,
+                cancel_event = cancel_event,
+                continue_final_message = self._run.continue_final_message,
+            )
+            started = False
+            try:
+                async for line in stream:
+                    started = True
+                    line = sanitize_provider_sse_line(line)
+                    if line is not None:
+                        yield line
+                return
+            except CodexTransportError as exc:
+                if (
+                    started
+                    or refusal
+                    or not self._run.message_fitter
+                    or not is_context_overflow_error(str(exc), exc.status)
+                ):
+                    raise
+                refusal = exc
+            finally:
+                await stream.aclose()
 
 
 def stream_codex_with_studio_tools(
@@ -97,17 +134,18 @@ def stream_codex_with_studio_tools(
     cancel_event: threading.Event,
     mcp_image = None,
 ) -> AsyncIterator[str]:
-    """Stream Codex, execute requested Unsloth tools, and continue until a final answer."""
+    async def served_window():
+        return run.context_window
+
     return stream_with_studio_tools(
         CodexTransport(client, run),
         run = ToolLoopRun(
             messages = run.messages,
             session_id = run.session_id,
             thread_id = run.thread_id,
-            # Before this loop was shared, Codex relayed the provider's own usage chunks and they carried the Codex
-            # model id. The shared loop sums them into one synthetic chunk instead, so dropping the model here would
-            # relabel that accounting "external" and move behaviour the Codex path is meant to keep.
             model = run.model,
+            served_window = served_window if run.context_window else None,
+            max_tokens = run.max_tokens,
             tool_choice = run.tool_choice,
             continue_final_message = run.continue_final_message,
             supports_vision = run.supports_vision,
@@ -123,6 +161,7 @@ def stream_codex_with_studio_tools(
             rag_scope = policy.rag_scope,
             auto_heal = False,
             nudge_tool_calls = policy.nudge_tool_calls,
+            deduplicate_tool_calls = policy.deduplicate_tool_calls,
             sandbox_level = policy.sandbox_level,
         ),
         cancel_event = cancel_event,

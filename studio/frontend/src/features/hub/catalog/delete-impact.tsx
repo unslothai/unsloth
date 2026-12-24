@@ -1,60 +1,106 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import { useEffect, useState } from "react";
 import { formatBytes } from "@/features/hub/lib/format";
-import { fetchDeleteImpact, type DeleteImpact } from "../inventory";
+import { translate, useT } from "@/i18n";
+import { type CachedCopyInfo, type DeleteImpact, fetchDeleteImpact } from "../inventory";
+import { useHfTokenStore } from "../stores/hf-token-store";
 
-/**
- * Load the delete preview for a confirm dialog while it is open.
- *
- * An image GGUF is a small checkpoint plus a much larger companion base repo (text encoders,
- * VAE, tokenizer) shared by every quant of its family, so "removes it from disk" was never the
- * whole story: it could free 2.6 GB and silently leave 8.2 GB behind. Returns `null` until the
- * preview lands and if it fails, so the dialog opens either way.
- */
+/** preview reclaimed and shared companion bytes; return `null` so confirmation stays available. */
 export function useDeleteImpact(
   open: boolean,
   repoId: string,
   variant?: string | null,
-  /** The copy the delete targets, so the preview measures that one and not another duplicate. */
   cachePath?: string | null,
 ): DeleteImpact | null {
   const [impact, setImpact] = useState<DeleteImpact | null>(null);
+  const hfToken = useHfTokenStore((state) => state.token);
   useEffect(() => {
     if (!open) {
       setImpact(null);
       return;
     }
     let cancelled = false;
-    void fetchDeleteImpact(repoId, variant ?? undefined, cachePath ?? undefined).then((result) => {
+    void fetchDeleteImpact(
+      repoId,
+      variant ?? undefined,
+      cachePath ?? undefined,
+      hfToken || undefined,
+    ).then((result) => {
       if (!cancelled) setImpact(result);
     });
     return () => {
       cancelled = true;
     };
-  }, [open, repoId, variant, cachePath]);
+  }, [open, repoId, variant, cachePath, hfToken]);
   return impact;
 }
 
 function joinNames(names: string[]): string {
-  if (names.length <= 2) return names.join(" and ");
-  return `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  if (names.length < 2) return names.join("");
+  if (names.length === 2) {
+    return translate("composerModelPicker.deleteImpact.namesPair", { first: names[0], second: names[1] });
+  }
+  return translate("composerModelPicker.deleteImpact.namesMore", {
+    first: names[0],
+    second: names[1],
+    count: names.length - 2,
+  });
 }
 
-/**
- * The truthful half of a delete confirmation: what comes back, and what does not.
- *
- * Deliberately says the retained number out loud even when it dwarfs the reclaimed one, and
- * says nothing at all rather than guess when the preview is unavailable.
- */
+/** The copies the dialog listed, which the confirmed delete must name. */
+export function listedDependents(impact: DeleteImpact | null): CachedCopyInfo[] {
+  return impact?.blocked_by.length ? (impact.delete_with ?? []) : [];
+}
+
+/** Offer to delete the models still using these files too; stay blocked when the server lists none. */
+export function deleteConfirmGate(impact: DeleteImpact | null): {
+  blocked: boolean;
+  confirmLabel?: string;
+} {
+  const others = new Set(listedDependents(impact).map((copy) => copy.repo_id)).size;
+  if (others === 0) return { blocked: (impact?.blocked_by.length ?? 0) > 0 };
+  return {
+    blocked: false,
+    confirmLabel:
+      others === 1
+        ? translate("composerModelPicker.deleteImpact.deleteBoth")
+        : translate("composerModelPicker.deleteImpact.deleteAll", { count: others + 1 }),
+  };
+}
+
+/** report reclaimed and retained bytes, but render nothing when the preview is unavailable. */
 export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null }) {
+  const t = useT();
   if (!impact) return null;
+  const together = listedDependents(impact);
+  if (together.length > 0) {
+    const total = together.reduce((sum, copy) => sum + copy.size_bytes, impact.reclaimed_bytes);
+    return (
+      <span className="mt-2 block space-y-1 text-ui-12p5" data-testid="delete-impact-together">
+        <span className="block text-destructive">
+          {t("composerModelPicker.deleteImpact.together")}
+        </span>
+        {together.map((copy) => (
+          <span
+            key={`${copy.repo_id}${copy.cache_ref ?? copy.cache_path ?? ""}`}
+            className="block break-all font-medium text-foreground"
+          >
+            {copy.repo_id} ({formatBytes(copy.size_bytes)})
+          </span>
+        ))}
+        <span className="block text-foreground">
+          {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(total) })}
+        </span>
+      </span>
+    );
+  }
   if (impact.blocked_by.length > 0) {
     return (
       <span className="mt-2 block text-ui-12p5 text-destructive">
-        These are shared assets that {joinNames(impact.blocked_by)} still needs, so they cannot
-        be removed yet. Delete those models first.
+        {t("composerModelPicker.deleteImpact.blocked", { models: joinNames(impact.blocked_by) })}
       </span>
     );
   }
@@ -64,27 +110,29 @@ export function DeleteImpactSummary({ impact }: { impact: DeleteImpact | null })
     <span className="mt-2 block space-y-1 text-ui-12p5">
       {impact.cache_path && (
         <span className="block break-all text-muted-foreground" data-testid="delete-impact-folder">
-          Folder: {impact.cache_path}
+          {t("composerModelPicker.deleteImpact.folder", { path: impact.cache_path })}
         </span>
       )}
       <span className="block text-foreground" data-testid="delete-impact-reclaimed">
-        Frees {formatBytes(impact.reclaimed_bytes)} of disk space.
+        {t("composerModelPicker.deleteImpact.reclaimed", { size: formatBytes(impact.reclaimed_bytes) })}
       </span>
       {retained > 0 ? (
         <span className="block text-muted-foreground" data-testid="delete-impact-retained">
-          {formatBytes(retained)} of shared assets stay on disk:{" "}
-          {joinNames(impact.retained_companions.map((c) => c.repo_id))} is still needed by{" "}
-          {joinNames(
-            Array.from(new Set(impact.retained_companions.flatMap((c) => c.needed_by))),
-          )}
-          .
+          {t("composerModelPicker.deleteImpact.retained", {
+            size: formatBytes(retained),
+            assets: joinNames(impact.retained_companions.map((c) => c.repo_id)),
+            models: joinNames(
+              Array.from(new Set(impact.retained_companions.flatMap((c) => c.needed_by))),
+            ),
+          })}
         </span>
       ) : null}
       {freeable > 0 ? (
         <span className="block text-muted-foreground" data-testid="delete-impact-freeable">
-          This also leaves {formatBytes(freeable)} of shared assets (
-          {joinNames(impact.freeable_companions.map((c) => c.repo_id))}) that nothing else
-          needs. Remove them with Free up space on the On Device tab.
+          {t("composerModelPicker.deleteImpact.freeable", {
+            size: formatBytes(freeable),
+            assets: joinNames(impact.freeable_companions.map((c) => c.repo_id)),
+          })}
         </span>
       ) : null}
     </span>

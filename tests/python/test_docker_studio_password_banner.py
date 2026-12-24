@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""`docker logs` must show how to sign in to Studio, and a preset password must
-survive restarts.
-
-Studio writes its generated first-boot password to a file and prints only the
-path, so a launcher banner saying "password below" left users with nothing to
-type. The one-shot `studio-password` supervisord program prints the credential
-once the file exists, or says why there is none, then a ready block once both
-services answer. `unsloth studio` exits 1 when handed an initial password after
-one is stored, so `unsloth-studio-run` applies UNSLOTH_STUDIO_PASSWORD only while
-nothing is stored and the launcher keeps it out of supervisord's environment.
-These run the shipped scripts against a fake Studio home.
-"""
+"""Studio prints only the password file path, so studio-password prints the credential itself."""
 
 from __future__ import annotations
 
@@ -20,6 +9,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -81,9 +71,6 @@ def _auth_db(
     conn.close()
 
 
-# --- studio-password: the login line and the ready summary -----------------------
-
-
 def _run(
     home: Path,
     *,
@@ -96,7 +83,6 @@ def _run(
     must never reach a real Studio on the test host."""
     bin_dir = home / "stub-bin"
     _stub(bin_dir, "curl", curl or ("exit 0\n" if services_up else "exit 7\n"))
-    # the admin row is "committed" unless the test parks a not-initialized marker
     _stub(
         bin_dir, "unsloth-studio-run", f'[[ -e "{home / "not-initialized"}" ]] && exit 1\nexit 0\n'
     )
@@ -105,9 +91,7 @@ def _run(
         UNSLOTH_STUDIO_HOME = str(home),
         UNSLOTH_STUDIO_PASSWORD_WAIT = wait,
         UNSLOTH_STUDIO_READY_WAIT = "2",
-        # The summary is coloured, which splits the lines these tests match on.
-        # Assert the text here and the colour in its own test below, so a change
-        # to either one fails for the right reason.
+        # Colour splits the matched lines; colour has its own test below.
         NO_COLOR = "1",
     )
     e.update(env or {})
@@ -138,9 +122,8 @@ def test_the_generated_password_is_printed_once_studio_writes_it(tmp_path: Path)
 
 @behavioural
 def test_a_stale_file_from_an_interrupted_launch_is_not_printed(tmp_path: Path):
-    """The CLI writes the bootstrap file before committing the admin row. A launch
-    interrupted between the two leaves a file whose password the next launch
-    replaces, so the file is read only once the row exists."""
+    """The CLI writes the bootstrap file before committing the admin row, so an interrupted launch
+    leaves a stale file; the wrapper reads it only once the row exists."""
     auth = tmp_path / "auth"
     auth.mkdir()
     (auth / ".bootstrap_password").write_bytes(b"stale one\n")
@@ -159,18 +142,23 @@ def test_a_stale_file_from_an_interrupted_launch_is_not_printed(tmp_path: Path):
 
 @behavioural
 def test_the_summary_carries_the_jupyter_note_and_port(tmp_path: Path):
-    res = _run(
-        tmp_path,
-        env = {
-            "UNSLOTH_STUDIO_PASSWORD_STATE": "initial",
-            "JUPYTER_PORT": "9999",
-            "UNSLOTH_JUPYTER_NOTE": "generated password: abc123",
-        },
-    )
+    note = tmp_path / "jupyter-note"
+    note.write_text("generated password: abc123", encoding = "utf-8")
+    env = {
+        "UNSLOTH_STUDIO_PASSWORD_STATE": "initial",
+        "JUPYTER_PORT": "9999",
+        "UNSLOTH_JUPYTER_NOTE_FILE": str(note),
+    }
+    res = _run(tmp_path, env = env)
     assert (
         "JupyterLab  http://localhost:9999   generated password: abc123" in res.stdout
     ), res.stdout
     assert res.stdout.rstrip().endswith("=" * 72)
+    assert not note.exists()
+    again = _run(tmp_path, env = env)
+    assert (
+        "JupyterLab  http://localhost:9999   password set or printed" in again.stdout
+    ), again.stdout
 
 
 @behavioural
@@ -196,11 +184,28 @@ def test_the_ready_probes_bypass_a_container_wide_proxy(tmp_path: Path):
 
 
 @behavioural
+def test_a_tls_studio_is_probed_and_shown_over_https(tmp_path: Path):
+    # The stub answers only the -k HTTPS probe, as an env-TLS Studio would.
+    res = _run(
+        tmp_path,
+        env = {
+            "UNSLOTH_STUDIO_PASSWORD_STATE": "stored",
+            "UNSLOTH_STUDIO_SSL_CERTFILE": "/certs/full.pem",
+            "UNSLOTH_STUDIO_SSL_KEYFILE": "/certs/key.pem",
+        },
+        curl = '[[ "$1" == -skf && "${@: -1}" == https://127.0.0.1:8000/api/health ]] && exit 0\n'
+        '[[ "${@: -1}" == *:8888/* ]] && exit 0\nexit 52\n',
+    )
+    assert res.returncode == 0, res.stderr
+    assert "Unsloth container ready" in res.stdout, res.stdout
+    assert "Unsloth     https://localhost:8000" in res.stdout, res.stdout
+
+
+@behavioural
 def test_the_jupyter_tunnel_probe_bypasses_a_container_wide_proxy(tmp_path: Path):
     bin_dir = tmp_path / "stub-bin"
     log = tmp_path / "curl.log"
     _stub(bin_dir, "curl", 'echo "$*" >> "$STUB_LOG"\nexit 0\n')
-    # the script's first candidate, so a real /usr/local/bin/cloudflared is never run
     _stub(tmp_path / "bin", "cloudflared", 'echo "STUB-CLOUDFLARED $*"\n')
     e = _clean_env(bin_dir)
     e.update(UNSLOTH_JUPYTER_CLOUDFLARE = "1", UNSLOTH_STUDIO_HOME = str(tmp_path), STUB_LOG = str(log))
@@ -295,9 +300,6 @@ def test_a_stored_password_is_reported_at_once(tmp_path: Path):
     assert "reset-password" in res.stdout
 
 
-# --- unsloth-studio-run: the initial password is applied only while none is stored
-
-
 def _run_wrapper(
     home: Path,
     *,
@@ -305,7 +307,6 @@ def _run_wrapper(
     env: dict | None = None,
 ) -> subprocess.CompletedProcess:
     bin_dir = home / "bin"
-    # what supervisord would spawn: prints what the CLI would have been handed
     _stub(bin_dir, "unsloth", 'printf "%s|%s\\n" "${UNSLOTH_STUDIO_PASSWORD:-<unset>}" "$*"\n')
     e = _clean_env(home / "stub-bin")
     (home / "stub-bin").mkdir(exist_ok = True)
@@ -325,9 +326,8 @@ def _run_wrapper(
 def test_stored_means_an_admin_row_whose_password_was_changed(
     tmp_path: Path, db: str, stored: bool
 ):
-    """A bare auth.db from an interrupted first launch, or a seeded row nobody
-    changed, still accepts an initial password; only must_change_password=0 is
-    "stored"."""
+    """A bare auth.db from an interrupted first launch, or a seeded admin row nobody changed, still
+    accepts an initial password; only must_change_password=0 counts as stored."""
     if db == "empty":
         _auth_db(tmp_path, must_change = None)
     elif db == "seeded":
@@ -335,7 +335,6 @@ def test_stored_means_an_admin_row_whose_password_was_changed(
     elif db == "changed":
         _auth_db(tmp_path, must_change = 0)
     elif db == "legacy":
-        # the CLI migrates this row with default 0 and then rejects an initial password
         _auth_db(tmp_path, must_change = None, legacy = True)
     res = _run_wrapper(tmp_path, args = ["--stored"])
     assert (res.returncode == 0) is stored, res.stderr
@@ -410,9 +409,6 @@ def test_no_file_means_no_initial_password(tmp_path: Path):
     assert res.stdout.startswith("<unset>|"), res.stdout + res.stderr
 
 
-# --- the launcher: where the initial password goes -------------------------------
-
-
 def _launcher_banner_block() -> str:
     """The banner decision, verbatim from studio_launch.sh."""
     source = LAUNCH.read_text(encoding = "utf-8")
@@ -484,6 +480,60 @@ def test_a_fresh_home_without_the_env_generates(tmp_path: Path):
     assert "generated password printed below" in got["note"]
 
 
+def _launch_jupyter(tmp_path: Path, password: str | None) -> dict:
+    """The launcher's JupyterLab parts, verbatim, then what a service started after them inherits."""
+    source = LAUNCH.read_text(encoding = "utf-8")
+    setup = source[source.index("JUPYTER_CONFIG_DIR=") : source.index("PUBLIC_SSH_KEY=")]
+    end = source.index("# UNSLOTH_STUDIO_PASSWORD only sets")
+    handover = source[source.rindex("\nfi\n", 0, end) + 4 : end]
+    config = tmp_path / "jupyter"
+    note = tmp_path / "run/jupyter-note"
+    bin_dir = tmp_path / "stub-bin"
+    _stub(
+        bin_dir,
+        "python",
+        f'[[ "$1" == -c ]] && exec "{sys.executable}" "$@"\ncat > /dev/null\n'
+        'echo "hash of $JUPYTER_PASSWORD"\n',
+    )
+    env = _clean_env(bin_dir)
+    env.pop("JUPYTER_PASSWORD", None)
+    env.update(UNSLOTH_SKIP_NOTEBOOK_VIEW = "1", UNSLOTH_JUPYTER_NOTE_FILE = str(note))
+    if password is not None:
+        env["JUPYTER_PASSWORD"] = password
+    script = f"set -euo pipefail\n{setup.replace('/root/.jupyter', str(config))}\n{handover}\nenv\n"
+    res = subprocess.run(
+        ["bash", "-c", script], capture_output = True, text = True, env = env, timeout = 30
+    )
+    assert res.returncode == 0, res.stderr
+    text = (config / "jupyter_lab_config.py").read_text(encoding = "utf-8")
+    return {
+        "env": res.stdout,
+        "password": text.split('"hash of ', 1)[1].split('"', 1)[0],
+        "note": note.read_text(encoding = "utf-8") if note.exists() else None,
+        "mode": (note.stat().st_mode & 0o777) if note.exists() else None,
+    }
+
+
+@behavioural
+def test_the_generated_jupyter_password_goes_to_a_private_note_not_supervisord(tmp_path: Path):
+    got = _launch_jupyter(tmp_path, None)
+    assert len(got["password"]) == 16
+    assert got["password"] not in got["env"]
+    assert got["note"] == f"generated password: {got['password']}"
+    assert got["mode"] == 0o600
+
+
+@behavioural
+def test_a_given_jupyter_password_is_used_and_not_passed_on(tmp_path: Path):
+    first = _launch_jupyter(tmp_path, "hunter22hunter")
+    assert first["password"] == "hunter22hunter"
+    assert first["note"] == "password from JUPYTER_PASSWORD env"
+    restart = _launch_jupyter(tmp_path, "hunter22hunter")
+    assert restart["note"] == "existing jupyter config reused"
+    for got in (first, restart):
+        assert "hunter22hunter" not in got["env"]
+
+
 def test_the_image_wires_the_scripts_in():
     conf = SUPERVISORD.read_text(encoding = "utf-8")
     assert "[program:studio-password]" in conf
@@ -491,11 +541,10 @@ def test_the_image_wires_the_scripts_in():
     assert "autorestart=false" in block and "stdout_logfile=/dev/stdout" in block
     studio = conf.split("[program:studio]", 1)[1].split("[program:", 1)[0]
     assert "command=/usr/local/bin/unsloth-studio-run" in studio
-    # the bootstrap timeout ends Studio with exit 0; autorestart=true would bring it
-    # straight back with the same default credential and a fresh timer
+    # Bootstrap timeout exits 0; autorestart=true would restart with the default credential.
     assert "autorestart=unexpected" in studio and "exitcodes=0" in studio
     dockerfile = DOCKERFILE.read_text(encoding = "utf-8")
-    # the Studio build uses context ./docker behind a deny-all .dockerignore
+    # The Studio build uses context ./docker behind a deny-all .dockerignore.
     allow = (DOCKER / ".dockerignore").read_text(encoding = "utf-8").splitlines()
     for script, target in (
         ("studio_password.sh", "unsloth-studio-password"),
@@ -514,9 +563,8 @@ def test_the_image_wires_the_scripts_in():
 
 
 def test_the_summary_is_coloured_unless_no_color_is_set(tmp_path: Path):
-    """The block is the one thing worth reading in a long startup log; plain text
-    left it indistinguishable from the supervisord and Jupyter lines around it.
-    NO_COLOR (no-color.org) is the documented way off, for log collectors."""
+    """The summary block is coloured so it stands out in a long startup log beside supervisord and
+    Jupyter lines; NO_COLOR is the documented way to turn colour off."""
     env = {"UNSLOTH_STUDIO_PASSWORD_STATE": "generated"}
     a, b = tmp_path / "a", tmp_path / "b"
     a.mkdir()

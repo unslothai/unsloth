@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pydantic schemas for the Hub inventory layer (/api/hub/*).
-
-Kept independent from upstream models/models.py so the Hub module can ship
-without modifying any upstream schema."""
+"""Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 from typing import List, Literal, Optional
@@ -15,7 +12,7 @@ from core.inference.audio_workflows import inventory_audio_workflows
 ModelFormat = Literal["gguf", "safetensors", "adapter", "checkpoint", "unknown"]
 ModelRuntime = Literal["llama_cpp", "transformers", "adapter", "unknown"]
 LocalModelSource = Literal[
-    "models_dir", "hf_cache", "lmstudio", "omlx", "ollama", "hermes", "custom"
+    "models_dir", "hf_cache", "lmstudio", "omlx", "ollama", "hermes", "custom", "unsloth"
 ]
 LocalArtifactKind = Literal[
     "diffusers_pipeline",
@@ -29,17 +26,29 @@ LocalArtifactKind = Literal[
 ]
 
 
+class EngramTableDetail(BaseModel):
+    """A standalone Engram table a GGUF repo publishes (engram/*-engram-<PRECISION>.gguf_file)."""
+
+    precision: str = Field(..., description = "Precision label from the file name, e.g. 'Q8_0'")
+    filename: str = Field(..., description = "Repo path of the table file")
+    size_bytes: int = Field(0, description = "File size in bytes")
+    downloaded: bool = Field(False, description = "Whether the table is in the local HF cache")
+    deletable: bool = Field(
+        False,
+        description = "Whether a standalone copy is cached; a quant's built-in table never is",
+    )
+
+
 class GgufVariantDetail(BaseModel):
     """A single GGUF quantization variant in a HuggingFace repo."""
 
+    is_strata_ple: bool = False
     filename: str = Field(..., description = "GGUF filename (e.g., 'gemma-3-4b-it-Q4_K_M.gguf')")
     quant: str = Field(..., description = "Quantization label or internal GGUF variant key")
     cache_path: Optional[str] = Field(
         None, description = "Owning cache repository for this complete variant"
     )
-    # Declared so the host-path boundary's redacted stand-in survives response-model
-    # serialization: without it an API-key caller loses both the path and the reference
-    # that would pin a later delete to this copy.
+    # Declared so the redacted ref survives response-model serialization.
     cache_ref: Optional[str] = Field(
         None, description = "Opaque stand-in for cache_path, stable for the server's life"
     )
@@ -48,6 +57,15 @@ class GgufVariantDetail(BaseModel):
     )
     size_bytes: int = Field(0, description = "File size in bytes")
     download_size_bytes: int = Field(0, description = "Total bytes needed to download this variant")
+    estimated_resident_gb: Optional[float] = Field(
+        None,
+        description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
+    )
+    lookup_table_bytes: int = Field(
+        0,
+        description = "Bytes of lazily read lookup tables (per-layer embeddings / Engram) "
+        "llama.cpp streams from disk by default. Part of size_bytes; 0 when none or unknown.",
+    )
     pending_drafter_filename: Optional[str] = Field(
         None,
         description = (
@@ -68,7 +86,11 @@ class GgufVariantDetail(BaseModel):
         ),
     )
     downloaded: bool = Field(
-        False, description = "Whether this variant is already in the local HF cache"
+        False,
+        description = (
+            "Whether this variant is already in the local HF cache: with its own Engram "
+            "table, or with a cached standalone one in its place (engram_ready)"
+        ),
     )
     update_available: bool = Field(
         False, description = "Whether a newer main GGUF blob is available on Hugging Face"
@@ -99,6 +121,21 @@ class GgufVariantDetail(BaseModel):
             "installed writer can reopen."
         ),
     )
+    engram_precision: Optional[str] = Field(
+        None,
+        description = (
+            "Precision of the Engram table this quant ships in its own split shard, when "
+            "the repo publishes standalone tables to swap it for; None otherwise"
+        ),
+    )
+    engram_ready: List[str] = Field(
+        default_factory = list,
+        description = (
+            "Engram table precisions this quant loads with without downloading anything: "
+            "its own when downloaded, and each cached standalone table when every other "
+            "file is cached"
+        ),
+    )
     dependency_key: Optional[str] = Field(
         None,
         description = (
@@ -111,6 +148,16 @@ class GgufVariantDetail(BaseModel):
             "rather than per repo. Null means unknown (no family resolved); "
             "clients should then treat the repo as a single group."
         ),
+    )
+
+
+class CheckpointUpdateResponse(BaseModel):
+    """Whether a downloaded root checkpoint (no variants) has newer weights on the Hub."""
+
+    repo_id: str
+    update_available: bool = Field(
+        False,
+        description = "A weight file on the Hub's main differs from, or is missing in, the cached copy",
     )
 
 
@@ -146,10 +193,48 @@ class GgufVariantsResponse(BaseModel):
         None,
         description = "Whether a variantless load resolves GGUF weights; None when unanswered",
     )
+    variant_format: Optional[str] = Field(
+        None,
+        description = (
+            "'mlx' when the variants are precision folders of an MLX repo rather than GGUF "
+            "quants; None for GGUF"
+        ),
+    )
+    engram_tables: List[EngramTableDetail] = Field(
+        default_factory = list,
+        description = (
+            "Standalone Engram tables a load can use in place of a quant's own "
+            "(engram_precision), most precise first"
+        ),
+    )
+    engram_supported: Optional[bool] = Field(
+        None,
+        description = (
+            "Whether this server's llama.cpp loads a standalone Engram table (--ple); "
+            "None when the repo publishes none or the build could not be probed"
+        ),
+    )
+
+
+class LocalGgufVariantsTarget(BaseModel):
+    repo_id: str = Field(..., max_length = 4096, description = "HuggingFace repo ID or local path")
+    local_path: Optional[str] = Field(None, max_length = 4096)
+
+
+class LocalGgufVariantsRequest(BaseModel):
+    targets: List[LocalGgufVariantsTarget] = Field(..., max_length = 256)
+
+
+class LocalGgufVariantsResponse(BaseModel):
+    results: List[Optional[GgufVariantsResponse]] = Field(
+        ...,
+        description = "One entry per target, in order; None where it failed or was not ready in time",
+    )
 
 
 class LocalModelCapabilities(BaseModel):
     can_train: bool = False
+    train_block_reason: Optional[str] = None
     can_chat: bool = False
     can_delete: bool = False
     can_download: bool = False
@@ -161,7 +246,12 @@ class LocalModelCapabilities(BaseModel):
 class LocalModelInfo(BaseModel):
     """Discovered local model candidate."""
 
+    is_strata_ple: bool = False
     _scan_root: Optional[str] = PrivateAttr(None)
+    _scan_model_id: Optional[str] = PrivateAttr(None)
+    _scan_native_context_length: Optional[int] = PrivateAttr(None)
+    # {quant: capabilities}, keyed None for a standalone file
+    _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -310,8 +400,7 @@ class CachedRepoBase(BaseModel):
     runtime: ModelRuntime = "unknown"
     format_variant: Optional[str] = None
     capabilities: LocalModelCapabilities = Field(default_factory = LocalModelCapabilities)
-    # The task-scoped pickers filter On Device rows on the inferred task and the chat picker routes a
-    # diffusion pick by it, so a row without one is dropped from those lists.
+    # Pickers drop rows without a task.
     task: Optional[str] = None
     audio_type: Optional[str] = None
     # Audio page workflows the row serves, from the task first: audio.cpp music rows carry no audio_type.
@@ -334,11 +423,24 @@ class CachedGgufRepo(CachedRepoBase):
             "watching for on-disk change need this to notice it."
         ),
     )
+    umbrella_folder: bool = False
 
 
 class CachedGgufResponse(BaseModel):
     cached: List[CachedGgufRepo] = Field(default_factory = list)
     scan_confirmed: bool = True
+
+
+class CachedLoraAdapter(BaseModel):
+    """A downloaded adapter GGUF, for llama-server's ``--lora``."""
+
+    repo_id: str
+    filename: str
+    path: str
+
+
+class CachedLoraAdaptersResponse(BaseModel):
+    adapters: List[CachedLoraAdapter] = Field(default_factory = list)
 
 
 class CachedModelRepo(CachedRepoBase):
@@ -347,17 +449,12 @@ class CachedModelRepo(CachedRepoBase):
     pipeline_tag: Optional[str] = None
     library_name: Optional[str] = None
     tags: Optional[List[str]] = None
-    # True for a diffusion-tagged repo with NO top-level model_index.json: a single-file checkpoint
-    # needing from_single_file plus a filename. Pickers must not offer it as a pipeline load unless
-    # the catalog carries a curated artifact.
+    # Diffusion repo with no model_index.json is a single-file checkpoint; pickers must not offer it as a pipeline load unless curated.
     single_file: bool = False
-    # An sd.cpp companion mirror is never a pick on any page, but still gets a row, because these run to
-    # tens of GB and the row is how they are seen and deleted.
+    # sd.cpp companion mirror is never picked but keeps a row, as tens of GB must be seen and deleted.
     companion: bool = False
     companion_prefetch: bool = False
-    # An unrecognised pipeline carries no task and no root config for can_chat, so this flag is all
-    # that keeps it out of a chat picker. Declared because response_model drops undeclared keys, which
-    # left the CLI and the frontend disagreeing about the same row.
+    # Only flag keeping unrecognised pipelines out of chat; declared or response_model drops it.
     diffusers: bool = False
 
 
@@ -394,7 +491,7 @@ class ScanFolderInfo(BaseModel):
     recursive: bool = Field(False, description = "Sub-folders are scanned too")
     status: str = Field(
         default = "ok",
-        description = "Last scan result: ok, permission_denied, missing, or unreadable",
+        description = "Last scan result: ok, permission_denied, missing, unreadable, partial, or slow",
     )
 
 
@@ -412,6 +509,13 @@ class DeleteCachedModelResponse(BaseModel):
     variant: Optional[str] = None
 
 
+class DeleteEngramTableResponse(BaseModel):
+    status: str
+    repo_id: str
+    precision: str
+    deleted_bytes: int = 0
+
+
 class CompanionAssetInfo(BaseModel):
     """A companion base repo (text encoders, VAE, tokenizer, configs) in the cache."""
 
@@ -421,6 +525,20 @@ class CompanionAssetInfo(BaseModel):
         default_factory = list,
         description = "Installed models that still need it; empty means it is reclaimable",
     )
+
+
+class CachedCopyInfo(BaseModel):
+    repo_id: str
+    size_bytes: int = 0
+    cache_path: Optional[str] = None
+    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
+    cache_ref: Optional[str] = None
+
+
+class ConfirmedCopy(BaseModel):
+    repo_id: str
+    # A path or its ``cache_ref``.
+    cache_path: Optional[str] = None
 
 
 class DeleteImpactResponse(BaseModel):
@@ -447,18 +565,14 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
     )
-
-
-class OrphanCompanionInfo(BaseModel):
-    repo_id: str
-    size_bytes: int = 0
-    cache_path: Optional[str] = None
-    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
-    cache_ref: Optional[str] = None
+    delete_with: List[CachedCopyInfo] = Field(
+        default_factory = list,
+        description = "Installed copies that must go with this one, in the order the server deletes them",
+    )
 
 
 class OrphanCompanionsResponse(BaseModel):
-    companions: List[OrphanCompanionInfo] = Field(default_factory = list)
+    companions: List[CachedCopyInfo] = Field(default_factory = list)
     total_bytes: int = 0
 
 

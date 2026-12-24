@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isTrainingDownloadVariant } from "./training-downloads.ts";
+
+export function isRequiredAssetJob(job: {
+  variant?: string | null;
+  checkpoint?: boolean;
+  scopedFiles?: readonly string[];
+}): boolean {
+  if (!job.variant?.startsWith("@") || isTrainingDownloadVariant(job.variant)) return false;
+  // The plan's checkpoint flag decides; the extension guess only covers jobs persisted before it.
+  const isModelFile =
+    job.checkpoint ??
+    job.scopedFiles?.some((file) => file.toLowerCase().endsWith(".gguf"));
+  return !isModelFile;
+}
+
 export interface PlannedDownloadEntry {
   repoId: string;
   files?: string[];
@@ -8,7 +23,7 @@ export interface PlannedDownloadEntry {
   checkpoint?: boolean;
 }
 
-/** Missing file entries, including unsized entries: zero is not proof of a cache hit. */
+/** Includes unsized entries: zero is not proof of a cache hit. */
 export function additionalAssetDownloads<T extends PlannedDownloadEntry>(
   entries: readonly T[],
 ): T[] {
@@ -32,20 +47,36 @@ export function formatDownloadBytes(bytes: number): string {
   if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
   return `${Math.ceil(bytes / 1e3)} KB`;
 }
-export function assetLabel(entry: PlannedDownloadEntry): string {
+export function assetLabel(
+  entry: PlannedDownloadEntry,
+  fallback: string = entry.repoId.split("/").pop() || "Required files",
+): string {
   const files = entry.files ?? [];
   const weights = files.filter((f) =>
     /\.(safetensors|gguf|bin|pt|pth|ckpt)$/i.test(f),
   );
-  const encoder = weights.some((f) => /text_encoder|clip|t5|qwen.*vl/i.test(f));
-  const decoder = weights.some((f) => /vae|decoder|codec/i.test(f));
-  if (encoder && decoder) return "Encoder & decoder";
-  if (encoder) return "Text encoder";
-  if (decoder) return "Decoder & configuration";
-  return entry.repoId.split("/").pop() || "Required files";
+  const encoder = /text_encoder|clip|t5|qwen.*vl/i;
+  const decoder = /vae|decoder|codec/i;
+  // A repo can host the denoiser too: never label its bytes as an encoder.
+  if (weights.some((file) => !encoder.test(file) && !decoder.test(file))) return fallback;
+  const hasDecoder = weights.some((file) => decoder.test(file));
+  if (weights.some((file) => encoder.test(file))) {
+    if (hasDecoder) return "Encoder & decoder";
+    // An FP8 repo can also host INT8: name a precision only when every encoder file agrees.
+    const precisions = new Set(
+      weights.map((file) =>
+        file.split("/").pop()
+          ?.match(/text_encoder(?:_\d+)?[-_.](int8|fp8|bf16|fp16)(?=[-_.])/i)?.[1]
+          ?.toUpperCase(),
+      ),
+    );
+    const [precision] = precisions;
+    return precisions.size === 1 && precision ? `Text encoder (${precision})` : "Text encoder";
+  }
+  if (hasDecoder) return "Decoder & configuration";
+  return fallback;
 }
 
-/** Preserve dependency order while presenting and transferring checkpoints first. */
 export function checkpointFirst<T extends { checkpoint?: boolean }>(
   entries: readonly T[],
 ): T[] {
@@ -53,4 +84,27 @@ export function checkpointFirst<T extends { checkpoint?: boolean }>(
     ...entries.filter((e) => e.checkpoint !== false),
     ...entries.filter((e) => e.checkpoint === false),
   ];
+}
+
+export interface ImageCheckpointFile {
+  filename: string;
+  bytes: number | null;
+}
+
+/** Reopening the card should show the active transfer, including a scoped job adopted after reload. */
+export function imageCheckpointSelection(
+  repoId: string,
+  files: readonly ImageCheckpointFile[] | undefined,
+  picked: string | undefined,
+  queued: string | undefined,
+  transferring: readonly string[] | undefined,
+) {
+  const active = files?.find((file) => transferring?.includes(file.filename)) ??
+    files?.find((file) => file.filename === queued);
+  const repoFilename = repoId.split("/").pop()?.toLowerCase() + ".safetensors";
+  const selected = active ??
+    files?.find((file) => file.filename === picked) ??
+    files?.find((file) => file.filename.toLowerCase() === repoFilename) ??
+    files?.[0];
+  return { active, selected };
 }

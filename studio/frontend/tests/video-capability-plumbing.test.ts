@@ -5,13 +5,10 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-// Only llama-server knows whether a GGUF takes video, so the flag travels from
-// /props to the model row and the adapter reads it off that row. Every hop that
-// carries the audio flag has to carry this one too: a hop that drops it leaves
-// the adapter reading false and refusing video on a model that supports it.
-// Two separate hops (syncModelCapabilities, then the direct status adoption)
-// were each missing it, hence a rule rather than two spot checks.
+// Only llama-server knows if a GGUF takes video, so every hop carrying the audio flag must
+// carry this one too; a dropped hop refuses video silently.
 
 const SRC = new URL("../src/", import.meta.url);
 
@@ -37,9 +34,7 @@ test("every mapper that writes hasAudioInput writes hasVideoInput too", async ()
   const dropped: string[] = [];
   for (const file of files) {
     const source = await readFile(file, "utf8");
-    // The write, not the read: `hasAudioInput:` assigns, `.hasAudioInput` reads.
     if (!/\bhasAudioInput\s*:/.test(source)) continue;
-    // The runtime type declares both as optional fields, not a mapping.
     if (rel(file) === "features/chat/types/runtime.ts") continue;
     if (!/\bhasVideoInput\s*:/.test(source)) dropped.push(rel(file));
   }
@@ -51,8 +46,7 @@ test("the direct status adoption carries the video capability", async () => {
     new URL("features/chat/lib/apply-inference-status-to-store.ts", SRC),
     "utf8",
   );
-  // This path never calls syncModelCapabilities, so whatever it omits here is
-  // simply absent from the row a server-adopted GGUF gets.
+  // This path never calls syncModelCapabilities.
   const caps = source.slice(
     source.indexOf("function ensureActiveModelInStoreList"),
     source.indexOf("const existing = store.models.find"),
@@ -63,12 +57,54 @@ test("the direct status adoption carries the video capability", async () => {
 
 test("the video drain names video when a clip cannot be read", async () => {
   const source = await readFile(
-    new URL("components/assistant-ui/thread.tsx", SRC),
+    new URL("components/assistant-ui/use-native-attachment-drain.ts", SRC),
     "utf8",
   );
-  // Cloned from the audio drain, so the toast title came along with it. This is
-  // the one path whose job is to explain why a dropped video did not attach.
-  const drain = source.slice(source.indexOf("claimVideoAttachments"));
-  const title = drain.match(/toast\.error\("Could not attach dropped (\w+)"/)?.[1];
-  assert.equal(title, "video");
+  const title = source.match(/Video: \{[^}]*"chatComposer\.toast\.dropped(\w+)Failed"/)?.[1];
+  assert.equal(title, "Video");
+});
+
+function videoAdapter(characterAnswers: boolean) {
+  const ids: unknown[] = [];
+  const { VideoAttachmentAdapter } = loadWithStubs<
+    typeof import("../src/features/chat/video-attachment-adapter.ts")
+  >(new URL("features/chat/video-attachment-adapter.ts", SRC), {
+    "@/features/characters/answering-model": { characterModelAnswers: () => characterAnswers },
+    "@/lib/audio-utils": {},
+    "@/lib/video-utils": {
+      VIDEO_ACCEPT: ".mp4",
+      getVideoSizeError: () => null,
+      videoMimeForFile: () => "video/mp4",
+    },
+    sonner: {
+      toast: {
+        error: (_: string, options?: { id: string }) => ids.push(options?.id),
+      },
+    },
+    "./external-providers": { externalModelTakesVideo: () => false },
+    "./lib/external-model-label": { externalModelLabel: () => null },
+    "./stores/chat-runtime-store": {
+      useChatRuntimeStore: {
+        getState: () => ({ params: { checkpoint: "text-only" }, models: [] }),
+      },
+    },
+  });
+  return { adapter: new VideoAttachmentAdapter(), ids };
+}
+
+test("a model without video refuses every dropped clip with one toast", async () => {
+  const { adapter, ids } = videoAdapter(false);
+  for (const name of ["a.mp4", "b.mp4"]) {
+    await assert.rejects(adapter.add({ file: new File(["clip"], name) }), /text-only cannot accept video/);
+  }
+  assert.equal(ids.length, 2);
+  assert.ok(ids[0]);
+  assert.equal(ids[0], ids[1]);
+});
+
+test("a character with its own model takes a clip the loaded model would refuse", async () => {
+  const { adapter, ids } = videoAdapter(true);
+  const attached = await adapter.add({ file: new File(["clip"], "a.mp4") });
+  assert.equal(attached.contentType, "video/mp4");
+  assert.deepEqual(ids, []);
 });

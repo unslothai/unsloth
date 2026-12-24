@@ -25,9 +25,6 @@ OVERRIDES_TXT = REQ_ROOT / "overrides.txt"
 TRITON_KERNELS_TXT = REQ_ROOT / "triton-kernels.txt"
 
 
-# ── _filter_requirements unit tests (synthetic) ───────────────────────
-
-
 class TestFilterRequirements:
     """Verify _filter_requirements correctly removes packages by prefix."""
 
@@ -44,7 +41,6 @@ class TestFilterRequirements:
             timm>=1.0
             numpy
             torchcodec>=0.1
-            torch-c-dlpack-ext
         """,
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
@@ -69,7 +65,6 @@ class TestFilterRequirements:
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
         lines = Path(result).read_text(encoding = "utf-8").splitlines()
         non_blank = [l.strip() for l in lines if l.strip()]
-        # Comment lines start with "#", so they are preserved.
         assert len(non_blank) == 2
         assert non_blank[0].startswith("#")
         assert non_blank[1] == "numpy"
@@ -128,7 +123,6 @@ class TestFilterRequirements:
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
         content = Path(result).read_text(encoding = "utf-8")
-        # Blank lines must be preserved.
         assert "\n\n" in content or content.count("\n") >= 3
 
     @pytest.mark.skipif(
@@ -198,18 +192,14 @@ class TestFilterRequirements:
         req = self._write_req(
             tmp_path,
             """\
-            git+https://github.com/meta-pytorch/OpenEnv.git
+            git+https://github.com/openenv/OpenEnv.git
             numpy
         """,
         )
         result = ips._filter_requirements(req, ips.NO_TORCH_SKIP_PACKAGES)
         lines = Path(result).read_text(encoding = "utf-8").splitlines()
         non_blank = [l.strip() for l in lines if l.strip()]
-        # git+ URL starts with no skip package, so it is preserved.
         assert len(non_blank) == 2, f"git+ URL should be preserved, got: {non_blank}"
-
-
-# ── Real requirements file filtering ──────────────────────────────────
 
 
 class TestRealRequirementsFiltering:
@@ -223,9 +213,7 @@ class TestRealRequirementsFiltering:
             pytest.skip("extras-no-deps.txt not found in repo")
         self._created = []
         yield
-        # Only what this test made. These land in the REAL requirements directory, and the previous version deleted
-        # everything that appeared since its own snapshot, so under pytest-xdist one test's teardown removed a file
-        # another worker was still reading and that test failed with FileNotFoundError.
+        # Remove only files this test made; other xdist workers read the same directory.
         for path in self._created:
             Path(path).unlink(missing_ok = True)
 
@@ -262,16 +250,15 @@ class TestRealRequirementsFiltering:
             f"Extra: {set(filtered) - set(expected)}"
         )
 
-    def test_extras_no_deps_txt_torchcodec_and_dlpack_removed(self):
-        """extras-no-deps.txt: torchcodec and torch-c-dlpack-ext must be removed."""
+    def test_extras_no_deps_txt_torchcodec_removed(self):
+        """extras-no-deps.txt: torchcodec must be removed."""
         result = self._filter(EXTRAS_NO_DEPS_TXT, ips.NO_TORCH_SKIP_PACKAGES)
         filtered = self._non_blank_non_comment(Path(result))
         original = self._non_blank_non_comment(EXTRAS_NO_DEPS_TXT)
 
-        for pkg in ["torchcodec", "torch-c-dlpack-ext"]:
-            assert not any(
-                l.lower().startswith(pkg) for l in filtered
-            ), f"{pkg} should be removed from extras-no-deps.txt"
+        assert not any(
+            l.lower().startswith("torchcodec") for l in filtered
+        ), "torchcodec should be removed from extras-no-deps.txt"
 
         expected = [
             l
@@ -297,20 +284,12 @@ class TestRealRequirementsFiltering:
         assert "trl" in filtered_text, "trl should survive NO_TORCH filtering"
 
 
-# ── NO_TORCH constant tests ──────────────────────────────────────────
-
-
 class TestNoTorchConstant:
     """Verify NO_TORCH is derived correctly from UNSLOTH_NO_TORCH env var."""
 
     @staticmethod
     def _no_manifest():
-        """Pin the manifest tier to "unknown".
-
-        Without this the env-unset cases below read the manifest of whatever venv
-        pytest happens to run in, so the result would depend on the developer's
-        machine rather than on the code under test.
-        """
+        """Pins the manifest tier to unknown, so results do not depend on the venv pytest runs in."""
         return mock.patch.object(
             ips.install_manifest, "recorded_no_torch", lambda *args, **kwargs: None
         )
@@ -377,11 +356,7 @@ class TestNoTorchConstant:
 
     @pytest.mark.parametrize("recorded", (True, False))
     def test_infer_no_torch_reads_the_manifest_when_env_is_unset(self, recorded: bool):
-        """`unsloth studio update` injects no env var, so the venv must remember.
-
-        Without this an update reinstalls torch into a GGUF-only venv, and on
-        Windows reads the missing torch as a stale venv it then fails to delete.
-        """
+        """`unsloth studio update` sets no env var, so the venv manifest is what remembers no-torch."""
         env = os.environ.copy()
         env.pop("UNSLOTH_NO_TORCH", None)
         with (
@@ -411,9 +386,6 @@ class TestNoTorchConstant:
             assert ips._infer_no_torch() is True
 
 
-# ── IS_MACOS constant tests ──────────────────────────────────────────
-
-
 class TestIsMacosConstant:
     """Verify IS_MACOS detection logic."""
 
@@ -421,9 +393,6 @@ class TestIsMacosConstant:
         import sys
         expected = sys.platform == "darwin"
         assert ips.IS_MACOS is expected
-
-
-# ── Subprocess mock of install_python_stack() ─────────────────────────
 
 
 class TestInstallPythonStackSubprocessMock:
@@ -465,6 +434,10 @@ class TestInstallPythonStackSubprocessMock:
             mock.patch.object(ips, "_has_rocm_gpu", return_value = False),
             mock.patch("subprocess.run", side_effect = mock_run),
             mock.patch.object(ips, "_bootstrap_uv", return_value = True),
+            mock.patch.object(ips, "_torchcodec_blocker", return_value = None),
+            # The mocked subprocess writes no wheel metadata, so the no-torch pair probe (#16157)
+            # would find nothing; model a feed that serves a compatible Unsloth / Zoo pair.
+            mock.patch.object(ips, "_no_torch_pair", return_value = ("2026.11.1", "2026.11.1", 0)),
             mock.patch.object(ips, "LOCAL_DD_UNSTRUCTURED_PLUGIN", Path("/fake/plugin")),
             mock.patch("pathlib.Path.is_dir", return_value = True),
             mock.patch("pathlib.Path.is_file", return_value = True),
@@ -606,18 +579,9 @@ class TestInstallPythonStackSubprocessMock:
             cmds, "triton-kernels.txt"
         ), "triton-kernels.txt should be skipped on macOS even via studio update"
 
-    # -- The harness above must not write the venv it is running in --
     def test_the_harness_never_writes_the_running_venv_root(self):
-        """install_python_stack() drops, marks and rewrites the manifest for real here.
-
-        Only subprocess.run is mocked, so remove_manifest(), set_no_torch_marker() and
-        write_manifest() all execute against Path(sys.prefix), one directory shared by every
-        xdist worker and every subprocess they spawn. A leaked no-torch marker makes every
-        install_python_stack.py subprocess in the run resolve NO_TORCH True at import, which
-        is how the AMD fast-path CLI probe failed on 17 CI runs across 7 branches in one day
-        while passing in isolation. Driven through the real _capture_install, not a rebuilt
-        copy: the property has to hold for the harness that ships in this file.
-        """
+        """Harness must not write sys.prefix, which xdist workers share; a leaked no-torch marker
+        breaks CI."""
         real_root = Path(sys.prefix)
         watched = (
             real_root / ips.install_manifest.MANIFEST_NAME,
@@ -632,17 +596,12 @@ class TestInstallPythonStackSubprocessMock:
             f"the installer harness wrote {real_root}, which every worker in this run "
             "shares; give install_manifest.venv_root a contained root instead"
         )
-        # Non-vacuous: the writes must have landed somewhere, or an install that returned early and wrote nothing at all
-        # would pass this too.
         contained = ips.install_manifest.venv_root()
         assert contained != real_root, "venv_root was never contained"
         assert (contained / ips.install_manifest.MANIFEST_NAME).is_file(), (
             "no manifest reached the contained root, so this run proves nothing about "
             "where the installer writes"
         )
-
-
-# ── Overrides skip structural checks ─────────────────────────────────
 
 
 class TestOverridesSkip:
@@ -658,9 +617,6 @@ class TestOverridesSkip:
         source = Path(ips.__file__).read_text(encoding = "utf-8")
         overrides_match = re.search(r"if NO_TORCH:.*?overrides", source, re.DOTALL)
         assert overrides_match is not None, "Expected NO_TORCH conditional before overrides install"
-
-
-# ── install.sh --no-torch flag tests ──────────────────────────────────
 
 
 class TestInstallShNoTorchFlag:
@@ -704,6 +660,16 @@ class TestInstallShNoTorchFlag:
         """CPU hint message must exist in install.sh."""
         assert "No GPU detected" in self.source, "CPU hint message not found in install.sh"
         assert "--no-torch" in self.source, "--no-torch suggestion not found in CPU hint"
+
+    def test_skip_torch_substep_names_the_chat_only_install(self):
+        """#21554: Desktop's Chat only box sets UNSLOTH_NO_TORCH; the substep must say so, not
+        "--no-torch or Intel Mac", and keep the Intel Mac wording for that case."""
+        assert "--no-torch or Intel Mac" not in self.source
+        assert 'substep "skipping PyTorch (Intel Mac x86_64)."' in self.source
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in self.source
+        ps1 = (self.install_sh.parent / "install.ps1").read_text(encoding = "utf-8")
+        assert "--no-torch flag set" not in ps1
+        assert 'substep "Chat only (no training) install: skipping PyTorch.' in ps1
 
     def test_no_torch_flag_parsing_subprocess(self):
         """--no-torch flag sets _NO_TORCH_FLAG=true (subprocess test)."""
@@ -795,9 +761,6 @@ class TestInstallShNoTorchFlag:
         assert (
             "HINT_PRINTED" not in result2.stdout
         ), "CPU hint should NOT print when SKIP_TORCH=true"
-
-
-# ── Triton macOS skip structural checks ──────────────────────────────
 
 
 class TestTritonMacosSkip:

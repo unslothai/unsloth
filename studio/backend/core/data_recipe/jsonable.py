@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import io
 import math
 from decimal import Decimal
@@ -55,6 +56,11 @@ def _to_pil_from_hf_image_dict(value: Any) -> Any | None:
         from fastapi import HTTPException
         from core.training.account_jobs import account_path
 
+        from utils.datasets.remote_images import is_network_share, private_sources_allowed
+
+        # Opening a share path makes Windows sign in to its host (NTLM); the row picked it.
+        if is_network_share(path_value) and not private_sources_allowed():
+            return None
         try:
             account_path(path_value)
         except (HTTPException, OSError, RuntimeError, ValueError, TypeError):
@@ -69,8 +75,7 @@ def _to_pil_from_hf_image_dict(value: Any) -> Any | None:
     return None
 
 
-# Resolved once: to_jsonable runs per value, and importing pandas per value cost 30% of it. The
-# placeholder is a private object rather than None, which a real value can be.
+# Resolved once: importing pandas per value cost 30%. Sentinel, since None is a real value.
 _NO_SENTINEL = object()
 _PANDAS_NA: Any = _NO_SENTINEL
 _PANDAS_NAT: Any = _NO_SENTINEL
@@ -78,8 +83,7 @@ _PANDAS_SENTINELS_READY = False
 
 
 def _is_pandas_missing(value: Any) -> bool:
-    """pandas' own missing sentinels. Identity rather than ``pd.isna``, which answers element-wise
-    for a list or an array; these two are singletons."""
+    """Identity check, not pd.isna (element-wise on arrays); pandas' sentinels are singletons."""
     global _PANDAS_NA, _PANDAS_NAT, _PANDAS_SENTINELS_READY
     if not _PANDAS_SENTINELS_READY:
         try:
@@ -166,13 +170,89 @@ def to_preview_jsonable(value: Any) -> Any:
 
 
 def to_preview_jsonable_row(row: Any) -> Any:
-    """A dataset row, converted a column at a time.
-
-    ``to_preview_jsonable`` answers about a VALUE, and its Hugging Face image detection matches any
-    mapping carrying ``bytes`` or ``path`` -- which a row can be. Handing it a whole row replaced
-    every column, labels included, with one JPEG preview payload."""
+    """Per column: a row with bytes or path keys looks like one image and replaces every column."""
     if isinstance(row, list):
         return [to_preview_jsonable_row(item) for item in row]
     if not isinstance(row, dict):
         return to_preview_jsonable(row)
     return {str(key): to_preview_jsonable(value) for key, value in row.items()}
+
+
+_IMAGE_THUMBNAIL_SIZE = (384, 384)
+_GENERATED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def image_column_names(recipe: Any) -> list[str]:
+    columns = recipe.get("columns") if isinstance(recipe, dict) else None
+    return [
+        column["name"]
+        for column in (columns if isinstance(columns, list) else [])
+        if isinstance(column, dict)
+        and column.get("column_type") == "image"
+        and isinstance(column.get("name"), str)
+    ]
+
+
+def _open_generated_image(item: str, dataset_dir: Path | None) -> Any | None:
+    relative = Path(item)
+    if (
+        dataset_dir is not None
+        and relative.suffix.lower() in _GENERATED_IMAGE_SUFFIXES
+        and not relative.is_absolute()
+        and not relative.drive
+    ):
+        root = dataset_dir.resolve()
+        target = (root / relative).resolve()
+        if not target.is_relative_to(root / "images"):
+            return None
+        from fastapi import HTTPException
+        from core.training.account_jobs import account_path
+
+        try:
+            account_path(str(target))
+            raw_bytes = target.read_bytes()
+        except (HTTPException, OSError, RuntimeError, ValueError, TypeError):
+            return None
+    else:
+        try:
+            raw_bytes = base64.b64decode(item, validate = True)
+        except (binascii.Error, ValueError):
+            return None
+    try:
+        return _open_pil_image_from_bytes(raw_bytes)
+    except Exception:  # Bombs, truncated files and non-images stay as text.
+        return None
+
+
+def image_cell_to_preview(value: Any, *, dataset_dir: Path | None = None) -> Any:
+    items = value if isinstance(value, list) else [value]
+    items = [item for item in items if isinstance(item, str) and item]
+    if not items:
+        return value
+    image = _open_generated_image(items[0], dataset_dir)
+    if image is None:
+        return value
+    image.thumbnail(_IMAGE_THUMBNAIL_SIZE)
+    payload = _pil_to_preview_payload(image)
+    if len(items) > 1:
+        payload["count"] = len(items)
+    return payload
+
+
+def render_image_columns(
+    rows: list[Any],
+    columns: list[str],
+    *,
+    dataset_dir: Path | None = None,
+) -> list[Any]:
+    if not columns:
+        return rows
+    return [
+        {
+            key: image_cell_to_preview(value, dataset_dir = dataset_dir) if key in columns else value
+            for key, value in row.items()
+        }
+        if isinstance(row, dict)
+        else row
+        for row in rows
+    ]

@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a single-file diffusion checkpoint IS (DiT of which family / text encoder / VAE / LoRA /
-ControlNet), from the safetensors or GGUF header only: no torch, no weight bytes, cached per
-(path, size, mtime). ComfyUI and diffusers layouts, bare or under a container prefix.
-
-Same-architecture variants (FLUX.1 dev / Krea / Kontext, Qwen-Image / 2512 / Edit / Edit-2509,
-klein distilled / base, Z-Image base / Turbo, HiDream full / dev / fast, LTX-2 / 2.3,
-HunyuanVideo-1.5 480p / 720p, Wan A14B high / low noise) have identical keys: the file name decides.
-"""
+"""Checkpoint parts from the header alone (no torch, no weight bytes); same-arch variants share
+keys, so the file name decides"""
 
 from __future__ import annotations
 
@@ -20,6 +14,8 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+
+from utils.gguf_dims import drop_padded_dims
 
 ROLE_DIT = "dit"
 ROLE_TEXT_ENCODER = "text_encoder"
@@ -38,18 +34,18 @@ SAME_ARCH_VARIANTS: dict[str, frozenset[str]] = {
     "qwen-image": frozenset({"qwen-image", "qwen-image-edit"}),
     "qwen-image-edit": frozenset({"qwen-image-edit"}),
     "hunyuanvideo-1.5": frozenset({"hunyuanvideo-1.5", "hunyuanvideo-1.5-720p"}),
+    # A name naming neither keeps the header's A14B answer.
+    "wan2.2-t2v-a14b": frozenset({"wan2.2-t2v-a14b", "wan2.1-t2v-14b"}),
 }
 
-_VIDEO_FAMILIES = frozenset(
-    {
-        "ltx-2",
-        "wan2.2-ti2v-5b",
-        "wan2.2-t2v-a14b",
-        "hunyuanvideo-1.5",
-        "hunyuanvideo-1.5-720p",
-        "minimax-h3",
-    }
-)
+
+def _video_family_names() -> frozenset[str]:
+    from .video_families import _FAMILIES
+    return frozenset(fam.name for fam in _FAMILIES)
+
+
+# Every video registry name; the registries are torch-free.
+_VIDEO_FAMILIES = _video_family_names()
 
 _MAX_SAFETENSORS_HEADER = 128 * 1024 * 1024
 _MAX_GGUF_TENSORS = 1 << 20
@@ -64,6 +60,8 @@ class CheckpointInfo:
     what: str = ""  # e.g. "a VAE", used in refusals
     layout: str = ""
     variant: Optional[str] = None  # flux.1-schnell vs flux.1-dev
+    # denoiser + text encoder(s) + VAE in one file (an SDXL checkpoint, or its stable-diffusion.cpp GGUF)
+    whole_pipeline: bool = False
 
 
 def family_page(family: Optional[str]) -> Optional[str]:
@@ -130,7 +128,9 @@ def _gguf_skip(f, vtype: int) -> bool:
         if alen > 1 << 30:
             return False
         if atype == 8:
-            for _ in range(alen):
+            # One buffered walk; any rest (an entry over 1 MiB, a truncated file) goes per entry.
+            from utils.models.gguf_metadata import skip_gguf_strings
+            for _ in range(alen - skip_gguf_strings(f, alen)):
                 if not _gguf_skip(f, 8):
                     return False
             return True
@@ -144,6 +144,45 @@ def _gguf_skip(f, vtype: int) -> bool:
         return False
     f.seek(size, 1)
     return True
+
+
+COMFY_GGUF_QUANT_PREFIX = "comfy.gguf.quant."
+
+
+def gguf_comfy_quant_declared(path: Optional[str]) -> bool:
+    """True when a GGUF declares ComfyUI per-layer quant formats (int8 ConvRot: rotated weights + scales).
+    stable-diffusion.cpp's GGUF reader ignores them and aborts on the scale shapes. Fail-open on unreadable files."""
+    try:
+        with open(str(path), "rb") as f:
+            head = f.read(24)
+            if len(head) < 24:
+                return False
+            magic, version, _n_tensors, n_kv = struct.unpack("<IIQQ", head)
+            if magic != _GGUF_MAGIC or version < 2 or n_kv > _MAX_GGUF_KV:
+                return False
+            prefix = COMFY_GGUF_QUANT_PREFIX.encode()
+            for _ in range(n_kv):
+                key = _gguf_read_str(f)
+                vt = f.read(4)
+                if key is None or len(vt) < 4:
+                    return False
+                if key.startswith(prefix):
+                    return True
+                if not _gguf_skip(f, struct.unpack("<I", vt)[0]):
+                    return False
+    except (OSError, struct.error):
+        return False
+    return False
+
+
+def sd_cpp_gguf_refusal(path: Optional[str]) -> Optional[str]:
+    if not path or not str(path).lower().endswith(".gguf") or not gguf_comfy_quant_declared(path):
+        return None
+    return (
+        f"{Path(str(path)).name} is a ComfyUI-quantized GGUF (per-layer int8 ConvRot weights), which the native "
+        "stable-diffusion.cpp engine cannot run. Pick a standard GGUF quant from the same repo (for example "
+        "Q4_K_M, Q6_K or Q8_0)."
+    )
 
 
 def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
@@ -173,7 +212,7 @@ def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
                 meta["general.architecture"] = value.decode("utf-8", "replace")
             elif not _gguf_skip(f, vtype):
                 return None
-        shapes: dict[str, list[int]] = {}
+        shapes: dict[str, tuple] = {}
         for _ in range(n_tensors):
             name = _gguf_read_str(f)
             nd = f.read(4)
@@ -185,10 +224,11 @@ def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
             dims_raw = f.read(8 * n_dims + 12)
             if len(dims_raw) < 8 * n_dims + 12:
                 break
-            dims = list(struct.unpack(f"<{n_dims}Q", dims_raw[: 8 * n_dims]))
-            # GGML lists the innermost dimension first; torch order is the reverse.
-            shapes[name.decode("utf-8", "replace")] = [int(d) for d in reversed(dims)]
-    return shapes, meta
+            shapes[name.decode("utf-8", "replace")] = struct.unpack(
+                f"<{n_dims}Q", dims_raw[: 8 * n_dims]
+            )
+    dims = drop_padded_dims(shapes.values())
+    return {name: list(reversed(shape)) for name, shape in zip(shapes, dims)}, meta
 
 
 _DIT_PREFIXES = (
@@ -197,8 +237,15 @@ _DIT_PREFIXES = (
     "model.model.",
     "model.",
     "transformer.",
+    # Anima (Cosmos-Predict2 reference checkpoints).
+    "net.",
     "",
 )
+
+# Not cond_stage_model: older stable-diffusion.cpp converts keep SDXL's second encoder there in HF CLIP
+# names, which diffusers reads as the first encoder, so the load would fail after eviction.
+_BUNDLED_TEXT_ENCODER_TOPS = frozenset({"conditioner", "text_encoders"})
+_BUNDLED_VAE_TOPS = frozenset({"first_stage_model", "vae"})
 
 _LORA_RE = re.compile(
     r"(?:^|\.)(?:lora_[AB]|lora_down|lora_up|lora\.(?:up|down)|lokr_w\d|hada_w\d_[ab])(?:\.|$)|^lora_unet_|^lora_te\d?_"
@@ -232,6 +279,19 @@ def _any(keys, pattern: str) -> bool:
     return any(rx.search(k) for k in keys)
 
 
+LTX25_VARIANT = "ltx-2.5"
+
+
+def is_ltx25_dit_keys(keys) -> bool:
+    """LTX-2.5 DiT: keyframe position embedding, or block 0 video FFN without bias (every 2.0 / 2.3 file has it)."""
+    names = set(keys)
+    if "keyframes_abs_pos_embedding" in names:
+        return True
+    ff = "transformer_blocks.0.ff.net.0.proj"
+    has_weight = any(k == f"{ff}.weight" or k.startswith(f"{ff}.weight") for k in names)
+    return has_weight and f"{ff}.bias" not in names
+
+
 def _dit(family: Optional[str], what: str, layout: str) -> CheckpointInfo:
     return CheckpointInfo(ROLE_DIT, family, family_page(family), what, layout)
 
@@ -247,6 +307,19 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         if width == 6144 or "guidance_in" in tops:
             return _dit("flux.2-dev", "a FLUX.2 [dev] diffusion transformer", layout)
         return _dit("flux.2-klein", "a FLUX.2 [klein] diffusion transformer", layout)
+
+    if "distilled_guidance_layer" in tops and (
+        {"double_blocks", "single_blocks"} <= tops
+        or {"transformer_blocks", "single_transformer_blocks"} <= tops
+    ):
+        layout = "diffusers" if "transformer_blocks" in tops else "comfy"
+        if any(t.startswith("nerf") for t in tops):
+            return _dit(
+                None,
+                "a Chroma1-Radiance (pixel-space) diffusion transformer (not supported)",
+                layout,
+            )
+        return _dit("chroma", "a Chroma diffusion transformer", layout)
 
     if "double_blocks" in tops and "single_blocks" in tops and "vector_in" in tops:
         in_ch = _dim(s, "img_in.weight", 1)
@@ -286,6 +359,18 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
             "diffusers" if "time_caption_embed" in tops else "comfy",
         )
 
+    if {
+        "layers",
+        "text_embedder",
+        "shared_block_modulation",
+        "video_embedder",
+        "video_head_modulation",
+    } <= tops:
+        return _dit("moss-image", "a MOSS-Image diffusion transformer", "comfy")
+
+    if {"blocks", "llm_adapter", "x_embedder", "t_embedder", "final_layer"} <= tops:
+        return _dit("anima", "an Anima diffusion transformer", "comfy")
+
     if {"txtfusion", "tmlp", "first"} <= tops:
         return _dit("krea-2", "a Krea-2 diffusion transformer", "comfy")
     if {"text_fusion", "time_mod_proj", "transformer_blocks"} <= tops:
@@ -306,6 +391,16 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         or "av_cross_attn_audio_scale_shift" in tops
         or "audio_caption_projection" in tops
     ):
+        if is_ltx25_dit_keys(keys):
+            # Its own family: the LTX-2 assembly cannot build this DiT (no FFN bias), so the name never routes it there.
+            return CheckpointInfo(
+                ROLE_DIT,
+                LTX25_VARIANT,
+                family_page(LTX25_VARIANT),
+                "an LTX-2.5 audio-video diffusion transformer",
+                "diffusers" if "proj_in" in tops else "comfy",
+                LTX25_VARIANT,
+            )
         return _dit(
             "ltx-2",
             "an LTX-2 audio-video diffusion transformer",
@@ -330,11 +425,17 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         if in_ch == 16 and width == 5120:
             return _dit(
                 "wan2.2-t2v-a14b",
-                "a Wan 14B text-to-video diffusion transformer (one A14B expert)",
+                "a Wan 14B text-to-video diffusion transformer (Wan2.1 T2V-14B or one Wan2.2 A14B expert)",
                 layout,
             )
+        if in_ch == 16 and width == 1536:
+            return _dit("wan2.1-t2v-1.3b", "a Wan2.1 T2V-1.3B diffusion transformer", layout)
         if in_ch == 36:
-            return _dit(None, "a Wan image-to-video diffusion transformer (not supported)", layout)
+            return _dit(
+                None,
+                "a Wan image-to-video diffusion transformer (not supported yet: image-to-video is coming)",
+                layout,
+            )
         return _dit(None, "a Wan diffusion transformer of an unsupported size", layout)
 
     if (
@@ -499,6 +600,7 @@ def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) 
             "audio_vae",
         }
     )
+    whole_pipeline = bool(tops & _BUNDLED_TEXT_ENCODER_TOPS) and bool(tops & _BUNDLED_VAE_TOPS)
     for prefix in _DIT_PREFIXES:
         sub = _strip(shapes, prefix)
         if not sub:
@@ -507,7 +609,7 @@ def classify_tensors(shapes: dict[str, list[int]], meta: Optional[dict] = None) 
         if info is not None:
             layout = "gguf" if arch else ("checkpoint" if bundled else info.layout)
             return CheckpointInfo(
-                info.role, info.family, info.page, info.what, layout, info.variant
+                info.role, info.family, info.page, info.what, layout, info.variant, whole_pipeline
             )
 
     te = _match_text_encoder(keys)
@@ -564,6 +666,22 @@ def offer_as_dit(path: str) -> bool:
     return inspect_checkpoint(path).role not in NON_DIT_ROLES
 
 
+def whole_pipeline_gguf_family(path: Optional[str]) -> Optional[str]:
+    """Family of a GGUF carrying the whole pipeline (denoiser, text encoders, VAE) of a single-file-pipeline family
+    (SDXL), as stable-diffusion.cpp ``convert`` writes it. None otherwise."""
+    if not path or not str(path).lower().endswith(".gguf"):
+        return None
+    info = inspect_checkpoint(str(path))
+    if info.role != ROLE_DIT or not info.family or not info.whole_pipeline:
+        return None
+    try:
+        from .diffusion_families import detect_family
+        fam = detect_family("", override = info.family)
+    except Exception:  # noqa: BLE001 - no registry: not a pick this module can vouch for
+        return None
+    return info.family if fam is not None and fam.single_file_is_pipeline else None
+
+
 def local_pick_file(repo_id: Optional[str], filename: Optional[str]) -> Optional[str]:
     try:
         if not repo_id:
@@ -599,11 +717,15 @@ def refusal_for(path: str, page: str) -> Optional[str]:
             f"(diffusion_models/, unet/ or checkpoints/) instead."
         )
     if info.role == ROLE_DIT and not info.family:
-        return f"'{name}' is {info.what}, which Studio cannot load."
+        return f"'{name}' is {info.what}, which Unsloth cannot load."
     if info.role == ROLE_DIT and info.family and info.page and info.page != page:
         other = "Video" if info.page == PAGE_VIDEO else "Image"
         return f"'{name}' is {info.what} ({info.family}); load it from the {other} page."
     return None
+
+
+def is_ltx25_checkpoint(path: str) -> bool:
+    return inspect_checkpoint(path).variant == LTX25_VARIANT
 
 
 def resolve_family_with_content(
@@ -611,10 +733,13 @@ def resolve_family_with_content(
     path: Optional[str],
     page: str,
     name_vetoed: bool = False,
+    file_family: Optional[str] = None,
 ) -> tuple[Optional[str], bool]:
     """(family, decided_by_content). Non-DiT / other page -> None; a same-architecture name variant
     keeps the name, else the header wins; no supported header family -> the name. A name the variant
-    guard refused (``...-inpaint``) stays refused."""
+    guard refused (``...-inpaint``) stays refused. ``file_family``, the family the checkpoint's own file
+    name implies, outranks ``name_family`` (which may come from a repo or folder) among same-architecture
+    variants."""
     if not path:
         return name_family, False
     info = inspect_checkpoint(path)
@@ -627,7 +752,10 @@ def resolve_family_with_content(
         return None, True
     if info.page != page:
         return None, True
-    if name_family and name_family in SAME_ARCH_VARIANTS.get(info.family, frozenset({info.family})):
+    variants = SAME_ARCH_VARIANTS.get(info.family, frozenset({info.family}))
+    if file_family and file_family in variants:
+        return file_family, False
+    if name_family and name_family in variants:
         return name_family, False
     if name_vetoed and name_family is None:
         return None, False

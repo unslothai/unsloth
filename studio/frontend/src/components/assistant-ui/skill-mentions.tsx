@@ -1,34 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
-  SKILL_MENTION_PATTERN,
   type SkillRecord,
   refreshSkillsCatalog,
   useSkillsCatalog,
 } from "@/features/chat";
 import { useT } from "@/i18n";
-import type {
-  Unstable_DirectiveFormatter,
-  Unstable_DirectiveSegment,
-} from "@assistant-ui/core";
-import {
-  ComposerPrimitive,
-  unstable_useMentionAdapter,
-  unstable_useTriggerPopoverScopeContext,
-  useAui,
-} from "@assistant-ui/react";
+import { cn } from "@/lib/utils";
 import { Scroll01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type KeyboardEvent,
   type MutableRefObject,
-  type ReactElement,
   type RefObject,
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,228 +25,13 @@ import {
 import {
   type MentionToken,
   mentionTokenAt,
+  mentionableSkills,
+  rankMentionSkills,
   replaceMentionToken,
 } from "./skill-mention-token";
 
-function enabled(records: readonly SkillRecord[]): readonly SkillRecord[] {
-  return records.filter(
-    (skill) => skill.valid && !skill.shadowed && skill.enabled,
-  );
-}
-
-// The catalog allows 1,000 skills per root; a keystroke must not render them all.
+// cap results because each root can contain 1,000 skills.
 const MAX_MENTION_RESULTS = 50;
-
-const skillMentionFormatter: Unstable_DirectiveFormatter = {
-  serialize: (item) => `@${item.label}`,
-  parse(text) {
-    const segments: Unstable_DirectiveSegment[] = [];
-    let lastIndex = 0;
-
-    // Same pattern as the send path, so a chip and a catalog lookup agree on what a mention is.
-    for (const match of text.matchAll(SKILL_MENTION_PATTERN)) {
-      const whitespace = match[1] ?? "";
-      const mentionStart = match.index + whitespace.length;
-      if (mentionStart > lastIndex) {
-        segments.push({
-          kind: "text",
-          text: text.slice(lastIndex, mentionStart),
-        });
-      }
-      const label = match[2] ?? "";
-      segments.push({
-        kind: "mention",
-        type: "skill",
-        label,
-        id: label,
-      });
-      lastIndex = match.index + match[0].length;
-    }
-
-    if (lastIndex < text.length) {
-      segments.push({ kind: "text", text: text.slice(lastIndex) });
-    }
-    return segments;
-  },
-};
-
-function useHighlightedItemScroll(root: HTMLElement | null) {
-  useEffect(() => {
-    if (!root) return;
-    const scroll = () => {
-      root
-        .querySelector<HTMLElement>("[data-highlighted]")
-        ?.scrollIntoView({ block: "nearest" });
-    };
-    const observer = new MutationObserver(scroll);
-    observer.observe(root, {
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["data-highlighted"],
-    });
-    scroll();
-    return () => observer.disconnect();
-  }, [root]);
-}
-
-// Mounted inside the results list; reports whether Enter would pick a row rather than send.
-function MentionEnterSignal({
-  onChange,
-  active,
-}: {
-  onChange?: (consumesEnter: boolean) => void;
-  active: boolean;
-}): null {
-  useEffect(() => {
-    if (!onChange) return;
-    onChange(active);
-    return () => onChange(false);
-  }, [active, onChange]);
-  return null;
-}
-
-// Mounted under the popover; reports whether it is open, which is when it takes Escape.
-function MentionOpenSignal({
-  onChange,
-}: {
-  onChange?: (open: boolean) => void;
-}): null {
-  const { open } = unstable_useTriggerPopoverScopeContext();
-  useLayoutEffect(() => {
-    if (!onChange) return;
-    onChange(open);
-    return () => onChange(false);
-  }, [open, onChange]);
-  return null;
-}
-
-// The library's insert stops at the caret, leaving "@calculator tor"; replace the whole token.
-function MentionTokenReplacer(): null {
-  const aui = useAui();
-  const { registerSelectItemOverride, setCursorPosition } =
-    unstable_useTriggerPopoverScopeContext();
-  useEffect(
-    () =>
-      registerSelectItemOverride((item) => {
-        const input = document.activeElement;
-        if (!(input instanceof HTMLTextAreaElement)) return false;
-        const text = aui.composer().getState().text;
-        if (input.value !== text) return false;
-        const token = mentionTokenAt(text, input.selectionStart);
-        if (!token) return false;
-        const next = replaceMentionToken(
-          text,
-          token,
-          skillMentionFormatter.serialize(item),
-        );
-        aui.composer().setText(next.text);
-        setCursorPosition(next.caret);
-        requestAnimationFrame(() => {
-          input.setSelectionRange(next.caret, next.caret);
-        });
-        return true;
-      }),
-    [aui, registerSelectItemOverride, setCursorPosition],
-  );
-  return null;
-}
-
-export function SkillMentionPopover({
-  enabled: mentionsEnabled,
-  onConsumesEnterChange,
-  onOpenChange,
-}: {
-  enabled: boolean;
-  onConsumesEnterChange?: (consumesEnter: boolean) => void;
-  onOpenChange?: (open: boolean) => void;
-}): ReactElement | null {
-  const t = useT();
-  const { skills } = useSkillsCatalog();
-  const [listElement, setListElement] = useState<HTMLDivElement | null>(null);
-  const available = mentionsEnabled ? enabled(skills) : [];
-  const items = useMemo(
-    () =>
-      available.map((skill) => ({
-        id: skill.name,
-        type: "skill",
-        label: skill.name,
-        description: skill.description,
-      })),
-    [available],
-  );
-  const mention = unstable_useMentionAdapter({
-    items,
-    includeModelContextTools: false,
-    formatter: skillMentionFormatter,
-  });
-  // Cap the search itself: the popover navigates and inserts from these results, not the rendered rows.
-  const adapter = useMemo(
-    () => ({
-      ...mention.adapter,
-      search: (query: string) =>
-        (mention.adapter.search?.(query) ?? []).slice(0, MAX_MENTION_RESULTS),
-    }),
-    [mention.adapter],
-  );
-  useHighlightedItemScroll(listElement);
-  if (items.length === 0) return null;
-
-  return (
-    <ComposerPrimitive.Unstable_TriggerPopover
-      char="@"
-      adapter={adapter}
-      aria-label={t("skills.mentions")}
-      className="data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 absolute bottom-[calc(100%+8px)] left-3 z-40 w-[min(360px,calc(100%-24px))] overflow-hidden rounded-lg border border-border/60 bg-popover p-1 text-popover-foreground shadow-border duration-100"
-    >
-      <ComposerPrimitive.Unstable_TriggerPopover.Directive
-        {...mention.directive}
-      />
-      <MentionOpenSignal onChange={onOpenChange} />
-      <MentionTokenReplacer />
-      <ComposerPrimitive.Unstable_TriggerPopoverItems>
-        {(results) => (
-          <>
-            <MentionEnterSignal
-              onChange={onConsumesEnterChange}
-              active={results.length > 0}
-            />
-            <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
-              {t("skills.mentions")}
-            </div>
-            <div ref={setListElement} className="max-h-64 overflow-y-auto">
-              {results.map((item, index) => (
-                <ComposerPrimitive.Unstable_TriggerPopoverItem
-                  key={item.id}
-                  item={item}
-                  index={index}
-                  // Keep focus (and the caret) in the textarea so the token replacer sees it.
-                  onMouseDown={(event) => event.preventDefault()}
-                  className="flex w-full items-start gap-2.5 rounded-[11px] px-3 py-2 text-left outline-none transition-colors hover:bg-accent hover:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground"
-                >
-                  <HugeiconsIcon
-                    icon={Scroll01Icon}
-                    strokeWidth={1.75}
-                    className="mt-0.5 size-4 shrink-0 text-primary"
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">
-                      {item.label}
-                    </span>
-                    {item.description ? (
-                      <span className="line-clamp-2 max-h-8 overflow-hidden break-words text-xs leading-4 text-muted-foreground">
-                        {item.description}
-                      </span>
-                    ) : null}
-                  </span>
-                </ComposerPrimitive.Unstable_TriggerPopoverItem>
-              ))}
-            </div>
-          </>
-        )}
-      </ComposerPrimitive.Unstable_TriggerPopoverItems>
-    </ComposerPrimitive.Unstable_TriggerPopover>
-  );
-}
 
 type MentionRange = MentionToken | null;
 
@@ -267,34 +41,32 @@ export function useTextareaSkillMentions({
   inputRef,
   composingRef,
   enabled: mentionsEnabled,
+  only = null,
+  placement = "above",
 }: {
   text: string;
   setText: (text: string) => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   composingRef: MutableRefObject<boolean>;
   enabled: boolean;
+  only?: readonly string[] | null;
+  placement?: "above" | "below";
 }) {
   const t = useT();
   const { skills } = useSkillsCatalog();
   const [range, setRange] = useState<MentionRange>(null);
   const listboxId = useId();
   const [highlighted, setHighlighted] = useState(0);
+  const onlyKey = only ? only.join("\n") : null;
   const results = useMemo(() => {
-    if (!range) return [];
-    const query = range.query.toLowerCase();
-    if (!mentionsEnabled) return [];
-    const matches: SkillRecord[] = [];
-    for (const skill of enabled(skills)) {
-      if (
-        skill.name.toLowerCase().includes(query) ||
-        skill.description.toLowerCase().includes(query)
-      ) {
-        matches.push(skill);
-        if (matches.length === MAX_MENTION_RESULTS) break;
-      }
-    }
-    return matches;
-  }, [mentionsEnabled, range, skills]);
+    if (!range || !mentionsEnabled) return [];
+    const allowed = onlyKey === null ? null : new Set(onlyKey.split("\n"));
+    return rankMentionSkills(
+      mentionableSkills(skills).filter((skill) => !allowed || allowed.has(skill.name)),
+      range.query,
+      MAX_MENTION_RESULTS,
+    );
+  }, [mentionsEnabled, onlyKey, range, skills]);
 
   const open = range !== null && results.length > 0;
   const activeOptionId = open
@@ -338,11 +110,7 @@ export function useTextareaSkillMentions({
   const insert = useCallback(
     (skill: SkillRecord) => {
       if (!range) return;
-      const directive = skillMentionFormatter.serialize({
-        id: skill.name,
-        type: "skill",
-        label: skill.name,
-      });
+      const directive = `@${skill.name}`;
       const next = replaceMentionToken(text, range, directive);
       setText(next.text);
       setRange(null);
@@ -381,7 +149,7 @@ export function useTextareaSkillMentions({
   );
 
   const popover = open ? (
-    <div className="animate-in fade-in-0 zoom-in-95 absolute bottom-[calc(100%+8px)] left-3 z-40 w-[min(360px,calc(100%-24px))] overflow-hidden rounded-lg border border-border/60 bg-popover p-1 text-popover-foreground shadow-border duration-100">
+    <div className={cn("dropdown-surface animate-in fade-in-0 zoom-in-95 absolute left-3 z-40", placement === "above" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)] origin-top-left", "w-[min(360px,calc(100%-24px))] overflow-hidden rounded-lg border border-border/60 bg-popover p-1 text-popover-foreground shadow-border duration-100")}>
       <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
         {t("skills.mentions")}
       </div>
@@ -402,7 +170,7 @@ export function useTextareaSkillMentions({
             tabIndex={-1}
             data-mention-index={index}
             data-highlighted={index === highlighted}
-            className="flex w-full items-start gap-2.5 rounded-[11px] px-3 py-2 text-left outline-none transition-colors hover:bg-accent hover:text-accent-foreground data-[highlighted=true]:bg-accent data-[highlighted=true]:text-accent-foreground"
+            className="flex w-full items-start gap-2.5 rounded-md px-3 py-2 text-left outline-none transition-colors hover:bg-accent hover:text-accent-foreground data-[highlighted=true]:bg-accent data-[highlighted=true]:text-accent-foreground"
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => insert(skill)}
             onMouseEnter={() => setHighlighted(index)}

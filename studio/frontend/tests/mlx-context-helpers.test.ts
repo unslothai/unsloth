@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Behaviour of the pure helpers the MLX context work introduced. The rest of their
-// coverage regexes the source, which passes with the body deleted; these call them.
-
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 import {
   installLocalStorageFake,
@@ -54,8 +52,7 @@ const MLX = {
 };
 
 test("an MLX response carries a window without a native one", () => {
-  // The point of the field split: a non-GGUF response with no native_context_length used
-  // to be discarded, which is every MLX model declaring no trained window.
+  // A non-GGUF response with no native_context_length used to be discarded.
   assert.deepEqual(loadedContextFields({ is_gguf: false, is_mlx: true, context_length: 8192 }), {
     loadedContextLength: 8192,
     maxContextLength: 8192,
@@ -65,9 +62,11 @@ test("an MLX response carries a window without a native one", () => {
     loadedContextEnforced: null,
     loadedContextUnboundedWhenBatched: false,
     loadedParallelSlots: null,
+    loadedEffectiveNBatch: null,
+    loadedEffectiveNUbatch: null,
+    loadedNpuContextFit: null,
     loadedContextBudget: null,
   });
-  // Transformers, which sizes nothing, still contributes no window.
   assert.deepEqual(loadedContextFields({ is_gguf: false, context_length: 2048 }), {
     loadedContextLength: null,
     maxContextLength: null,
@@ -77,9 +76,33 @@ test("an MLX response carries a window without a native one", () => {
     loadedContextEnforced: null,
     loadedContextUnboundedWhenBatched: false,
     loadedParallelSlots: null,
+    loadedEffectiveNBatch: null,
+    loadedEffectiveNUbatch: null,
+    loadedNpuContextFit: null,
     loadedContextBudget: null,
   });
   assert.equal(loadedContextFields(null).loadedIsGguf, null);
+});
+
+test("a managed engine's enforced window is kept without a native one", () => {
+  const managed = loadedContextFields({
+    is_gguf: false,
+    is_mlx: false,
+    is_npu: false,
+    context_length: 32768,
+    max_context_length: 32768,
+    native_context_length: null,
+    context_length_enforced: true,
+  });
+  assert.equal(managed.loadedContextLength, 32768);
+  assert.equal(managed.maxContextLength, 32768);
+  assert.equal(managed.loadedContextEnforced, true);
+  // A transformers load reports only its requested max_seq_length, which stays unknown.
+  assert.equal(
+    loadedContextFields({ is_gguf: false, context_length: 2048, context_length_enforced: null })
+      .loadedContextLength,
+    null,
+  );
 });
 
 test("the enforcement verdict is a tri-state, and GGUF is true by construction", () => {
@@ -109,13 +132,13 @@ test("a limit kept as a per-request budget travels beside the enforcement verdic
 
 test("a budgeted limit is advised on as a refusal, not as a slowdown or a decoration", () => {
   const advice = (extra: Record<string, unknown>) =>
-    deriveContextUsageBar({ used: 30000, total: 32768, isMlx: true, ...extra })?.advice;
+    deriveContextUsageBar({ used: 30000, total: 32768, isMlx: true, ...extra }, enText)?.advice;
 
   assert.equal(advice({ contextEnforced: false, contextBudget: 32768 }), "mlx-refuses-past-limit");
   assert.equal(advice({ contextEnforced: false }), "unenforced-limit");
   assert.equal(advice({ contextEnforced: true }), "mlx-near-limit");
   assert.equal(
-    deriveContextUsageBar({ used: 100, total: 32768, isMlx: true, contextBudget: 32768 })?.advice,
+    deriveContextUsageBar({ used: 100, total: 32768, isMlx: true, contextBudget: 32768 }, enText)?.advice,
     "none",
   );
 });
@@ -123,7 +146,6 @@ test("a budgeted limit is advised on as a refusal, not as a slowdown or a decora
 test("a load that reported a non-GGUF backend outranks a stale variant", () => {
   assert.equal(isServedByLlamaCpp({ loadedIsGguf: true }), true);
   assert.equal(isServedByLlamaCpp({ activeGgufVariant: "Q4_K_M" }), true);
-  // The variant and the path token outlive the pick that set them.
   assert.equal(
     isServedByLlamaCpp({ loadedIsGguf: false, activeGgufVariant: "Q4_K_M" }),
     false,
@@ -132,7 +154,6 @@ test("a load that reported a non-GGUF backend outranks a stale variant", () => {
     isServedByLlamaCpp({ loadedIsGguf: false, activeNativePathToken: "tok" }),
     false,
   );
-  // A .gguf checkpoint before any load still reads as llama.cpp.
   assert.equal(isServedByLlamaCpp({ checkpoint: "/m/model.gguf" }), true);
   assert.equal(isServedByLlamaCpp({ checkpoint: "external::openai/gpt-4" }), false);
 });
@@ -140,7 +161,6 @@ test("a load that reported a non-GGUF backend outranks a stale variant", () => {
 test("a thought resumes on llama-server and on a load MLX reports serving", () => {
   assert.equal(resumesThought({ loadedIsGguf: true }), true);
   assert.equal(resumesThought({ loadedIsGguf: false, loadedIsMlx: true }), true);
-  // Transformers, an unloaded pick, and an external provider cannot.
   assert.equal(resumesThought({ loadedIsGguf: false, loadedIsMlx: false }), false);
   assert.equal(resumesThought({ loadedIsMlx: null }), false);
   assert.equal(
@@ -153,10 +173,16 @@ test("MLX is a Mac non-GGUF load, and the reasons that rule it out", () => {
   assert.equal(isServedByMlx(false, "mac", null), true);
   assert.equal(isServedByMlx(true, "mac", null), false);
   assert.equal(isServedByMlx(false, "cuda", null), false);
+  assert.equal(isServedByMlx(false, "mac", "no_torch", true), true);
+  assert.equal(isServedByMlx(false, "mac", "no_torch", false), false);
+  assert.equal(isServedByMlx(false, "mac", null, false), false);
+  assert.equal(isServedByMlx(true, "mac", "no_torch", true), false);
+  assert.equal(isServedByMlx(false, "cuda", null, true), false);
   for (const reason of [
     "mlx_unavailable",
     "no_torch",
     "intel_mac",
+    "rosetta",
     "detection_failed",
   ]) {
     assert.equal(isServedByMlx(false, "mac", reason), false, reason);
@@ -180,7 +206,6 @@ test("only MLX keeps its request as a pin after a load", () => {
 
 test("a preset records a window only where replaying it needs one", () => {
   assert.equal(capturedContextLength({ isGguf: true, controlPin: null, loadedContextLength: 32768 }), 32768);
-  // Non-GGUF: an unpinned window is arrived at again on its own.
   assert.equal(capturedContextLength({ isGguf: false, controlPin: null, loadedContextLength: 32768 }), null);
   assert.equal(capturedContextLength({ isGguf: false, controlPin: 8192, loadedContextLength: 32768 }), 8192);
 });
@@ -195,8 +220,7 @@ test("the reported window outranks the request it answered", () => {
 test("Max Tokens is bounded by the window, and never below its own minimum", () => {
   assert.equal(localMaxTokensCeiling(32768, 4096), 32768);
   assert.equal(localMaxTokensCeiling(null, 4096), 4096);
-  // Reachable on MLX, which honours a tiny request verbatim; the control's minimum wins,
-  // since a slider whose maximum is below it cannot be operated.
+  // MLX honours a tiny request verbatim; the control's minimum wins.
   assert.equal(localMaxTokensCeiling(16, 4096), 64);
   assert.equal(unreportedWindowMaxTokens(true, 9000), 9000);
   assert.equal(unreportedWindowMaxTokens(false, 9000), DEFAULT_MAX_SEQ_LENGTH);
@@ -214,7 +238,6 @@ test("--fit owns sizing only for an unpinned GGUF on manual auto-layers", () => 
 });
 
 test("the usage bar names the three ways a window can end", () => {
-  // Bounded unless a case says otherwise: an unconfirmed window is its own answer below.
   const at = (used: number, extra: Record<string, unknown> = {}) =>
     deriveContextUsageBar({
       used,
@@ -222,21 +245,17 @@ test("the usage bar names the three ways a window can end", () => {
       isMlx: true,
       contextEnforced: true,
       ...extra,
-    })?.advice;
+    }, enText)?.advice;
   assert.equal(at(1000), "none");
   assert.equal(at(30000), "mlx-near-limit");
   assert.equal(at(40000), "mlx-past-limit");
   assert.equal(at(30000, { isMlx: false }), "stops-at-limit");
-  // A window the backend confirmed does not bound the cache is not a limit at all.
   assert.equal(at(30000, { contextEnforced: false }), "unenforced-limit");
   assert.equal(at(40000, { contextEnforced: false }), "unenforced-limit");
   assert.equal(at(30000, { contextEnforced: true }), "mlx-near-limit");
-  // Unjudged says the same thing operationally: a probe that could not build a cache
-  // installed no window, so it grows exactly as a confirmed unenforced one does, and
-  // rotating-cache advice would be the opposite of true.
+  // Unjudged means no window was installed, so it grows like an unenforced one.
   assert.equal(at(30000, { contextEnforced: null }), "unenforced-limit");
   assert.equal(at(30000, { contextEnforced: undefined }), "unenforced-limit");
-  // Only for MLX: nothing else installs a window whose bound could go unjudged.
   assert.equal(at(30000, { isMlx: false, contextEnforced: null }), "stops-at-limit");
   const batched = { contextUnboundedWhenBatched: true };
   assert.equal(at(30000, { ...batched, parallelSlots: 4 }), "unenforced-limit");
@@ -247,30 +266,21 @@ test("the usage bar names the three ways a window can end", () => {
 });
 
 test("an outgoing self-sizing window does not become the next model's request", () => {
-  // An unpinned MLX load writes its RESOLVED window into params.maxSeqLength.
   const afterMlx = loadedContextForParams(131072, 0, 4096);
   assert.equal(afterMlx, 131072);
-  // An unconfigured transformers model still asks for the app default: 131072 there is
-  // an allocation nobody requested.
   assert.equal(unpinnedDefaultRequest(true, afterMlx, DEFAULT_MAX_SEQ_LENGTH), 4096);
-  // A backend that does not size its own window leaves the session request intact.
   assert.equal(unpinnedDefaultRequest(false, 8192, DEFAULT_MAX_SEQ_LENGTH), 8192);
   assert.equal(unpinnedDefaultRequest(false, 0, DEFAULT_MAX_SEQ_LENGTH), 4096);
   assert.equal(unpinnedDefaultRequest(null, null, DEFAULT_MAX_SEQ_LENGTH), 4096);
-  // End to end: the resolver must not hand the outgoing window to the new load.
   assert.equal(
     resolveLoadMaxSeqLength({
       modelId: "org/plain-transformers",
       ggufVariant: null,
       isGguf: false,
       customContextLength: null,
-      loadedContextLength: null,
-      currentCheckpoint: "mlx-community/Some-MLX",
-      activeGgufVariant: null,
       isMlx: false,
       pinnedMaxSeqLength: null,
       defaultMaxSeqLength: unpinnedDefaultRequest(true, afterMlx, DEFAULT_MAX_SEQ_LENGTH),
-      presetSource: "builtin-default",
     }),
     4096,
   );
@@ -278,17 +288,13 @@ test("an outgoing self-sizing window does not become the next model's request", 
 
 test("the backend's own is_mlx vetoes the platform for a resident model", () => {
   const MAC = ["mac", null] as const;
-  // A native-audio checkpoint loads on Apple Silicon through NativeAudioBackend, which
-  // the worker picks before the MLX fast-path, so its settings are not MLX's to clear.
+  // Native-audio loads pick NativeAudioBackend before the MLX fast path.
   assert.equal(residentIsServedByMlx(false, ...MAC, false), false);
   assert.equal(residentIsServedByMlx(false, ...MAC, true), true);
-  // Nothing loaded yet: the platform is still the best answer available.
   assert.equal(residentIsServedByMlx(false, ...MAC, null), true);
   assert.equal(residentIsServedByMlx(false, ...MAC, undefined), true);
-  // The veto adds to the platform rule rather than replacing it.
   assert.equal(residentIsServedByMlx(true, ...MAC, true), false);
   assert.equal(residentIsServedByMlx(false, "linux", null, true), false);
-  // And the response carries that answer, so the store never has to infer it.
   assert.equal(loadedContextFields({ is_gguf: false, is_mlx: true, context_length: 8192 }).loadedIsMlx, true);
   assert.equal(
     loadedContextFields({ is_gguf: false, is_mlx: false, context_length: 2048 }).loadedIsMlx,
@@ -301,39 +307,31 @@ test("the backend's own is_mlx vetoes the platform for a resident model", () => 
 });
 
 test("a cap never lands below the Max Tokens control's own minimum", () => {
-  // MLX honours a tiny positive request verbatim, and the cap only lowers Max Tokens, so
-  // a raw window here would clamp the value outside its slider.
+  // MLX honours a tiny request verbatim, so a raw window would clamp outside the slider.
   assert.equal(replayMaxTokensCap(32), 64);
   assert.equal(replayMaxTokensCap(64), 64);
   assert.equal(replayMaxTokensCap(32768), 32768);
-  // Nothing sized a window: no cap at all, which is not a cap of zero.
   assert.equal(replayMaxTokensCap(null), undefined);
   assert.equal(replayMaxTokensCap(undefined), undefined);
-  // The same floor the displayed ceiling already used, so the pair cannot disagree.
   assert.equal(replayMaxTokensCap(32), localMaxTokensCeiling(32, 32));
 });
 
 test("a load keeps the pin it was built from, wherever the record held it", () => {
-  // resolveLoadMaxSeqLength takes the pre-move field for an unpinned MLX target, so the
-  // load must pin the same number or the UI shows Auto for a pinned runtime.
+  // resolveLoadMaxSeqLength reads the pre-move field for unpinned MLX, so pin the same number.
   assert.equal(loadRequestContextPin(null, true, 8192), 8192);
   assert.equal(loadRequestContextPin(32768, true, 8192), 32768, "the live field leads");
   // llama.cpp's maxSeqLength is not a context pin, so only MLX admits it.
   assert.equal(loadRequestContextPin(null, false, 8192), null);
   assert.equal(loadRequestContextPin(null, true, null), null);
-  // The request the two agree on: same input, same number.
   assert.equal(
     loadRequestContextPin(null, true, 8192),
     resolveLoadMaxSeqLength({
       modelId: "org/mlx-model",
       isGguf: false,
       customContextLength: null,
-      loadedContextLength: null,
-      currentCheckpoint: "",
       isMlx: true,
       pinnedMaxSeqLength: 8192,
       defaultMaxSeqLength: DEFAULT_MAX_SEQ_LENGTH,
-      presetSource: "custom",
     }),
   );
 });
@@ -358,7 +356,7 @@ test("a load response's two window facts and width reach the bar together", () =
       contextEnforced: wide.loadedContextEnforced,
       contextUnboundedWhenBatched: wide.loadedContextUnboundedWhenBatched,
       parallelSlots: wide.loadedParallelSlots,
-    })?.advice,
+    }, enText)?.advice,
     "unenforced-limit",
   );
 
@@ -372,6 +370,52 @@ test("a load response's two window facts and width reach the bar together", () =
   assert.equal(gguf.loadedContextUnboundedWhenBatched, false);
 });
 
+test("the running batch sizes are kept for GGUF and dropped elsewhere", () => {
+  const gguf = loadedContextFields({
+    ...GGUF,
+    parallel_slots: 4,
+    effective_n_batch: 2048,
+    effective_n_ubatch: 512,
+  });
+  assert.equal(gguf.loadedParallelSlots, 4);
+  assert.equal(gguf.loadedEffectiveNBatch, 2048);
+  assert.equal(gguf.loadedEffectiveNUbatch, 512);
+  // Older backends omit the fields: unknown, so the field keeps its plain "auto".
+  assert.equal(loadedContextFields(GGUF).loadedEffectiveNBatch, null);
+  const mlx = loadedContextFields({ ...MLX, effective_n_batch: 2048, effective_n_ubatch: 512 });
+  assert.equal(mlx.loadedEffectiveNBatch, null);
+  assert.equal(mlx.loadedEffectiveNUbatch, null);
+});
+
+test("a blank GGUF runtime field shows the value the loaded model runs at", () => {
+  const source = readFileSync(
+    new URL("../src/features/model-picker/components/model-config-page.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    source,
+    /\{ placeholder: String\(served\), title: translate\("modelConfigPage\.common\.autoInUse", \{ value: served \}\) \}\s*:\s*\{ placeholder: translate\("modelConfigPage\.common\.autoPlaceholder"\) \}/,
+  );
+  assert.equal(enText("modelConfigPage.common.autoInUse", { value: 2048 }), "Auto: 2048 in use");
+  assert.equal(enText("modelConfigPage.common.autoPlaceholder"), "auto");
+  for (const field of ["served", "served\\?\\.nBatch", "served\\?\\.nUbatch"]) {
+    assert.match(source, new RegExp(`\\{\\.\\.\\.autoFieldProps\\(${field}\\)\\}`));
+  }
+  // Only the loaded model's page gets values; any other page keeps "auto".
+  assert.match(source, /served=\{\s*isActiveModel\s*\?/);
+  // A field loaded with an explicit value does not claim that value as Auto once cleared.
+  for (const [field, loaded] of [
+    ["nParallel", "loadedParallelSlots"],
+    ["nBatch", "loadedEffectiveNBatch"],
+    ["nUbatch", "loadedEffectiveNUbatch"],
+  ]) {
+    assert.match(
+      source,
+      new RegExp(`loadedConfig\\?\\.${field} == null \\? ${loaded} : null`),
+    );
+  }
+});
+
 test("a background load cannot leave the visible model reading another model's window", () => {
   const source = readFileSync(
     new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
@@ -382,9 +426,15 @@ test("a background load cannot leave the visible model reading another model's w
     source.indexOf("] as const satisfies"),
   );
   for (const key of [
+    "loadedEngine",
+    "loadedEnginePrecision",
+    "loadedEngineParallelism",
+    "loadedEngineLaunch",
     "loadedContextEnforced",
     "loadedContextUnboundedWhenBatched",
     "loadedParallelSlots",
+    "loadedEffectiveNBatch",
+    "loadedEffectiveNUbatch",
   ]) {
     assert.match(list, new RegExp(`"${key}"`), `${key} is not preserved`);
   }

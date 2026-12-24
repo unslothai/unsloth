@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  resetChatBackground,
+  useBackgroundStore,
+  useMaterialStore,
+} from "@/features/chat-background";
 import { Button } from "@/components/ui/button";
+import { SettingsResetButton } from "./settings-reset-button";
 import {
   Command,
   CommandEmpty,
@@ -24,7 +30,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
+import {
+  COMPOSER_POSITION_DEFAULT,
+  isDefaultComposerPosition,
+  useChatPreferencesStore,
+} from "@/features/chat";
 import { Switch } from "@/components/ui/switch";
+import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { NumericValueInput } from "@/features/model-picker/components/numeric-value-input";
 import { type TranslationKey, useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -32,9 +44,9 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
-  Folder01Icon,
   Upload01Icon,
 } from "@hugeicons/core-free-icons";
+import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion, useReducedMotionConfig } from "motion/react";
 import {
@@ -52,7 +64,6 @@ import {
   type ReduceMotionSetting,
   type SentAttachmentsSetting,
   UI_FONT_SIZE_RANGE,
-  isDefaultCustomization,
   useAppearanceCustomStore,
 } from "../stores/appearance-custom-store";
 import {
@@ -65,25 +76,29 @@ import {
   usePalette,
   useTheme,
 } from "../stores/theme-store";
+import {
+  isDefaultLook,
+  rememberLook,
+  resetLook,
+} from "../appearance-theme/snapshot";
+import { forcePending } from "../lib/client-prefs-pending";
 import { COLOR_THEMES } from "../lib/color-themes";
+import {
+  GLASS_ELEMENT_OUTLINE,
+  useThemeElementOutline,
+} from "../lib/element-outline-default";
 import { ColorPickerSwatch } from "./color-picker";
 import { normalizeSizeInputDraft } from "./size-input-value";
 
 /* ------------------------------- Colors -------------------------------- */
-
-// Seed values shown in the pickers while no override is set. Mirrors the
-// palette token values in index.css (foregrounds converted from oklch).
+// Mirrors the palette tokens in index.css (foregrounds converted from oklch).
 type DefaultModeColors = { [K in keyof CustomModeColors]: string };
 const PALETTE_DEFAULT_COLORS: Record<
   Palette,
   Record<ResolvedTheme, DefaultModeColors>
 > = COLOR_THEMES;
 
-/**
- * Color override control for the CURRENTLY ACTIVE resolved mode. Only the
- * active mode is editable; the other mode's overrides stay stored and take
- * effect when the color scheme flips.
- */
+/** Only the active mode is editable; the other mode's overrides apply when the scheme flips. */
 export function ActiveColorControl({
   colorKey,
   label,
@@ -123,16 +138,21 @@ export function ActiveColorControl({
 }
 
 /* ------------------------------ Typography ------------------------------ */
+// Mirrors html.client-mac (theme-boot.js), which swaps the sans default to the system font.
+const SYSTEM_SANS_NAME = "SF Pro";
+const DEFAULT_SANS_NAME =
+  typeof document !== "undefined" &&
+  document.documentElement.classList.contains("client-mac")
+    ? SYSTEM_SANS_NAME
+    : "Inter Variable";
 
-/** Font each slot resolves to when no override is set (see index.css). */
 const DEFAULT_FONT_NAMES = {
-  ui: "Inter Variable",
+  ui: DEFAULT_SANS_NAME,
   heading: "Hellix",
-  chat: "Inter Variable",
+  chat: DEFAULT_SANS_NAME,
   code: "JetBrains Mono",
 } as const;
 
-/** Fonts Unsloth already ships (bundled @font-face / fontsource). */
 const BUNDLED_FONTS = [
   "Inter Variable",
   "Hellix",
@@ -143,9 +163,7 @@ const BUNDLED_FONTS = [
 ] as const;
 
 /* ----------------------------- Device fonts ------------------------------ */
-
-// Fallback candidates probed by canvas measurement when the Local Font
-// Access API (Chromium-only) is unavailable or denied.
+// Probed by canvas measurement when the Local Font Access API is unavailable or denied.
 const CANDIDATE_DEVICE_FONTS = [
   "American Typewriter",
   "Andale Mono",
@@ -226,6 +244,13 @@ function detectFontsByMeasurement(candidates: string[]): string[] {
   );
 }
 
+// The system font has no addressable family name, so preview it through the token.
+function previewFamily(font: string): string {
+  return font === SYSTEM_SANS_NAME
+    ? "var(--font-sans-default)"
+    : `"${font}", var(--font-sans)`;
+}
+
 let deviceFontsCache: string[] | null = null;
 
 async function loadDeviceFonts(): Promise<string[]> {
@@ -279,8 +304,7 @@ function FontSelect({
 
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
-    // Kick off inside the click gesture: queryLocalFonts may need transient
-    // user activation for its permission prompt.
+    // Start inside the click: queryLocalFonts may need transient user activation.
     if (next && deviceFonts === null) {
       void loadDeviceFonts().then(setDeviceFonts);
     }
@@ -307,9 +331,8 @@ function FontSelect({
       value={font}
       onSelect={() => select(font)}
       data-checked={value === font}
-      className="cursor-pointer rounded-[11px]"
+      className="cursor-pointer rounded-md"
     >
-      {/* Preview each entry in its own typeface. */}
       <span
         className="min-w-0 truncate"
         style={{ fontFamily: `"${font}", var(--font-sans)` }}
@@ -333,7 +356,7 @@ function FontSelect({
         >
           <span
             className="min-w-0 truncate"
-            style={{ fontFamily: `"${value ?? defaultFont}", var(--font-sans)` }}
+            style={{ fontFamily: previewFamily(value ?? defaultFont) }}
           >
             {value ?? defaultLabel}
           </span>
@@ -360,9 +383,9 @@ function FontSelect({
               value={defaultLabel}
               onSelect={() => select(null)}
               data-checked={value === null}
-              className="cursor-pointer rounded-[11px]"
+              className="cursor-pointer rounded-md"
             >
-              <span style={{ fontFamily: `"${defaultFont}", var(--font-sans)` }}>
+              <span style={{ fontFamily: previewFamily(defaultFont) }}>
                 {defaultLabel}
               </span>
             </CommandItem>
@@ -383,7 +406,7 @@ function FontSelect({
                     value={font.name}
                     onSelect={() => select(font.name)}
                     data-checked={value === font.name}
-                    className="cursor-pointer rounded-[11px]"
+                    className="cursor-pointer rounded-md"
                   >
                     <span
                       className="min-w-0 truncate"
@@ -399,7 +422,7 @@ function FontSelect({
                         e.stopPropagation();
                         removeImportedFont(font.name);
                       }}
-                      className="ml-auto rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                      className="ml-auto rounded-full p-0.5 text-muted-foreground transition-colors hover:text-foreground"
                     >
                       <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
                     </button>
@@ -419,7 +442,7 @@ function FontSelect({
                       key={`folder-${name}`}
                       value={name}
                       onSelect={() => importFile(file)}
-                      className="cursor-pointer rounded-[11px]"
+                      className="cursor-pointer rounded-md"
                     >
                       <span className="min-w-0 truncate">{name}</span>
                     </CommandItem>
@@ -444,7 +467,7 @@ function FontSelect({
           <button
             type="button"
             onClick={requestUpload}
-            className="flex flex-1 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[11px] px-3 py-2 text-sm hover:bg-accent hover:text-accent-foreground"
+            className="flex flex-1 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm hover:bg-accent hover:text-accent-foreground"
           >
             <HugeiconsIcon
               icon={Upload01Icon}
@@ -456,7 +479,7 @@ function FontSelect({
           <button
             type="button"
             onClick={requestFolder}
-            className="flex flex-1 cursor-pointer items-center gap-2 whitespace-nowrap rounded-[11px] px-3 py-2 text-sm hover:bg-accent hover:text-accent-foreground"
+            className="flex flex-1 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm hover:bg-accent hover:text-accent-foreground"
           >
             <HugeiconsIcon
               icon={Folder01Icon}
@@ -534,7 +557,6 @@ export function CodeFontRow({ className }: { className?: string }) {
 }
 
 /* ---------------------------- Imported fonts ---------------------------- */
-
 const FONT_MIME_BY_EXTENSION: Record<string, string> = {
   woff2: "font/woff2",
   woff: "font/woff",
@@ -544,8 +566,7 @@ const FONT_MIME_BY_EXTENSION: Record<string, string> = {
 
 const MAX_FONT_FILE_BYTES = Math.floor(1.5 * 1024 * 1024);
 
-// Trailing style words stripped when matching a file name to a family the
-// user already has ("Roboto-Bold.ttf" should match an installed "Roboto").
+// Trailing style words are stripped so Roboto-Bold.ttf matches an installed Roboto.
 const FONT_STYLE_SUFFIXES = new Set([
   "regular",
   "bold",
@@ -587,10 +608,7 @@ function familyCandidates(base: string): string[] {
 }
 
 /* ----------------------------- Folder fonts ----------------------------- */
-
-// Font files found by a folder scan this session, shared by every dropdown.
-// File handles cannot be persisted from a plain directory input, so the list
-// lives for the session; picking one imports it through the normal path.
+// Directory-input file handles cannot be persisted, so the scan lives for the session.
 type FolderFont = { name: string; file: File };
 let folderFontsCache: FolderFont[] = [];
 const folderFontsListeners = new Set<() => void>();
@@ -621,13 +639,7 @@ function fontNameFromFile(fileName: string, taken: Set<string>): string {
   return candidate;
 }
 
-/**
- * File-import plumbing for the font dropdowns: hidden inputs, validation,
- * and persistence. Successful uploads call onImported with the font name
- * so the dropdown can select it for its slot right away. Fonts the user
- * already has (bundled, imported, or installed on the device) are selected
- * directly instead of embedding a duplicate copy.
- */
+/** Fonts the user already has are selected directly instead of embedding a duplicate. */
 function useFontImport(onImported: (name: string) => void) {
   const t = useT();
   const importedFonts = useAppearanceCustomStore(
@@ -637,7 +649,6 @@ function useFontImport(onImported: (name: string) => void) {
   const inputRef = useRef<HTMLInputElement>(null);
   const folderRef = useRef<HTMLInputElement>(null);
 
-  // Match the file name against fonts that already exist somewhere.
   const findExisting = (fileName: string): string | null => {
     for (const candidate of familyCandidates(fontBaseName(fileName))) {
       const lower = candidate.toLowerCase();
@@ -681,11 +692,10 @@ function useFontImport(onImported: (name: string) => void) {
         toast.error(t("settings.appearance.custom.importFont.errorFailed"));
         return;
       }
-      // Rewrite whatever MIME the browser guessed to the extension's font
-      // type so the stored data URL passes frontend and backend validation.
+      // Use the extension's MIME so the data URL passes frontend and backend validation.
       const base64 = result.slice(result.indexOf(",") + 1);
       const dataUrl = `data:${mime};base64,${base64}`;
-      // Keep the persisted store under the localStorage quota.
+      // Stay under the localStorage quota.
       const existingTotal = importedFonts.reduce(
         (sum, f) => sum + f.dataUrl.length,
         0,
@@ -704,7 +714,6 @@ function useFontImport(onImported: (name: string) => void) {
         ...importedFonts.map((f) => f.name),
       ]);
       const name = fontNameFromFile(file.name, taken);
-      // Prove the file is a loadable font before persisting it.
       const face = new FontFace(name, `url(${dataUrl})`);
       face
         .load()
@@ -759,7 +768,6 @@ function useFontImport(onImported: (name: string) => void) {
         ref={folderRef}
         type="file"
         className="hidden"
-        // Non-standard but universal directory picker attributes.
         {...({ webkitdirectory: "", directory: "" } as object)}
         onChange={(e) => {
           if (e.target.files) scanFolder(e.target.files);
@@ -799,7 +807,7 @@ function SizeInput({
     onCommit(normalized.value);
   };
   return (
-    // Tagged so settings search can land on a size input nested in its font row.
+    // Tagged so settings search can land on a nested size input.
     <div data-settings-label={ariaLabel} className="flex items-center gap-1.5">
       <Input
         type="number"
@@ -873,6 +881,24 @@ export function CodeFontSizeRow() {
   );
 }
 
+export function CodeDisplaySwitch({
+  field,
+  label,
+}: {
+  field: "codeLineNumbers" | "codeWordWrap" | "codeLigatures";
+  label: string;
+}) {
+  const checked = useAppearanceCustomStore((s) => s.customization[field]);
+  const patch = useAppearanceCustomStore((s) => s.patch);
+  return (
+    <Switch
+      aria-label={label}
+      checked={checked}
+      onCheckedChange={(next) => patch({ [field]: next })}
+    />
+  );
+}
+
 export function FontSmoothingSwitch() {
   const fontSmoothing = useAppearanceCustomStore(
     (s) => s.customization.fontSmoothing,
@@ -887,7 +913,6 @@ export function FontSmoothingSwitch() {
 }
 
 /* ------------------------------ Interface ------------------------------- */
-
 export function ChatWidthSelect() {
   const t = useT();
   const chatWidth = useAppearanceCustomStore((s) => s.customization.chatWidth);
@@ -950,29 +975,124 @@ export function SentAttachmentsSelect() {
   );
 }
 
-/** Run settings track and field, sized like the other controls in the column. */
 export function ContrastSliderRow() {
   const t = useT();
   const contrast = useAppearanceCustomStore((s) => s.customization.contrast);
   const patch = useAppearanceCustomStore((s) => s.patch);
+  const { draft, sliderProps } = useSliderDraft(contrast, (value) => patch({ contrast: value }));
   return (
     <div className="flex w-64 items-center gap-3">
       <Slider
-        value={[contrast]}
+        className="contrast-slider"
+        {...sliderProps}
         min={0}
         max={100}
         step={1}
-        onValueChange={(values: number[]) => patch({ contrast: values[0] })}
-        className="panel-slider"
         aria-label={t("settings.appearance.custom.contrast.label")}
       />
       <NumericValueInput
-        value={contrast}
+        value={draft ?? contrast}
         min={0}
         max={100}
         step={1}
         onChange={(value) => patch({ contrast: value })}
         ariaLabel={t("settings.appearance.custom.contrast.label")}
+        className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
+}
+
+export function ElementOutlineSliderRow() {
+  const t = useT();
+  const { resolved } = useTheme();
+  const outline = useAppearanceCustomStore((s) => s.customization.elementOutline);
+  const patch = useAppearanceCustomStore((s) => s.patch);
+  // Unset starts at the theme's own strength, so the first drag does not jump.
+  const themeOutline = useThemeElementOutline(outline === null);
+  const value = outline ?? themeOutline ?? GLASS_ELEMENT_OUTLINE[resolved];
+  const set = (next: number) => patch({ elementOutline: next });
+  const label = t("settings.appearance.custom.elementOutline.label");
+  return (
+    <div className="flex w-64 items-center gap-3">
+      <Slider
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        onValueChange={(values: number[]) => set(values[0])}
+        aria-label={label}
+      />
+      <NumericValueInput
+        value={value}
+        min={0}
+        max={100}
+        step={1}
+        onChange={set}
+        ariaLabel={label}
+        className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
+}
+
+export function ComposerOutlineSliderRow() {
+  const t = useT();
+  const outline = useAppearanceCustomStore((s) => s.customization.composerOutline);
+  const backgroundOutline = useBackgroundStore((s) => s.value?.outline);
+  const patch = useAppearanceCustomStore((s) => s.patch);
+  const value = outline ?? backgroundOutline ?? 0;
+  const set = (next: number) => patch({ composerOutline: next });
+  return (
+    <div className="flex w-64 items-center gap-3">
+      <Slider
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        onValueChange={(values: number[]) => set(values[0])}
+        aria-label={t("chatBackground.outline")}
+      />
+      <NumericValueInput
+        value={value}
+        min={0}
+        max={100}
+        step={1}
+        onChange={set}
+        ariaLabel={t("chatBackground.outline")}
+        className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
+        fixedWidth={true}
+        size={4}
+      />
+    </div>
+  );
+}
+
+export function ComposerPositionSliderRow() {
+  const t = useT();
+  const value = useChatPreferencesStore((s) => s.newChatComposerPosition);
+  const set = useChatPreferencesStore((s) => s.setNewChatComposerPosition);
+  return (
+    <div className="flex w-64 items-center gap-3">
+      <Slider
+        value={[value]}
+        min={0}
+        max={100}
+        step={1}
+        onValueChange={(values: number[]) => set(values[0])}
+        aria-label={t("settings.chat.composerPosition")}
+      />
+      <NumericValueInput
+        value={value}
+        min={0}
+        max={100}
+        step={1}
+        onChange={set}
+        ariaLabel={t("settings.chat.composerPosition")}
         className="panel-field h-8 w-[calc(84px*var(--ui-space-scale,1))] shrink-0"
         fixedWidth={true}
         size={4}
@@ -1050,29 +1170,64 @@ export function ReduceMotionSegmented() {
 }
 
 /* ------------------------------- Reset all ------------------------------ */
-
 export function ResetCustomizationButton() {
   const t = useT();
   const customization = useAppearanceCustomStore((s) => s.customization);
-  const resetAll = useAppearanceCustomStore((s) => s.resetAll);
+  const { palette } = usePalette();
+  const material = useMaterialStore((s) => s.material);
   const interfaceScale = useInterfaceScaleStore((s) => s.scale);
+  const setInterfaceScale = useInterfaceScaleStore((s) => s.setScale);
   const resetInterfaceScale = useInterfaceScaleStore((s) => s.reset);
+  const composerPosition = useChatPreferencesStore(
+    (s) => s.newChatComposerPosition,
+  );
+  const setComposerPosition = useChatPreferencesStore(
+    (s) => s.setNewChatComposerPosition,
+  );
+  const background = useBackgroundStore((s) => s.value);
   const pristine =
-    isDefaultCustomization(customization) &&
+    background === null &&
+    isDefaultLook({ palette, customization, glass: { material } }) &&
+    isDefaultComposerPosition(composerPosition) &&
     interfaceScale === INTERFACE_SCALE_RANGE.default;
+  const reset = async () => {
+    const { before, restore } = await rememberLook();
+    const clearing = resetChatBackground();
+    resetLook();
+    // The account can hold other values than this window shows.
+    forcePending("scale", ["scale"], resetInterfaceScale);
+    forcePending("chat", ["newChatComposerPosition"], () =>
+      setComposerPosition(COMPOSER_POSITION_DEFAULT),
+    );
+    await clearing;
+    const imageKept =
+      before.background !== null &&
+      useBackgroundStore.getState().value?.blob === before.background.blob;
+    const action = {
+      label: t("settings.appearance.themeFile.undo"),
+      onClick: () => {
+        setInterfaceScale(interfaceScale);
+        setComposerPosition(composerPosition);
+        // With no image before, one added since the reset stays.
+        void restore(before, before.background !== null && !imageKept).then(
+          (ok) =>
+            ok
+              ? toast(t("settings.appearance.themeFile.undone"))
+              : toast.warning(
+                  t("settings.appearance.themeFile.undoneWithoutBackground"),
+                ),
+        );
+      },
+    };
+    if (imageKept) toast.error(t("chatBackground.storageError"), { action });
+    else toast.success(t("settings.appearance.custom.resetDone"), { action });
+  };
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      disabled={pristine}
-      onClick={() => {
-        resetAll();
-        resetInterfaceScale();
-      }}
-    >
-      {t("settings.appearance.custom.resetAll")}
-    </Button>
+    <SettingsResetButton
+      pristine={pristine}
+      label={t("settings.appearance.custom.resetAll")}
+      onReset={() => void reset()}
+    />
   );
 }
 

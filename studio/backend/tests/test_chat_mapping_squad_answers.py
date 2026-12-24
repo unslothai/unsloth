@@ -9,7 +9,6 @@ from utils.datasets.cells import cell_text
 
 
 def _squad_rows():
-    # The shape of rajpurkar/squad: `answers` is a dict of parallel lists.
     return Dataset.from_dict(
         {
             "context": ["Architecturally, the school has a Catholic character."],
@@ -53,11 +52,51 @@ def test_template_mapping_trains_the_squad_answer_not_the_dict():
     assert result["dataset"]["text"][0].endswith("<assistant>Saint Bernadette Soubirous")
 
 
+def test_race_question_keeps_labeled_options_in_the_user_turn():
+    from utils.datasets import check_dataset_format
+
+    for name in ("options", "choices"):
+        rows = Dataset.from_list(
+            [
+                {"article": "It rained.", "question": "Weather?", name: choices, "answer": label}
+                for choices, label in [(["Dry", "Wet"], "B"), (["Wet", "Dry"], "A")]
+            ]
+        )
+        hint = check_dataset_format(rows)["suggested_mapping"]
+        for mapping in (None, hint, {**hint, "__system_prompt": "Read."}):
+            data = format_dataset(rows, custom_format_mapping = mapping)["dataset"]
+            for row, expected in zip(data, ("A. Dry\nB. Wet", "A. Wet\nB. Dry")):
+                system, question, answer = row["conversations"]
+                assert system["content"].endswith("It rained.")
+                assert question == {"role": "user", "content": "Weather?\n\n" + expected}
+                assert answer["content"] == ("B" if expected.startswith("A. Dry") else "A")
+        manual = {"article": "system", "question": "user", "answer": "assistant"}
+        data = format_dataset(rows, custom_format_mapping = manual)["dataset"]
+        assert data[0]["conversations"][1]["content"] == "Weather?"
+
+    mixed = Dataset.from_list(
+        [
+            {"options": opts, "article": "It rained.", "question": q, "answer": "B"}
+            for q, opts in [
+                ("Weather?", ["A. Dry", "B. Wet"]),
+                ("Weather?\n\nA. Dry\nB. Wet", ["Dry", "Wet"]),
+                ("Weather?", None),
+            ]
+        ]
+    )
+    for size in (1, 3):
+        data = format_dataset(mixed, batch_size = size)["dataset"]
+        assert [row["conversations"][1]["content"] for row in data] == [
+            "Weather?\n\nA. Dry\nB. Wet",
+            "Weather?\n\nA. Dry\nB. Wet",
+            "Weather?",
+        ]
+
+
 def test_cell_text_reads_the_text_of_an_answer_dict():
     assert cell_text({"text": ["first", "second"], "answer_start": [1, 9]}) == "first"
-    # squad_v2 marks an unanswerable question with no answer.
     assert cell_text({"text": [], "answer_start": []}) == ""
-    assert cell_text({"label": 1}) == "{'label': 1}"
+    assert cell_text({"label": 1}) == '{"label": 1}'
     assert cell_text({"label": ["A", "B"], "text": ["x", "y"]}) == (
-        "{'label': ['A', 'B'], 'text': ['x', 'y']}"
+        '{"label": ["A", "B"], "text": ["x", "y"]}'
     )

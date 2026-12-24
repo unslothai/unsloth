@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export * from "./api";
+export { assetLabel, formatDownloadBytes } from "./required-assets";
 export { DownloadManagerPanel } from "./download-manager-panel";
 export {
   finishExternalJob,
@@ -71,4 +72,9 @@ export {
   useHttpPartialsResumable,
   useTransportMode,
 } from "./transport-preference";
+export {
+  DOWNLOAD_DIR_STORAGE_KEY,
+  setDownloadDir,
+  useDownloadDir,
+} from "./download-location";
 export type { TransportConflictInfo } from "./types";

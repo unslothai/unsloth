@@ -3,6 +3,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 import main
 
 
@@ -10,6 +12,48 @@ def _shared_setup_1(monkeypatch):
     from core.inference.llama_cpp import LlamaCppBackend
     monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda: True))
     monkeypatch.setattr(main, "_system_gpu_cache", None)
+
+
+def test_system_monitor_ignores_spark_npu_telemetry(monkeypatch):
+    import utils.hardware as hardware
+    from utils.hardware import nvidia
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.setattr(
+        nvidia.gpu_query,
+        "run_nvidia_smi",
+        lambda *a, **k: SimpleNamespace(
+            returncode = 0,
+            stdout = "0, NVIDIA RTX Spark N1X, 46477\n1, NVIDIA NPU, [N/A]\n",
+        ),
+    )
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {**nvidia.get_backend_visible_gpu_info([0, 1], None), "backend": "cuda"},
+    )
+    monkeypatch.setattr(
+        hardware,
+        "get_visible_gpu_utilization",
+        lambda: {
+            "backend": "cuda",
+            "devices": [
+                {"index": 0, "vram_total_gb": 45.39, "vram_used_gb": 20.5},
+                {"index": 1, "vram_total_gb": None, "vram_used_gb": None},
+            ],
+        },
+    )
+    monkeypatch.setattr(hardware, "get_vulkan_inference_gpu_info", lambda: None)
+    monkeypatch.setattr(hardware, "get_cross_vendor_inference_gpu_info", lambda: None)
+    monkeypatch.setattr(LlamaCppBackend, "_is_vulkan_backend", staticmethod(lambda: False))
+    monkeypatch.setattr(main, "_system_gpu_cache", None)
+
+    gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *a: None))
+    # Both monitor views read this inventory and sum its per-device usage.
+    assert len(gpu["devices"]) == 1
+    assert gpu["devices"][0]["index"] == 0
+    assert sum(d["vram_used_gb"] for d in gpu["devices"]) == 20.5
+    assert inference_gpu["devices"] == gpu["devices"]
 
 
 def test_system_gpu_info_preserves_vulkan_visibility_metrics(monkeypatch):
@@ -59,10 +103,8 @@ def test_system_gpu_info_preserves_vulkan_visibility_metrics(monkeypatch):
     assert gpu["available"] is False
     assert gpu["backend"] == "cpu"
     assert gpu["index_kind"] == "relative"
-    # The training inventory must not advertise physical pins for a Vulkan
-    # llama.cpp build. Its ordinals live in inference_gpu below.
+    # Training must not advertise physical pins for Vulkan; its ordinals live in inference_gpu.
     assert gpu["gguf_gpu_ids_supported"] is False
-    # Torch's view stays empty; the ggml ordinals stay in inference_gpu.
     assert gpu["devices"] == []
     assert inference_gpu["backend"] == "vulkan"
     assert inference_gpu["devices"] == [vulkan_device]
@@ -81,9 +123,7 @@ def test_system_gpu_info_preserves_vulkan_visibility_metrics(monkeypatch):
 
 
 def test_system_gpu_info_withholds_gguf_pin_when_the_vulkan_probe_enumerates_nothing(monkeypatch):
-    """A Vulkan build whose probe returns no ordinals has nothing valid to pin,
-    so the picker must be told pins are unsupported rather than offered an empty
-    namespace it would 400 on."""
+    """With no Vulkan ordinals nothing is valid to pin; say pins are unsupported, not an empty namespace."""
     import utils.hardware as hardware
 
     monkeypatch.setattr(
@@ -167,7 +207,6 @@ def test_system_gpu_info_keeps_forced_vulkan_separate_from_training_metrics(monk
     assert gpu["devices"][0]["vram_used_gb"] == 6.0
     assert inference_gpu["backend"] == "vulkan"
     assert inference_gpu["devices"][0]["vram_used_gb"] == 1.0
-    # Probed devices exist, so the ordinals are known and picks are offered.
     assert inference_gpu["gguf_gpu_ids_supported"] is True
 
 
@@ -213,12 +252,7 @@ def test_system_gpu_info_does_not_merge_metrics_across_backend_index_spaces(monk
 
 
 def test_vulkan_inference_gpu_uses_real_device_names_and_igpu_flag(monkeypatch):
-    """The picker and the GPU labels need ggml's real device description, not a
-    Vulkan<i> placeholder, and an explicit iGPU flag rather than inferring one
-    from a zero total. Memory still comes from _get_gpu_memory so the iGPU host
-    reserve is applied; budgeting off the raw shared total would hand out the
-    whole machine's RAM with no OS headroom.
-    """
+    """Vulkan needs ggml's real device names and an explicit iGPU flag; memory takes the iGPU reserve."""
     from core.inference import llama_cpp
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.hardware.hardware import get_vulkan_inference_gpu_info
@@ -262,11 +296,13 @@ def test_vulkan_inference_gpu_uses_real_device_names_and_igpu_flag(monkeypatch):
     assert dgpu["index_kind"] == "vulkan"
     assert dgpu["shared_memory"] is False
     assert dgpu["memory_total_gb"] == 16.0
+    assert dgpu["vram_free_bytes"] == 15 * 1024**3
 
     assert igpu["name"] == "AMD Radeon(TM) 8060S Graphics"
     assert igpu["shared_memory"] is True
     # The capped free budget from _get_gpu_memory, NOT the 91 GiB raw total.
     assert igpu["memory_total_gb"] == 12.0
+    assert "vram_free_bytes" not in igpu
 
 
 def test_vulkan_inference_gpu_uses_inventory_fallback_names(monkeypatch):
@@ -299,9 +335,7 @@ def test_vulkan_inference_gpu_uses_inventory_fallback_names(monkeypatch):
 
 
 def test_system_gpu_info_keeps_a_reported_free_over_total_minus_used(monkeypatch):
-    """Apple unified memory reports free directly because it is not total - used.
-    Recomputing it here put the overstated figure back on the Resources tab while
-    /api/system/hardware served the honest one."""
+    """Apple unified memory reports free directly; total minus used overstates it on the Resources tab."""
     import utils.hardware as hardware
 
     monkeypatch.setattr(
@@ -496,6 +530,50 @@ def test_rocm_torch_with_a_cuda_llama_cpp_reports_the_nvidia_card(monkeypatch):
     assert card["vram_utilization_pct"] == 78.8
 
 
+def test_cpu_torch_with_a_cuda_llama_cpp_leaves_the_displayed_nvidia_card_unmarked(monkeypatch):
+    """No torch GPU: the monitor shows the NVIDIA card itself, placed by resident_on_gpu, not marked."""
+    import utils.hardware as hardware
+    import utils.hardware.amd as amd
+    import utils.hardware.hardware as hw
+    import utils.hardware.nvidia as nvidia
+
+    _mixed_host(monkeypatch, torch_rocm = False, llama_backend = "cuda")
+    monkeypatch.setattr(
+        hardware,
+        "get_backend_visible_gpu_info",
+        lambda: {"available": False, "backend": "cpu", "devices": []},
+    )
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.CPU)
+    monkeypatch.setattr(
+        nvidia,
+        "get_physical_gpu_inventory",
+        lambda: {
+            "available": True,
+            "devices": [
+                {
+                    "vendor": "nvidia",
+                    "index": 0,
+                    "name": "NVIDIA GeForce RTX 3080",
+                    "memory_total_gb": 10.0,
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        nvidia,
+        "get_visible_gpu_utilization",
+        lambda parent_visible_ids, parent_cuda_visible_devices = None: {
+            "devices": [{"index": 0, "vram_used_gb": 7.88, "vram_total_gb": 10.0}]
+        },
+    )
+    monkeypatch.setattr(amd, "get_gpu_vram_report", _refuse)
+
+    _, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
+
+    assert inference_gpu["backend"] == "cuda"
+    assert "is_displayed_gpu" not in inference_gpu["devices"][0]
+
+
 def test_rocm_torch_with_a_rocm_llama_cpp_keeps_the_training_inventory(monkeypatch):
     import utils.hardware.amd as amd
     import utils.hardware.nvidia as nvidia
@@ -642,3 +720,34 @@ def test_a_non_pci_cuda_order_declines_multi_nvidia(monkeypatch):
     gpu, inference_gpu = main._get_cached_system_gpu_info(SimpleNamespace(debug = lambda *args: None))
 
     assert inference_gpu is gpu
+
+
+@pytest.mark.parametrize(
+    "device, library",
+    [("cpu", "cuda"), ("cpu", "vulkan"), ("cpu", None), ("cuda", "cuda")],
+)
+def test_custom_llama_backend_detection_on_cpu_installs(tmp_path, monkeypatch, device, library):
+    from unittest.mock import Mock
+
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils import llama_cpp_freshness
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType(device))
+    monkeypatch.setattr(llama_cpp_freshness, "read_install_marker", lambda binary: None)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    binary = tmp_path / "llama-server"
+    binary.write_text('#!/bin/sh\nexec "$(dirname "$0")/runtime/llama-server" "$@"\n')
+    (runtime / "llama-server").touch()
+    if library:
+        (runtime / f"libggml-{library}.so").touch()
+        (runtime / f"ggml-{library}.dll").touch()
+    monkeypatch.setattr(LlamaCppBackend, "_find_llama_server_binary", lambda: str(binary))
+    scan = Mock(wraps = LlamaCppBackend._installed_ggml_backends)
+    monkeypatch.setattr(LlamaCppBackend, "_installed_ggml_backends", scan)
+    probe = Mock(side_effect = AssertionError("unexpected device probe"))
+    monkeypatch.setattr(LlamaCppBackend, "_enumerated_gpu_devices", probe)
+    expected = "cuda" if (device, library) == ("cpu", "cuda") else None
+    assert hw._installed_llama_backend() == expected
+    assert scan.call_count == (device == "cpu")

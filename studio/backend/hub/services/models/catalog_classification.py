@@ -10,36 +10,38 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.lfm3_speech import has_lfm3_codec
 from hub.services.models.common import (
     _is_diffusers_pipeline_dir,
     _is_mmproj_filename,
     _iter_gguf_paths,
     _local_path_can_chat,
+    _read_local_json_object,
 )
+from utils import gguf_archs as _gguf_archs
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS,
     is_audio_cpp_gguf_architecture,
+    is_foreign_asr_gguf_architecture,
     is_speech_gguf_architecture,
 )
 from utils.paths.path_utils import file_contents_available_locally
 
 
-_DIFFUSION_GGUF_ARCHS = frozenset({"flux", "flux2", "qwen_image", "qwenimage", "z_image", "zimage"})
-_UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
-    {"sd1", "sd3", "sdxl", "aura", "hidream", "cosmos", "hyvid"}
-)
-_AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"lumina2"})
-_PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
-_VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
+_DIFFUSION_GGUF_ARCHS = _gguf_archs.DIFFUSION_IMAGE_GGUF_ARCHS
+_FAMILY_NAMING_DIFFUSION_GGUF_ARCHS = _gguf_archs.FAMILY_NAMING_DIFFUSION_GGUF_ARCHS
+_UNSUPPORTED_DIFFUSION_GGUF_ARCHS = _gguf_archs.UNSUPPORTED_DIFFUSION_GGUF_ARCHS
+_AMBIGUOUS_DIFFUSION_GGUF_ARCHS = _gguf_archs.AMBIGUOUS_DIFFUSION_GGUF_ARCHS
+_PLACEHOLDER_DIFFUSION_GGUF_ARCHS = _gguf_archs.PLACEHOLDER_DIFFUSION_GGUF_ARCHS
+_VIDEO_GGUF_ARCHS = _gguf_archs.VIDEO_GGUF_ARCHS
 _VIDEO_GEN_TASK = "text-to-video"
 
-# TTS-only GGUF archs llama.cpp cannot load, tagged speech so the chat picker keeps them out of
-# llama-server. One shared definition rather than a copy per layer: the chat gate, this classifier
-# and the media preflight all have to agree.
+# Shared definition: chat gate, this classifier and media preflight must agree.
 _SPEECH_GGUF_ARCHS = SPEECH_GGUF_ARCHS
 _SPEECH_TASK = "text-to-speech"
 # An audio.cpp GGUF of a kind Studio has no page for (separation, diarization, ...): not chat either.
 _AUDIO_CPP_UNSUPPORTED_TASK = "audio-to-audio"
+_UNSUPPORTED_ASR_TASK = "speech-recognition-unsupported"
 _UNSUPPORTED_DIFFUSION_TASK = "image-diffusion-unsupported"
 _H3_DENOISER_GGUF_PREFIXES = ("minimax_h3_fl2va", "minimax_h3_ref2va")
 _LOADABLE_MEDIA_GGUF_TASKS = frozenset({"text-to-image", _VIDEO_GEN_TASK})
@@ -91,28 +93,61 @@ def _is_h3_bundle_gguf_hint(hint: Optional[str]) -> bool:
 
 
 def _gguf_architecture(path: str) -> Optional[str]:
-    # Every read inventory classification makes goes through here, so this is where "never open a
-    # cloud placeholder" holds: opening one recalls its whole payload. Load-time inspection calls
-    # read_gguf_architecture directly and still hydrates, on purpose.
+    # Never open a cloud placeholder here: it recalls the whole payload.
     if not file_contents_available_locally(path):
         return None
     from utils.models.gguf_metadata import read_gguf_architecture
     return read_gguf_architecture(path)
 
 
+def _family_buildable_for_listing(family, *, model_kind: str) -> bool:
+    from core.inference.diffusion_engine_router import family_buildable_here
+    from utils.hardware import hardware as hw
+
+    if hw.DETECTION_COMPLETE.is_set():
+        return family_buildable_here(family, model_kind = model_kind)
+    # Listing must not run hardware detection; the load re-checks the provisional answer.
+    return family_buildable_here(family, model_kind = model_kind, provisional = True)
+
+
 def _gguf_family_buildable(name_hints: tuple[Optional[str], ...]) -> bool:
     try:
-        from core.inference.diffusion_engine_router import family_buildable_here
         from core.inference.diffusion_families import detect_family_for_pick
         for hint in name_hints:
             if not hint:
                 continue
             family = detect_family_for_pick(hint)
             if family is not None:
-                return family_buildable_here(family, model_kind = "gguf")
+                return _family_buildable_for_listing(family, model_kind = "gguf")
     except Exception:
         return True
     return True
+
+
+def _foreign_arch_image_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
+    """Task of an unrunnable-arch GGUF named for a native-GGUF image family (sd.cpp writes MiniMax-H3-Image as ``hyvid``)."""
+    try:
+        from core.inference.diffusion_families import detect_family_for_pick
+        for hint in name_hints:
+            if not hint:
+                continue
+            family = detect_family_for_pick(hint)
+            if family is not None and getattr(family, "native_transformer_files_only", False):
+                buildable = _family_buildable_for_listing(family, model_kind = "gguf")
+                return "text-to-image" if buildable else _UNSUPPORTED_DIFFUSION_TASK
+    except Exception:
+        return None
+    return None
+
+
+def _diffusion_gguf_family_hints(
+    arch: Optional[str], name_hints: tuple[Optional[str], ...]
+) -> tuple[Optional[str], ...]:
+    """``name_hints`` led by the architecture when it alone names the family."""
+    normalized = (arch or "").strip().lower()
+    if normalized in _FAMILY_NAMING_DIFFUSION_GGUF_ARCHS:
+        return (normalized, *name_hints)
+    return tuple(name_hints)
 
 
 def _video_family_buildable(family) -> bool:
@@ -123,6 +158,12 @@ def _video_family_buildable(family) -> bool:
         return True
 
 
+def _pipeline_only_video_family(family) -> bool:
+    """A family (Cosmos3) whose name alone lists nothing: only its pipeline loads, so the artifact must be one."""
+    from core.inference.video_families import PIPELINE_ONLY_VIDEO_FAMILIES
+    return getattr(family, "name", None) in PIPELINE_ONLY_VIDEO_FAMILIES
+
+
 def _hint_leaf(hint: str) -> str:
     """The last path segment of *hint*, leaving a bare name or repo id untouched."""
     return str(hint).strip().rstrip("/\\").rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
@@ -131,18 +172,14 @@ def _hint_leaf(hint: str) -> str:
 def _name_hint_media_task(
     name_hints: tuple[Optional[str], ...], unmatched: Optional[str]
 ) -> Optional[str]:
-    """Media task from name and path hints alone, for a GGUF whose header settles nothing.
-
-    Both callers are files whose architecture cannot answer the question: a denoiser that
-    declares a placeholder arch, and a cloud file we must not open. They differ only in what
-    an unrecognised name means, hence *unmatched*.
-    """
+    """Last, so a real asset wins: unserved engine endpoints must 404, not render the app shell, which a status-first client reads as supported."""
     from core.inference.video_families import detect_video_family
     from core.inference.video_moe_pair import moe_pick_pairs
 
     for hint in name_hints:
         family = detect_video_family(hint) if hint else None
-        if family is not None:
+        # A GGUF is never a Cosmos3 generator (pipeline only): Cosmos3-Nano-Q4_K_M.gguf is its reasoner.
+        if family is not None and not _pipeline_only_video_family(family):
             if moe_pick_pairs(family, *name_hints) and _video_family_buildable(family):
                 return _VIDEO_GEN_TASK
             return _UNSUPPORTED_DIFFUSION_TASK
@@ -156,25 +193,12 @@ def _name_hint_media_task(
 
 
 def _unhydrated_gguf_task(name_hints: tuple[Optional[str], ...]) -> Optional[str]:
-    """Task for a GGUF still held as a cloud placeholder, read from its name alone.
-
-    The pickers filter On Device rows on an exact task, so an unclassified denoiser drops out
-    of Images and Video -- the pages whose pick is what would hydrate it -- and lists in Chat
-    instead, where a background auto-load recalls it into llama.cpp. The name is the only
-    evidence available, and it is the same evidence _arch_to_task already routes a
-    placeholder-arch denoiser on.
-
-    Speech stays out on purpose. A row tagged automatic-speech-recognition is dropped from
-    every filesystem list, and a text-to-speech GGUF row whose codec is unknown fails Audio's
-    routing check closed, so guessing either from a name hides the model outright. Unknown
-    keeps it in Chat, which is where a GGUF with nothing but a name belongs.
-    """
+    """Name-only task for a cloud placeholder; speech is never guessed, since a wrong tag hides the row."""
     if any(_is_h3_bundle_gguf_hint(hint) for hint in name_hints):
         return _VIDEO_GEN_TASK
     from core.inference.video_families import detect_video_family
 
-    # Leaves only: family detection matches a keyword in ANY path segment, so a chat GGUF under
-    # .../FLUX.1-dev-GGUF/extra/ read as text-to-image.
+    # Leaves only: family keywords in parent segments misclassified chat GGUFs.
     leaves = tuple(_hint_leaf(hint) for hint in name_hints if hint)
     # H3 denoisers matched by prefix above; any other H3 name (qwen3vl_32b_minimax_h3-*) is the conditioner.
     if any(getattr(detect_video_family(leaf), "name", None) == "minimax-h3" for leaf in leaves):
@@ -185,8 +209,7 @@ def _unhydrated_gguf_task(name_hints: tuple[Optional[str], ...]) -> Optional[str
 def _audio_cpp_classification(
     path: Optional[str | Path], name_hints: tuple[Optional[str], ...]
 ) -> tuple[str, Optional[str]]:
-    """``(task, audio_type)`` of an audio.cpp GGUF: its family from the header when a path is given,
-    else from the names, mapped to the page that runs it."""
+    """(task, audio_type) of an audio.cpp GGUF: family from header if a path, else from names."""
     try:
         from core.inference import audio_cpp_models as acm
     except Exception:
@@ -252,18 +275,42 @@ def _gguf_file_task(path: str | Path, name_hints: tuple[Optional[str], ...]) -> 
     arch = _gguf_architecture(str(path))
     if is_audio_cpp_gguf_architecture(arch):
         return _audio_cpp_classification(path, name_hints)[0]
+    if arch is None or arch.lower() == "sdxl":
+        whole = _whole_pipeline_gguf_task(path)
+        if whole is not None:
+            return whole
     return _arch_to_task(arch, name_hints = name_hints)
+
+
+def _whole_pipeline_gguf_task(path: str | Path) -> Optional[str]:
+    """Images task: sd.cpp convert writes no architecture, so the name fallback says chat."""
+    try:
+        from core.inference.diffusion_content import whole_pipeline_gguf_family
+
+        family = whole_pipeline_gguf_family(str(path))
+        if family is None:
+            return None
+        from core.inference.diffusion_families import detect_family
+
+        buildable = _family_buildable_for_listing(
+            detect_family("", override = family), model_kind = "gguf"
+        )
+    except Exception:
+        return None
+    return "text-to-image" if buildable else _UNSUPPORTED_DIFFUSION_TASK
 
 
 def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = ()) -> Optional[str]:
     if any(_is_h3_bundle_gguf_hint(hint) for hint in name_hints):
         return _VIDEO_GEN_TASK
     if arch is None:
-        # Qwen-Image-2.1 GGUFs have kv_count 0, so the name is the only evidence, as for a cloud placeholder.
+        # unsloth/Qwen-Image-2.1-GGUF has kv_count 0 (others declare "qwen_image21"): the name is the only evidence.
         return _unhydrated_gguf_task(name_hints)
     normalized = arch.lower()
     if is_audio_cpp_gguf_architecture(normalized):
         return _audio_cpp_classification(None, name_hints)[0]
+    if is_foreign_asr_gguf_architecture(normalized):
+        return _UNSUPPORTED_ASR_TASK
     if normalized == "qwen3" and any(
         _QWEN3_ASR_HINT.search(str(hint)) for hint in name_hints if hint
     ):
@@ -278,7 +325,9 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
         return _SPEECH_TASK
     if normalized in _DIFFUSION_GGUF_ARCHS:
         return (
-            "text-to-image" if _gguf_family_buildable(name_hints) else _UNSUPPORTED_DIFFUSION_TASK
+            "text-to-image"
+            if _gguf_family_buildable(_diffusion_gguf_family_hints(normalized, name_hints))
+            else _UNSUPPORTED_DIFFUSION_TASK
         )
     if normalized in _VIDEO_GGUF_ARCHS:
         from core.inference.video_families import detect_video_family
@@ -299,21 +348,19 @@ def _arch_to_task(arch: Optional[str], name_hints: tuple[Optional[str], ...] = (
             return _VIDEO_GEN_TASK
         return _UNSUPPORTED_DIFFUSION_TASK
     if normalized in _AMBIGUOUS_DIFFUSION_GGUF_ARCHS:
-        from core.inference.diffusion_engine_router import family_buildable_here
         from core.inference.diffusion_families import detect_family_for_pick, family_gguf_loadable
-
         for hint in name_hints:
             if not hint:
                 continue
             family = detect_family_for_pick(hint)
             if family is not None:
-                loadable = family_gguf_loadable(family) and family_buildable_here(
+                loadable = family_gguf_loadable(family) and _family_buildable_for_listing(
                     family, model_kind = "gguf"
                 )
                 return "text-to-image" if loadable else _UNSUPPORTED_DIFFUSION_TASK
         return _UNSUPPORTED_DIFFUSION_TASK
     if normalized in _UNSUPPORTED_DIFFUSION_GGUF_ARCHS:
-        return _UNSUPPORTED_DIFFUSION_TASK
+        return _foreign_arch_image_task(name_hints) or _UNSUPPORTED_DIFFUSION_TASK
     return "text-generation"
 
 
@@ -362,8 +409,7 @@ def _gguf_folder_task(
     fallback: Optional[str] = None
     try:
         scored: list[tuple[tuple[str, str], Path]] = []
-        # Recorded as the tail is dropped, never inferred from scored afterwards: trimming cuts back to the
-        # cap, so an overflowing folder would be indistinguishable from one that fit.
+        # Recorded as the tail is dropped; trimming hides overflow afterwards.
         overflowed = False
         for path in _iter_gguf_paths(root, deadline):
             name = path.name
@@ -396,8 +442,7 @@ def _gguf_folder_task(
             if file_contents_available_locally(path):
                 task = _gguf_file_task(path, hints)
             else:
-                # Its header stays unread, so a name that says nothing leaves the candidate unclassified rather than
-                # voting text-generation for the whole folder.
+                # Unread header: a name that says nothing stays unclassified instead of voting text-generation.
                 task = _unhydrated_gguf_task(hints)
         except Exception:
             # Unread, so unranked: this file might have been the runnable sibling.
@@ -409,12 +454,11 @@ def _gguf_folder_task(
             continue
         if task in _LOADABLE_MEDIA_GGUF_TASKS:
             return task
-        # Speech is last resort: nothing here runs a llama-csm GGUF, so answering speech while a sibling is
-        # loadable hides that sibling.
+        # Speech is last resort: answering speech hides a loadable sibling.
         if task == _SPEECH_TASK:
             if speech is None:
                 speech = task
-        elif task == _UNSUPPORTED_DIFFUSION_TASK:
+        elif task in (_UNSUPPORTED_DIFFUSION_TASK, _UNSUPPORTED_ASR_TASK):
             unsupported = unsupported or task
         elif task is not None and fallback is None:
             fallback = task
@@ -482,7 +526,8 @@ def _hf_cache_snapshot_repo_id(path: Optional[str]) -> Optional[str]:
     return None
 
 
-def _local_family_needles(model) -> tuple[str, ...]:
+def _local_name_needles(model) -> list[Optional[str]]:
+    """The names a local row goes by: model id, display name, folder name, and an HF-cache snapshot's repo id."""
     needles = [model.model_id, model.display_name, Path(model.id).name]
     try:
         needles.append(
@@ -490,11 +535,21 @@ def _local_family_needles(model) -> tuple[str, ...]:
         )
     except Exception:
         pass
+    return needles
+
+
+def _local_family_needles(model) -> tuple[str, ...]:
+    needles = _local_name_needles(model)
     try:
-        from core.inference.diffusion import resolve_local_single_file
+        from core.inference.diffusion_local_files import resolve_local_single_file
         single = resolve_local_single_file(model.path)
         if single:
             needles.append(single)
+    except Exception:
+        pass
+    try:
+        from core.inference.video_families import local_cosmos3_pipeline_family
+        needles.append(local_cosmos3_pipeline_family(model.path))
     except Exception:
         pass
     try:
@@ -528,16 +583,29 @@ def _local_model_task(model) -> Optional[str]:
     if not _local_is_diffusers(model):
         return None
     try:
-        from core.inference.video import _is_trusted_video_repo
-        from core.inference.video_families import detect_video_family
-        for needle in _local_family_needles(model):
-            family = detect_video_family(needle)
-            if family is not None and _is_trusted_video_repo(path):
+        from core.inference.video_families import (
+            detect_video_family,
+            unsupported_video_checkpoint_reason,
+        )
+
+        # Names are judged before the family, as the loader does.
+        if not unsupported_video_checkpoint_reason(*_local_name_needles(model), path):
+            for needle in _local_family_needles(model):
+                family = detect_video_family(needle)
+                if family is None:
+                    continue
+                from core.inference.video import _is_trusted_video_repo
+
+                if not _is_trusted_video_repo(path):
+                    continue
+                if _pipeline_only_video_family(family) and not _is_diffusers_pipeline_dir(
+                    Path(path)
+                ):
+                    continue
                 return _VIDEO_GEN_TASK if _video_family_buildable(family) else None
     except Exception:
         pass
     try:
-        from core.inference.diffusion_engine_router import family_buildable_here
         from core.inference.diffusion_families import (
             detect_family,
             detect_family_by_pipeline_index,
@@ -554,7 +622,7 @@ def _local_model_task(model) -> Optional[str]:
             if family is not None:
                 return (
                     "text-to-image"
-                    if family_buildable_here(family, model_kind = "pipeline")
+                    if _family_buildable_for_listing(family, model_kind = "pipeline")
                     else None
                 )
         return None
@@ -576,6 +644,12 @@ def _local_model_audio_type(model) -> Optional[str]:
         pass
     try:
         from utils.audio_tokens import detect_local_tts_audio_type
+
+        root = Path(path)
+        if any((root / name).is_dir() for name in ("audio_tokenizer", "audio_detokenizer")):
+            config = _read_local_json_object(root / "config.json")
+            if has_lfm3_codec(root, config.get("model_type")):
+                return "audio_vlm"
         return detect_local_tts_audio_type(path)
     except Exception:
         return None
@@ -598,8 +672,8 @@ def _local_model_classification_for_task(
 
 
 def local_audio_workflows(model, audio_type: Optional[str]) -> Optional[list[str]]:
-    """The audio.cpp family's own workflows for a local speech row (a clone-only one is not
-    Speak); None keeps the task-derived default."""
+    if audio_type == "audio_vlm":
+        return ["speak"]
     if audio_type != "audiocpp_tts":
         return None
     model = _local_probe_model(model)
@@ -619,16 +693,22 @@ def _local_is_diffusers(model) -> bool:
             return True
     except Exception:
         pass
+    needles: Optional[tuple[str, ...]] = None
     try:
         from core.inference.diffusion_families import detect_family
-        if any(detect_family(needle) is not None for needle in _local_family_needles(model)):
+        needles = _local_family_needles(model)
+        if any(detect_family(needle) is not None for needle in needles):
             return True
     except Exception:
         pass
     try:
         from core.inference.video_families import detect_video_family
+
+        if needles is None:
+            needles = _local_family_needles(model)
+        families = (detect_video_family(needle) for needle in needles)
         return any(
-            detect_video_family(needle) is not None for needle in _local_family_needles(model)
+            family is not None and not _pipeline_only_video_family(family) for family in families
         )
     except Exception:
         return False
@@ -651,12 +731,11 @@ def _repo_is_diffusers(repo_info, selected: Optional[Path] = None) -> bool:
             return True
     except Exception:
         pass
-    # _cached_repo_task returns None for an unbuildable video repo, so a single-file video checkpoint
-    # with no pipeline index carried no task and no diffusers flag, and an inconclusive config leaves
-    # can_chat set: the video weights reach the text loader.
+    # Unbuildable video repos get no task, so guard against reaching the text loader.
     try:
         from core.inference.video_families import detect_video_family
-        return detect_video_family(repo_id) is not None
+        family = detect_video_family(repo_id)
+        return family is not None and not _pipeline_only_video_family(family)
     except Exception:
         return False
 
@@ -688,14 +767,20 @@ def _untrusted_repo_single_files_loadable(repo_info, selected: Optional[Path] = 
 def _cached_repo_task(repo_info, selected: Optional[Path] = None) -> Optional[str]:
     repo_id = getattr(repo_info, "repo_id", "") or ""
     try:
-        from core.inference.video import _is_trusted_video_repo
         from core.inference.video_families import detect_video_family
-
         family = detect_video_family(repo_id)
         if family is not None:
-            trusted = _is_trusted_video_repo(repo_id) or _untrusted_repo_single_files_loadable(
-                repo_info, selected
-            )
+            from core.inference.video import _is_trusted_video_repo
+
+            if _pipeline_only_video_family(family):
+                # Generator-first: nvidia/Cosmos3-Edge also has a reasoner root config.json but lists as video.
+                trusted = _is_trusted_video_repo(repo_id) and _repo_has_pipeline_index(
+                    repo_info, selected
+                )
+            else:
+                trusted = _is_trusted_video_repo(repo_id) or _untrusted_repo_single_files_loadable(
+                    repo_info, selected
+                )
             if not trusted or not _video_family_buildable(family):
                 return None
             return _VIDEO_GEN_TASK

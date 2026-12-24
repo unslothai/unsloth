@@ -95,20 +95,26 @@ export function ChatAudioUpload({ audioUpload }: ChatAudioUploadProps) {
       >
         <DialogHeader>
           <DialogTitle>
-            {t("settings.voice.dictation.audioUploadTitle")}
+            {audioUpload.recordingName === null
+              ? t("settings.voice.dictation.audioUploadTitle")
+              : t("settings.voice.dictation.recordingTranscribe")}
           </DialogTitle>
           <DialogDescription>
-            {t("settings.voice.dictation.audioUploadDescription")}
+            {audioUpload.recordingName === null
+              ? t("settings.voice.dictation.audioUploadDescription")
+              : t("settings.voice.dictation.recordingDescription", {
+                  file: audioUpload.recordingName,
+                })}
           </DialogDescription>
         </DialogHeader>
 
-        {platform === "ios" ? (
-          <p className="rounded-2xl bg-muted px-3 py-2 text-sm text-muted-foreground">
+        {platform === "ios" && audioUpload.recordingName === null ? (
+          <p className="rounded-lg bg-muted px-3 py-2 text-sm text-muted-foreground">
             {t("settings.voice.dictation.audioUploadIphoneHint")}
           </p>
         ) : null}
 
-        <dl className="grid min-w-0 gap-3 rounded-2xl bg-muted/60 p-3 text-sm">
+        <dl className="grid min-w-0 gap-3 rounded-lg bg-muted/60 p-3 text-sm">
           <div>
             <dt className="text-muted-foreground">
               {t("settings.voice.dictation.sttModelLabel")}
@@ -134,13 +140,15 @@ export function ChatAudioUpload({ audioUpload }: ChatAudioUploadProps) {
           </div>
         </dl>
 
-        <p className="text-sm text-muted-foreground">
-          {t("settings.voice.dictation.audioUploadServerModelNote")}
-        </p>
+        {audioUpload.recordingName === null ? (
+          <p className="text-sm text-muted-foreground">
+            {t("settings.voice.dictation.audioUploadServerModelNote")}
+          </p>
+        ) : null}
 
         {audioUpload.failureMessage ? (
           <div
-            className="rounded-2xl border border-destructive/30 bg-destructive/5 p-3 text-sm"
+            className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"
             role="alert"
           >
             <p className="font-medium text-destructive">
@@ -196,7 +204,17 @@ export function ChatAudioUpload({ audioUpload }: ChatAudioUploadProps) {
               {t("settings.voice.dictation.sttRetry")}
             </Button>
           ) : null}
-          {audioUpload.failureMessage ? (
+          {audioUpload.recordingName !== null ? (
+            <Button
+              type="button"
+              disabled={pickerDisabled}
+              onClick={() => void audioUpload.startRecording()}
+            >
+              {audioUpload.readiness.state === "missing"
+                ? t("settings.voice.dictation.sttDownload")
+                : t("settings.voice.dictation.recordingTranscribe")}
+            </Button>
+          ) : audioUpload.failureMessage ? (
             <Button
               type="button"
               disabled={pickerDisabled}

@@ -13,7 +13,7 @@ USER_MESSAGE_ID = "runs-user-message"
 RUN_ID = "runs-research-run"
 PLAN = {"title": MARKER, "steps": [{"title": MARKER, "query": MARKER}]}
 UPDATE_PLAN_BODY = {"plan": PLAN, "expectedRevision": 0}
-# Filled by the seeder from the product's own canonical hash, so approve matches the stored plan.
+# Filled by the seeder from the product's canonical hash.
 APPROVE_BODY = {"planRevision": 1, "planHash": ""}
 
 PREVIEW_RUN = "runs-preview-run"
@@ -197,4 +197,34 @@ FACTORIES = {
     ),
 }
 
-SKIPPED: dict = {}
+_EDITOR_PREVIEW_OWNER = (
+    "editor preview sessions live in app memory keyed by owner, need a loopback caller, and "
+    "test_editor_preview.py proves another account gets 404"
+)
+_EDITOR_PREVIEW_ADAPTER = (
+    "the editor adapter authenticates with its pairing token, not a Studio account; "
+    "test_editor_preview.py covers the token and instance checks"
+)
+SKIPPED: dict = {
+    **{
+        f"routes.editor_preview:{route}": _EDITOR_PREVIEW_OWNER
+        for route in (
+            "DELETE:/sessions/{session_id}",
+            "GET:/sessions/{session_id}/frames",
+            "POST:/sessions/{session_id}/input",
+            "GET:/host/sessions/{session_id}/frame",
+            "POST:/host/sessions/{session_id}/input",
+            "POST:/host/sessions/{session_id}/ticket",
+            "WEBSOCKET:/host/sessions/{session_id}/socket",
+        )
+    },
+    **{
+        f"routes.editor_preview:{route}": _EDITOR_PREVIEW_ADAPTER
+        for route in (
+            "GET:/adapter/{editor}/{session_id}/input",
+            "POST:/adapter/{editor}/{session_id}/frame",
+            "POST:/adapter/blender/{session_id}/exchange",
+            "POST:/adapter/roblox/{session_id}/exchange",
+        )
+    },
+}

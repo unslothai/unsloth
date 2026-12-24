@@ -15,6 +15,7 @@ import {
   readSrc,
   registerBundlerResolver,
 } from "./helpers/kit.ts";
+import { enText } from "./helpers/en-text.ts";
 import {
   type StubElement,
   loadWithStubs,
@@ -113,6 +114,7 @@ function load<T>(file: string, stubs: Record<string, unknown> = {}) {
     "./extra-args": sharedArgs,
     "./fields": fields,
     "./links": links,
+    "@/i18n": { useT: () => enText, translate: enText },
     ...stubs,
   };
   const module = loadWithStubs<T>(
@@ -138,7 +140,7 @@ const { SharedRunConfigReview } = loadConfigUi().module;
 const review = (
   config: Partial<PerModelConfig> | null,
   props: Partial<Parameters<typeof SharedRunConfigReview>[0]> = {},
-  selection: { model?: string; ggufVariant?: string } = {},
+  selection: { model?: string; ggufVariant?: string; format?: "mlx" } = {},
 ) => {
   const draftConfig = { ...D, ...config };
   return SharedRunConfigReview({
@@ -179,9 +181,9 @@ test("links keep null, false, zero and empty values and drop native-only setting
     const merged = mergeSharedRunConfig(defaults, parsed.value.config);
     assert.deepEqual(merged, { ...defaults, ...patch });
   }
-  const native = { maxSeqLength: 8192, mlxKvQuant: "4" as const };
+  const native = { maxSeqLength: 8192, mlxInt8Prefill: true };
   const link = createRunConfigLink({ config: { nParallel: 2, ...native } });
-  assert.ok(!/maxSeqLength|mlxKv/.test(link));
+  assert.ok(!/maxSeqLength|mlxInt8/.test(link));
   const omitted = { nParallel: undefined, ...native };
   assert.deepEqual(mergeSharedRunConfig(defaults, omitted), defaults);
   const patch = { llamaExtraArgs: ["--metrics"] };
@@ -283,6 +285,8 @@ const none = { ggufVariant: undefined };
 const u = undefined;
 const c = { config: {} };
 const q8 = { ggufVariant: "Q8", config: {} };
+const ollamaGguf = "ollama-manifest:%2Fh%2Fllama3";
+const ollamaMlx = "/h/.studio_links/0c918e29a9/mlx/gemma4-e4b-mlx";
 
 test("run config targets resolve model identity, format and local capability", () => {
   // [link value, recipient selection, chosen model, expected id and meta]
@@ -306,6 +310,9 @@ test("run config targets resolve model identity, format and local capability", (
     [q8, { loadedIsGguf: false }, u, { isGguf: false, ...none }],
     [c, at(""), "a/n", { id: "a/n", isGguf: true, ...none }],
     [c, at("a/n"), u, { id: "a/n", isGguf: true, ...none }],
+    [c, at(""), ollamaGguf, { id: ollamaGguf, isGguf: true, ...none }],
+    [c, at(""), ollamaMlx, { id: ollamaMlx, isGguf: false, ...none }],
+    [c, at(ollamaMlx), u, { id: ollamaMlx, isGguf: false, ...none }],
   ] as const;
   for (const [value, overrides, chosen, expected] of rows) {
     const state = { ...selection, ...overrides };
@@ -355,14 +362,24 @@ test("local sharing keeps the recipient's quant unless the sender includes it", 
   const shareable = shareDialog(D)();
   assert.equal(shareable.choice("variant")?.props.checked, true);
   assert.equal(shareable.value.ggufVariant, "Q4_K_M");
+  const legacy = { ...D, maxSeqLength: 8192, mlxKvQuant: "8" as const };
+  const { link } = shareDialog(legacy, { ...hubTarget, isGguf: false })();
+  assert.match(link, /format=mlx&customContextLength=8192&.*mlxKvQuant=8/);
 });
 
 test("share dialog defaults to Web only on loopback addresses", () => {
   const previous = window.location;
   try {
-    for (const address of ["http://localhost:8888", "http://192.168.1.20:8888"]) {
+    for (const address of [
+      "http://localhost:8888",
+      "http://192.168.1.20:8888",
+    ]) {
       Object.assign(window, { location: new URL(`${address}/chat`) });
-      assert.equal(new URL(shareDialog(D)().link).protocol, "unsloth:", address);
+      assert.equal(
+        new URL(shareDialog(D)().link).protocol,
+        "unsloth:",
+        address,
+      );
     }
     for (const [address, destination] of [
       ["http://localhost:8888", "browser"],
@@ -634,6 +651,8 @@ test("review identifies a linked repository or quant and explains possible downl
       }
     }
   }
+  const folder = text(review({}, {}, { ggufVariant: "4-bit", format: "mlx" }));
+  assert.ok(folder.includes("Precision folder selected by link") && folder.includes("If this folder isn’t on this device"));
 });
 
 const yes = () => true;
@@ -649,6 +668,7 @@ function linkEditor(runtime: object, inbox: Inbox) {
       "@/features/auth": { hasAuthToken: yes, mustChangePassword: no },
       "@/features/chat": { isExternalModelId: no, useChatRuntimeStore },
       "@/features/hub": { useHfTokenStore: no, useInventoryVersion: no },
+      "@/config/env": { usePlatformStore: no },
       "@tanstack/react-router": { useNavigate: no, useRouterState },
       "./inbox": { runConfigInbox: inbox },
       "./target": targets,
@@ -756,13 +776,23 @@ test("Load and Save refuse while a shared GGUF variant is unresolved", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   ).replace(/\s+/g, " ");
-  for (const handler of ["handleRun", "handleSave"]) {
-    const body = page.slice(page.indexOf(`const ${handler} = () => {`));
-    assert.match(
-      body.slice(0, 80),
-      /^const \w+ = \(\) => \{ if \(sharedVariantUnresolved\) \{ return; \}/,
-    );
-    const button = page.slice(0, page.indexOf(`onClick={${handler}}`));
+  const save = page.slice(page.indexOf("const handleSave = ("));
+  assert.match(
+    save.slice(0, 200),
+    /=> \{ if \(sharedVariantUnresolved\) \{ return false; \}/,
+  );
+  for (const [handler, onClick] of [
+    ["handleRun", "handleRun"],
+    ["handleSave", "onSaveClick"],
+  ]) {
+    if (handler === "handleRun") {
+      const body = page.slice(page.indexOf("const handleRun = () => {"));
+      assert.match(
+        body.slice(0, 80),
+        /^const \w+ = \(\) => \{ if \(sharedVariantUnresolved\) \{ return; \}/,
+      );
+    }
+    const button = page.slice(0, page.indexOf(`onClick={${onClick}}`));
     assert.match(
       button.slice(button.lastIndexOf("disabled={")),
       /^disabled=\{ sharedVariantUnresolved \|\|/,

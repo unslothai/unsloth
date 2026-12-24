@@ -1,20 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Launches the pinned vLLM server with its API key guarding every route.
-
-Executed by the isolated engine Python. vLLM's middleware only guards /v1, /v2, /inference (and /cohere in 0.30),
-so /invocations (SageMaker) and /tokenize answer without the key; Studio sends the key on every
-request, /health included, so guarding "/" costs it nothing. The key arrives as VLLM_API_KEY,
-never on the command line.
-"""
+"""Runs pinned vLLM server with API key guarding all routes: vLLM middleware covers only /v1, /v2,
+/inference (/cohere in 0.30), not /invocations or /tokenize; key via VLLM_API_KEY, not argv."""
 
 import importlib
 import runpy
 import sys
 
-# Where each locked vLLM keeps the prefix its middleware reads at request time: 0.26 in
-# serve/utils/server_utils, 0.30 in serve/middleware/authenticate.
+# vLLM 0.26 keeps the prefix in serve/utils/server_utils, 0.30 in serve/middleware/authenticate.
 for _name in (
     "vllm.entrypoints.serve.middleware.authenticate",
     "vllm.entrypoints.serve.utils.server_utils",
@@ -32,4 +26,5 @@ else:
 
 if __name__ == "__main__":
     module = sys.argv.pop(1)
-    runpy.run_module(module, run_name = "__main__", alter_sys = True)
+    # No alter_sys: spawned API servers (data parallel) must re-run this file as __mp_main__.
+    runpy.run_module(module, run_name = "__main__")

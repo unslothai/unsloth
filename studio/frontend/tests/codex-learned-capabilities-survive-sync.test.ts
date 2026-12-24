@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { createServer, type ViteDevServer } from "vite";
+import type { ViteDevServer } from "vite";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 type Capability = { vision?: boolean; studio_tools?: boolean };
 type Merge = (
@@ -20,7 +21,7 @@ const REGISTRY: Record<string, Capability> = {
 };
 
 before(async () => {
-  vite = await createServer({ appType: "custom", server: { middlewareMode: true } });
+  vite = await createSsrServer();
   const loaded = await vite.ssrLoadModule("/src/features/chat/sync-external-providers.ts");
   mergeLearnedModelCapabilities = loaded.mergeLearnedModelCapabilities as Merge;
 });
@@ -30,8 +31,6 @@ after(async () => {
 });
 
 test("a plan-listed slug's capability survives a registry rewrite", () => {
-  // The startup credential bootstrap syncs before anything fetches /codex/models, so
-  // dropping the learned entry here lets the composer offer attachments again.
   const merged = mergeLearnedModelCapabilities(
     { "gpt-5.7-nova": { vision: false }, "gpt-5.4": { vision: true, studio_tools: true } },
     REGISTRY,

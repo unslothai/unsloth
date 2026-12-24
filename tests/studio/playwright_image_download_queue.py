@@ -1,22 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep a download-only plan when another selection arrives mid-checkpoint.
-
-Uses the rendered UI with deterministic API responses; no model bytes or GPU.
-PW_LOAD_SECOND=1 also checks loading the same model after its queued download.
-PW_HOLD_FIRST_PLAN=1 delays the first plan until the second selection has staged.
-PW_RESOLVE_FIRST=1 delays the first selection's GGUF filename lookup.
-PW_DIFFERENT_QUANT=1 selects another quant with PW_LOAD_SECOND=1.
-"""
+"""Download-only plan kept when a second selection arrives mid-checkpoint; PW_* flags pick variants."""
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
+
+from _playwright_robust import follow_os_reduced_motion
 
 from playwright_image_model_footprint import (
     BASE_URL,
@@ -33,8 +29,7 @@ HOLD_FIRST_PLAN = os.environ.get("PW_HOLD_FIRST_PLAN", "0") == "1"
 RESOLVE_FIRST = os.environ.get("PW_RESOLVE_FIRST", "0") == "1"
 DIFFERENT_QUANT = os.environ.get("PW_DIFFERENT_QUANT", "0") == "1"
 SECOND_FILENAME = FILENAME.replace("Q4_K_M", "Q8_0")
-# The picker's Z-Image-Turbo BF16 row resolves to the unsloth mirror since #11657, so that is the
-# repo whose plan and download this sees (model-catalog.check.ts pins the canonical id).
+# The Z-Image-Turbo BF16 row resolves to the unsloth mirror (model-catalog.check.ts).
 SECOND = REPO_ID if LOAD_SECOND else "unsloth/Z-Image-Turbo"
 COMPANION = "black-forest-labs/FLUX.2-klein-4B"
 ART = Path(os.environ.get("PW_ART_DIR", "logs/playwright_image_download_queue"))
@@ -79,6 +74,7 @@ def main() -> None:
         context = browser.new_context(
             viewport = {"width": 1440, "height": 1000}, reduced_motion = "reduce"
         )
+        follow_os_reduced_motion(context)
         context.add_init_script(
             "localStorage.setItem('unsloth_auth_token','rendered-ui-test');localStorage.setItem('unsloth_download_transport','http')"
         )
@@ -223,6 +219,14 @@ def main() -> None:
                 has_text = "Z-Image-Turbo"
             ).filter(has_text = "BF16").first.click()
         wait_for(lambda: len(state["plans"]) > plan_count and SECOND in state["plans"])
+        if LOAD_SECOND:
+            # A load pick with companions asks first (#23554); Download only was its own consent.
+            dialog = page.get_by_role("dialog")
+            expect(dialog).to_contain_text("Download model files?")
+            expect(dialog).to_contain_text("Decoder & configuration")
+            assert not state["calls"], state
+            dialog.get_by_role("button", name = re.compile(r"^Download")).click()
+            expect(dialog).to_have_count(0)
         page.wait_for_timeout(300)
         assert state["starts"] == [SECOND if HOLD_FIRST_PLAN or RESOLVE_FIRST else REPO_ID], state
         for route, result in held_listings:

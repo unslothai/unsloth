@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Library API: one view over uploads, chat attachments, generated images and audio, fine-tuned
-models and sandbox files, plus folders, favorites and renames. See ``core.library`` for the sources."""
+"""Library API over uploads, attachments, media, models and sandbox files; sources in core.library."""
 
 import hashlib
 import hmac
@@ -40,9 +39,8 @@ router = APIRouter()
 
 _MAX_UPLOAD_BYTES = LIBRARY_UPLOAD_MAX_BYTES
 _CHUNK_BYTES = 1024 * 1024
-# Raster images, audio and video render inline; anything else (svg and html included) downloads as
-# opaque bytes, as the sandbox route does, so a crafted upload cannot run script on the app origin.
-# Exact types, never a prefix: a stored "audio/x, text/html" is not audio.
+# Only raster/audio/video inline; svg/html download as bytes so they can't run script.
+# Exact types, never prefix match.
 _INLINE_IMAGE_TYPES = frozenset(
     {"image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"}
 )
@@ -68,8 +66,7 @@ def _model_ref(item_id: str) -> Optional[tuple[str, str]]:
 
 
 def _for_caller(item_id: str, via_api_key: bool) -> str:
-    """A fine-tune's id names its folder; an API key gets a reference in its place, as the Hub
-    inventory routes give it, which ``_from_caller`` turns back."""
+    """A fine-tune id names its folder; API-key callers get a reference that _from_caller reverses."""
     from hub.utils.host_paths import cache_reference, host_paths_visible
 
     ref = _model_ref(item_id)
@@ -205,14 +202,15 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
         if fingerprint is None and library.path_derived(body.id):
             raise HTTPException(status_code = 404, detail = "Item not found")
         try:
-            library_db.update_entry(
-                body.id,
-                name = body.name.strip() if body.name else None,
-                favorite = body.favorite,
-                folder_id = body.folderId,
-                move = "folderId" in body.model_fields_set,
-                fingerprint = fingerprint,
-            )
+            for item_id in library.overlay_ids(body.id):
+                library_db.update_entry(
+                    item_id,
+                    name = body.name.strip() if body.name else None,
+                    favorite = body.favorite,
+                    folder_id = body.folderId,
+                    move = "folderId" in body.model_fields_set,
+                    fingerprint = fingerprint if item_id == body.id else library.fingerprint(item_id),
+                )
         except KeyError:
             raise HTTPException(status_code = 404, detail = "Folder not found")
     return {"ok": True}
@@ -220,8 +218,7 @@ def patch_item(body: ItemPatch, current_subject: str = Depends(get_current_subje
 
 @router.post("/items/opened")
 def mark_item_opened(body: ItemRef, current_subject: str = Depends(get_current_subject)) -> dict:
-    # Only an item that is there, and kept for the file it is now: an open landing after a delete
-    # must not leave a row that a file made at the same path later would take for its own.
+    # Mark only items still present; a late open after delete leaves no row for a later same-path file.
     if not library.mark_opened(body.id):
         raise HTTPException(status_code = 404, detail = "Item not found")
     return {"ok": True}
@@ -270,6 +267,7 @@ async def add_item_to_project(
 ) -> dict:
     """Copy an item's file into a chat project's folder. The Library keeps its item."""
     from core.inference.gallery_projects import ProjectNotFound, copy_into_project
+    from storage.studio_db import ProjectWorkspaceUnavailableError
 
     def _copy() -> dict:
         with library.project_item(body.id) as item:
@@ -285,6 +283,8 @@ async def add_item_to_project(
         raise HTTPException(status_code = 404, detail = "Item not found")
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
+    except ProjectWorkspaceUnavailableError as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from exc
     except OSError as exc:
         logger.warning("library.add_to_project_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not copy the file into the project.")
@@ -406,10 +406,7 @@ def _send(
     )
 
 
-# An audio or video preview plays from a link the element fetches itself, with range requests, so
-# a long file is never buffered whole and can seek. The bearer mints the link; the link alone then
-# serves that one item, in that one account, until it expires. A secret and domain of its own, so
-# a gallery's media link never works here, nor one of these there.
+# Media plays via a range-capable signed link scoped to one item; own secret and domain.
 _STREAM_LINK_TTL = 6 * 3600
 _STREAM_LINK_SECRET = secrets.token_bytes(32)
 _STREAM_LINK_DOMAIN = b"unsloth-library-stream\0"
@@ -457,10 +454,7 @@ _RANGE_RE = re.compile(r"\s*bytes\s*=\s*([0-9]*)-([0-9]*)\s*", re.IGNORECASE)
 
 
 def _byte_range(request: Request, size: int) -> Optional[tuple[int, int]]:
-    """The one ``bytes=`` range asked for, as (first, last) inclusive; None for the whole file.
-
-    What RFC 9110 lets a server ignore is ignored (another unit, several ranges, a malformed one,
-    an ``If-Range`` this route has no validator to match); a range past the end is unsatisfiable."""
+    """(first, last) inclusive, or None: other units, multi-range, malformed or If-Range are ignored"""
     match = _RANGE_RE.fullmatch(request.headers.get("range") or "")
     if not match or request.headers.get("if-range") or match.groups() == ("", ""):
         return None
@@ -546,8 +540,7 @@ async def get_locations(
 ) -> dict:
     from hub.utils.host_paths import redact_inventory_host_paths
 
-    # Settings > Library shows these to a signed-in user; an API key gets references, as the Hub
-    # inventory routes give it.
+    # Settings > Library shows these to a signed-in user; an API key only gets redacted references.
     locations = await run_in_threadpool(library.locations)
     return redact_inventory_host_paths({"locations": locations}, via_api_key = via_api_key)
 
@@ -563,8 +556,7 @@ async def reveal_location(
     if body.key not in entries:
         raise HTTPException(status_code = 404, detail = "Unknown location")
     path = Path(entries[body.key]["path"])
-    # A chosen folder that is gone is on a drive that is not there: making it would put the next
-    # saves beneath the mount point. Only a default is made.
+    # A missing chosen folder means an absent drive; creating it would write under the mount point.
     if not entries[body.key]["available"]:
         raise HTTPException(
             status_code = 409,
@@ -672,8 +664,7 @@ async def upload_files(
             for item_id in ids:
                 library_db.update_entry(item_id, folder_id = folderId, move = True)
     except BaseException as exc:
-        # All or nothing, so a retry never duplicates the files that did make it, and the grants
-        # this batch spent are given back, or its retry would be refused as a replay.
+        # All or nothing, so a retry never duplicates files; spent grants return, else retry is refused
         for record in records:
             await run_in_threadpool(library.delete_item, f"upload:{record['id']}")
         _release_leases(consumed)

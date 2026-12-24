@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A tab's menu, shared by its right-click in the tab strip and by a pinned page in the sidebar
-// (its 3-dot menu and its right-click), which offer the same actions.
-
 import {
   ContextMenuItem,
   ContextMenuSeparator,
@@ -18,8 +15,8 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useChatRuntimeStore } from "@/features/chat";
-import { resetToNewChat } from "@/features/library";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { resetToNewChat } from "@/features/library/start-chat";
 import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { ForkIcon } from "@/lib/fork-icon";
@@ -27,28 +24,30 @@ import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
-  Add01Icon,
   BubbleChatAddIcon,
   BubbleChatTemporaryIcon,
   Cancel01Icon,
-  Copy01Icon,
   Link01Icon,
   LinkSquare02Icon,
   PencilEdit02Icon,
   PinIcon,
   PinOffIcon,
+  PlusSignIcon,
   Refresh01Icon,
+  UndoIcon,
   VolumeHighIcon,
   VolumeMute02Icon,
 } from "@hugeicons/core-free-icons";
+import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { useNavigate } from "@tanstack/react-router";
 import { type ComponentType, Fragment, type ReactNode } from "react";
 import { hostOf } from "./address";
-import { callNative, useNativeBrowser } from "./native-support";
+import { callNative, reopenClosedTab, useNativeBrowser } from "./native-support";
 import { nativeAction, hasNativeView } from "./native-view";
 import { type PinnedPage, usePinnedPagesStore } from "./pinned-pages-store";
-import { type BrowserTab, currentEntry, useBrowserStore } from "./store";
+import { type BrowserTab, chatTabs, currentEntry, useBrowserStore } from "./store";
+import { useShallow } from "zustand/shallow";
 
 const ICON = "size-icon";
 
@@ -80,16 +79,14 @@ export const DROPDOWN_TAB_MENU: TabMenuParts = {
   SubContent: DropdownMenuSubContent,
 };
 
-/** The address a tab shows, for a web page; null for files, new tabs and internal pages. */
 export function tabAddress(tab: BrowserTab | undefined): string | null {
   const entry = tab ? currentEntry(tab) : null;
   return entry?.kind === "web" ? (tab?.displayUrl ?? entry.url) : null;
 }
 
-/** The tab showing a pinned page, if one is open. */
 export function usePinnedTab(pinnedId: string | undefined): BrowserTab | undefined {
   return useBrowserStore((state) =>
-    pinnedId ? state.tabs.find((tab) => tab.pinnedId === pinnedId) : undefined,
+    pinnedId ? chatTabs(state).find((tab) => tab.pinnedId === pinnedId) : undefined,
   );
 }
 
@@ -119,10 +116,11 @@ export function pinTab(tab: BrowserTab, title: string): void {
 export function unpinPage(pinnedId: string): void {
   usePinnedPagesStore.getState().unpin(pinnedId);
   const store = useBrowserStore.getState();
-  for (const tab of store.tabs) if (tab.pinnedId === pinnedId) store.setTabPinned(tab.id, null);
+  for (const tab of [...store.tabs, ...store.closed.map((item) => item.tab)]) {
+    if (tab.pinnedId === pinnedId) store.setTabPinned(tab.id, null);
+  }
 }
 
-/** Names the tab, and the sidebar pin it shows; empty gives both back their page's title. */
 export function renameTabTo(tab: BrowserTab | undefined, pinned: PinnedPage | undefined, title: string): void {
   if (tab) useBrowserStore.getState().renameTab(tab.id, title);
   const pinnedId = pinned?.id ?? tab?.pinnedId;
@@ -140,16 +138,15 @@ export function focusRenameField(selector: string): void {
 
 type Navigate = ReturnType<typeof useNavigate>;
 
-/** A new chat (temporary or not) with a copy of the tab, or the page, open beside it. */
 function forkToChat(navigate: Navigate, source: { tab?: BrowserTab; url: string }, temporary: boolean): void {
   resetToNewChat();
-  if (temporary) useChatRuntimeStore.getState().setIncognito(true);
+  useChatRuntimeStore.getState().setIncognito(temporary);
   void navigate({ to: "/chat", search: { new: crypto.randomUUID() } }).then(() => {
     // After the switch has closed the panel for the chat that was open.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         const store = useBrowserStore.getState();
-        if (source.tab && store.tabs.some((tab) => tab.id === source.tab?.id)) store.duplicateTab(source.tab.id);
+        if (source.tab && store.tabs.some((tab) => tab.id === source.tab?.id)) store.duplicateTab(source.tab.id, store.chat, temporary);
         else store.openUrl(source.url, { newTab: true });
       }),
     );
@@ -175,8 +172,7 @@ function Row({
   );
 }
 
-/** Menu rows. `strip` adds tab strip actions; `pinned` acts on the pinned page's open tab. Rows that
- *  don't apply are omitted, not disabled. */
+/** `strip` adds strip actions; `pinned` acts on the pinned tab. Inapplicable rows are omitted. */
 export function TabMenuItems({
   P,
   tab,
@@ -195,7 +191,8 @@ export function TabMenuItems({
 }) {
   const t = useT();
   const navigate = useNavigate();
-  const tabs = useBrowserStore((state) => state.tabs);
+  const tabs = useBrowserStore(useShallow(chatTabs));
+  const canReopen = useBrowserStore((state) => state.closed.some((item) => item.tab.chat === state.chat));
   const url = (tab && tabAddress(tab)) ?? pinned?.url ?? null;
   const pinnedId = pinned?.id ?? tab?.pinnedId ?? null;
   const index = tab ? tabs.findIndex((other) => other.id === tab.id) : -1;
@@ -217,7 +214,7 @@ export function TabMenuItems({
     ],
     [
       strip && tab ? (
-        <Row key="newTabRight" P={P} icon={Add01Icon} onSelect={() => store.newTabAfter(tab.id)}>
+        <Row key="newTabRight" P={P} icon={PlusSignIcon} onSelect={() => store.newTabAfter(tab.id)}>
           {t("browser.tabMenu.newTabRight")}
         </Row>
       ) : null,
@@ -299,6 +296,11 @@ export function TabMenuItems({
       strip && tab && index >= 0 && index < tabs.length - 1 ? (
         <Row key="closeRight" P={P} icon={Cancel01Icon} onSelect={() => store.closeTabsToRight(tab.id)}>
           {t("browser.tabMenu.closeRight")}
+        </Row>
+      ) : null,
+      strip && canReopen ? (
+        <Row key="reopenClosed" P={P} icon={UndoIcon} onSelect={reopenClosedTab}>
+          {t("settings.keyboardShortcuts.actions.reopenBrowserTab.label")}
         </Row>
       ) : null,
     ],

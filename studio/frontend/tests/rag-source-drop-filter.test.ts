@@ -2,14 +2,22 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  RAG_MEDIA_SOURCE_EXTENSIONS,
   RAG_SOURCE_UPLOAD_ACCEPT,
+  isSupportedLibrarySourceName,
   isSupportedSourceName,
+  partitionLibrarySupported,
   partitionSupported,
 } from "../src/features/rag/components/source-drop-policy.ts";
-import { RAG_UPLOAD_ACCEPT } from "../src/features/rag/types/rag.ts";
+import {
+  RAG_DOCUMENT_UPLOAD_ACCEPT,
+  RAG_UPLOAD_ACCEPT,
+} from "../src/features/rag/types/rag.ts";
 
 test("every type the picker offers is accepted from a drop", () => {
   for (const ext of RAG_UPLOAD_ACCEPT.split(",")) {
@@ -29,7 +37,6 @@ test("folders and unsupported types are rejected", () => {
   assert.equal(isSupportedSourceName("model.gguf"), false);
 });
 
-// Leading dot means the whole name is the "extension"; treat it as no type.
 test("dotfiles are rejected", () => {
   assert.equal(isSupportedSourceName(".md"), false);
   assert.equal(isSupportedSourceName(".gitignore"), false);
@@ -40,8 +47,6 @@ test("only the last extension counts", () => {
   assert.equal(isSupportedSourceName("notes.txt.exe"), false);
 });
 
-// A drop carries whatever the user grabbed, so both halves have to survive the
-// split: the indexable files to upload, the rest to name in the toast.
 test("a mixed drop keeps the indexable files and names the rest", () => {
   const { supported, unsupported } = partitionSupported(
     ["notes.pdf", "photo.png", "readme.md", "archive.zip"],
@@ -69,9 +74,48 @@ test("an empty drop yields nothing to upload and nothing to report", () => {
   assert.equal(unsupported.length, 0);
 });
 
+// The backend parses these for every scope; a project or knowledge base drop must not refuse them.
+test("office, OpenDocument, e-book and email files are accepted from a drop", () => {
+  for (const ext of RAG_DOCUMENT_UPLOAD_ACCEPT.split(",")) {
+    assert.equal(isSupportedSourceName(`deck${ext}`), true, ext);
+  }
+  assert.equal(RAG_SOURCE_UPLOAD_ACCEPT.split(",").includes(".pptx"), true);
+});
+
 test("source files the project picker offers are accepted from a drop", () => {
   for (const ext of RAG_SOURCE_UPLOAD_ACCEPT.split(",")) {
     assert.equal(isSupportedSourceName(`app${ext}`), true, ext);
   }
   assert.equal(isSupportedSourceName("index.php"), true);
+});
+
+test("media types are accepted by the library policy, separate from text files", () => {
+  for (const ext of RAG_MEDIA_SOURCE_EXTENSIONS) {
+    assert.equal(isSupportedLibrarySourceName(`clip${ext}`), true, ext);
+    assert.equal(isSupportedSourceName(`clip${ext}`), false, ext);
+  }
+  for (const ext of RAG_SOURCE_UPLOAD_ACCEPT.split(",")) {
+    assert.equal(isSupportedLibrarySourceName(`doc${ext}`), true, ext);
+  }
+  assert.equal(RAG_LIBRARY_UPLOAD_ACCEPT.split(",").includes(".mp4"), true);
+  const { supported, unsupported } = partitionLibrarySupported(
+    ["notes.pdf", "PHOTO.PNG", "archive.zip"],
+    (name) => name,
+  );
+  assert.deepEqual(supported, ["notes.pdf", "PHOTO.PNG"]);
+  assert.deepEqual(unsupported, ["archive.zip"]);
+});
+
+test("explicit knowledge base and chat RAG panels accept media drops", () => {
+  const source = (name: string) =>
+    readFileSync(
+      new URL(`../src/features/rag/components/${name}`, import.meta.url),
+      "utf8",
+    );
+  assert.match(source("use-source-drop.ts"), /allowMedia = false/);
+  assert.match(source("knowledge-base-dialog.tsx"), /allowMedia: true/);
+  assert.ok(
+    /useSourceDrop\(\{[^}]*allowMedia: true/.test(source("thread-documents-bar.tsx")),
+    "the chat RAG drop target opts into media",
+  );
 });

@@ -184,14 +184,15 @@ test("the main composer has one Dictate entry and does not gate it on draft text
   );
   const controlsStart = threadSource.indexOf("const ComposerRightControls:");
   const controls = threadSource.slice(controlsStart);
-  assert.equal((controls.match(/tooltip="Dictate"/g) ?? []).length, 1);
+  assert.equal((controls.match(/tooltip=\{micLabel\}/g) ?? []).length, 1);
+  assert.match(controls, /\? t\("settings\.voice\.dictation\.micRecordForModel"\)\s*: t\("chatComposer\.dictate"\);/);
   assert.doesNotMatch(controls, /Upload01Icon|DialogTrigger/);
 });
 
 test("a later disabled transition cancels the active upload", () => {
   assert.match(
     hookSource,
-    /useLayoutEffect\(\(\) => \{\s*if \(!disabled\) return;\s*invalidateRefs\(\);[\s\S]*?queueMicrotask\([\s\S]*?setBusy\(false\);/,
+    /useLayoutEffect\(\(\) => \{\s*if \(!disabled \|\| recordingRunRef\.current\) return;\s*invalidateRefs\(\);[\s\S]*?queueMicrotask\([\s\S]*?setBusy\(false\);/,
   );
 });
 
@@ -487,7 +488,6 @@ test("Compare queue setup preserves an upload until a queued send is accepted", 
   );
   assert.doesNotMatch(advanceQueue, /audioUpload\.cancel\(\)/);
 
-  // The dialog's Run button and bookmarked lists share runPromptList.
   assert.match(sharedComposerSource, /onRunList=\{runPromptList\}/);
   const runListStart = sharedComposerSource.indexOf("const runPromptList = useCallback(");
   assert.ok(runListStart >= 0);

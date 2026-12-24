@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Separate ComfyUI text-encoder / VAE files beside a single-file DiT (``diffusion_comfy_components.py``).
-
-Everything runs on CPU against tiny models and tiny synthetic safetensors files written in the ComfyUI
-layout: the key rules must load STRICTLY (nothing missing, nothing extra beyond the known-dead tensors),
-quantized layers must dequantize (scaled fp8) or stay int8 (ConvRot), unsupported formats must be refused
-by name, and the request / planner wiring must drop and re-price the replaced components.
-"""
+"""ComfyUI encoder and VAE files beside a single-file DiT; key rules must load strictly on CPU."""
 
 from __future__ import annotations
 
@@ -57,6 +51,24 @@ def test_parse_local_absolute_relative_and_bare(tmp_path):
     assert rel.local_path == str(Path(te).resolve())
     bare = C.parse_component_file("vae_here.safetensors", model_path = str(dit_dir))
     assert bare.local_path.endswith("vae_here.safetensors")
+
+
+def test_status_summary_names_the_supplied_basename_of_a_symlinked_cache_file(tmp_path):
+    blob = _save(tmp_path / "blobs" / "0123abcdef", {"x": torch.zeros(1)})
+    snap = tmp_path / "snapshots" / "rev" / "ae.safetensors"
+    snap.parent.mkdir(parents = True)
+    try:
+        snap.symlink_to(blob)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    ref = C.parse_component_file(str(snap), what = "vae_file")
+    assert ref.local_path == str(Path(blob).resolve())  # loads still read the real file
+    assert ref.name == "ae.safetensors"
+    assert C.ComponentOverrides(files = {"vae": ref}).summary() == {"vae": "ae.safetensors"}
+    rel = C.parse_component_file(
+        "../snapshots/rev/ae.safetensors", model_path = str(tmp_path / "blobs")
+    )
+    assert rel.name == "ae.safetensors"
 
 
 def test_parse_existing_subpath_under_model_dir_is_local(tmp_path):
@@ -388,6 +400,71 @@ def _convrot_int8(weight: "torch.Tensor", group: int):
     return codes, scale.reshape(rows)
 
 
+@pytest.mark.parametrize("fmt", ["int8_tensorwise", "float8_e4m3fn"])
+def test_comfy_encoder_cache_blob_keeps_scales(tmp_path, monkeypatch, fmt):
+    from core.inference.diffusion_comfy_quant import scan_comfy_quant
+
+    pytest.importorskip("accelerate")
+    cfg, ref = _tiny_qwen3()
+    stem = "model.layers.0.mlp.down_proj"
+    out = {"model." + k: v for k, v in ref.state_dict().items()}
+    weight = out[stem + ".weight"]
+    conf = {"format": fmt}
+    if fmt == "int8_tensorwise":
+        conf.update(convrot = True, convrot_groupsize = 16)
+        codes, scale = _convrot_int8(weight, 16)
+    else:
+        scale = weight.abs().max() / 448.0
+        codes = (weight / scale).to(torch.float8_e4m3fn)
+    out[stem + ".weight"] = codes
+    out[stem + ".weight_scale"] = scale
+    out[stem + ".comfy_quant"] = _quant_blob(conf)
+    blob = _save(tmp_path / "blobs" / ("a" * 64), out)
+    regular = _save(tmp_path / "regular.safetensors", out)
+    monkeypatch.delenv("UNSLOTH_COMFY_COMPONENT_BLOBS", raising = False)
+    assert scan_comfy_quant(blob) is None
+
+    def build(path):
+        return C.build_text_encoder(
+            path, encoder_cls = transformers.Qwen3Model, config = cfg, dtype = torch.float32
+        )
+
+    expected = build(regular)
+    got = build(blob)
+    layer = got.layers[0].mlp.down_proj
+    if fmt == "int8_tensorwise":
+        assert layer.weight.dtype == torch.int8
+        assert torch.equal(layer.weight_scale.flatten(), scale)
+    else:
+        assert torch.equal(layer.weight, codes.float() * scale)
+    assert C.resident_bytes(blob) == C.resident_bytes(regular)
+    with torch.no_grad():
+        ids = torch.tensor([[1, 2, 3]])
+        assert torch.equal(got(ids).last_hidden_state, expected(ids).last_hidden_state)
+    monkeypatch.setenv("UNSLOTH_COMFY_COMPONENT_BLOBS", "0")
+    assert not C.quant_layers(blob)
+
+
+def test_comfy_symlinked_component_checks_quant_declaration(tmp_path, monkeypatch):
+    stem = "model.layers.0.mlp.down_proj"
+    blob = _save(
+        tmp_path / "blobs" / "abc123",
+        {
+            stem + ".weight": torch.zeros(8, 8, dtype = torch.int8),
+            stem + ".comfy_quant": _quant_blob({"format": "int8_tensorwise"}),
+            "model.layers.0.self_attn.q_norm.weight": torch.ones(8),
+        },
+    )
+    link = tmp_path / "qwen.safetensors"
+    try:
+        link.symlink_to(blob)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    monkeypatch.delenv("UNSLOTH_COMFY_COMPONENT_BLOBS", raising = False)
+    with pytest.raises(C.ComponentFileError, match = "weight_scale is missing"):
+        C.validate_component_specs([str(link)], None, model_path = None)
+
+
 def test_qwen3_comfy_layout_int8_convrot_stays_int8(tmp_path):
     cfg, ref = _tiny_qwen3()
     group = 16
@@ -419,6 +496,69 @@ def test_qwen3_comfy_layout_int8_convrot_stays_int8(tmp_path):
     assert cos > 0.98
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_comfy_convrot_avoids_unscaled_fp16_overflow(tmp_path, dtype):
+    cfg, ref = _tiny_qwen3()
+    out = {"model." + k: v for k, v in ref.state_dict().items()}
+    stem = "model.layers.0.mlp.down_proj"
+    weight = torch.full_like(out[stem + ".weight"], 0.125)
+    codes, scale = _convrot_int8(weight, 16)
+    out[stem + ".weight"] = codes
+    out[stem + ".weight_scale"] = scale
+    out[stem + ".comfy_quant"] = _quant_blob(
+        {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 16}
+    )
+    path = _save(tmp_path / "qwen3_int8.safetensors", out)
+
+    enc = C.build_text_encoder(path, encoder_cls = transformers.Qwen3Model, config = cfg, dtype = dtype)
+    layer = enc.layers[0].mlp.down_proj
+    assert layer.weight.dtype == torch.int8 and layer.weight_scale.dtype == torch.float32
+    # 128 * 8 * 127 overflows half. The scaled product is exactly 128.
+    x = torch.full((1, 2, cfg.intermediate_size), 8.0, dtype = dtype)
+    with torch.inference_mode():
+        torch.testing.assert_close(layer(x), torch.nn.functional.linear(x, weight.to(dtype)))
+    assert layer.scale_weight_first == (dtype == torch.float16)
+
+
+def test_int8_convrot_encoder_releases_the_file_once_its_weights_are_repointed(tmp_path):
+    """Streaming re-points every host tensor at its pinned copy with ``.data =``; an int8 code buffer that was still a
+    view of the file mapping kept the whole file mapped (and undeletable on Windows) for the model's life."""
+    import gc
+    import os
+    import sys
+
+    cfg, ref = _tiny_qwen3()
+    group = 16
+    out = {}
+    for key, value in ref.state_dict().items():
+        comfy_key = "model." + key
+        if ".mlp." in key and key.endswith(".weight"):
+            codes, scale = _convrot_int8(value, group)
+            stem = comfy_key[: -len(".weight")]
+            out[comfy_key] = codes
+            out[stem + ".weight_scale"] = scale
+            out[stem + ".comfy_quant"] = _quant_blob(
+                {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": group}
+            )
+        else:
+            out[comfy_key] = value.to(torch.bfloat16)
+    path = _save(tmp_path / "qwen_3_4b_int8_convrot.safetensors", out)
+    enc = C.build_text_encoder(
+        path, encoder_cls = transformers.Qwen3Model, config = cfg, dtype = torch.bfloat16
+    )
+    expected = {k: v.clone() for k, v in enc.state_dict().items()}
+    for tensor in list(enc.parameters()) + list(enc.buffers()):
+        tensor.data = tensor.data.clone()  # the pinned copy, as the group pinner re-points it
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        real = os.path.realpath(path)
+        with open("/proc/self/maps", encoding = "utf-8") as fh:
+            assert not any(line.rstrip().endswith(real) for line in fh)
+    os.remove(path)
+    for key, value in enc.state_dict().items():
+        assert torch.equal(value, expected[key]), key
+
+
 def test_qwen3_bf16_strip_model_prefix_and_dead_lm_head(tmp_path):
     cfg, ref = _tiny_qwen3()
     out = {"model." + k: v for k, v in ref.state_dict().items()}
@@ -438,6 +578,7 @@ def test_qwen3_bf16_strip_model_prefix_and_dead_lm_head(tmp_path):
     "conf",
     [
         {"format": "asym_w4a8_int8", "group_size": 16, "convrot": True, "convrot_groupsize": 256},
+        # Block formats load (below), but a layer not stored as one is refused naming the format.
         {"format": "nvfp4"},
         {"format": "mxfp8"},
     ],
@@ -454,6 +595,81 @@ def test_unsupported_comfy_quant_formats_refused_by_name(tmp_path, conf):
         C.quant_layers(path)
     with pytest.raises(C.ComponentFileError, match = conf["format"]):
         C.validate_component_specs([path], None, model_path = None)
+
+
+def _comfy_fp8mixed_qwen3(ref: "torch.nn.Module") -> tuple[dict, dict]:
+    """Writes ComfyUI's qwen_3_8b_fp8mixed layout (float8_e4m3fn and nvfp4 Linears, plus mxfp8) via
+    the independent encoder; returns tensors and each key's dense weight."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "_comfy_block_encoders", Path(__file__).with_name("test_diffusion_comfy_block.py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ENCODERS = module.ENCODERS
+
+    out, want = {}, {}
+    for key, value in ref.state_dict().items():
+        comfy_key = "model." + key
+        stem = comfy_key[: -len(".weight")]
+        fmt = None
+        if key.endswith(".weight") and value.dim() == 2 and "embed" not in key:
+            fmt = (
+                "nvfp4"
+                if ".mlp.gate_proj" in key or ".mlp.up_proj" in key or ".self_attn.k_proj" in key
+                else "mxfp8"
+                if ".mlp.down_proj" in key
+                else "float8_e4m3fn"
+            )
+        if fmt is None:
+            out[comfy_key] = value.to(torch.bfloat16)
+        elif fmt == "float8_e4m3fn":
+            scale = value.abs().amax().float() / 448.0
+            out[comfy_key] = (value.float() / scale).to(torch.float8_e4m3fn)
+            out[stem + ".weight_scale"] = scale.reshape(())
+            want[key] = out[comfy_key].float() * scale
+        else:
+            encode, reference = ENCODERS[fmt]
+            enc = encode(value)
+            for suffix, tensor in enc.items():
+                out[comfy_key if suffix == "weight" else f"{stem}.{suffix}"] = tensor
+            want[key] = reference(enc)
+        if fmt is not None:
+            out[stem + ".comfy_quant"] = _quant_blob({"format": fmt})
+    return out, want
+
+
+def test_qwen3_comfy_fp8mixed_with_nvfp4_and_mxfp8_dequantizes(tmp_path):
+    """ComfyUI's qwen_3_8b_fp8mixed (FLUX.2 klein 9B) mixes fp8 with nvfp4 Linears, whose packed weight is half
+    the logical width. It used to fail as "85 shape mismatches"; every layer now loads dense, bit for bit."""
+    cfg, ref = _tiny_qwen3()
+    out, want = _comfy_fp8mixed_qwen3(ref)
+    path = _save(tmp_path / "qwen_3_8b_fp8mixed.safetensors", out)
+    formats = {layer.format for layer in C.quant_layers(path).values()}
+    assert formats == {"nvfp4", "mxfp8", "float8_e4m3fn"}
+    assert C.validate_component_specs([path], None, model_path = None)
+    enc = C.build_text_encoder(
+        path, encoder_cls = transformers.Qwen3Model, config = cfg, dtype = torch.float32
+    )
+    state = enc.state_dict()
+    for key, dense in want.items():
+        assert state[key].shape == dense.shape, key
+        assert torch.equal(state[key], dense.to(torch.float32)), key
+    # The same model with the reference weights gives the same hidden states.
+    expected = transformers.Qwen3Model(cfg).eval()
+    # Unquantized tensors are stored bf16.
+    expected.load_state_dict(
+        {**{k: v.to(torch.bfloat16).float() for k, v in ref.state_dict().items()}, **want}
+    )
+    ids = torch.tensor([[1, 2, 3, 4, 5]])
+    with torch.no_grad():
+        assert torch.equal(
+            enc(input_ids = ids).last_hidden_state, expected(input_ids = ids).last_hidden_state
+        )
+    # Priced at the logical (dense) size, not the packed one.
+    dense_bytes = sum(v.numel() for k, v in ref.state_dict().items()) * 2
+    assert C.resident_bytes(path, dtype_itemsize = 2) == dense_bytes
 
 
 def test_wrong_class_refused_with_diagnostics(tmp_path):
@@ -974,3 +1190,120 @@ def test_hidream_standalone_llama_slot_refused_by_name():
         C.assign_components(
             [(ref, header)], None, {"text_encoder_4": "LlamaForCausalLM"}, family = "hidream-i1"
         )
+
+
+def test_resolve_hub_all_fetches_every_hub_file_in_one_call(tmp_path, monkeypatch):
+    vae = _save(
+        tmp_path / "hub" / "ae.safetensors",
+        {k: torch.zeros(shape) for k, shape in _ldm_vae_header().items()},
+    )
+    monkeypatch.setattr(C, "quant_layers", lambda path: {})
+    calls = []
+
+    def _all(refs):
+        calls.append([(r.repo_id, r.filename) for r in refs])
+        return [vae for _ in refs]
+
+    out = C.plan_component_overrides(
+        text_encoder_files = [],
+        vae_file = "unsloth/R/ae.safetensors",
+        model_path = None,
+        model_index = {"vae": ["diffusers", "AutoencoderKL"]},
+        resolve_hub = lambda ref: pytest.fail("per-file resolve used"),
+        resolve_hub_all = _all,
+    )
+    assert calls == [[("unsloth/R", "ae.safetensors")]]
+    assert out.paths[C.COMPONENT_VAE] == vae
+
+
+def test_local_klein_base_with_supplied_convrot_encoder(tmp_path, monkeypatch):
+    pytest.importorskip("diffusers")
+    pytest.importorskip("accelerate")
+    from core.inference.diffusion import DiffusionBackend
+
+    cfg, ref = _tiny_qwen3()
+    base = Path(_base_with_configs(tmp_path, cfg))
+    index = {
+        "_class_name": "Flux2KleinPipeline",
+        "text_encoder": ["transformers", "Qwen3ForCausalLM"],
+        "transformer": ["diffusers", "Flux2Transformer2DModel"],
+        "scheduler": ["diffusers", "FlowMatchEulerDiscreteScheduler"],
+    }
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    (base / "scheduler").mkdir()
+    scheduler = base / "scheduler" / "scheduler_config.json"
+    scheduler.write_text("{}", encoding = "utf-8")
+    out = {"model." + key: value for key, value in ref.state_dict().items()}
+    stem = "model.layers.0.mlp.down_proj"
+    out[stem + ".weight"], out[stem + ".weight_scale"] = _convrot_int8(out[stem + ".weight"], 16)
+    out[stem + ".comfy_quant"] = _quant_blob(
+        {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 16}
+    )
+    path = _save(tmp_path / "qwen3.safetensors", out)
+    backend = DiffusionBackend()
+    pick = dict(
+        repo_id = "unsloth/FLUX.2-klein-4B-GGUF",
+        gguf_filename = "flux-2-klein-4b-Q4_K_M.gguf",
+        family_override = "flux.2-klein",
+        base_repo = str(base),
+    )
+    monkeypatch.delenv("UNSLOTH_COMFY_LOCAL_BASE", raising = False)
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick, text_encoder_files = ["unsloth/Example/te.safetensors"])
+    pick["text_encoder_files"] = [path]
+    assert backend.validate_load_request(**pick).name == "flux.2-klein"
+    with monkeypatch.context() as legacy:
+        legacy.setenv("UNSLOTH_COMFY_LOCAL_BASE", "0")
+        with pytest.raises(ValueError, match = "Local base_repo"):
+            backend.validate_load_request(**pick)
+    index["text_encoder_2"] = ["transformers", "Qwen3ForCausalLM"]
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    del index["text_encoder_2"]
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    scheduler.unlink()
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    scheduler.write_text("{}", encoding = "utf-8")
+    cfg.hidden_size *= 2
+    cfg.save_pretrained(base / "text_encoder")
+    with pytest.raises(ValueError, match = "does not fit"):
+        backend.validate_load_request(**pick)
+    (base / "text_encoder" / "config.json").unlink()
+    with pytest.raises(ValueError):
+        backend.validate_load_request(**pick)
+
+
+def test_local_base_with_supplied_vae_still_needs_the_encoder(tmp_path, monkeypatch):
+    pytest.importorskip("diffusers")
+    pytest.importorskip("accelerate")
+    from core.inference.diffusion import DiffusionBackend
+
+    monkeypatch.delenv("UNSLOTH_COMFY_LOCAL_BASE", raising = False)
+    cfg, encoder = _tiny_qwen3()
+    base = Path(_base_with_configs(tmp_path, cfg, _tiny_kl_config()))
+    index = {
+        "_class_name": "ZImagePipeline",
+        "text_encoder": ["transformers", "Qwen3Model"],
+        "vae": ["diffusers", "AutoencoderKL"],
+        "transformer": ["diffusers", "ZImageTransformer2DModel"],
+    }
+    (base / "model_index.json").write_text(json.dumps(index), encoding = "utf-8")
+    vae = _save(
+        tmp_path / "ae.safetensors", {k: torch.zeros(s) for k, s in _ldm_vae_header().items()}
+    )
+    pick = dict(
+        repo_id = "unsloth/Z-Image-Turbo-GGUF",
+        gguf_filename = "z-image-turbo-Q4_K_M.gguf",
+        family_override = "z-image",
+        base_repo = str(base),
+        vae_file = vae,
+    )
+    backend = DiffusionBackend()
+    with pytest.raises(ValueError, match = "Local base_repo"):
+        backend.validate_load_request(**pick)
+    _save(base / "text_encoder" / "model.safetensors", encoder.state_dict())
+    assert backend.validate_load_request(**pick).name == "z-image"

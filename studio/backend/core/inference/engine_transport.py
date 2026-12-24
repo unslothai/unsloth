@@ -30,6 +30,7 @@ def engine_messages(messages):
     """Send engines data-URL images only: SGLang opens a bare "/..." image string as a host file."""
     out = []
     for message in messages:
+        message = _with_string_arguments(message)
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, list):
             out.append(message)
@@ -49,11 +50,48 @@ def engine_messages(messages):
     return out
 
 
+def _with_string_arguments(message):
+    """A strict server rejects object arguments; OpenAI expects a JSON string."""
+    calls = message.get("tool_calls") if isinstance(message, dict) else None
+    if not isinstance(calls, list) or not any(
+        isinstance(call, dict)
+        and isinstance(call.get("function"), dict)
+        and not isinstance(call["function"].get("arguments"), str)
+        for call in calls
+    ):
+        return message
+    fixed = []
+    for call in calls:
+        function = call.get("function") if isinstance(call, dict) else None
+        if isinstance(function, dict) and not isinstance(function.get("arguments"), str):
+            arguments = function.get("arguments")
+            call = {
+                **call,
+                "function": {
+                    **function,
+                    "arguments": json.dumps(
+                        {} if arguments is None else arguments, ensure_ascii = False
+                    ),
+                },
+            }
+        fixed.append(call)
+    return {**message, "tool_calls": fixed}
+
+
 def engine_request_timeout():
     """The llama-server first-token deadline: long prefill, queueing or a non-streamed
     reply routinely outlast a fixed short read timeout."""
-    from routes.inference import _first_token_timeout_s
-    return httpx.Timeout(_first_token_timeout_s(), connect = 5)
+    from routes.inference import (
+        _DEFAULT_FIRST_TOKEN_TIMEOUT_S,
+        _OPENAI_COMPAT_FIRST_TOKEN_TIMEOUT_ENV,
+        _finite_positive_float_env,
+    )
+
+    # Not the saved GGUF limit: this one read timeout also bounds mid-response stalls here.
+    value = _finite_positive_float_env(
+        _OPENAI_COMPAT_FIRST_TOKEN_TIMEOUT_ENV, _DEFAULT_FIRST_TOKEN_TIMEOUT_S
+    )
+    return httpx.Timeout(_DEFAULT_FIRST_TOKEN_TIMEOUT_S if value is None else value, connect = 5)
 
 
 def stream_chat_events(base_url, headers, payload, cancelled):

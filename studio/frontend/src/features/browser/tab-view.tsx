@@ -2,27 +2,35 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { useChatRuntimeStore } from "@/features/chat";
 import { requestFind } from "@/features/find-in-page";
 import { zoomScopeFromChord } from "@/features/interface-zoom";
-import { useT } from "@/i18n";
+import { useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { openExternalLink } from "@/lib/open-link";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { memo, useCallback, useEffect, useState } from "react";
 import { fileNameFromUrl, hostOf } from "./address";
+import { documentOf } from "./annotate-marks";
+import { agentDownloadRule, stricterDownloadRule } from "./agent/agent-store";
 import { BrowserFetchError, type BrowserPage, fetchBrowserPage } from "./api";
+import { reopenClosedTab } from "./native-support";
 import { proxiedFavicon } from "./favicon";
-import { saveBrowserDownload } from "./downloads";
-import { canShowFile } from "./file-kind";
+import { saveBrowserDownload, saveBrowserDownloadOnClick, saveLinkedFile } from "./downloads";
+import { formatSize } from "./download-format";
+import { savesFile } from "./file-kind";
 import { FileView } from "./file-view";
 import { BROWSER_FIND_TARGET, pageLoadedForFind, receiveFindResult } from "./find";
 import { useBrowserHistoryStore } from "./history-store";
 import { InternalPageView } from "./internal-pages";
 import { useNativeBrowser } from "./native-view";
 import { NewTabPage } from "./new-tab-page";
+import { SurfaceTabView } from "./surface-tab";
+import { SurfaceTabIdContext } from "./surface-tab-context";
 import { useBrowserPrefsStore } from "./prefs-store";
 import { fitZoomToPage, zoomTab } from "./zoom";
+import { frameNotice } from "./frame-message";
 import type { FrameMessage } from "./page-frame";
 import { PageFrame } from "./page-frame";
 import {
@@ -33,14 +41,17 @@ import {
   cachedPage,
   currentEntry,
   entryKey,
+  saveScroll,
+  savedScroll,
   sentPosts,
   setPageDownload,
   useBrowserStore,
 } from "./store";
+import { LineBox } from "@/components/ui/line-box";
 
 type LoadState =
   | { status: "loading" }
-  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean }
+  | { status: "error"; message: string; botCheck: boolean; resubmit?: boolean; sizeLimit?: number | null }
   | { status: "ready"; page: BrowserPage };
 
 const resubmits = new WeakSet<BrowserEntry>();
@@ -70,7 +81,14 @@ function pageAddress(tab: BrowserTab | undefined): string | undefined {
   return tab && entry?.kind === "web" ? (tab.displayUrl ?? entry.url) : undefined;
 }
 
-function useFrameMessages(tabId: string, origin: string | null) {
+// Per tab, whether its current load began beside a temporary chat: a reload keeps its entry.
+const temporaryLoads = new Map<string, boolean>();
+
+function loadTemporary(tabId: string, entry: BrowserEntry): boolean {
+  return (entry.kind === "web" && entry.temporary === true) || temporaryLoads.get(tabId) === true;
+}
+
+function useFrameMessages(tabId: string, origin: string | null, entry: BrowserEntry) {
   const t = useT();
   return useCallback(
     (message: FrameMessage) => {
@@ -94,6 +112,33 @@ function useFrameMessages(tabId: string, origin: string | null) {
         case "external":
           openExternalLink(message.url);
           break;
+        case "download": {
+          const tab = store.tabs.find((candidate) => candidate.id === tabId);
+          const entry = tab ? currentEntry(tab) : null;
+          const site = pageAddress(tab);
+          if (!site || !entry) break;
+          const temporary = loadTemporary(tabId, entry) || undefined;
+          if ("url" in message) {
+            // Pages can post any address: only one on the page's own site saves, as in a browser.
+            if (!origin || !sameOrigin(message.url, origin)) break;
+            const atClick = agentDownloadRule(tabId, site, message.url);
+            const agentRule = (fileUrl: string) => stricterDownloadRule(atClick, agentDownloadRule(tabId, site, fileUrl));
+            saveLinkedFile(message.url, message.name, { site, temporary, agentRule }, message.askFirst);
+            break;
+          }
+          const download = {
+            blob: message.blob,
+            name: message.name,
+            contentType: message.blob.type,
+            url: site,
+            site,
+            temporary,
+            agentRule: agentDownloadRule(tabId, site, site),
+          };
+          if (message.askFirst) saveBrowserDownloadOnClick(download);
+          else void saveBrowserDownload(download);
+          break;
+        }
         case "loaded": {
           store.updateTab(tabId, { title: message.title, favicon: null, loading: false });
           pageLoadedForFind(tabId);
@@ -102,7 +147,7 @@ function useFrameMessages(tabId: string, origin: string | null) {
           const favicon = safeFavicon(message.favicon);
           // Kept by site, so Recents, History and Suggested show it once the tab is gone.
           if (favicon && tab && entry?.kind === "web") {
-            useBrowserHistoryStore.getState().recordIcon(hostOf(tab.displayUrl ?? entry.url), favicon);
+            useBrowserHistoryStore.getState().recordIcon(hostOf(tab.displayUrl ?? entry.url), favicon, loadTemporary(tabId, entry));
           }
           if (favicon && entry) {
             void proxiedFavicon(favicon).then((icon) => {
@@ -112,7 +157,7 @@ function useFrameMessages(tabId: string, origin: string | null) {
           }
           // POST results can't be revisited, so they stay out of history.
           if (tab && entry?.kind === "web" && entry.method !== "POST") {
-            useBrowserHistoryStore.getState().recordVisit(tab.displayUrl ?? entry.url, message.title);
+            useBrowserHistoryStore.getState().recordVisit(tab.displayUrl ?? entry.url, message.title, loadTemporary(tabId, entry));
           }
           break;
         }
@@ -120,33 +165,76 @@ function useFrameMessages(tabId: string, origin: string | null) {
           receiveFindResult(tabId, message.count, message.active);
           break;
         case "title":
-          if (message.title) store.updateTab(tabId, { title: message.title });
+          if (message.title) {
+            store.updateTab(tabId, { title: message.title });
+            const address = pageAddress(store.tabs.find((candidate) => candidate.id === tabId));
+            if (address) useBrowserHistoryStore.getState().retitleVisit(address, message.title, loadTemporary(tabId, entry));
+          }
           break;
         case "url":
           // Same origin only, or a page could spoof the address bar.
-          if (origin && sameOrigin(message.url, origin)) store.updateTab(tabId, { displayUrl: message.url });
+          if (origin && sameOrigin(message.url, origin)) {
+            const tab = store.tabs.find((candidate) => candidate.id === tabId);
+            const moved = message.url.split("#")[0] !== pageAddress(tab)?.split("#")[0];
+            store.updateTab(tabId, { displayUrl: message.url });
+            if (message.pushed && moved) {
+              useBrowserHistoryStore.getState().recordVisit(message.url, tab?.title ?? "", loadTemporary(tabId, entry));
+            }
+          }
           break;
         case "reload":
           store.reload(tabId);
           break;
-        case "upload":
-        case "scriptNavigation": {
+        case "back":
+          store.goBack(tabId);
+          break;
+        case "forward":
+          store.goForward(tabId);
+          break;
+        case "scroll": {
           const tab = store.tabs.find((candidate) => candidate.id === tabId);
-          const entry = tab ? currentEntry(tab) : null;
-          const url = tab?.displayUrl ?? (entry?.kind === "web" ? entry.url : null);
-          toast(t(message.type === "upload" ? "browser.error.upload" : "browser.error.scriptNavigation"), {
-            action: url ? { label: t("browser.openExternal"), onClick: () => openExternalLink(url) } : undefined,
+          saveScroll(entry, { x: message.x, y: message.y }, pageAddress(tab) ?? (entry.kind === "web" ? entry.url : ""));
+          break;
+        }
+        case "history":
+          store.updateTab(tabId, { pageHistory: { back: message.back, forward: message.forward } });
+          break;
+        case "typed":
+          store.updateTab(tabId, { typedAt: message.reset ? undefined : Date.now() });
+          break;
+        case "upload":
+        case "scriptNavigation":
+        case "needsBrowser": {
+          // Read at click time: the notice can outlive a pushState to another route.
+          const pageUrl = () => {
+            const tab = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tabId);
+            const entry = tab ? currentEntry(tab) : null;
+            return tab?.displayUrl ?? (entry?.kind === "web" ? entry.url : null);
+          };
+          const shown = pageUrl();
+          toast(t(`browser.error.${message.type}`), {
+            ...frameNotice(message.type, tabId),
+            action: shown
+              ? { label: t("browser.openExternal"), onClick: () => openExternalLink(pageUrl() ?? shown) }
+              : undefined,
           });
           break;
         }
-        case "shortcut":
-          if (message.key === "l") store.focusAddress();
-          else if (message.key === "f") requestFind(BROWSER_FIND_TARGET);
-          else if (message.key === "t") store.newTab();
-          else if (message.key === "w") store.closeTab(tabId);
-          else if (message.key === "r") store.reload(tabId);
-          else if (message.key === "d") store.bookmarkPage();
+        case "shortcut": {
+          const { key } = message;
+          const run = () => {
+            if (key === "l") store.focusAddress();
+            else if (key === "f") requestFind(BROWSER_FIND_TARGET);
+            else if (key === "t") message.shift ? reopenClosedTab() : store.newTab();
+            else if (key === "w") store.closeTab(tabId);
+            else if (key === "r") store.reload(tabId);
+            else if (key === "d") store.bookmarkPage();
+          };
+          // A full screen page covers the panel; leave it first so the shortcut's result shows.
+          if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined).then(run);
+          else run();
           break;
+        }
         case "zoom":
           // A key goes through the scope, so the View menu repeating it doesn't zoom twice.
           if (message.wheel) zoomTab(tabId, message.direction);
@@ -154,36 +242,43 @@ function useFrameMessages(tabId: string, origin: string | null) {
           break;
       }
     },
-    [tabId, origin, t],
+    [tabId, origin, entry, t],
   );
 }
 
 // Stands in for the app name while translating, so it can be a link.
 const APP_MARK = "\u0000";
-const DESKTOP_APP_URL = "https://github.com/unslothai/unsloth";
+const DESKTOP_APP_URL = "https://github.com/unslothai/unsloth#-get-started";
 
 function PageError({
   url,
   message,
   botCheck = false,
   resubmit = false,
+  sizeLimit = null,
   onRetry,
 }: {
   url: string;
   message: string;
   botCheck?: boolean;
   resubmit?: boolean;
+  sizeLimit?: number | null;
   onRetry: () => void;
 }) {
   const t = useT();
+  const locale = useLocale();
+  const tooLarge = sizeLimit !== null;
+  const elsewhere = botCheck || tooLarge;
   return (
     <div className="m-auto flex max-w-md flex-col items-center gap-3 px-6 text-center">
       <p className="text-base font-medium text-foreground">
-        {t(botCheck ? "browser.error.botCheckTitle" : "browser.error.title")}
+        {t(botCheck ? "browser.error.botCheckTitle" : tooLarge ? "browser.error.tooLargeTitle" : "browser.error.title")}
       </p>
       <p className="text-sm text-muted-foreground">
         {resubmit
           ? t("browser.error.resubmit")
+          : tooLarge
+            ? t("browser.error.tooLargeDescription", { host: hostOf(url), limit: formatSize(sizeLimit, locale) })
           : botCheck && !isTauri
             ? // The desktop app's native views pass these checks; point web users there.
               t("browser.error.botCheckDescriptionWeb", { host: hostOf(url), app: APP_MARK })
@@ -208,14 +303,14 @@ function PageError({
                 host: hostOf(url),
               })}
       </p>
-      {message ? (
-        <p className="break-all rounded-lg bg-muted/60 px-3 py-2 font-mono text-xs text-muted-foreground">{message}</p>
+      {message && !tooLarge ? (
+        <LineBox as="p" className="break-all bg-muted/60 px-3 py-2 font-mono text-xs text-muted-foreground">{message}</LineBox>
       ) : null}
       <div className="mt-1 flex gap-2">
-        <Button type="button" variant={botCheck ? "ghost" : "outline"} size="sm" onClick={onRetry}>
+        <Button type="button" variant={elsewhere ? "ghost" : "outline"} size="sm" onClick={onRetry}>
           {t("browser.error.retry")}
         </Button>
-        <Button type="button" variant={botCheck ? "default" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
+        <Button type="button" variant={elsewhere ? "dark" : "ghost"} size="sm" onClick={() => openExternalLink(url)}>
           {t("browser.openExternal")}
         </Button>
       </div>
@@ -242,11 +337,21 @@ function WebPage({
   });
   const blocked = state.status === "error" && state.resubmit === true;
   const pageOrigin = state.status === "ready" ? new URL(state.page.url).origin : null;
-  const onFrameMessage = useFrameMessages(tab.id, pageOrigin);
+  const onFrameMessage = useFrameMessages(tab.id, pageOrigin, entry);
+  // A notice's action opens the tab's current address, so it goes with the page it is about.
+  useEffect(
+    () => () => {
+      for (const type of ["upload", "scriptNavigation", "needsBrowser"] as const) {
+        toast.dismiss(frameNotice(type, tab.id).id);
+      }
+    },
+    [tab.id],
+  );
   const updateTab = useBrowserStore((store) => store.updateTab);
   const reload = useBrowserStore((store) => store.reload);
 
   useEffect(() => {
+    temporaryLoads.set(tab.id, entry.temporary === true || useChatRuntimeStore.getState().incognito);
     const show = (page: BrowserPage) => {
       if (page.kind === "raw") {
         const name = page.fileName ?? fileNameFromUrl(page.url);
@@ -259,7 +364,7 @@ function WebPage({
           documentType: page.contentType,
           pageError: false,
         });
-        if (method !== "POST") useBrowserHistoryStore.getState().recordVisit(page.url, name);
+        if (method !== "POST") useBrowserHistoryStore.getState().recordVisit(page.url, name, loadTemporary(tab.id, entry));
       } else {
         fitZoomToPage(tab.id, false);
         updateTab(tab.id, {
@@ -284,7 +389,9 @@ function WebPage({
     }
     const controller = new AbortController();
     updateTab(tab.id, { loading: true });
-    fetchBrowserPage({ url, method, body, errorPage: true }, controller.signal)
+    // Now, not when the file arrives: a slow download can outlast the agent's run.
+    const agentRuleAtStart = agentDownloadRule(tab.id, entry.from ?? url, url);
+    fetchBrowserPage({ url, method, body, errorPage: true, initiator: entry.from }, controller.signal)
       .then((page) => {
         cachePage(entry, page);
         setState({ status: "ready", page });
@@ -292,9 +399,9 @@ function WebPage({
         // unsupported files download only on fresh loads, so revisiting the tab does not prompt again.
         if (page.kind === "raw") {
           const name = page.fileName ?? fileNameFromUrl(page.url);
-          if (!canShowFile(name, page.contentType)) {
+          if (savesFile(name, page.contentType, page.attachment)) {
             // use the sender or requested address, not the redirect target, so another site's permission cannot apply.
-            void saveBrowserDownload({ blob: page.blob, name, contentType: page.contentType, url: page.url, site: entry.from ?? url });
+            void saveBrowserDownload({ blob: page.blob, name, contentType: page.contentType, url: page.url, site: entry.from ?? url, temporary: loadTemporary(tab.id, entry) || undefined, agentRule: stricterDownloadRule(agentRuleAtStart, agentDownloadRule(tab.id, entry.from ?? url, page.url)) });
             if (entry.kind === "web" && entry.from) useBrowserStore.getState().leaveDownload(tab.id, entry);
           }
         }
@@ -305,6 +412,7 @@ function WebPage({
           status: "error",
           message: error instanceof Error ? error.message : String(error),
           botCheck: error instanceof BrowserFetchError && error.botCheck,
+          sizeLimit: error instanceof BrowserFetchError ? error.sizeLimit : null,
         });
         updateTab(tab.id, { loading: false, title: hostOf(url), pageError: true });
       });
@@ -314,6 +422,14 @@ function WebPage({
     };
   }, [entry, url, method, body, reloadKey, blocked, tab.id, updateTab]);
 
+  useEffect(
+    () => () => {
+      const now = useBrowserStore.getState().tabs.find((candidate) => candidate.id === tab.id);
+      if (now && currentEntry(now) === entry && now.reloadKey === reloadKey) updateTab(tab.id, { loading: false });
+    },
+    [tab.id, entry, reloadKey, updateTab],
+  );
+
   if (state.status === "loading") return <div className="size-full bg-background" />;
   if (state.status === "error") {
     return (
@@ -322,6 +438,7 @@ function WebPage({
         message={state.message}
         botCheck={state.botCheck}
         resubmit={state.resubmit}
+        sizeLimit={state.sizeLimit}
         onRetry={() => {
           if (state.resubmit) resubmits.add(entry);
           reload(tab.id);
@@ -332,7 +449,14 @@ function WebPage({
   const { page } = state;
   if (page.kind === "raw") {
     return (
-      <FileView blob={page.blob} name={page.fileName ?? fileNameFromUrl(page.url)} contentType={page.contentType} scale={tab.zoom} />
+      <FileView
+        blob={page.blob}
+        name={page.fileName ?? fileNameFromUrl(page.url)}
+        contentType={page.contentType}
+        scale={tab.zoom}
+        saved={page.attachment}
+        place={placeOf(tab, loadTemporary(tab.id, entry))}
+      />
     );
   }
   return (
@@ -340,11 +464,15 @@ function WebPage({
       html={page.html}
       url={page.url}
       base={page.base}
+      ownBase={page.ownBase === true}
+      anyOrigin={page.anyOrigin === true}
+      siteCookies={page.siteCookies === true}
       refresh={page.refresh}
       title={tab.title || hostOf(page.url)}
       tabId={tab.id}
       zoom={tab.zoom}
       muted={tab.muted}
+      scroll={savedScroll(entry, page.url)}
       onMessage={onFrameMessage}
     />
   );
@@ -381,11 +509,21 @@ function LocalFile({ tab }: { tab: BrowserTab }) {
       name={entry.name}
       contentType={entry.contentType}
       plainText={entry.plainText}
+      chatPage={entry.chatPage}
       scale={tab.zoom}
       tabId={tab.id}
       reloadNonce={tab.reloadKey}
+      diff={entry.diff}
+      place={placeOf(tab, useChatRuntimeStore.getState().incognito)}
     />
   );
+}
+
+function placeOf(tab: BrowserTab, temporary: boolean): { key: string; lasting: boolean } | undefined {
+  const key = documentOf(tab);
+  const entry = currentEntry(tab);
+  const named = entry.kind === "web" || (entry.kind === "file" && Boolean(entry.openKey ?? tab.openKey));
+  return key ? { key, lasting: named && !temporary } : undefined;
 }
 
 export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab; active: boolean }) {
@@ -403,6 +541,10 @@ export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab;
         )
       ) : entry.kind === "internal" ? (
         <InternalPageView page={entry.page} tabId={tab.id} />
+      ) : entry.kind === "surface" ? (
+        <SurfaceTabIdContext.Provider value={tab.id}>
+          <SurfaceTabView entry={entry} active={active} />
+        </SurfaceTabIdContext.Provider>
       ) : (
         <LocalFile key={entry.fileId} tab={tab} />
       )}

@@ -4,6 +4,16 @@
 import itertools
 import sys
 import types
+from pathlib import Path
+
+# A run that hides every GPU never opens one; before anything can import torch or load the driver.
+for _up in Path(__file__).resolve().parents:
+    if (_up / "tests" / "_shared" / "hidden_gpu_guard.py").is_file():
+        sys.path.insert(0, str(_up / "tests" / "_shared"))
+        import hidden_gpu_guard
+
+        hidden_gpu_guard.install()
+        break
 
 
 class _BaseModel:
@@ -75,13 +85,7 @@ class _DummyLogger:
 
 
 def _stub_unless_installed(name: str, stub) -> None:
-    """Stub *name* only when it is genuinely not installed.
-
-    ``setdefault`` alone stubs whenever the module is merely not imported yet, and these stubs
-    carry a few symbols each. Since they are never removed, one such stub decides the rest of
-    the process: anything importing ``routes`` afterwards dies on a name the stub omits, which
-    is most of ``studio/backend/tests``.
-    """
+    """Stub only when truly not installed; stubs are never removed and would shadow later real imports."""
     if name in sys.modules:
         return
     try:
@@ -111,16 +115,18 @@ _stub_unless_installed(
         UploadFile = object,
     ),
 )
-sys.modules.setdefault(
-    "loggers",
-    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
-)
-sys.modules.setdefault(
+# The real loggers package is importable from studio/backend, and core.training imports loggers.job_errors
+# from it; a flat stub here made that import fail whenever these tests ran before anything loaded loggers.
+_stub_unless_installed(
     "structlog",
     types.SimpleNamespace(
         BoundLogger = _DummyLogger,
         get_logger = lambda *args, **kwargs: _DummyLogger(),
     ),
+)
+_stub_unless_installed(
+    "loggers",
+    types.SimpleNamespace(get_logger = lambda *args, **kwargs: _DummyLogger()),
 )
 
 
@@ -129,12 +135,7 @@ import pytest
 
 @pytest.fixture(scope = "session")
 def _hub_studio_home_root(tmp_path_factory):
-    """One parent directory for every per-test studio home.
-
-    ``tmp_path_factory.mktemp`` scans the whole basetemp on every call to pick
-    the next number, so calling it once per test is quadratic in the number of
-    tests. Paid once per session here, the per-test cost below is a bare mkdir.
-    """
+    """Create the parent once per session: mktemp rescans basetemp on each call, which is quadratic."""
     return tmp_path_factory.mktemp("hub_studio_homes")
 
 
@@ -149,15 +150,15 @@ def _isolate_studio_home(_hub_studio_home_root, monkeypatch):
     for name, module in tuple(sys.modules.items()):
         if name.startswith(("storage.", "hub.storage.")) and hasattr(module, "_schema_ready"):
             monkeypatch.setattr(module, "_schema_ready", set())
+    yield
+    studio_db = sys.modules.get("storage.studio_db")
+    if studio_db is not None and hasattr(studio_db, "close_settings_readers"):
+        studio_db.close_settings_readers()
 
 
 @pytest.fixture(autouse = True)
 def _reset_optional_module_memo():
-    """Forget the shim's memoised optional-module results between tests.
-
-    ``_load_optional`` caches per module name including failures, so without this one test's fake
-    module would answer the next test's question.
-    """
+    """Clear the optional-module memo between tests so one test's fake module cannot answer the next."""
     try:
         import utils.hf_xet_fallback as _shim
     except Exception:  # noqa: BLE001 - hub tests run against stubbed modules

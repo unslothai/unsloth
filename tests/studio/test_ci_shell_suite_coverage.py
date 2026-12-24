@@ -16,7 +16,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _WORKFLOWS = REPO_ROOT / ".github" / "workflows"
-_BACKEND_CI = _WORKFLOWS / "studio-backend-ci.yml"
+_INSTALLER_CI = _WORKFLOWS / "studio-installer-tests-ci.yml"
 _PARITY_CI = _WORKFLOWS / "cross-platform-parity-ci.yml"
 _RUN_ALL = REPO_ROOT / "tests" / "run_all.sh"
 _SH_DIR = REPO_ROOT / "tests" / "sh"
@@ -26,18 +26,18 @@ _EXPECTED_CI_SKIPS = {
 }
 
 
-def _backend_ci() -> dict:
-    return yaml.safe_load(_BACKEND_CI.read_text(encoding = "utf-8"))
+def _installer_ci() -> dict:
+    return yaml.safe_load(_INSTALLER_CI.read_text(encoding = "utf-8"))
 
 
 def _shell_step_script() -> str:
     """The `run:` body of the shell-installer step, located by name through the
     parsed YAML rather than by slicing the raw file."""
-    for job in _backend_ci()["jobs"].values():
+    for job in _installer_ci()["jobs"].values():
         for step in job.get("steps", []):
             if step.get("name") == "Shell installer tests":
                 return step["run"]
-    raise AssertionError("Backend CI has no 'Shell installer tests' step")
+    raise AssertionError("The installer CI has no 'Shell installer tests' step")
 
 
 def _shell_test_files():
@@ -53,18 +53,19 @@ def _skip_list(source: str) -> set[str]:
     return {name for name in m.group(1).split() if name}
 
 
-class TestBackendCiRunsEveryShellTest:
+class TestInstallerCiRunsEveryShellTest:
     def test_step_discovers_the_directory_instead_of_listing_files(self):
-        """Matched against the parsed step script, and on the glob rather than a
-        verbatim line, so reformatting the loop does not turn CI red -- only
-        going back to a hardcoded list does."""
+        """Matches the glob in the parsed step script rather than a verbatim line, so reformatting
+        the loop keeps CI green; only a hardcoded list turns it red."""
         script = _shell_step_script()
         assert re.search(r"for\s+\w+\s+in\s+tests/sh/test_\*\.sh", script), (
-            "Backend CI must glob tests/sh; a hardcoded list is how the ROCm WSL "
+            "The installer CI must glob tests/sh; a hardcoded list is how the ROCm WSL "
             f"suite went unrun for months. Step script was:\n{script}"
         )
         listed = re.findall(r"tests/sh/test_[a-z0-9_]+\.sh", script)
-        assert not listed, f"Backend CI still names individual shell tests: {sorted(set(listed))}"
+        assert (
+            not listed
+        ), f"The installer CI still names individual shell tests: {sorted(set(listed))}"
 
     def test_step_fails_loudly_if_discovery_finds_nothing(self):
         """A moved directory must break the build, not pass vacuously."""
@@ -74,7 +75,7 @@ class TestBackendCiRunsEveryShellTest:
         skips = _skip_list(_shell_step_script())
         unexpected = skips - set(_EXPECTED_CI_SKIPS)
         assert not unexpected, (
-            f"Backend CI skips {sorted(unexpected)} without a reason recorded in "
+            f"The installer CI skips {sorted(unexpected)} without a reason recorded in "
             "_EXPECTED_CI_SKIPS; add one or stop skipping it"
         )
         for name in _shell_test_files():
@@ -87,11 +88,11 @@ class TestBackendCiRunsEveryShellTest:
             assert name in existing, f"{name} is skipped but no longer exists in tests/sh"
 
     def test_each_skip_is_documented_in_the_workflow(self):
-        source = _BACKEND_CI.read_text(encoding = "utf-8")
+        source = _INSTALLER_CI.read_text(encoding = "utf-8")
         for name in _EXPECTED_CI_SKIPS:
             assert (
                 source.count(name) >= 2
-            ), f"{name} is skipped in Backend CI without a comment explaining why"
+            ), f"{name} is skipped in the installer CI without a comment explaining why"
 
     def test_rollback_lifecycle_really_does_run_elsewhere(self):
         """The one skip justified by 'another workflow covers it' must be true."""
@@ -115,16 +116,13 @@ class TestRunAllMatchesCi:
         assert 'for _t in "$TESTS_DIR"/sh/test_*.sh; do' in source
 
     def test_run_all_invokes_the_tests_with_bash(self):
-        """Both runners must use the interpreter the tests declare. Every file
-        under tests/sh/ has a bash shebang, and on Debian/Ubuntu /bin/sh is
-        dash, under which three of them fail on bashisms. Running them with sh
-        would fail the suite locally for reasons CI never reproduces."""
+        """tests/sh must run under bash: /bin/sh is dash on Debian/Ubuntu, where bashisms fail the suite."""
         source = _RUN_ALL.read_text(encoding = "utf-8")
         assert 'bash "$_t"' in source, "tests/run_all.sh must run tests/sh/ with bash"
         assert 'sh "$_t"' not in source.replace(
             'bash "$_t"', ""
         ), "tests/run_all.sh still invokes a discovered test with sh"
-        assert 'bash "$s"' in _shell_step_script(), "Backend CI must run tests/sh/ with bash"
+        assert 'bash "$s"' in _shell_step_script(), "the installer CI must run tests/sh/ with bash"
 
     def test_run_all_skips_are_a_subset_of_ci_skips(self):
         local = _skip_list(_RUN_ALL.read_text(encoding = "utf-8"))
@@ -135,41 +133,45 @@ class TestRunAllMatchesCi:
         )
 
 
-class TestBackendCiPathFilters:
+class TestInstallerCiPathFilters:
     """The workflow has to fire on the files its tests assert against."""
 
-    def _paths(self) -> set[str]:
+    def _paths(self) -> list[str]:
         """Read the real trigger through the YAML parser. `on:` is a YAML 1.1
         boolean, so pyyaml keys it as True."""
-        wf = _backend_ci()
+        wf = _installer_ci()
         triggers = wf.get("on", wf.get(True))
-        assert triggers, "Backend CI has no trigger block"
+        assert triggers, "The installer CI has no trigger block"
         paths = triggers["pull_request"]["paths"]
-        assert paths, "Backend CI pull_request trigger has no paths filter"
-        return set(paths)
+        assert paths, "The installer CI pull_request trigger has no paths filter"
+        return paths
 
     @pytest.mark.parametrize(
         "path,why",
         [
             ("install.sh", "tests/sh/* and tests/studio/install/* assert against it"),
             ("install.ps1", "the Windows/ROCm arch tables and pin allowlist live here"),
-            ("studio/**", "covers studio/setup.sh, studio/setup.ps1, install_python_stack.py"),
-            ("tests/**", "test-only changes must run the tests they touch"),
+            ("studio/*", "covers studio/setup.sh, studio/setup.ps1, install_python_stack.py"),
+            ("tests/sh/**", "test-only changes must run the tests they touch"),
+            ("tests/python/**", "test-only changes must run the tests they touch"),
+            ("tests/studio/install/**", "test-only changes must run the tests they touch"),
         ],
     )
     def test_trigger_covers(self, path, why):
-        assert path in self._paths(), f"Backend CI does not run when {path} changes ({why})"
+        assert path in self._paths(), f"The installer CI does not run when {path} changes ({why})"
 
     def test_installer_change_would_trigger_the_workflow(self):
         """End to end: the exact filenames the ROCm fixes edit."""
-        paths = self._paths()
-        for changed in ("install.sh", "install.ps1"):
-            assert changed in paths
-        for changed in ("studio/setup.ps1", "studio/setup.sh", "studio/install_python_stack.py"):
+        matchers = [_github_path_matcher(p) for p in self._paths()]
+        for changed in (
+            "install.sh",
+            "install.ps1",
+            "studio/setup.ps1",
+            "studio/setup.sh",
+            "studio/install_python_stack.py",
+        ):
             assert any(
-                changed.startswith(pattern.rstrip("*").rstrip("/"))
-                for pattern in paths
-                if pattern.endswith("/**")
+                m.match(changed) for m in matchers
             ), f"nothing in the path filter matches {changed}"
 
 
@@ -213,8 +215,7 @@ def _workflows_running_powershell_tests():
 
 
 class TestGithubPathMatcher:
-    """The guard below is only as good as this matcher; a wrong one would pass
-    everything silently."""
+    """The guard below is only as good as this matcher, since a wrong one would pass everything silently."""
 
     @pytest.mark.parametrize(
         "pattern,path,expected",
@@ -240,10 +241,7 @@ class TestGithubPathMatcher:
 
 
 class TestPowerShellTestsRunOnAPr:
-    """tests/sh had this exact hole (see the module docstring) and so did the
-    Windows side: studio-windows-inference-smoke.yml ran six PowerShell tests
-    while its path filter matched none of them, so a PR fixing one of those
-    tests never ran it."""
+    """A workflow's path filter must match the tests it runs, or a PR touching one never runs them."""
 
     def test_some_workflow_runs_powershell_tests(self):
         assert (
@@ -254,7 +252,7 @@ class TestPowerShellTestsRunOnAPr:
         unguarded = []
         for name, (invoked, paths) in _workflows_running_powershell_tests().items():
             if paths is None:
-                continue  # no filter at all means it always runs
+                continue
             matchers = [_github_path_matcher(p) for p in paths]
             for test in invoked:
                 if not any(m.match(test) for m in matchers):
@@ -265,10 +263,7 @@ class TestPowerShellTestsRunOnAPr:
         )
 
     def test_multi_test_steps_propagate_each_exit_code(self):
-        """A `shell: pwsh` step inherits only the LAST command's exit code, so a
-        step running several tests must check $LASTEXITCODE after each one.
-        Without it, test_resolve_cuda_toolkit.ps1 failed two checks on every
-        Windows run for as long as anyone can tell, and CI stayed green."""
+        """pwsh keeps only the last command's exit code, so check $LASTEXITCODE after each test."""
         offenders = []
         for workflow in sorted(_WORKFLOWS.glob("*.yml")):
             for block in re.findall(
@@ -282,7 +277,7 @@ class TestPowerShellTestsRunOnAPr:
                     re.S,
                 )
                 if len(invocations) < 2:
-                    continue  # a single invocation's exit code is the step's
+                    continue
                 for test, following in invocations:
                     if "$LASTEXITCODE" not in following:
                         offenders.append(f"{workflow.name}: {test} runs without an exit-code check")
@@ -302,17 +297,7 @@ class TestPowerShellTestsRunOnAPr:
 
 
 class TestWindowsPowerShellStepsAreGated:
-    """A step that runs powershell.exe on a multi-OS job must say so.
-
-    Windows PowerShell 5.1 is the host the Desktop app launches the installer in, so the .ps1
-    suites here have a second leg that runs it. `powershell` does not exist on a hosted Linux or
-    macOS runner, and a step without the guard fails the whole job for a reason that has nothing
-    to do with the change under test. Observed exactly that way: a merge dropped the `if:` line
-    from one such step because an identical line already appeared above it.
-
-    A job pinned to windows-latest needs no guard, so the rule is about jobs whose runner is not
-    provably Windows: a matrix expression, or anything else that is not a windows-* literal.
-    """
+    """Steps that run powershell on a multi-OS job need an if: guard, as it is absent on Linux runners."""
 
     @staticmethod
     def _multi_os_jobs(doc):

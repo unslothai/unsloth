@@ -13,8 +13,7 @@ from utils.datasets import audio_decode
 
 np = pytest.importorskip("numpy")
 sf = pytest.importorskip("soundfile")
-# The shim needs both: it resamples through librosa, so without it every
-# ensure_audio_decoding() below correctly returns False and the tests fail.
+# The shim resamples through librosa; without it ensure_audio_decoding() returns False.
 pytest.importorskip("librosa")
 datasets = pytest.importorskip("datasets")
 
@@ -38,8 +37,7 @@ def broken_torchcodec(monkeypatch):
 
     monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", False)
     monkeypatch.setattr(Audio, "decode_example", Audio.decode_example)
-    # encode_example is patched too, so it needs restoring as well: leaving the
-    # shim installed made the next test capture it as _ORIGINAL_ENCODE.
+    # encode_example is patched too; restore it so it is not captured as original.
     monkeypatch.setattr(Audio, "encode_example", Audio.encode_example)
     monkeypatch.setattr(audio_decode, "_installed", False)
     monkeypatch.setattr(audio_decode, "_ORIGINAL_ENCODE", None)
@@ -63,7 +61,6 @@ def test_the_soundfile_decoder_resamples_to_the_cast_rate(broken_torchcodec):
     decoded = ds[0]["audio"]
 
     assert decoded["sampling_rate"] == 24000
-    # 1600 samples at 16 kHz is 0.1 s, so 24 kHz gives 2400 back.
     assert len(decoded["array"]) == pytest.approx(2400, abs = 4)
     assert decoded["path"] == "a.wav"
 
@@ -90,9 +87,6 @@ def _m4a_bytes(seconds = 1.0, sampling_rate = 22050):
 
 
 def test_an_m4a_row_decodes_through_pyav_when_torchcodec_is_broken(broken_torchcodec):
-    # soundfile refuses the container, so before this the row raised on every host whose
-    # torchcodec cannot load, and the installer told people to install FFmpeg for a
-    # format PyAV's bundled FFmpeg already reads.
     from datasets import Audio, Dataset
 
     raw = _m4a_bytes()
@@ -106,8 +100,7 @@ def test_an_m4a_row_decodes_through_pyav_when_torchcodec_is_broken(broken_torchc
     assert decoded["sampling_rate"] == 16000
     array = np.asarray(decoded["array"])
     assert array.ndim == 1 and array.dtype == np.float32
-    # One second of a 440 Hz tone at 0.5 amplitude, resampled to 16 kHz; AAC adds priming
-    # samples and the encoder rounds to frame boundaries, so bound rather than pin.
+    # AAC priming and frame rounding: bound rather than pin.
     assert 15000 <= len(array) <= 17500
     assert 0.4 <= float(np.abs(array).max()) <= 0.6
     assert decoded["path"] == "tone.m4a"
@@ -144,7 +137,6 @@ def _dominant_hz(array, rate):
 
 
 def test_the_stream_index_selects_the_track(broken_torchcodec):
-    # datasets.Audio(stream_index=1) must reach the second track, as torchcodec would.
     from datasets import Audio, Dataset
 
     raw = _two_stream_m4a_bytes()
@@ -159,8 +151,7 @@ def test_the_stream_index_selects_the_track(broken_torchcodec):
 
 
 def test_a_missing_index_picks_the_default_track_not_the_first(broken_torchcodec, tmp_path):
-    # torchcodec resolves stream_index=None through av_find_best_stream, where a default
-    # disposition beats position; a file whose second track is the default must decode it.
+    # Default disposition beats position, as in av_find_best_stream.
     import shutil
     import subprocess
 
@@ -204,8 +195,7 @@ def test_a_missing_index_picks_the_default_track_not_the_first(broken_torchcodec
 
 
 def test_a_channel_first_array_round_trips_through_the_encoder(broken_torchcodec):
-    # torchcodec hands decoded audio out as (channels, samples); libsndfile writes (frames, channels).
-    # Written as is, a (2, 1600) clip became two frames of 1600 channels, or failed outright.
+    # torchcodec gives (channels, samples); libsndfile wants (frames, channels).
     from datasets import Audio, Dataset
 
     assert audio_decode.ensure_audio_decoding() is True
@@ -217,7 +207,6 @@ def test_a_channel_first_array_round_trips_through_the_encoder(broken_torchcodec
 
 
 def test_an_m4a_path_decodes_through_pyav(broken_torchcodec, tmp_path):
-    # The path form goes to av.open as a filename, the bytes form as a buffer.
     from datasets import Audio, Dataset
 
     path = tmp_path / "tone.m4a"
@@ -272,8 +261,6 @@ def test_a_working_torchcodec_is_left_alone(monkeypatch):
     from datasets import config
     from datasets.features.audio import Audio
 
-    # Stub the decoder the guard probes for, so the assertion holds on hosts
-    # that have no torchcodec installed at all rather than a broken one.
     module = sys.modules.get("datasets.features._torchcodec")
     if module is None:
         module = types.ModuleType("datasets.features._torchcodec")
@@ -284,6 +271,99 @@ def test_a_working_torchcodec_is_left_alone(monkeypatch):
     before = Audio.decode_example
     assert audio_decode.ensure_audio_decoding() is True
     assert Audio.decode_example is before
+
+
+@pytest.mark.parametrize(
+    "policy, ffmpeg, tried",
+    [(1, False, False), (1, True, True), (0, False, True), (None, False, True)],
+    ids = ["blocking", "blocking-with-ffmpeg", "off", "no-such-value"],
+)
+def test_smart_app_control_is_not_asked_about_a_codec_that_cannot_work(
+    broken_torchcodec, monkeypatch, tmp_path, policy, ffmpeg, tried
+):
+    import contextlib
+    import sys
+    import types
+
+    from datasets import config
+
+    def query(key, name):
+        assert name == "VerifiedAndReputablePolicyState"
+        if policy is None:
+            raise FileNotFoundError(name)
+        return policy, 4
+
+    winreg = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0,
+        OpenKey = lambda *a: contextlib.nullcontext(),
+        QueryValueEx = query,
+    )
+    mark = tmp_path / "tried"
+    (tmp_path / "torchcodec").mkdir()
+    (tmp_path / "torchcodec" / "__init__.py").write_text(
+        f"open({str(mark)!r}, 'w').close()\nraise RuntimeError('libtorchcodec')\n",
+        encoding = "utf-8",
+    )
+    for name in list(sys.modules):
+        if name.split(".")[0] == "torchcodec" or name == "datasets.features._torchcodec":
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    monkeypatch.setattr(audio_decode, "_ffmpeg_on_path", lambda: ffmpeg)
+    monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", True)
+    with monkeypatch.context() as windows:
+        windows.setattr(sys, "platform", "win32")
+        assert audio_decode.ensure_audio_decoding() is True
+    assert mark.exists() is tried
+    assert config.TORCHCODEC_AVAILABLE is False
+
+
+_LAZY_CORE = {
+    "raises": "def load_core_libraries():\n    raise RuntimeError('Could not load libtorchcodec.')\n",
+    "works": "def load_core_libraries():\n    return (7, 'core')\n",
+    "absent": "",
+}
+
+
+@pytest.mark.parametrize("core", list(_LAZY_CORE))
+def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
+    broken_torchcodec, monkeypatch, tmp_path, core
+):
+    """0.16 and later import without FFmpeg."""
+    import sys
+
+    from datasets import config
+    from datasets.features.audio import Audio
+
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "_internally_replaced_utils.py").write_text(_LAZY_CORE[core], encoding = "utf-8")
+    (pkg / "__init__.py").write_text(
+        "from . import _internally_replaced_utils, decoders\n", encoding = "utf-8"
+    )
+    (pkg / "decoders.py").write_text("class AudioDecoder:\n    pass\n", encoding = "utf-8")
+    for name in list(sys.modules):
+        if name.split(".")[0] == "torchcodec" or name == "datasets.features._torchcodec":
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(config, "TORCHCODEC_AVAILABLE", True)
+    before = Audio.decode_example
+    assert audio_decode.ensure_audio_decoding() is True
+    broken = core == "raises"
+    assert config.TORCHCODEC_AVAILABLE is not broken
+    assert (Audio.decode_example is before) is not broken
+
+
+def test_ffmpeg_on_path_needs_every_library(monkeypatch, tmp_path):
+    import ctypes.util
+
+    monkeypatch.setattr(ctypes.util, "find_library", lambda name: None)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name in ("avutil", "avcodec", "avformat", "avdevice", "avfilter", "swscale"):
+        (tmp_path / f"{name}-59.dll").touch()
+    assert not audio_decode._ffmpeg_on_path()
+    (tmp_path / "swresample-5.dll").touch()
+    assert audio_decode._ffmpeg_on_path()
 
 
 def test_a_stereo_source_keeps_its_frames(broken_torchcodec):
@@ -321,31 +401,35 @@ def test_the_dataset_format_check_installs_the_decoder():
 
     from hub.services.datasets import formatting
 
-    source = inspect.getsource(formatting.check_format_response)
-    assert "ensure_audio_decoding()" in source
+    # check_format_response reads its rows through load_preview_slice (#13850), so the decoder
+    # has to be installed there, ahead of every tier that can decode an audio row.
+    check = inspect.getsource(formatting.check_format_response)
+    assert "load_preview_slice(" in check, "check-format no longer reads through load_preview_slice"
+    loader = inspect.getsource(formatting.load_preview_slice)
+    body = loader[loader.index('"""', loader.index('"""') + 3) + 3 :]
+    install = body.find("ensure_audio_decoding()")
+    assert install != -1, "load_preview_slice no longer installs the audio decoder"
+    first_read = min(
+        i for i in (body.find("resolve_dataset_path("), body.find("load_dataset(")) if i != -1
+    )
+    assert install < first_read, "the decoder must be installed before the first row is read"
 
 
 def test_the_audio_trainer_paths_install_the_decoder():
-    # Read the source rather than import it: this asserts a wiring contract, and
-    # importing the trainer drags in the whole torch/unsloth stack for it.
+    # Read source: importing the trainer drags in the torch/unsloth stack.
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[1] / "core" / "training" / "trainer.py").read_text(
         encoding = "utf-8"
     )
     assert "ensure_audio_decoding()" in source
-    # Guarded so a text-only run never pays for the probe.
     assert "if self._audio_type or self.is_audio_vlm:" in source
 
 
 def test_a_concurrent_first_install_captures_the_original_encode_once(
     monkeypatch, broken_torchcodec
 ):
-    """Two first-time callers must not both capture Audio.encode_example.
-
-    The loser captured the already-installed shim as _ORIGINAL_ENCODE, so its fallback
-    branch recursed into itself until RecursionError.
-    """
+    """Concurrent first installs must capture the original encode once, or the shim recurses into itself."""
     import threading
 
     from datasets.features.audio import Audio
@@ -378,11 +462,7 @@ def test_a_concurrent_first_install_captures_the_original_encode_once(
 
 
 def test_a_multi_repo_mapping_picks_the_token_of_the_source_repo():
-    """Interleaved or concatenated streaming splits carry one token per source repo.
-
-    Handing an arbitrary one to xopen sends a private repo's credential to a different
-    repo's host, so the repo id has to come from the URL being opened.
-    """
+    """Takes the token of the URL's own repo, since another repo's credential must not reach this host."""
     from datasets import config
 
     tokens = {"org/first": "token-first", "org/second": "token-second"}
@@ -405,8 +485,6 @@ def test_a_chained_url_is_keyed_on_the_repo_it_actually_fetches():
 def test_an_unknown_host_gets_no_token_when_the_mapping_is_ambiguous():
     tokens = {"org/first": "token-first", "org/second": "token-second"}
     assert audio_decode._token_for_url("https://example.com/clip.wav", tokens) is None
-    # The single-repo mapping every caller in this codebase passes still works, which is
-    # what the previous next(iter(...)) did for all of them.
     assert audio_decode._token_for_url("https://example.com/clip.wav", {"org/x": "t"}) == "t"
     assert audio_decode._token_for_url("https://example.com/clip.wav", {}) is None
     assert audio_decode._token_for_url("https://example.com/clip.wav", None) is None

@@ -41,6 +41,14 @@ function checkLlmModelAlias(allConfigs: NodeConfig[]): GraphWarning[] {
         severity: "error",
       });
     }
+    if (config.kind === "image" && !config.model_alias.trim()) {
+      warnings.push({
+        nodeId: config.id,
+        nodeName: config.name,
+        message: "Needs an image model preset.",
+        severity: "error",
+      });
+    }
   }
   return warnings;
 }
@@ -143,7 +151,6 @@ function checkLlmMissingDataInput(
 ): GraphWarning[] {
   const configById = new Map(allConfigs.map((c) => [c.id, c]));
 
-  /** LLM IDs that have at least one non-infra pipeline edge. */
   const llmWithPipelineEdge = new Set<string>();
   for (const edge of edges) {
     const sourceConfig = configById.get(edge.source);

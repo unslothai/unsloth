@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ChevronDown, Hand, ShieldCheck } from "lucide-react";
+import "@/i18n/en/surfaces";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 import type { ComponentType } from "react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { useSettingsDialogStore } from "@/features/settings";
-import { useT } from "@/i18n";
+import { type TranslationKey, useT } from "@/i18n";
 
 import {
   AlertDialog,
@@ -29,22 +29,24 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { HandIcon, ShieldCheckIcon } from "@/lib/hugeicons-derived";
 import { ShieldAlertGlyph } from "@/lib/shield-alert-icon";
 import { SparklesGlyph } from "@/lib/sparkles-icon";
+import { openExternalLink } from "@/lib/open-link";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { cn } from "@/lib/utils";
 import {
   ComputerTerminal01Icon,
-  Folder01Icon,
   InternetIcon,
 } from "@hugeicons/core-free-icons";
+import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type SandboxCapability,
   loadSandboxCapability,
   onSandboxCapabilityChange,
 } from "./api/sandbox-capability";
-import { sandboxSwitchState } from "./sandbox-level";
+import { SANDBOX_DOCS_URL, sandboxSwitchState } from "./sandbox-level";
 import {
   pickSandboxLevel,
 } from "./sandbox-pick";
@@ -53,68 +55,89 @@ import {
   useSandboxSetupDialogStore,
 } from "./sandbox-setup-dialog";
 import {
+  loadDefaultPermissionMode,
   type PermissionMode,
+  settingsPermissionMode,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 
-/** Permission levels for tool calls. Full access stays last because it disables both approval
- *  prompts and the code sandbox. */
+type GlyphProps = { className?: string; strokeWidth?: number };
+
+function ApprovalHandIcon({ className, strokeWidth }: GlyphProps) {
+  return (
+    <HugeiconsIcon
+      icon={HandIcon}
+      className={className}
+      strokeWidth={strokeWidth}
+    />
+  );
+}
+
+function ShieldCheckGlyph({ className, strokeWidth }: GlyphProps) {
+  return (
+    <HugeiconsIcon
+      icon={ShieldCheckIcon}
+      className={className}
+      strokeWidth={strokeWidth}
+    />
+  );
+}
+
+/** Full access stays last: it disables approval prompts and the sandbox. */
 export const PERMISSION_MODE_OPTIONS: readonly {
   value: PermissionMode;
-  label: string;
-  description: string;
+  labelKey: TranslationKey;
+  descriptionKey: TranslationKey;
   icon: ComponentType<{ className?: string; strokeWidth?: number }>;
 }[] = [
   {
     value: "ask",
-    label: "Ask for approval",
-    description: "Ask before using tools or the internet",
-    icon: Hand,
+    labelKey: "settings.general.permissions.names.ask",
+    descriptionKey: "permissionMenu.descriptions.ask",
+    icon: ApprovalHandIcon,
   },
   {
     value: "auto",
-    label: "Approve for me",
-    description: "Only ask for actions that look risky",
-    icon: ShieldCheck,
+    labelKey: "settings.general.permissions.names.auto",
+    descriptionKey: "permissionMenu.descriptions.auto",
+    icon: ShieldCheckGlyph,
   },
   {
     value: "off",
-    label: "Run automatically",
-    description: "Never ask, but keep code in the sandbox",
+    labelKey: "settings.general.permissions.names.off",
+    descriptionKey: "permissionMenu.descriptions.off",
     icon: SparklesGlyph,
   },
   {
     value: "full",
-    label: "Full access",
-    description: "Full access to your computer",
+    labelKey: "settings.general.permissions.names.full",
+    descriptionKey: "permissionMenu.descriptions.full",
     icon: ShieldAlertGlyph,
   },
 ] as const;
 
-/** What Full access opens up, listed in its confirmation. */
 const FULL_ACCESS_SCOPES = [
   {
     icon: Folder01Icon,
-    title: "Files",
-    description: "Read, change or delete any file you can access",
+    titleKey: "permissionMenu.fullAccess.files",
+    descriptionKey: "permissionMenu.fullAccess.filesDescription",
   },
   {
     icon: ComputerTerminal01Icon,
-    title: "Commands",
-    description: "Run terminal and Python code, install packages",
+    titleKey: "permissionMenu.fullAccess.commands",
+    descriptionKey: "permissionMenu.fullAccess.commandsDescription",
   },
   {
-    // The app's own internet glyph, as on Web search.
     icon: InternetIcon,
-    title: "Internet",
-    description: "Browse, send data and use MCP tools",
+    titleKey: "permissionMenu.fullAccess.internet",
+    descriptionKey: "permissionMenu.fullAccess.internetDescription",
   },
 ] as const;
 
 export function permissionModeOption(mode: PermissionMode) {
   return (
     PERMISSION_MODE_OPTIONS.find((option) => option.value === mode) ??
-    // Unknown values fall back to the default ("Approve for me"), not row 0 ("Ask").
+    // Unknown values fall back to the default ("Approve for me"), not row 0.
     PERMISSION_MODE_OPTIONS.find((option) => option.value === "auto") ??
     PERMISSION_MODE_OPTIONS[0]
   );
@@ -155,7 +178,6 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
   const sandboxLevel = useChatRuntimeStore((s) => s.sandboxLevel);
   const setSandboxLevel = useChatRuntimeStore((s) => s.setSandboxLevel);
   const setSandboxSetupOpen = useSandboxSetupDialogStore((s) => s.setOpen);
-  const openSettings = useSettingsDialogStore((s) => s.openDialog);
   const { permissionMode } = useAccountPermissionMode();
   const capability = useSandboxCapability(sandboxLevel === "high");
   const { checked, disabled } = sandboxSwitchState(sandboxLevel, permissionMode, capability);
@@ -249,14 +271,8 @@ function SandboxLevelMenuPicker({ onOsSandboxMissing }: { onOsSandboxMissing?: (
           <span className="min-w-0">{t("settings.sandbox.levelPickerTitle")}</span>
           <DropdownMenuPrimitive.Item
             // my-0!: drops the menu item margin so it lines up with the question.
-            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
-            // Deferred past the menu's focus restore.
-            onSelect={() =>
-              setTimeout(
-                () => openSettings("sandbox", { scrollTarget: "sandbox-permissions" }),
-                0,
-              )
-            }
+            className="my-0! shrink-0 cursor-pointer rounded-sm font-normal text-muted-foreground shadow-none! underline decoration-muted-foreground/50 underline-offset-[3px] outline-hidden transition-colors hover:text-foreground hover:decoration-foreground/60 data-[highlighted]:text-foreground data-[highlighted]:decoration-foreground/60"
+            onSelect={() => openExternalLink(SANDBOX_DOCS_URL)}
           >
             {t("settings.sandbox.learnMore")}
           </DropdownMenuPrimitive.Item>
@@ -316,7 +332,7 @@ export function useSandboxCapability(enabled: boolean): SandboxCapability | null
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    // Only the newest read applies: an older answer resolving last must not undo a newer one.
+    // Only the newest read applies, so a late older answer cannot undo it.
     let reads = 0;
     const read = () => {
       const id = ++reads;
@@ -339,6 +355,7 @@ export function PermissionModeMenuItems({
 }: {
   onRequestFullAccess: () => void;
 }) {
+  const t = useT();
   const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
   const setPermissionMode = useChatRuntimeStore((s) => s.setPermissionMode);
 
@@ -348,7 +365,8 @@ export function PermissionModeMenuItems({
         <DropdownMenuItem
           key={option.value}
           onSelect={() => {
-            if (option.value === permissionMode) return;
+            // Picking Ask again still takes back Always allow.
+            if (option.value === permissionMode && option.value !== "ask") return;
             // Run automatically applies at once: without an OS sandbox the switch reads Low and
             // risky Python and Terminal calls still ask.
             if (option.value === "full") {
@@ -360,20 +378,26 @@ export function PermissionModeMenuItems({
           className={cn(
             "items-start gap-2 py-2",
             permissionMode === option.value && "font-medium",
+            option.value === "full" && "menu-item-full-access",
           )}
         >
-          <option.icon className="mt-0.5 size-4 shrink-0" strokeWidth={2} />
+          <option.icon
+            className={cn(
+              "permission-mode-icon mt-[calc(0.14rem*var(--ui-font-scale,1))] size-[calc(var(--ui-icon-size)*1.15)] shrink-0",
+              option.value === "ask" && "scale-[0.94]",
+            )}
+            strokeWidth={2}
+          />
           <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-ui-13 leading-tight">{option.label}</span>
+            <span className="text-ui-13 leading-tight">{t(option.labelKey)}</span>
             <span className="text-xs font-normal leading-snug text-muted-foreground">
-              {option.description}
+              {t(option.descriptionKey)}
             </span>
           </span>
           {permissionMode === option.value ? (
             <HugeiconsIcon
               icon={MenuTickIcon}
               strokeWidth={2}
-              // Centred on both lines; sized in index.css.
               className="permission-mode-tick ml-auto size-4 shrink-0 self-center"
             />
           ) : null}
@@ -383,12 +407,36 @@ export function PermissionModeMenuItems({
   );
 }
 
-/** The level in effect, for Settings to spell out. */
 export function useActivePermissionMode() {
   return permissionModeOption(useAccountPermissionMode().permissionMode);
 }
 
-/** The focused element, or for a closing menu its trigger (menus label themselves by it). */
+export function usePermissionModeChoice() {
+  const { fullAccessAllowed } = useAccountPermissionMode();
+  const saved = useSyncExternalStore(
+    useChatRuntimeStore.subscribe,
+    loadDefaultPermissionMode,
+    loadDefaultPermissionMode,
+  );
+  const live = useChatRuntimeStore((s) => s.permissionMode);
+  const permissionMode = settingsPermissionMode(live, saved, fullAccessAllowed);
+  const setPermissionMode = useChatRuntimeStore((s) => s.setDefaultPermissionMode);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  return {
+    permissionMode,
+    options: PERMISSION_MODE_OPTIONS.filter(
+      (option) => fullAccessAllowed || option.value !== "full",
+    ),
+    choose: (mode: PermissionMode) => {
+      if (mode === permissionMode) return;
+      if (mode === "full") setConfirmOpen(true);
+      else setPermissionMode(mode);
+    },
+    confirmOpen,
+    setConfirmOpen,
+  };
+}
+
 function lastFocusOutsideMenus(): HTMLElement | null {
   let element = document.activeElement;
   for (
@@ -402,7 +450,6 @@ function lastFocusOutsideMenus(): HTMLElement | null {
   return element instanceof HTMLElement && element !== document.body ? element : null;
 }
 
-/** Full access confirmation body, shared by both dialogs that ask for it. */
 export function FullAccessConfirmContent({
   onConfirm,
   onClose,
@@ -410,15 +457,14 @@ export function FullAccessConfirmContent({
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  const t = useT();
   const openSettings = useSettingsDialogStore((s) => s.openDialog);
-  // Focus before the dialog opened, so Settings can return there and not to a removed button.
   const returnFocusRef = useRef<HTMLElement | null>(null);
   return (
-    // Backdrop click cancels; no ring.
     <AlertDialogContent
       className="gap-5 p-7 ring-0 data-[size=default]:sm:max-w-[calc(500px*var(--ui-space-scale,1))]"
       onOverlayClick={onClose}
-      // Focus the card, not Cancel, so Cancel shows no focus border until tabbed to.
+      // Focus the card, not Cancel, so Cancel shows no focus ring until tabbed to.
       onOpenAutoFocus={(event) => {
         event.preventDefault();
         returnFocusRef.current = lastFocusOutsideMenus();
@@ -428,33 +474,31 @@ export function FullAccessConfirmContent({
       <AlertDialogHeader className="gap-2">
         <AlertDialogTitle className="flex items-center gap-2.5">
           <ShieldAlertGlyph className="size-5 shrink-0" strokeWidth={2} />
-          Turn on Full access?
+          {t("permissionMenu.fullAccess.title")}
         </AlertDialogTitle>
-        {/* text-pretty: balance splits this sentence into two short lines. */}
         <AlertDialogDescription className="text-pretty leading-relaxed">
-          Tools will run without asking and outside the sandbox, including:
+          {t("permissionMenu.fullAccess.description")}
         </AlertDialogDescription>
       </AlertDialogHeader>
-      <ul className="flex flex-col rounded-2xl bg-muted/50 px-5 py-1.5">
+      <ul className="flex flex-col rounded-xl bg-muted/50 px-5 py-1.5">
         {FULL_ACCESS_SCOPES.map((scope) => (
-          <li key={scope.title} className="flex items-center gap-4 py-3">
+          <li key={scope.titleKey} className="flex items-center gap-4 py-3">
             <HugeiconsIcon
               icon={scope.icon}
               strokeWidth={1.75}
               className="size-5 shrink-0 text-muted-foreground"
             />
             <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-sm font-medium">{scope.title}</span>
+              <span className="text-sm font-medium">{t(scope.titleKey)}</span>
               <span className="text-xs leading-relaxed text-muted-foreground">
-                {scope.description}
+                {t(scope.descriptionKey)}
               </span>
             </span>
           </li>
         ))}
       </ul>
       <p className="text-pretty text-xs leading-relaxed text-muted-foreground">
-        Risks include data loss or exposure and prompt injection. You can turn this off
-        anytime.{" "}
+        {t("permissionMenu.fullAccess.risks")}{" "}
         <button
           type="button"
           className="cursor-pointer text-foreground underline underline-offset-2"
@@ -466,22 +510,19 @@ export function FullAccessConfirmContent({
             });
           }}
         >
-          Learn more
+          {t("settings.sandbox.learnMore")}
         </button>
       </p>
       <AlertDialogFooter className="mt-1">
-        {/* Muted, not outline: outline keeps a border in light mode. */}
-        <AlertDialogCancel variant="muted">Cancel</AlertDialogCancel>
+        <AlertDialogCancel variant="muted">{t("common.cancel")}</AlertDialogCancel>
         <AlertDialogAction variant="destructive" onClick={onConfirm}>
-          Turn on
+          {t("permissionMenu.fullAccess.confirm")}
         </AlertDialogAction>
       </AlertDialogFooter>
     </AlertDialogContent>
   );
 }
 
-/** Danger confirmation shown before Full access turns on. Self-contained so the dropdown works
- *  outside the chat page (e.g. the Settings dialog). */
 export function FullAccessConfirmDialog({
   open,
   onOpenChange,
@@ -520,6 +561,7 @@ export function PermissionModeDropdown({
   /** Off in Settings, which shows the level and the setup in their own rows. */
   sandboxControls?: boolean;
 } = {}) {
+  const t = useT();
   const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [sandboxSetupOpen, setSandboxSetupOpen] = useState(false);
@@ -531,16 +573,16 @@ export function PermissionModeDropdown({
       <DropdownMenu>
         <DropdownMenuTrigger asChild={true}>
           <Button
-            variant="outline"
+            variant="picker"
             size="sm"
             className={cn("gap-1.5", triggerClassName)}
-            aria-label="Permission level for tool calls"
+            aria-label={t("permissionMenu.triggerLabel")}
           >
             <ActiveIcon className="size-3.5 shrink-0" strokeWidth={2} />
             <span className="min-w-0 flex-1 truncate text-left">
-              {active.label}
+              {t(active.labelKey)}
             </span>
-            <ChevronDown className="size-3.5 shrink-0 opacity-60" />
+            <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3.5 shrink-0 opacity-60" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent
@@ -554,8 +596,7 @@ export function PermissionModeDropdown({
             onOsSandboxMissing={() => setSandboxSetupOpen(true)}
           />
           <PermissionModeMenuItems
-            // Defer past the menu-close focus restoration so the dialog's focus trap is not broken by the
-            // dropdown grabbing focus back.
+            // Defer past menu-close focus restore so the dialog focus trap holds.
             onRequestFullAccess={() =>
               setTimeout(() => setConfirmOpen(true), 0)
             }
@@ -574,14 +615,13 @@ export function PermissionModeDropdown({
   );
 }
 
-/** Composer pill showing the current permission level in the chat box; clicking opens the level
- *  dropdown. The Full access pick routes through the store-driven confirm dialog mounted at the
- *  chat-page root, so the warning survives this menu unmounting. */
+/** Full access routes through a confirm dialog at the chat-page root so it survives unmount. */
 export function PermissionModeComposerPill({
   side = "bottom",
 }: {
   side?: "top" | "bottom";
 } = {}) {
+  const t = useT();
   const { permissionMode, fullAccessAllowed } = useAccountPermissionMode();
   const setBypassConfirmOpen = useChatRuntimeStore(
     (s) => s.setBypassConfirmOpen,
@@ -595,14 +635,14 @@ export function PermissionModeComposerPill({
         <button
           type="button"
           className="composer-pill-btn composer-pill-permissions"
-          data-pill-label={active.label}
-          aria-label="Permission level for tool calls"
-          title={`${active.label}: ${active.description}`}
+          data-pill-label={t(active.labelKey)}
+          aria-label={t("permissionMenu.triggerLabel")}
+          title={t("permissionMenu.change")}
         >
           <span className="composer-pill-glyph">
             <ActiveIcon className="size-[calc(15px*var(--ui-space-scale,1))]" strokeWidth={2} />
           </span>
-          <span>{active.label}</span>
+          <span>{t(active.labelKey)}</span>
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             strokeWidth={1.5}
@@ -619,7 +659,6 @@ export function PermissionModeComposerPill({
       >
         <PermissionMenuLabel sandboxControls={true} />
         <PermissionModeMenuItems
-          // Defer past the menu-close focus restoration (see PermissionModeDropdown).
           onRequestFullAccess={() =>
             setTimeout(() => setBypassConfirmOpen(true), 0)
           }

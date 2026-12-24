@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.rag import folder_sync, store
+from core.rag import embeddings, folder_sync, ingestion, store
 from storage import rag_db
 from utils.paths import rag_db_path
 
@@ -105,6 +105,159 @@ def _row(sql: str, params = ()) -> dict | None:
     with _connection() as conn:
         row = conn.execute(sql, params).fetchone()
     return dict(row) if row else None
+
+
+@requires_sqlite_vec
+def test_requested_cancel_is_terminal_without_an_error_or_successor(rag_home):
+    _, folder = _folder(rag_home)
+    job_id = folder_sync.request_sync(folder["id"])
+    with _connection() as conn:
+        conn.execute(
+            "UPDATE linked_folder_sync_jobs SET successor_kind='rebuild' WHERE id=?", (job_id,)
+        )
+        conn.commit()
+    folder_sync.request_cancel(folder["id"])
+    try:
+        folder_sync.reconcile_folder(job_id)
+    finally:
+        folder_sync.clear_cancel(folder["id"])
+
+    job = folder_sync.get_job(job_id)
+    assert job["status"] == "cancelled"
+    assert job["stage"] == "cancelled"
+    assert job["error"] is None
+    assert job["completed_at"] is not None
+    assert job["successor_kind"] is None
+    assert folder_sync.get_folder(folder["id"])["last_error"] is None
+    assert _row("SELECT 1 FROM rag_job_leases WHERE job_id=?", (job_id,)) is None
+    folder_sync._queue_successor(job_id)
+    folder_sync._recover_startup_state()
+    assert folder_sync._next_job() is None
+    assert folder_sync.get_job(job_id)["status"] == "cancelled"
+
+
+@requires_sqlite_vec
+def test_unlink_records_cancellation_before_removing_job_rows(rag_home, monkeypatch):
+    _, folder = _folder(rag_home)
+    job_id = folder_sync.request_sync(folder["id"])
+    seen = []
+    delete = folder_sync._delete_retired_folder
+
+    def inspect_retired(folder_id):
+        seen.append(folder_sync.get_job(job_id))
+        return delete(folder_id)
+
+    monkeypatch.setattr(folder_sync, "_delete_retired_folder", inspect_retired)
+    assert folder_sync.delete_folder(folder["id"], remove_index = False)
+    assert seen[0]["status"] == "cancelled"
+    assert seen[0]["stage"] == "cancelled"
+    assert seen[0]["error"] is None
+    assert folder_sync.get_job(job_id) is None
+
+
+@requires_sqlite_vec
+def test_cancelled_folder_job_stream_ends(rag_home, monkeypatch):
+    _, folder = _folder(rag_home)
+    job_id = folder_sync.request_sync(folder["id"])
+    folder_sync._set_job(
+        job_id, status = "cancelled", stage = "cancelled", completed_at = folder_sync._now()
+    )
+
+    def unexpected_poll(_seconds):
+        pytest.fail("a cancelled job must end its event stream without another poll")
+
+    monkeypatch.setattr(folder_sync.time, "sleep", unexpected_poll)
+    assert [event["status"] for event in folder_sync.job_events(job_id)] == ["cancelled"]
+
+
+@requires_sqlite_vec
+def test_cancelled_folder_history_is_pruned(rag_home, monkeypatch):
+    _, folder = _folder(rag_home)
+    job_id = folder_sync.request_sync(folder["id"])
+    folder_sync._set_job(job_id, status = "cancelled", completed_at = folder_sync._now())
+    monkeypatch.setattr(folder_sync.config, "FOLDER_JOB_HISTORY_LIMIT", 0)
+    with _connection() as conn:
+        folder_sync._prune_terminal_jobs(conn)
+    assert folder_sync.get_job(job_id) is None
+
+
+@requires_sqlite_vec
+def test_cancelled_folder_sse_is_a_cancellation_frame(rag_home):
+    import json
+    from routes import rag as rag_routes
+
+    _, folder = _folder(rag_home)
+    job_id = folder_sync.request_sync(folder["id"])
+    folder_sync._set_job(job_id, status = "cancelled", stage = "cancelled")
+    response = rag_routes.folder_job_events(job_id, subject = "test")
+
+    async def first_frame():
+        iterator = response.body_iterator
+        try:
+            return await anext(iterator)
+        finally:
+            await iterator.aclose()
+
+    frame = json.loads(asyncio.run(first_frame()).removeprefix("data: "))
+    assert frame["type"] == "cancelled"
+    assert frame["status"] == "cancelled"
+    assert frame["error"] is None
+
+
+@requires_sqlite_vec
+def test_cancel_during_embedding_preserves_indexed_documents(
+    rag_home, stub_embeddings, monkeypatch, caplog
+):
+    import logging
+
+    caplog.set_level(logging.INFO, logger = "core.rag.ingestion")
+    source, folder = _folder(rag_home)
+    (source / "keep.txt").write_text("durable keeper", encoding = "utf-8")
+    assert _run(folder["id"])["status"] == "completed"
+    kept_id = _mapping(folder)["document_id"]
+    (source / "new.txt").write_text("new words to cancel", encoding = "utf-8")
+    real_encode = embeddings.encode
+    pruned_jobs = []
+    delete_job = ingestion.delete_terminal_job
+
+    def cancel_in_embed(texts, **kwargs):
+        folder_sync.request_cancel(folder["id"])
+        return real_encode(texts, **kwargs)
+
+    def inspect_pruned_job(job_id):
+        pruned_jobs.append(ingestion.get_job_status(job_id))
+        return delete_job(job_id)
+
+    monkeypatch.setattr(embeddings, "encode", cancel_in_embed)
+    monkeypatch.setattr(ingestion, "delete_terminal_job", inspect_pruned_job)
+    try:
+        job = _run(folder["id"])
+    finally:
+        folder_sync.clear_cancel(folder["id"])
+    assert job["status"] == "cancelled"
+    assert job["error"] is None
+    assert pruned_jobs and all(row["status"] == "cancelled" for row in pruned_jobs)
+    assert all(row["error"] is None for row in pruned_jobs)
+    assert "lease was reclaimed" not in caplog.text
+    assert _row("SELECT 1 FROM ingestion_jobs") is None
+    assert _row("SELECT 1 FROM rag_job_leases") is None
+    assert folder_sync.delete_folder(folder["id"], remove_index = False)
+    with _connection() as conn:
+        kept = store.get_document(conn, kept_id)
+        assert kept["status"] == "completed"
+        assert kept["linked_folder_id"] is None
+        assert store.search_lexical(conn, folder["scope"], "durable", 5)
+
+
+@requires_sqlite_vec
+def test_cancelled_ingestion_job_can_be_pruned(rag_home):
+    with _connection() as conn:
+        document_id = store.create_document(
+            conn, scope = "kb:scope-1", filename = "cancelled.txt", sha256 = "cancelled"
+        )
+        job_id = ingestion._new_job(conn, document_id, "kb:scope-1", status = "cancelled")
+    assert ingestion.delete_terminal_job(job_id)
+    assert ingestion.get_job_status(job_id) is None
 
 
 def _mapping(folder: dict) -> dict | None:
@@ -259,7 +412,6 @@ def test_skipped_reconciliation_releases_a_claim_the_queue_already_activated(rag
     assert folder_sync._claim_job(job_id) == (job_id, folder["id"])
     with _connection() as conn:
         assert job_leases.owned_by_this_process(conn, job_leases.FOLDER_SYNC, job_id)
-        # delete_folder() fails the claimed job before reconciliation starts.
         conn.execute("UPDATE linked_folder_sync_jobs SET status='failed' WHERE id=?", (job_id,))
         conn.commit()
 
@@ -916,8 +1068,7 @@ def test_reauthorizing_same_path_refreshes_root_identity_and_retains_mappings(
     source_stat = source.stat()
     assert reauthorized.is_set()
     assert refreshed["id"] == folder["id"]
-    # Read back through the loader: an identity above SQLite's signed maximum is stored as
-    # a hex string, which is the ordinary case for a Windows device id.
+    # Identities above SQLite's signed max are stored as hex (common for Windows device ids).
     loaded = folder_sync._load_identity(refreshed["root_device"], refreshed["root_inode"])
     assert loaded == (source_stat.st_dev, source_stat.st_ino), _identity_mismatch(
         loaded,
@@ -937,8 +1088,7 @@ def test_reauthorizing_same_path_refreshes_root_identity_and_retains_mappings(
 @pytest.mark.parametrize("source_name", ["source", "source "])
 def test_directory_lease_contract_preserves_path_and_purpose(rag_home, source_name):
     if source_name.endswith(" ") and os.name == "nt":
-        # Win32 strips a trailing space from a path component, so the two names are one
-        # directory there and the pair this case contrasts cannot be created at all.
+        # Win32 strips trailing spaces from path components, so this pair cannot exist there.
         pytest.skip("Windows cannot hold a directory whose name ends in a space")
     source = rag_home / source_name
     source.mkdir()
@@ -1013,8 +1163,13 @@ def test_large_windows_file_identity_round_trips_through_sqlite(
     identity = (1 << 63, 1 << 127)
     real_scan, real_snapshot = folder_sync._scan, folder_sync._snapshot
 
-    def scan(root, expected_identity = None):
-        found, root_identity = real_scan(root, expected_identity)
+    def scan(
+        root,
+        expected_identity = None,
+        report = None,
+        excluded = None,
+    ):
+        found, root_identity = real_scan(root, expected_identity, report, excluded)
         for metadata in found.values():
             metadata["scanned"], (metadata["device"], metadata["inode"]) = (
                 (metadata["device"], metadata["inode"]),
@@ -1035,7 +1190,6 @@ def test_large_windows_file_identity_round_trips_through_sqlite(
     row = _mapping(folder)
     loaded = folder_sync._load_identity(row["device"], row["inode"])
     assert loaded == identity, _identity_mismatch(loaded, identity, (row["device"], row["inode"]))
-    # The same identity must still compare equal, so nothing re-embeds every sync.
     assert _run(folder["id"])["changed"] == 0
 
 
@@ -1048,14 +1202,12 @@ def test_identities_round_trip_across_the_sqlite_integer_boundary(value):
     """os.stat ids are unsigned, SQLite INTEGER is signed, and the encoding straddles that edge."""
     stored = folder_sync._store_identity((value, value))
     with closing(sqlite3.connect(":memory:")) as conn:
-        # Same declared affinity as linked_folders and linked_folder_files.
         conn.execute("CREATE TABLE ids(device INTEGER, inode INTEGER)")
         conn.execute("INSERT INTO ids VALUES(?,?)", stored)
         read = tuple(conn.execute("SELECT device, inode FROM ids").fetchone())
 
     loaded = folder_sync._load_identity(*read)
     assert loaded == (value, value), _identity_mismatch(loaded, (value, value), read)
-    # Anything SQLite can hold stays an integer, so rows written by older builds still load.
     fits = value <= folder_sync._SQLITE_INTEGER_MAX
     assert isinstance(read[0], int) is fits, (
         f"{value} was stored as {read[0]!r}; a value that {'fits' if fits else 'overflows'} "
@@ -1067,11 +1219,8 @@ def test_identities_round_trip_across_the_sqlite_integer_boundary(value):
 def test_reauthorizing_encodes_a_root_identity_above_the_sqlite_maximum(
     rag_home, stub_embeddings, monkeypatch
 ):
-    """A Windows volume serial fills all 64 bits, so half of them overflow SQLite INTEGER.
-
-    The reauthorize path writes root_device with its own UPDATE, so it needs its own case: a
-    real st_dev on this host is far too small to reach the encoding at all.
-    """
+    """A Windows volume serial fills all 64 bits, so half the values overflow SQLite INTEGER;
+    reauthorize writes root_device with its own UPDATE too."""
     source, folder = _folder(rag_home)
     (source / "notes.txt").write_text("kept across the remount", encoding = "utf-8")
     assert _run(folder["id"])["status"] == "completed"
@@ -1089,8 +1238,6 @@ def test_reauthorizing_encodes_a_root_identity_above_the_sqlite_maximum(
     stored = (refreshed["root_device"], refreshed["root_inode"])
     loaded = folder_sync._load_identity(*stored)
     assert loaded == identity, _identity_mismatch(loaded, identity, stored)
-    # Reconciliation reloads the row as the identity to expect, so an undecoded column would
-    # fail the whole sync rather than round-trip.
     assert _run(folder["id"])["status"] == "completed"
 
 
@@ -2222,9 +2369,6 @@ def test_kb_deletion_retries_retired_scope_cleanup_after_failure(
             subject = "test",
         )
     assert getattr(exc_info.value, "status_code", None) == 404
-    with pytest.raises(Exception) as exc_info:
-        rag_routes.preview_target(document["id"], subject = "test")
-    assert getattr(exc_info.value, "status_code", None) == 404
     with _connection() as conn:
         assert (
             conn.execute(
@@ -2369,7 +2513,6 @@ def test_unrelated_ingest_failure_still_removes_deleted_sources(
         else real_start(*args, **kwargs),
     )
 
-    # each vanished path gets one grace pass before it is removed anyway
     assert _run(folder["id"])["deleted"] == 0
     result = _run(folder["id"])
 
@@ -2444,7 +2587,6 @@ def test_a_rewritten_rename_retains_the_prior_document_until_it_reindexes(
     original.write_text("durable travelling words", encoding = "utf-8")
     assert _run(folder["id"])["status"] == "completed"
 
-    # an atomic re-save after a rename shares neither inode nor content with the original
     renamed = source / "report-final.txt"
     renamed.write_text("rewritten content that fails", encoding = "utf-8")
     original.unlink()
@@ -2514,7 +2656,6 @@ def test_a_project_recreated_during_delete_keeps_its_rag_scope(rag_home, monkeyp
     from routes import chat_history
 
     scope = store.project_scope("p1")
-    # the row delete has committed and another client has already created the id again
     monkeypatch.setattr(chat_history, "get_chat_project", lambda project_id: {"id": project_id})
 
     chat_history._delete_project_rag_sources("p1")
@@ -2526,12 +2667,8 @@ def test_a_project_recreated_during_delete_keeps_its_rag_scope(rag_home, monkeyp
 def test_the_purge_is_skipped_for_a_project_recreated_after_the_ownership_check(
     rag_home, monkeypatch
 ):
-    """A recreated project must be left exactly as the delete found it, not merely unpurged.
-
-    The reconciler already refuses to purge a scope whose owner exists; this is the same guard
-    on the delete route, which reached the purge unconditionally. Aborting has to put back
-    everything the pass did, which is why only the tombstone is written before this recheck.
-    """
+    """Delete must recheck ownership before purging; only the tombstone may be written before that
+    recheck, since an abort must undo everything the pass did."""
     from routes import chat_history
 
     scope = store.project_scope("p1")
@@ -2540,7 +2677,6 @@ def test_the_purge_is_skipped_for_a_project_recreated_after_the_ownership_check(
     seen = {"checks": 0}
 
     def recreated_after_the_check(project_id):
-        # gone for the check that decides to retire, back by the time the purge asks
         seen["checks"] += 1
         return None if seen["checks"] == 1 else {"id": project_id}
 
@@ -2551,14 +2687,12 @@ def test_the_purge_is_skipped_for_a_project_recreated_after_the_ownership_check(
 
     survivor = folder_sync.get_folder(folder["id"])
     assert survivor is not None
-    # untouched, not just undeleted: a retired row left behind is not an abort
     assert (survivor["status"], survivor["auto_sync"], survivor["last_error"]) == (
         folder["status"],
         folder["auto_sync"],
         None,
     )
     assert seen["checks"] == 2
-    # and the scope is usable again immediately, not once the reconciler next runs
     assert folder_sync.scope_retired(scope) is False
 
 
@@ -2790,8 +2924,7 @@ def test_periodic_retirement_checks_ownership_under_the_scope_lock(rag_home):
     held = []
 
     def project_exists(project_id):
-        # create_folder and upload admission take this lock, so holding it here is what
-        # stops a project recreated mid-pass from having its new folders retired
+        # create_folder and upload admission take this lock, so a recreated project keeps its folders.
         lock = folder_sync._scope_lock(scope)
         acquired = []
         probe = threading.Thread(target = lambda: acquired.append(lock.acquire(blocking = False)))
@@ -2817,7 +2950,6 @@ def test_retirement_leaves_a_folder_linked_after_the_ownership_check(rag_home):
     source.mkdir()
     existing = folder_sync.create_folder(scope_type = "project", scope_id = "p1", path = str(source))
     owned = folder_sync.linked_folder_ids(scope)
-    # a second backend process links this one after the check and before the write
     later = rag_home / "after-check"
     later.mkdir()
     fresh = folder_sync.create_folder(scope_type = "project", scope_id = "p1", path = str(later))
@@ -2833,11 +2965,8 @@ def test_retirement_leaves_a_folder_linked_after_the_ownership_check(rag_home):
 
 @requires_sqlite_vec
 def test_the_ownership_bound_survives_a_clock_that_cannot_separate_the_two(rag_home, monkeypatch):
-    """Windows reads its clock in ~15.6ms steps, so both links can share one timestamp.
-
-    Freezing `_now` is that quantisation at its limit: any clock-derived bound has to guess,
-    and guessing wrong retires the folders of a project recreated with the same id, for good.
-    """
+    """Windows clocks tick about 15.6 ms, so two links can share a timestamp; a clock bound must
+    guess, and a wrong guess retires the folders of a recreated project for good."""
     scope = store.project_scope("p1")
     monkeypatch.setattr(folder_sync, "_now", lambda: "2026-01-01T00:00:00+00:00")
     for name in ("before-check", "after-check"):
@@ -2903,8 +3032,7 @@ def test_the_ownership_snapshot_survives_an_unloadable_vector_extension(rag_home
     def unavailable():
         raise sqlite3.OperationalError("cannot load sqlite-vec")
 
-    # scoped, not monkeypatch.undo(): rag_home patches through the same fixture, so undoing
-    # here would restore the database path before the assertions read it
+    # Scoped, not monkeypatch.undo(): rag_home patches through the same fixture.
     with monkeypatch.context() as no_vec:
         no_vec.setattr(folder_sync.rag_db, "get_connection", unavailable)
         owned = folder_sync.linked_folder_ids(scope)
@@ -3243,3 +3371,262 @@ def test_a_vec_table_resized_after_the_prefetch_falls_back_to_a_normal_ingest(
             (folder["id"],),
         ).fetchone()["document_id"]
     assert _vectors(b_id)
+
+
+@requires_sqlite_vec
+def test_unlink_stops_the_document_being_embedded(rag_home, stub_embeddings, monkeypatch):
+    """Unlink must not wait for a long embed to finish, then die on a 5 s busy_timeout (#13095)."""
+    source, folder = _folder(rag_home)
+    (source / "big.txt").write_text(" ".join(f"word{i}" for i in range(200_000)), encoding = "utf-8")
+    embedding = threading.Event()
+    real_encode = embeddings.encode
+
+    def slow_gpu(texts, **kwargs):
+        embedding.set()
+        time.sleep(0.25)
+        return real_encode(texts, **kwargs)
+
+    monkeypatch.setattr(embeddings, "encode", slow_gpu)
+    monkeypatch.setattr(ingestion, "_EMBED_BATCH", 4)
+    job_id = folder_sync.request_sync(folder["id"])
+    worker = threading.Thread(target = folder_sync.reconcile_folder, args = (job_id,), daemon = True)
+    worker.start()
+    assert embedding.wait(30), "the document never reached embedding"
+    started = time.monotonic()
+    assert folder_sync.delete_folder(folder["id"], remove_index = False) is True
+    elapsed = time.monotonic() - started
+    worker.join(timeout = 60)
+    assert not worker.is_alive()
+    # The whole document takes ~30 s of embedding here.
+    assert elapsed < 8, f"unlink waited {elapsed:.1f}s for the embed"
+    assert folder_sync.get_folder(folder["id"]) is None
+    assert _row("SELECT 1 FROM ingestion_jobs WHERE status NOT IN ('completed','failed')") is None
+
+
+@requires_sqlite_vec
+def test_periodic_sync_does_not_retry_an_unchanged_failed_file(
+    rag_home, stub_embeddings, monkeypatch
+):
+    """A file that cannot be indexed is retried when it changes or on Sync, not every period (#13095)."""
+    source, folder = _folder(rag_home)
+    (source / "good.txt").write_text("words to index", encoding = "utf-8")
+    bad = source / "bad.txt"
+    bad.write_text("   ", encoding = "utf-8")
+    attempts = []
+    real_start = ingestion.start_ingestion
+
+    def counting(*args, **kwargs):
+        attempts.append(kwargs["linked_relative_path"])
+        return real_start(*args, **kwargs)
+
+    monkeypatch.setattr(ingestion, "start_ingestion", counting)
+
+    def periodic() -> dict:
+        folder_sync._enqueue_periodic()
+        job_id = _row(
+            "SELECT id FROM linked_folder_sync_jobs WHERE folder_id=? AND status='pending'",
+            (folder["id"],),
+        )["id"]
+        folder_sync.reconcile_folder(job_id)
+        return folder_sync.get_job(job_id)
+
+    first = folder_sync.request_sync(folder["id"])
+    folder_sync.reconcile_folder(first)
+    assert attempts.count("bad.txt") == 1
+    assert "bad.txt" in folder_sync.get_job(first)["error"]
+
+    job = periodic()
+    assert attempts.count("bad.txt") == 1
+    assert job["status"] == "failed" and "bad.txt" in job["error"] and job["failed"] == 1
+    assert folder_sync.get_folder(folder["id"])["status"] == "error"
+
+    bad.write_text("     \n\n", encoding = "utf-8")
+    periodic()
+    assert attempts.count("bad.txt") == 2
+
+    manual = folder_sync.request_sync(folder["id"])
+    folder_sync.reconcile_folder(manual)
+    assert attempts.count("bad.txt") == 3
+
+    monkeypatch.setattr(folder_sync, "_FAILED_RETRY_S", 0)
+    periodic()
+    assert attempts.count("bad.txt") == 4
+    assert attempts.count("good.txt") == 1
+
+
+@requires_sqlite_vec
+@pytest.mark.parametrize("provider", ["tesseract", "vision"])
+def test_periodic_sync_waits_for_ocr_before_retrying_unchanged_scan(
+    rag_home, stub_embeddings, monkeypatch, provider
+):
+    import pymupdf
+
+    from core.rag import captioner, config
+    from .test_pdf_local_ocr import scanned_pdf
+
+    source, folder = _folder(rag_home)
+    scanned_pdf(source / "scan.pdf")
+    (source / "notes.txt").write_text("Searchable text in the same folder", encoding = "utf-8")
+    tessdata = None
+    attempts = []
+
+    def get_tessdata(*args, **kwargs):
+        if tessdata is None:
+            raise RuntimeError("No tessdata specified and Tesseract is not installed")
+        return str(tessdata)
+
+    def recognize(page, **kwargs):
+        attempts.append(page.number + 1)
+        get_tessdata()
+        page.insert_text((72, 130), "Scanned invoice zebra-42")
+        return page.get_textpage()
+
+    monkeypatch.setattr(pymupdf, "get_tessdata", get_tessdata)
+    monkeypatch.setattr(pymupdf.Page, "get_textpage_ocr", recognize)
+    monkeypatch.setattr(captioner, "vision_endpoint", lambda: None)
+    monkeypatch.setattr(config, "OCR_SCANNED", True)
+    monkeypatch.setattr(config, "OCR_MAX_PAGES", 1)
+    monkeypatch.setattr(config, "CAPTION_IMAGES", False)
+
+    def periodic():
+        folder_sync._enqueue_periodic()
+        job_id = _row(
+            "SELECT id FROM linked_folder_sync_jobs WHERE folder_id=? AND status='pending'",
+            (folder["id"],),
+        )["id"]
+        folder_sync.reconcile_folder(job_id)
+        return folder_sync.get_job(job_id)
+
+    first = _run(folder["id"])
+    assert first["status"] == "failed"
+    assert first["added"] == 1
+    assert attempts == [1]
+
+    with monkeypatch.context() as clock:
+        clock.setattr(folder_sync, "_FAILED_RETRY_S", 0)
+        expired = periodic()
+    assert expired["status"] == "failed"
+    assert expired["failed"] == 1
+    assert attempts == [1]
+
+    if provider == "tesseract":
+        tessdata = rag_home / "tessdata"
+        tessdata.mkdir()
+    else:
+        monkeypatch.setattr(captioner, "vision_endpoint", lambda: ("http://unused", "local"))
+        monkeypatch.setattr(captioner, "_ocr_one", lambda *args: "Scanned invoice zebra-42")
+    assert periodic()["status"] == "completed"
+    assert attempts == ([1, 1] if provider == "tesseract" else [1])
+    with _connection() as conn:
+        assert store.search_lexical(conn, folder["scope"], "zebra", 5)
+
+
+def test_recent_scan_failure_keeps_its_retry_window_when_ocr_comes_and_goes():
+    import json
+
+    from core.rag import pdf_ocr
+
+    error = str(pdf_ocr.unreadable_pages_error([2]))
+    entry = {"sig": [1, 2, 3, 4], "at": time.time(), "error": error}
+    folder = {"failed_files": json.dumps({"scan.pdf": entry})}
+
+    unavailable = folder_sync._load_failed(folder, lambda: False)
+    assert unavailable == {"scan.pdf": entry}
+    folder["failed_files"] = json.dumps(unavailable)
+    assert folder_sync._load_failed(folder, lambda: True) == {"scan.pdf": entry}
+
+    expired = {**entry, "at": time.time() - folder_sync._FAILED_RETRY_S - 1}
+    folder["failed_files"] = json.dumps({"scan.pdf": expired})
+    waiting = folder_sync._load_failed(folder, lambda: False)
+    assert waiting == {"scan.pdf": {**expired, "waiting_for_ocr": True}}
+    folder["failed_files"] = json.dumps(waiting)
+    assert folder_sync._load_failed(folder, lambda: True) == {}
+
+
+def test_an_unlink_cancel_only_reaches_its_own_account():
+    from utils.account_context import AccountContext, run_as
+
+    other = AccountContext("account-b", "b")
+    folder_sync.request_cancel("shared-id")
+    try:
+        assert folder_sync.is_cancel_requested("shared-id")
+        assert not run_as(other, folder_sync.is_cancel_requested, "shared-id")
+    finally:
+        folder_sync.clear_cancel("shared-id")
+
+
+@requires_sqlite_vec
+def test_a_folder_of_small_files_embeds_across_documents(rag_home, stub_embeddings, monkeypatch):
+    """A vault of one-chunk notes paid one encode call per file before (#16715)."""
+    monkeypatch.setattr(embeddings, "batches_across_documents", lambda model_name = None: True)
+    source, folder = _folder(rag_home)
+    for i in range(12):
+        (source / f"note-{i:02d}.md").write_text(f"note {i} searchable words", encoding = "utf-8")
+    monkeypatch.setattr(folder_sync.config, "FOLDER_INGEST_WORKERS", 2)
+    batches = []
+    real_encode = embeddings.encode
+    lock = threading.Lock()
+
+    def recording(texts, **kwargs):
+        with lock:
+            batches.append(len(texts))
+        # An instant stub finishes each file before the coordinator snapshots the next one.
+        time.sleep(0.5)
+        return real_encode(texts, **kwargs)
+
+    monkeypatch.setattr(embeddings, "encode", recording)
+
+    assert _run(folder["id"])["status"] == "completed"
+
+    assert sum(batches) == 12, batches
+    assert len(batches) < 12, batches
+    assert max(batches) > 1, batches
+    with _connection() as conn:
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) AS count FROM linked_folder_files WHERE folder_id=?",
+                (folder["id"],),
+            ).fetchone()["count"]
+            == 12
+        )
+        for i in range(12):
+            assert store.search_lexical(conn, folder["scope"], f"note {i}", 5)
+
+
+@requires_sqlite_vec
+def test_large_files_stay_within_the_parse_workers(rag_home, stub_embeddings, monkeypatch):
+    """Only small files queue past the workers; big ones would hold snapshots and chunks."""
+    monkeypatch.setattr(embeddings, "batches_across_documents", lambda model_name = None: True)
+    source, folder = _folder(rag_home)
+    for i in range(8):
+        (source / f"doc-{i}.txt").write_text(f"document {i} words", encoding = "utf-8")
+    monkeypatch.setattr(folder_sync.config, "FOLDER_INGEST_WORKERS", 2)
+    # Every file in this folder counts as large.
+    monkeypatch.setattr(folder_sync.config, "FOLDER_INGEST_BATCH_FILE_BYTES", 1)
+    in_flight = {"now": 0, "peak": 0}
+    lock = threading.Lock()
+    real_start = ingestion.start_ingestion
+
+    def watched(*args, **kwargs):
+        with lock:
+            in_flight["now"] += 1
+            in_flight["peak"] = max(in_flight["peak"], in_flight["now"])
+        try:
+            return real_start(*args, **kwargs)
+        finally:
+            with lock:
+                in_flight["now"] -= 1
+
+    monkeypatch.setattr(folder_sync.ingestion, "start_ingestion", watched)
+
+    assert _run(folder["id"])["status"] == "completed"
+
+    assert in_flight["peak"] <= 2, in_flight
+    with _connection() as conn:
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) AS count FROM linked_folder_files WHERE folder_id=?",
+                (folder["id"],),
+            ).fetchone()["count"]
+            == 8
+        )

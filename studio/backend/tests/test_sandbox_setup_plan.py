@@ -6,11 +6,14 @@
 import os
 import platform
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from core.inference import os_sandbox, sandbox_setup_plan as plan_mod
 from utils import client_ip
+
+_REAL_BWRAP_STATE = plan_mod._bwrap_state
 
 
 @pytest.fixture(autouse = True)
@@ -36,7 +39,7 @@ def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(plan_mod, "_APPARMOR_PROFILE", str(tmp_path / "bwrap-userns-restrict"))
     monkeypatch.setattr(plan_mod, "_is_wsl", lambda: state["wsl"])
     monkeypatch.setattr(plan_mod, "_running_as_root", lambda: state["root"])
-    state["bwrap"] = None  # None: follow PATH, as a trusted copy would
+    state["bwrap"] = None
 
     def bwrap_state():
         if state["bwrap"] is not None:
@@ -140,7 +143,7 @@ def test_a_profile_that_is_there_but_not_in_force_is_only_loaded(linux):
 
 def test_an_untrusted_bwrap_on_path_still_gets_the_install(linux):
     linux["tool"]("apt-get", "bwrap")
-    linux["bwrap"] = "missing"  # e.g. ~/.local/bin/bwrap and no system copy
+    linux["bwrap"] = "missing"
     plan = plan_mod.detect(False)
     assert plan.action == plan_mod.LINUX_INSTALL
     assert "bubblewrap" in plan.manual_command
@@ -174,6 +177,27 @@ def test_bwrap_state_follows_the_launchers_trust_check(monkeypatch, tmp_path):
     monkeypatch.setattr(plan_mod, "trusted_system_binary", lambda name: "/usr/bin/bwrap")
     if os.geteuid() != 0:
         assert plan_mod._bwrap_state() == "shadowed"
+
+
+@pytest.mark.parametrize("pinned", [False, True], ids = ["namespace-hidden", "pinned"])
+def test_a_refused_bwrap_installing_cannot_fix_gets_no_install(linux, monkeypatch, pinned):
+    from core.inference import sandbox_linux
+
+    linux["tool"]("apt-get", "bwrap")
+    monkeypatch.setattr(plan_mod, "_bwrap_state", _REAL_BWRAP_STATE)
+
+    def refuse():
+        raise sandbox_linux.BwrapUntrustedError(
+            f"set {sandbox_linux.BWRAP_PATH_ENV}=/usr/bin/bwrap",
+            pinned = pinned,
+            hidden_root = not pinned,
+        )
+
+    monkeypatch.setattr(sandbox_linux, "_trusted_bwrap_path", refuse)
+    plan = plan_mod.detect(False)
+    assert plan.action is None and plan.manual_command == ""
+    assert sandbox_linux.BWRAP_PATH_ENV in plan.reason
+    assert "not installed" not in plan.reason
 
 
 def test_an_unblocked_host_with_bwrap_needs_nothing(linux):
@@ -347,8 +371,18 @@ def windows(monkeypatch):
     from core.inference import mxc_policy, mxc_probe, mxc_runtime
     from utils import mxc_isolation_settings
 
+    from core.inference import wsl_host
+
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(platform, "machine", lambda: "AMD64")
+    monkeypatch.setattr(wsl_host, "native_machine", lambda: "x86_64")
+    # A supported build whatever the test host runs (Windows Server 2022 CI is build 20348).
+    monkeypatch.setattr(
+        sys,
+        "getwindowsversion",
+        lambda: SimpleNamespace(build = plan_mod.MXC_MIN_WINDOWS_BUILD, product_type = 1),
+        raising = False,
+    )
     state = {
         "installed": True,
         "missing": ("prepare-null-device",),
@@ -361,7 +395,9 @@ def windows(monkeypatch):
             raise FileNotFoundError("no runtime")
         return "identity"
 
-    monkeypatch.setattr(mxc_runtime, "installation_identity", identity)
+    monkeypatch.setattr(mxc_runtime, "verified_installation_identity", identity)
+    monkeypatch.setattr(mxc_runtime, "selected_pin", lambda: state["pin"])
+    state["pin"] = mxc_runtime.LEGACY_PIN
     monkeypatch.setattr(mxc_runtime, "probe_host_prep_steps", lambda **_kw: state["missing"])
     monkeypatch.setattr(mxc_policy, "dacl_fallback_enabled", lambda: state["opted_in"])
     monkeypatch.setattr(
@@ -372,30 +408,90 @@ def windows(monkeypatch):
         "host_prep_command",
         lambda: ["python", "install_mxc_prebuilt.py", "--prepare-host"],
     )
+    # Default: Studio is not elevated and never opens a UAC prompt itself.
+    monkeypatch.setattr(mxc_runtime, "process_elevated", lambda: state["elevated"])
+    monkeypatch.delenv(mxc_runtime.HOST_PREP_UAC_ENV, raising = False)
+    state["elevated"] = False
     monkeypatch.setattr(
         plan_mod, "windows_runtime_install_command", lambda: ["python", "install_mxc_prebuilt.py"]
     )
     return state
 
 
-def test_windows_without_the_runtime_installs_then_prepares(windows):
+@pytest.mark.parametrize("installed", [False, True])
+def test_windows_with_the_built_in_container_only_installs_mxc(windows, installed):
+    from core.inference import mxc_runtime
+
+    windows["pin"] = mxc_runtime.PRIMARY_PIN
+    windows["installed"] = installed
+    windows["missing"] = None  # no probe answer must still never add host preparation
+    plan = plan_mod.detect(False)
+    assert not any("--prepare-host" in step for step in plan.steps)
+    assert plan.elevation is None and plan.needs_consent is False
+    # windows-setup, the action Chat and Settings already offer, with only the install step: installed but
+    # failing, the installer probes 1.1.0 again and moves a PC without the built-in container to 1.0.1.
+    assert plan.action == plan_mod.WINDOWS_SETUP
+    assert plan.steps == (("python", "install_mxc_prebuilt.py"),)
+    assert (
+        "live check did not pass" if installed else "MXC runtime is not installed"
+    ) in plan.reason
+
+
+def test_windows_without_the_runtime_installs_without_any_prompt(windows):
     windows["installed"] = False
     plan = plan_mod.detect(False)
-    assert plan.action == plan_mod.WINDOWS_SETUP and plan.elevation == "uac"
+    assert plan.action == plan_mod.WINDOWS_SETUP and plan.elevation is None
+    assert plan.steps == (("python", "install_mxc_prebuilt.py"),)
+    assert plan.needs_consent is True
+    assert "MXC runtime is not installed" in plan.reason
+    # The administrator step is offered as a command to run, never as a prompt.
+    assert "--prepare-host" in plan.manual_command
+
+
+def test_windows_after_a_reboot_shows_the_admin_command_instead_of_prompting(windows):
+    windows["opted_in"] = True
+    plan = plan_mod.detect(False)
+    assert plan.action is None and plan.steps == ()
+    assert plan.elevation == plan_mod.ADMIN_MANUAL
+    assert "--prepare-host" in plan.manual_command
+    assert plan.reason.startswith("This PC needs its administrator step again after the restart")
+    assert "administrator PowerShell" in plan.reason
+
+
+def test_windows_needing_both_asks_consent_and_names_the_admin_step(windows):
+    plan = plan_mod.detect(False)
+    assert plan.action == plan_mod.WINDOWS_SETUP and plan.steps == () and plan.needs_consent
+    assert plan.elevation is None
+    assert "--prepare-host" in plan.manual_command
+    assert "administrator PowerShell" in plan.reason
+
+
+@pytest.mark.parametrize("how", ["elevated", "uac_opt_in"])
+def test_windows_runs_the_admin_step_itself_only_without_a_prompt_or_when_opted_back_in(
+    windows, monkeypatch, how
+):
+    from core.inference import mxc_runtime
+
+    if how == "elevated":
+        windows["elevated"] = True
+    else:
+        monkeypatch.setenv(mxc_runtime.HOST_PREP_UAC_ENV, "1")
+    windows["installed"] = False
+    plan = plan_mod.detect(False)
     assert plan.steps == (
         ("python", "install_mxc_prebuilt.py"),
         ("python", "install_mxc_prebuilt.py", "--prepare-host"),
     )
-    assert plan.needs_consent is True
-    assert "MXC runtime is not installed" in plan.reason
+    assert plan.elevation == (None if how == "elevated" else "uac")
 
 
-def test_windows_after_a_reboot_only_prepares(windows):
+def test_an_admin_only_plan_tells_the_owner_to_run_the_command(windows):
     windows["opted_in"] = True
-    plan = plan_mod.detect(False)
-    assert plan.steps == (("python", "install_mxc_prebuilt.py", "--prepare-host"),)
-    assert plan.needs_consent is False
-    assert plan.reason == "This PC needs its administrator step again after the restart."
+    fields = plan_mod.setup_fields_for(None, True, available = False)
+    assert fields["setup_action"] is None
+    assert fields["setup_blocked"] == "no_elevation"
+    assert "--prepare-host" in fields["manual_command"]
+    assert plan_mod.setup_fields_for(None, False, available = False)["manual_command"] == ""
 
 
 def test_windows_prepared_but_not_allowed_only_needs_consent(windows):
@@ -418,11 +514,22 @@ def test_windows_opt_in_locked_off_by_the_environment_is_not_offered(windows):
     assert "--prepare-host" in plan.manual_command
 
 
-def test_windows_arm64_is_not_offered_a_runtime_it_cannot_run(windows, monkeypatch):
+def test_windows_arm64_is_offered_its_runtime(windows, monkeypatch):
+    from core.inference import wsl_host
+
     windows["installed"] = False
-    monkeypatch.setattr(platform, "machine", lambda: "ARM64")
+    monkeypatch.setattr(wsl_host, "native_machine", lambda: "arm64")
+    assert plan_mod.windows_runtime_unsupported() is None
+    assert plan_mod.windows_runtime_plan().action == plan_mod.WINDOWS_RUNTIME
+
+
+def test_windows_x86_is_not_offered_a_runtime_it_cannot_run(windows, monkeypatch):
+    from core.inference import wsl_host
+
+    windows["installed"] = False
+    monkeypatch.setattr(wsl_host, "native_machine", lambda: "x86")
     plan = plan_mod.detect(False)
-    assert plan.action is None and "x64" in plan.reason
+    assert plan.action is None and "ARM64" in plan.reason
     assert plan_mod.windows_runtime_plan().action is None
 
 
@@ -485,3 +592,100 @@ def test_windows_commands_paste_into_windows_powershell():
         "& 'C:\\Users\\Jane Doe\\python.exe' 'C:\\Users\\Jane Doe\\studio\\install_mxc_prebuilt.py' "
         "'--install-dir' 'x'\n& 'C:\\it''s\\python.exe' '--prepare-host'"
     )
+
+
+@pytest.mark.parametrize(
+    "build,ubr,expected",
+    [
+        (26200, 6584, ("26200.6584", "26200.9278")),  # 25H2 held back by a feature-update policy
+        (26100, 9277, ("26100.9277", "26100.9278")),
+        (26200, 9278, None),
+        (26300, 9549, ("26300.9549", "26300.9550")),
+        (26120, 1, None),  # no published floor: say nothing rather than guess
+    ],
+)
+def test_windows_names_the_update_that_adds_the_builtin_container(
+    monkeypatch, build, ubr, expected
+):
+    import types
+
+    class Key:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    winreg = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = object(),
+        OpenKey = lambda *_a: Key(),
+        QueryValueEx = lambda _key, _name: (ubr, 4),
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "getwindowsversion",
+        lambda: types.SimpleNamespace(build = build, product_type = 1),
+        raising = False,
+    )
+    monkeypatch.setitem(sys.modules, "winreg", winreg)
+    assert plan_mod.windows_builtin_container_update() == expected
+
+
+def test_windows_builtin_container_hint_is_silent_when_unreadable(monkeypatch):
+    import types
+
+    def refuse(*_a):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "getwindowsversion",
+        lambda: types.SimpleNamespace(build = 26200, product_type = 1),
+        raising = False,
+    )
+    monkeypatch.setitem(
+        sys.modules, "winreg", types.SimpleNamespace(HKEY_LOCAL_MACHINE = 0, OpenKey = refuse)
+    )
+    assert plan_mod.windows_builtin_container_update() is None
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert plan_mod.windows_builtin_container_update() is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "reads this PC's registry")
+def test_windows_builtin_container_hint_reads_this_pc():
+    update = plan_mod.windows_builtin_container_update()
+    if update is not None:
+        current, required = update
+        assert current.split(".")[0] == required.split(".")[0]
+        assert int(current.split(".")[1]) < int(required.split(".")[1])
+
+
+def test_windows_server_gets_no_builtin_container_hint(monkeypatch):
+    import types
+
+    def refuse(*_a):
+        raise AssertionError("the registry is not read on Server")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(
+        sys,
+        "getwindowsversion",
+        lambda: types.SimpleNamespace(build = 26100, product_type = 3),
+        raising = False,
+    )
+    monkeypatch.setitem(
+        sys.modules, "winreg", types.SimpleNamespace(HKEY_LOCAL_MACHINE = 0, OpenKey = refuse)
+    )
+    assert plan_mod.windows_builtin_container_update() is None
+
+
+@pytest.mark.parametrize(("elevation", "remote_ok"), [(None, True), ("uac", False)])
+def test_a_windows_setup_that_prompts_nothing_also_runs_from_a_remote_owner_session(
+    elevation, remote_ok
+):
+    plan = plan_mod.SetupPlan(platform = "win32", action = plan_mod.WINDOWS_SETUP, elevation = elevation)
+    assert plan_mod.can_run_here(plan, owner = True, local = True)
+    assert plan_mod.can_run_here(plan, owner = True, local = False) is remote_ok
+    assert not plan_mod.can_run_here(plan, owner = False, local = True)

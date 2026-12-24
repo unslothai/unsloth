@@ -1,18 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A missing `triton` must not stop `unsloth/_gpu_init.py`.
-
-The PyPI `triton` project publishes no Windows wheel (Windows is served by the separate
-`triton-windows` package), so a CPU only Windows install has no `triton` at all. The
-module level `import triton` in `unsloth/_gpu_init.py` was unconditional, so `import
-unsloth` there died with a bare `ModuleNotFoundError: No module named 'triton'` from a
-line that only exists to resolve `libcuda_dirs` on CUDA hosts.
-
-The absent module is simulated with `sys.modules["triton"] = None`, which is what the
-import system already uses to mean "blocked": `import triton` then raises `ImportError`
-without touching the filesystem, and it blocks `triton.*` submodules too.
-"""
+"""Triton has no PyPI Windows wheel, so the module-level import in _gpu_init.py must be guarded."""
 
 from __future__ import annotations
 
@@ -101,11 +90,7 @@ def _module_level_triton_imports(tree: ast.Module) -> list[ast.Import]:
 
 
 def test_the_module_level_triton_import_is_inside_a_try():
-    """Structure, so the guard cannot be removed silently.
-
-    The bare statement at module scope is the defect: nothing below it can recover,
-    because the exception escapes `unsloth/__init__.py` itself.
-    """
+    """A bare module-scope triton import escapes unsloth/__init__.py, so it must be inside a try."""
     tree = ast.parse(GPU_INIT.read_text(encoding = "utf-8"))
     bare = _module_level_triton_imports(tree)
     assert not bare, (
@@ -127,7 +112,6 @@ def test_the_guard_binds_triton_to_none_and_records_why():
     """`triton` and `TRITON_IMPORT_ERROR` are the contract the rest of the file reads."""
     source = GPU_INIT.read_text(encoding = "utf-8")
     assert "TRITON_IMPORT_ERROR" in source
-    # Every later use of `triton` in this module has to tolerate None.
     tree = ast.parse(source)
     version_calls = [
         node
@@ -141,13 +125,7 @@ def test_the_guard_binds_triton_to_none_and_records_why():
 
 
 def test_a_missing_triton_does_not_fail_in_gpu_init():
-    """The behaviour: with triton blocked, nothing raises from `unsloth/_gpu_init.py`.
-
-    This does not assert that `import unsloth` completes. The Triton kernel modules
-    under `unsloth/kernels` and the zoo's compiler import Triton for their own reasons,
-    so the import can still stop further down; what must no longer happen is stopping
-    here, on a line whose only job is CUDA library resolution.
-    """
+    """With triton blocked, _gpu_init.py must not raise; later Triton imports may still stop the import."""
     _needs_unsloth()
     result = _import_without_triton()
     combined = result.stdout + result.stderr
@@ -199,3 +177,25 @@ def test_an_installed_triton_is_left_alone():
         pytest.skip("triton is not installed in this environment")
     assert probe.returncode == 0, combined[-4000:]
     assert "BOUND True None" in combined, combined[-4000:]
+
+
+def test_legacy_cli_prepares_cpu_device_map_without_triton():
+    result = _run(
+        f"""
+        import os, runpy, sys
+
+        sys.modules["triton"] = None
+        os.environ.update(UNSLOTH_FORCE_CPU="1", UNSLOTH_FORCE_GPU_PATH="1", UNSLOTH_CPU_BF16="0")
+        for key in ("UNSLOTH_DISABLE_CPU_FALLBACK", "UNSLOTH_ALLOW_CPU", "RANK", "LOCAL_RANK", "WORLD_SIZE"):
+            os.environ.pop(key, None)
+
+        import unsloth
+        assert unsloth.DEVICE_TYPE == "cpu"
+        cli = runpy.run_path({str(REPO_ROOT / "unsloth-cli.py")!r})
+        prepare = cli["_prepare_device_map"]
+        assert prepare(False) == (None, False)
+        os.environ.update(WORLD_SIZE="2", LOCAL_RANK="0")
+        assert prepare(False) == ({{"": "cpu:0"}}, True)
+        """
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -20,7 +20,7 @@ export type SandboxToolStatus = {
 
 export type TerminalShell = "bash" | "cmd_isolated" | "cmd_fallback";
 
-// "arch": not x64 Windows; "build": older than Windows 11 build 26100. MXC cannot run on either.
+// MXC needs x64 or ARM64 Windows 11 build 26100 or newer.
 export type RuntimeUnsupported = "arch" | "build";
 
 export type WindowsSandboxStatus = {
@@ -37,6 +37,9 @@ export type WindowsSandboxStatus = {
   prepareRepeatsAfterRestart: boolean;
   // true: MXC runs in Windows' built-in container; false: this Windows has none; null: unknown.
   builtinContainer: boolean | null;
+  // Set only when a Windows update adds the built-in container: this PC's build and the first with it.
+  windowsBuild: string | null;
+  builtinContainerBuild: string | null;
 };
 
 export type SandboxSetupPlan = {
@@ -47,12 +50,37 @@ export type SandboxSetupPlan = {
   canRun: boolean;
 };
 
+// null on backends without the setting.
+export type SandboxMemoryStatus = {
+  // null: no cap.
+  limitGb: number | null;
+  savedGb: number;
+  defaultGb: number;
+  // true: follows half of this computer's RAM (defaultGb). null: a backend without the choice.
+  auto: boolean | null;
+  minGb: number;
+  maxGb: number;
+  lockedByEnvironment: boolean;
+};
+
+// MB one file a sandboxed call writes can reach. null on Windows and on backends without the setting.
+export type SandboxFileSizeStatus = {
+  limitMb: number;
+  savedMb: number;
+  defaultMb: number;
+  minMb: number;
+  maxMb: number;
+  lockedByEnvironment: boolean;
+};
+
 export type SandboxStatus = {
   platform: string;
   python: SandboxToolStatus;
   terminal: SandboxToolStatus;
   terminalShell: TerminalShell | null;
   windows: WindowsSandboxStatus | null;
+  memory: SandboxMemoryStatus | null;
+  fileSize: SandboxFileSizeStatus | null;
   setup: SandboxSetupPlan | null;
   checkedAt: number;
   restored?: number;
@@ -61,6 +89,9 @@ export type SandboxStatus = {
 export type SandboxSettingsUpdate = {
   allowDaclFallback?: boolean;
   persistentReadGrants?: boolean;
+  memoryLimitGb?: number;
+  memoryLimitAuto?: true;
+  fileSizeLimitMb?: number;
 };
 
 export type HostPrepState =
@@ -123,6 +154,41 @@ type ApiWindowsStatus = {
   prepare_repeats_after_restart?: boolean;
   // biome-ignore lint/style/useNamingConvention: API schema
   builtin_container?: boolean | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  windows_build?: string | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  builtin_container_build?: string | null;
+};
+
+type ApiMemoryStatus = {
+  // biome-ignore lint/style/useNamingConvention: API schema
+  limit_gb?: number | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  saved_gb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  default_gb?: number;
+  auto?: boolean;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  min_gb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  max_gb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  locked_by_environment?: boolean;
+};
+
+type ApiFileSizeStatus = {
+  // biome-ignore lint/style/useNamingConvention: API schema
+  limit_mb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  saved_mb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  default_mb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  min_mb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  max_mb?: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  locked_by_environment?: boolean;
 };
 
 type ApiSandboxStatus = {
@@ -132,6 +198,9 @@ type ApiSandboxStatus = {
   // biome-ignore lint/style/useNamingConvention: API schema
   terminal_shell?: TerminalShell | null;
   windows?: ApiWindowsStatus | null;
+  memory?: ApiMemoryStatus | null;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  file_size?: ApiFileSizeStatus | null;
   setup?: ApiSetupPlan | null;
   // biome-ignore lint/style/useNamingConvention: API schema
   checked_at?: number;
@@ -202,6 +271,37 @@ function windowsFromApi(
         : windows.host_prep_missing,
     prepareRepeatsAfterRestart: windows.prepare_repeats_after_restart ?? true,
     builtinContainer: windows.builtin_container ?? null,
+    windowsBuild: windows.windows_build ?? null,
+    builtinContainerBuild: windows.builtin_container_build ?? null,
+  };
+}
+
+function fileSizeFromApi(
+  fileSize: ApiFileSizeStatus | null | undefined,
+): SandboxFileSizeStatus | null {
+  if (!fileSize || typeof fileSize.saved_mb !== "number") return null;
+  return {
+    limitMb: fileSize.limit_mb ?? fileSize.saved_mb,
+    savedMb: fileSize.saved_mb,
+    defaultMb: fileSize.default_mb ?? 4096,
+    minMb: fileSize.min_mb ?? 1,
+    maxMb: fileSize.max_mb ?? 1048576,
+    lockedByEnvironment: fileSize.locked_by_environment ?? false,
+  };
+}
+
+function memoryFromApi(
+  memory: ApiMemoryStatus | null | undefined,
+): SandboxMemoryStatus | null {
+  if (!memory || typeof memory.saved_gb !== "number") return null;
+  return {
+    limitGb: memory.limit_gb ?? null,
+    savedGb: memory.saved_gb,
+    defaultGb: memory.default_gb ?? 8,
+    auto: memory.auto ?? null,
+    minGb: memory.min_gb ?? 1,
+    maxGb: memory.max_gb ?? 4096,
+    lockedByEnvironment: memory.locked_by_environment ?? false,
   };
 }
 
@@ -212,6 +312,8 @@ export function statusFromApi(status: ApiSandboxStatus): SandboxStatus {
     terminal: toolFromApi(status.terminal),
     terminalShell: status.terminal_shell ?? null,
     windows: windowsFromApi(status.windows),
+    memory: memoryFromApi(status.memory),
+    fileSize: fileSizeFromApi(status.file_size),
     setup: setupFromApi(status.setup),
     checkedAt: status.checked_at ?? 0,
   };
@@ -231,7 +333,7 @@ export function jobFromApi(job: ApiHostPrepJob): HostPrepJob {
   };
 }
 
-// Older backends lack these routes: reported apart from a failure so the tab can say so.
+// Older backends lack these routes; report that apart from a failure.
 async function checked(
   res: Response,
   route: string,
@@ -259,12 +361,21 @@ export async function updateSandboxSettings(
   update: SandboxSettingsUpdate,
   fallbackMessage: string,
 ): Promise<SandboxStatus> {
-  const body: Record<string, boolean> = {};
+  const body: Record<string, boolean | number> = {};
   if (update.allowDaclFallback !== undefined) {
     body.allow_dacl_fallback = update.allowDaclFallback;
   }
   if (update.persistentReadGrants !== undefined) {
     body.persistent_read_grants = update.persistentReadGrants;
+  }
+  if (update.memoryLimitGb !== undefined) {
+    body.memory_limit_gb = update.memoryLimitGb;
+  }
+  if (update.memoryLimitAuto) {
+    body.memory_limit_auto = true;
+  }
+  if (update.fileSizeLimitMb !== undefined) {
+    body.file_size_limit_mb = update.fileSizeLimitMb;
   }
   const res = await authFetch(ROUTE, {
     method: "PUT",
