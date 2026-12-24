@@ -6692,7 +6692,6 @@ class ExternalProviderClient:
                 tools_array.append(image_tool)
             if tools_array:
                 body["tools"] = tools_array
-        # A mode also applies to hosted tools; a pinned function needs function tools.
         if responses_choice is not None and (
             responses_user_function_tools or (enabled_tools and isinstance(responses_choice, str))
         ):

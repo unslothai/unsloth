@@ -77,7 +77,6 @@ def responses_function_call(call_id: str, name: str, arguments: str) -> dict[str
 
 
 def responses_function_output(call_id: str, content: Any) -> dict[str, Any]:
-    """Send a tool result as text, or as input parts when it carries images."""
     output = content if isinstance(content, str) else ""
     if isinstance(content, list):
         parts = []
@@ -108,7 +107,7 @@ def responses_function_tools(tools: list[dict[str, Any]] | None) -> list[dict[st
             entry["description"] = function["description"]
         parameters = function.get("parameters")
         if not isinstance(parameters, dict):
-            # No arguments. Closed, because a strict tool requires that.
+            # Closed: a strict tool requires it.
             parameters = {"type": "object", "additionalProperties": False}
         entry["parameters"] = normalize_function_schema(parameters)
         if function.get("strict") is not None:
