@@ -172,12 +172,21 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
     }),
     {
       name: "unsloth_chat_preferences",
-      // v0 stored the old off default for everyone, so it cannot tell a choice from the default.
-      version: 1,
-      migrate: (persisted, version) =>
-        version < 1 && persisted && typeof persisted === "object"
-          ? { ...persisted, showInlineEditResponse: true }
-          : persisted,
+      // Each record stores every default, so an old default cannot be told from a choice.
+      version: 2,
+      migrate: (persisted, version) => {
+        if (!persisted || typeof persisted !== "object") return persisted;
+        const next: Record<string, unknown> = { ...persisted };
+        if (version < 1) next.showInlineEditResponse = true;
+        // v1 opened thinking while it streamed by default.
+        if (version < 2) {
+          if (next.thinkingVisibility === "auto") delete next.thinkingVisibility;
+          if (next.collapseThinkingByDefault === false) {
+            delete next.collapseThinkingByDefault;
+          }
+        }
+        return next;
+      },
       merge: (persisted, current) => {
         const saved = persisted as Partial<ChatPreferencesState> | undefined;
         // Records written before the three-state settings carry two booleans instead.
