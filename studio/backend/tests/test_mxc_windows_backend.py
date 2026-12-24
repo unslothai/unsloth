@@ -307,6 +307,8 @@ def test_cancelled_probe_waiter_does_not_block_behind_the_live_probe(monkeypatch
     release = threading.Event()
     calls = []
     monkeypatch.setattr(mxc_probe.mxc_runtime, "installation_identity", lambda: "generation")
+    # Each test has its own Studio home: the real answer builds a settings database inside the waits below.
+    monkeypatch.setattr(mxc_probe.mxc_policy, "dacl_fallback_enabled", lambda: False)
 
     def live_probe(*_args, **_kwargs):
         calls.append(True)

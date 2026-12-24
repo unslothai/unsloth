@@ -165,6 +165,8 @@ def test_an_invalidate_during_a_probe_keeps_its_result_out(monkeypatch, tmp_path
     import threading
 
     _clock, calls = _count_live_probes(monkeypatch, "blocked before the fix")
+    # The real answer builds this test's settings database inside the waits below.
+    monkeypatch.setattr(mxc_probe.mxc_policy, "dacl_fallback_enabled", lambda: False)
     started, release = threading.Event(), threading.Event()
     live = mxc_probe._probe
 
