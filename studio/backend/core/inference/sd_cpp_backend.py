@@ -92,6 +92,9 @@ from core.inference.diffusion_memory import (
     OFFLOAD_MODEL,
     OFFLOAD_NONE,
     OFFLOAD_SEQUENTIAL,
+    carry_load_budget,
+    _vram_budget_fraction,
+    vram_budget_scope,
 )
 from core.inference import sd_cpp_args as sd_cpp_args_mod
 from core.inference.sd_cpp_args import (
@@ -3361,14 +3364,17 @@ def _image_vram_budget_flags(
     if device != "cuda" or off_torch is not None:
         return []
     try:
-        from utils.vram_budget_settings import VRAM_FRACTION_DEFAULT, get_vram_budget_fraction
-        fraction = get_vram_budget_fraction()
+        from utils.vram_budget_settings import VRAM_FRACTION_DEFAULT
+
+        # Without this load's scope, both reads answer with the budget a retained video pipeline loaded under.
+        in_scope = vram_budget_scope("image", load = True)
+        fraction = in_scope(_vram_budget_fraction)()
     except Exception:  # noqa: BLE001 -- an unreadable setting keeps the base argv
         return []
     if fraction >= VRAM_FRACTION_DEFAULT:
         return []
     pinned = ordinal is not None and (masked or "--backend" in flags)
-    free, total = _image_card_memory_bytes(device, ordinal, pinned)
+    free, total = in_scope(_image_card_memory_bytes)(device, ordinal, pinned)
     out = sd_cpp_args_mod.lowered_vram_budget_flags(
         flags,
         free_bytes = free,
@@ -4353,7 +4359,7 @@ class SdCppDiffusionBackend:
             )
 
         account_thread(
-            target = hub_replay.carry(self._run_load),
+            target = carry_load_budget(hub_replay.carry(self._run_load)),
             kwargs = dict(
                 repo_id = repo_id,
                 display_repo_id = display_repo_id,

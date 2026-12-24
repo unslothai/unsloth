@@ -217,3 +217,12 @@ def test_a_render_the_budget_is_too_small_for_names_the_setting(monkeypatch, fla
     with pytest.raises(RuntimeError, match = "failed during weight preparation") as err:
         b._generate_server(b._state, **_gen_kwargs())
     assert ("Raise the VRAM Budget" in str(err.value)) is named
+
+
+def test_a_retained_video_budget_does_not_replace_the_image_loads(monkeypatch):
+    from core.inference import diffusion_memory as dm
+
+    _cards(monkeypatch, [0.5])
+    _set_fraction(monkeypatch, 0.40)
+    monkeypatch.setitem(dm._LOAD_BUDGET_FRACTIONS, "video", DEFAULT)
+    assert bk._image_vram_budget_flags("/x/sd-server", "cuda", None, []) == ["--max-vram", "5.15"]
