@@ -106,6 +106,7 @@ export {
   effectiveTrainingObjective,
   isRlRole,
   isRlTrainingMethod,
+  joinedPromptColumns,
   missingRlRoles,
   rlObjectiveSupported,
   rlStartMissing,

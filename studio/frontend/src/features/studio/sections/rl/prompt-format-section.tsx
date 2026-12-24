@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { GRPO_DEFAULT_SYSTEM_PROMPT } from "@/config/training";
 import {
   effectiveSystemPrompt,
+  joinedPromptColumns,
   previewCell,
   ruleTags,
   useRlWorkspaceStore,
@@ -60,7 +61,6 @@ export function PromptFormatSection(): ReactElement {
   const promptColumn = Object.entries(s.mapping).find(
     ([, role]) => role === "prompt",
   )?.[0];
-  const userText = promptColumn ? previewCell(previewRow?.[promptColumn]) : "";
   // A row's own system message wins in training, so the preview and tag check use it too.
   const system = effectiveSystemPrompt(previewRow, s.mapping, s.prompt);
 
@@ -72,6 +72,21 @@ export function PromptFormatSection(): ReactElement {
         .flatMap((r) => ruleTags(r.rule)),
     ),
   ];
+  const joined = joinedPromptColumns(
+    "grpo",
+    Object.keys(previewRow ?? {}),
+    s.mapping,
+    library
+      .filter((r) => selected.has(r.name) && !r.shadowed)
+      .map((r) => r.rule?.compare_to)
+      .filter((c): c is string => typeof c === "string"),
+    previewRow,
+  );
+  const userTexts = promptColumn
+    ? [...joined.before, promptColumn, ...joined.after]
+        .map((column) => ({ column, text: previewCell(previewRow?.[column]) }))
+        .filter(({ text }) => text !== "")
+    : [];
   const missingTags = tags.filter((tag) => !system.includes(tag));
 
   const choose = (value: string) => {
@@ -148,9 +163,15 @@ export function PromptFormatSection(): ReactElement {
             <span className="text-sky-700 dark:text-sky-300">
               {t("rl.prompt.user")}
             </span>
-            <span className="line-clamp-3 break-words text-foreground/85">
-              {userText || t("rl.prompt.noRow")}
-            </span>
+            <div className="flex min-w-0 flex-col gap-2 text-foreground/85">
+              {userTexts.length === 0
+                ? t("rl.prompt.noRow")
+                : userTexts.map(({ column, text }) => (
+                    <span key={column} className="line-clamp-3 break-words">
+                      {text}
+                    </span>
+                  ))}
+            </div>
           </div>
           {tags.length > 0 &&
             (missingTags.length === 0 ? (

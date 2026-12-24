@@ -58,6 +58,7 @@ function harness() {
       RL_REQUIRED_ROLES: { grpo: [] },
       RL_ROLES: { grpo: [] },
       isRlRole: () => true,
+      joinedPromptColumns: () => ({ before: [], after: [] }),
       rlStartMissing: () => [],
       syncRlMapping: (_o: unknown, _c: unknown, mapping: unknown) => mapping,
     },

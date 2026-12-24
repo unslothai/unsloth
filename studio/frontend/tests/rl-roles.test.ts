@@ -10,6 +10,7 @@ registerBundlerResolver();
 const {
   RL_IGNORE,
   effectiveTrainingObjective,
+  joinedPromptColumns,
   missingRlRoles,
   resolveRlMapping,
   rowWithReference,
@@ -235,4 +236,24 @@ test("deleting a user reward keeps it selected when a bundled one of that name r
   assert.deepEqual(withoutDeletedReward(selected, "mine", library), [
     { name: "exact-answer", weight: 2 },
   ]);
+});
+
+test("the passage and options a question comes with are shown as part of the prompt", () => {
+  const race = { article: "a", question: "q", options: ["x", "y"], answer: "A" };
+  const joined = (
+    row: Record<string, unknown>,
+    mapping: Record<string, string> = {},
+    compareTo: string[] = ["answer"],
+    objective: "grpo" | "dpo" = "grpo",
+  ) => joinedPromptColumns(objective, Object.keys(row), mapping, compareTo, row);
+  assert.deepEqual(joined(race), { before: ["article"], after: ["options"] });
+  assert.deepEqual(joined(race, { article: RL_IGNORE, options: RL_IGNORE }), {
+    before: [],
+    after: [],
+  });
+  const squad = { context: "c", question: "q", answers: { text: ["x"] } };
+  assert.deepEqual(joined(squad).before, ["context"]);
+  assert.deepEqual(joined(squad, {}, ["context"]).before, []);
+  const alpaca = { instruction: "i", input: "x", chosen: "c", rejected: "r" };
+  assert.deepEqual(joined(alpaca, {}, [], "dpo").after, ["input"]);
 });
