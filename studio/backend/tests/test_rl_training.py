@@ -176,10 +176,8 @@ def test_rl_lengths_fit_inside_max_seq_length():
 
 def test_rl_lengths_keep_a_set_completion_and_warn_on_a_clamp():
     warnings = []
-    # Only the completion is set: it is kept and the prompt gets the rest, with no warning.
     assert rl_lengths("grpo", 2048, {"max_completion_length": 1800}, warnings.append) == (248, 1800)
     assert warnings == []
-    # Both set and too long: the completion is cut to fit, and that is said.
     assert rl_lengths(
         "grpo", 2048, {"max_prompt_length": 512, "max_completion_length": 1800}, warnings.append
     ) == (512, 1536)
@@ -488,7 +486,6 @@ def test_thinking_switch_renders_prompts_only_for_templates_that_have_one():
 
 
 def test_grpo_rows_keep_their_own_template_kwargs():
-    # TRL's GRPO reads no per-row kwargs: a row's enable_thinking wins over the run's switch.
     class Tok:
         chat_template = "{{ enable_thinking }}"
 
@@ -2221,7 +2218,6 @@ def test_gemma_fold_keeps_the_system_prompt_as_given():
 
 @pytest.mark.parametrize("optim", ["adamw_4bit_unsloth", "muon"])
 def test_unsloth_optimizers_reach_an_rl_config(optim):
-    # TRL's own configs reject these names; SFT builds its args through the same helper.
     pytest.importorskip("trl")
     try:
         import unsloth.optimizers.muon  # noqa: F401
@@ -2278,7 +2274,6 @@ def test_nested_padding_in_tool_calls_is_rendered_away():
         ]
     )
     assert _has_null_fields(padded)
-    # A null tool argument can be the answer: on its own it is not padding.
     from core.training.rl import _holds_padding
 
     assert not _holds_padding(

@@ -41,7 +41,6 @@ test("RL charts get Training Loss's smoothed line over the series", () => {
   const trend = smoothSeries(rows, "reward", 0.6);
   assert.equal(trend[1], undefined);
   assert.equal(trend[0], -1);
-  // The EMA sits between the noisy last step and the earlier ones.
   const last = trend[3] ?? Number.NaN;
   assert.ok(last > -1 && last < 3, String(last));
   assert.deepEqual(smoothSeries(rows, "reward", 0), [-1, undefined, 3, -1]);

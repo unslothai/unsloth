@@ -45,7 +45,6 @@ _AUTO_ROLE_NAMES = {
     "system": ("system", "system_prompt"),
 }
 DEFAULT_BETA = {"dpo": 0.1, "orpo": 0.1, "grpo": 0.0}
-# Mirrored by RL_LEARNING_RATES in the frontend's config/training.ts.
 DEFAULT_LEARNING_RATES = {"dpo": "5e-6", "orpo": "8e-6", "grpo": "5e-6"}
 # variant -> (loss_type, importance_sampling_level); gspo = sequence-level dr_grpo.
 GRPO_VARIANTS = {

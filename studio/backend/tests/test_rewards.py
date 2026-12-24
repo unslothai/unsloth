@@ -241,7 +241,6 @@ def test_try_it_gives_rewards_the_inputs_training_does(column, cell):
     specs = [{"name": "same", "kind": "rule", "rule": rule}]
     mapping = {"question": "prompt"}
     dataset = Dataset.from_list([raw])
-    # Try it's row is the dataset preview's: the stored row as JSON.
     preview_row = json.loads(json.dumps(dataset[0]))
     if cell is _MISSING:
         with pytest.raises(ValueError) as trained:
@@ -251,7 +250,6 @@ def test_try_it_gives_rewards_the_inputs_training_does(column, cell):
         assert str(previewed.value) == str(trained.value)
         return
     formatted, _ = format_rl_dataset(dataset, "grpo", mapping, reward_keep_columns(specs))
-    # What TRL hands each reward: the prompt, and every other column as a list.
     trained = formatted[0]
     training_args = ([trained.pop("prompt")], {k: [v] for k, v in trained.items()})
     assert grpo_reward_inputs(preview_row, specs, mapping) == training_args
@@ -630,7 +628,6 @@ def test_a_currency_sign_does_not_cost_a_correct_answer(user_root):
     gsm8k = "Each costs $9, so 2 cost $18.\n#### 18"
     assert rewards.score_rule(numeric, "<answer>$18</answer>", gsm8k) == 3.0
     assert rewards.score_rule(exact, "<answer>$18</answer>", gsm8k) == 2.0
-    # A wrong number with a thousands separator still scores below the right one.
     assert rewards.score_rule(numeric, "<answer>1,800</answer>", gsm8k) == -1.0
     assert rewards.score_rule(numeric, "<answer>18</answer>", "$1,800") == -1.0
     assert rewards.score_rule(numeric, "<answer>€1,800</answer>", "1800") == 3.0

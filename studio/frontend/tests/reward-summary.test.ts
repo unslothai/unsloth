@@ -11,7 +11,6 @@ const { formatScore, readRewardHead, ruleTags, summarizeRule } = await import(
   "../src/features/training/lib/reward-summary.ts"
 );
 
-// Bodies as validate_rule returns them for the bundled rewards.
 const strictXml = {
   type: "regex",
   pattern: "^<reasoning>\\n.*?\\n</reasoning>\\n<answer>\\n.*?\\n</answer>$",
