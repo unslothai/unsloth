@@ -65,6 +65,10 @@ class _Encoder:
         self.config = {"resident": resident, "device": "cpu"}
         self.events, self.fail, self.on_wait = events, fail, on_wait
 
+    def start(self, **kw):
+        self.config["te_quant"] = kw.get("te_quant")
+        return self
+
     def wait_ready(self, cancel = None):
         self.events.append("wait")
         if self.on_wait is not None:
@@ -108,7 +112,7 @@ def load(fake_runtime, monkeypatch):  # noqa: F811
             events, resident = resident, fail = fail, on_wait = newer_load if supersede else None
         )
         monkeypatch.setattr(video_mod, "apply_memory_plan", apply)
-        monkeypatch.setattr("core.inference.video_ltx25.start_text_encoder", lambda **_kw: encoder)
+        monkeypatch.setattr("core.inference.video_ltx25.start_text_encoder", encoder.start)
         error = None
         try:
             backend.load_pipeline(
@@ -227,7 +231,7 @@ def _threaded_load(
 
     encoder.wait_ready = wait_ready
     monkeypatch.setattr(video_mod, "apply_memory_plan", apply)
-    monkeypatch.setattr("core.inference.video_ltx25.start_text_encoder", lambda **_kw: encoder)
+    monkeypatch.setattr("core.inference.video_ltx25.start_text_encoder", encoder.start)
     if after is not None:
         monkeypatch.setattr("core.inference.video_t5_trim.install", after)
     backend = VideoBackend()

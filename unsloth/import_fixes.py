@@ -10812,20 +10812,25 @@ def _torchcodec_load_failure(exc):
     return "refused" if "WinError 4551" in str(exc) else "native"
 
 
-def _torchcodec_would_only_be_refused():
-    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
-    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
-    if sys.platform != "win32" or "torchcodec" in sys.modules:
+def _smart_app_control_is_on():
+    """Reads one registry value. The same as in studio/backend/utils/code_integrity.py."""
+    if sys.platform != "win32":
         return False
     try:
         import winreg
         key = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as policy:
-            if winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] != 1:
-                return False
-    except OSError:
+            return winreg.QueryValueEx(policy, "VerifiedAndReputablePolicyState")[0] == 1
+    except (ImportError, OSError):
         return False
-    return not _ffmpeg_on_loader_path()
+
+
+def _torchcodec_would_only_be_refused():
+    """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
+    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
+        return False
+    return _smart_app_control_is_on() and not _ffmpeg_on_loader_path()
 
 
 _TORCHCODEC_FALLBACK_NOTES = {
@@ -16406,6 +16411,17 @@ def fix_transformers_longcat_lsa_config():
         )
 
 
+def _native_model_module(name):
+    import importlib
+
+    import unsloth
+
+    if getattr(unsloth, "_IS_CPU_BACKEND", False):
+        # The __init__ of unsloth.models needs Triton and puts the GPU trainers into TRL.
+        return unsloth._cpu_init._import_without_triton(f"models.{name}")
+    return importlib.import_module(f"unsloth.models.{name}")
+
+
 def fix_transformers_deepseek_v41_native():
     """On AutoConfig's unknown-architecture error for deepseek_v41, register the native implementation and retry."""
     try:
@@ -16429,9 +16445,7 @@ def fix_transformers_deepseek_v41_native():
         except (ValueError, KeyError) as error:
             if "deepseek_v41" not in str(error):
                 raise
-            from .models.deepseek_v41 import register_deepseek_v41
-
-            if register_deepseek_v41() is None:
+            if _native_model_module("deepseek_v41").register_deepseek_v41() is None:
                 raise
             return original(cls, pretrained_model_name_or_path, *args, **kwargs)
 
@@ -16442,6 +16456,12 @@ def fix_transformers_deepseek_v41_native():
         logger.info(
             "Unsloth: deepseek_v41 configs load on Unsloth's native DeepSeek-V4.1 implementation."
         )
+
+
+def names_nemochonk(model_name):
+    """False for every other model, whose load then needs nothing from unsloth.models."""
+    name = str(model_name)
+    return "nemochonk" in name.lower() or os.path.isfile(os.path.join(name, "params.json"))
 
 
 def fix_transformers_nemochonk_native():
@@ -16459,13 +16479,15 @@ def fix_transformers_nemochonk_native():
         try:
             return original(cls, pretrained_model_name_or_path, *args, **kwargs)
         except (OSError, ValueError, KeyError) as error:
-            from .models.nemochonk import register_nemochonk, resolve_nemochonk
-
             if "`nemochonk`" in str(error):
-                register_nemochonk()
+                _native_model_module("nemochonk").register_nemochonk()
                 return original(cls, pretrained_model_name_or_path, *args, **kwargs)
             # The release has params.json and no config.json: read its converted copy (an adapter names the release).
-            path = resolve_nemochonk(pretrained_model_name_or_path, *map(kwargs.get, hub_names))
+            if not names_nemochonk(pretrained_model_name_or_path):
+                raise
+            path = _native_model_module("nemochonk").resolve_nemochonk(
+                pretrained_model_name_or_path, *map(kwargs.get, hub_names)
+            )
             if path == pretrained_model_name_or_path:
                 raise
             return original(cls, path, *args, **{**kwargs, "revision": None})
@@ -16479,9 +16501,9 @@ def fix_transformers_nemochonk_native():
     @functools.wraps(tokenizer_original)
     def tokenizer_from_pretrained(cls, pretrained_model_name_or_path, *args, **kwargs):
         # The release has only tekken.json, which the Auto class cannot read; an adapter without a tokenizer names it.
-        from .models.nemochonk import resolve_nemochonk
-
-        path = resolve_nemochonk(
+        if not names_nemochonk(pretrained_model_name_or_path):
+            return tokenizer_original(cls, pretrained_model_name_or_path, *args, **kwargs)
+        path = _native_model_module("nemochonk").resolve_nemochonk(
             pretrained_model_name_or_path, *map(kwargs.get, hub_names), tokenizer = True
         )
         if path != pretrained_model_name_or_path:
