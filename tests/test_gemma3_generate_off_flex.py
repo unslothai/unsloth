@@ -20,7 +20,7 @@ from unsloth.models.vision import _NonFlexGenerate, _flex_generate_configs
 def _no_opt_out(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FLEX_ATTENTION_GENERATE", raising = False)
     # The prompts here are tiny: count them as long, except where a test sets the limit itself.
-    monkeypatch.setattr(vision, "_SHORT_PROMPT", 0)
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", 0, raising = False)
 
 
 def _text_model(model_type = "gemma3_text", attn = "flex_attention"):
@@ -345,7 +345,7 @@ def test_real_generate_prefills_on_flex_and_decodes_off_flex():
 
 @pytest.mark.parametrize("prompt_len, expected", [(20, "eager"), (21, "flex_attention")])
 def test_short_prompt_skips_flex(monkeypatch, prompt_len, expected):
-    monkeypatch.setattr(vision, "_SHORT_PROMPT", 80)  # two rows, two heads
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", 80, raising = False)  # two rows, two heads
     model = _text_model()
     with _NonFlexGenerate(model):
         _steps(model, prompt_len = prompt_len)
@@ -355,7 +355,7 @@ def test_short_prompt_skips_flex(monkeypatch, prompt_len, expected):
 
 @pytest.mark.parametrize("cache", ["static", "dynamic"])
 def test_real_generate_with_a_short_prompt_past_the_window(monkeypatch, cache):
-    monkeypatch.setattr(vision, "_SHORT_PROMPT", 4096)
+    monkeypatch.setattr(vision, "_SHORT_PROMPT", 4096, raising = False)
     model = _tiny_gemma3()
     kw = dict(_generate_kwargs(), cache_implementation = cache)
     seen = _record_paths(model, model.model.layers[0])
@@ -391,7 +391,7 @@ def test_a_short_prompt_with_images_answers_as_on_flex(monkeypatch):
     _skip_without_flex_prefill(model, kw)
     logits = []
     for limit in (0, 2048):
-        monkeypatch.setattr(vision, "_SHORT_PROMPT", limit)
+        monkeypatch.setattr(vision, "_SHORT_PROMPT", limit, raising = False)
         with _NonFlexGenerate(model):
             logits.append(torch.stack(model.generate(**kw).logits))
     assert torch.allclose(*logits, atol = 1e-5)
