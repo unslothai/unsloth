@@ -41,6 +41,7 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from utils.first_token_timeout import (
     finish_first_token_wait,
     socket_timeout,
@@ -2473,6 +2474,9 @@ class ExternalProviderClient:
             )
         ):
             await self.served_engine(model)
+        # Only what is sent: the context fit keeps a system turn, but would drop an exchange as the oldest turns.
+        if self.provider_type == "llama_cpp" and leading_date_turn(messages):
+            messages = date_as_own_turns(messages, await self.served_chat_template(model))
         served_kind = self._served_as or self.provider_type
         # Continuing rejects add_generation_prompt; strict endpoints 400 on unknown fields.
         _continue_body = (

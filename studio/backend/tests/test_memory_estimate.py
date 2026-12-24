@@ -14,6 +14,12 @@ from pathlib import Path
 
 import pytest
 
+# A sibling test may put this directory on sys.path and import this file top-level.
+try:
+    from ._sparse_file import extend_sparse
+except ImportError:
+    from _sparse_file import extend_sparse
+
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
@@ -5037,7 +5043,7 @@ def _snapshot_or_headers(repo, tmp_path):
         header = shard["header"].encode()
         with open(tmp_path / name, "wb") as f:
             f.write(struct.pack("<Q", len(header)) + header)
-            f.truncate(shard["size"])
+            extend_sparse(f, shard["size"])
     return str(tmp_path)
 
 

@@ -49,7 +49,7 @@ from core.inference.diffusion_multigpu import (
     with_load_selection,
 )
 from core.inference.sd_cpp_multigpu import split_for_load
-from core.inference import hub_replay, sd_cpp_replicas
+from core.inference import hub_replay, page_read_ahead, sd_cpp_replicas
 from core.inference.diffusion_families import (
     krea2_raw_checkpoint,
     krea2_sd_cpp_flow_shift,
@@ -4267,6 +4267,7 @@ class SdCppDiffusionBackend:
         started: Optional[SdCppServer] = None
         # Once, before anything asks: every resolution in this load must give the same answer.
         self._loading_card = selected_card_identity(gpu_ordinal)
+        page_read_ahead.load_started("images")
         try:
             # Resolve the binary up front so an install failure surfaces before the multi-GB pull.
             mode, server_binary, engine = self._resolve_backend()
@@ -4376,6 +4377,7 @@ class SdCppDiffusionBackend:
                 except Exception as exc:  # noqa: BLE001 -- bookkeeping never fails a load
                     logger.debug("sd_cpp.companion_link_record_failed: %s", exc)
 
+            page_read_ahead.note(paths.values())
             files = SdCppModelFiles(
                 diffusion_model = paths["diffusion_model"],
                 vae = paths.get("vae"),
@@ -4793,6 +4795,7 @@ class SdCppDiffusionBackend:
                     self._stop_reserved(orphan)
                 if superseded:
                     return
+                page_read_ahead.loaded("images")
                 logger.info(
                     "sd_cpp.loaded: repo=%s gguf=%s device=%s mode=%s speed=%s offload_flags=%s",
                     state.repo_id,

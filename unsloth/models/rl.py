@@ -505,8 +505,9 @@ def PatchRL(FastLanguageModel):
                 if has_labels or loss_without_labels:
                     with self.compute_loss_context_manager():
                         try:
+                            from unsloth.models._utils import eval_count_batch
                             num_items_in_batch = self._get_num_items_in_batch(
-                                [inputs], self.args.device
+                                [eval_count_batch(self, inputs)], self.args.device
                             )
                         except (AttributeError, TypeError):
                             num_items_in_batch = None

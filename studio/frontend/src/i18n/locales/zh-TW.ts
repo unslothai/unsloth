@@ -9072,6 +9072,7 @@ export const zhTW = {
       codexFastHint: "快速模式會消耗更多訂閱額度",
       fastMode: "快速模式",
       effort: "推理強度",
+      inklingTools: "開啟工具時，Inkling 2 可能仍會短暫思考。",
     },
     toasts: {
       notAudioModel: "{model} 不是 Unsloth 目前能執行的音訊模型。「音訊」頁面列出了支援的模型系列。",

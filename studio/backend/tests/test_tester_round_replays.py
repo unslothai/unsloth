@@ -941,6 +941,10 @@ CAPABILITY_TABLES = {
         [(8, 9)],
         "FLUX.3 klein INT8 1024^2, 16 steps on an RTX 4090: 1.949 -> 1.793 s with wheel 1.0.2; off with older wheels",
     ),
+    "diffusion_fp8_triton_gemm.py:_ACC16_CAPS": (
+        [(12, 0)],
+        "fp8 GEMM with fp16 sums, RTX 5090 under Windows at 1024x1024: FLUX.3 klein 1.93 -> 1.53 s, Qwen-Image-2.1 7.70 -> 5.94 s; RTX Spark (12, 1) 1% slower, so it keeps the fp32 sums (#25504)",
+    ),
     "diffusion_fp8_unit_scale.py:_ADA_CAPS": (
         [(8, 9)],
         "fp8 unit-scale path is the Ada fp8 GEMM route",
