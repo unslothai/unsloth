@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Projector precision: BF16 on ROCm and pre-Ampere NVIDIA, F16 elsewhere; MiMo-VL never F16."""
+"""Projector precision: BF16 on ROCm and older NVIDIA, else F16; MiMo-VL and NemoChonk F16 last."""
 
 from __future__ import annotations
 
+import struct
 import sys
 import threading
 import types as _types
@@ -44,6 +45,11 @@ MIMO_LISTING = [
     "mmproj-F16.gguf",
     "mmproj-F32.gguf",
 ]
+NEMOCHONK_LISTING = [
+    "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+    "mmproj-BF16.gguf",
+    "mmproj-F16.gguf",
+]
 QWEN_LISTING = [
     "Qwen2.5-VL-7B-Instruct-UD-Q4_K_XL.gguf",
     "mmproj-BF16.gguf",
@@ -68,9 +74,13 @@ def device(monkeypatch):
         "bartowski/XiaomiMiMo_MiMo-VL-7B-RL-2508-GGUF",
         "XiaomiMiMo/MiMo-VL-7B-RL-GGUF",
         "MiMo-VL-7B-RL-UD-Q4_K_XL.gguf",
+        "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+        "ggml-org/NemoChonk-Flash-422B-A24B-Preview-GGUF",
+        "foobarbif/Mistral-5-Nano-NemoChonk-95B-A7B-B70-GGUF",
+        "nemochonk",
     ],
 )
-def test_mimo_vl_is_f16_unsafe(name):
+def test_overflowing_projectors_are_f16_unsafe(name):
     assert mmproj_f16_unsafe(name)
 
 
@@ -81,6 +91,7 @@ def test_mimo_vl_is_f16_unsafe(name):
         "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF",
         "jedisct1/MiMo-7B-RL-GGUF",
         "unsloth/gemma-3-4b-it-GGUF",
+        "unsloth/Ministral-3-8B-Instruct-2512-GGUF",
         "",
         None,
     ],
@@ -136,9 +147,12 @@ def test_device_precision_probe_failure_keeps_f16(monkeypatch):
 
 
 @pytest.mark.parametrize("precision", ["f16", "bf16"])
-def test_mimo_vl_order_ignores_device(device, precision):
+@pytest.mark.parametrize(
+    "repo", ["unsloth/MiMo-VL-7B-RL-GGUF", "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"]
+)
+def test_unsafe_order_ignores_device(device, precision, repo):
     device(precision)
-    assert mmproj_order("unsloth/MiMo-VL-7B-RL-GGUF") == MMPROJ_ORDER_NO_F16
+    assert mmproj_order(repo) == MMPROJ_ORDER_NO_F16
 
 
 def test_other_model_order_follows_device(device):
@@ -189,6 +203,7 @@ def _siblings(names):
 
 def test_hub_plan(device):
     assert preferred_mmproj_sibling(_siblings(MIMO_LISTING)).rfilename == "mmproj-BF16.gguf"
+    assert preferred_mmproj_sibling(_siblings(NEMOCHONK_LISTING)).rfilename == "mmproj-BF16.gguf"
     assert preferred_mmproj_sibling(_siblings(QWEN_LISTING)).rfilename == "mmproj-F16.gguf"
     device("bf16")
     assert preferred_mmproj_sibling(_siblings(QWEN_LISTING)).rfilename == "mmproj-BF16.gguf"
@@ -208,6 +223,7 @@ def _local_pick(tmp_path, listing):
 
 def test_local_folder(device, tmp_path):
     assert _local_pick(tmp_path / "mimo", MIMO_LISTING) == "mmproj-BF16.gguf"
+    assert _local_pick(tmp_path / "nemochonk", NEMOCHONK_LISTING) == "mmproj-BF16.gguf"
     # F16 vs F32 tie on stem length and the order is the filesystem's, so the default case uses two.
     assert _local_pick(tmp_path / "qwen", QWEN_LISTING[:3]) == "mmproj-F16.gguf"
     device("bf16")
@@ -281,7 +297,12 @@ def test_llama_update_job_clears_the_device_precision(monkeypatch):
     assert device_mmproj_precision.cache_info().currsize == 0
 
 
-def _download_with_cached(monkeypatch, tmp_path, cached_name):
+def _download_with_cached(
+    monkeypatch,
+    tmp_path,
+    cached_name,
+    hf_repo = "unsloth/MiMo-VL-7B-RL-GGUF",
+):
     from core.inference import llama_cpp
 
     cached = _touch(tmp_path / cached_name)
@@ -290,9 +311,7 @@ def _download_with_cached(monkeypatch, tmp_path, cached_name):
     backend._cancel_event = threading.Event()
     seen = {}
     backend._download_companion_gguf = lambda **kw: seen.update(kw)
-    got = backend._download_mmproj(
-        hf_repo = "unsloth/MiMo-VL-7B-RL-GGUF", near_path = str(tmp_path / "w.gguf")
-    )
+    got = backend._download_mmproj(hf_repo = hf_repo, near_path = str(tmp_path / "w.gguf"))
     return got, seen
 
 
@@ -304,6 +323,47 @@ def test_mimo_vl_reuses_a_cached_bf16_projector(device, monkeypatch, tmp_path):
 def test_mimo_vl_does_not_reuse_a_cached_f16_projector(device, monkeypatch, tmp_path):
     got, seen = _download_with_cached(monkeypatch, tmp_path, "mmproj-F16.gguf")
     assert got is None and seen["reuse_snapshot_sibling"] is False
+
+
+@pytest.mark.parametrize(
+    "installed, build, reused",
+    [
+        ("cuda", 13656, True),
+        ("cuda", 13171, False),
+        ("cuda", None, False),
+        ("rocm", 13559, True),
+        ("vulkan", 13656, False),
+        ("metal", 13656, False),
+        (None, 13656, False),
+    ],
+)
+def test_nemochonk_keeps_a_cached_f16_projector_only_where_it_works(
+    device, monkeypatch, tmp_path, installed, build, reused
+):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "_installed_llama_backend", lambda: installed)
+    monkeypatch.setattr(LlamaCppBackend, "probe_build_number", staticmethod(lambda: build))
+    got, seen = _download_with_cached(
+        monkeypatch, tmp_path, "mmproj-F16.gguf", "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+    )
+    assert got is None and seen["reuse_snapshot_sibling"] is reused
+    assert seen["pick"](NEMOCHONK_LISTING) == "mmproj-BF16.gguf"
+
+
+def test_renamed_nemochonk_is_read_from_the_weight_header(device, tmp_path):
+    key, arch = b"general.architecture", b"nemochonk"
+    weight = tmp_path / "my-model.gguf"
+    weight.write_bytes(
+        struct.pack("<IIQQ", 0x46554747, 3, 0, 1)
+        + struct.pack("<Q", len(key))
+        + key
+        + struct.pack("<IQ", 8, len(arch))
+        + arch
+    )
+    for n in ("mmproj-F16.gguf", "mmproj-BF16.gguf"):
+        _touch(tmp_path / n)
+    assert Path(detect_mmproj_file(str(weight))).name == "mmproj-BF16.gguf"
 
 
 def test_estimate_and_loader_share_the_picker(device):

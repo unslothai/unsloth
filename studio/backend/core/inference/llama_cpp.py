@@ -38276,13 +38276,13 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
 
-        from utils.models.model_config import mmproj_f16_unsafe, mmproj_precision
+        from utils.models.model_config import cached_f16_mmproj_unsafe, mmproj_precision
 
         names = (hf_repo, near_path)
         pick = _mmproj_picker(hf_repo, near_path)
-        f16_unsafe = any(mmproj_f16_unsafe(n) for n in names)
+        f16_unsafe = any(cached_f16_mmproj_unsafe(n) for n in names)
         if f16_unsafe and near_path:
-            # Only a cached MiMo-VL F16 projector is broken; a cached BF16 / F32 one is reused as usual.
+            # Only a cached F16 projector is broken; a cached BF16 / F32 one is reused as usual.
             cached = _companion_snapshot_sibling(near_path, pick)
             with contextlib.suppress(OSError):
                 if cached and mmproj_precision(cached) != "f16" and Path(cached).stat().st_size > 0:

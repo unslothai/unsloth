@@ -2182,7 +2182,11 @@ def mmproj_matches_model_family(model_path: str, mmproj_path: str) -> bool:
 
 
 # MiMo-VL's F16 projector overflows to NaN on GPU: every image, then the rest of the chat, answers "!!!!".
-_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl", _re.IGNORECASE)
+# NemoChonk's does in its last vision layer, and the reply ends in "corrupted output".
+_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl|nemochonk", _re.IGNORECASE)
+# From this llama.cpp build on, NemoChonk's works on CUDA and ROCm, which run it in BF16. Vulkan and
+# Metal still overflow on some images.
+_NEMOCHONK_F16_CUDA_BUILD = 13559
 _MMPROJ_PRECISION_RE = _re.compile(r"[-_.](bf16|f16|f32)(?:[-_.]mmproj)?\.gguf$", _re.IGNORECASE)
 _NAME_DELIMS = "-_. "
 _MMPROJ_PRECISION_TAIL_RE = _re.compile(r"(?:[-_.](?:bf16|f16|f32))?(?:[-_.]mmproj)?$")
@@ -2193,6 +2197,21 @@ MMPROJ_ORDER_NO_F16 = ("bf16", "f32", None, "f16")
 
 def mmproj_f16_unsafe(name: Optional[str]) -> bool:
     return bool(name) and _F16_UNSAFE_MMPROJ_RE.search(str(name)) is not None
+
+
+def cached_f16_mmproj_unsafe(name: Optional[str]) -> bool:
+    """Whether an F16 projector already on disk is replaced, not just ranked last."""
+    if not mmproj_f16_unsafe(name):
+        return False
+    if "nemochonk" in str(name).lower():
+        try:
+            from core.inference.llama_cpp import LlamaCppBackend
+            from utils.hardware.hardware import _installed_llama_backend
+            if _installed_llama_backend() in ("cuda", "rocm"):
+                return (LlamaCppBackend.probe_build_number() or 0) < _NEMOCHONK_F16_CUDA_BUILD
+        except Exception as e:
+            logger.debug(f"cached_f16_mmproj_unsafe probe failed: {e}")
+    return True
 
 
 @functools.lru_cache(maxsize = 1)
@@ -2566,7 +2585,7 @@ def detect_mmproj_file(
         return None
 
     # Score, longest shared prefix past mmproj- (else all tie at zero), then shorter stem.
-    order = mmproj_order(str(p))
+    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     best = max(
         scored,
         key = lambda sc: (
