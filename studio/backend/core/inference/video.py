@@ -2416,6 +2416,10 @@ def _video_stop(pipe: Any, fam: Any, check_cancel: Any):
     )
 
 
+def _export_stop(cancel: Any):
+    return stoppable_export(cancel) if _video_stop_enabled() else contextlib.nullcontext()
+
+
 def _step_stop(pipe: Any, check_cancel: Any):
     """Checks a Stop between the blocks of a denoiser step. Not on a pipeline whose steps replay as CUDA graphs: those are
     short, and an error during a capture costs the graph."""
@@ -21276,14 +21280,20 @@ class VideoBackend:
                         if batch_audio is not None and len(batch_audio) > index
                         else None
                     )
-                    rider_results.append(
-                        {
-                            "mp4_bytes": self._encode_mp4(
+                    try:
+                        with _export_stop(rider.cancel):
+                            rider_mp4 = self._encode_mp4(
                                 output.frames[index],
                                 out_fps,
                                 rider_audio,
                                 pipe if rider_audio is not None else None,
-                            ),
+                            )
+                    except StopRequested:
+                        rider_results.append(None)
+                        continue
+                    rider_results.append(
+                        {
+                            "mp4_bytes": rider_mp4,
                             "seed": int(rider.seed),
                             "negative_prompt": rider.negative_prompt,
                             "num_frames": len(output.frames[index]),
@@ -21314,7 +21324,7 @@ class VideoBackend:
                     )
                 else:
                     # Encoded during the decode when its frames (and soundtrack) are exactly these (_encode_mp4 claims it).
-                    with offer_stream(stream_session):
+                    with offer_stream(stream_session), _export_stop(cancel):
                         if audio_sample_rate is None:
                             mp4_bytes = self._encode_mp4(
                                 video_frames, out_fps, audio_track, pipe if fam.has_audio else None
@@ -21438,9 +21448,7 @@ class VideoBackend:
 
         def finish(owns_slot: bool) -> bytes:
             try:
-                with (
-                    stoppable_export(cancel) if _video_stop_enabled() else contextlib.nullcontext()
-                ):
+                with _export_stop(cancel):
                     mp4_bytes = self._encode_mp4(*held[0], **encode_kwargs)
                 if owns_slot:
                     self._gen = {"active": False}

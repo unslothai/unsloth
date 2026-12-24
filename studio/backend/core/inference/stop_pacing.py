@@ -39,8 +39,7 @@ def paced_check(
     long_call_s: Optional[float] = None,
     short_call_s: Optional[float] = None,
 ) -> Callable[..., None]:
-    """A function to run before each device call: call n waits for call n-2 to finish, so at most one earlier call is
-    pending, and a Stop ends the wait.
+    """To run before each call: call n waits for call n-2 to finish, so at most one earlier call is pending.
 
     Once such a wait took ``long_call_s``, each call waits for all earlier ones: a Stop outlasts only the running call.
     A wait under ``short_call_s`` lets one more call queue up, so quick calls keep the device fed."""
@@ -82,7 +81,6 @@ def stop_before_calls(
     record_event: Optional[Any] = None,
     long_call_s: Optional[float] = None,
 ):
-    """``paced_check`` before each call of ``modules``."""
     before_call = paced_check(check_cancel, record_event, long_call_s)
     handles: list = []
     for module in modules:

@@ -694,6 +694,41 @@ def test_everyone_stopping_stops_the_denoise(monkeypatch, saved):
     assert backend._gen.get("error") == VIDEO_CANCELLED_MSG
 
 
+@pytest.mark.parametrize(
+    "stops, kept, exported",
+    [
+        (["ride"], {"lead"}, [1, 3]),
+        (["lead"], {"ride"}, [3, 3]),
+        (["ride", "lead"], set(), [1, 0]),
+    ],
+)
+def test_a_stop_during_a_shared_export_ends_only_the_stopped_clips(
+    monkeypatch, saved, stops, kept, exported
+):
+    from core.inference.stop_pacing import check_export_stop
+
+    backend = _backend(monkeypatch)
+    account = video_module.current_account_id()
+    written = []
+
+    def _encode(frames, *_args, **_kwargs):
+        written.append(0)
+        for _ in range(3):
+            check_export_stop()
+            written[-1] += 1
+            if written == [1]:
+                for vid in stops:
+                    assert backend.cancel_generate(expected_video_id = vid, expected_account = account)
+        return pickle.dumps(frames)
+
+    backend._encode_mp4 = _encode
+    _start_pair(backend)
+    _wait_idle(backend)
+    assert written == exported and set(saved) == kept
+    for vid in stops:
+        assert backend.generate_outcome(vid, account)["error"] == VIDEO_CANCELLED_MSG
+
+
 class _DecodeCalls:
     """Counts the VAE decoder calls and runs ``then`` after the first one."""
 
