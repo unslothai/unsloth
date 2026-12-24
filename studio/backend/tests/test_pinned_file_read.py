@@ -176,14 +176,19 @@ def test_a_file_system_says_whether_it_takes_direct_reads(mapped, reader, monkey
     assert not reader.reads_direct(src) and not reader.reads_direct(torch.zeros(SIZE))
 
 
-@pytest.mark.parametrize("how", ["written", "written during the read", "replaced", "error"])
+@pytest.mark.parametrize(
+    "how", ["written", "written, no pagemap", "written during the read", "replaced", "error"]
+)
 def test_reads_past_the_page_cache_leave_the_rest_to_the_mapping(mapped, reader, monkeypatch, how):
     if "during" in how and reader._pagemap is None:
         pytest.skip("pagemap is unreadable in this process")
     src = _weights(mapped[1])["gguf"]
     real = reader._read_direct
-    if how == "written":
+    if how in ("written", "written, no pagemap"):
+        if "no pagemap" in how:
+            _use_smaps(reader)
         src[700] ^= 1
+        reader.look_again()
     elif how == "replaced":
         other = mapped[0].with_suffix(".new")
         other.write_bytes(b"\0" * mapped[0].stat().st_size)

@@ -242,6 +242,7 @@ def test_the_mapping_serves_what_the_file_cannot(pc, monkeypatch, how):
 
         monkeypatch.setattr(h3i, "_place_text_encoder", write_first)
     encoder = pc.pipe._enter("text_encoder")
+    per_page = pc.streamers[-1].stager._readers[1]._pagemap is not None
     if how == "replaced":
         other = pc.path.with_suffix(".new")
         other.write_bytes(b"\0" * pc.path.stat().st_size)
@@ -253,7 +254,7 @@ def test_the_mapping_serves_what_the_file_cannot(pc, monkeypatch, how):
     else:
         done = [done for _name, _at, done in pc.reads]
         assert max(pc.direct) < LAYER and (
-            any(done) and not all(done) if how == "written" else not any(done)
+            any(done) and not all(done) if how == "written" and per_page else not any(done)
         )
 
 
@@ -343,8 +344,9 @@ def test_a_weight_written_after_placement_is_kept_without_pagemap(pc):
     encoder = pc.pipe._enter("text_encoder")
     layers = encoder.model.language_model.layers
     for reader in pc.streamers[-1].stager._readers:
-        os.close(reader._pagemap)
-        reader._pagemap = None
+        if reader._pagemap is not None:
+            os.close(reader._pagemap)
+            reader._pagemap = None
         reader.look_again()
     layers[3].codes.data[0, 0] ^= 1
     pc.want[3] = layers[3].codes.detach().clone()
