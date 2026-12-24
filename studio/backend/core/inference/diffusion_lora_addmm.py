@@ -6,7 +6,7 @@
 PEFT's ``Linear.forward`` runs ``result + lora_B(lora_A(x)) * scaling``: the full-width B output, a scaled copy and
 the sum are three [rows, out] passes per adapted layer. When the adapters stay unfolded (GGUF, a group-offloaded
 pipe, the first render after a change) that is every step. Here the sum and the scale ride in the B GEMM's epilogue
-(fp32, one rounding), out of place so a base output that something else holds is never written. L4, FLUX.2 klein 4B
+(fp32, one rounding), in the base output's own memory where nothing else can read it (``_addmm``), else in a copy. L4, FLUX.2 klein 4B
 at 1024 px, rank-32 adapter on 100 layers, s/step over no adapter: Q8_0 GGUF +20.9% -> +10.4%, bf16 resident
 (group policy, unfolded) +23.6% -> +9.9%, bf16 streamed (low_vram) +70% -> +51%.
 
@@ -29,6 +29,31 @@ _PATCHED = "_unsloth_lora_addmm"
 CALLS = [0, 0]  # [epilogue path, PEFT path], eager calls only
 # Kill switch cached by eager calls; traced code reads it since os.environ graph-breaks dynamo on torch 2.4.
 _ENABLED = [True]
+
+_ALLOCATING = ("GGUFLinear", "NativeWeightOnlyLinear")
+_OP: list = [None]  # the mutating op of compiled blocks; None (torch without custom ops): addmm
+
+
+def _register_op() -> Any:
+    """``out += alpha * h @ up^T`` as an op that writes its first argument. Autograd-free callers only."""
+    try:
+        import torch
+
+        if hasattr(torch.ops.unsloth_studio, "lora_addmm_"):
+            return torch.ops.unsloth_studio.lora_addmm_
+
+        @torch.library.custom_op(
+            "unsloth_studio::lora_addmm_",
+            mutates_args = ("out",),
+            schema = "(Tensor(a!) out, Tensor h, Tensor up, float alpha) -> ()",
+        )
+        def op(out, h, up, alpha):
+            out.addmm_(h, up.t(), alpha = alpha)
+
+        op.register_fake(lambda out, h, up, alpha: None)
+        return torch.ops.unsloth_studio.lora_addmm_
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _count(path: int) -> None:
@@ -128,8 +153,46 @@ def _active(layer: Any, x: Any) -> Any:
     return _plain_adapters(layer, x)
 
 
-def _add(layer: Any, x: Any, result: Any, active: list) -> Any:
-    """``result`` (the base layer's output) plus the ``active`` adapters."""
+def _owns_output(base: Any) -> bool:
+    """Whether ``base`` allocates every output it returns and nothing can have kept it: a Linear class whose forward we
+    know, with no hook and no forward of its own (either may hold, share or return a view of a buffer)."""
+    import torch
+
+    known = type(base) is torch.nn.Linear or type(base).__name__ in _ALLOCATING
+    return known and "forward" not in base.__dict__ and not _hooked(base)
+
+
+def _addmm(
+    out: Any,
+    h: Any,
+    up: Any,
+    own: bool,
+    alpha: float = 1,
+) -> Any:
+    """``out + alpha * h @ up^T`` with ``torch.addmm``'s bits. Out of place, addmm first copies ``out`` (its GEMM reads
+    and writes the result), so where nothing else can read ``out`` the GEMM runs on it directly. Eager: only with
+    ``own``. Compiled: the copy is written down and Inductor drops it when it can prove that."""
+    import torch
+
+    if not _thread_compiling():
+        return (
+            out.addmm_(h, up.t(), alpha = alpha) if own else torch.addmm(out, h, up.t(), alpha = alpha)
+        )
+    if _OP[0] is None:
+        return torch.addmm(out, h, up.t(), alpha = alpha)
+    out = out.clone()
+    _OP[0](out, h, up, alpha)
+    return out
+
+
+def _add(
+    layer: Any,
+    x: Any,
+    result: Any,
+    active: list,
+    own: bool = False,
+) -> Any:
+    """``result`` (the base layer's output) plus the ``active`` adapters; ``own``: nothing else reads ``result``."""
     import torch
 
     if not active:
@@ -153,7 +216,7 @@ def _add(layer: Any, x: Any, result: Any, active: list) -> Any:
     first = active[0]
     if len(active) == 1 and not isinstance(layer.scaling[first], torch.Tensor):
         h = x2 @ layer.lora_A[first].weight.t()
-        out = torch.addmm(out, h, layer.lora_B[first].weight.t(), alpha = float(layer.scaling[first]))
+        out = _addmm(out, h, layer.lora_B[first].weight, own, float(layer.scaling[first]))
         return out.view(result.shape)
     # a tensor scale is read at run time, so a weight change neither recompiles nor recaptures
     if len(active) == 1:
@@ -173,9 +236,9 @@ def _add(layer: Any, x: Any, result: Any, active: list) -> Any:
     h = x2 @ a_cat.t()
     if h.dtype == torch.float16:
         # h * scale can pass fp16's 65504 where PEFT's scaled delta does not: fold the scale into B instead
-        out = torch.addmm(out, h, (b_cat.float() * scale).to(h.dtype).t())
+        out = _addmm(out, h, (b_cat.float() * scale).to(h.dtype), own)
     else:
-        out = torch.addmm(out, (h.float() * scale).to(h.dtype), b_cat.t())
+        out = _addmm(out, (h.float() * scale).to(h.dtype), b_cat, own)
     return out.view(result.shape)
 
 
@@ -199,7 +262,7 @@ def _forward(original: Any) -> Any:
             if outs is not None:
                 _count(0)
                 return outs[0]
-        return _add(self, x, self.base_layer(x), active)
+        return _add(self, x, self.base_layer(x), active, _owns_output(self.base_layer))
 
     setattr(forward, _PATCHED, True)
     forward._unsloth_original = original
@@ -217,6 +280,7 @@ def install() -> bool:
     if original is None:
         return False
     enabled()  # refresh the flag traced forwards read
+    _OP[0] = _OP[0] or _register_op()
     if getattr(original, _PATCHED, False):
         return True
     linear.forward = _forward(original)

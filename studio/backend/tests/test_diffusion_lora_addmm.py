@@ -304,6 +304,7 @@ def test_stacked_adapters_add_in_one_epilogue_pass(monkeypatch, pinned):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(torch, "addmm", counting)
+    monkeypatch.setattr(torch.Tensor, "addmm_", lambda out, *a, **k: counting(out, *a, **k))
     with torch.no_grad():
         out = m(x)
     assert la.CALLS == [1, 0] and out.dtype == torch.bfloat16
@@ -354,3 +355,96 @@ def test_meta_tensors_run_peft_not_an_autocast_error():
     with torch.no_grad():
         y = m(x)
     assert y.shape == (2, 96) and y.device.type == "meta"
+
+
+def _keeps(base, kind):
+    """Make ``base`` hand out a tensor something else still reads; what it reads."""
+    kept = []
+    if kind == "hook":
+        base.register_forward_hook(lambda _m, _a, out: kept.append(out))
+    elif kind == "own forward":  # a shared buffer, returned as a view
+        buf = base(torch.randn(6, 64)).detach()
+        kept.append(buf)
+        base.forward = lambda x: buf[: x.shape[0]]
+    else:
+
+        class Cached(type(base)):
+            def forward(self, x):
+                if not kept:
+                    kept.append(super().forward(x))
+                return kept[0]
+
+        base.__class__ = Cached
+    return kept
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("adapters", [("a",), ("a", "b")])
+@pytest.mark.parametrize("pinned", [False, True])
+@pytest.mark.parametrize("compiled", [False, True])
+def test_the_sum_runs_in_the_base_outputs_memory_with_the_same_bits(
+    monkeypatch, dtype, adapters, pinned, compiled
+):
+    m = _model(dtype = dtype, adapters = adapters)
+    if pinned:
+        _pin(m)
+    x = torch.randn(6, 64, dtype = dtype)
+    monkeypatch.setattr(la, "_owns_output", lambda base: False)
+    with torch.no_grad():
+        want = m(x)
+    monkeypatch.undo()
+    assert la.install()
+    if compiled:
+        writes = []
+        real = torch.Tensor.addmm_
+        spy = lambda out, *a, **k: writes.append(out.data_ptr()) or real(out, *a, **k)  # noqa: E731
+        run = torch.compile(m)
+        with torch.no_grad():
+            run(x)
+            monkeypatch.setattr(torch.Tensor, "addmm_", spy)
+            got = run(x)
+        assert writes == [got.data_ptr()]
+    else:
+        out = []
+        linear = torch.nn.functional.linear
+        monkeypatch.setattr(
+            torch.nn.functional, "linear", lambda *a, **k: out.append(linear(*a, **k)) or out[-1]
+        )
+        with torch.no_grad():
+            got = m(x)
+        assert got.data_ptr() == out[0].data_ptr()
+    assert torch.equal(got, want)
+
+
+@pytest.mark.parametrize("kind", ["hook", "own forward", "subclass"])
+def test_a_base_output_with_another_reader_is_not_written(kind):
+    m = _model()
+    x = torch.randn(6, 64)
+    want_kept = _keeps(m[0].base_layer, kind)
+    with torch.no_grad():
+        first = m(x)
+        before = want_kept[0].clone()
+        assert torch.equal(m(x), first)
+    assert torch.equal(want_kept[0], before) and not torch.equal(before[:6], first)
+
+
+def test_a_compiled_sum_copies_a_base_output_that_is_read_again_or_is_a_view():
+    class Reads(torch.nn.Module):
+        def __init__(self, view):
+            super().__init__()
+            self.m, self.view = _model(), view
+            self.register_buffer("buf", torch.randn(6, 96))
+
+        def forward(self, x):
+            layer = self.m[0]
+            base = self.buf[: x.shape[0]] if self.view else layer.base_layer(x)
+            return la.add_adapters(layer, x, base), base * 2
+
+    for view in (False, True):
+        mod, x = Reads(view), torch.randn(6, 64)
+        buf = mod.buf.clone()
+        with torch.no_grad():
+            want = mod(x)
+            got = torch.compile(mod)(x)
+        assert all(torch.allclose(a, b, atol = 1e-5) for a, b in zip(got, want))
+        assert torch.equal(mod.buf, buf)

@@ -524,7 +524,7 @@ def _on(x: Any) -> bool:
     if x.dtype != torch.bfloat16 or _STATE["broken"]:
         return False
     index = x.device.index
-    if not _thread_compiling() and index not in _STATE["on"]:
+    if not _thread_compiling() and index is not None and index not in _STATE["on"]:
         prepare(index)
     return bool(_STATE["on"].get(index, False))
 
