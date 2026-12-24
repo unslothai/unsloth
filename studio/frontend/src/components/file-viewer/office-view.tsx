@@ -141,6 +141,10 @@ function sanitizeDocxHtml(
   const kept = cut === -1 ? html : html.slice(0, cut);
   const doc = new DOMParser().parseFromString(`<body>${kept}</body>`, "text/html");
   for (const element of Array.from(doc.body.querySelectorAll("*"))) {
+    if (element.localName === "input") {
+      element.replaceWith(element.hasAttribute("checked") ? "☒" : "☐");
+      continue;
+    }
     if (!DOCX_TAGS.has(element.localName)) {
       element.replaceWith(...Array.from(element.childNodes));
       continue;

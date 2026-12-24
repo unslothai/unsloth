@@ -8,7 +8,7 @@ import { DOMParser } from "@xmldom/xmldom";
 import { strToU8, zipSync } from "fflate";
 
 import { cellsText, formatNumber, readDelimited, readPptx, readXlsx, withDelimiter } from "../src/components/file-viewer/office.ts";
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
 
@@ -615,6 +615,58 @@ test("thumbnails render no nested controls: sheet tabs as labels, Word links wit
   assert.match(view, /sanitizeDocxHtml\(value, THUMBNAIL_DOCX_ELEMENTS, \{ links: false \}\)/);
   assert.match(view, /attr\.name === "href" && \(!links \|\|/);
   assert.match(view, /thumbnail=\{thumbnail\}\n\s*\/>/);
+});
+
+test("an opened Word form shows its tick boxes, ticked or empty", async () => {
+  const { stripTypeScriptTypes } = await import("node:module");
+  const { default: mammoth } = await import("mammoth");
+  const { repackDocxPreviewArchive } = await import("../src/features/chat/attachment-content.ts");
+  const view = readSrc("components/file-viewer/office-view.tsx");
+  const source = view.slice(view.indexOf("const DOCX_TAGS"), view.indexOf("const DOCX_PAGE_WIDTH"));
+  const parseFromString = (html: string) => {
+    const body = new DOMParser().parseFromString(html, "application/xhtml+xml").documentElement;
+    const elements = Array.from(body.getElementsByTagName("*"), (element) =>
+      Object.assign(element, {
+        replaceWith: (...nodes: (Node | string)[]) => {
+          for (const node of nodes) {
+            element.parentNode!.insertBefore(typeof node === "string" ? body.ownerDocument.createTextNode(node) : node, element);
+          }
+          element.parentNode!.removeChild(element);
+        },
+      }),
+    );
+    return { body: { querySelectorAll: () => elements, get innerHTML() { return Array.from(body.childNodes, String).join(""); } } };
+  };
+  const sanitize = new Function("DOMParser", `${stripTypeScriptTypes(source)}; return sanitizeDocxHtml;`)(
+    function () { return { parseFromString }; },
+  ) as (html: string, maxElements: number, options?: { links: boolean }) => { html: string };
+
+  const text = (value: string) => `<w:r><w:t xml:space="preserve">${value}</w:t></w:r>`;
+  const control = (checked: string, glyph: string) =>
+    `<w:sdt><w:sdtPr><w14:checkbox><w14:checked w14:val="${checked}"/></w14:checkbox></w:sdtPr><w:sdtContent>${text(glyph)}</w:sdtContent></w:sdt>`;
+  const field = (state: string) =>
+    `<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox>${state}</w:checkBox></w:ffData></w:fldChar></w:r>` +
+    `<w:r><w:instrText> FORMCHECKBOX </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+  const paragraphs = [
+    control("1", "☒") + text(" Yes ") + control("0", "☐") + text(" No"),
+    field('<w:default w:val="0"/><w:checked/>') + text(" Yes ") + field('<w:default w:val="0"/>') + text(" No"),
+    field('<w:default w:val="1"/>') + text(" Post ") + field('<w:default w:val="1"/><w:checked w:val="0"/>') + text(" Phone"),
+    text("&lt;input checked/&gt;"),
+  ];
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+  const form = zipSync({
+    "[Content_Types].xml": strToU8("<Types/>"),
+    "_rels/.rels": rels(`<Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/>`),
+    "word/document.xml": strToU8(`<w:document ${W}><w:body>${paragraphs.map((p) => `<w:p>${p}</w:p>`).join("")}</w:body></w:document>`),
+  });
+  for (const thumbnail of [false, true]) {
+    const { archive } = repackDocxPreviewArchive("form.docx", form, 60, { keptImagesOnly: thumbnail });
+    const { value } = await mammoth.convertToHtml({ buffer: Buffer.from(archive) });
+    assert.equal(
+      sanitize(value, 2000, { links: !thumbnail }).html,
+      "<p>☒ Yes ☐ No</p><p>☒ Yes ☐ No</p><p>☒ Post ☐ Phone</p><p>&lt;input checked/&gt;</p>",
+    );
+  }
 });
 
 test("a .csv is split by what its own rows use", () => {
