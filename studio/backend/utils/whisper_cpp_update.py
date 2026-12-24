@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -520,6 +521,98 @@ def _first_install_plan(plan: dict, *, force_refresh: bool) -> dict:
         },
     )
     return plan
+
+
+# A gap between the llama.cpp and whisper.cpp releases lasts minutes to hours.
+_HEAL_RETRY_SECONDS = 3600.0
+_heal_lock = threading.Lock()
+_heal_not_before = 0.0
+
+
+def heal_missing_install(model: Optional[str] = None) -> bool:
+    """Install a missing whisper.cpp in the background once a release fits the installed llama.cpp.
+
+    Setup leaves none behind when it runs before that release is out, and nothing else would add it
+    later. ``model`` is the dictation model Transformers is serving meanwhile. Never raises or waits;
+    True means a worker was started."""
+    global _heal_not_before
+    try:
+        if _find_binary() is not None or time.monotonic() < _heal_not_before:
+            return False
+        if not _heal_lock.acquire(blocking = False):
+            return False
+        try:
+            _heal_not_before = time.monotonic() + _HEAL_RETRY_SECONDS
+            threading.Thread(
+                target = _heal, args = (model,), name = "whisper-cpp-heal", daemon = True
+            ).start()
+        except BaseException:
+            _heal_lock.release()
+            raise
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("whisper heal: could not start", error = str(exc))
+        return False
+
+
+def _heal(model: Optional[str]) -> None:
+    global _heal_not_before
+    try:
+        phase = _first_install_plan({"phase": None}, force_refresh = False)["phase"]
+        if phase is None:
+            return
+        if model is None and _only_transformers_has_a_model():
+            # The next dictation names the model to fetch; do not make it wait out the retry time.
+            _heal_not_before = 0.0
+            return
+        if not (_resolve_prebuilt_for_host(force_refresh = True) or {}).get("prebuilt_available"):
+            logger.info("whisper heal: no whisper.cpp release fits the installed llama.cpp yet")
+            return
+        if model is not None and not _fetch_whisper_cpp_model(model):
+            return
+        from utils import llama_cpp_update
+
+        # A running update may be swapping the libraries whisper.cpp links to, and installs whisper.cpp itself.
+        if not llama_cpp_update._operation_lock.acquire(blocking = False):
+            _heal_not_before = 0.0
+            return
+        try:
+            result = run_first_install_phase(phase, lambda *args, **kwargs: None)
+        finally:
+            llama_cpp_update._operation_lock.release()
+        logger.info("whisper heal: finished", result = result.get("message") or result)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("whisper heal: failed", error = str(exc)[-500:])
+    finally:
+        _heal_lock.release()
+
+
+def _lacks_whisper_cpp_file(model_id: str) -> bool:
+    """Downloaded for Transformers only: whisper.cpp reads another file and would call it not downloaded."""
+    from core.inference import stt_ggml_sidecar, stt_sidecar
+    return (
+        stt_sidecar.is_model_downloaded(model_id)
+        and stt_ggml_sidecar._cached_model_path(model_id) is None
+    )
+
+
+def _only_transformers_has_a_model() -> bool:
+    from core.inference.stt_ggml_sidecar import GGML_STT_MODELS
+    return any(_lacks_whisper_cpp_file(model_id) for model_id in GGML_STT_MODELS)
+
+
+def _fetch_whisper_cpp_model(model: str) -> bool:
+    """Download the file before the engine, so dictation never stops while whisper.cpp takes over."""
+    from core.inference import stt_ggml_sidecar
+
+    model_id = stt_ggml_sidecar.resolve_ggml_model_id(model)
+    if not _lacks_whisper_cpp_file(model_id):
+        return True
+    logger.info("whisper heal: downloading the dictation model for whisper.cpp", model = model_id)
+    stt_ggml_sidecar.start_model_download(model_id)
+    while stt_ggml_sidecar.download_status().get("downloading"):
+        time.sleep(1.0)
+    return stt_ggml_sidecar._cached_model_path(model_id) is not None
 
 
 def _host_slim_asset(name: str) -> bool:
