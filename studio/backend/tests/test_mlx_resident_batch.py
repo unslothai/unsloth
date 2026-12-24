@@ -599,3 +599,8 @@ def test_only_a_screenshot_request_its_context_affords_reaches_the_model_as_take
     replies = _queue.Queue()
     worker._handle_image_tokens(_Undeclared(16384), {"width": 8, "height": 8}, replies)
     assert {"tokens", "error"}.isdisjoint(replies.get()), "an engine without the budget must say so"
+
+
+def test_the_fake_unsloth_does_not_outlive_collection():
+    """find_spec("unsloth") raises on a module without a spec, for every later test."""
+    assert getattr(sys.modules.get("unsloth"), "__spec__", True) is not None
