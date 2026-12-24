@@ -7,6 +7,7 @@ the other half instead of being refused."""
 from __future__ import annotations
 
 import types
+from dataclasses import replace
 
 import pytest
 
@@ -56,6 +57,7 @@ def _pc(
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: free)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: ram_gib * GIB)
     monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)  # the test runner's own
+    monkeypatch.setattr(dm, "_rss_anon_mib", lambda: 500)
     for name in (SWITCH, OVERRIDE):
         monkeypatch.delenv(name, raising = False)
 
@@ -153,6 +155,24 @@ def _plan_now(weights_gib):
         companion_dense_mib = 8 * GIB,
         runtime_headroom_mib = 3 * GIB,
     )
+
+
+def test_a_model_that_loaded_once_loads_again(monkeypatch):
+    # klein 4B in 16-bit, measured: 28.4 GB free at first; 23.2 GB in the second load, the server then holds 3.2 GB
+    plan = replace(
+        _plan_now_on(monkeypatch, 28448),
+        estimates = dict(model_dense_mib = 15224, base_overhead_mib = 2048),
+    )
+    assert dm.apu_pool_offload_fits(plan, "flux.2-klein")
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 23758)
+    assert not dm.apu_pool_offload_fits(plan, "flux.2-klein")
+    monkeypatch.setattr(dm, "_rss_anon_mib", lambda: 3272)
+    assert dm.apu_pool_offload_fits(plan, "flux.2-klein")
+
+
+def _plan_now_on(monkeypatch, ram_free_mib):
+    _pc(monkeypatch, ram_free_gib = ram_free_mib / GIB)
+    return _plan_now(15)
 
 
 def _worker(monkeypatch, second_run_gib):

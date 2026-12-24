@@ -3740,9 +3740,9 @@ def apu_pool_offload_fits(plan: Any, family: Optional[str] = None) -> bool:
             if measured is not None
             else plan.estimates.get("runtime_headroom_mib")
         )
-        needed = sum(
-            int(v or 0) for v in (weights, working, plan.estimates.get("base_overhead_mib"))
-        )
+        # What the server itself grows by; after a first model it holds that already, and ``ram`` is lower by it.
+        overhead = int(plan.estimates.get("base_overhead_mib") or 0) - int(_rss_anon_mib() or 0)
+        needed = int(weights) + int(working or 0) + max(0, overhead)
         return needed + system_ram_reserve_mib(ram) <= int(ram)
     except Exception:  # noqa: BLE001 - unreadable: the refusal stands
         return False
