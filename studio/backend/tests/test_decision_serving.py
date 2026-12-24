@@ -1108,7 +1108,7 @@ def test_a_loading_clef_worker_dies_with_unsloth(tmp_path):
         if worker is not None and _running(worker):
             # It can finish dying after the check; a cleanup error must not hide the real failure.
             try:
-                os.kill(worker, signal.SIGKILL)
+                os.kill(worker, getattr(signal, "SIGKILL", signal.SIGTERM))
             except ProcessLookupError:
                 pass
 
