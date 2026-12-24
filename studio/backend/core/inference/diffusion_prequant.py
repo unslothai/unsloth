@@ -2689,6 +2689,9 @@ def load_prequantized_transformer(
                 host_copy_follows = host_copy_follows,
                 logger = logger,
             )
+        from .diffusion_int8_text_input import unpack_float_inputs
+
+        unpack_float_inputs(transformer, scheme, metadata.get("family") or family, logger = logger)
         if declares_rotation(metadata) or comfy_rotated or rotated_here:
             try:
                 import torch
