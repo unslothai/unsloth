@@ -109,8 +109,10 @@ import {
   type ChatFolder,
   arrangeChatFiles,
   chatFileBytes,
+  filesNamedElsewhere,
   scheduleChatFiles,
   settledMessageCount,
+  withoutMovedCopies,
 } from "../lib/chat-files";
 import { MAX_CHAT_IMAGE_BYTES } from "../image-normalize";
 import { decodeHtmlAttachmentBytes } from "../attachment-content";
@@ -169,6 +171,8 @@ export function ChatFilesBridge() {
   ]
     .filter((id): id is string => Boolean(id))
     .join("\u0000");
+  // Projects the chat has left, listed only to recognise the copies it took along.
+  const leftKey = JSON.stringify(filesNamedElsewhere(found, sessionKey.split("\u0000")));
   const [listed, setListed] = useState<{
     key: string;
     folders: ChatFolder[];
@@ -197,22 +201,32 @@ export function ChatFilesBridge() {
     }
     let live = true;
     const sessions = sessionKey.split("\u0000");
+    const named: string[] = JSON.parse(leftKey);
+    const left = [...new Set(named.map((file) => file.split("\u0000")[0]))];
     Promise.all(
-      sessions.map((sessionId) =>
+      [...sessions, ...left].map((sessionId) =>
         listSandboxFiles(sessionId)
           .then((files) => ({ sessionId, files }))
           .catch(() => ({ sessionId, files: [] })),
       ),
-    ).then((folders) => {
+    ).then(([current, ...others]) => {
       if (live) {
+        const rest = others.slice(0, sessions.length - 1);
+        const earlier = rest.filter(({ sessionId }) => !sideSessions.includes(sessionId));
         listedKey.current = sessionKey;
-        setListed({ key: sessionKey, folders });
+        setListed({
+          key: sessionKey,
+          folders: [
+            withoutMovedCopies(current, earlier, others.slice(rest.length), named),
+            ...rest,
+          ],
+        });
       }
     });
     return () => {
       live = false;
     };
-  }, [sessionKey, running, uploads, sideSessions]);
+  }, [sessionKey, leftKey, running, uploads, sideSessions]);
 
   const folders = listed?.key === sessionKey ? listed.folders : NO_FOLDERS;
 

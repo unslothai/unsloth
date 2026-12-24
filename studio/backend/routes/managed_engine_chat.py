@@ -98,6 +98,8 @@ class ManagedToolTransport:
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if getattr(self.engine, "prompt_progress", False):
+            body["return_progress"] = True
         if max_tokens:
             body["max_tokens"] = max_tokens
         continuing = self._continuing and messages[-1].get("role") == "assistant"
@@ -485,6 +487,9 @@ async def managed_tool_chat(
             thought_template = template if heal_allowed or tools else None,
         )
         stripper = api.ServerToolCallStripper()
+        prefill_relay = api._ExternalPrefillRelay(
+            ui_events, bool((payload.model_extra or {}).get("return_progress"))
+        )
         stream = None
         failed = False
         try:
@@ -608,6 +613,11 @@ async def managed_tool_chat(
                         continue
                 if api._openai_sse_status(monitor_id, line) == "error":
                     failed = True
+                progress_events = prefill_relay.replace(line)
+                if progress_events is not None:
+                    for event in progress_events:
+                        yield _with_model(event.rstrip("\n"), public)
+                    continue
                 if not ui_events and api.is_ui_control_sse_line(line):
                     yield ": keep-alive"
                     continue
