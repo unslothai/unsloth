@@ -3724,6 +3724,12 @@ RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
 
 def rl_trainer_row_tools_prompts(function_name, function):
     """TRL 1.x renders a batch of prompts in one call, without the rows' own `tools`."""
+    if function_name == "_generate_and_score_completions":
+        batch = 'prompts = [x["prompt"] for x in inputs]'
+        return function.replace(
+            batch,
+            f"{batch}\n        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)",
+        )
     if function_name != "_tokenize_prompts":
         return function
     return re.sub(
@@ -4294,7 +4300,6 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
         "                if 'tools' in _ct_ and _unsloth_row_tools(_inp_.get('tools')):\n"
         "                    _kw_['tools'] = _unsloth_row_tools(_inp_['tools'])\n"
         "            self._unsloth_batch_chat_kwargs.append(_kw_)\n"
-        "        self._unsloth_batch_tools = _unsloth_grpo_batch_tools(inputs)\n"
     )
     _target_line = 'prompts = [x["prompt"] for x in inputs]'
     if _target_line in function:

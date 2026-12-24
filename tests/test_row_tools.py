@@ -54,8 +54,9 @@ def test_each_row_is_rendered_with_its_own_tools(prompts, kind):
 
 @pytest.mark.parametrize("prompts", ["gpu"], indirect = True)
 @pytest.mark.parametrize("form", ["list", "json", "none"])
-def test_grpo_prompts_show_each_rows_tools(prompts, form):
-    seen = prompts[f"grpo/{form}"]
+@pytest.mark.parametrize("kind", ["grpo", "rloo"])
+def test_rollout_prompts_show_each_rows_tools(prompts, kind, form):
+    seen = prompts[f"{kind}/{form}"]
     assert seen
     for text in seen:
         assert sum(f'"name": "{name}"' in text for name in NAMES) == (form != "none")

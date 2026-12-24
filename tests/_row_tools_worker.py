@@ -25,7 +25,7 @@ def dataset(kind, form):
     rows = []
     for name in NAMES:
         reply, bad = ([{"role": "assistant", "content": text}] for text in (name, "no"))
-        if kind == "grpo":
+        if kind in ("grpo", "rloo"):
             row = {"prompt": user}
         elif kind == "kto":
             row = {"prompt": user, "completion": reply, "label": name == NAMES[0]}
@@ -59,7 +59,7 @@ def trainer_for(kind, form, out, **kwargs):
         "max_length": 1024,
         "max_prompt_length": 768,
     }
-    if kind == "grpo":
+    if kind in ("grpo", "rloo"):
         args.update(num_generations = 2, max_completion_length = 4)
     known = config_cls.__dataclass_fields__
     trainer = trainer_cls(
@@ -86,20 +86,29 @@ def preference(kind, form, out):
     return shown
 
 
-def grpo(form, out):
+class _Generated(Exception):
+    pass
+
+
+def rollout(kind, form, out):
     def reward(prompts, completions, **kwargs):
         return [float(i) for i in range(len(prompts))]
 
-    trainer, model, tokenizer = trainer_for("grpo", form, out, reward_funcs = reward)
+    trainer, model, tokenizer = trainer_for(kind, form, out, reward_funcs = reward)
     seen, generate = [], model.generate
 
     def spy(*args, **kwargs):
         ids = kwargs["input_ids"] if "input_ids" in kwargs else args[0]
         seen.extend(tokenizer.batch_decode(ids))
+        if kind == "rloo":  # its backward fails on the CPU with TRL 0.23
+            raise _Generated
         return generate(*args, **kwargs)
 
     model.generate = spy
-    trainer.train()
+    try:
+        trainer.train()
+    except _Generated:
+        pass
     return seen
 
 
@@ -111,7 +120,8 @@ if __name__ == "__main__":
     for form in ("list", "json", "none"):
         for kind in ("dpo", "kto", "orpo"):
             result[f"{kind}/{form}"] = preference(kind, form, out)
-        if route == "gpu":  # CPU training keeps TRL's own GRPO
-            result[f"grpo/{form}"] = grpo(form, out)
+        if route == "gpu":  # CPU training keeps TRL's own GRPO and RLOO
+            for kind in ("grpo", "rloo"):
+                result[f"{kind}/{form}"] = rollout(kind, form, out)
     with open(f"{out}/prompts.json", "w", encoding = "utf-8") as f:
         json.dump(result, f)
