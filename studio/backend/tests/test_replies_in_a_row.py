@@ -196,3 +196,26 @@ def test_the_transformers_and_mlx_render_takes_the_chat():
 
     prompt = apply_chat_template_for_generation(_Tokenizer(), _CHATS["opens with two"])
     assert "A1\n\nA2" in prompt and prompt.index("A2") < prompt.index("Q1")
+
+
+_REFUSE_A_QUESTION_AFTER_A_RESULT = ("Ministral-3-3B-Instruct-2512", "mistral-7b-instruct-v0.3")
+
+
+@pytest.mark.parametrize("family", _FAMILIES)
+def test_a_user_turn_right_after_a_tool_result(family):
+    """The tool loop's notices, and the next question after a run that ended without a reply."""
+    template = _FAMILIES[family]
+    run = [_user("Q1"), _reply("", tool_calls = _CALLS), _RESULT]
+    messages = [*run, _user("Q2")]
+    sent = turns_the_template_takes(messages, template)
+    if family not in _REFUSE_A_QUESTION_AFTER_A_RESULT:
+        assert sent is messages
+        return
+    with pytest.raises(ValueError, match = "(?i)alternate"):
+        _render(template, messages)
+    prompt = _render(template, sent)
+    assert prompt.index("RESULT") < prompt.index("Q2")
+    # The run before the user turn and all of it after the next step stay as they were sent.
+    assert prompt.startswith(_render(template, turns_the_template_takes(run, template)))
+    longer = [*messages, _reply("", tool_calls = _CALLS), _RESULT]
+    assert _render(template, turns_the_template_takes(longer, template)).startswith(prompt)
