@@ -3538,6 +3538,7 @@ _SMALL_TALK = [
         ("Plan my week. The dentist is on Tuesday.", "The dentist moved to Thursday."),
         ("Merk dir: mein Boot heißt Ringelblume.", "Das Boot hat einen neuen Namen: Klee."),
         ("请记住，我的小船叫万寿菊。", "小船改名了，现在叫三叶草。"),
+        ("请记住，我的服务器叫Marigold。", "Marigold换了名字，叫Clementine。"),
         ("Запомни: моя лодка называется Ромашка.", "У лодки новое имя: лодка Клевер."),
     ],
 )
