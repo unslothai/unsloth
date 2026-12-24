@@ -16686,28 +16686,37 @@ def execute_tool(
             SkillError,
             read_skill_resource,
         )
+
+        # A model that spells out every optional argument sends null, not nothing.
+        resource = arguments.get("resource")
+        offset = arguments.get("offset")
+
+        def page_that_fits(page_chars):
+            page = read_skill_resource(
+                arguments.get("name") or "",
+                "SKILL.md" if resource is None else resource,
+                0 if offset is None else offset,
+                page_chars = page_chars,
+            )
+            return page if _fit_result_to_room(page, name) == page else None
+
         try:
-            page_chars = MAX_SKILL_PAGE_CHARS
-            # A model that spells out every optional argument sends null, not nothing.
-            resource = arguments.get("resource")
-            offset = arguments.get("offset")
-            while True:
-                result = read_skill_resource(
-                    arguments.get("name") or "",
-                    "SKILL.md" if resource is None else resource,
-                    0 if offset is None else offset,
-                    page_chars = page_chars,
-                )
-                fitted = _fit_result_to_room(result, name)
-                if fitted == result:
-                    return result
-                # Below this the page is nothing but its own header and footer.
-                if page_chars < MIN_SKILL_PAGE_CHARS:
-                    return (
-                        "Error: Not enough context room to read this skill resource. "
-                        "Reduce the conversation context and retry the same read_skill call."
-                    )
-                page_chars //= 2
+            best = page_that_fits(MAX_SKILL_PAGE_CHARS)
+            if best:
+                return best
+            fits, too_long = 0, MAX_SKILL_PAGE_CHARS
+            # Below the minimum the page is nothing but its own header and footer.
+            while too_long - fits > max(MIN_SKILL_PAGE_CHARS, fits // 8):
+                middle = (fits + too_long) // 2
+                page = page_that_fits(middle)
+                if page:
+                    best, fits = page, middle
+                else:
+                    too_long = middle
+            return best or (
+                "Error: Not enough context room to read this skill resource. "
+                "Reduce the conversation context and retry the same read_skill call."
+            )
         except SkillError as exc:
             error = f"Error: {exc}"
             fitted = _fit_result_to_room(error, name)
