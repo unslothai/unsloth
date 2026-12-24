@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A sweep reloads chat's server row after row, and chat adopts every load it sees: a status read
-// mid-reload reports no tool support, and chat turns every tool pill off. A benchmark must leave
-// chat's settings exactly as it found them, so these are held for the whole sweep and its restore.
+// Chat adopts every load a sweep makes, and a mid-reload status turns its tool pills off, so its
+// settings are held for the whole sweep and its restore.
 
 /** Chat's own switches plus the model capabilities they are gated on (the sweep restores the same model). */
 export const HELD_CHAT_KEYS = [

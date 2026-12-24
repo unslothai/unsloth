@@ -97,7 +97,6 @@ test("aggregate orders every row fastest first, baseline included, and measures 
     rows.map((r) => r.label),
     [MTP3.label, MTP4.label, OFF.label],
   );
-  // Total tokens over total time: 512 / (256/55 + 256/57).
   assert.equal(rows[0].mean.toFixed(3), (512 / (256 / 55 + 256 / 57)).toFixed(3));
   assert.equal(Math.round(rows[0].pct ?? 0), 90);
   assert.equal(rows[0].acceptRate, 0.78);
@@ -386,7 +385,6 @@ test("draft-cache rows are skipped on a build that drops the draft KV dtype", ()
     "this llama.cpp build has no draft KV cache flags, so the drafter kept its default cache",
   );
   assert.equal(servedMismatch(q4, { ...served, draft_cache_type: true }), null);
-  // Unknown: no skip on a guess.
   assert.equal(servedMismatch(q4, { ...served, draft_cache_type: null }), null);
   assert.equal(servedMismatch(plain, { ...served, draft_cache_type: false }), null);
 });
@@ -423,7 +421,6 @@ test("KV and draft-cache rows drop chat's inherited cache-type flags", () => {
     sent({ spec_draft_cache_type: "q4_0" }, ["-ctkd", "q8_0", "--spec-draft-type-v", "q8_0", "--jinja"]),
     ["--jinja"],
   );
-  // Rows that don't set the field keep chat's flags.
   assert.deepEqual(sent({ n_parallel: 2 }, ["-ctk", "q8_0"]), ["-ctk", "q8_0"]);
 });
 
@@ -464,7 +461,6 @@ test("offload rows that land on the CPU are skipped, not charted under GPU label
   );
   assert.equal(servedMismatch(allGpu, { offloaded_layers: 0 }), "The server placed no layers on the GPU");
   assert.equal(servedMismatch(allGpu, { offloaded_layers: 33 }), null);
-  // No count reported: nothing to check against.
   assert.equal(servedMismatch(allGpu, { offloaded_layers: null }), null);
   assert.equal(servedMismatch(cpu, { offloaded_layers: 0 }), null);
   assert.equal(servedMismatch(auto, { gpu_backend_unavailable: true, offloaded_layers: 0 }), null);
@@ -508,7 +504,6 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
   });
   // A spec sweep varies speculation itself: only the context is held.
   assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992 });
-  // Context and offload rows carry their own context.
   assert.deepEqual(pinFromServed("context", {}, served), { speculative_type: "mtp", spec_draft_n_max: 1 });
   // A context chat set itself already holds; Auto that turned drafting off pins to off.
   assert.deepEqual(
@@ -669,7 +664,6 @@ test("concurrent rows count every stream's tokens over the run's wall time", () 
   assert.equal(four.mean.toFixed(3), ((4 * 256) / 2.975).toFixed(3));
   assert.equal(four.perStream?.toFixed(3), "90.000");
   assert.equal(four.streams, 4);
-  // Without a concurrent row, the mean stays the decode rate and there is no per-stream figure.
   const plain = aggregate([one("a", 0, 100, 4000)], [], null);
   assert.equal(plain[0].mean, 100);
   assert.equal(plain[0].perStream, null);
@@ -746,7 +740,6 @@ test("the run-by-run chart has one point per rep, however many turns or streams 
   const variants: Variant[] = [{ label: "Auto", load: {} }, { label: "2 parallel slots", load: { n_parallel: 2 } }];
   const series = runSeries(
     [
-      // A session rep: two turns, 100 tokens at 100 tok/s and 300 at 50.
       result("Auto", 1, 100, { genTokens: 100, turn: 0 }),
       result("Auto", 1, 50, { genTokens: 300, turn: 1 }),
       result("Auto", 2, 80, { genTokens: 100, turn: 0 }),
@@ -798,7 +791,6 @@ test("a sweep holds the slots and KV chat served before it, not row 1's Auto pic
   assert.deepEqual(heldFromChat("parallel", {}, chat), { max_seq_length: 207616, cache_type_kv: "f16" });
   assert.deepEqual(heldFromChat("kv", {}, chat), { max_seq_length: 207616, n_parallel: 1 });
   assert.deepEqual(heldFromChat("context", {}, chat), { n_parallel: 1, cache_type_kv: "f16" });
-  // A value chat's own settings name is already in the base, so nothing is added over it.
   assert.deepEqual(
     heldFromChat("spec", { max_seq_length: 8192, n_parallel: 2, cache_type_kv: "q8_0" }, chat),
     {},
@@ -850,7 +842,6 @@ test("a sweep leaves chat's settings byte-identical", async () => {
   const { holdChatSettings, HELD_CHAT_KEYS } = await import(
     "../src/features/benchmarks/lib/chat-hold.ts"
   );
-  // A minimal zustand-shaped store: setState merges and notifies.
   let state: Record<string, unknown> = {
     toolsEnabled: true,
     codeToolsEnabled: true,
@@ -894,7 +885,6 @@ test("a sweep leaves chat's settings byte-identical", async () => {
   hold.release();
   const after = JSON.stringify(Object.fromEntries(HELD_CHAT_KEYS.filter((k) => k in state).map((k) => [k, state[k]])));
   assert.equal(after, before);
-  // Released: chat's own changes apply again.
   store.setState({ toolsEnabled: false });
   assert.equal(state.toolsEnabled, false);
 });
@@ -1016,7 +1006,6 @@ test("an idle ngram row turns the combined row's note and the sweep note on", ()
   const run = { config: { promptSet: "session" } } as BenchRun;
   const rows = aggregate(r9700Results(), [OFF, NGRAM, MTP2, PAIR2], OFF.label);
   const pair = rows.find((r) => r.label === PAIR2.label) as AggRow;
-  // Totals stay as reported: both drafters together.
   assert.equal(pair.drafted, 540);
   assert.equal(pair.accepted, 447);
   assert.equal(

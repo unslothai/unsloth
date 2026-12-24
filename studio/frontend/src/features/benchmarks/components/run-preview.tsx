@@ -110,7 +110,6 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
   return features;
 }
 
-/** Every Run Settings value chat will load with, the swept ones marked. */
 export function SettingsPopover({
   settings,
   varied,

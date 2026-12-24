@@ -20,7 +20,6 @@ import {
 import { useBenchmarksStore } from "../stores/benchmarks-store";
 import { useFamilyColors } from "./family-colors";
 
-/** The verdict card above a finished auto-tune run. */
 export function TuneVerdictCard({
   run,
 }: {
@@ -31,8 +30,7 @@ export function TuneVerdictCard({
   const live = useBenchmarksStore((s) => s.live);
   const colors = useFamilyColors();
   const verdict = useMemo(() => {
-    // Only rows that ran to the end can be handed to chat: a row that measured a sample
-    // then errored on a later rep leaves that sample in aggregate, so drop it here.
+    // A row that errored on a later rep still has a sample in aggregate, so drop it here.
     const done = new Set(
       run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
     );
@@ -48,8 +46,7 @@ export function TuneVerdictCard({
     (v) => v.label === verdict.pick.label,
   );
   const color = colors[variant ? familyOf(variant.load) : "other"];
-  // A cancelled run still gets a finishedAt in the runner's finally block, so gate the
-  // verdict and Apply on every row having reached an end, matching the history grid.
+  // A cancelled run gets a finishedAt too, so check that every row reached an end.
   const finished = run.finishedAt !== null && ranToEnd(run);
   const busy = applying === run.id;
   const args = variant?.load.llama_extra_args ?? [];

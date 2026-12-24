@@ -24,13 +24,10 @@ export function BenchModelPicker({
   onPick,
 }: {
   models: ModelOption[];
-  /** The picked model id, or undefined for the placeholder. */
   value?: string;
-  /** Quant shown as the "GGUF · <quant>" suffix on the trigger. */
   ggufVariant?: string | null;
   /** Whether the pick is resident. Undefined lets ModelSelector treat any value as loaded. */
   loaded?: boolean;
-  /** Sweeps grays the pill out while a run owns the model. */
   locked?: boolean;
   variant?: "outline" | "ghost" | "muted";
   className?: string;

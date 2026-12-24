@@ -36,25 +36,20 @@ export interface BarRow {
   key?: string;
   label: string;
   value: number;
-  /** Whisker ends (min–max, ± stderr); clamped to the axis, skipped when equal. */
   low?: number | null;
   high?: number | null;
   color: string;
-  /** Muted label, for a reference row such as the baseline. */
   quiet?: boolean;
-  /** Shown after the value in muted ink ("+12%", "± 2.1"). */
   tail?: string;
   tip: string[];
 }
 
 export interface BarGroup {
   key?: string;
-  /** Heading above the group's rows; omit for a flat chart. */
   label?: string;
   rows: BarRow[];
 }
 
-/** A row still to come in a live run, drawn as a placeholder under the measured ones. */
 export interface PendingBar {
   label: string;
   color: string;
@@ -65,15 +60,12 @@ export interface PendingBar {
 export interface BarRowsProps {
   groups: BarGroup[];
   pending?: PendingBar[];
-  /** Axis maximum; pass a rounded one (niceMax) or a fixed scale such as 100. */
   max: number;
   format: (value: number) => string;
   tickFormat?: (tick: number) => string;
   axisLabel: string;
-  /** Dashed reference line, e.g. the baseline's mean. */
   marker?: number | null;
   ink: Ink;
-  /** Hover, in body coordinates. */
   onTip: (tip: Tip | null) => void;
 }
 
@@ -87,7 +79,6 @@ export function barRowsHeight(
   ).plotH;
 }
 
-/** The plot body as an SVG group, for a chart that owns its own frame. */
 export function BarRows({
   groups,
   pending = [],
@@ -290,7 +281,6 @@ export function BarRows({
   );
 }
 
-/** A standalone bar chart on the Benchmarks chart card. */
 export const BarChart = memo(function BarChart({
   title,
   subtitle,
@@ -299,7 +289,6 @@ export const BarChart = memo(function BarChart({
   svgRef,
   ...rows
 }: Omit<BarRowsProps, "ink" | "onTip"> & {
-  /** Also the SVG's accessible name. */
   title: string;
   subtitle?: string;
   footer?: string[];

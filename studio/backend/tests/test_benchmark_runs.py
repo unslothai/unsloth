@@ -204,12 +204,10 @@ def test_a_second_runner_is_refused_until_the_first_lets_go(monkeypatch):
     first = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
     second = {"holder": "tab-bbbbbbbb", "kind": "sweep"}
     assert client.post("/api/benchmarks/lease", json = first).status_code == 200
-    # Renewing your own lease is fine; anyone else is told what holds it.
     assert client.post("/api/benchmarks/lease", json = first).status_code == 200
     refused = client.post("/api/benchmarks/lease", json = second)
     assert refused.status_code == 409
     assert refused.json()["detail"]["error"] == "benchmark_running"
-    # Only the holder can release it.
     client.delete("/api/benchmarks/lease", params = {"holder": second["holder"]})
     assert client.post("/api/benchmarks/lease", json = second).status_code == 409
     client.delete("/api/benchmarks/lease", params = {"holder": first["holder"]})
@@ -246,7 +244,6 @@ def test_other_traffic_during_a_sweep_is_counted_on_its_lease(monkeypatch):
     client.post("/v1/chat/completions")
     client.post("/v1/chat/completions", headers = {"X-Unsloth-Bench-Lease": "tab-bbbbbbbb"})
     client.post("/api/inference/chat-runs")  # a chat turn with a thread open
-    # Renewing keeps the count; a new holder starts from zero.
     assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 3
     client.delete("/api/benchmarks/lease", params = {"holder": mine["holder"]})
     other = {"holder": "tab-cccccccc", "kind": "sweep"}
@@ -355,7 +352,6 @@ def test_a_lease_waits_out_a_load_that_passed_the_fence_first(monkeypatch):
     stray.join(5)
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
 
-    # The holder's own load in flight never blocks its renewal.
     entered.clear()
     release.clear()
     own = threading.Thread(
@@ -584,7 +580,6 @@ def test_capabilities_report_whether_the_build_takes_a_draft_cache_type(monkeypa
     flags = dict(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
     assert caps(found = True, **flags) is True
     assert caps(found = True, spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = None) is False
-    # No binary to ask: unknown, not a reason to skip rows.
     assert caps(found = False) is None
 
 
@@ -627,7 +622,6 @@ def test_capabilities_say_which_drafters_can_run_before_any_load(monkeypatch):
 
     monkeypatch.setattr(lc, "_companion_repo_files", offline)
     assert drafters()["dspark"] == {"available": None, "reason": None}
-    # Without the flag the answer stays as it was.
     assert "drafters" not in client.get("/api/benchmarks/capabilities").json()
 
 
@@ -651,7 +645,6 @@ def test_api_key_callers_get_saved_settings_without_host_paths():
         run["base"][1]["value"] = f"--model-draft {path} --threads 8"
         value = benchmarks_routes._redact_run(run, via_api_key = True)["base"][1]["value"]
         assert not any(part in value for part in ("alice", "Models", "draft.gguf")), value
-    # A session caller sees what it saved.
     assert benchmarks_routes._redact_run(run, via_api_key = False)["base"] == run["base"]
 
 

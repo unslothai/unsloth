@@ -68,7 +68,6 @@ export interface Tip {
   lines: string[];
 }
 
-/** Space above the plot: the title and subtitle, or a sliver when bare. */
 export function chartHead(bare: boolean, subtitle?: string): number {
   return bare ? 8 : subtitle ? 70 : 48;
 }

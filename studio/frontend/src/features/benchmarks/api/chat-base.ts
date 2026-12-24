@@ -33,7 +33,6 @@ function orAuto(v: number | null | undefined): string {
   return v === null || v === undefined ? "auto" : String(v);
 }
 
-/** The sheet's values in its own words and order. */
 export function chatSettings(s: ChatState): BaseSetting[] {
   const spec = s.speculativeType ?? "auto";
   const rows: BaseSetting[] = [
@@ -94,7 +93,6 @@ export function chatSettings(s: ChatState): BaseSetting[] {
       label: "Reasoning Budget Message",
       value: s.reasoningBudgetMessage,
     });
-  // Every row prints, defaults included, so a chart never leaves a reader guessing what ran.
   rows.push(
     {
       field: "spec_draft_cache_type",

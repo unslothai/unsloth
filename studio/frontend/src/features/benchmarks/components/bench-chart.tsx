@@ -58,7 +58,6 @@ function spreadLabels(
 export interface PendingRow {
   label: string;
   family: Family;
-  /** "Queued", "Loading", "Measuring 2/3" */
   status: string;
   active: boolean;
 }
@@ -83,9 +82,7 @@ export const BenchChart = memo(function BenchChart({
   subtitle?: string;
   footer: string[];
   svgRef?: RefObject<SVGSVGElement | null>;
-  /** Rows still to come in a live run, drawn as placeholders under the measured ones. */
   pending?: PendingRow[];
-  /** On screen: no title, subtitle or fine print. The page around it already says them. */
   bare?: boolean;
 }): ReactElement {
   const palette = useFamilyColors();

@@ -59,7 +59,6 @@ import {
 } from "../lib/bench-math";
 
 export interface RunnerEvents {
-  /** The run as it will be saved, before its first row: model, settings and machine known. */
   onStart: (run: BenchRun) => void;
   onOutcome: (outcome: VariantOutcome) => void;
   onResult: (result: RunResult) => void;
@@ -68,7 +67,6 @@ export interface RunnerEvents {
   onRestoreError?: (message: string) => void;
   /** False once another runner holds the lease: its loads own the server, so skip the restore. */
   ownsServer?: () => boolean;
-  /** Sent with every generation so the server can tell the sweep's own traffic from anyone else's. */
   leaseHolder?: string;
 }
 
@@ -190,11 +188,9 @@ interface Completion {
   /** The terminal usage chunk's completion_tokens; null when the server sent none. */
   usageTokens: number | null;
   timings: Record<string, unknown>;
-  /** The reply, which a chat session sends back as history the way chat replays it. */
   text: string;
   reasoning: string;
   toolCalls: ToolCall[];
-  /** Tools the server ran inside this turn (chat's own tool loop). */
   serverTools: SessionToolCall[];
 }
 
@@ -215,8 +211,7 @@ type Turn = { c: Completion; promptIndex: number; turn: number | null };
 /** A load or a generation past its limit, or a row too slow to be anything but out of memory. */
 class RowLimitError extends Error {}
 
-// A row that ran out of VRAM spills to system RAM and crawls rather than failing, and on
-// Windows that spill takes the desktop with it. These limits turn that into a skipped row.
+// Out of VRAM, a row spills to system RAM and crawls (on Windows with the desktop) instead of failing.
 const LOAD_LIMIT_MS = 8 * 60_000;
 const MIN_GEN_LIMIT_MS = 90_000;
 
@@ -234,7 +229,6 @@ async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
 }
 
 function genLimitMs(maxTokens: number): number {
-  // Room for 4 tok/s plus a slow prompt; anything slower is caught by the floor anyway.
   return Math.max(MIN_GEN_LIMIT_MS, (maxTokens / 4) * 1000 + 30_000);
 }
 
@@ -244,8 +238,7 @@ async function withLimit<T>(
   what: string,
   fn: (s: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  // An abort that fired before this call (a Stop, or a sibling lane failing while a session turn
-  // was still being built) is not replayed to a late listener, so the turn must not start.
+  // An abort from before this call is not replayed to a late listener.
   if (signal.aborted) throw signal.reason ?? abortError();
   const ctl = new AbortController();
   const onAbort = () => ctl.abort(signal.reason);
@@ -276,7 +269,6 @@ async function streamOnce(
   sampling: ChatSampling,
   signal: AbortSignal,
   leaseHolder?: string,
-  /** A chat-session turn: chat's own request fields, sent on chat's event channel. */
   chatFields?: Record<string, unknown>,
 ): Promise<Completion> {
   const started = performance.now();
@@ -297,8 +289,7 @@ async function streamOnce(
       // biome-ignore lint/style/useNamingConvention: API schema
       max_tokens: config.maxTokens,
       ...sampling,
-      // A chat-session turn sends chat's seed or none, as chat does: a fixed seed turns llama-server's
-      // prompt cache off, and every turn would re-prefill the whole history.
+      // Chat's seed or none: a fixed seed turns llama-server's prompt cache off.
       ...(chatFields ? (chatFields.seed == null ? {} : { seed: chatFields.seed }) : { seed: config.seed }),
     }),
     signal,
@@ -437,14 +428,10 @@ export async function runBenchmark(
   signal: AbortSignal,
 ): Promise<BenchRun> {
   let status = await getInferenceStatus(signal);
-  // Before the chatBaseLoad snapshot below: on a cold load of /benchmarks the store still holds
-  // its defaults, and the sweep and the restore would run on those.
+  // First: on a cold load of /benchmarks the store still holds its defaults.
   await adoptLoadedModel(status);
-  // Chat's model before the sweep; a run that names its own model still restores this one.
   const original = status;
-  // Snapshot the original load now: chatBaseLoad reads the live chat store, and if the user
-  // goes back to Chat mid-run its status polling adopts each variant's settings, so recomputing
-  // it at restore time would put the original model back with the last variant's KV/context/etc.
+  // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
   const originalLoad = restorePayload(original, chatBaseLoad(original));
   // Its file grant lasts minutes and each load spends one, so the sweep and the restore would fail.
   if (original.native_load_id)
@@ -452,13 +439,11 @@ export async function runBenchmark(
       "The loaded GGUF was opened with the file picker, which can't be reloaded for a sweep. Move it to a models folder and load it from the model list.",
     );
   const prompts = promptsFor(config.promptSet, config.customPrompt);
-  // A chat session sends what chat would, turn by turn, over a history that grows.
   const session = config.promptSet === SESSION_PROMPT_ID;
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
 
-  // The initial model swap and setup live inside the restore scope below: a Stop during that
-  // first load must still put chat back on its own model, not leave it on the benchmark target.
+  // Setup lives inside the restore scope below: a Stop during it must still put chat back.
   let run: BenchRun | null = null;
   let swapped = false;
   const setOutcome = (o: VariantOutcome) => {
@@ -472,12 +457,9 @@ export async function runBenchmark(
   let failedContext: number | null = null;
   // Same for offload: a placement that ran out means every hungrier one will.
   let failedDemand: number | null = null;
-  // Offload rows are meant to differ a lot in speed; only the absolute floor applies.
   const relativeFloor = config.sweep !== "offload";
-  // Only a context sweep can rule out larger contexts; offload rows all share one context.
   const contextSweep = config.sweep === "context";
-  // Chat adopts every load the sweep makes and can switch its tool pills off on a mid-reload status;
-  // the user's chat settings stay as they were until the restore has settled.
+  // Chat adopts every load it sees, and a mid-reload status switches its tool pills off.
   const chatHold = holdChatSettings(useChatRuntimeStore);
   const mayRestore = () =>
     config.restoreAfter &&
@@ -490,7 +472,6 @@ export async function runBenchmark(
   };
   window.addEventListener("pagehide", onPageHide);
   try {
-    // A run can name a model of its own; it loads with chat's settings so the base is the same.
     if (
       config.tuneModel &&
       (config.tuneModel !== status.active_model ||
@@ -555,13 +536,11 @@ export async function runBenchmark(
         ? await getJson(`/api/benchmarks/capabilities${wantsDrafter ? "?drafters=true" : ""}`, signal)
         : null;
     const draftCacheType = caps?.draft_cache_type ?? null;
-    // A drafter the build or the model can't offer is skipped before its row loads a server.
     const noDrafter = new Map<string, string>();
     const offered = (caps?.drafters ?? {}) as Record<string, { available?: boolean | null; reason?: string | null }>;
     for (const [kind, o] of Object.entries(offered))
       if (o?.available === false) noDrafter.set(kind, drafterSkipReason(kind, o.reason ?? null));
-    // Slots and KV come from what chat served before the sweep when the sweep measures chat's own
-    // model; the rest (and everything, for another model) from the first row that loads.
+    // Held from what chat served when the sweep measures chat's own model, else from the first row.
     const chatHeld = sameModel ? heldFromChat(config.sweep, base, servedSubset(original)) : {};
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
     let pinnedFromRow = false;
@@ -623,7 +602,6 @@ export async function runBenchmark(
         draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
       });
       if (mismatch) {
-        // Found missing at load time: the mode's later rows skip without loading.
         if (kind && served.spec_fallback_reason === "drafter_not_found")
           noDrafter.set(kind, mismatch);
         setOutcome({
@@ -634,7 +612,6 @@ export async function runBenchmark(
         });
         continue;
       }
-      // VRAM after the load, so offload rows can show what each placement costs.
       const vram = await readVramUsedGb(signal);
       const servedInfo = {
         ...servedSubset(served),
@@ -650,15 +627,12 @@ export async function runBenchmark(
         pin = { ...pinFromServed(config.sweep, base, servedInfo), ...chatHeld };
       }
       const total = config.warmup + config.repetitions;
-      // Slots only matter with requests in flight at once, so a parallel row sends one stream per
-      // slot; the other sweeps stay one user, which is what chat is and keeps their rows comparable.
+      // Slots only matter with requests in flight at once: a parallel row sends one stream per slot.
       const streams =
         config.sweep === "parallel" ? Math.max(1, variant.load.n_parallel ?? 1) : 1;
       let rowFailure: string | null = null;
-      // Only a genuine memory/limit/floor failure should skip the hungrier rows after it.
       let rowFailureLimited = false;
-      // A slow row (under the speed floor or past the generation limit), not a real OOM: an offload
-      // row with experts in RAM runs slow by design, so it must not skip the hungrier placements.
+      // Slow, not out of memory: experts in RAM run slow by design, so hungrier rows still get a turn.
       let rowFloorStop = false;
       for (let rep = 0; rep < total; rep++) {
         if (signal.aborted) throw abortError();
@@ -668,16 +642,13 @@ export async function runBenchmark(
             ? `${variant.label} · warm-up ${rep + 1}/${config.warmup}`
             : `${variant.label} · run ${rep + 1 - config.warmup}/${config.repetitions}`,
         );
-        // Rotate within a variant, but start every variant on the same prompt so a
-        // throughput gap reflects the setting, not a different prompt subset.
-        // One lane failing stops its siblings, and the row waits for them, so no stray generation
-        // is still on the server when the next row loads.
+        // Every variant starts on the same prompt. A failing lane stops its siblings, and the row waits
+        // for them, so no stray generation is on the server when the next row loads.
         const lanes = new AbortController();
         const stopLanes = () => lanes.abort(signal.reason);
         signal.addEventListener("abort", stopLanes, { once: true });
         const limit = (what: string, fn: (s: AbortSignal) => Promise<Completion>) =>
           withLimit(genLimitMs(config.maxTokens), lanes.signal, what, fn);
-        // One lane is one user: a single prompt, or a whole chat session turn by turn.
         const lane = async (k: number): Promise<Turn[]> => {
           const first = lanePromptIndex(config.rotatePrompts, rep, k, prompts.length);
           if (!session)
@@ -697,7 +668,6 @@ export async function runBenchmark(
                 turn: null,
               },
             ];
-          // Each lane and run starts a conversation; its turns go in order, as a person's would.
           const thread = SESSION_THREADS[first % SESSION_THREADS.length];
           const turns: Turn[] = [];
           const history: ThreadMessage[] = [];
@@ -791,7 +761,6 @@ export async function runBenchmark(
         if (rowFailureLimited) {
           if (ctx !== undefined && demand === null && contextSweep)
             failedContext = Math.min(failedContext ?? ctx, ctx);
-          // A slow offload row is not out of memory, so it must not skip the GPU-heavier rows.
           if (demand !== null && !rowFloorStop)
             failedDemand = Math.min(failedDemand ?? demand, demand);
         }
@@ -823,11 +792,9 @@ export async function runBenchmark(
   } finally {
     window.removeEventListener("pagehide", onPageHide);
     if (run) run.finishedAt = Date.now();
-    // Restore whenever chat's model may have changed: a variant ran, or the initial swap did.
     if (mayRestore()) {
       events.onProgress("Restoring your original settings");
-      // Restore the model chat had open, not the one a tuneModel run swapped in.
-      // Keep the finished run, but tell the user if chat was left on the benchmark model.
+      // The model chat had open, not the one a tuneModel run swapped in.
       await loadModel(originalLoad, {
         runtime: "chat",
         headers: leaseHeaders(events.leaseHolder),
@@ -845,7 +812,6 @@ export async function runBenchmark(
   return run;
 }
 
-/** The load that puts the model back the way chat had it before the sweep. */
 function restorePayload(before: InferenceStatusResponse, base: LoadPayload): LoadPayload {
   return {
     ...base,

@@ -31,7 +31,6 @@ export function userMessage(id: string, text: string): ThreadMessage {
   } as unknown as ThreadMessage;
 }
 
-/** The reply in the shape chat stores it, so the next turn replays it as chat would. */
 export function assistantMessage(
   id: string,
   text: string,
@@ -74,10 +73,8 @@ export async function chatSessionFields(
     history as unknown as Parameters<typeof chat.buildLocalTokenCountHistory>[0],
     undefined,
   );
-  // A character chat asks for rolling compaction through its extras, as chat's reply does.
   const extras = await chat.buildLocalTokenCountExtras(undefined, plain, replay.rolling);
   const state = useChatRuntimeStore.getState();
-  // Sent only when the loaded model reads one, as chat's request does.
   const activeModel = state.models.find((m) => m.id === state.params.checkpoint);
   const seed = modelReadsSamplingSeed(activeModel, state.loadedEngine) ? state.params.seed : null;
   const fields = sessionRequestBody({

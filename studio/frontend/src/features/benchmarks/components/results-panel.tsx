@@ -104,9 +104,7 @@ function ResultsTable({
   served,
 }: {
   rows: AggRow[];
-  /** VRAM in use after each row's load, when it was read. */
   vram: Record<string, number>;
-  /** What each row's server actually ran (context, drafter and depth). */
   served: Record<string, string>;
 }): ReactElement {
   const colors = useFamilyColors();
@@ -197,7 +195,6 @@ const CARD = BENCH_CARD;
 
 const TOP_ROWS = 8;
 
-/** The fastest few plus the baseline: the chart answers "what wins" without a scroll. */
 function visibleRows(rows: AggRow[], expanded: boolean): AggRow[] {
   if (expanded || rows.length <= TOP_ROWS + 1) return rows;
   const base = rows.find((r) => r.isBaseline);
@@ -318,9 +315,7 @@ export function RunResults({
     () => depthSeries(rows, run.config.variants),
     [rows, run],
   );
-  // Only a row that ran every rep can win the Fastest card or set the speed-up; one that
-  // errored or was cancelled after a measured rep keeps its samples in the chart but is not
-  // ranked. Matches history-grid and tune-section.
+  // Only a row that ran every rep can win; a partial one stays in the chart, unranked.
   const done = new Set(
     run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
   );

@@ -58,7 +58,6 @@ interface Scored {
   max: number;
 }
 
-/** Rows fastest first with the baseline kept apart, from the list's per-row means. */
 function scoreRun(run: BenchRunSummary): {
   rows: Scored[];
   best: Scored | null;
@@ -80,16 +79,14 @@ function scoreRun(run: BenchRunSummary): {
       isBase: label === run.config.baseline,
     }))
     .sort((a, b) => b.tps - a.tps);
-  // Only a row that ran every rep can win the card or set the speedup; one that errored or was
-  // cancelled after a measured rep keeps its samples in `rows` for the chart but is not ranked.
+  // Only a row that ran every rep can win; a partial one stays in `rows`, unranked.
   const done = new Set(
     run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
   );
   const ranked = rows.filter((r) => done.has(r.label));
   const base = ranked.find((r) => r.isBase) ?? null;
   const challenger = ranked.find((r) => !r.isBase) ?? null;
-  // Fastest row overall wins the card, which can be the baseline (an offload sweep's Auto fit),
-  // or the simplest row tied with it.
+  // The fastest row, which can be the baseline, or the simplest tied with it.
   const best = simplestTied(ranked, run.config.variants)?.pick ?? null;
   // The best challenger measured against the baseline, below 1× when nothing beat it.
   const speedup =
@@ -97,7 +94,6 @@ function scoreRun(run: BenchRunSummary): {
   return { rows, best, base, speedup };
 }
 
-/** Every row as a bar, fastest left, the baseline muted: the chart's shape at a glance. */
 function MiniBars({ rows }: { rows: Scored[] }): ReactElement | null {
   const colors = useFamilyColors();
   if (rows.length < 2) return null;
