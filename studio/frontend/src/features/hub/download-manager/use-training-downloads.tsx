@@ -128,13 +128,18 @@ export function useTrainingDownloads(enabled: boolean): void {
         if (isTrainingDownloadVariant(job.variant)) removeJob(job.key);
       }
       clearNotices();
+    };
+    // Only a new session restarts polling. A signed-out poll gets a 401, which on
+    // desktop clears the session again, so restarting on that event would loop.
+    const resetAndPoll = () => {
+      reset();
       poller.restart();
     };
     const storage = (event: StorageEvent) => {
-      if (event.key === AUTH_SESSION_MARK_KEY) reset();
+      if (event.key === AUTH_SESSION_MARK_KEY) resetAndPoll();
     };
     window.addEventListener(AUTH_SESSION_CLEARED_EVENT, reset);
-    window.addEventListener(AUTH_SESSION_STORED_EVENT, reset);
+    window.addEventListener(AUTH_SESSION_STORED_EVENT, resetAndPoll);
     window.addEventListener("storage", storage);
     render();
     poller.restart();
@@ -144,7 +149,7 @@ export function useTrainingDownloads(enabled: boolean): void {
       unsubscribe();
       clearNotices();
       window.removeEventListener(AUTH_SESSION_CLEARED_EVENT, reset);
-      window.removeEventListener(AUTH_SESSION_STORED_EVENT, reset);
+      window.removeEventListener(AUTH_SESSION_STORED_EVENT, resetAndPoll);
       window.removeEventListener("storage", storage);
     };
   }, [enabled]);
