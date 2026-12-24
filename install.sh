@@ -3653,6 +3653,9 @@ fi
 [ -n "${UV_SYSTEM_CERTS:-}" ] && export UV_SYSTEM_CERTS
 [ -n "${UV_NATIVE_TLS:-}" ] && export UV_NATIVE_TLS
 
+# Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks is not an index the user chose.
+_uv_index_by_user=no
+! _mirror_configured uv || _uv_index_by_user=yes
 _mirror_fallback
 
 version_ge() {
@@ -6256,7 +6259,7 @@ _macos_torch213_host_ok() {
 _pypi_unsloth_admits_torch() {
     _pua_off=$(printf '%s' "${UV_OFFLINE:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
     case "$_pua_off" in 1|t|true|y|yes|on) echo "no"; return ;; esac
-    if [ -n "${UV_EXCLUDE_NEWER:-}${UV_EXCLUDE_NEWER_PACKAGE:-}" ] || _mirror_configured uv; then
+    if [ -n "${UV_EXCLUDE_NEWER:-}${UV_EXCLUDE_NEWER_PACKAGE:-}" ] || { [ "${_uv_index_by_user:-}" != no ] && _mirror_configured uv; }; then
         echo "no"
         return
     fi

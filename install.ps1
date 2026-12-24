@@ -6498,6 +6498,8 @@ exit 0
     foreach ($_mirrorEnvName in @('_UNSLOTH_MIRROR_PROBED', '_UNSLOTH_MIRROR_SPARE', 'UV_INDEX', 'UV_DEFAULT_INDEX', 'UV_INDEX_STRATEGY', 'PIP_INDEX_URL', 'PIP_EXTRA_INDEX_URL', 'UNSLOTH_PYTORCH_MIRROR', 'UNSLOTH_NODE_MIRROR', 'UNSLOTH_NPM_REGISTRY', 'UNSLOTH_UV_WHEEL_MIRROR', 'UV_PYTHON_INSTALL_MIRROR')) {
         $script:MirrorEnvSaved[$_mirrorEnvName] = [Environment]::GetEnvironmentVariable($_mirrorEnvName)
     }
+    # Read before the fallback can set UV_DEFAULT_INDEX: a mirror it picks is not an index the user chose.
+    $script:UvIndexByUser = Test-MirrorConfigured -Tool uv
     Invoke-MirrorFallback
 
     # -- Install uv --
@@ -10295,7 +10297,7 @@ main()
         param([Parameter(Mandatory = $true)][string]$Want)
         if (Test-UvEnvFlag -Name "UV_OFFLINE") { return $false }
         if ($env:UV_EXCLUDE_NEWER -or $env:UV_EXCLUDE_NEWER_PACKAGE) { return $false }
-        if (Test-MirrorConfigured -Tool uv) { return $false }
+        if ($script:UvIndexByUser -ne $false -and (Test-MirrorConfigured -Tool uv)) { return $false }
         $url = if ($env:UNSLOTH_PYPI_JSON_URL) { $env:UNSLOTH_PYPI_JSON_URL } else { "https://pypi.org/pypi/unsloth/json" }
         try {
             $info = (Invoke-RestMethod -Uri $url -UseBasicParsing -TimeoutSec 15 -ErrorAction Stop).info

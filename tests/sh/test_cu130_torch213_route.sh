@@ -104,6 +104,16 @@ assert_eq "UV_INDEX_URL keeps the old window" "no" "$(UV_INDEX_URL=https://mirro
 _UVCFG="$VENV_DIR/uv.toml"; printf '[[index]]\nurl = "https://mirror.example/simple"\ndefault = true\n' > "$_UVCFG"
 assert_eq "uv.toml index keeps the old window" "no" "$(UV_CONFIG_FILE="$_UVCFG" _cu130_torch213_route "$CU130")"
 
+# install.sh's own lines around the fallback, with a fallback that finds PyPI slow.
+_MIRROR_CALL=$(sed -n '/^_uv_index_by_user=no$/,/^_mirror_fallback$/p' "$INSTALL_SH")
+_route_after_fallback() (
+    _mirror_fallback() { [ -n "${UV_DEFAULT_INDEX:-}" ] || export UV_DEFAULT_INDEX=https://tuna.mirrors.cernet.edu.cn/pypi/web/simple; }
+    eval "${_MIRROR_CALL:-_mirror_fallback}"
+    _cu130_torch213_route "$CU130"
+)
+assert_eq "a mirror the installer picked keeps the route open" "yes" "$(_route_after_fallback)"
+assert_eq "a user's index still keeps the old window after the fallback" "no" "$(UV_DEFAULT_INDEX=https://mirror.example/simple _route_after_fallback)"
+
 echo "=== preservation never waits on PyPI; only a fresh home takes 2.14 ==="
 _PRESERVE_BLOCK=$(sed -n '/^_PRESERVE_TORCH_CONSTRAINT="\$TORCH_CONSTRAINT"$/,/^    TORCHVISION_CONSTRAINT="\$_CU130_NEW_INSTALL_VISION"$/p' "$INSTALL_SH"; echo fi)
 assert_eq "block found in install.sh" "yes" "$(printf '%s' "$_PRESERVE_BLOCK" | grep -q _CU130_NEW_INSTALL_ROUTE && echo yes)"
