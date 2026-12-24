@@ -21,7 +21,7 @@ __all__ = ["nf4_lora_rows", "nf4_lora_linear", "MAX_ROWS", "STATS"]
 
 MAX_ROWS = 16
 MAX_RANK = 64
-STATS = {"calls": 0}
+STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_HIP", "1")
 _MEASURED = ("gfx1151", "gfx1201")  # the default is on only where it was timed
 _FAMILIES = ("gfx110", "gfx115", "gfx120")
@@ -340,17 +340,20 @@ def nf4_lora_linear(
     if (
         _FAILED
         or X.shape[0] > MAX_ROWS
-        or X.dtype not in (torch.bfloat16, torch.float16)
+        or X.shape[1] != 1
         or not _on_this_card(X.device)
         or type(quant_state) is list
         or quant_state.quant_type != "nf4"
+    ):
+        return None
+    if (
+        X.dtype not in (torch.bfloat16, torch.float16)
         or quant_state.blocksize != 64
         or len(quant_state.shape) != 2
         or quant_state.shape[1] % 64
-        or X.shape[-1] != quant_state.shape[1]
-        or X.numel() != X.shape[0] * X.shape[-1]
         or (quant_state.nested and quant_state.state2.blocksize != 256)
     ):
+        STATS["refused"] += 1
         return None
     dtype, device = X.dtype, X.device
     N, K = (int(n) for n in quant_state.shape)
@@ -377,6 +380,7 @@ def nf4_lora_linear(
             and any(t.device != device for t in (state2.code, state2.absmax, offset))
         )
     ):
+        STATS["refused"] += 1
         return None
     if X.shape[0] > 1 and X.stride(0) % 64:
         X = X.contiguous()
@@ -406,6 +410,7 @@ def nf4_lora_linear(
         )
         return None
     if fused is None:
+        STATS["refused"] += 1
         return None
     if out is None:
         return fused.view(X.shape[0], 1, N)

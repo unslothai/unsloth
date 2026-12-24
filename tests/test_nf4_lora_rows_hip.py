@@ -83,7 +83,9 @@ def test_which_calls_it_takes(taken):
     assert refused(out = torch.zeros(4, 1, 64, dtype = X.dtype))
     assert refused(out = torch.zeros(1, 1, 128, dtype = X.dtype).expand(4, 1, 128))
     assert refused(out = torch.zeros(4, 1, 256, dtype = X.dtype)[:, :, ::2])
+    count = L.STATS["refused"]
     assert refused(out = X[:, :, :128])  # read while written
+    assert L.STATS["refused"] == count + 1
     assert len(taken) == 1
 
 
@@ -258,10 +260,10 @@ def test_every_layer_of_a_decode_step_takes_it(monkeypatch, tmp_path, rows):
     monkeypatch.setattr(L, "_ENV", "all")
     monkeypatch.setattr(G, "ENABLED", False)
     ids = torch.randint(5, 900, (rows, 9), device = "cuda")
-    before = L.STATS["calls"]
+    monkeypatch.setattr(L, "STATS", {"calls": 0, "refused": 0})
     with torch.no_grad():
         model.generate(
             input_ids = ids, attention_mask = torch.ones_like(ids), max_new_tokens = 9,
             min_new_tokens = 9, do_sample = False, pad_token_id = 0,
         )  # fmt: skip
-    assert L.STATS["calls"] - before == 8 * 3 * len(names)
+    assert L.STATS == {"calls": 8 * 3 * len(names), "refused": 0}
