@@ -279,7 +279,8 @@ def test_mlx_training_gets_the_tool_calls():
 
     from .test_mlx_dataset_format_failure import _format_block
 
-    row = _tool_row(_zoom("call00001"), marker = "")
+    schemas = [{"type": "function", "function": {"name": "zoom", "parameters": {}}}]
+    row = _tool_row(_zoom("call00001"), tools = schemas, marker = "")
     body = ast.Module(body = _format_block("is_vlm").body, type_ignores = [])
     scope = dict(vars(worker), config = {}, hf_dataset = None, model_name = "vlm", tokenizer = None)
     scope.update(custom_format_mapping = None, mlx_max_train_rows_seed = 1, vision_image_size = None)
@@ -288,6 +289,7 @@ def test_mlx_training_gets_the_tool_calls():
     exec(compile(body, "<mlx>", "exec"), scope)
 
     for rows in (scope["dataset"], scope["eval_dataset"]):
+        assert rows[0]["tools"] == schemas
         assert rows[0]["messages"][1]["tool_calls"] == [_zoom("call00001")]
         assert rows[0]["messages"][2]["tool_call_id"] == "call00001"
         assert rows[0]["images"].getpixel((0, 0)) == RED

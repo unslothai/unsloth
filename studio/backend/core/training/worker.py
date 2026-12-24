@@ -2733,6 +2733,8 @@ def _adapt_for_mlx_vlm(
             else:
                 messages.append(msg)
         out = {"messages": messages}
+        if turn_fields and item.get("tools"):
+            out["tools"] = item["tools"]
         placeholders = sum(
             1
             for msg in messages
