@@ -13,6 +13,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 from core.inference._html_to_md import html_to_markdown
+from core.inference.tools import _render_page
 
 _CHECK_PATH = '<path d="M5.5 11.5 10 16l8.25-8.25"></path>'
 
@@ -87,3 +88,59 @@ def test_nested_table_keeps_each_cell_label():
 )
 def test_icon_cell_keeps_footnote_marker(cell):
     assert html_to_markdown(_table(cell)).splitlines()[-1] == "| Remote device wipe | Included* |"
+
+
+_PROSE = "<p>" + "Prices and weights of the parts in stock, updated daily. " * 5 + "</p>"
+
+
+def _parts_table(head: str, row: str = "<th>Bolt</th><td>4</td><td>9</td>") -> str:
+    return (
+        f"<html><body><main>{_PROSE}<table><thead><tr>{head}</tr></thead>"
+        f"<tbody><tr>{row}</tr></tbody></table></main></body></html>"
+    )
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "<th>Name</th><th><button>Price</button></th>"
+        '<th aria-sort="none"><button aria-label="Sort by weight">Weight <svg></svg></button></th>',
+        "<th>Name<th><button>Price</button><th><button>Weight</button>",
+        "<th>Name</th><th><button>Price</button><select><option>All</option></select></th>"
+        '<th><button aria-label="Filter"><svg></svg></button><button>Weight</button></th>',
+    ],
+)
+def test_sortable_column_names_are_kept(head):
+    html = _parts_table(head)
+    for out in (
+        html_to_markdown(html, main_content = True),
+        html_to_markdown(html),
+        _render_page(("html", "https://example.com/parts", html), 20000),
+    ):
+        assert "| Name | Price | Weight |\n| --- | --- | --- |\n| Bolt | 4 | 9 |" in out
+
+
+def test_row_name_in_a_button_is_kept():
+    html = _parts_table(
+        "<th></th><th>Small</th><th>Large</th>",
+        "<th><button>Price</button></th><td>4</td><td>9</td>",
+    )
+    assert "| Price | 4 | 9 |" in html_to_markdown(html, main_content = True)
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        "Price <button>Sort</button>",
+        "Price <button hidden>Filter</button>",
+        'Price <button aria-label="Sort"><svg></svg></button>',
+    ],
+)
+@pytest.mark.parametrize("main_content", [True, False])
+def test_table_buttons_that_are_not_a_heading_stay_out(price, main_content):
+    html = _parts_table(
+        f'<th><button aria-label="Select all"><svg></svg></button></th><th>{price}</th><th>Weight</th>',
+        "<td>Bolt</td><td>4 <button>Buy</button></td><td><button>Details</button></td>",
+    )
+    out = html_to_markdown(html, main_content = main_content)
+    assert "|  | Price | Weight |\n| --- | --- | --- |\n| Bolt | 4 |  |" in out

@@ -858,7 +858,7 @@ class _TitleButtonScan:
         index = len(self._open) - 1
         if hidden or (tag in _SKIP_TAGS and tag != "button"):
             self._muted.append(index)
-        if tag in _HEADING_TAGS or aria_heading:
+        if tag in _HEADING_TAGS or tag == "th" or aria_heading:
             self._headings.append([index, None, False, self._text_seq])
         elif tag == "button" and self._button_at is None:
             self._button_at = index
@@ -2137,7 +2137,8 @@ class _MarkdownRenderer(HTMLParser):
             self.disclosure_kept = True
             self._disclosure_panels.update(disclosure)
         if tag in _SKIP_TAGS and not (
-            (title_button and self._heading_marks) or (disclosure and not self._heading_marks)
+            (title_button and (self._heading_marks or self._in_cell))
+            or (disclosure and not self._heading_marks)
         ):
             if tag == "math" and not self._text_suppressed() and not _is_hidden_element(attr_dict):
                 self._math = [[]]
