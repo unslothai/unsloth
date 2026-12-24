@@ -22641,6 +22641,8 @@ class VideoBackend:
                 model = getattr(getattr(state, "pipe", None), attr, None)
                 if model is not None:
                     diffusion_gguf_dense_cache.uninstall(model)
+            # Kept bound, the loop's last expert (Wan 2.2 A14B's second) outlives clear_gpu_cache()'s gc.
+            model = None
             release_pipe_references(getattr(state, "pipe", None))
             del state
             from .gpu_residency import wait_for_sizing

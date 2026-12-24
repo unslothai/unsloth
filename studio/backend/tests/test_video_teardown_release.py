@@ -83,6 +83,45 @@ def test_unload_frees_components_while_a_pipe_reference_survives():
     assert {name: ref() is None for name, ref in held.items()} == dict.fromkeys(held, True)
 
 
+def test_unload_frees_both_experts_before_the_caches_are_emptied(monkeypatch):
+    """Wan 2.2 A14B: the second expert was still referenced by the teardown itself while it emptied the caches."""
+    import core.inference.video as video_module
+    from core.inference.video_families import detect_video_family
+
+    pipe = _Pipe()
+    pipe.transformer = _hooked(torch.nn.Linear(16, 16))
+    pipe.transformer_2 = _hooked(torch.nn.Linear(16, 16))
+    experts = {
+        name: weakref.ref(getattr(pipe, name).weight) for name in ("transformer", "transformer_2")
+    }
+    fam = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
+    backend = video_module.VideoBackend()
+    backend._state = video_module._VideoLoadState(
+        pipe = pipe,
+        family = fam,
+        repo_id = fam.base_repo,
+        base_repo = fam.base_repo,
+        device = "cpu",
+        dtype = "bfloat16",
+        kind = "pipeline",
+    )
+    del pipe
+    alive_at_release = []
+    release = video_module.release_pinned_host_memory
+
+    def _observe():
+        alive_at_release.append([name for name, ref in experts.items() if ref() is not None])
+        release()
+
+    monkeypatch.setattr(video_module, "release_pinned_host_memory", _observe)
+    gc.disable()  # only the teardown's own collection counts
+    try:
+        backend.unload()
+    finally:
+        gc.enable()
+    assert alive_at_release == [[]]
+
+
 def test_a_module_shared_with_a_live_owner_keeps_its_state():
     from core.inference.video_teardown import release_pipe_references
 

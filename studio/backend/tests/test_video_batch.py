@@ -318,6 +318,30 @@ def test_a_neighbours_prompt_and_seed_never_change_a_clip(monkeypatch, saved, ta
     assert (_frames(saved, f"x-{target_row}") == _frames(saved, f"y-{target_row}")).all()
 
 
+def test_unload_collects_both_wan_experts_before_releasing_pinned_memory(monkeypatch, saved):
+    import weakref
+
+    # Keep lazy import tracebacks out of the fixture frame that owns the second expert.
+    _wan_classes()
+    backend = _backend(monkeypatch, two_experts = True, family = "Wan-AI/Wan2.2-T2V-A14B-Diffusers")
+    _solo(backend, "a cat", 5, "wan", guidance_2 = 3.0)
+    assert "wan" in saved
+    weights = [
+        weakref.ref(next(getattr(backend._state.pipe, name).parameters()))
+        for name in ("transformer", "transformer_2")
+    ]
+    released = []
+    original = video_module.release_pinned_host_memory
+
+    def observe():
+        released.append([weight() is None for weight in weights])
+        original()
+
+    monkeypatch.setattr(video_module, "release_pinned_host_memory", observe)
+    backend.unload()
+    assert released == [[True, True]]
+
+
 def test_two_experts_switch_together_and_each_clip_matches_its_solo_render(monkeypatch, saved):
     backend = _backend(monkeypatch, two_experts = True, family = "Wan-AI/Wan2.2-T2V-A14B-Diffusers")
     pipe = backend._state.pipe
