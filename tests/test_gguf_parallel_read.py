@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+"""GGUF tensors are read by several threads: same bytes, dtypes and shapes as transformers' own copy."""
+
 import importlib.util
 import os
 from pathlib import Path
@@ -160,6 +162,7 @@ def test_off_switch_and_failed_reads_use_the_stock_copy(blob, patched, monkeypat
 
 @pytest.mark.parametrize("speed", [{1: 100, 8: 60}, {1: 100, 8: 900}])
 def test_a_drive_keeps_the_faster_way(speed):
+    """A hard disk where eight readers seek against each other stays with one; a fast drive uses all."""
     choice = fast._ThreadChoice(8)
     faster = max(speed, key = speed.get)
 
