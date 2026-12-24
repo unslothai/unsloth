@@ -2399,6 +2399,8 @@ class LoRA_W(torch.autograd.Function):
                     )
                 if has_fp8_dgrad(W_quant):
                     dX = W_quant.dgrad_accum(dY, W, dX)
+                elif W_quant is None:
+                    addmm_(dX, dY, W)
                 else:
                     _base_dgrad_accum(dX, dY, W, W_quant)
             del W
@@ -2526,7 +2528,7 @@ def _is_bnb_4bit(base):
     return _bnb is not None and type(base) is _bnb.nn.Linear4bit
 
 
-def _lora_first_declined(proj, x, args, kwargs):
+def _lora_first_declined(proj, x, args, kwargs, plain):
     """Why this call needs PEFT's forward, or None."""
     if args or kwargs:
         return "call arguments"
@@ -2537,11 +2539,16 @@ def _lora_first_declined(proj, x, args, kwargs):
         return "function transforms"
     if not torch.is_grad_enabled() and x.shape[-2:-1] == (1,):
         return "one token"  # generation: the 4-bit base has its own one-token kernel
-    if _has_multiple_active_adapters(proj) or _has_active_dora_adapter(proj):
-        return "several adapters or DoRA"
-    adapter = _active_lora_adapter(proj)
-    if adapter is None:
-        return "no active adapter"
+    if plain:
+        adapter = proj.__dict__["_active_adapter"]
+        if type(adapter) is list:
+            adapter = adapter[0]
+    else:
+        if _has_multiple_active_adapters(proj) or _has_active_dora_adapter(proj):
+            return "several adapters or DoRA"
+        adapter = _active_lora_adapter(proj)
+        if adapter is None:
+            return "no active adapter"
     base = proj.base_layer
     if type(base) is not torch.nn.Linear and not _is_bnb_4bit(base):
         return "base layer class"
@@ -2566,7 +2573,8 @@ def lora_first_peft_forward(proj, x, args, kwargs):
     """PEFT Linear / Linear4bit forward as one LoRA_W op: base + LoRA is rounded to bf16 once, not the base alone
     and then the sum, which drops LoRA updates under half a bf16 step (and the same in the input gradient).
     unsloth_zoo's compiled PEFT forward calls it first; None means PEFT's forward runs."""
-    reason = _lora_first_declined(proj, x, args, kwargs)
+    plain = _is_plain_lora(proj)  # no dropout, no lora_B bias: skips the slower PEFT property reads
+    reason = _lora_first_declined(proj, x, args, kwargs, plain)
     if reason is not None:
         return _lora_first_skip(reason)
     base = proj.base_layer
@@ -2581,7 +2589,7 @@ def lora_first_peft_forward(proj, x, args, kwargs):
     if dtype is not torch.bfloat16 or not in_dtype.is_floating_point:
         return _lora_first_skip("not bfloat16")
     X = x if in_dtype is dtype else x.to(dtype)
-    extras = _lora_dropout_and_bias((proj,), X)
+    extras = (None, (None,)) if plain else _lora_dropout_and_bias((proj,), X)
     if extras is None:
         return _lora_first_skip("dropout, variant or trainable base")
     dropout_p, (bias,) = extras
