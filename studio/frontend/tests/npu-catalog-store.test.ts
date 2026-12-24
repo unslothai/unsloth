@@ -32,7 +32,7 @@ function harness() {
   const running: { model: string; percent: number | null }[] = [];
   const backend = { reachable: true };
   const cancelled: string[] = [];
-  const panel: Record<string, { rows: number; percents: (number | null)[]; ended: unknown[]; cancel: () => Promise<void> }> = {};
+  const panel: Record<string, { rows: number; percents: (number | null)[]; ended: unknown[]; shown: number; cancel: () => Promise<void> }> = {};
   const pull = (follow: boolean) => (id: string, onProgress: Progress) =>
     new Promise<void>((resolve, reject) => {
       pulls.push({
@@ -57,11 +57,13 @@ function harness() {
       },
       "./npu-download-mirror": {
         mirrorNpuDownload: (id: string, _model: unknown, cancel: () => Promise<void>) => {
-          const row = { rows: (panel[id]?.rows ?? 0) + 1, percents: [], ended: [], cancel } as (typeof panel)[string];
+          const row = { rows: (panel[id]?.rows ?? 0) + 1, percents: [], ended: [], shown: 0, cancel } as (typeof panel)[string];
           panel[id] = row;
           return {
             sized: () => {},
             progress: (percent: number | null) => row.percents.push(percent),
+            show: () => { row.shown += 1; },
+            cancel: () => cancel().catch(() => undefined),
             finish: (outcome: string, error?: string) => row.ended.push(error ? [outcome, error] : outcome),
           };
         },
@@ -516,4 +518,48 @@ test("pulls the backend still runs are followed after a reload, and none is star
   backend.reachable = false;
   await store.followRunningNpuDownloads();
   assert.equal(pulls.length, 1);
+});
+
+test("a cancel sent before the backend knew the pull is sent again once it runs", async () => {
+  const { store, pulls, listings, cancelled, toasts, panel } = harness();
+  const id = "gemma3-4b-FLM";
+  const job = store.followNpuDownload(id);
+  await panel[id].cancel();
+  pulls[0].onProgress({ event: "progress", percent: 1 });
+  pulls[0].onProgress({ event: "progress", percent: 2 });
+  assert.deepEqual(cancelled, [id, id]);
+  pulls[0].finish(new NpuDownloadCancelled("stopped"));
+  await until(() => listings.length === 1);
+  listings[0].resolve([]);
+  assert.equal(await job, false);
+  const next = store.followNpuDownload(id);
+  pulls[1].onProgress({ event: "progress", percent: 3 });
+  assert.equal(cancelled.length, 2, "the next download must not be cancelled");
+  pulls[1].onProgress({ event: "complete" });
+  pulls[1].finish();
+  await until(() => listings.length === 2);
+  listings[1].resolve([]);
+  assert.equal(await next, true);
+  assert.deepEqual(toasts, []);
+});
+
+test("a cancelled pull whose start never got through is not reported failed", async () => {
+  const { store, pulls, listings, toasts, panel } = harness();
+  const id = "gemma3-4b-FLM";
+  const job = store.followNpuDownload(id);
+  await panel[id].cancel();
+  pulls[0].finish(new TypeError("Failed to fetch"));
+  await until(() => listings.length === 1);
+  listings[0].resolve([]);
+  assert.equal(await job, false);
+  assert.deepEqual([toasts, panel[id].ended], [[], ["cancelled"]]);
+});
+
+test("rejoining a followed pull puts its panel row back", async () => {
+  const { store, running, pulls, panel } = harness();
+  const id = "gemma3-4b-FLM";
+  void store.followNpuDownload(id);
+  running.push({ model: id, percent: 5 });
+  await store.followRunningNpuDownloads();
+  assert.deepEqual([pulls.length, panel[id].rows, panel[id].shown], [1, 1, 1]);
 });

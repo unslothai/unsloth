@@ -101,10 +101,14 @@ function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
   });
 }
 
+const cancelWanted = new Set<string>();
+
 async function requestCancel(id: string): Promise<void> {
+  if (following.has(id)) cancelWanted.add(id);
   try {
     await cancelNpuModelDownload(id);
   } catch (error) {
+    cancelWanted.delete(id);
     toast.error(`Could not cancel ${id}`, {
       description: error instanceof Error ? error.message : String(error),
     });
@@ -149,7 +153,10 @@ export function followNpuDownload(
   }: { follow?: boolean; percent?: number | null } = {},
 ): Promise<boolean> {
   const current = following.get(id);
-  if (current) return current;
+  if (current) {
+    mirrors.get(id)?.show();
+    return current;
+  }
   const mirror = mirrorNpuDownload(
     id,
     useNpuCatalogStore.getState().models?.find((model) => model.id === id),
@@ -173,7 +180,11 @@ export function followNpuDownload(
       return true;
     };
     let streamed = false;
+    let opened = false;
     const onProgress = (event: NpuDownloadEvent) => {
+      // A cancel sent before the backend knew the pull stopped nothing, so ask again now.
+      if (!opened && cancelWanted.has(id)) void mirror.cancel();
+      opened = true;
       mirror.sized(event);
       setReconnecting(id, false);
       // A followed stream replays in order, so the last event read names the phase.
@@ -187,6 +198,7 @@ export function followNpuDownload(
       if (advance(event.percent)) streamed = true;
     };
     const fail = (description: string): false => {
+      if (cancelWanted.has(id)) return false;
       outcome = "error";
       failure = description;
       const name =
@@ -246,6 +258,7 @@ export function followNpuDownload(
   }).finally(() => {
     following.delete(id);
     mirrors.delete(id);
+    cancelWanted.delete(id);
     mirror.finish(outcome, failure);
     useNpuCatalogStore.setState((state) => {
       const progress = { ...state.progress };

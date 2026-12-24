@@ -11,7 +11,7 @@ installLocalStorageFake();
 Object.assign(globalThis.window, { addEventListener: () => {}, setTimeout: () => 1, clearTimeout: () => {} });
 
 const { mirrorNpuDownload } = await import("../src/features/npu/npu-download-mirror.ts");
-const { getState } = await import("../src/features/hub/download-manager/download-manager-state.ts");
+const { getState, setState } = await import("../src/features/hub/download-manager/download-manager-state.ts");
 const { cancelExternalJob } = await import("../src/features/hub/download-manager/external-jobs.ts");
 
 const MODEL = { id: "qwen3-8b-FLM", hf_repo: "FastFlowLM/Qwen3-8B-NPU2", size_gb: 5.6 } as never;
@@ -52,6 +52,21 @@ test("a pull found after a reload takes its size from Studio's downloader, not o
   assert.deepEqual([row("gemma3-4b-FLM").expectedBytes, row("gemma3-4b-FLM").downloadedBytes], [4e9, 2e9]);
   mirror.finish("error", "disk full");
   assert.deepEqual([row("gemma3-4b-FLM").state, row("gemma3-4b-FLM").error], ["error", "disk full"]);
+});
+
+test("a row cleared by signing out comes back with its progress, and a live one is left alone", async () => {
+  let cancelled = 0;
+  const mirror = mirrorNpuDownload("qwen3-8b-FLM", MODEL, async () => {
+    cancelled += 1;
+  });
+  mirror.progress(50);
+  setState({ jobs: {} });
+  mirror.show();
+  assert.deepEqual([row().state, row().fraction, row().repoId], ["running", 0.5, "Qwen3-8B-NPU2"]);
+  await mirror.cancel();
+  mirror.show();
+  assert.deepEqual([cancelled, row().state], [1, "cancelling"]);
+  mirror.finish("cancelled");
 });
 
 test("the panel looks for running NPU pulls when it opens, for the owner only", () => {
