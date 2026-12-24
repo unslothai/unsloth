@@ -104,15 +104,26 @@ export function GlobalSystemPromptSection() {
       </div>
       <SystemPromptEditorDialog
         open={editorOpen}
-        onOpenChange={setEditorOpen}
+        onOpenChange={(open) => {
+          // Closed on the saved prompt: the text box has nothing left to restore.
+          const kept = usePersonalizationDraftsStore.getState().systemPromptEditor;
+          if (!open && kept?.systemPrompt === systemPrompt) {
+            setDrafts({
+              systemPrompt: null,
+              systemPromptEditor: variablesDirty ? { systemVariables } : null,
+            });
+          }
+          setEditorOpen(open);
+        }}
         systemPrompt={systemPrompt}
         systemVariables={savedVariables}
         draft={{ systemPrompt: text, systemVariables }}
-        onDraftChange={(next) =>
-          next?.systemPrompt === undefined
-            ? setDrafts({ systemPrompt: null, systemPromptEditor: next })
-            : setDrafts({ systemPromptEditor: next })
-        }
+        onDraftChange={(next) => {
+          if (next === null) discardDrafts();
+          else if (next.systemPrompt === undefined && draft !== null)
+            setDrafts({ systemPromptEditor: { ...next, systemPrompt } });
+          else setDrafts({ systemPromptEditor: next });
+        }}
         onDiscard={() => setDrafts({ systemPromptEditor: null })}
         onSave={save}
         title={t("settings.chat.globalSystemPrompt.dialogTitle")}

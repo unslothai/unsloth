@@ -196,6 +196,34 @@ test("a value saved elsewhere does not replace the unsaved text, and shows after
   }
 });
 
+test("Cancel in the prompt's own window brings back what the text box held", async () => {
+  const view = await reopen(sections.prompt);
+  const editor = () => view.find("SystemPromptEditorDialog")[0].props;
+  const edit = async (systemPrompt?: string) => {
+    editor().onDraftChange({ systemPrompt, systemVariables: undefined });
+    await view.settle();
+  };
+  const close = async (cancel: boolean) => {
+    if (cancel) editor().onDiscard();
+    editor().onOpenChange(false);
+    await view.settle();
+  };
+  await view.type("typed");
+  // The window reports the saved prompt as no edit.
+  await edit(undefined);
+  assert.equal(view.text(), "saved prompt");
+  await close(true);
+  assert.equal(view.text(), "typed");
+
+  await edit(undefined);
+  await close(false);
+  assert.equal(view.text(), "saved prompt");
+  assert.equal(view.has("cancel"), false);
+  await edit("other");
+  await close(true);
+  assert.equal(view.text(), "saved prompt");
+});
+
 test("each memory scope keeps its own text and Settings reopens on the one being written", async () => {
   let view = await reopen(sections.memory);
   await view.type("personal note");
