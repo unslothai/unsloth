@@ -157,7 +157,14 @@ def _vae():
     ).eval()
 
 
-def _render(monkeypatch, free_gb, width, height, frames):
+def _render(
+    monkeypatch,
+    free_gb,
+    width,
+    height,
+    frames,
+    card_mib = 8192,
+):
     """``VideoBackend.generate`` up to the host-RAM check, the first thing behind the VRAM refusal."""
     from diffusers.video_processor import VideoProcessor
 
@@ -170,7 +177,7 @@ def _render(monkeypatch, free_gb, width, height, frames):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a, **k: 0)
     free = int(free_gb * 1e9)
-    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *a, **k: (free, free))
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *a, **k: (free, card_mib << 20))
     monkeypatch.setattr(vid, "_user_reserve_bytes", lambda *a, **k: 0)
     monkeypatch.setattr(
         "core.inference.diffusion_memory._user_budget_reserve_mib", lambda *a, **k: 0
@@ -229,6 +236,35 @@ def test_with_a_desktop_on_the_card_too(monkeypatch):
 def test_a_clip_whose_steps_do_not_fit_is_still_refused(monkeypatch):
     assert not _render(monkeypatch, RTX_3070_FREE_GB, 1344, 768, 243)[0]
     assert not _render(monkeypatch, 6.0, 864, 480, 124)[0]
+
+
+@pytest.mark.parametrize("card_mib, admitted", [(10240, True), (11264, True), (12227, False)])
+def test_cards_from_12_gb_on_keep_the_full_price(monkeypatch, card_mib, admitted):
+    assert _render(monkeypatch, 10.0, 960, 544, 243, card_mib)[0] is admitted
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_asking_the_encode_session_leaves_nothing_behind(monkeypatch, fails):
+    from core.inference import video_stream_encode as vse
+
+    made = []
+    real = vse.H3StreamEncode
+
+    def build(*args, **kwargs):
+        made.append(real(*args, **kwargs))
+        return made[-1]
+
+    def ready(*_args):
+        if fails:
+            raise RuntimeError("probe")
+        return True
+
+    monkeypatch.setattr(vse, "H3StreamEncode", build)
+    monkeypatch.setattr(vse, "_h3_sink_ready", ready)
+    assert _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0] is not fails
+    assert len(made) == 1
+    assert not os.path.exists(made[0].path)
+    assert made[0]._thread is None and made[0]._container is None
 
 
 @pytest.mark.parametrize("switch", [FLOOR, SINK])

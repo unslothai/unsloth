@@ -4652,10 +4652,16 @@ def _h3_sink_decode_vae_gb(
     try:
         import torch
 
-        from .diffusion_memory import _torch_is_rocm
+        from utils.hardware import trusted_mem_get_info
 
-        # Measured on NVIDIA only.
-        if _torch_is_rocm(torch) or not h3_decode_streams_to_host(pipe, fps):
+        from .diffusion_memory import _torch_is_rocm
+        from .video_minimax_h3 import H3_12GB_TIER_GPU_GIB
+
+        # Measured on NVIDIA only, and not for the longer clips that fit from 12 GB on.
+        total = trusted_mem_get_info(torch.device(state.device))[1]
+        if _torch_is_rocm(torch) or total >= H3_12GB_TIER_GPU_GIB * 1024**3:
+            return None
+        if not h3_decode_streams_to_host(pipe, fps):
             return None
     except Exception:  # noqa: BLE001 - unknown keeps the full-clip price
         return None
