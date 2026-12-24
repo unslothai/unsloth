@@ -480,6 +480,8 @@ async def run(
                 status_code = 409,
                 detail = "Chat's model changed while the run was starting. Try again.",
             )
+        # Again: a load or training start may have passed its own check before the lease was taken.
+        await asyncio.to_thread(_refuse_beside_other_gpu_work)
     except BaseException:
         with _lock:
             if _job is job:

@@ -58349,6 +58349,11 @@ def _guard_diffusion_load_against_training() -> None:
     """Refuses image loads during training (409): diffusion VRAM not estimable; no-op if state unreadable."""
     from core.training import get_training_backend
 
+    # A benchmark on the GPU refuses the load for the same reason.
+    from routes.benchmarks import refuse_if_sweep_holds
+
+    refuse_if_sweep_holds()
+
     try:
         llm_active = get_training_backend().is_training_active()
     except Exception as e:

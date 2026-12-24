@@ -82,10 +82,7 @@ async function putChatBack(
   const pending = get().pendingRestore;
   // The server keeps the run's lease (the job id) until this load, so no other run gets in first.
   const holder = get().job?.id;
-  if (!pending) {
-    if (holder) await releaseBenchLease(holder);
-    return;
-  }
+  if (!pending) return;
   set({ phase: "restoring", pendingRestore: null });
   try {
     const now = await getInferenceStatus();
@@ -163,7 +160,8 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         set({ phase: "running" });
         try {
           if (running) await pollUntilDone(set);
-          await putChatBack(set, get);
+          // Another device's run keeps its lease until that device has put chat's model back.
+          if (owned) await putChatBack(set, get);
         } finally {
           set({ phase: "idle", runs: await listLlamaBenchRuns().catch(() => get().runs) });
         }

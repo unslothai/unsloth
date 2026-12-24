@@ -435,31 +435,50 @@ def test_the_tab_names_its_run(bench):
 
 
 def test_training_and_media_loads_are_refused_during_a_run(bench):
+    from fastapi import HTTPException
+
+    from routes import video
+
     client, slow, _ = bench
-    paths = benchmarks_routes.GPU_START_PATHS
+    # Shared by the load routes, media auto-switch and video restyle.
+    guards = (
+        inference_routes._guard_diffusion_load_against_training,
+        video._guard_video_load_against_training,
+    )
+    paths = benchmarks_routes.TRAINING_START_PATHS
     app = client.app
-    for path in paths:
+    for path in (*paths, "/api/inference/load"):
         app.add_api_route(path, lambda: {"started": True}, methods = ["POST"])
     app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
     auth = {"Authorization": "Bearer token"}
     assert [client.post(p, headers = auth).status_code for p in paths] == [200] * len(paths)
+    for guard in guards:
+        guard()
     slow["on"] = True
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
-    for path in paths:
-        res = client.post(path, headers = auth)
-        assert res.status_code == 409
-        assert res.json()["detail"] == benchmarks_routes.GPU_BUSY_DETAIL
+    mounted = TestClient(app, root_path = "/studio")
+    for path in (*paths, "/api/inference/load"):
+        for res in (client.post(path, headers = auth), mounted.post(f"/studio{path}", headers = auth)):
+            assert res.status_code == 409
+            assert res.json()["detail"] == benchmarks_routes.GPU_BUSY_DETAIL
+    for guard in guards:
+        with pytest.raises(HTTPException) as refused:
+            guard()
+        assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
     client.delete("/api/benchmarks/llama-bench/run")
     _wait(client)
 
 
 def test_the_fenced_paths_are_real_routes():
-    from routes import training, video
-
+    from routes import training
     served = {f"/api/train{r.path}" for r in training.router.routes}
-    served |= {
-        f"/api/inference{r.path}"
-        for router in (video.router, inference_routes.studio_router)
-        for r in router.routes
-    }
-    assert set(benchmarks_routes.GPU_START_PATHS) <= served
+    assert set(benchmarks_routes.TRAINING_START_PATHS) <= served
+
+
+def test_an_image_load_that_got_in_first_stops_the_run(bench, monkeypatch):
+    from core.inference import gpu_arbiter
+
+    client, _, unloads = bench
+    monkeypatch.setattr(gpu_arbiter, "holds", lambda _kind: bool(unloads))
+    assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 409
+    assert unloads and benchmarks_routes._lease is None

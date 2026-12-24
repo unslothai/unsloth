@@ -187,3 +187,14 @@ test("models kept beside chat's stop the run before a pick is loaded", async () 
   assert.equal(calls.loads, 0);
   assert.deepEqual(calls.runIds, []);
 });
+
+test("a device that only watched a run leaves its lease to the one that owes the restore", async () => {
+  const { store, calls } = world(
+    async () => ({ ...JOB, status: "done" }),
+    () => ({ available: true, job: JOB }),
+  );
+  await store.getState().refresh();
+  assert.deepEqual(calls.restore, []);
+  assert.deepEqual(calls.release, []);
+  assert.equal(store.getState().phase, "idle");
+});

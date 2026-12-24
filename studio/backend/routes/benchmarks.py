@@ -16,6 +16,7 @@ from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.utils.host_paths import host_paths_visible, redact_host_paths
 from routes.llama_bench import router as llama_bench_router
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
+from utils.keyless_api_access import normalize_request_path
 
 router = APIRouter()
 router.include_router(llama_bench_router, prefix = "/llama-bench")
@@ -210,13 +211,8 @@ LOAD_PATHS = (
     "/models/load",
     "/models/unload",
 )
-# These take the GPU without going through a chat load, so a benchmark refuses them too.
-GPU_START_PATHS = (
-    "/api/train/start",
-    "/api/train/diffusion/start",
-    "/api/inference/images/load",
-    "/api/inference/video/load",
-)
+# Refused during a benchmark too. Image and video loads check the lease beside their training guard.
+TRAINING_START_PATHS = ("/api/train/start", "/api/train/diffusion/start")
 # Matched by _is_inference_path but never generate on the server.
 _NOT_GENERATIONS = ("/count_tokens", "/embeddings")
 
@@ -288,8 +284,8 @@ def _lease_live_against(holder: Optional[str]) -> bool:
         return _lease_holds_against(holder)
 
 
-def refuse_if_sweep_holds(request) -> None:
-    """409 a model swap that bypasses LOAD_PATHS (auto-switch, preview) under another holder's
+def refuse_if_sweep_holds(request = None) -> None:
+    """409 a model swap that bypasses LOAD_PATHS (auto-switch, preview, image or video) under another holder's
     lease, of any kind: like a /load, it would reload the server mid-sweep or take the GPU back
     from llama-bench."""
     if _lease is None:
@@ -316,7 +312,7 @@ class BenchmarkTrafficMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        path = scope.get("path") or ""
+        path = normalize_request_path(scope.get("path") or "", scope.get("root_path") or "")
         if (
             scope.get("type") == "http"
             and scope.get("method") == "POST"
@@ -337,7 +333,7 @@ class BenchmarkTrafficMiddleware:
             )
             # Uncredentialed calls go on to the route's own 401.
             if (
-                path.rstrip("/") in GPU_START_PATHS
+                path.rstrip("/") in TRAINING_START_PATHS
                 and _lease_live_against(holder)
                 and _carries_bearer_credentials(scope, path)
             ):
