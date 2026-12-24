@@ -54,6 +54,76 @@ def _counting(dist, counts):
     dist.all_to_all_single = counted
 
 
+def _abandoned(rank, device, reentrant):
+    """What is still kept after passes that never finish their backward, the garbage collector off."""
+    import gc
+
+    from unsloth.models import ep_native
+
+    os.environ["UNSLOTH_EP_KEEP_ROWS"] = "1"
+    model = _tiny_moe(device)
+    if (
+        reentrant
+    ):  # the autograd node owns the frame, as in Unsloth's own checkpoint (which needs a GPU)
+        from unsloth_zoo.gradient_checkpointing import patch_checkpoint_function_routing
+        patch_checkpoint_function_routing()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    if reentrant:
+        model.enable_input_require_grads()
+    model.train()
+    ep_native.apply_expert_parallel(model)
+    shards = _shards(model)
+    ids = torch.randint(0, 128, (1, SEQ), generator = torch.Generator().manual_seed(rank)).to(device)
+    left = lambda: sum(len(v) for v in ep_native._KEPT_ROWS.values())
+    loss = lambda: model(input_ids = ids, labels = ids).loss
+    seen = {}
+    gc.collect()
+    gc.disable()
+
+    kept = loss()
+    seen["graph alive"] = left()
+    del kept
+    seen["forward without backward"] = left()
+
+    kept = loss()
+    model.eval()
+    with torch.no_grad():
+        loss()
+    model.train()
+    seen["eval between"] = left()
+    kept.backward()
+    del kept
+    seen["after that backward"] = left()
+
+    # The second block raises on every rank: in the first pass, then in the recompute.
+    experts, fail = ep_native._ep_experts, {"replay": False}
+
+    def failing(shard, *args):
+        if shard is shards[1 - fail["replay"]] and torch.is_grad_enabled() | (not fail["replay"]):
+            if not fail["replay"] or fail["armed"]:
+                raise RuntimeError("stopped here")
+        return experts(shard, *args)
+
+    ep_native._ep_experts = failing
+    try:
+        loss()
+    except RuntimeError as e:
+        assert "stopped here" in str(e), e
+    seen["forward raised"] = left()
+    fail.update(replay = True, armed = False)
+    kept = loss()
+    fail["armed"] = True
+    try:
+        kept.backward()
+    except RuntimeError as e:
+        assert "stopped here" in str(e), e
+        seen["raised in the recompute"] = left()
+    del kept
+    seen["backward raised"] = left()
+    gc.enable()
+    return {"seen": seen}
+
+
 def _run(
     rank,
     device,
@@ -144,7 +214,10 @@ def _worker(rank, world, port, tmp, reuse, keep):
                 from unsloth import context_parallel as cpm
                 cpm.DEVICE_TYPE_TORCH = "cpu"
             dist.init_process_group("nccl" if on_gpu else "gloo")
-            res = _run(rank, device, reuse, keep)
+            if keep.startswith("abandoned"):
+                res = _abandoned(rank, device, keep.endswith(" reentrant"))
+            else:
+                res = _run(rank, device, reuse, keep)
     except Exception as e:
         import traceback
         res = {"error": f"{type(e).__name__}: {e}", "trace": traceback.format_exc()}
@@ -232,6 +305,30 @@ def test_ep_checkpoint_replay_reuses_kept_rows():
                 assert all(torch.equal(ga[n], gb[n]) for n in ga)
 
 
+@pytest.mark.skipif(
+    int(transformers.__version__.split(".")[0]) < 5,
+    reason = "expert parallel needs fused MoE expert stacks (transformers >= 5)",
+)
+@pytest.mark.parametrize("checkpoint", ["non_reentrant", "reentrant"])
+def test_abandoned_passes_free_their_kept_rows(checkpoint):
+    """Kept rows go with the graph of their pass: no backward, an evaluation in between, an error on the way."""
+    for res in _spawn(True, keep = f"abandoned {checkpoint}"):
+        assert res["seen"] == {
+            "graph alive": 2,
+            "forward without backward": 0,
+            "eval between": 2,
+            "after that backward": 0,
+            "forward raised": 0,
+            "raised in the recompute": 1,
+            "backward raised": 0,
+        }, res["seen"]
+
+
+def _state(**values):
+    from unsloth.models import ep_native
+    return {**ep_native._new_keep_state(), **values}
+
+
 class _Shard:
     blocks, ep = 10, 2
 
@@ -246,8 +343,7 @@ def test_rows_are_kept_only_with_room(monkeypatch, steps, peak_gb, held, expecte
     from unsloth.models import ep_native
 
     monkeypatch.delenv("UNSLOTH_EP_KEEP_ROWS", raising = False)
-    state = dict(steps = steps, peak = 0, asked = None, keep = False, held = held)
-    monkeypatch.setattr(ep_native, "_KEEP_STATE", state)
+    monkeypatch.setattr(_Shard, "keep_state", _state(steps = steps, held = held), raising = False)
     monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device: int(peak_gb * 2**30))
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 8 * 2**30)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (4 * 2**30, 16 * 2**30))
@@ -260,3 +356,28 @@ def test_rows_are_kept_only_with_room(monkeypatch, steps, peak_gb, held, expecte
     assert ep_native._room_for_rows(_Shard, Row) is expected
     monkeypatch.setenv("UNSLOTH_EP_KEEP_ROWS", "0")
     assert ep_native._room_for_rows(_Shard, Row) is False
+
+
+def test_a_new_trainer_starts_with_fresh_measurements(monkeypatch):
+    """Two models keep apart, a second trainer starts over, and rows another rank refused do not count as held."""
+    _import_checkout_unsloth()
+    from unsloth.models import ep_native
+
+    def model(blocks = 2):
+        net, state = torch.nn.Sequential(*[torch.nn.Linear(1, 1) for _ in range(blocks)]), _state()
+        for block in net:
+            shard = block.__dict__["_unsloth_tp_expert_shard"] = _Shard()
+            shard.keep_state = state
+        return net
+
+    a, b = model(), model()
+    first = a[0].__dict__["_unsloth_tp_expert_shard"]
+    first.keep_state.update(steps = 3, peak = 5, asked = (3, 4096), keep = True, need = 7, held = 7)
+    assert a[1].__dict__["_unsloth_tp_expert_shard"].keep_state["steps"] == 3
+    assert b[0].__dict__["_unsloth_tp_expert_shard"].keep_state == _state()
+    ep_native._reset_keep_state(a)
+    assert all(m.__dict__["_unsloth_tp_expert_shard"].keep_state == _state() for m in a)
+
+    first.keep_state.update(steps = 1, need = 7)
+    ep_native._keep_rows(first, (None, 0), None, None, None, None)
+    assert first.keep_state["held"] == 0

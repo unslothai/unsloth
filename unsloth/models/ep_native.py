@@ -563,9 +563,26 @@ def _exchange(send, recv, group, kept, *tensors):
 # A checkpointed block sends every routed row three times each way: first pass, recompute, backward. The recompute's
 # rows equal the first pass's, so they are kept on the GPU while it has the room for them.
 _KEEP_ROWS_ENV = "UNSLOTH_EP_KEEP_ROWS"
+# Keyed by the checkpoint's own frame (one per block call): the recompute takes the rows out, and the rows of a pass
+# that never runs backward go with its graph.
 _KEPT_ROWS = weakref.WeakKeyDictionary()
 EP_KEPT_STATS = {"kept": 0, "reused": 0}
-_KEEP_STATE = {"steps": 0, "peak": 0, "asked": None, "keep": False, "held": 0}
+
+
+def _new_keep_state():
+    return {"steps": 0, "peak": 0, "asked": None, "keep": False, "need": 0, "held": 0}
+
+
+def _expert_shards(model):
+    shards = (m.__dict__.get("_unsloth_tp_expert_shard") for m in model.modules())
+    return [s for s in shards if s is not None and hasattr(s, "keep_state")]
+
+
+def _reset_keep_state(model):
+    """Each trainer measures its own steps: nothing carries over from an earlier trainer or another model."""
+    state = _new_keep_state()
+    for shard in _expert_shards(model):
+        shard.keep_state = state
 
 
 def _room_for_rows(shard, x):
@@ -576,8 +593,8 @@ def _room_for_rows(shard, x):
         return False
     if value in ("1", "true", "yes", "on"):
         return True
-    blocks, state = getattr(shard, "blocks", 0), _KEEP_STATE
-    if not blocks or not state["steps"] or x.device.type != "cuda":
+    blocks, state = getattr(shard, "blocks", 0), getattr(shard, "keep_state", None)
+    if not blocks or state is None or not state["steps"] or x.device.type != "cuda":
         return False
     asked = (state["steps"], x.shape[0])
     if state["asked"] == asked:
@@ -591,9 +608,7 @@ def _room_for_rows(shard, x):
         return False
     # The rows kept before are part of that peak.
     keep = free - state["peak"] + state["held"] > 1.25 * need + 2**30
-    if keep:
-        state["held"] = max(state["held"], need)
-    state.update(asked = asked, keep = keep)
+    state.update(asked = asked, keep = keep, need = need)
     return keep
 
 
@@ -873,9 +888,12 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
     return y_got
 
 
-def _keep_rows(call, rows_in, y_back, send, group):
+def _keep_rows(shard, call, rows_in, y_back, send, group):
     if rows_in is None:
         return
+    state = getattr(shard, "keep_state", None)
+    if state is not None:  # only rows that every rank agreed to keep are part of the peak
+        state["held"] = max(state["held"], state["need"])
     with torch.no_grad():
         _KEPT_ROWS.setdefault(call[0], {})[call[1]] = (
             *rows_in,
@@ -967,7 +985,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
             chunk,
         )
         (y_back,) = _exchange(recv, send, group, kept[2], y_got)
-        _keep_rows(call, rows_in, y_back, send, group)
+        _keep_rows(shard, call, rows_in, y_back, send, group)
         y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
     idle = row.numel() == 0
@@ -1011,7 +1029,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     else:
         y_got = y_got + yc[:0].sum()
     (y_back,) = _exchange(recv, send, group, kept[2], y_got)
-    _keep_rows(call, rows_in, y_back, send, group)
+    _keep_rows(shard, call, rows_in, y_back, send, group)
     y = tpn._rows_sum(tokens, token, y_back)
     return y.reshape(*shape[:-1], y.shape[-1])
 
@@ -1330,6 +1348,7 @@ def _apply_expert_parallel(model, mesh, preflight):
     tagged = {
         n for n, p in model.named_parameters() if getattr(p, "_unsloth_auto_bf16_lora", False)
     }
+    keep_state = _new_keep_state()
     for block in sharded:
         for wrapper in tpn._experts_chain(block)[
             :-1
@@ -1338,6 +1357,7 @@ def _apply_expert_parallel(model, mesh, preflight):
                 wrapper.lora_B[adapter].__dict__[_EP_LORA_B] = tpn._lora_b_layout(wrapper, adapter)
         shard = tpn._shard_moe_experts(block, ep_mesh, rank, ep, make_forward = _ep_experts_forward)
         shard.ep, shard.calls, shard.blocks = ep, 0, len(sharded)
+        shard.keep_state = keep_state
         _localize(shard, ep)
         plain = _BLOCK_FORWARDS.get(type(block).__name__)
         if plain is not None:
@@ -2473,6 +2493,8 @@ def ep_trainer_setup(trainer):
     if getattr(trainer, "model_init", None) is not None:
         raise NotImplementedError(_MODEL_INIT_REFUSAL)
     _cast_auto_bf16_adapters(trainer)
+    _reset_keep_state(model)
+    shards = _expert_shards(model)
     mesh = _mesh(model)
     group = mesh.get_group()
     accelerator = trainer.accelerator
@@ -2498,9 +2520,8 @@ def ep_trainer_setup(trainer):
         # UNSLOTH_TOKEN_BUDGET's earlier chunks of a step: the replicas are summed once, after the last one.
         if accelerator.sync_gradients and not trainer.__dict__.get("_unsloth_token_budget_partial"):
             ep_sync_expert_grads(model)
-            _KEEP_STATE["steps"] += (
-                1  # the optimizer steps next: its memory is part of the peak from here on
-            )
+            if shards:  # the optimizer steps next: its memory is part of the peak from here on
+                shards[0].keep_state["steps"] += 1
             scaler = getattr(accelerator, "scaler", None)
             if scaler is not None and scaler.is_enabled():
                 _sync_nonfinite(model, None)
