@@ -7993,7 +7993,12 @@ class ExternalProviderClient:
             response.raise_for_status()
             return hosted_images.gemini_image(response.json())
 
-        return list(await asyncio.gather(*(_one() for _ in range(max(1, n)))))
+        # Each picture is its own paid call: one refusal must not lose the others.
+        drawn = await asyncio.gather(*(_one() for _ in range(max(1, n))), return_exceptions = True)
+        pictures = [item for item in drawn if isinstance(item, str)]
+        if not pictures:
+            raise drawn[0]
+        return pictures
 
     async def create_images(
         self,

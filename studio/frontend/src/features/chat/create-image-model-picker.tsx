@@ -334,7 +334,10 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
     filename: string | null;
   } | null>(null);
   // Runs on the owner's saved key, so only the owner's chat may use one.
-  const connectedModels = useConnectedImageModels(isAccountOwner());
+  const owner = isAccountOwner();
+  // The hook also returns what the Images page listed, which chat runs for the owner only.
+  const listedModels = useConnectedImageModels(owner);
+  const connectedModels = owner ? listedModels : [];
   const connectedPick = useCreateImageStore((s) => (s.enabled ? s.generator : null));
   const [expanded, setExpanded] = useState<string | null>(null);
   const [quants, setQuants] = useState<Record<string, QuantListing>>({});
