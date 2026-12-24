@@ -242,8 +242,28 @@ async def _ours_resident(swap: "_Swap") -> bool:
 
     if swap.pick is None:
         return False
-    status = await asyncio.to_thread(backend_for(swap.owner).status)
-    return satisfied_by(status, swap.name, swap.pick)
+    backend = backend_for(swap.owner)
+    # Loading first: a load that finishes in between is then seen as resident.
+    if await _ours_loading(swap, backend):
+        return True
+    return satisfied_by(await asyncio.to_thread(backend.status), swap.name, swap.pick)
+
+
+async def _ours_loading(swap: "_Swap", backend) -> bool:
+    """A Stop or deadline can leave this call's load running; unloading then cancels it."""
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_auto_switch import _retired_copy_as_base
+
+    loading = {
+        str(repo).strip().lower() for repo in await asyncio.to_thread(backend.loading_repo_ids)
+    }
+    if not loading:
+        return False
+    picks = [swap.pick]
+    if swap.owner == DIFFUSION:
+        picks.append(await asyncio.to_thread(_retired_copy_as_base, swap.pick))
+    ours = {name.strip().lower() for pick in picks for name in (pick.model_id, pick.model_path)}
+    return bool(loading & (ours | {swap.name.strip().lower()}))
 
 
 def _switch_lock(owner: str):
@@ -287,14 +307,26 @@ async def _await_loaded(
     raise asyncio.TimeoutError
 
 
-async def _load_media(owner: str, name: str, pick, subject: str, deadline: float, abort) -> None:
+async def _load_media(
+    owner: str,
+    name: str,
+    pick,
+    subject: str,
+    deadline: float,
+    abort,
+    before_load = None,
+) -> None:
     from fastapi import HTTPException
 
     from core.inference.media_auto_switch import maybe_auto_switch_media_model
     try:
         # openai_errors: only that shape carries the refusal code (model_loading, multi_model_always).
         await maybe_auto_switch_media_model(
-            name, owner = owner, current_subject = subject, openai_errors = True
+            name,
+            owner = owner,
+            current_subject = subject,
+            openai_errors = True,
+            before_load = before_load,
         )
     except HTTPException as exc:
         # The switch answers within ~90 s and leaves a slow load running: wait the rest out here.
@@ -367,6 +399,40 @@ def _unload_refusal() -> Optional[str]:
     ):
         return ERR_NOT_RESTORABLE
     return None
+
+
+async def _take_chat_seat(swap: _Swap) -> Optional[str]:
+    """Unloads the chat model, or says why not. Checked under the gates that keep a new chat from starting."""
+    from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
+
+    async with model_load_gate(), inference_lifecycle_gate():
+        _remember_chat(swap)
+        refusal = _unload_refusal()
+        if refusal is None and swap.chat_identity is None and await _non_gguf_chat():
+            refusal = ERR_NON_GGUF_CHAT
+        if refusal is not None:
+            swap.chat_identity = None
+            return refusal
+        await asyncio.to_thread(_evict_chat_model)
+    return None
+
+
+async def _leave_chat_seat(name: str) -> None:
+    """Unloads ``name`` from the chat seat once no other chat generates on it; a model another request
+    switched in since stays. Not the chat unload, which would wait on this chat's own request."""
+    from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
+    from core.scheduled_tasks.scheduler import _model_is_loaded
+    from state import active_generations
+
+    end = time.monotonic() + _RESTORE_WAIT_S
+    while time.monotonic() < end:
+        async with model_load_gate(), inference_lifecycle_gate():
+            if not _model_is_loaded(name):
+                return
+            if active_generations.count() <= 1:
+                await asyncio.to_thread(_evict_chat_model)
+                return
+        await asyncio.sleep(_POLL_S)
 
 
 async def _own_task(coro):
@@ -507,15 +573,23 @@ async def _swap_and_render_as(
     if not resident:
         _remember_chat(swap)
         keeps_chat = await asyncio.to_thread(media_load_keeps_chat, swap.owner)
-        if swap.chat_identity is None and not keeps_chat:
-            from core.inference import get_inference_backend
-            orchestrator = await asyncio.to_thread(get_inference_backend)
-            if getattr(orchestrator, "active_model_name", None):
-                return ERR_NON_GGUF_CHAT
-        if not keeps_chat and mode != "always":
-            refusal = _unload_refusal()
-            if refusal is not None:
-                return refusal
+        if swap.chat_identity is None and not keeps_chat and await _non_gguf_chat():
+            return ERR_NON_GGUF_CHAT
+        refusal = _unload_refusal() if not keeps_chat and mode != "always" else None
+        if refusal is not None:
+            return refusal
+
+    async def before_load() -> None:
+        """Again under the switch's gates: another chat can have started while it waited."""
+        if mode == "always" or await asyncio.to_thread(media_load_keeps_chat, swap.owner):
+            return
+        _remember_chat(swap)
+        refusal = _unload_refusal()
+        if refusal is None and swap.chat_identity is None and await _non_gguf_chat():
+            refusal = ERR_NON_GGUF_CHAT
+        if refusal is not None:
+            raise HTTPException(status_code = 409, detail = refusal.removeprefix("Error: "))
+
     try:
         if not resident:
             if mode == "always" and swap.chat_identity is not None and not keeps_chat:
@@ -523,7 +597,7 @@ async def _swap_and_render_as(
             swap.loaded_media = True
             swap.name, swap.pick = name, pick
             try:
-                await _load_media(swap.owner, name, pick, subject, deadline, abort)
+                await _load_media(swap.owner, name, pick, subject, deadline, abort, before_load)
             finally:
                 swap.chat_unloaded = swap.chat_identity is not None and loaded_identity() is None
         if abort.is_set():
@@ -541,7 +615,7 @@ async def _swap_and_render_as(
                 # Not on the Video page later: the put back unloads the model under it.
                 return ERR_CLIP_LATE
             return _Clip(clip)
-        return await _render_image(arguments, prompt, pick, ticket, abort)
+        return await _render_image(arguments, prompt, name, pick, ticket, abort)
     except asyncio.TimeoutError:
         return ERR_TIMEOUT
     except HTTPException as exc:
@@ -558,7 +632,7 @@ class _Clip(str):
     """A finished video tool result, told apart from an error string."""
 
 
-async def _render_image(arguments, prompt, pick, ticket, abort):
+async def _render_image(arguments, prompt, name, pick, ticket, abort):
     from fastapi import HTTPException
 
     from core.inference.generate_image_tool import (
@@ -569,10 +643,11 @@ async def _render_image(arguments, prompt, pick, ticket, abort):
         offers_txt2img,
     )
     from core.inference.media_chat_tools import media_chat_status
-    from core.inference.media_model_index import IMAGE_TASK
+    from core.inference.media_model_index import IMAGE_TASK, satisfied_by
+    from routes.inference import _resident_load
 
     status = media_chat_status(IMAGE_TASK)
-    if status is None:
+    if status is None or not satisfied_by(status, name, pick):
         return f"Error: '{pick.model_id}' did not finish loading."
     if not offers_txt2img(status):
         return ERR_EDIT_ONLY
@@ -581,7 +656,7 @@ async def _render_image(arguments, prompt, pick, ticket, abort):
     except (TypeError, ValueError) as exc:
         return f"Error: invalid use_library_model arguments: {exc}"
     try:
-        return await _generate(request, ticket)
+        return await _generate(request, ticket, pinned_resident = _resident_load(status))
     except HTTPException as exc:
         return ERR_STOPPED if abort.is_set() else _http_error(exc)
 
@@ -864,22 +939,15 @@ async def _on_chat_seat(arguments: dict, name: str, swap: "_Swap", run) -> str:
             return _with_note(text, f"{name} ran beside the chat model, which stayed loaded.")
         if mode == "always":
             return ERR_KEEP_NO_FIT.format(model = name, kind = "model")
-    _remember_chat(swap)
-    if swap.chat_identity is None and await _non_gguf_chat():
-        return ERR_NON_GGUF_CHAT
-    refusal = _unload_refusal()
-    if refusal is not None:
-        return refusal
     try:
-        await asyncio.to_thread(_evict_chat_model)
+        refusal = await _take_chat_seat(swap)
+        if refusal is not None:
+            return refusal
         try:
             with multi_model_mode_for_request("off"):
                 text, _ = await _own_task(run())
         finally:
-            # It holds the chat seat now, and an unload there would wait on this chat's own request.
-            # Another request may have switched the seat to its own model since: that one stays.
-            if _model_is_loaded(name):
-                await asyncio.to_thread(_evict_chat_model)
+            await _leave_chat_seat(name)
     finally:
         swap.note = await asyncio.shield(_put_back(swap, subject))
     if text.startswith("Error"):
@@ -1039,20 +1107,19 @@ async def _decide_with(name: str, prompt: str, arguments: dict, swap: "_Swap") -
     if non_gguf:
         return ERR_NON_GGUF_CHAT
     subject = current_account().username
-    if holds_gpu:
-        refusal = _unload_refusal()
-        if refusal is not None:
-            return refusal
-        _remember_chat(swap)
     try:
         if holds_gpu:
-            await asyncio.to_thread(_evict_chat_model)
-        result = await _decide(checkpoint, prompt, parsed)
+            refusal = await _take_chat_seat(swap)
+            if refusal is not None:
+                return refusal
+        try:
+            result = await _decide(checkpoint, prompt, parsed)
+        finally:
+            await asyncio.to_thread(laya_runtime.unload)
         result.pop("_backend", None)
     except HTTPException as exc:
         return "Error: " + _detail(exc)
     finally:
-        await asyncio.to_thread(laya_runtime.unload)
         swap.note = await asyncio.shield(_put_back(swap, subject))
     text = f"{name} decided:\n{json.dumps(result, ensure_ascii = False)}"
     if holds_gpu:

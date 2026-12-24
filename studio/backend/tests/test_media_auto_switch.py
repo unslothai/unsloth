@@ -449,6 +449,27 @@ def test_the_switch_is_inert_unless_it_is_on_and_named(catalog, enabled, loads, 
     assert loads == []
 
 
+def test_before_load_runs_under_the_chat_gate_and_can_refuse(flux, enabled, loads, monkeypatch):
+    monkeypatch.setattr(mas, "load_takes_the_gpu", lambda: True)
+
+    async def refuse():
+        assert chat._lifecycle_lock.locked()
+        raise HTTPException(status_code = 409, detail = "a chat is running")
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(
+            mas.maybe_auto_switch_media_model(
+                "black-forest-labs/FLUX.1-dev",
+                owner = arb.DIFFUSION,
+                current_subject = "t",
+                openai_errors = True,
+                before_load = refuse,
+            )
+        )
+    assert refused.value.detail == "a chat is running"
+    assert not loads and not chat._lifecycle_lock.locked()
+
+
 def test_an_unresolvable_name_is_refused_and_lists_what_is_downloaded(flux, enabled, loads):
     with pytest.raises(HTTPException) as excinfo:
         _switch("someone/else")

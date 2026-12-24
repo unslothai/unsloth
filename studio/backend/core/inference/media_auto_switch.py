@@ -11,7 +11,7 @@ import asyncio
 import contextlib
 import functools
 import time
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, MULTI_MODEL_REFUSAL_HEADERS, VIDEO
 from core.inference import media_locality
@@ -303,6 +303,7 @@ async def _gated_start_load(
     openai_errors: bool,
     hf_token: Optional[str],
     takes_the_gpu: bool,
+    before_load: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> bool:
     """Chat gate first, then media gates in fixed order; the load must not be interruptible"""
     from fastapi import HTTPException
@@ -369,6 +370,8 @@ async def _gated_start_load(
                 openai_errors = openai_errors,
                 hf_token = hf_token,
             )
+            if before_load is not None:
+                await before_load()
             # Own task with a cap: a first-run native install can hold the gates for minutes
             setup = asyncio.ensure_future(_start_load(owner, pick, current_subject, hf_token))
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
@@ -414,8 +417,10 @@ async def maybe_auto_switch_media_model(
     openai_errors: bool,
     hf_token: Optional[str] = None,
     before_switch: Optional[Callable[[MediaModelPick], None]] = None,
+    before_load: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> None:
-    """No-op unless the setting is on; then refuses a name resolving to no downloaded model."""
+    """No-op unless the setting is on; then refuses a name resolving to no downloaded model.
+    ``before_load`` runs under the load's gates, and raising there refuses it with nothing evicted."""
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
     if not isinstance(requested_model, str) or not requested_model.strip():
@@ -532,6 +537,7 @@ async def maybe_auto_switch_media_model(
                     openai_errors = openai_errors,
                     hf_token = hf_token,
                     takes_the_gpu = takes_the_gpu,
+                    before_load = before_load,
                 )
             )
             setup.add_done_callback(_consume_detached_error)
