@@ -9,6 +9,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Optional
 
@@ -43,6 +45,12 @@ _MEASURED_MARGIN = {
 MEASURED_MARGIN_ENV = "UNSLOTH_VIDEO_VAE_MEASURED_MARGIN"
 
 
+# Free bytes of the card by nvidia-smi for the decode under way, Windows only; None: not needed or unreadable.
+_WINDOWS_FREE: ContextVar[Optional[int]] = ContextVar(
+    "unsloth_video_vae_windows_free", default = None
+)
+
+
 def _enabled() -> bool:
     return os.environ.get(UNTILED_ENV, "").strip().lower() not in ("0", "false", "no", "off")
 
@@ -71,14 +79,16 @@ def untiled_decode_bytes(
 
 
 def _uses_measured_margin(family: str, shape: tuple, itemsize: int, device: Any) -> bool:
-    """Whether the family's measured allowance holds here: a clip no larger or longer than the measured ones, a 16-bit
-    decoder on an NVIDIA RTX 30 or newer, not on Windows or WSL2, where a decode that just misses spills into system RAM instead of failing."""
-    if (
-        family not in _MEASURED_MARGIN
-        or len(shape) != 5
-        or itemsize != 2
-        or sys.platform == "win32"
-    ):
+    """Whether the family's measured allowance holds here. On Windows a decode that just misses spills into system RAM
+    instead of failing, and torch's free memory leaves out what other programs hold: it needs nvidia-smi's reading."""
+    if sys.platform == "win32" and _WINDOWS_FREE.get() is None:
+        return False
+    return _measured_setup(family, shape, itemsize, device)
+
+
+def _measured_setup(family: str, shape: tuple, itemsize: int, device: Any) -> bool:
+    """A clip no larger or longer than the measured ones, a 16-bit decoder on an NVIDIA RTX 30 or newer, not WSL2."""
+    if family not in _MEASURED_MARGIN or len(shape) != 5 or itemsize != 2:
         return False
     batch, _, frames, height, width = (int(x) for x in shape)
     max_frames, max_pixels = _UNTILED[family].measured_up_to
@@ -395,6 +405,47 @@ def decode_free_bytes(device: Any, logger: Any = None) -> Optional[int]:
             "?" if free is None else free >> 20,
         )
     return max(0, room)
+
+
+# A decode waits this long for nvidia-smi, then keeps the generic allowance.
+_SMI_WAIT_S = 3.0
+_smi_reader: Optional[threading.Thread] = None
+
+
+def _smi_free_mib(index: int) -> Optional[int]:
+    """nvidia-smi's free MiB of torch card ``index``; None when unreadable, late, or an earlier read still hangs."""
+    global _smi_reader
+    from .diffusion_device import smi_free_total_mib
+
+    if _smi_reader is not None and _smi_reader.is_alive():
+        return None
+    answer: list = []
+    _smi_reader = threading.Thread(
+        target = lambda: answer.append(smi_free_total_mib(index, unreserved = True)[0]),
+        name = "vae-smi-free",
+        daemon = True,
+    )
+    _smi_reader.start()
+    _smi_reader.join(_SMI_WAIT_S)
+    return answer[0] if answer else None
+
+
+def _windows_free_bytes(device: Any) -> Optional[int]:
+    """``_free_bytes`` of an NVIDIA card on Windows with what other programs hold counted (nvidia-smi), or None."""
+    try:
+        import torch
+
+        from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
+
+        index = getattr(device, "index", None)
+        free = _smi_free_mib(torch.cuda.current_device() if index is None else int(index))
+        if free is None:
+            return None
+        total = int(torch.cuda.get_device_properties(device).total_memory)
+        reusable = cuda_reusable_cache_bytes(device)
+        return max(0, int(free) * 2**20 + reusable - user_budget_reserve_bytes(device, total))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 # torch's CPU allocator refusals: ``not enough memory`` (Windows commit limit), ``can't allocate memory`` (POSIX ENOMEM).
@@ -876,6 +927,17 @@ def install_untiled_decode(
                 natural = ("wide", *wide)
         return natural, extra
 
+    def _card_budget(device: Any) -> Optional[int]:
+        if str(device) not in card_budgets:
+            card_budgets[str(device)] = _plan_budget(pipe, device)
+        return card_budgets[str(device)]
+
+    def _gains(need: Optional[int], card_budget: Optional[int]) -> bool:
+        # A card the generic allowance already decodes untiled on keeps its earlier free-memory check.
+        return need is not None and (
+            card_budget is None or need * _MARGIN + _MARGIN_BYTES > card_budget
+        )
+
     def _usable(
         plan: tuple,
         shape: tuple,
@@ -886,11 +948,8 @@ def install_untiled_decode(
         device: Any,
         card_budget: Optional[int],
     ) -> bool:
-        # A card the generic allowance already decodes untiled on keeps its earlier free-memory check.
-        strict = (
-            need is not None
-            and _uses_measured_margin(family, shape, itemsize, device)
-            and (card_budget is None or need * _MARGIN + _MARGIN_BYTES > card_budget)
+        strict = _gains(need, card_budget) and _uses_measured_margin(
+            family, shape, itemsize, device
         )
         return _plan_usable(
             plan,
@@ -916,6 +975,23 @@ def install_untiled_decode(
     def gated(z: Any, *args: Any, **kwargs: Any) -> Any:
         if not getattr(vae, "use_tiling", False):
             return decode(z, *args, **kwargs)
+        if family not in _MEASURED_MARGIN or sys.platform != "win32":
+            return _gated(z, *args, **kwargs)
+        shape, itemsize = tuple(getattr(z, "shape", ())), _decoder_itemsize(vae)
+        device = _decode_device(vae, z)
+        held = None
+        if _measured_setup(family, shape, itemsize, device) and _gains(
+            untiled_decode_bytes(family, shape, itemsize = itemsize),
+            _card_budget(device) if _latch_enabled() else None,
+        ):
+            held = _windows_free_bytes(device)
+        token = _WINDOWS_FREE.set(held)
+        try:
+            return _gated(z, *args, **kwargs)
+        finally:
+            _WINDOWS_FREE.reset(token)
+
+    def _gated(z: Any, *args: Any, **kwargs: Any) -> Any:
         shape = tuple(getattr(z, "shape", ()))
         itemsize = _decoder_itemsize(vae)
         device = _decode_device(vae, z)
@@ -931,11 +1007,12 @@ def install_untiled_decode(
                     f"{key}|measured"  # a plan kept under the generic allowance is picked anew once
                 )
             if latching:
-                if str(device) not in card_budgets:
-                    card_budgets[str(device)] = _plan_budget(pipe, device)
-                card_budget = card_budgets[str(device)]
+                card_budget = _card_budget(device)
                 if card_budget is not None:
                     key = f"{key}|{card_budget >> 20}"
+        torch_free, held = free, _WINDOWS_FREE.get()
+        if held is not None and free is not None:
+            free = min(free, held)
         known = None
         repin = None
         if key is not None:
@@ -949,7 +1026,8 @@ def install_untiled_decode(
                 budget = card_budget
                 source = "card budget"
                 if budget is None:
-                    budget, source = free + _graph_room(pipe, device), "free memory + graph pools"
+                    budget = torch_free + _graph_room(pipe, device)
+                    source = "free memory + graph pools"
                 latch_new, extra = _natural(shape, itemsize, device, need, budget)
                 if logger is not None:
                     logger.info(
