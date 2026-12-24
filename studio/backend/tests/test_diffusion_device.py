@@ -813,7 +813,7 @@ def test_free_vram_is_read_on_the_torch_ordinal_not_the_physical_id(monkeypatch)
     # Under a mask the two differ, and querying the physical id would rank the wrong cards.
     seen: list = []
     torch = _make_torch(cuda_available = True, capability = (8, 0), device_count = 2)
-    torch.cuda.mem_get_info = lambda index = None: (seen.append(index), 1 << 30)[1:]
+    torch.cuda.mem_get_info = lambda index = None: (seen.append(index), 1 << 30, 24 * 1024**3)[1:]
     _install(monkeypatch, torch, studio_device = "cuda")
     _mask(monkeypatch, [4, 5], physical_count = 8)
     dd.resolve_selected_cuda_ordinal([4, 5])
@@ -821,14 +821,17 @@ def test_free_vram_is_read_on_the_torch_ordinal_not_the_physical_id(monkeypatch)
 
 
 def test_an_unreadable_card_sorts_last_rather_than_failing_the_load(monkeypatch):
-    torch = _make_torch(
-        cuda_available = True,
-        capability = (8, 0),
-        device_count = 3,
-        free_vram_by_index = {2: 4 * 1024**3},
-    )
+    torch = _make_torch(cuda_available = True, capability = (8, 0), device_count = 3)
+
+    def _mem(index = None):
+        if index != 2:
+            raise RuntimeError("no telemetry")
+        return 0, 24 * 1024**3
+
+    torch.cuda.mem_get_info = _mem
     _install(monkeypatch, torch, studio_device = "cuda")
     _mask(monkeypatch, [0, 1, 2])
+    # Even a full card ranks above one that cannot be read.
     assert dd.resolve_selected_cuda_ordinal([0, 2]) == 2
     assert dd.resolve_selected_cuda_ordinal([0, 1]) == 0
 
