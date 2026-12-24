@@ -10,6 +10,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -107,7 +108,13 @@ def work(tmp_path_factory):
     return out
 
 
-def _run(out, name, layout, algo):
+def _run(
+    out,
+    name,
+    layout,
+    algo,
+    retry = True,
+):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -138,17 +145,25 @@ def _run(out, name, layout, algo):
         for rank in range(2)
     ]
     try:
-        codes = [p.wait(timeout = 600) for p in procs]
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            codes = [p.poll() for p in procs]
+            if None not in codes or any(codes):  # the first failure ends the other rank
+                break
+            time.sleep(0.2)
     finally:
         for p in procs:
             if p.poll() is None:
                 p.kill()
+                p.wait()
         text = ""
         for log in logs:
             log.seek(0)
             text += log.read()[-3000:]
             log.close()
-    assert not any(codes), text
+    if retry and any(codes) and "EADDRINUSE" in text:  # another process took the free port first
+        return _run(out, name, layout, algo, retry = False)
+    assert not any(p.returncode for p in procs), text
     return json.loads((out / f"{name}.0.json").read_text())
 
 
