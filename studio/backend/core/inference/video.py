@@ -16086,6 +16086,9 @@ class VideoBackend:
                 logger = logger,
             ).get("wan_fused")
         )
+        from .video_wan_time_rows import install_for_pipe as install_wan_time_rows
+
+        wan_frame_rows = install_wan_time_rows(pipe, logger)
         # "off"/"fbcache" pinned; unset/"auto" only on max, by FBCACHE_MIN_STEPS. Run per expert.
         cache_request = normalize_transformer_cache(transformer_cache)
         cache_auto = transformer_cache is None or cache_request == TC_AUTO
@@ -16301,6 +16304,9 @@ class VideoBackend:
                     speed_optims += ("gguf_fp16",)
                 if wan_fused_engaged:
                     speed_optims += ("wan_fused_adaln",)
+                if wan_frame_rows:
+                    # Also keys the recorded request peaks: those with one row per token are up to 2 GiB higher.
+                    speed_optims += ("wan_frame_rows",)
                 if lowram_target is not None:
                     # Status shows the route runs eager (no compile on the per-layer cast hooks).
                     speed_optims += ("ltx25_lowram_eager",)
