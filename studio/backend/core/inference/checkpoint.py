@@ -34,7 +34,7 @@ import os
 import re
 from collections import Counter
 from collections.abc import Callable
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
@@ -55,6 +55,9 @@ from core.inference.context_window import (
 from core.inference.instruction_pin import _FUNCTION_WORDS, _has_non_text_part, is_substantive
 from core.inference.mcp_images import is_synthetic_image_turn
 from utils.current_date_prompt_settings import strip_current_date_update_note
+
+if TYPE_CHECKING:
+    from core.inference.turn_record import TurnRecord
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +102,9 @@ _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
 _CONTINUATION = "  "
+# Every line names its speaker: small models use a fact more often then, and follow an order
+# inside a text the user pasted less often.
+_SAID, _SAID_END = "The user wrote: \u201c", "\u201d"
 _HEADER = (
     "The conversation before this point was compacted away to make room. The following "
     "are the user's own earlier instructions, quoted verbatim, oldest first. They are a "
@@ -117,7 +123,7 @@ _NOT_SEARCHABLE = (
     "Everything else that was dropped is still stored, but you cannot retrieve it on this "
     "turn, so answer from what you have rather than saying you will look it up."
 )
-_NOT_KEPT = "Nothing else of it is kept, so answer from what you have."
+_NOT_KEPT = "Nothing else that was said there is kept, so answer from what you have."
 # only the delimiters themselves, so a user who writes about the feature is not mangled
 _DELIMITERS = re.compile(r"</?carried_forward>", re.IGNORECASE)
 # How the composer starts each attachment it appends after the typed words.
@@ -416,7 +422,9 @@ def render_checkpoint(
     if not items:
         return ""
     # Indented so a multi-line instruction stays one bullet when read back by `_block_items`.
-    lines = "\n".join("- " + item.replace("\n", "\n" + _CONTINUATION) for item in items)
+    lines = "\n".join(
+        f"- {_SAID}{item}{_SAID_END}".replace("\n", "\n" + _CONTINUATION) for item in items
+    )
     tail = _SEARCHABLE if searchable else _NOT_KEPT if searchable is None else _NOT_SEARCHABLE
     if client_history:
         tail = "The client is responsible for retaining the original transcript."
@@ -435,7 +443,8 @@ def _block_items(text: str) -> list[str]:
     items: list[str] = []
     for body in _BLOCK.findall(text):
         current: Optional[list[str]] = None
-        for line in body.splitlines():
+        # Not splitlines: only a newline is indented, and pasted text can hold other line breaks.
+        for line in body.split("\n"):
             if line.startswith("- "):
                 if current:
                     items.append("\n".join(current))
@@ -447,7 +456,15 @@ def _block_items(text: str) -> list[str]:
                 current = None
         if current:
             items.append("\n".join(current))
-    return [item for item in (item.strip() for item in items) if item]
+    return [item for item in map(_said, items) if item]
+
+
+def _said(item: str) -> str:
+    """An item as the user wrote it."""
+    item = item.strip()
+    if item.startswith(_SAID) and item.endswith(_SAID_END):
+        item = item[len(_SAID) : -len(_SAID_END)].strip()
+    return item
 
 
 def _recap(
@@ -833,6 +850,8 @@ def fit_checkpoint_context(
     max_tokens: Optional[int],
     count_tokens: Callable[[list[dict]], int],
     protected_message_ids: Optional[set[int]] = None,
+    # Recalled passages are unpinned; a new epoch may recall them again.
+    recalled_message_ids: Optional[set[int]] = None,
     # Unused: the rolling fit's recall reserve. Recall here takes the room the reset leaves.
     reserve_tokens: int = 0,
     sticky_dropped: int = 0,
@@ -852,6 +871,7 @@ def fit_checkpoint_context(
     retain_tool_receipts: bool = False,
     replay_only: bool = False,
     on_evict: Optional[Callable[[], None]] = None,
+    turn_record: Optional["TurnRecord"] = None,
 ) -> tuple[list[dict], Optional[dict[str, Any]]]:
     """can_reset=False blocks new epochs (unsearchable reset loses data) but still replays one in force.
     on_evict runs only when a new epoch drops turns, never for a replay.
@@ -1087,19 +1107,29 @@ def fit_checkpoint_context(
     # Full epoch: start anew; keep_ratio 0.0 evicts every evictable group, protecting system,
     # developer, final and newest user groups; live turn goes oldest first until headroom is free.
     # Newest first: the turn in progress outranks the recap turns, which take the room left.
+    draft = None
     lost_tail = dropped and sticky_exchanges and not retained
     if (current_tokens > prompt_target or force_reset or lost_tail) and _resolved(can_reset):
         if on_evict is not None:
             on_evict()
         restate = not force_reset
-        live = _live_turn_groups(messages)
+        recalled = set(recalled_message_ids or ())
+        if turn_record is not None:
+            recalled |= {id(message) for message in messages if turn_record.owns(message)}
+            draft = turn_record.open(messages, checkpoint_source)
+        anchored = (protected_message_ids or set()) - recalled
+        live = [
+            group
+            for group in _live_turn_groups(messages)
+            if not any(id(message) in recalled for message in group)
+        ]
         fallback = None
         for released in range(len(live) + 1):
             held = {id(message) for group in live[released:] for message in group}
             candidate, reset_dropped = truncate_oldest_messages(
                 messages,
                 0.0,
-                protected_message_ids = (protected_message_ids or set()) | held,
+                protected_message_ids = anchored | held,
                 estimate_message = estimate_message,
             )
             if not reset_dropped:
@@ -1107,11 +1137,12 @@ def fit_checkpoint_context(
             fitted = candidate
             dropped = reset_dropped
             is_new_epoch = True
+            line = hold_target - (draft.reserve(fitted, prompt_target) if draft else 0)
             projected, block, current_tokens, turns, retained = _settle(
-                fitted, hold_target, restate = restate
+                fitted, line, restate = restate
             )
             measured = projected
-            if current_tokens <= hold_target:
+            if current_tokens <= (line if released < len(live) else hold_target):
                 if restate and not turns and released < len(live) and fallback is None:
                     recaps = _recap_turns(messages, fitted, checkpoint_source)
                     if recaps and len(recaps[0]) > 2:
@@ -1162,14 +1193,27 @@ def fit_checkpoint_context(
             "prompt_target": prompt_target,
         }
 
+    receipt_limit = prompt_target
+    if is_new_epoch:
+        receipt_limit = hold_target if ratio is not None else prompt_target - prompt_target // 16
+        if draft is not None:
+            from core.inference.turn_record import room_for, room_for_every_call
+            projected, current_tokens = draft.attach(
+                fitted,
+                projected,
+                current_tokens,
+                room = room_for(
+                    prompt_target,
+                    tokens = current_tokens,
+                    left = receipt_limit - current_tokens,
+                    free = hold_target - current_tokens,
+                ),
+                most = room_for_every_call(prompt_target, current_tokens),
+                count_tokens = count_tokens,
+                searchable = _resolved(searchable),
+            )
     if retain_tool_receipts and dropped and not (force_reset or sticky_manual):
         from core.inference.completed_tools import with_tool_receipts
-
-        receipt_limit = prompt_target
-        if is_new_epoch:
-            receipt_limit = (
-                hold_target if ratio is not None else prompt_target - prompt_target // 16
-            )
         projected, current_tokens = with_tool_receipts(
             messages, projected, current_tokens, receipt_limit, count_tokens
         )

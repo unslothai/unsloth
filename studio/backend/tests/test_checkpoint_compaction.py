@@ -712,6 +712,44 @@ def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
     assert _fit(fitted + _exchange(3, "D" * 400))[1] is None
 
 
+def _page_read(
+    index,
+    chars,
+    call_id = None,
+):
+    call_id = call_id or f"call_{index}"
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": call_id}]},
+        {"role": "tool", "tool_call_id": call_id, "content": f"result {index} " + "r" * chars},
+    ]
+
+
+def test_a_new_epoch_drops_the_passages_the_last_one_recalled():
+    recalled = _page_read("old", 1200, "conv_recall_1")
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "read it all"},
+        *_page_read(0, 800),
+        *recalled,
+        *_page_read(1, 800),
+        *_page_read(2, 1200),
+    ]
+    ids = {id(message) for message in recalled}
+
+    pinned, _ = _fit(messages, protected_message_ids = ids)
+    fitted, truncation = _fit(messages, protected_message_ids = ids, recalled_message_ids = ids)
+
+    assert truncation["checkpoint_started"] and truncation["fits"]
+    assert ids <= {id(message) for message in pinned}
+    assert not ids & {id(message) for message in fitted}
+    assert [m["tool_call_id"] for m in fitted if m["role"] == "tool"] == [
+        "call_0",
+        "call_1",
+        "call_2",
+    ]
+    assert "call_0" not in {m.get("tool_call_id") for m in pinned}
+
+
 def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_boundary():
     from core.inference import llama_cpp
 
@@ -999,6 +1037,22 @@ def test_a_second_reset_merges_into_one_block_instead_of_stacking_another():
     assert "ZQXVARA123" in system
     assert "ALPHA9" in system
     assert len(checkpoint._block_items(system)) == 2
+
+
+def test_every_carried_line_says_who_wrote_it_and_is_read_back_without_it():
+    items = [
+        "Use EUR.",
+        "She said \u201cno\u201d",
+        "first\n- second\n\nlast",
+        "one\u2028two\rthree\x0cfour\r\nfive",
+    ]
+    block = checkpoint.render_checkpoint(items)
+
+    assert "\n- The user wrote: \u201cUse EUR.\u201d\n" in block
+    assert block.count("The user wrote: ") == len(items)
+    assert checkpoint._block_items(block) == items
+    # Two compactions later the words are the same, not wrapped again.
+    assert checkpoint.render_checkpoint(checkpoint._block_items(block)) == block
 
 
 def test_a_multiline_instruction_survives_being_read_back():
@@ -3701,7 +3755,7 @@ def test_the_rolling_window_a_user_chose_stays_as_it_was():
     assert fitted[0] is messages[0]
 
 
-@pytest.mark.parametrize("newest, kept", [(780, True), (995, False)])
+@pytest.mark.parametrize("newest, kept", [(760, True), (995, False)])
 def test_kept_requests_never_push_a_prompt_over_its_budget(newest, kept):
     messages = _temporary_chat(*_LONG_CHAT)
     room = newest - count(messages[:1])
