@@ -8351,6 +8351,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
         scope,
         *,
         whole_document_only = False,
+        tools = None,
     ):
         if not scope["whole_doc"]:
             return None
@@ -8427,6 +8428,43 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if isinstance(tool_choice, dict):
         assert [t["function"]["name"] for t in payloads[0]["tools"]] == ["search_knowledge_base"]
     assert bool(truncation.get("checkpoint_started")) is (policy == "checkpoint" and not sticky)
+
+
+def test_a_newer_copy_of_a_document_replaces_the_earlier_one(monkeypatch):
+    from core.inference import tools
+
+    backend, payloads = _backend_and_payloads(monkeypatch, [[_sse({"content": "OK"}), _done()]])
+
+    def exchange(query):
+        return tools.build_synthetic_search_exchange(
+            tool_name = "search_knowledge_base",
+            call_prefix = "rag_auto_",
+            status_label = "Searching documents",
+            query = query,
+            text = "full text",
+            sources = None,
+        )
+
+    def inject(messages, _scope, **_kwargs):
+        copies = [m for m in messages if m.get("content") == "full text"]
+        return {**exchange("second"), "whole_document": True, "earlier_copies": copies}
+
+    monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    messages = [
+        {"role": "user", "content": "first"},
+        *exchange("first")["messages"],
+        {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "second"},
+    ]
+    _run_tool_loop(
+        backend,
+        messages,
+        [{"type": "function", "function": {"name": "search_knowledge_base"}}],
+        rag_scope = {"thread_id": "t1"},
+    )
+    sent = [m["content"] for m in payloads[0]["messages"] if m["role"] == "tool"]
+    assert sent == [tools._DOCUMENT_MOVED_NOTE, "full text"]
+    assert messages[2]["content"] == "full text"
 
 
 @pytest.mark.parametrize(

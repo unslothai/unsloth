@@ -66815,6 +66815,7 @@ class LlamaCppBackend:
         )
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
+            _DOCUMENT_MOVED_NOTE,
             _PAGE_CONTEXT_SHARE,
             StartedUrlRead,
             build_rag_autoinject,
@@ -66859,7 +66860,11 @@ class LlamaCppBackend:
             messages = note_attached_image(
                 messages, mcp_image_targets(_gguf_active_tool_names(tools))
             )
-        conversation = restore_replayed_tool_results(messages)
+        # Copied, so an earlier copy of an attachment can give way to a newer one below.
+        conversation = [
+            dict(message) if message.get("name") == "search_knowledge_base" else message
+            for message in restore_replayed_tool_results(messages)
+        ]
         _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
@@ -66945,8 +66950,12 @@ class LlamaCppBackend:
         ) or bool(
             continue_final_message and trailing_assistant_resume_kind(conversation) is not None
         )
-        _auto = None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope)
+        _auto = (
+            None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope, tools = tools)
+        )
         if _auto:
+            for message in _auto.get("earlier_copies", ()):
+                message["content"] = _DOCUMENT_MOVED_NOTE
             conversation.extend(_auto["messages"])
         _auto_satisfies_forced_choice = bool(_auto) and (
             tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
@@ -67668,7 +67677,7 @@ class LlamaCppBackend:
                                     if id(message) not in old_ids
                                 ]
                                 refreshed = build_rag_autoinject(
-                                    base, rag_scope, whole_document_only = True
+                                    base, rag_scope, whole_document_only = True, tools = safe_tools
                                 )
                                 if refreshed:
                                     # Keep the document search before the MCP search in the prompt and stream.

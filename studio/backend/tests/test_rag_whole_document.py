@@ -1135,6 +1135,92 @@ def test_build_rag_autoinject_context_budget_falls_back(rag_conn, monkeypatch):
     assert _injected_text(result) == "TOPK_CONTEXT_FALLBACK"
 
 
+def _count_with_the_model(monkeypatch):
+    # Real tokenizers charge a CSV about one token per 1.86 characters.
+    monkeypatch.setattr(
+        inf_tools, "_loaded_token_counter", lambda ctx: lambda text, budget = 0.0: len(text) / 1.86
+    )
+
+
+def _add_orders(
+    conn,
+    rows,
+    doc_id = "d1",
+):
+    lines = [
+        f"ORD-{10412 + i},2026-03-02,Marlow Print,Filing cabinet,Furniture,4,632.00,Refunded"
+        for i in range(rows)
+    ]
+    texts = ["\n".join(lines[i : i + 14]) for i in range(0, rows, 14)]
+    # The embedder's own count, which runs low on a sheet.
+    tokens = [int(len(text) / 2.5) for text in texts]
+    _add_doc(conn, store.thread_scope("t1"), doc_id, "orders.csv", doc_id, texts, tokens = tokens)
+    return lines
+
+
+def _passages(monkeypatch):
+    hit = [{"citationId": 1, "filename": "orders.csv", "text": "x"}]
+    monkeypatch.setattr(tool, "search_for_autoinject", lambda **kw: ("PASSAGES", hit))
+
+
+def test_long_file_that_fits_the_loaded_context_is_sent_whole(rag_conn, monkeypatch):
+    _count_with_the_model(monkeypatch)
+    _passages(monkeypatch)
+    lines = _add_orders(rag_conn, 200)
+    result = inf_tools.build_rag_autoinject(_convo(), {"thread_id": "t1", "context_length": 32_768})
+    assert result["whole_document"] is True
+    assert all(line in _injected_text(result) for line in lines)
+
+
+@pytest.mark.parametrize("reason", ["too_long", "tools", "no_counter", "limit_set"])
+def test_long_file_still_gets_passages(rag_conn, monkeypatch, reason):
+    from core.rag import config
+
+    rows, context, catalog = 200, 32_768, None
+    if reason != "no_counter":
+        _count_with_the_model(monkeypatch)
+    if reason == "too_long":
+        rows, context = 350, 16_384
+    elif reason == "tools":
+        catalog = [{"type": "function", "function": {"name": "x", "description": "y" * 40_000}}]
+    elif reason == "limit_set":
+        monkeypatch.setattr(config, "WHOLE_DOC_FILLS_CONTEXT", False)
+    _passages(monkeypatch)
+    _add_orders(rag_conn, rows)
+    result = inf_tools.build_rag_autoinject(
+        _convo(), {"thread_id": "t1", "context_length": context}, tools = catalog
+    )
+    assert result["whole_document"] is False and _injected_text(result) == "PASSAGES"
+
+
+def test_only_the_newest_copy_of_a_long_file_uses_room(rag_conn, monkeypatch):
+    _count_with_the_model(monkeypatch)
+    _passages(monkeypatch)
+    lines = _add_orders(rag_conn, 200)
+    scope = {"thread_id": "t1", "context_length": 32_768}
+    chat = []
+    for turn in range(6):
+        chat.append({"role": "user", "content": f"question {turn}"})
+        built = inf_tools.build_rag_autoinject(chat, scope)
+        assert built["whole_document"] is True
+        assert [m["content"] for m in chat if lines[-1] in str(m["content"])] == [
+            m["content"] for m in built["earlier_copies"]
+        ]
+        chat += [*built["messages"], {"role": "assistant", "content": "word " * 120}]
+
+    _add_doc(rag_conn, store.thread_scope("t1"), "d2", "late.txt", "h2", ["added later"])
+    built = inf_tools.build_rag_autoinject([*_convo()], scope)
+    assert "added later" in _injected_text(built) and built["earlier_copies"] == []
+
+
+def test_real_count_overrules_a_high_embedder_count(rag_conn):
+    _add_doc(rag_conn, store.thread_scope("t1"), "d1", "zh.txt", "h1", ["漢" * 900], tokens = [900])
+    args = {"scope_thread_id": "t1", "max_tokens": 700}
+    assert tool.whole_document_context(**args) is None
+    assert tool.whole_document_context(**args, count_tokens = lambda text: 600) is not None
+    assert tool.whole_document_context(**args, count_tokens = lambda text: 701) is None
+
+
 def test_whole_doc_budget_reserves_image_parts(monkeypatch):
     from core.rag import config
 
