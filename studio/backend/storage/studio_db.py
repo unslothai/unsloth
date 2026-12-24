@@ -6353,7 +6353,6 @@ def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
 
 
 def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> bool:
-    """Whether another chat of the project has the attachment too."""
     conn = get_connection()
     try:
         row = conn.execute(

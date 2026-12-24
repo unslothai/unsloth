@@ -53,7 +53,6 @@ export type ChatFile = {
 /** The chat folder listing (`GET /api/inference/sandbox/{id}`). */
 export type ChatFolder = { sessionId: string; files: readonly SandboxFile[] };
 
-/** Files the messages name in a folder that is not listed, as `session\0name`. */
 export function filesNamedElsewhere(files: readonly ChatFile[], listed: readonly string[]): string[] {
   return files.flatMap(({ sandbox }) =>
     sandbox && !listed.includes(sandbox.sessionId) ? [`${sandbox.sessionId}\0${sandbox.name}`] : [],

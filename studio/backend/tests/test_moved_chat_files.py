@@ -586,7 +586,6 @@ def test_what_another_chat_writes_in_the_project_replaces_nothing_of_the_leaving
 
     def read(source, digest):
         yield from chunks(source, digest)
-        # The first pass only compares the two files, the second one copies.
         edited.append(None)
         if len(edited) == (1 if when == "before the copy" else 2):
             (app.folder("project-p1") / "a.md").write_text("theirs\n")
@@ -952,8 +951,6 @@ def test_a_generated_picture_or_video_comes_along(app, monkeypatch, tool, late):
 
 
 class Model:
-    """What two chats should find after any order of moves, edits, copies and deletions of the same names."""
-
     NAMES = ("a.md", "b.md", "a (2).md")
 
     def __init__(self, app, seed):

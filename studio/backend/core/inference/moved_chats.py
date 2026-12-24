@@ -74,7 +74,6 @@ class MovedFiles:
                 self._drop(spare, self._unedited(spare, digest), rel)
 
     def put_back(self, spare: str, rel: str) -> None:
-        """Under the next free name when something has taken *rel*."""
         from core.inference import file_history, tools
         for name in _numbered(rel):
             dir_fd, leaf, _path = file_history._open_parent(self._dest, name, create_dirs = False)
@@ -123,9 +122,7 @@ def _chat(thread_id: str) -> _Chat:
 
 @contextlib.contextmanager
 def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional[MovedFiles]]:
-    """Wraps the write that changes a chat's project, so the files and the project change together."""
     from storage.studio_db import get_chat_thread
-
     chat = _chat(thread_id)
     with chat.lock:
         thread = get_chat_thread(thread_id)
@@ -260,7 +257,7 @@ def _copy_files(
             return MovedFiles()
         moved._dest = dest
         room = MAX_BYTES
-        # Registered as a call, so a tool call running meanwhile does not offer the copies as its own files.
+        # Keeps a tool call running meanwhile from offering the copies as its own files.
         token = tools._call_started(dest)
         try:
             for rel, (name, size, own) in sorted(
@@ -577,7 +574,7 @@ def _unless_edited(
 ) -> Iterator[bytes]:
     from core.inference import tools
     yield from chunks
-    # The last step before the file is replaced: someone else may have edited either file during the copy.
+    # Someone else may have edited either file during the copy.
     if tools._spill_stamp(path) != stamp or not mine(copied.hexdigest()):
         raise tools.SandboxUploadExists(path)
 
