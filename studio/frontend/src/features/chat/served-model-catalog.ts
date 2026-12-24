@@ -13,7 +13,6 @@ import {
 import { useExternalProvidersStore } from "./stores/external-providers-store";
 
 const RETRY_MS = 5_000;
-/** A restarted server can list other levels. */
 const CUSTOM_LISTING_MS = 60_000;
 const askedAt = new Map<string, number>();
 

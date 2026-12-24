@@ -37,7 +37,6 @@ export function normalizeCustomReasoningConfig(
   };
 }
 
-/** Only these styles send a level, so only they can use the ones a server lists. */
 export function customSendsEffort(value: unknown): boolean {
   const config = normalizeCustomReasoningConfig(value);
   return (

@@ -70,7 +70,7 @@ def openrouter_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def custom_model_capabilities(raw: dict[str, Any]) -> dict[str, Any] | None:
-    """OpenRouter's reasoning record or Splash's {thinks, efforts, default}; None when it lists no known level."""
+    """Reads OpenRouter's reasoning record or Splash's {thinks, efforts, default}."""
     model_id, record = raw.get("id"), raw.get("reasoning")
     if not isinstance(model_id, str) or not model_id.strip() or not isinstance(record, dict):
         return None

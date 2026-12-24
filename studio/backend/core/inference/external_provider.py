@@ -8589,7 +8589,6 @@ class ExternalProviderClient:
     async def _published_wider_efforts(
         self, model: str, enable_thinking: Optional[bool], reasoning_effort: Optional[str]
     ) -> list[str]:
-        """The levels a Custom server lists for this model, read only when one outside low to high is asked for."""
         config = self.reasoning_config
         if (
             not config
