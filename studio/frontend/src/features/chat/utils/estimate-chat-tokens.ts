@@ -31,6 +31,10 @@ function partChars(part: unknown): number {
   );
 }
 
+export function estimatePartsTokens(parts: readonly unknown[]): number {
+  return Math.round(parts.reduce<number>((chars, part) => chars + partChars(part), 0) / 4);
+}
+
 export function estimateMessagesTokenCount(
   records: readonly MessageRecord[] | null | undefined,
 ): number | null {

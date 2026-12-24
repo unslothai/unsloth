@@ -7,10 +7,10 @@ import test from "node:test";
 import { contextUsageReasoningKey } from "../src/features/chat/utils/context-usage-reasoning.ts";
 import {
   REASONING_PREFIX_WARN_TOKENS,
+  preserveSwitchTokens,
   reasoningChangeRewritesPrefix,
   reasoningOptionKey,
   reasoningPrefixNotice,
-  replayedThoughtTokens,
   shouldWarnReasoningChange,
 } from "../src/features/chat/lib/reasoning-prefix.ts";
 
@@ -218,9 +218,15 @@ test("toggle and effort-only templates restore the actual previous mode", () => 
 });
 
 // Qwen3.8 drops past thoughts from the prompt once Preserve thinking is off.
-const QWEN38_PRESERVE = { ...QWEN38, preserve_off: 0, preserve_on: 1 };
+const QWEN38_PRESERVE = {
+  ...QWEN38,
+  preserve_off: 0,
+  preserve_on: 1,
+  preserve_tools_off: 0,
+  preserve_tools_on: 1,
+};
 const question = { role: "user", content: [{ type: "text", text: "q" }] };
-const reply = (promptTokens: number, thought = "t") => ({
+const reply = (promptTokens: number, thought = "four") => ({
   role: "assistant",
   content: [
     { type: "reasoning", text: thought },
@@ -252,7 +258,7 @@ test("turning Thinking off with Preserve thinking warns within one prefix group"
       to: "off",
       preserve: true,
       whole: false,
-      tokens: 10557,
+      tokens: 10555,
       reference: null,
     },
   );
@@ -286,20 +292,50 @@ test("Preserve thinking is silent where it rewrites little or nothing", () => {
     notice(QWEN38_PRESERVE, [question, reply(9000), question, reply(12000)]),
     null,
   );
-  // No thought has been replayed yet.
-  assert.equal(notice(QWEN38_PRESERVE, [question, reply(100)]), null);
+  // No reply has a thought.
   assert.equal(
-    notice(QWEN38_PRESERVE, [question, reply(100, ""), question, reply(200)]),
+    notice(QWEN38_PRESERVE, [question, reply(100, ""), question, reply(200, "")]),
     null,
   );
 });
 
-test("replayed thoughts count from the first reply that has one", () => {
-  assert.equal(replayedThoughtTokens(chat, 13140), 13140 - 2583);
+test("the estimate runs from the first thought the switch adds or drops", () => {
+  const count = (
+    messages: Parameters<typeof preserveSwitchTokens>[1],
+    preserve: boolean,
+    groups: Record<string, number> = QWEN38_PRESERVE,
+  ) => preserveSwitchTokens(groups, messages, 13140, preserve);
+  assert.equal(count(chat, false), 13140 - 2583 - 2);
+  assert.equal(count(chat, true), 13140 - 2583 + 1);
+  assert.equal(count([question, reply(100, ""), ...chat], false), 10555);
+  // The last answer is cached behind its thought, so dropping the thought re-reads it.
+  assert.equal(count([question, reply(100)], false), 13039);
+  assert.equal(count([question, reply(100)], true), 0);
+  // Dropped thoughts are not read again.
+  assert.equal(count([question, reply(100, "t".repeat(40000))], false), 3040);
+});
+
+test("Gemma 4 rewrites only the turns that called a tool", () => {
+  const gemma4 = { off: 0, on: 1, preserve_tools_off: 0, preserve_tools_on: 1 };
+  const toolReply = {
+    role: "assistant",
+    content: [
+      { type: "reasoning", text: "four" },
+      {
+        type: "tool-call",
+        argsText: "",
+        result: "r".repeat(20000),
+        provenance: { source: "local" },
+      },
+      { type: "text", text: "done" },
+    ],
+    // The final pass's prompt already holds the thought and the tool result.
+    metadata: { custom: { contextUsage: { promptTokens: 5200, totalTokens: 5202 } } },
+  };
+  const later = [question, reply(9000)];
+  assert.equal(preserveSwitchTokens(gemma4, chat, 13140, false), 0);
   assert.equal(
-    replayedThoughtTokens([question, reply(100, ""), ...chat], 13140),
-    13140 - 2583,
+    preserveSwitchTokens(gemma4, [question, toolReply, ...later], 13140, false),
+    13140 - 200 - 1,
   );
-  // Compaction can leave the chat shorter than an early prompt.
-  assert.equal(replayedThoughtTokens(chat, 2000), 0);
 });

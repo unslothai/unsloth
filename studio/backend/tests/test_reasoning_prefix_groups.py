@@ -1,7 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from pathlib import Path
+
+import pytest
+
 from core.inference.llama_cpp import detect_reasoning_flags
+
+_TEMPLATES = Path(__file__).resolve().parents[1] / "assets" / "chat_templates"
 
 # Reduced from Qwen3.8's template: the effort sentence opens the system block, medium adds none.
 _EFFORT_AT_START = (
@@ -130,6 +136,16 @@ def test_preserve_thinking_that_rewrites_past_turns_splits_its_own_groups():
     groups = flags["reasoning_prefix_groups"]
     assert groups["off"] == groups["on"]
     assert groups["preserve_off"] != groups["preserve_on"]
+    assert groups["preserve_tools_off"] != groups["preserve_tools_on"]
+
+
+@pytest.mark.parametrize("name", ["gemma-4", "gemma-4-edge"])
+def test_gemma_4_preserves_only_tool_call_thoughts(name):
+    template = (_TEMPLATES / f"{name}.jinja").read_text(encoding = "utf-8")
+    flags = detect_reasoning_flags(template, "unsloth/gemma-4-E2B-it-GGUF", log_level = "debug")
+    groups = flags["reasoning_prefix_groups"]
+    assert groups["preserve_tools_off"] != groups["preserve_tools_on"]
+    assert "preserve_on" not in groups
 
 
 def test_preserve_thinking_that_changes_nothing_adds_no_groups():

@@ -3517,8 +3517,12 @@ def _single_text(content: Any) -> Optional[str]:
 
 
 @functools.lru_cache(maxsize = 8)
-def _template_replays_past_thought(template: str, preserve_thinking: bool) -> bool:
-    """Whether a past non-tool turn's reasoning reaches the render; Gemma 4 keeps only tool-call turns'."""
+def _template_replays_past_thought(
+    template: str,
+    preserve_thinking: bool,
+    tool_call: bool = False,
+) -> bool:
+    """Whether a past turn's reasoning reaches the render; Gemma 4 keeps only tool-call turns'."""
     from core.inference.chat_template_helpers import compile_runtime_chat_template
 
     marker = "unsloth-promoted-thought-probe"
@@ -3527,6 +3531,13 @@ def _template_replays_past_thought(template: str, preserve_thinking: bool) -> bo
         {"role": "assistant", "content": "", "reasoning_content": marker},
         {"role": "user", "content": "q2"},
     ]
+    if tool_call:
+        call = {"name": "probe", "arguments": {"a": "b"}}
+        messages[1]["tool_calls"] = [{"id": "call_1", "type": "function", "function": call}]
+        messages[2:2] = [
+            {"role": "tool", "tool_call_id": "call_1", "name": "probe", "content": "r"},
+            {"role": "assistant", "content": "a1"},
+        ]
     try:
         rendered = compile_runtime_chat_template(template, trim_blocks = True).render(
             messages = messages,
@@ -8734,13 +8745,13 @@ def _reasoning_prefix_groups(template: str, style: str, levels: tuple) -> Option
         name: ids.setdefault(tuple(column[name] for column in columns), len(ids))
         for name in options
     }
-    # Preserve thinking rewrites every past turn that has a thought, not the opening.
-    preserve_rewrites = _template_replays_past_thought(
-        template, True
-    ) and not _template_replays_past_thought(template, False)
-    if preserve_rewrites:
-        groups.update(preserve_off = 0, preserve_on = 1)
-    return groups if len(ids) > 1 or preserve_rewrites else None
+    # Preserve thinking rewrites past turns that have a thought, not the opening.
+    for tool_call, name in ((False, "preserve"), (True, "preserve_tools")):
+        if _template_replays_past_thought(
+            template, True, tool_call
+        ) and not _template_replays_past_thought(template, False, tool_call):
+            groups.update({f"{name}_off": 0, f"{name}_on": 1})
+    return groups if len(set(groups.values())) > 1 else None
 
 
 def _reasoning_effort_from_env(env: Mapping[str, str]) -> Optional[str]:

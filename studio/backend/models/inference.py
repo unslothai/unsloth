@@ -2050,7 +2050,7 @@ class _InferenceRuntimeFields(BaseModel):
     )
     reasoning_prefix_groups: Optional[Dict[str, int]] = Field(
         None,
-        description = "Reasoning option ('off' or an effort level) to a group id; switching between groups rewrites the prompt's opening, so the whole chat is prefilled again. 'preserve_off' and 'preserve_on' are present when Preserve thinking rewrites past turns instead. None when no switch does either",
+        description = "Reasoning option ('off' or an effort level) to a group id; switching between groups rewrites the prompt's opening, so the whole chat is prefilled again. 'preserve_off'/'preserve_on' are present when Preserve thinking rewrites past turns instead, and 'preserve_tools_off'/'preserve_tools_on' when it rewrites those with tool calls. None when no switch does either",
     )
     reasoning_always_on: bool = Field(
         False,

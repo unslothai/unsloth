@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { estimatePartsTokens } from "../utils/estimate-chat-tokens.ts";
+
 export const REASONING_PREFIX_WARN_TOKENS = 8000;
 
 export type ReasoningPrefixGroups = Readonly<Record<string, number>>;
@@ -52,27 +54,43 @@ type ReplyMessage = {
   metadata?: { custom?: Record<string, unknown> };
 };
 
-/** Tokens from the first replayed thought on, which Preserve thinking rewrites.
- * The last reply is not counted: its thought was generated, not replayed. */
-export function replayedThoughtTokens(
+/** About how many tokens a Preserve thinking switch re-reads: everything from
+ * the first past thought on, plus or minus the thoughts themselves. */
+export function preserveSwitchTokens(
+  groups: ReasoningPrefixGroups,
   messages: readonly ReplyMessage[],
   chatTokens: number,
+  preserve: boolean,
 ): number {
-  for (const message of messages.slice(0, -1)) {
+  const always = groups.preserve_on !== groups.preserve_off;
+  const withTools = groups.preserve_tools_on !== groups.preserve_tools_off;
+  let start: number | null = null;
+  let thoughts = 0;
+  // Turning it on keeps the last reply as generated. Turning it off drops its thought too.
+  for (const message of preserve ? messages.slice(0, -1) : messages) {
     if (message.role !== "assistant") continue;
-    const thought = message.content.some((part) => {
-      const { type, text } = part as { type?: unknown; text?: unknown };
-      return type === "reasoning" && typeof text === "string" && text.trim();
-    });
-    if (!thought) continue;
+    const parts = message.content as readonly { type?: unknown }[];
+    const calledTool = parts.some((part) => part.type === "tool-call");
+    if (!(calledTool ? withTools : always)) continue;
+    const thought = estimatePartsTokens(
+      parts.filter((part) => part.type === "reasoning"),
+    );
+    if (thought === 0) continue;
+    thoughts += thought;
+    if (start !== null) continue;
     const usage = message.metadata?.custom?.contextUsage as
       | ReasoningReplyUsage
       | undefined;
-    if (typeof usage?.promptTokens === "number") {
-      return Math.max(0, chatTokens - usage.promptTokens);
-    }
+    const prompt = usage?.promptTokens;
+    if (typeof prompt !== "number") continue;
+    // After a tool call the prompt already holds this reply's earlier passes.
+    const total = usage?.contextTokens ?? usage?.totalTokens ?? prompt;
+    start = calledTool
+      ? Math.max(0, Math.min(prompt, total - estimatePartsTokens(parts)))
+      : prompt;
   }
-  return 0;
+  if (start === null) return 0;
+  return Math.max(0, chatTokens - start + (preserve ? thoughts : -thoughts));
 }
 
 /** Compare against the request that produced the last reply. The context meter
@@ -112,16 +130,15 @@ export function reasoningPrefixNotice(
     effort: effort ?? (enabled === null ? defaultEffort : null) ?? "",
   };
   const whole = shouldWarnReasoningChange(groups, previous, next, tokens);
-  const preserveRewrites =
+  const preserveChanged =
     !whole &&
     typeof preserve === "boolean" &&
     typeof next.preserve === "boolean" &&
-    preserve !== next.preserve &&
-    groups.preserve_on !== groups.preserve_off;
+    preserve !== next.preserve;
   const reprocessed = whole
     ? tokens
-    : preserveRewrites
-      ? replayedThoughtTokens(messages, tokens)
+    : preserveChanged
+      ? preserveSwitchTokens(groups, messages, tokens, next.preserve === true)
       : 0;
   if (reprocessed < REASONING_PREFIX_WARN_TOKENS) return null;
   const reference = usage.reasoningCacheRef;
