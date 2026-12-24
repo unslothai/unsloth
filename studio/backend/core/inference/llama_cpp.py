@@ -9985,7 +9985,9 @@ def _qwen4_mtp_head_sha256(path: str, _size: int, _mtime_ns: int) -> Optional[st
                 hit = (ggml_type, dims, offset)
         if hit is None:
             return None
-        if hit[0] != 0 or hit[1] != _QWEN4_MTP_HEAD_SHAPE:  # F32 in every published quant
+        # llama.cpp from December 2026 on writes the shape as (128, 1, 1, 1).
+        shapes = (_QWEN4_MTP_HEAD_SHAPE, _QWEN4_MTP_HEAD_SHAPE + (1, 1, 1))
+        if hit[0] != 0 or hit[1] not in shapes:
             return ""
         f.seek(-(-f.tell() // alignment) * alignment + hit[2])
         data = f.read(4 * _QWEN4_MTP_HEAD_SHAPE[0])
