@@ -50,14 +50,21 @@ _CALLBACK_ARGS = ("on_load_ready",)
 _GUARD_ARGS = ("only_if",)
 # These hand live objects to the caller (a turn token, a listener). Without them batching polls the holder.
 _NOT_FORWARDED = frozenset({"reserve_slot_turn", "add_slot_listener"})
-# What the backend answers with nothing loaded: a stopped worker is not started to say so.
-_IDLE_ANSWERS = {
-    "loading_repo_ids": (),
-    "draining_repo_ids": (),
-    "cancel_generate": False,
-    "stop_waiting_work": False,
-    "lend_text_encoder_vram": 0,
-}
+# Polled with nothing loaded: an unloaded backend in the server answers, so a poll never waits for a worker to start.
+_IDLE_METHODS = frozenset(
+    {
+        "status",
+        "load_progress",
+        "generate_progress",
+        "loading_repo_ids",
+        "draining_repo_ids",
+        "cancel_generate",
+        "stop_waiting_work",
+        "card_replicas_serving",
+        "request_batching",
+    }
+)
+_MISSING = object()
 _REF_FIELDS = ("placed_ordinal",)
 # Server state the backend reads or restores; in the child these ask the server.
 _SERVER_CALLS = (
@@ -294,6 +301,14 @@ class DiffusionWorkerClient:
     def pid(self) -> Optional[int]:
         session = self._session
         return session.proc.pid if session is not None and session.dead is None else None
+
+    @property
+    def ready(self) -> Optional[_Session]:
+        """The running worker, None while there is none or it is still starting."""
+        session = self._session
+        if session is None or session.dead is not None or not session.ready.is_set():
+            return None
+        return session
 
     def _child_env(self) -> dict[str, str]:
         from utils.hf_cache_settings import get_hf_cache_paths
@@ -595,8 +610,12 @@ class DiffusionWorkerClient:
                     if not loads:
                         kept.pop(call_id, None)
 
-    def getattr(self, name: str) -> Any:
-        _, pending = self.submit("getattr", name)
+    def getattr(
+        self,
+        name: str,
+        session: Optional[_Session] = None,
+    ) -> Any:
+        _, pending = self.submit("getattr", name, session = session)
         return self.result(pending)
 
     def shutdown(self, timeout: float = _SHUTDOWN_TIMEOUT_SECONDS) -> None:
@@ -628,6 +647,8 @@ class DiffusionWorkerClient:
 
 
 class _RemoteLock:
+    """One per lookup: a holder whose worker died must not release the lock of the worker that replaced it."""
+
     def __init__(self, client: DiffusionWorkerClient, name: str) -> None:
         self._client = client
         self._name = name
@@ -678,7 +699,16 @@ class _StopEvent(threading.Event):
 class DiffusionWorkerBackend:
     """Drop-in for ``DiffusionBackend``; anything not defined here is read from, or called on, the child's."""
 
-    def __init__(self, client: Optional[DiffusionWorkerClient] = None) -> None:
+    def __init__(
+        self,
+        client: Optional[DiffusionWorkerClient] = None,
+        idle: Any = None,
+    ) -> None:
+        """``idle``: an unloaded backend of the same class, for signatures and for answers with no worker running."""
+        if client is None and idle is None:
+            from core.inference.diffusion import DiffusionBackend
+            idle = DiffusionBackend()
+        object.__setattr__(self, "_idle", idle)
         object.__setattr__(
             self,
             "_client",
@@ -688,7 +718,6 @@ class DiffusionWorkerBackend:
             ),
         )
         object.__setattr__(self, "_refs", {})
-        object.__setattr__(self, "_locks", {})
         object.__setattr__(self, "_signatures", {})
         object.__setattr__(self, "_local_lock", threading.Lock())
         object.__setattr__(self, "_in_flight", 0)
@@ -699,23 +728,27 @@ class DiffusionWorkerBackend:
         from utils.account_context import current_account
         return current_account()
 
+    def _method(self, name: str, signature: inspect.Signature) -> Callable[..., Any]:
+        def forward(*args: Any, **kwargs: Any) -> Any:
+            if name in _IDLE_METHODS and self._idle is not None and self._client.ready is None:
+                return getattr(self._idle, name)(*args, **kwargs)
+            if name == "begin_load":
+                _release_cached_vram()
+            return self._client.call(name, *args, account = self._account(), **kwargs)
+
+        forward.__name__ = name
+        # The routes probe the engine's signature to decide which options it takes.
+        forward.__signature__ = signature
+        if name == "begin_load":
+            from core.inference.inference_gate import pauses_background_embedding
+            return pauses_background_embedding(forward)
+        return forward
+
     def _wrap(self, name: str, value: Any) -> Any:
         if isinstance(value, tuple) and len(value) == 3 and value[0] == _CALLABLE:
-
-            def forward(*args: Any, **kwargs: Any) -> Any:
-                if name == "begin_load":
-                    _release_cached_vram()
-                return self._client.call(name, *args, account = self._account(), **kwargs)
-
-            forward.__name__ = name
-            # The routes probe the engine's signature to decide which options it takes.
-            forward.__signature__ = _rebuild_signature(value[2])
-            if name == "begin_load":
-                from core.inference.inference_gate import pauses_background_embedding
-                return pauses_background_embedding(forward)
-            return forward
+            return self._method(name, _rebuild_signature(value[2]))
         if isinstance(value, tuple) and len(value) == 2 and value[0] == _LOCK:
-            return self._locks.setdefault(value[1], _RemoteLock(self._client, value[1]))
+            return _RemoteLock(self._client, value[1])
         if isinstance(value, tuple) and len(value) == 4 and value[0] == _RemoteRef.__name__:
             ref = self._refs.setdefault(value[2], _RemoteRef(value[1], value[2]))
             ref.__dict__.update(value[3])
@@ -725,29 +758,68 @@ class DiffusionWorkerBackend:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") or name in _NOT_FORWARDED:
             raise AttributeError(name)
-        if name in _IDLE_ANSWERS and self._client.pid is None:
-            return lambda *args, **kwargs: _IDLE_ANSWERS[name]
-        return self._wrap(name, self._client.getattr(name))
+        if self._idle is None:
+            return self._wrap(name, self._client.getattr(name))
+        # Only values are read from the worker, and only from a running one: routes look these up on the event loop.
+        local = getattr(self._idle, name, _MISSING)
+        if callable(local) and not isinstance(local, type):
+            return self._method(name, inspect.signature(local))
+        if isinstance(local, _LOCK_TYPE):
+            return _RemoteLock(self._client, name)
+        value = self._from_running(lambda session: self._client.getattr(name, session), _MISSING)
+        if value is not _MISSING:
+            return self._wrap(name, value)
+        if local is _MISSING:
+            raise AttributeError(name)
+        return local
+
+    def _from_running(self, read: Callable[[_Session], Any], otherwise: Any) -> Any:
+        """``read`` from the worker; ``otherwise`` when none is ready, which must not start one."""
+        session = self._client.ready
+        if session is None:
+            return otherwise
+        try:
+            return read(session)
+        except DiffusionWorkerCrashed:
+            return otherwise
+
+    def _measure(
+        self,
+        what: str,
+        ordinal: Optional[int] = None,
+    ) -> Any:
+        return self._from_running(
+            lambda session: self._client.result(
+                self._client.submit("measure", what, ordinal, session = session)[1]
+            ),
+            0,
+        )
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(f"{name} lives in the image worker and cannot be set from the server")
 
     @property
     def is_loaded(self) -> bool:
-        return self._client.pid is not None and self._client.getattr("is_loaded")
+        return self._from_running(lambda session: self._client.getattr("is_loaded", session), False)
 
     def generation_in_flight(self) -> bool:
         return self._in_flight > 0
 
     def device_memory_reserved(self) -> list[int]:
         """Bytes the worker's allocator holds on each device it sees."""
-        return self._client.result(self._client.submit("memory_reserved")[1])
+        return self._measure("reserved") or []
 
     def resident_host_mib(self) -> int:
         """Host RAM an unload of the worker's model gives back."""
-        if self._client.pid is None:
-            return 0
-        return self._client.result(self._client.submit("host_mib")[1])
+        return self._measure("host_mib")
+
+    def resident_device_mib(self, ordinal: Optional[int] = None) -> int:
+        """Device memory the worker's model holds on ``ordinal`` (or every card)."""
+        return self._measure("device_mib", ordinal)
+
+    def reusable_cache_bytes(self, ordinal: int) -> int:
+        """Bytes free for reuse in the worker's allocator on ``ordinal``, without what only its graphs reuse."""
+        return self._measure("reusable_cache", ordinal)
 
     def generation_holder(self) -> Optional[object]:
         with self._local_lock:
@@ -755,10 +827,12 @@ class DiffusionWorkerBackend:
 
     def serves_account(self, account_id: str) -> bool:
         """The router's account check, run where the backend's queues live."""
-        if self._client.pid is None:
-            return False
-        _, pending = self._client.submit("serves_account", account_id)
-        return self._client.result(pending)
+        return self._from_running(
+            lambda session: self._client.result(
+                self._client.submit("serves_account", account_id, session = session)[1]
+            ),
+            False,
+        )
 
     def generation_waiter(self, cancel: threading.Event):
         return self._registered("generation_waiter", cancel)
@@ -798,8 +872,11 @@ class DiffusionWorkerBackend:
     def generate(self) -> Callable[..., dict[str, Any]]:
         signature = self._signatures.get("generate")
         if signature is None:
-            remote = self._client.getattr("generate")
-            signature = self._signatures["generate"] = _rebuild_signature(remote[2])
+            if self._idle is not None:
+                signature = inspect.signature(self._idle.generate)
+            else:
+                signature = _rebuild_signature(self._client.getattr("generate")[2])
+            self._signatures["generate"] = signature
 
         from core.inference.inference_gate import holds_inference
 
@@ -1057,6 +1134,26 @@ def _memory_stat(stat: str) -> list[int]:
     return []
 
 
+def _measure(target: Any, what: str, ordinal: Optional[int]) -> Any:
+    if what == "reserved":
+        return _memory_reserved()
+    from core.inference import diffusion_memory, gpu_residency
+
+    if what == "reusable_cache":
+        torch = sys.modules.get("torch")
+        if torch is None or not torch.cuda.is_initialized():
+            return 0
+        return diffusion_memory.cuda_reusable_cache_bytes(ordinal)
+    # An unload in this process waits for this lock before it empties the cache.
+    with gpu_residency._sizing_lock:
+        pipe = getattr(target._state, "pipe", None)
+        if what == "host_mib":
+            return diffusion_memory.pipeline_host_mib(pipe)
+        from core.inference.video import _pipeline_device_mib
+
+        return _pipeline_device_mib(pipe, ordinal)
+
+
 def _memory_reserved() -> list[int]:
     return _memory_stat("memory_reserved")
 
@@ -1184,15 +1281,8 @@ def serve(target: Any, stdin, stdout) -> None:
                 value = getattr(target, payload[0]).release()
             elif op == "locked":
                 value = getattr(target, payload[0]).locked()
-            elif op == "memory_reserved":
-                value = _memory_reserved()
-            elif op == "host_mib":
-                from core.inference import gpu_residency
-                from core.inference.diffusion_memory import pipeline_host_mib
-
-                # An unload in this process waits for this lock before it empties the cache.
-                with gpu_residency._sizing_lock:
-                    value = pipeline_host_mib(getattr(target._state, "pipe", None))
+            elif op == "measure":
+                value = _measure(target, *payload)
             else:
                 if op == "generate":
                     from core.inference import finished_images

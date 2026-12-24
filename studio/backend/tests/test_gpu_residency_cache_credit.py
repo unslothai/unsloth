@@ -55,6 +55,26 @@ def _allocator(
     return stack
 
 
+class _Worker:
+    def resident_host_mib(self):
+        return 0
+
+    def reusable_cache_bytes(self, ordinal):
+        return 4000 * MIB if ordinal == 0 else 0
+
+
+class TestImageWorkerCacheCredit(unittest.TestCase):
+    def test_the_workers_cache_is_credited(self):
+        with (
+            _allocator(0, 0, initialised = False),
+            patch.object(gr, "_media_engine", return_value = _Worker()),
+            patch.object(gr, "_ordinal_for_physical", side_effect = lambda gpu: gpu),
+        ):
+            self.assertEqual(gr.idle_cache_credit_mib(0, HEADROOM), 4000)
+            self.assertEqual(gr.idle_cache_credit_mib(0, 1000), 1000)
+            self.assertEqual(gr.idle_cache_credit_mib(1, HEADROOM), 0)
+
+
 class TestIdleCacheCredit(_ArbiterResetMixin, unittest.TestCase):
     def setUp(self):
         super().setUp()

@@ -139,16 +139,20 @@ def media_unallocated_mib() -> dict[int, int]:
 
 
 def idle_cache_credit_mib(gpu: int, idle_headroom_mib: int) -> int:
-    """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator (so NVML counts it used).
+    """MiB of idle headroom on physical ``gpu`` already cached by this process's allocator or the image worker's (so NVML counts it used).
     CUDA graph pools are not credited (only their graphs reuse them). 0 if unreadable; never raises."""
     if idle_headroom_mib <= 0:
         return 0
     torch = sys.modules.get("torch")
     try:
-        if torch is None or not torch.cuda.is_initialized():
-            return 0
-        from core.inference.diffusion_memory import cuda_reusable_cache_bytes
-        cached_mib = cuda_reusable_cache_bytes(_ordinal_for_physical(gpu)) // (1024 * 1024)
+        ordinal, cached = _ordinal_for_physical(gpu), 0
+        if torch is not None and torch.cuda.is_initialized():
+            from core.inference.diffusion_memory import cuda_reusable_cache_bytes
+            cached = cuda_reusable_cache_bytes(ordinal)
+        worker = _image_worker()
+        if worker is not None:
+            cached += worker.reusable_cache_bytes(ordinal)
+        cached_mib = cached // (1024 * 1024)
     except Exception:  # noqa: BLE001
         return 0
     return max(0, min(int(idle_headroom_mib), int(cached_mib)))
@@ -234,10 +238,14 @@ def _media_pipe(owner: str) -> Any:
 
 def _worker_host_mib() -> int:
     """Host RAM of an image model loaded in the worker process, where ``_media_pipe`` cannot reach it."""
-    engine = _media_engine(arb.DIFFUSION) if arb.DIFFUSION in arb.residents() else None
-    if not hasattr(type(engine), "resident_host_mib"):
-        return 0
-    return engine.resident_host_mib()
+    worker = _image_worker() if arb.DIFFUSION in arb.residents() else None
+    return 0 if worker is None else worker.resident_host_mib()
+
+
+def _image_worker() -> Any:
+    """The image engine when it runs in the worker process, else None."""
+    engine = _media_engine(arb.DIFFUSION)
+    return engine if hasattr(type(engine), "resident_host_mib") else None
 
 
 def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:

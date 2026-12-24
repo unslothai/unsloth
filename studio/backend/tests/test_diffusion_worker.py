@@ -3,6 +3,7 @@
 
 """Torch image generation behind a process boundary: spawn, calls, cancel, crash, shutdown."""
 
+import inspect
 import os
 import sys
 import textwrap
@@ -596,11 +597,12 @@ def test_images_finished_before_a_stop_are_saved_by_the_server(backend):
     def save(result, indices, seconds):
         for index in indices:
             saved.append((index, result["images"][index], result["seeds"][index]))
+            if len(saved) == 2:
+                ticket.stop()
             yield {"id": str(index)}
 
     finished, ticket = finished_images.FinishedImages(save, None), GenerationTicket()
     with finished_images.collecting(finished), generation_ticket(ticket):
-        threading.Timer(0.3, ticket.stop).start()
         with pytest.raises(RuntimeError, match = "cancelled"):
             backend.generate(steps = 2000)
     finished.wait()
@@ -765,14 +767,66 @@ def test_the_worker_does_not_get_the_file_grant_secret(fake_dir, monkeypatch):
     assert LEASE_SECRET_ENV not in _client(fake_dir)._child_env()
 
 
-def test_idle_checks_do_not_start_a_worker(backend):
+def test_lookups_and_idle_polls_do_not_wait_for_a_worker(fake_dir):
+    from core.inference.diffusion import DiffusionBackend
     from core.inference.diffusion_engine_router import _engine_serves_account
 
-    assert not backend.is_loaded
-    assert backend.loading_repo_ids() == ()
-    assert backend.cancel_generate(expected_account = "a") is False
-    assert not _engine_serves_account(backend, "a")
-    assert backend._client.pid is None
+    # Slow to start, so anything that waits for the worker shows.
+    (fake_dir / "slow_target.py").write_text(
+        "import time\n"
+        "import fake_diffusion_target\n"
+        "def make():\n"
+        "    time.sleep(3)\n"
+        "    return fake_diffusion_target.make()\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(fake_dir)}
+    client = DiffusionWorkerClient(target = "slow_target:make", env = env)
+    proxy = DiffusionWorkerBackend(client, idle = DiffusionBackend())
+
+    def poll():
+        assert not proxy.is_loaded
+        assert proxy._state is None and proxy._loading is None and proxy._load_token == 0
+        assert proxy.status()["loaded"] is False
+        assert proxy.load_progress()["phase"] is None
+        assert proxy.generate_progress()["active"] is False
+        assert tuple(proxy.loading_repo_ids()) == ()
+        assert proxy.cancel_generate(expected_account = "a") is False
+        assert not _engine_serves_account(proxy, "a")
+        assert proxy.resident_host_mib() == 0 and proxy.device_memory_reserved() == []
+        assert "prompt" in inspect.signature(proxy.generate).parameters
+        assert "on_load_ready" in inspect.signature(proxy.begin_load).parameters
+        assert callable(proxy._generate_lock.acquire)
+        with pytest.raises(AttributeError):
+            proxy.no_such_thing
+
+    try:
+        poll()
+        assert client.pid is None
+        starting = threading.Thread(target = proxy._client.call, args = ("echo",))
+        starting.start()
+        while client.pid is None:
+            time.sleep(0.01)
+        started = time.monotonic()
+        poll()
+        assert client.ready is None and time.monotonic() - started < 2
+        starting.join(30)
+        # Running: its own values.
+        assert proxy.is_loaded and proxy._load_token == 1 and proxy.status()["loaded"] is True
+    finally:
+        proxy.shutdown()
+
+
+def test_a_dead_workers_holder_leaves_the_new_workers_lock_alone(backend):
+    old = backend._generate_lock
+    assert old.acquire()
+    with pytest.raises(DiffusionWorkerCrashed):
+        backend.crash()
+    new = backend._generate_lock
+    assert new.acquire()
+    old.release()
+    assert new.locked()
+    new.release()
+    assert not new.locked()
 
 
 def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
@@ -785,11 +839,13 @@ def test_get_diffusion_backend_returns_the_worker_proxy(monkeypatch):
     try:
         assert type(proxy).__name__ == "DiffusionWorkerBackend"
         assert diffusion.get_diffusion_backend() is proxy
-        # The real backend answers from the worker, not this process.
+        # Not loaded: answered here, without a worker.
         assert proxy.is_loaded is False
-        assert proxy.status()["loaded"] is False
-        import inspect
-
+        idle = proxy.status()
+        assert idle["loaded"] is False and proxy._client.pid is None
+        # The real backend answers from the worker, the same.
+        assert proxy._client.call("status") == idle
+        assert proxy.status() == idle
         assert {"sampler", "sd_controls", "shift", "live_preview", "mask_blur"} <= set(
             inspect.signature(proxy.generate).parameters
         )
@@ -837,7 +893,7 @@ def test_unload_checks_the_servers_accounts(real_backend, monkeypatch):
 def test_a_running_generation_holds_the_servers_slot(real_backend):
     from hub.services.models import account_access
 
-    real_backend.status()
+    real_backend._client.call("status")
     session = real_backend._client._session
     riders = [("rider", lambda: False)]
     with account_access.slot_riders(riders):

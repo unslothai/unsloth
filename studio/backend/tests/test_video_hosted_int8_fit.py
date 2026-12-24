@@ -843,6 +843,25 @@ def test_every_kept_chat_model_counts(monkeypatch, kind, held):
     assert V._evictable_before_video_load_mib(target) == held * GIB
 
 
+def test_an_image_model_in_the_worker_process_counts(monkeypatch):
+    from core.inference import media_keepwarm, model_slots
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    class Worker:
+        _state = types.SimpleNamespace()
+
+        def resident_device_mib(self, ordinal):
+            return {0: 9 * GIB}.get(ordinal, 0)
+
+    _unified_host(monkeypatch, free_gib = 4, total_gib = 24, kind = "discrete_vram")
+    monkeypatch.setattr(model_slots, "slots", [])
+    monkeypatch.setattr(LlamaCppBackend, "gpu_footprint_gb", lambda self: {})
+    monkeypatch.setattr(media_keepwarm, "engine_if_imported", lambda _owner: Worker())
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda: "off")
+    target = types.SimpleNamespace(device = "cuda", ordinal = 0)
+    assert V._evictable_before_video_load_mib(target) == 9 * GIB
+
+
 @pytest.mark.parametrize(
     "free_gib, mode, staged_int8",
     [
