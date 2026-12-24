@@ -5,7 +5,7 @@ import { authFetch } from "@/features/auth";
 import { embedSandboxImages, sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
 import { CodeSourceView } from "@/components/code-source-view";
 import { DiffView } from "@/components/diff-view";
-import { DocumentView, MAX_DOCUMENT_PREVIEW_BYTES, documentKind } from "@/components/file-viewer";
+import { DocumentView, type FilePlace, MAX_DOCUMENT_PREVIEW_BYTES, decodeFileText, documentKind } from "@/components/file-viewer";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import { Spinner } from "@/components/ui/spinner";
 import {
@@ -15,13 +15,17 @@ import {
   truncateAttachmentPreviewText,
 } from "@/features/chat";
 import { useT } from "@/i18n";
+import { decodeHtmlAttachmentBytes } from "@/features/chat/attachment-content";
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { cn } from "@/lib/utils";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import { canShowFile, mediaKind, textFileKind } from "./file-kind";
+import { filePlace, keepFilePlace } from "./file-places";
+import { ImageView } from "./image-view";
 import { registerArtifactFrame } from "./page-frame";
 import { stageEditsPrompt } from "./stage-edits";
 import { DEFAULT_FILE_VIEW, useBrowserStore } from "./store";
+import { useTextPlace } from "./use-text-place";
 import { VideoFile } from "./video-file";
 
 // The preview shows at most 200,000 chars (4 bytes each at most): a 50 MB body is never decoded whole.
@@ -79,6 +83,7 @@ function TextFile({
   reloadNonce: number;
   diff?: string;
 }) {
+  const t = useT();
   const [text, setText] = useState<string | null>(null);
   const [resolvedHtml, setResolvedHtml] = useState<string | null>(null);
   const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
@@ -93,11 +98,18 @@ function TextFile({
     let active = true;
     // HTML runs whole: a cut document breaks its scripts and closing tags.
     const bytes = kind === "html" ? blob.size : MAX_TEXT_BYTES;
-    void blob.slice(0, bytes).text().then((value) => active && setText(value));
+    void blob
+      .slice(0, bytes)
+      .arrayBuffer()
+      .then((read) => {
+        if (!active) return;
+        const data = new Uint8Array(read);
+        setText(kind === "html" ? decodeHtmlAttachmentBytes(data) : decodeFileText(data, name, blob.size > bytes));
+      });
     return () => {
       active = false;
     };
-  }, [blob, kind]);
+  }, [blob, kind, name]);
 
   const origin = kind === "html" && previewed && sandboxHtmlOrigins.get(blob);
   useEffect(() => {
@@ -152,6 +164,17 @@ function TextFile({
       {preview.text}
     </pre>
   );
+  const shown = (content: ReactNode) =>
+    preview.truncated ? (
+      <div className="flex size-full flex-col">
+        <div className="min-h-0 flex-1">{content}</div>
+        <p data-file-cut="" className="shrink-0 border-t border-border px-4 py-1.5 text-center text-ui-12 text-muted-foreground">
+          {t("library.preview.documentTruncated")}
+        </p>
+      </div>
+    ) : (
+      content
+    );
   if (kind === "react") {
     return (
       <>
@@ -170,7 +193,7 @@ function TextFile({
             />
           </div>
         ) : null}
-        {source ? sourceView : null}
+        {source ? shown(sourceView) : null}
         {diffView}
       </>
     );
@@ -197,24 +220,24 @@ function TextFile({
             />
           </div>
         ) : null}
-        {source ? sourceView : null}
+        {source ? shown(sourceView) : null}
         {diffView}
       </>
     );
   }
   if (diffView) return diffView;
   if (kind === "markdown" && !source) {
-    return (
+    return shown(
       <div className="size-full overflow-auto px-6" style={{ zoom: scale }}>
         <MarkdownPreview
           markdown={preview.text}
           defer={true}
           className="mx-auto max-h-none max-w-3xl select-text overflow-visible border-0 bg-transparent px-2 py-4 text-ui-15p5"
         />
-      </div>
+      </div>,
     );
   }
-  return sourceView;
+  return shown(sourceView);
 }
 
 function DiffPane({ diff, source, name, scale, wrap }: { diff: string; source?: string; name: string; scale: number; wrap: boolean }) {
@@ -236,6 +259,7 @@ export function FileView({
   reloadNonce = 0,
   saved = false,
   diff,
+  place,
 }: {
   blob: Blob;
   name: string;
@@ -247,6 +271,7 @@ export function FileView({
   reloadNonce?: number;
   saved?: boolean;
   diff?: string;
+  place?: { key: string; lasting: boolean };
 }) {
   const t = useT();
   const media = plainText || saved ? null : mediaKind(name, contentType);
@@ -256,10 +281,24 @@ export function FileView({
   const [failed, setFailed] = useState(false);
   const pageTarget = useBrowserStore((state) => (tabId ? state.fileViews[tabId]?.pageTarget : undefined));
   const view = useBrowserStore((state) => (tabId ? state.fileViews[tabId] : undefined)) ?? DEFAULT_FILE_VIEW;
+  const marking = useBrowserStore((state) => Boolean(tabId) && state.annotateTabId === tabId);
+  const zoomImage = useCallback(
+    (next: number) => tabId && useBrowserStore.getState().setZoom(tabId, next),
+    [tabId],
+  );
   const dropPageTarget = useCallback(
     () => tabId && useBrowserStore.getState().setFileView(tabId, { pageTarget: null }),
     [tabId],
   );
+  const placeKey = place?.key;
+  const lasting = place?.lasting ?? false;
+  const [startAt] = useState(() => (placeKey ? filePlace(placeKey) : undefined));
+  const onPlace = useCallback(
+    (at: FilePlace) => placeKey && keepFilePlace(placeKey, at, lasting),
+    [placeKey, lasting],
+  );
+  const [textRoot, setTextRoot] = useState<HTMLDivElement | null>(null);
+  useTextPlace(textRoot, placeKey && `${placeKey} ${view.mode}`, lasting);
 
   if (diff && view.mode === "changes" && (docKind || media)) {
     return <DiffPane diff={diff} name={name} scale={scale} wrap={view.wrap} />;
@@ -276,6 +315,8 @@ export function FileView({
           scale={scale}
           pageTarget={pageTarget ?? undefined}
           onPageTargetDone={dropPageTarget}
+          startAt={startAt}
+          onPlace={onPlace}
         />
       </div>
     );
@@ -285,15 +326,14 @@ export function FileView({
     if (failed) return <Unavailable message={t("library.preview.cannotPreview")} />;
     if (media === "image") {
       return (
-        <div className="flex size-full items-center justify-center overflow-auto bg-muted/20 p-4">
-          <img
-            src={src}
-            alt={name}
-            onError={() => setFailed(true)}
-            style={{ zoom: scale }}
-            className="max-h-full max-w-full object-contain"
-          />
-        </div>
+        <ImageView
+          src={src}
+          name={name}
+          scale={scale}
+          onScale={tabId ? zoomImage : undefined}
+          onError={() => setFailed(true)}
+          draggable={!marking}
+        />
       );
     }
     if (media === "video") {
@@ -308,17 +348,19 @@ export function FileView({
   }
   if (!saved && (plainText || canShowFile(name, contentType))) {
     return (
-      <TextFile
-        blob={blob}
-        name={name}
-        contentType={contentType}
-        plainText={plainText}
-        chatPage={chatPage}
-        scale={scale}
-        tabId={tabId}
-        reloadNonce={reloadNonce}
-        diff={diff}
-      />
+      <div ref={setTextRoot} className="flex size-full min-h-0 flex-col">
+        <TextFile
+          blob={blob}
+          name={name}
+          contentType={contentType}
+          plainText={plainText}
+          chatPage={chatPage}
+          scale={scale}
+          tabId={tabId}
+          reloadNonce={reloadNonce}
+          diff={diff}
+        />
+      </div>
     );
   }
   return <Unavailable message={t("browser.cannotShowFile")} />;

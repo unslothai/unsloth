@@ -101,6 +101,7 @@ test("Conversations keeps per-chat setup and compaction", () => {
       "settings.chat.rememberParamsPerModel",
       "settings.chat.currentDate.label",
       "settings.chat.projectAttachments",
+      "settings.chat.temporaryByDefault",
       "settings.general.autoTitleNewChats",
       "settings.chat.autoCompact",
       "settings.chat.autoCompactAt",

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { type ViteDevServer, createServer } from "vite";
+import type { ViteDevServer } from "vite";
 
 import {
   checkFailureDetail,
@@ -12,6 +12,7 @@ import {
   suggestedModelIds,
 } from "../src/features/chat/connection-status.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { createSsrServer } from "./helpers/vite-ssr.ts";
 
 const NOW = 1_800_000_000_000;
 const keyed = { hasApiKey: true, models: ["m"] };
@@ -176,10 +177,7 @@ let buildConnectionGallery: (registry: unknown[], query?: string) => Group[];
 let formatContextWindow: (tokens: number) => string;
 
 before(async () => {
-  vite = await createServer({
-    appType: "custom",
-    server: { middlewareMode: true },
-  });
+  vite = await createSsrServer();
   const gallery = await vite.ssrLoadModule(
     "/src/features/chat/connection-gallery.tsx",
   );

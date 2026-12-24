@@ -3433,6 +3433,11 @@ class ExportBackend:
                 "full llama.cpp checkout with gguf-py); install it and retry."
             )
 
+        # transformers 5 renames Granite hybrid layer_types; unpatched, q_proj / k_proj are written unpermuted.
+        patch_granite = getattr(_zoo_llama_cpp, "_patch_granite_layer_types", None)
+        if patch_granite is not None:
+            patch_granite(os.path.dirname(converter))
+
         base_model_id = peft_cfg.get("base_model_name_or_path") or getattr(
             self.current_model, "_hf_repo", None
         )

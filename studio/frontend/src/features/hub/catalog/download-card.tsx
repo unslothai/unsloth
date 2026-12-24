@@ -355,6 +355,7 @@ export function DeleteConfirmDialog({
   description,
   deleting,
   blocked = false,
+  confirmLabel,
   onConfirm,
 }: {
   open: boolean;
@@ -364,6 +365,7 @@ export function DeleteConfirmDialog({
   deleting: boolean;
   /** Another installed model needs these files. Confirming would 400, so do not offer it. */
   blocked?: boolean;
+  confirmLabel?: string;
   onConfirm: () => void;
 }) {
   const t = useT();
@@ -386,7 +388,9 @@ export function DeleteConfirmDialog({
               onConfirm();
             }}
           >
-            {deleting ? t("composerModelPicker.hubDialogs.deleting") : t("common.delete")}
+            {deleting
+              ? t("composerModelPicker.hubDialogs.deleting")
+              : (confirmLabel ?? t("common.delete"))}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

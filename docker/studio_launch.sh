@@ -133,7 +133,12 @@ if [[ "${UNSLOTH_SKIP_BRANDING_CHECK:-0}" != "1" ]]; then
     fi
 fi
 
-export UNSLOTH_JUPYTER_NOTE="${JUPYTER_NOTE}"  # for the ready summary (studio-password)
+# for the ready summary (studio-password), which deletes it once read
+JUPYTER_NOTE_FILE="${UNSLOTH_JUPYTER_NOTE_FILE:-/run/unsloth/jupyter-note}"
+rm -f "$JUPYTER_NOTE_FILE"
+mkdir -p "$(dirname "$JUPYTER_NOTE_FILE")"
+(umask 077 && printf '%s' "$JUPYTER_NOTE" > "$JUPYTER_NOTE_FILE")
+unset JUPYTER_PASSWORD
 # UNSLOTH_STUDIO_PASSWORD only sets the initial password and `unsloth studio` exits 1 when
 # given one later, so it goes to a root-only file, never supervisord's environment.
 INITIAL_FILE="${UNSLOTH_STUDIO_INITIAL_PASSWORD_FILE:-/run/unsloth/studio-initial-password}"

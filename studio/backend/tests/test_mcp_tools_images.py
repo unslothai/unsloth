@@ -115,7 +115,10 @@ def test_txt2img_returns_ids_urls_and_inline_images(monkeypatch):
         ]
     }
     content = result["content"]
-    assert json.loads(content[0]["text"]) == result["structuredContent"]
+    assert json.loads(content[0]["text"])["images"] == [
+        {key: value for key, value in image.items() if value is not None}
+        for image in result["structuredContent"]["images"]
+    ]
     assert [c["type"] for c in content[1:]] == ["image", "image", "resource_link"]
     assert base64.b64decode(content[1]["data"]) == PNG
     assert content[1]["mimeType"] == "image/png"

@@ -19,6 +19,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import {
   BubbleChatIcon,
+  BubbleChatTemporaryIcon,
   Copy01Icon,
   Download01Icon,
   Edit03Icon,
@@ -46,6 +47,7 @@ type CharacterActionsMenuProps = {
   trigger: ReactElement;
   align?: "start" | "end";
   onChat?: () => void;
+  onTemporaryChat?: () => void;
   onEdit?: () => void;
   onDuplicated?: (copy: Character) => void;
   onDeleted?: () => void;
@@ -56,6 +58,7 @@ export function CharacterActionsMenu({
   trigger,
   align = "end",
   onChat,
+  onTemporaryChat,
   onEdit,
   onDuplicated,
   onDeleted,
@@ -79,6 +82,12 @@ export function CharacterActionsMenu({
               {t("characters.actions.chat")}
             </DropdownMenuItem>
           ) : null}
+          {onTemporaryChat ? (
+            <DropdownMenuItem onSelect={onTemporaryChat}>
+              <HugeiconsIcon icon={BubbleChatTemporaryIcon} strokeWidth={1.75} />
+              {t("shell.commandPalette.newTemporaryChat")}
+            </DropdownMenuItem>
+          ) : null}
           {onEdit ? (
             <DropdownMenuItem onSelect={onEdit}>
               <HugeiconsIcon icon={Edit03Icon} strokeWidth={1.75} />
@@ -95,7 +104,7 @@ export function CharacterActionsMenu({
               {t("characters.assistants.settings")}
             </DropdownMenuItem>
           ) : null}
-          {onChat || onEdit || character.assistant ? <DropdownMenuSeparator /> : null}
+          {onChat || onTemporaryChat || onEdit || character.assistant ? <DropdownMenuSeparator /> : null}
           <DropdownMenuItem onSelect={() => void toggleFavorite(character)}>
             <HugeiconsIcon icon={character.favorite ? StarOffIcon : StarIcon} strokeWidth={1.75} />
             {character.favorite ? t("characters.unfavorite") : t("characters.favorite")}

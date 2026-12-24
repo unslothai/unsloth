@@ -3523,14 +3523,15 @@ def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
 
 
 def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    # Pauses total over the limit; one alone leaves 0.75 s of headroom on a busy host.
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 1.0)
     stream = _local_stream(
         ": prefill-progress\n\n",
         ": tool-heartbeat\n\n",
         _delta("Server "),
         _delta("is fine."),
         "data: [DONE]\n\n",
-        pause = 0.1,
+        pause = 0.25,
     )
     producer = FakeProducer(stream)
     monkeypatch.setattr(
@@ -3660,12 +3661,13 @@ def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
     real_start = llama_keepwarm.InferenceActivityReservation.start
 
     async def slow_admission(self, cancel_event = None):
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(1.2)
         await real_start(self, cancel_event)
 
     monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
-    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
-    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 0.1)
+    # Admission plus first pause exceed the limit; each alone leaves at least 0.8 s for a busy host.
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 2.0)
+    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 1.0)
 
     assert generate(monkeypatch, FakeProducer(stream)).content == "Done."
 

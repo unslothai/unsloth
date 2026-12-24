@@ -1299,13 +1299,13 @@
       "NUDGE_TOOL_CALLS_STATUS": {
         "kind": "assign"
       },
-      "RAG_MAX_SEARCHES_PER_TURN": {
-        "kind": "assign"
-      },
-      "RAG_SEARCH_CAP_NUDGE": {
-        "kind": "assign"
-      },
       "RAG_SEARCH_TOOLS": {
+        "kind": "assign"
+      },
+      "RAG_STALE_SEARCH_LIMIT": {
+        "kind": "assign"
+      },
+      "RAG_STALE_SEARCH_NUDGE": {
         "kind": "assign"
       },
       "RENDER_HTML_REPEAT_NUDGE": {

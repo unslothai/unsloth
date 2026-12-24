@@ -9,40 +9,35 @@ import {
   writeComposerDraft,
 } from "./composer-draft.ts";
 
-const sessions = new Map<string, StudioDictationSession>();
-const chats = new Map<string, string>();
+interface Recording {
+  session: StudioDictationSession;
+  chatId: string;
+  left?: boolean;
+}
+
+const recordings = new Map<string, Recording>();
+const markListeners = new Set<() => void>();
+const notifyMarks = () => {
+  for (const listener of [...markListeners]) listener();
+};
 
 export const NEW_CHAT_KEY = "";
 
-type RecordingMark = "recording" | "paused";
-let marks: ReadonlyMap<string, RecordingMark> = new Map();
-const markListeners = new Set<() => void>();
-
-function updateMarks(): void {
-  const next = new Map<string, RecordingMark>();
-  for (const [composerId, session] of sessions) {
-    const phase = session.progress?.get().phase;
-    if (phase === "recording" || phase === "paused") {
-      next.set(chats.get(composerId) ?? NEW_CHAT_KEY, phase);
-    }
-  }
-  if (
-    next.size === marks.size &&
-    [...next].every(([chat, mark]) => marks.get(chat) === mark)
-  ) {
-    return;
-  }
-  marks = next;
-  for (const listener of [...markListeners]) listener();
-}
-
-export function subscribeRecordingChats(listener: () => void): () => void {
+export function subscribeRecordingMarks(listener: () => void): () => void {
   markListeners.add(listener);
   return () => markListeners.delete(listener);
 }
 
-export function recordingChats(): ReadonlyMap<string, RecordingMark> {
-  return marks;
+export function recordingMark(
+  chatId: string,
+): "recording" | "paused" | undefined {
+  let mark: "recording" | "paused" | undefined;
+  for (const { session, chatId: recordedIn } of recordings.values()) {
+    const phase = session.progress?.get().phase;
+    if (recordedIn === chatId && (phase === "recording" || phase === "paused"))
+      mark = phase;
+  }
+  return mark;
 }
 
 export function bindDictation(
@@ -50,32 +45,26 @@ export function bindDictation(
   session: StudioDictationSession,
   chatId: string = NEW_CHAT_KEY,
 ): void {
-  sessions.set(composerId, session);
-  chats.set(composerId, chatId);
-  session.progress?.subscribe(updateMarks);
+  recordings.set(composerId, { session, chatId });
+  session.progress?.subscribe(notifyMarks);
   session.onEnd?.(() => {
-    if (sessions.get(composerId) !== session) return;
-    sessions.delete(composerId);
-    chats.delete(composerId);
-    updateMarks();
+    if (dictationFor(composerId) !== session) return;
+    recordings.delete(composerId);
+    notifyMarks();
   });
-  updateMarks();
+  notifyMarks();
 }
 
 export function returnToDictation(composerId: string, isNewChat: boolean): void {
-  const session = sessions.get(composerId);
-  if (session) {
-    if (session.progress?.get().phase !== "paused") return;
-    session.resume?.();
-    return;
-  }
-  if (!isNewChat) return;
-  for (const [id, other] of sessions) {
-    if (
-      chats.get(id) === NEW_CHAT_KEY &&
-      other.progress?.get().phase === "paused"
-    ) {
-      void other.stop();
+  const paused = ({ session }: Recording) =>
+    session.progress?.get().phase === "paused";
+  const own = recordings.get(composerId);
+  if (own) {
+    if (paused(own)) own.session.resume?.();
+  } else if (isNewChat) {
+    for (const other of recordings.values()) {
+      if (other.chatId === NEW_CHAT_KEY && paused(other))
+        void other.session.stop();
     }
   }
 }
@@ -83,7 +72,7 @@ export function returnToDictation(composerId: string, isNewChat: boolean): void 
 export function dictationFor(
   composerId: string,
 ): StudioDictationSession | undefined {
-  return sessions.get(composerId);
+  return recordings.get(composerId)?.session;
 }
 
 interface ComposerOnScreen {
@@ -107,32 +96,28 @@ export function appendTranscript(text: string, transcript: string): string {
   return `${text}${text.endsWith(" ") ? "" : " "}${transcript}`;
 }
 
-interface DictationOrigin {
-  composerId: string;
-  draftKey: string;
-}
-
-function deliver(origin: DictationOrigin, transcript: string): void {
-  if (!transcript || onScreen?.id === origin.composerId) return;
-  if (onScreen?.draftKey() === origin.draftKey) {
+function deliver(
+  composerId: string,
+  draftKey: string,
+  transcript: string,
+): void {
+  if (!transcript || onScreen?.id === composerId) return;
+  if (onScreen?.draftKey() === draftKey) {
     onScreen.append(transcript);
     return;
   }
-  const text = appendTranscript(latestDraft(origin.draftKey), transcript);
-  if (origin.draftKey === composerDraftKey("", true))
+  const text = appendTranscript(latestDraft(draftKey), transcript);
+  if (draftKey === composerDraftKey("", true))
     publishDraft(text, SOURCE);
-  writeComposerDraft(origin.draftKey, text);
+  writeComposerDraft(draftKey, text);
 }
 
-const left = new WeakSet<StudioDictationSession>();
-
-export function leaveDictation(
-  session: StudioDictationSession,
-  origin: DictationOrigin,
-): void {
-  if (left.has(session)) return;
-  left.add(session);
-  session.onSpeech((result) => {
-    if (result.isFinal !== false) deliver(origin, result.transcript);
+export function leaveDictation(composerId: string, draftKey: string): void {
+  const recording = recordings.get(composerId);
+  if (!recording || recording.left) return;
+  recording.left = true;
+  recording.session.onSpeech((result) => {
+    if (result.isFinal !== false)
+      deliver(composerId, draftKey, result.transcript);
   });
 }

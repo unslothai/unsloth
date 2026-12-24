@@ -8,6 +8,7 @@ import {
   formatApiErrorBody,
   readFastApiError,
 } from "@/lib/format-fastapi-error";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import type { AudioCatalogResponse } from "./audio-catalog-rows";
 import type { ConnectionSpeechModel } from "./speak-connection-models";
 import {
@@ -122,7 +123,7 @@ export async function generateAudio(
   const { signal, ...sampling } = options;
   const response = await authFetch("/api/inference/audio/generate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(
       withAudioSlotModel({
         messages: [{ role: "user", content: text }],
@@ -132,7 +133,7 @@ export async function generateAudio(
     ),
     signal,
   });
-  return parseJson<GenerateAudioResponse>(response);
+  return parseJson<GenerateAudioResponse>(await readPaddedReply(response));
 }
 
 export interface AudioGalleryClip {
@@ -531,11 +532,11 @@ export async function runAudio(
 ): Promise<AudioRunResponse> {
   const response = await authFetch("/api/inference/audio/run", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(withAudioSlotModel(buildAudioRunBody(request))),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(response);
+  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
 }
 
 export async function runSpeechOnConnection(
@@ -551,7 +552,7 @@ export async function runSpeechOnConnection(
 ): Promise<AudioRunResponse> {
   const response = await authFetch("/api/inference/audio/run", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify({
       workflow: "speak",
       text: request.text,
@@ -563,7 +564,7 @@ export async function runSpeechOnConnection(
     }),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(response);
+  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
 }
 
 export async function fetchOpenAISpeechModels(
