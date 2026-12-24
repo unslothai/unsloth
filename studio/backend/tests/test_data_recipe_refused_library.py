@@ -28,7 +28,7 @@ class Refuse(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path, target = None):
         if name == "jsonpath_rust_bindings.jsonpath_rust_bindings":
             Refuse.tries += 1
-            raise ImportError("DLL load failed while importing jsonpath_rust_bindings: An Application Control policy has blocked this file.")
+            raise ImportError("DLL load failed while importing jsonpath_rust_bindings: An Application Control policy has blocked this file.", name = "jsonpath_rust_bindings")
 
 sys.meta_path.insert(0, Refuse())
 """
@@ -62,15 +62,19 @@ def test_a_recipe_runs_when_windows_refuses_the_filter_library(tmp_path, monkeyp
         print("tries", Refuse.tries)
 
         from data_designer.engine.processing.ginja.environment import jsonpath_jinja_filter
-        try:
-            jsonpath_jinja_filter({"a": 1}, "$.a")
-        except RuntimeError as exc:
-            print("filter:", exc)
+        for row in range(3):
+            try:
+                jsonpath_jinja_filter({"a": 1}, "$.a")
+            except RuntimeError as exc:
+                print("filter:", exc)
+        print("tries after 3 rows", Refuse.tries)
         """
     )
     assert out.count("hello a") == 2
     assert "tries 0" in out  # no notification from Windows either
-    assert "filter: The jsonpath filter is not available" in out
+    refused = "filter: The jsonpath filter is not available: Windows blocked a library (jsonpath_rust_bindings)"
+    assert out.count(refused) == 3
+    assert "tries after 3 rows 1" in out
 
 
 def test_the_filter_uses_the_real_library_where_it_loads():
@@ -124,21 +128,54 @@ def test_a_run_says_what_windows_refused(monkeypatch, tmp_path):
     pytest.importorskip("pyarrow")
     from core.data_recipe.jobs import worker
 
-    class Refuse(importlib.abc.MetaPathFinder):
-        def find_spec(
-            self,
-            name,
-            path,
-            target = None,
-        ):
-            if name.split(".")[0] == "data_designer":
-                raise ImportError(_REFUSED.format("_duckdb"), name = "_duckdb")
-
-    for name in [n for n in sys.modules if n.split(".")[0] == "data_designer"]:
-        monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
+    _refuse(monkeypatch, "data_designer")
     monkeypatch.setattr(worker, "_ARTIFACT_ROOT", tmp_path)
     events = queue.Queue()
     worker.run_job_process(event_queue = events, recipe = {"columns": []}, run = {"rows": 1})
     errors = [e for e in list(events.queue) if e["type"] == worker.EVENT_JOB_ERROR]
     assert len(errors) == 1 and errors[0]["error"].startswith("Data Recipes is not available")
+
+
+class _RefuseImports(importlib.abc.MetaPathFinder):
+    def __init__(self, package):
+        self.package = package
+
+    def find_spec(
+        self,
+        name,
+        path,
+        target = None,
+    ):
+        if name.split(".")[0] == self.package:
+            raise ImportError(_REFUSED.format("_x"), name = "_x")
+
+
+def _refuse(monkeypatch, package):
+    for name in [n for n in sys.modules if n.split(".")[0] == package]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "meta_path", [_RefuseImports(package), *sys.meta_path])
+
+
+def test_the_other_recipe_pages_say_what_windows_refused(monkeypatch, tmp_path):
+    pytest.importorskip("fastapi")
+    from fastapi import HTTPException
+
+    from core.data_recipe import huggingface
+    from routes.data_recipe import mcp, seed
+
+    _refuse(monkeypatch, "data_designer")
+    answer = mcp.list_mcp_tools(SimpleNamespace(mcp_providers = [], timeout_sec = 1), via_api_key = False)
+    assert "Windows blocked a library (_x)" in answer.providers[0].error
+
+    monkeypatch.setattr(huggingface, "_resolve_recipe_artifact_path", lambda path: tmp_path)
+    monkeypatch.setattr(huggingface, "account_hf_token", lambda token: token)
+    with pytest.raises(huggingface.RecipeDatasetPublishError, match = "Windows blocked a library"):
+        huggingface.publish_recipe_dataset(
+            artifact_path = "x", repo_id = "a/b", description = "", hf_token = None
+        )
+
+    _refuse(monkeypatch, "pandas")
+    monkeypatch.setattr(seed, "account_path", lambda path: path)
+    with pytest.raises(HTTPException) as caught:
+        seed._read_preview_rows_from_local_file(tmp_path / "a.csv", 1)
+    assert "Windows blocked a library (_x)" in caught.value.detail

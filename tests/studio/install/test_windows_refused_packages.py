@@ -33,6 +33,24 @@ def test_windows_gets_tensorboard_without_grpcio():
     assert "tensorboard" in _names("extras-no-deps.txt", "win32")
 
 
+def test_an_old_protobuf_is_replaced():
+    """The log writer refuses to load with a protobuf outside the range tensorboard asks for."""
+    line = next(
+        line.split(" #", 1)[0]
+        for line in (REQUIREMENTS / "extras.txt").read_text(encoding = "utf-8").splitlines()
+        if line.startswith("protobuf")
+    )
+    asked = Requirement(line)
+    assert asked.marker.evaluate({"sys_platform": "win32"})
+    assert not asked.marker.evaluate({"sys_platform": "linux"})
+    pytest.importorskip("tensorboard")
+    from importlib.metadata import requires, version
+
+    if version("tensorboard") == "2.21.0":
+        needs = next(r for r in map(Requirement, requires("tensorboard")) if r.name == "protobuf")
+        assert asked.specifier == needs.specifier
+
+
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_other_systems_keep_the_tensorboard_viewer(platform):
     assert "tensorboard" in _names("extras.txt", platform)

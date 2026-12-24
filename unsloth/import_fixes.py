@@ -10814,8 +10814,8 @@ def _torchcodec_load_failure(exc):
 
 def _torchcodec_would_only_be_refused():
     """Smart App Control on and no FFmpeg: torchcodec cannot load, and each library it tries can show the user a
-    Windows notification."""
-    if sys.platform != "win32":
+    Windows notification. Keep identical to studio/backend/utils/datasets/audio_decode.py."""
+    if sys.platform != "win32" or "torchcodec" in sys.modules:
         return False
     try:
         import winreg
@@ -10868,6 +10868,10 @@ def disable_torchcodec_if_broken():
 
         # A broken wheel can raise anything; the package is present, so every shape is broken.
         from torchcodec.decoders import AudioDecoder
+
+        # 0.16 and later import without FFmpeg and raise only on the first decode.
+        core = sys.modules.get("torchcodec._internally_replaced_utils")
+        getattr(core, "load_core_libraries", lambda: None)()
     except Exception as load_error:
         remedy_hint = mismatch_hint
         if remedy_hint is None:

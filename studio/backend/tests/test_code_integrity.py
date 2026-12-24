@@ -2,6 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """A code integrity refusal needs the opposite advice to a corrupt download."""
 
+import sys
+
 import pytest
 
 from utils import code_integrity
@@ -206,7 +208,6 @@ def test_a_translated_windows_is_understood(monkeypatch):
 
 def test_the_translated_text_comes_from_windows(monkeypatch):
     import ctypes
-    import sys
 
     monkeypatch.setattr(sys, "platform", "win32")
     for said, kept in (("Datei blockiert.\r\n", "datei blockiert"), ("<no description>", "")):
@@ -214,3 +215,13 @@ def test_the_translated_text_comes_from_windows(monkeypatch):
         code_integrity._local_violation_text.cache_clear()
         assert code_integrity._local_violation_text() == kept
     code_integrity._local_violation_text.cache_clear()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "asks Windows for its own text")
+def test_windows_own_text_is_recognised():
+    import ctypes
+
+    error = ImportError(f"DLL load failed while importing _duckdb: {ctypes.FormatError(4551)}")
+    code_integrity._local_violation_text.cache_clear()
+    assert code_integrity._local_violation_text()
+    assert code_integrity_block_reason(error) is not None

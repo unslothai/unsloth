@@ -12,8 +12,11 @@ import sys
 import threading
 import types
 
+from utils.code_integrity import refused_library_message
+
 _LIBRARY = "jsonpath_rust_bindings"
 _LOCK = threading.Lock()
+_error: str | None = None
 
 
 class _Placeholder(types.ModuleType):
@@ -21,17 +24,24 @@ class _Placeholder(types.ModuleType):
 
 
 def _library() -> types.ModuleType:
+    global _error
     with _LOCK:
         module = sys.modules.get(_LIBRARY)
-        if module is None or isinstance(module, _Placeholder):
+        if module is not None and not isinstance(module, _Placeholder):
+            return module
+        # The filter runs once per row and each refused load can show a Windows notification, so one try per run.
+        if _error is None:
             sys.modules.pop(_LIBRARY, None)
             try:
-                module = importlib.import_module(_LIBRARY)
+                return importlib.import_module(_LIBRARY)
             except ImportError as exc:
                 if module is not None:
                     sys.modules[_LIBRARY] = module
-                raise RuntimeError(f"The jsonpath filter is not available: {exc}") from exc
-        return module
+                _error = (
+                    refused_library_message(exc, "The jsonpath filter")
+                    or f"The jsonpath filter is not available: {exc}"
+                )
+        raise RuntimeError(_error)
 
 
 class _Finder:

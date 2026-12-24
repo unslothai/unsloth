@@ -371,6 +371,69 @@ def test_smart_app_control_is_not_asked_about_a_codec_that_cannot_work(
     assert ("FFmpeg libraries;" in said[0]) is not ffmpeg
 
 
+_LAZY_CORE = {
+    "raises": "def load_core_libraries():\n    raise RuntimeError('Could not load libtorchcodec.')\n",
+    "works": "def load_core_libraries():\n    return (7, 'core')\n",
+    "absent": "",
+}
+
+
+@pytest.mark.parametrize("core", list(_LAZY_CORE))
+def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
+    broken_torchcodec, monkeypatch, tmp_path, core
+):
+    """0.16 and later import without FFmpeg."""
+    import sys
+    import warnings
+
+    pkg = tmp_path / "torchcodec"
+    pkg.mkdir()
+    (pkg / "_internally_replaced_utils.py").write_text(_LAZY_CORE[core], encoding = "utf-8")
+    (pkg / "__init__.py").write_text(
+        "from . import _internally_replaced_utils, decoders\n", encoding = "utf-8"
+    )
+    (pkg / "decoders.py").write_text("class AudioDecoder:\n    pass\n", encoding = "utf-8")
+    for name in list(sys.modules):
+        if name.split(".")[0] == "torchcodec" or name == "datasets.features._torchcodec":
+            monkeypatch.delitem(sys.modules, name)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setattr(import_fixes, "_torchcodec_version_mismatch_hint", lambda: None)
+    monkeypatch.setattr(import_fixes, "_torchcodec_provenance_hint", lambda: None)
+    installed = []
+    monkeypatch.setattr(
+        import_fixes,
+        "patch_datasets_audio_decoding_without_torchcodec",
+        lambda: installed.append(1) or True,
+    )
+    with warnings.catch_warnings(record = True) as caught:
+        warnings.simplefilter("always")
+        import_fixes.disable_torchcodec_if_broken()
+    broken = core == "raises"
+    assert (sys.modules["torchcodec"] is None) is broken
+    assert bool(installed) is broken
+    assert any("torchcodec is installed but" in str(w.message) for w in caught) is broken
+
+
+def test_a_torchcodec_that_already_loaded_is_kept(monkeypatch):
+    """os.add_dll_directory before `import torchcodec` works without FFmpeg on PATH."""
+    import contextlib
+    import sys
+    import types
+
+    monkeypatch.setattr(import_fixes.sys, "platform", "win32")
+    monkeypatch.setitem(sys.modules, "torchcodec", types.ModuleType("torchcodec"))
+    policy = types.SimpleNamespace(
+        HKEY_LOCAL_MACHINE = 0,
+        OpenKey = lambda *a: contextlib.nullcontext(),
+        QueryValueEx = lambda *a: (1, 4),
+    )
+    monkeypatch.setitem(sys.modules, "winreg", policy)
+    monkeypatch.setattr(import_fixes, "_ffmpeg_on_loader_path", lambda: False)
+    assert import_fixes._torchcodec_would_only_be_refused() is False
+    monkeypatch.delitem(sys.modules, "torchcodec")
+    assert import_fixes._torchcodec_would_only_be_refused() is True
+
+
 def test_a_missing_index_picks_the_default_track_not_the_first(broken_torchcodec, tmp_path):
     # torchcodec resolves stream_index=None via av_find_best_stream, where default disposition wins.
     import shutil
