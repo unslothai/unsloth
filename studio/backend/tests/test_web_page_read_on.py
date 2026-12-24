@@ -84,8 +84,42 @@ def test_the_first_read_keeps_the_whole_first_window(monkeypatch):
     body = "".join(f"line {i}\n" for i in range(6000))
     monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, body))
     first = _read({"url": URL})
-    assert first.startswith(body[: tools._MAX_PAGE_CHARS] + "\n\n... (truncated, ")
-    assert _next_start(first) == tools._MAX_PAGE_CHARS
+    end = body.rindex("\n", 0, tools._MAX_PAGE_CHARS) + 1
+    assert first.startswith(body[:end] + "\n\n... (truncated, ")
+    assert _next_start(first) == end
+    assert _read_all(body) == body
+
+
+@pytest.mark.parametrize("window", [4096, 131072])
+@pytest.mark.parametrize(
+    "unit",
+    ["Gate {} opens at nine.\n", "Gate {} opens at nine. ", "{}号门九点开放。"],
+    ids = ["lines", "sentences", "no spaces"],
+)
+def test_a_page_is_cut_between_lines_or_sentences(monkeypatch, window, unit):
+    facts = [unit.format(i) for i in range(4000)]
+    monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, "".join(facts)))
+    reads, start = [], 0
+    while start is not None:
+        out = _read(
+            {"url": URL, "start": start}, context_tokens = window, result_budget_tokens = window // 3
+        )
+        page, cut, _ = out.partition("\n\n... (truncated, ")
+        reads.append(page)
+        start = _next_start(out) if cut else None
+    assert len(reads) > 1 and "".join(reads) == "".join(facts)
+    assert sum(read.count(fact.strip()) for read in reads for fact in facts[1000:]) == 3000
+
+
+def test_a_sentence_that_ends_at_the_cut_stays_whole():
+    text = "word " * 100 + "ends here."
+    assert tools._between_lines(text + " Next one", len(text)) == len(text)
+
+
+def test_text_without_a_break_near_the_cut_is_cut_where_the_room_ends(monkeypatch):
+    body = "x" * 50_000
+    monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, body))
+    assert _next_start(_read({"url": URL})) == tools._MAX_PAGE_CHARS
     assert _read_all(body) == body
 
 
@@ -176,3 +210,38 @@ def test_a_continued_error_page_leaves_room_for_the_error_nudge(monkeypatch):
     out = _read({"url": URL}, context_tokens = 4096, result_budget_tokens = 400)
     assert _next_start(out) > 0
     assert len(out + TOOL_ERROR_NUDGE) // 3 <= 400
+
+
+def _planned(arguments, **controller):
+    from core.inference.tool_loop_controller import ToolLoopController
+    call = {"id": "c", "function": {"name": "web_search", "arguments": arguments}}
+    return ToolLoopController(tools = [tools.WEB_SEARCH_TOOL], **controller).prepare_call(call)
+
+
+def test_an_address_given_as_the_search_is_opened_and_asks_like_any_page():
+    decision = _planned({"query": f" {URL} ", "start": 4000})
+    assert decision.arguments == {"url": URL, "start": 4000}
+    assert tools.is_potentially_unsafe_tool_call("web_search", decision.arguments)
+    assert _planned({"q": "www.example.org/a"}).arguments == {"url": "www.example.org/a"}
+    assert decision.key == _planned({"url": URL, "start": 4000}).key
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"query": f"{URL} opening hours"},
+        {"query": "site:example.org/long"},
+        {"query": "example.org"},
+        {"query": "Node.js/Express"},
+        {"query": "http://localhost"},
+        {"query": "https://"},
+        {"query": URL, "image_queries": ["a lighthouse"]},
+    ],
+)
+def test_a_search_with_more_than_an_address_stays_a_search(arguments):
+    assert _planned(arguments).arguments == arguments
+
+
+def test_a_clients_own_search_tool_gets_what_the_model_sent():
+    sent = {"query": URL, "limit": 5}
+    assert _planned(sent, client_tool_names = ["web_search"]).arguments == sent

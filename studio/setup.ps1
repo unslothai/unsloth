@@ -9404,7 +9404,7 @@ function Repair-SidecarTiktoken {
     Invoke-MirrorFallback
     # Cleared first, or a stale nonzero would retire the sidecar.
     $global:LASTEXITCODE = 0
-    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken 2>&1 | Out-String
+    $output = Fast-Install-Sidecar --target $TargetDir --no-deps --upgrade tiktoken --only-binary tiktoken 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0) {
         if (Remove-SidecarTiktoken -TargetDir $TargetDir) {
             substep "Could not install tiktoken into $DirName/ -- Qwen tokenizers may fail" "Yellow"
@@ -9489,12 +9489,13 @@ function Install-T5Sidecar {
             Exit-SetupFailure "Could not install $pkg into $DirName"
         }
     }
+    # Wheel only, so setup never compiles it: PyPI has none for Windows on ARM.
     if ($script:UnslothVerbose) {
-        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken
+        Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken
         $tiktokenInstallExit = $LASTEXITCODE
         $output = ""
     } else {
-        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken | Out-String
+        $output = Fast-Install-Sidecar --target $TargetDir --no-deps tiktoken --only-binary tiktoken | Out-String
         $tiktokenInstallExit = $LASTEXITCODE
     }
     if ($tiktokenInstallExit -ne 0) {
@@ -10003,6 +10004,8 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     substep "whisper.cpp: using a user-configured binary/dir; skipping managed install"
 } elseif ($env:UNSLOTH_SKIP_WHISPER_INSTALL -eq "1") {
     substep "whisper.cpp: install skipped (UNSLOTH_SKIP_WHISPER_INSTALL=1)"
+    # Tells Studio's update the skip was deliberate, so it does not install whisper.cpp.
+    try { Set-Content -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Value "skipped" -Encoding ascii -ErrorAction Stop } catch {}
 } elseif ($RuntimeRootIsCustom -and (Test-Path -LiteralPath $WhisperInstaller) -and
         (Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -NonFatal -IsCustom $RuntimeRootIsCustom) -eq "Denied") {
     # Never fatal: only the denial is caught here; an unowned tree still stops.
@@ -10012,6 +10015,7 @@ if ($env:WHISPER_SERVER_PATH -or $env:UNSLOTH_WHISPER_CPP_PATH) {
     if ($RuntimeRootIsCustom) {
         Assert-StudioOwnedOrAbsent -Path $WhisperCppDir -Label "whisper.cpp install" -IsCustom $RuntimeRootIsCustom
     }
+    Remove-Item -LiteralPath (Join-Path $StudioHome ".whisper-cpp-choice") -Force -ErrorAction SilentlyContinue
     $whisperArgs = @($WhisperInstaller, "--install-dir", $WhisperCppDir)
     if ($env:UNSLOTH_WHISPER_RELEASE_TAG) {
         $whisperArgs += @("--published-release-tag", $env:UNSLOTH_WHISPER_RELEASE_TAG)

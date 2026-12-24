@@ -4,6 +4,7 @@
 """Dependency-light wrapper around tokenizer.apply_chat_template, dropping reasoning/tools kwargs
 for templates that reject them; shared native fallback for transformers and MLX."""
 
+import contextlib
 import copy
 import functools
 import hashlib
@@ -1653,6 +1654,36 @@ def _evaluated_spans(template: str) -> tuple:
 _NUMERIC_MEMBER = re.compile(r"([A-Za-z_]\w*|\)|\])((?:\s*\.\s*\d+)+)")
 
 
+# The GGUF copy has no generation prefix; the safetensors repo's ends with the bare model header.
+_INKLING_EFFORT_MACRO = "emit_thinking_effort()"
+_INKLING_HEADER_PREFIX = re.compile(
+    r"\{%-?\s*if add_generation_prompt\s*-?%\}\s*\{\{-?\s*\""
+    + re.escape(_INKLING_ROLE_OPEN)
+    + r"\"\s*-?\}\}\s*\{%-?\s*endif\s*-?%\}\s*\Z"
+)
+
+
+def open_inkling_answer_without_thinking(template: Optional[str]) -> Optional[str]:
+    """Inkling 2 Mini's template with the answer opened at effort "none", else None. Not with tools: the model then says it can call one instead of calling it."""
+    if not template or not (
+        _INKLING_EFFORT_MACRO in template and _INKLING_THOUGHT_OPEN in template
+    ):
+        return None
+    if _INKLING_HEADER_PREFIX.search(template):
+        opening = _INKLING_TEXT_OPEN
+    elif "add_generation_prompt" not in template:
+        opening = _INKLING_ROLE_OPEN + _INKLING_TEXT_OPEN
+    else:
+        return None
+    return (
+        template.rstrip()
+        + '\n{%- if add_generation_prompt and not tools and reasoning_effort is defined and reasoning_effort == "none" -%}'
+        + '{{- "'
+        + opening
+        + '" -}}{%- endif -%}'
+    )
+
+
 def repair_numeric_member_access(template) -> Optional[str]:
     """llama.cpp's Jinja rejects x.0 and silently disables object arguments; a chain is rewritten whole."""
     if not isinstance(template, str) or not template:
@@ -3266,6 +3297,21 @@ def append_assistant_turn(
     conversation.append(assistant_msg)
 
 
+def joined_to_partial(stream, messages: list, continue_final_message: bool):
+    partial = trailing_assistant_text(messages) if continue_final_message else None
+    # An indentation that is no multiple of four may be cut inside: the reply's space completes it.
+    if not re.search(r"(?:\S |(?:\A|\n)(?: {4})+)\Z", partial or ""):
+        yield from stream
+        return
+    with contextlib.closing(stream):
+        for item in stream:
+            row = isinstance(item, tuple)
+            text = item[1] if row else item
+            if type(text) is str and text[:1] == " " and not text[1:2].isspace():
+                item = (item[0], text[1:]) if row else text[1:]
+            yield item
+
+
 def strip_open_reasoning_prefill(prefix: str) -> str:
     """Drops an unclosed think opener the prompt ends on, else a spliced answer resumes as reasoning; a bare think tag in an earlier turn is kept."""
     open_at = prefix.rfind(_THINK_OPEN)
@@ -3303,6 +3349,12 @@ def splice_resumed_thought(prefix: str, thought: str) -> str:
     return f"{prefix}{_THINK_OPEN}{thought}"
 
 
+def _keep_partial_ending(prompt: str, partial: str) -> str:
+    """A template that trims its turns drops this whitespace, so the reply would write it a second time."""
+    ending = partial[len(partial.rstrip()) :]
+    return prompt if not ending or prompt[-1:].isspace() else f"{prompt}{ending}"
+
+
 def render_prompt_with_boundary(
     processor,
     messages: list,
@@ -3311,9 +3363,11 @@ def render_prompt_with_boundary(
 ) -> str:
     """Processors lacking the kwarg get a manual splice, using the already-swept partial from messages."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
 
     for template in _selected_chat_template_strings(processor, tools):
         messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
     extra = {"tools": tools} if tools else {}
     partial = trailing_assistant_text(messages) if continue_final_message else None
     if not partial:
@@ -3321,13 +3375,14 @@ def render_prompt_with_boundary(
             messages, add_generation_prompt = True, tokenize = False, **extra
         )
     try:
-        return processor.apply_chat_template(
+        prompt = processor.apply_chat_template(
             messages,
             add_generation_prompt = False,
             continue_final_message = True,
             tokenize = False,
             **extra,
         )
+        return _keep_partial_ending(prompt, partial)
     except TypeError:
         prefix = processor.apply_chat_template(
             messages[:-1], add_generation_prompt = True, tokenize = False, **extra
@@ -3387,9 +3442,11 @@ def apply_chat_template_for_generation(
     """Richest kwargs first, one group dropped per TypeError; continue_final_message resumes partial turn.
     A template that cannot take part lists is retried on flattened content, media as the markers."""
     from core.inference.mcp_images import prepare_image_turn_boundaries
+    from utils.current_date_prompt_settings import date_as_own_turns
 
     for template in _selected_chat_template_strings(tokenizer, tools):
         messages = prepare_image_turn_boundaries(messages, template)
+        messages = date_as_own_turns(messages, template)
     messages, tools, _markup = neutralize_for_render(tokenizer, messages, tools)
     reasoning_kwargs: dict = {}
     if enable_thinking is not None:
@@ -3521,7 +3578,8 @@ def apply_chat_template_for_generation(
         if _resumes_thought:
             return _render_thought_continuation(msgs, typeerror_fallback)
         try:
-            return _render(msgs, typeerror_fallback = typeerror_fallback)
+            prompt = _render(msgs, typeerror_fallback = typeerror_fallback)
+            return _keep_partial_ending(prompt, _continue_text) if _continuing else prompt
         except TypeError:
             if not _continuing:
                 raise

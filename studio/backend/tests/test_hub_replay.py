@@ -8,6 +8,8 @@ import contextlib
 import contextvars
 import json
 import os
+import threading
+import time
 import types
 
 import pytest
@@ -42,7 +44,9 @@ def hub(monkeypatch, tmp_path):
         etag = "e" * 64,
         status = 200,
         access = 200,
+        gated = "auto",
         down = False,
+        slow = 0,
         seen = [],
         cache = tmp_path / "hub",
         siblings = [{"rfilename": FILE, "size": 4}],
@@ -61,6 +65,7 @@ def hub(monkeypatch, tmp_path):
             raise httpx.ConnectError("name lookup failed", request = request)
         if state.status != 200:
             return httpx.Response(state.status, json = {}, request = request)
+        time.sleep(state.slow)
         if request.url.path.endswith("/auth-check"):
             return httpx.Response(state.access, json = {}, request = request)
         if request.method == "POST" and "/paths-info/" in request.url.path:
@@ -93,7 +98,7 @@ def hub(monkeypatch, tmp_path):
         body = {
             "id": REPO,
             "sha": _sha_of(request),
-            "gated": False,
+            "gated": state.gated,
             "siblings": list(state.siblings),
         }
         return httpx.Response(200, json = body, request = request)
@@ -117,6 +122,7 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(hub_replay, "_records_dir", lambda: tmp_path / "records")
     monkeypatch.setattr(hub_replay, "_hub_caches", lambda: state.roots)
     monkeypatch.setattr(hub_replay, "_active", None)
+    monkeypatch.setattr(hub_replay, "_checked", {}, raising = False)
     # The check has its own tests; here it would race the counts.
     monkeypatch.setattr(hub_replay, "_check_later", lambda session: state.checks.append(session))
     state.checks = []
@@ -269,6 +275,103 @@ def test_requests_outside_a_load_are_never_replayed(hub):
     hub.seen.clear()
     assert HfApi().model_info(REPO).sha == OLD
     assert len(hub.seen) == 1
+
+
+def _minutes_later():
+    past = hub_replay._CHECK_HOLDS_SECONDS + 1
+    for key, (when, commit) in list(hub_replay._checked.items()):
+        hub_replay._checked[key] = (when - past, commit)
+
+
+def _check_all(hub):
+    waiting, hub.checks[:] = list(hub.checks), []
+    hub.seen.clear()
+    threads = [
+        threading.Thread(target = hub_replay.check_for_updates, args = (session,))
+        for session in waiting
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return list(hub.seen)
+
+
+@pytest.mark.parametrize("gated", [False, "auto"])
+def test_plans_and_quick_reloads_share_one_check(hub, gated):
+    hub.gated = gated
+    for _ in range(4):
+        _plan(hub)
+        _load(hub)
+    assert len(hub.checks) == 6
+    hub.slow = 0.05
+    asked = [f"GET /api/models/{REPO}/revision/main"]
+    if gated:
+        asked.append(f"GET /api/models/{REPO}/auth-check")
+    assert _check_all(hub) == asked
+    _plan(hub)
+    _load(hub)
+    assert _check_all(hub) == []
+    _load(hub)
+    _minutes_later()
+    assert _check_all(hub) == asked
+
+
+@pytest.mark.parametrize("change", ["update", "access", "private"])
+def test_the_next_check_drops_the_plan_and_the_load_of_a_changed_repo(hub, change):
+    for _ in range(2):
+        _plan(hub)
+        _load(hub)
+    _check_all(hub)
+    if change == "update":
+        hub.sha = NEW
+    elif change == "access":
+        hub.access = 403
+    else:
+        hub.status = 404
+    assert (_plan(hub), _load(hub)[1]) == (0, 0)
+    _minutes_later()
+    _check_all(hub)
+    hub.sha, hub.access, hub.status = OLD, 200, 200
+    assert (_plan(hub), _load(hub)[1]) == (1, 2)
+
+
+def test_another_credential_or_mirror_checks_for_itself(hub, monkeypatch):
+    for _ in range(2):
+        _load(hub)
+    assert len(_check_all(hub)) == 2
+    for _ in range(2):
+        _load(hub, hf_token = "hf_other")
+    assert len(_check_all(hub)) == 2
+    assert "hf_other" not in str(hub_replay._checked)
+    _use_endpoint(monkeypatch, "https://mirror.example")
+    for _ in range(2):
+        _load(hub)
+    assert len(_check_all(hub)) == 2
+
+
+def test_a_check_without_a_clear_answer_does_not_hold(hub):
+    for _ in range(2):
+        _load(hub)
+    hub.access = 500
+    assert len(_check_all(hub)) >= 2
+    _load(hub)
+    hub.access = 403
+    _check_all(hub)
+    hub.access = 200
+    assert _load(hub)[1] == 2
+
+
+def test_an_answer_for_another_commit_is_not_reused(hub):
+    for _ in range(2):
+        _load(hub)
+    _check_all(hub)
+    hub.sha = NEW
+    hub.ref.write_text(NEW)
+    _load(hub)
+    _load(hub)
+    assert len(_check_all(hub)) == 2
+    assert _load(hub)[1] == 0
 
 
 @pytest.mark.parametrize(
@@ -607,6 +710,7 @@ def test_an_update_of_another_branch_is_noticed_and_main_does_not_hide_it(hub):
     hub_replay.check_for_updates(hub.checks[-1])
     assert _ask_in_a_load(hub, ask) == ("c" * 40, 0)
     hub.branches = {"refs/pr/1": "d" * 40}
+    _minutes_later()
     hub_replay.check_for_updates(hub.checks[-1])
     assert _ask_in_a_load(hub, ask) == ("d" * 40, 2)
 
@@ -640,6 +744,7 @@ def test_a_commit_asked_for_by_name_survives_an_update_of_main_but_not_lost_acce
     hub_replay.check_for_updates(hub.checks[-1])
     assert _ask_in_a_load(hub, ask)[1] == 0
     hub.access = 403
+    _minutes_later()
     hub_replay.check_for_updates(hub.checks[-1])
     assert _ask_in_a_load(hub, ask)[1] == 2
 
