@@ -310,7 +310,9 @@ def test_the_mcp_tool_surfaces_the_409_as_a_tool_error_not_a_dict(monkeypatch):
     monkeypatch.setattr(training_routes, "_background_video_generation_active", lambda: False)
 
     studio = route_studio(training_routes.router, "/api/train")
-    result, _studio = run_tool(monkeypatch, studio, "start_training", {"config": _config()})
+    result, _studio = run_tool(
+        monkeypatch, studio, "start_training", {"config": _config(hf_dataset = "a/b")}
+    )
 
     # An isError result with the route's detail, not a raised HTTPException or a status dict.
     assert result["isError"] is True

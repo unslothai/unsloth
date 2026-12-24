@@ -177,6 +177,14 @@ def needs_tool_confirmation(
 
         # Per conversation: a project's chats share session_id, and each asks for itself.
         return computer_policy.needs_confirmation(arguments, thread_id or session_id)
+    if name.startswith("mcp__"):
+        from core.inference.mcp_permissions import needs_approval
+        return needs_approval(
+            name,
+            arguments,
+            permission_mode,
+            lambda: _classify(is_high_risk, name, arguments, sandbox_level, python_analyses),
+        )
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
             is_high_risk, name, arguments, sandbox_level, python_analyses

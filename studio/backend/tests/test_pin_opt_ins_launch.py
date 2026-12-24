@@ -26,6 +26,7 @@ CELLS = {
     "g12_off": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_off",
     "g24": "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g16_rocm": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "q38_rocm24": "rocm-linux|qwen38_27b_q4kxl|v24|g4|r64|pin_oi_lib",
     "g16_rocm_hip": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_pin_oi",
     "g16_rocm_hip_stock": "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|hip_auto_lib",
     "q4_rocm16": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
@@ -33,6 +34,7 @@ CELLS = {
     "q4_rdna4": "rocm-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|hip_cpu_miss_lib",
     "iq3_rdna4": "rocm-linux|qwen4_35b_a3b_iq3xxs|v16|g4|r64|hip_cpu_miss_lib",
     "g16": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib",
+    "g16_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|pin_oi_lib_no_keep",
     "q4_16": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib",
     "q4_16_nomark": "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r64|pin_oi_lib_nomark",
     "ink": "cuda-linux|inkling2_mini_q4kxl_dspark|v24|g4|r32|pin_oi_lib",
@@ -52,6 +54,7 @@ CELLS = {
     "nc24": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib",
     "nc24_nomark": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib_nomark",
     "nc24_off": "cuda-linux|nemochonk_95b_a7b_q4kxl|v24|g4|r128|pin_oi_lib_off",
+    "g12_no_keep": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_no_keep",
     "g12_nomark": "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|pin_oi_lib_nomark",
 }
 FP4 = "GGML_CPU_FP4_ROWS4"
@@ -60,6 +63,8 @@ ROUTE4 = "GGML_CPU_Q4K_ROUTE4"
 TAIL = "LLAMA_SERVER_LM_TAIL_MERGE"
 KV_LEND = "LLAMA_KV_LEND"
 KV_LEND_CARRY = "LLAMA_KV_LEND_CARRY"
+KV_LEND_KEEPS = tuple(f"{KV_LEND}_{n}" for n in ("KEEP", "SHRINK", "SHRINK_FIRST", "STEP"))
+POOL_FLUSH = "GGML_CUDA_POOL_CROSS_FLUSH"
 HIP_DOWN_DMA = "LLAMA_HIP_PROMPT_DOWN_DMA"
 HIP_MULTI = "GGML_HIP_MMVQ_MULTI"
 HIP_UNROLL = "GGML_HIP_MMVQ_DENSE_UNROLL"
@@ -134,6 +139,16 @@ def test_rocm_gets_only_the_host_side_rows(plans):
     assert _pins(plans["g16_rocm"]) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
 
 
+def test_rocm_frees_idle_buffers_for_the_picture_encoder(plans):
+    for name, on_card in (("q38_rocm24", True), ("q4_rocm16", False), ("g16_rocm", False)):
+        row = plans[name]
+        assert "--mmproj" in row["argv"]
+        assert ("--no-mmproj-offload" not in row["argv"]) is on_card
+        assert (row["env_added"].get(POOL_FLUSH) == "1") is on_card
+    for name in ("g24", "q4", "g_cpu"):
+        assert POOL_FLUSH not in plans[name]["env_added"]
+
+
 def test_qwen4_gets_the_grammar_rows(plans):
     assert _pins(plans["q4"]) == {"LLAMA_GRAMMAR_INDEX", "LLAMA_GRAMMAR_TILES"}
 
@@ -153,11 +168,18 @@ def test_build_without_the_switches_is_left_alone(plans):
     on = {
         k: v
         for k, v in (plans["g12"]["env_added"] or {}).items()
-        if k not in PINS + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
+        if k
+        not in PINS
+        + KV_LEND_KEEPS
+        + (NUCLEUS, ROUTE4, TAIL, KV_LEND, KV_LEND_CARRY, EARLY_RES, SHARE)
     }
     assert on == stock
-    # Same plan (context, batch, fit, cache, spec): the rows only add env.
-    plain = {**plans["g12"], "env_added": {}}
+    # Same plan apart from the added env and the larger --fit-target.
+    argv = list(plans["g12"]["argv"])
+    at = argv.index("--fit-target") + 1
+    assert (argv[at], H.flag(plans["g12_stock"]["argv"], "--fit-target")) == ("832", "512")
+    argv[at] = "512"
+    plain = {**plans["g12"], "argv": argv, "env_added": {}}
     assert H.summary(plain) == H.summary({**plans["g12_stock"], "env_added": {}})
 
 
@@ -312,12 +334,14 @@ def test_cpu_q8_three_reaches_cpu_only_qwen4_launches_only(plans):
 
 
 def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
-    lending = ("g12", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
+    lending = ("g12", "g12_no_keep", "g16", "ink16", "nc24", "q4_rocm16", "q4_rdna4")
     for key in lending:
+        keeps = key in ("g12", "g16")
         assert "--moe-cache-mib" in plans[key]["argv"], key
-        assert _env(plans[key], KV_LEND) == "20480", key
+        assert _env(plans[key], KV_LEND) == ("8192" if keeps else "20480"), key
         assert _env(plans[key], SHARE) == "0", key
-    # Every other cell stays off: kill switch, a build without the growth fix, no expert cache, other cards, Qwen4 on
+        kept = [_env(plans[key], name) for name in KV_LEND_KEEPS]
+        assert kept == (["2", "1", "1", "8192"] if keeps else [None] * 4), key
     # CUDA, Inkling 2 on 12 GB, Gemma 4 on ROCm, CPU and stock builds.
     for key in CELLS:
         if key not in lending:
@@ -326,6 +350,7 @@ def test_kv_lend_reaches_only_the_launches_that_earn_it_back(plans):
     # Lending changes the environment alone.
     for lend, plain in (
         ("g12", "g12_nomark"),
+        ("g16", "g16_no_keep"),
         ("nc24", "nc24_nomark"),
         ("q4_rocm16", "q4_rocm16_nomark"),
     ):

@@ -797,9 +797,9 @@ function clampMaxSeqLength(value: number, max: number): number {
   return Math.max(MAX_SEQ_LENGTH_MIN, Math.min(max, normalized));
 }
 
-function VramBudgetRow() {
+function VramBudgetRow({ showMoeReserve }: { showMoeReserve: boolean }) {
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
-  return <VramBudgetControl modelLoading={modelLoading} />;
+  return <VramBudgetControl modelLoading={modelLoading} showMoeReserve={showMoeReserve} />;
 }
 
 function GpuMemorySettings({
@@ -1041,7 +1041,7 @@ function GpuMemorySettings({
         </Select>
       </div>
       {!isDiffusion && (!isManual || autoLayers) && gpuDevices.length > 0 && (
-        <VramBudgetRow />
+        <VramBudgetRow showMoeReserve={!isManual} />
       )}
       {!isDiffusion && isManual && (
         <>

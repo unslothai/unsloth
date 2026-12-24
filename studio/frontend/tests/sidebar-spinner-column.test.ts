@@ -96,17 +96,17 @@ test("every trailing mark yields to the row actions on hover, an open menu and k
   ];
   for (const [name, pattern] of marks) {
     const block = pattern.exec(APP_SIDEBAR)?.[0] ?? "";
-    assert.ok(block, `could not find the ${name}`);
-    for (const group of ["recent-item", "project-chat-item"]) {
-      for (const fade of [
-        `group-hover/${group}:opacity-0`,
-        // The actions follow the mark in the row, so the mark looks at its later siblings.
-        "[&:has(~.sidebar-row-action[data-state=open])]:opacity-0",
-        "[&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
-      ]) {
-        assert.ok(block.includes(fade), `the ${name} lacks ${fade}`);
-      }
-    }
+    assert.match(block, /\bmarkFade,/, `the ${name} does not fade`);
+  }
+  const [project, recent] = grab(APP_SIDEBAR, /const markFade =([^;]*);/, "mark fade").split(" : ");
+  assert.match(project, /group-hover\/project-chat-item:opacity-0/);
+  assert.match(recent, /group-hover\/recent-item:opacity-0/);
+  for (const fade of [
+    // The actions follow the mark, so the mark looks at its later siblings.
+    "[&:has(~.sidebar-row-action[data-state=open])]:opacity-0",
+    "[&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+  ]) {
+    assert.ok(project.includes(fade) && recent.includes(fade), fade);
   }
 });
 

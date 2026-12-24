@@ -324,16 +324,23 @@ class TextEncoderReleaser:
                     if candidates:
                         break
                 tensor = self._tensor(key).detach()
+                # diffusion_te_fp32 holds bf16 weights as fp16 and converts them again after a reload.
+                held = tensor.dtype == torch.float16 and hasattr(
+                    self._slots[key][0], "_unsloth_te_fp16_state"
+                )
+                dtypes = (tensor.dtype, torch.bfloat16) if held else (tensor.dtype,)
                 for index, name in candidates[:_MAX_CANDIDATES]:
                     handle = self._source_handles[index]
                     try:
                         meta = handle.get_slice(name)
-                        if _safetensors_dtype(meta.get_dtype()) != tensor.dtype or tuple(
+                        if _safetensors_dtype(meta.get_dtype()) not in dtypes or tuple(
                             meta.get_shape()
                         ) != tuple(tensor.shape):
                             continue
                         with torch.no_grad():
-                            if _same_bytes(handle.get_tensor(name), tensor.to("cpu")):
+                            if _same_bytes(
+                                handle.get_tensor(name).to(tensor.dtype), tensor.to("cpu")
+                            ):
                                 self._from_source[key] = (index, name)
                                 break
                     except Exception:  # noqa: BLE001 - unreadable: snapshot this tensor instead

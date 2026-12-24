@@ -642,10 +642,13 @@ def _hub_public_answer(
     endpoint: str | None = None,
 ) -> bool | None:
     """True when the Hub says public, False for private/gated/missing, None when unaskable."""
+    from core.inference.hub_replay import always_live
+
     try:
-        info = _hf_api(endpoint = endpoint).repo_info(
-            repo_id, repo_type = repo_type, token = False, timeout = 5.0
-        )
+        with always_live():
+            info = _hf_api(endpoint = endpoint).repo_info(
+                repo_id, repo_type = repo_type, token = False, timeout = 5.0
+            )
     except Exception as exc:  # noqa: BLE001 - classified below, never trusted as public
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status in _DEFINITIVE_HUB_STATUSES:

@@ -1457,7 +1457,7 @@ def _nf4_int8_part(model, bases, reserve):
 
 
 def _int8_recompiles_flex_kernels(model):
-    """flex_attention at a large head size on an sm86 / sm89 card: a new graph compiles its backward kernels again.
+    """flex_attention at a large head size on an sm86 / sm89 / sm120 card: a new graph compiles its backward kernels again.
     A fair first-run comparison is still open, so this keeps the 4-bit path as on main."""
     from ._utils import _flex_small_smem_device_ok, _flex_small_smem_kernel_options
 

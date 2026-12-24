@@ -7,6 +7,7 @@ import asyncio
 import functools
 import hashlib
 import re
+import sys
 import threading
 import time
 from contextvars import ContextVar
@@ -1071,6 +1072,7 @@ class VramBudgetResponse(BaseModel):
     max_fraction: float = VRAM_FRACTION_MAX
     # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
+    moe_reserve_mib: Optional[int] = None
 
 
 class HuggingFaceCachePayload(BaseModel):
@@ -1559,12 +1561,27 @@ def _vram_budget_reload_required(fraction: float) -> bool:
         return False
 
 
+def _vram_budget_moe_reserve_mib() -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference import llama_cpp as lc
+
+        if not lc.LlamaCppBackend._sysmem_fallback_risk():
+            return None
+        mib = lc._windows_sysmem_fit_margin_mib(lc._WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB)
+        return int(mib) if mib > lc._LLAMA_FIT_TARGET_DEFAULT_MIB else None
+    except Exception:
+        return None
+
+
 def _vram_budget_response() -> VramBudgetResponse:
     fraction, is_stored = get_vram_budget_state()
     return VramBudgetResponse(
         fraction = fraction,
         is_stored = is_stored,
         reload_required = _vram_budget_reload_required(fraction),
+        moe_reserve_mib = _vram_budget_moe_reserve_mib(),
     )
 
 
@@ -2854,7 +2871,7 @@ def change_connection_model_access(
     require_ui_session(via_api_key)
     # A removed or disabled model must still be revocable.
     if payload.enabled and payload.model not in available_models():
-        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Connections.")
+        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Model providers.")
     try:
         updated = storage.set_connection_model_access(
             *credential, payload.key_id, payload.model, payload.enabled

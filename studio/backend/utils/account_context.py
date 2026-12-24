@@ -58,6 +58,10 @@ def current_account_id() -> str:
     return _current.get().account_id
 
 
+def context_is_bound() -> bool:
+    return _current.get(None) is not None
+
+
 def is_owner_context() -> bool:
     return _current.get().is_owner
 

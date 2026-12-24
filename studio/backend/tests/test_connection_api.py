@@ -322,3 +322,55 @@ def test_remote_unsloth_grant_does_not_run_tools_on_the_peer(client, monkeypatch
         assert sent["_headers"]["authorization"] == "Bearer test-peer-key"
         assert not sent.get("enable_tools") and not sent.get("enabled_tools")
         assert "permission_mode" not in sent
+
+
+@pytest.mark.parametrize("tools", [False, True])
+def test_chat_uses_a_model_a_remote_unsloth_published(client, monkeypatch, tools):
+    from core.inference import remote_unsloth
+
+    class ChatPeer(Peer):
+        protocol_version = "HTTP/1.0"
+
+        def do_POST(self):
+            self.record_post()
+            delta = {"content": "hi STOP bye"}
+            self.send_sse([{"choices": [{"index": 0, "delta": delta, "finish_reason": "stop"}]}])
+
+    monkeypatch.setattr(remote_unsloth, "_probe_cache", {})
+    name = "connection::lab-model-0123456789abcdef01234567"
+    with _Server(handler = ChatPeer) as peer:
+        providers_db.create_provider(
+            "peer",
+            "unsloth_studio",
+            "Lab",
+            peer.base_url,
+            [name],
+            extra_headers = {"X-Gate": "saved"},
+        )
+        credential_secrets.save_provider_api_key("peer", "test-peer-key")
+        # The chat page names a connection's model in both fields.
+        body = {
+            "model": name,
+            "external_model": name,
+            "provider_id": "peer",
+            "provider_type": "unsloth_studio",
+            "messages": MESSAGES,
+            "stream": True,
+        }
+        if tools:
+            body.update(enable_tools = True, enabled_tools = ["python"])
+        else:
+            body["stop"] = ["STOP"]
+        events = {"X-Unsloth-Events": "1"}
+        response = client.post(CHAT, headers = events, json = body)
+        assert response.status_code == 200, response.text
+        assert "hi" in response.text
+        assert tools or "bye" not in response.text
+        # The owner's saved key and headers stay out of reach of an API key sending the same request.
+        raw = storage.create_api_key(OWNER, "app")[0]
+        client.post(CHAT, headers = {**bearer(raw), **events}, json = body)
+    chats = [b for b in peer.bodies if b["_path"].endswith("/chat/completions")]
+    assert chats[0]["model"] == name
+    assert bool(chats[0].get("enable_tools")) == tools
+    sent = [(b["_headers"].get("authorization"), b["_headers"].get("x-gate")) for b in chats]
+    assert sent == [("Bearer test-peer-key", "saved"), (None, None)]

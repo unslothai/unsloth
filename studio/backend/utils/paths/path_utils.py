@@ -714,7 +714,6 @@ def _stage_for_open(path: Path, root: Optional[Path] = None) -> Path:
 def open_in_default_app(path: Path, root: Optional[Path] = None) -> None:
     """Refuses extensions outside DEFAULT_APP_OPEN_EXTENSIONS (PermissionError) and symlinks; the opener gets a staged name, never path itself."""
     import stat as stat_module
-    import subprocess
 
     if path.suffix.lower() not in DEFAULT_APP_OPEN_EXTENSIONS:
         raise PermissionError(str(path))
@@ -724,7 +723,11 @@ def open_in_default_app(path: Path, root: Optional[Path] = None) -> None:
         raise FileNotFoundError(str(path)) from exc
     if not stat_module.S_ISREG(entry.st_mode):
         raise FileNotFoundError(str(path))
-    target = str(_stage_for_open(path, root))
+    launch_default_app(str(_stage_for_open(path, root)))
+
+
+def launch_default_app(target: str) -> None:
+    import subprocess
     if sys.platform == "darwin":
         subprocess.Popen(["open", target])
     elif os.name == "nt":

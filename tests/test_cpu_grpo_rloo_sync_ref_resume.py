@@ -30,7 +30,7 @@ vocab = {"<pad>": 0, "<s>": 1, "</s>": 2, "<unk>": 3, **{str(i): i for i in rang
 backend = Tokenizer(models.WordLevel(vocab, unk_token = "<unk>"))
 backend.pre_tokenizer = pre_tokenizers.Whitespace()
 tok = PreTrainedTokenizerFast(tokenizer_object = backend, pad_token = "<pad>", bos_token = "<s>", eos_token = "</s>",
-                              unk_token = "<unk>")
+                              unk_token = "<unk>", model_input_names = ["input_ids", "attention_mask"])
 g = torch.Generator().manual_seed(1)
 words = lambda n: " ".join(str(int(i)) for i in torch.randint(4, V, (n,), generator = g))  # noqa: E731
 rows = [{"prompt": words(5)} for i in range(8)]
@@ -133,7 +133,7 @@ def test_cpu_resume_restores_the_synced_reference(tmp_path, kind, trainer):
     )
     lines = [l for l in out.stdout.splitlines() if l.startswith("PROBE ")]
     if not lines:
-        if "unsloth_zoo" in out.stderr and "cpu" in out.stderr and "No module" in out.stderr:
+        if "No module named 'unsloth_zoo.cpu" in out.stderr:
             pytest.skip(reason = "installed unsloth_zoo predates the CPU backend")
         raise AssertionError(out.stdout[-4000:] + out.stderr[-4000:])
     result = json.loads(lines[-1][6:])

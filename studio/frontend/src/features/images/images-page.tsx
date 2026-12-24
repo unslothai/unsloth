@@ -240,6 +240,7 @@ import {
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
+  engineWeightsPrompt,
   isNativeEngineStatus,
   engagedAttentionBackend,
   formatResolvedValue,
@@ -369,6 +370,7 @@ import {
   chatImageSwapSetting,
   clearDiffusionQueue,
   deleteGalleryImage,
+  endSequenceWithPage,
   enqueueDiffusionImage,
   fetchGalleryBlob,
   fetchGalleryResponse,
@@ -393,7 +395,7 @@ import { GenerationQueuePanel } from "./generation-queue-panel";
 import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
 import { promptBoundaryIds } from "./lib/prompt-boundaries";
-import { createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
+import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
 import {
@@ -3081,7 +3083,7 @@ export function ImagesPage({
     [ensureThumb],
   );
 
-  const refreshLoadedGallery = useCallback(() => {
+  const refreshLoadedGallery = useCallback((select?: string) => {
     const ticket = (refreshSeq.current += 1);
     // Bumped FIRST so in-flight reads are discarded.
     stripEpoch.current += 1;
@@ -3092,7 +3094,11 @@ export function ImagesPage({
         if (attempt > 0) await serializeById("image-pin", async () => {});
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
-        if (await resyncWindow(galleryCache.images.length, fresh)) return;
+        if (await resyncWindow(galleryCache.images.length, fresh)) {
+          const loaded = galleryCache.images.some((image) => image.id === select);
+          if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);
+          return;
+        }
       }
     })().catch(() => void loadGallery());
   }, [loadGallery, resyncWindow]);
@@ -3337,10 +3343,10 @@ export function ImagesPage({
     } else {
       toast.success("Settings restored to inputs", rescaled);
     }
-    // sd.cpp has no off switch for (word:1.2) syntax, so a literal-prompt run would replay weighted.
+    // sd.cpp has no per-request off switch for (word:1.2), so a literal prompt can't be replayed here.
     const literal =
       via === "restore"
-        ? literalPromptNotApplied(image, Boolean(status?.loaded && isNativeEngineStatus(status)), sdCaps)
+        ? literalPromptNotApplied(image, engineWeightsPrompt(status), sdCaps)
         : null;
     // Generate omits (or clamps) the SD controls this load lacks, so name them rather than claim a full restore.
     const notApplied = [
@@ -3477,8 +3483,9 @@ export function ImagesPage({
         ...importNotApplied(
           recipe,
           status?.loaded ? status.family : null,
-          Boolean(status?.loaded && isNativeEngineStatus(status)),
+          engineWeightsPrompt(status),
           sdCaps,
+          Boolean(status?.loaded && isNativeEngineStatus(status)),
         ),
         ...tagged.unmatched.map((name) => `LoRA ${name} (not installed)`),
         ...lorasOverLimit(merged).map((id) => `LoRA ${id} (over the ${MAX_LORAS} adapter limit)`),
@@ -3912,11 +3919,13 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
+    const watchFinished = createFinishedImageWatch(() => refreshLoadedGallery());
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
         const p = await getGenerateProgress();
+        if (isMounted.current) watchFinished(p.finished);
         if (p.active) runTarget.current = p.target ?? undefined;
         if (!p.active) {
           if (genPollTimer.current) clearInterval(genPollTimer.current);
@@ -6193,6 +6202,8 @@ export function ImagesPage({
     // Poll the backend's per-step progress across the whole run. A named poll body also serves the
     // visibilitychange listener, so a throttled tab catches up when visible.
     let pollInFlight = false;
+    // As the response does at the end: the first image of the batch is the one on the stage.
+    const watchFinished = createFinishedImageWatch(refreshLoadedGallery);
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
@@ -6202,6 +6213,7 @@ export function ImagesPage({
         // A slow poll can outlive its POST or land during the next run.
         if (!isMounted.current || pending !== pendingGallery.current) return;
         pending?.poll(p.active);
+        watchFinished(p.finished);
         setGenStep((prev) => {
           if (!p.active) return null;
           if (prev && sameGenerateProgress(prev, p)) return prev;
@@ -6222,9 +6234,11 @@ export function ImagesPage({
     genPollTimer.current = setInterval(() => void pollGenerateOnce(), 300);
     // Captured BEFORE the first POST: settleLostGeneration needs a record outside it as proof.
     const knownIds = new Set(galleryCache.images.map((image) => image.id));
+    // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
+    const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const endSequence = !external && runTotal > 1 ? endSequenceWithPage(sequenceId) : null;
+    let runsLeft = runTotal;
     try {
-      // Not crypto.randomUUID: a LAN Studio over plain http is not a secure context.
-      const sequenceId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
       for (let i = 0; i < runTotal; i++) {
         // Stop issuing more GPU generations once the page unmounted or Stop was pressed: the backend
         // cancel only reaches the denoise in flight, so a count > 1 request would run on.
@@ -6253,6 +6267,7 @@ export function ImagesPage({
         } catch (err) {
           // The tunnel caps the response near 100s; retrying would duplicate the work.
           if (!(err instanceof GenerateResponseLostError)) throw err;
+          runsLeft -= 1;
           await settleLostGeneration(() => isMounted.current, probeBaseline, pending.sawActive);
           if (!isMounted.current) break;
           await loadGallery();
@@ -6272,6 +6287,7 @@ export function ImagesPage({
           // Archive and delete requests can finish while a lost response is settling.
           pendingGallery.current = null;
         }
+        runsLeft -= 1;
         if (!isMounted.current) break;
         // Sorted, not prepended: new images are unpinned and go after the pinned group.
         stripEpoch.current += 1;
@@ -6304,6 +6320,8 @@ export function ImagesPage({
         setGenDone(i + 1);
       }
     } catch (err) {
+      // A stopped or failed batch keeps the images it had finished.
+      if (batchSize > 1 && isMounted.current) refreshLoadedGallery();
       const msg = err instanceof Error ? err.message : "Image generation failed";
       // Only a Stop the backend confirmed explains an error away.
       const report = shouldReportGenerateError({
@@ -6338,6 +6356,7 @@ export function ImagesPage({
       } else if (report)
         modelErrorToast(msg, { action: generationFailureLogsAction(msg) });
     } finally {
+      endSequence?.(runsLeft === 0);
       if (genPollTimer.current) clearInterval(genPollTimer.current);
       genPollTimer.current = null;
       if (genVisibilityListener.current) {

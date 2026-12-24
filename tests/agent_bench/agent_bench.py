@@ -44,6 +44,7 @@ COMMANDS = {
     "vibe": ["-p"],
     "hermes": ["-z"],
 }
+OPENCODE_RULES = {"permission": {"edit": "allow", "bash": {"python harbor.py *": "allow"}}}
 PROMPT = """Research the fictional Harbor Awards Best Duo using only the provided shell tool.
 Call python harbor.py ACTION separately for each action. Start with search, retry on failure,
 then bulletin. Write the preliminary winner to report.txt, then call draft to record it.
@@ -169,6 +170,8 @@ def live(work, agent, model, window, code, timeout):
         return 127, "", {"error": "missing_client"}
     home = work.parent / "home"
     home.mkdir()
+    if agent == "opencode":
+        (work / "opencode.json").write_text(json.dumps(OPENCODE_RULES))
     rows = []
     with monitor(
         os.getenv("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888"), rows, code, timeout
