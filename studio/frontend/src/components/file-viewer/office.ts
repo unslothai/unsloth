@@ -1312,6 +1312,8 @@ export interface SlideBox {
 }
 
 export interface Slide {
+  /** Its place in the deck, counting the hidden slides the viewer leaves out. */
+  number: number;
   boxes: SlideBox[];
   notes?: string[];
 }
@@ -1657,7 +1659,7 @@ export function readPptx(
         truncated = true;
         break;
       }
-      slides.push({ boxes: [{ paragraphs: [{ text: "…" }] }] });
+      slides.push({ number: index + 1, boxes: [{ paragraphs: [{ text: "…" }] }] });
       continue;
     }
     const part = read([path, relsPath(path)], MAX_XML_PART_BYTES);
@@ -1814,7 +1816,7 @@ export function readPptx(
       .filter((text) => text.trim());
     textLeft -= noteLines.reduce((n, text) => n + text.length, 0);
     if (cut) boxes.push({ paragraphs: [{ text: "…" }] });
-    slides.push(noteLines.length ? { boxes, notes: noteLines } : { boxes });
+    slides.push({ number: index + 1, boxes, ...(noteLines.length > 0 && { notes: noteLines }) });
     if (textLeft <= 0) {
       truncated = index < slidePaths.length - 1;
       break;
