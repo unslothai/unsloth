@@ -192,6 +192,7 @@ EMPTY_SEARCH_RESULTS = (
 EMPTY_PAGE_TEXT = "(page returned no readable text)"
 _UNREADABLE_PAGE = re.compile(
     r"\((?:PDF contains no extractable text[^()]*|PDF content could not be read as text"
+    r"|start \d+ is past the end of this page[^()]*"
     r"|[^()]*; not readable as text)\)"
 )
 
@@ -14228,7 +14229,7 @@ def _web_search_start(arguments) -> int:
     start = arguments.get("start") if isinstance(arguments, dict) else None
     try:
         return max(0, int(start or 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -16632,6 +16633,8 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
     request_text: str = "",
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
@@ -17031,6 +17034,8 @@ def execute_tool(
                 include_images = search_images,
                 image_queries = image_queries,
                 start = start,
+                page_chars = page_chars,
+                page_out = page_out,
                 note = f"\n\n{own_file}{_NOT_READ}, and this search did not read it. {read_it}"
                 if own_file
                 else "",
@@ -17516,6 +17521,9 @@ def _last_user_text(conversation: list[dict]) -> str:
     return ""
 
 
+_SHOWN_QUERY_CHARS = 200
+
+
 def build_synthetic_search_exchange(
     *,
     tool_name: str,
@@ -17532,6 +17540,9 @@ def build_synthetic_search_exchange(
     import uuid as _uuid
 
     call_id = call_prefix + _uuid.uuid4().hex[:id_digits]
+    # The model reads the whole request right before this call: a long one would take its room twice.
+    if len(query) > _SHOWN_QUERY_CHARS:
+        query = query[:_SHOWN_QUERY_CHARS].rstrip() + "..."
     args = {"query": query}
     full_result = (
         text
@@ -20326,11 +20337,15 @@ def _fetch_page_text(
     cancel_event = None,
     website_policy: dict | None = None,
     start: int = 0,
+    page_out: dict | None = None,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
+    if page_out is not None:
+        # The text of a page can itself start like an error.
+        page_out["read"] = not isinstance(page, str)
     return _render_page(page, max_chars, start)
 
 
@@ -21100,16 +21115,20 @@ def _web_search(
     include_images: bool = False,
     image_queries = None,
     start: int = 0,
+    page_chars: int | None = None,
+    page_out: dict | None = None,
     note: str = "",
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
         return _fetch_page_text(
             url.strip(),
+            max_chars = min(page_chars, _page_char_budget()) if page_chars else None,
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
             start = start,
+            **({} if page_out is None else {"page_out": page_out}),
         )
 
     subjects = _clean_image_queries(image_queries)
@@ -24934,8 +24953,12 @@ def _truncate(
     if _request_result_room() is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
-    if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        return text + hint
+    if limit <= 0:
+        from .tool_call_parser import starved_result_message  # noqa: PLC0415
+
+        # What is said instead takes as much room as the result itself.
+        if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
+            return text + hint
     if reader in _TOOL_TEXT_READERS:
         spill, complete = _save_reader_output(text, session_id, None)
         if limit > 0 and spill:
