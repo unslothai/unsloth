@@ -5761,9 +5761,7 @@ def _plan_again_at_spill_edge(load: Callable):
 
 
 class _MoeEdgePlan(Exception):
-    """Plan again: the edge rule (_MOE_EDGE_CTX_ENV) applied, so the plan without it (``today``) is made for comparison.
-    The rule then keeps at least its chat slots (``slots``). Where that costs context or the drafter, the experts spill
-    without a pinned expert cache, or ``today`` has more than 32K tokens, ``today`` starts (``off``)."""
+    """Plan again with the edge rule; ``today`` is the plan without it, kept to compare; ``off`` starts ``today``."""
 
     def __init__(
         self,
@@ -5799,8 +5797,6 @@ _MOE_EDGE_PLAN = threading.local()
 
 
 def _plan_again_for_moe_edge(load: Callable):
-    """What the plan without the edge rule holds is known only once that plan is made."""
-
     @functools.wraps(load)
     def wrapped(
         self,
@@ -6709,10 +6705,8 @@ _QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
 _QWEN4_RESIDENT_MIN_CTX = 65536
 _QWEN4_SPILL_CTX_GAIN = 2.0
 _QWEN4_SPILL_CTX_CAP = 65536
-# At the edge where a MoE's weights just fit one NVIDIA card, Auto gave less context than with less free memory. There
-# the MoE models of _MOE_EDGE_ARCHS leave a resident context of 32K or less as Qwen4 does: Qwen3.6-35B-A3B UD-Q4_K_XL
-# on an RTX 3090 with 22,276 MiB free wrote 150 instead of 179 tok/s for 249,856 tokens instead of 8,704. Above 32K
-# the speed is worth more. "0" turns it off.
+# Where a MoE's weights just fit one NVIDIA card, more free memory gave less context. Spilling its experts trades speed
+# for context (150 vs 179 tok/s; 249,856 vs 8,704 tokens), but above 32K the speed is worth more. "0" turns it off.
 _MOE_EDGE_CTX_ENV = "UNSLOTH_MOE_EDGE_CTX"
 _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
 # Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
@@ -15416,8 +15410,7 @@ _LLAMA_COMMON_LIB_GLOBS = (
 )
 _GGML_CUDA_LIB_GLOBS = _GGML_GPU_LIB_GLOBS["cuda"]
 _GEMMA4_ARCHS = frozenset({"gemma4"})
-# The models _MOE_EDGE_CTX_ENV was timed with (RTX 3090). Gemma 4 is not timed. Qwen4 has its own rule: with a longer
-# context it read prompts at 0.84x and left 189 MiB free.
+# Timed on an RTX 3090 for these archs only. Qwen4 has its own rule: a longer context read prompts at 0.84x.
 _MOE_EDGE_ARCHS = frozenset({_QWEN35_MOE_ARCH}) | _INKLING2_ARCHS
 _GRAMMAR_ARCHS = frozenset({"gemma4", "qwen4exp"})
 _MUSE_GLIMMER_ARCHS = frozenset({"muse-glimmer"})
@@ -43263,7 +43256,7 @@ class LlamaCppBackend:
                 _gemma_mtp_dropped_win_cuda = False
                 _win_all_moe_mtp_dropped = False
                 _spill_edge_hits: list[bool] = []
-                _moe_edge = False  # _MOE_EDGE_CTX_ENV, where the rule applies
+                _moe_edge = False
                 _moe_edge_spilled = _moe_edge_early = False
                 self._moe_cache_follow_main = False
                 _moe_cache_candidate = False
@@ -45636,7 +45629,6 @@ class LlamaCppBackend:
                             and self._kv_step_head_dims_ok()
                         )
 
-                    # The edge rule: one discrete NVIDIA card and a MoE that gets the expert cache.
                     _moe_edge = bool(
                         _moe_switch(_MOE_EDGE_CTX_ENV) != "off"
                         and not (_moe_edge_plan and _moe_edge_plan.off)
@@ -45660,8 +45652,6 @@ class LlamaCppBackend:
                         mtp_bytes,
                         kv_type: Optional[str] = None,
                     ) -> int:
-                        """The capped context Qwen4 (or a MoE under ``_moe_edge``) spills its experts for, or 0 when
-                        ``resident_ctx`` stays resident."""
                         if (
                             explicit_ctx
                             or not 0 < resident_ctx < _QWEN4_RESIDENT_MIN_CTX
@@ -49256,7 +49246,6 @@ class LlamaCppBackend:
                                 and not explicit_ctx
                                 and (_refit is None or _refit[0] < _REASONING_SLOT_CTX_FLOOR)
                             )
-                            # The edge rule holds here too: a cut slot must not undo a cached spill for a short context.
                             _edge_keeps_spill = bool(
                                 _moe_edge
                                 and not explicit_ctx
@@ -54318,7 +54307,6 @@ class LlamaCppBackend:
                             _this_plan, ubatch = n_ubatch or 0, kv_type = _kv_step_chosen
                         )
                     if _moe_edge_plan is not None:
-                        # With too little RAM to pin the experts there is no cache, or one over a memory-mapped file.
                         _moe_edge_plan.settle(
                             _this_plan,
                             uncached_spill = bool(use_fit)

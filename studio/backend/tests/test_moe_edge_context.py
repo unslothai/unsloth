@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where a MoE's weights just fit one NVIDIA card, more free memory gave less context (Qwen3.6-35B-A3B UD-Q4_K_XL on 24 GB:
-247,808 tokens at 22,400 MiB free on Windows, 10,240 at 22,600). UNSLOTH_MOE_EDGE_CTX=0 brings the old plans back."""
-
 from __future__ import annotations
 
 import os
@@ -98,7 +95,6 @@ def test_qwen36_with_a_desktop_on_the_card_keeps_its_context(plans):
 
 
 def test_cutting_a_slot_does_not_undo_a_cached_spill(plans):
-    # The walk had chosen 249,856 tokens with 2 slots; the slot cut then took 8,704 with one slot to stay on the card.
     off, one = plans
     key = ("cuda-linux", _Q36, 22276)
     assert (off[key].ctx < 16384, off[key].slots, off[key].cache) == (True, 1, None)
@@ -106,7 +102,6 @@ def test_cutting_a_slot_does_not_undo_a_cached_spill(plans):
 
 
 def test_too_little_ram_to_pin_the_experts_keeps_the_card(plans):
-    # The experts would run without the expert cache, or be read from a memory-mapped file.
     off, one = plans
     for key in _LOW_RAM:
         assert off[key].cache is None and one[key].argv == off[key].argv, key
@@ -125,11 +120,11 @@ def test_only_the_timed_models_change(plans):
             (33024, 2, False),
             (125696, 2, False),
             (33024, 2, False),
-        ),  # over 32K: the speed is worth more
+        ),
         ((12800, 3, False), (115712, 3, False), (115712, 3, False)),
         ((9472, 1, True), (172288, 2, True), (172288, 2, True)),
-        ((12800, 3, False), (8192, 3, False), (12800, 3, False)),  # that many slots cost context
-        ((12800, 3, True), (115712, 3, False), (12800, 3, True)),  # or the drafter
+        ((12800, 3, False), (8192, 3, False), (12800, 3, False)),
+        ((12800, 3, True), (115712, 3, False), (12800, 3, True)),
     ],
 )
 def test_the_edge_rule_never_costs_slots_context_or_a_drafter(today, with_its_slots, starts):
@@ -169,7 +164,6 @@ def test_a_spill_without_the_pinned_cache_starts_todays_plan():
 
 
 def test_a_plan_above_32k_stays_on_the_card(plans):
-    # There the speed is worth more than a longer context.
     off, one = plans
     kept = [k for k in off if k[1] == _Q36 and off[k].cache is None and off[k].ctx > 32768]
     assert kept and all(one[k].argv == off[k].argv for k in kept)

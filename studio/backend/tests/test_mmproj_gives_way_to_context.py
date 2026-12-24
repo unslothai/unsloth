@@ -37,7 +37,6 @@ def test_projector_placement_over_free_vram(tmp_path):
     profiles["kept"] = {**CARD, "free_mib": 23900, "extra_args": ["--mmproj-offload"]}
     profiles["gb10"] = {**H.PROFILES["gb10_linux"], "free_mib": 27600, "avail_mib": 27600}
     q36 = [Q36 + p for p in ("f23860", "f23900", "f24160", "f24560", "ctx", "kept")]
-    # The kept projector leaves a short context on the card; without the edge rule that plan stays there.
     got, resident = H.plan_variants(
         tmp_path,
         [([*q36, MUSE + "f21500", GB10], {}), (q36[-1:], {"UNSLOTH_MOE_EDGE_CTX": "0"})],
