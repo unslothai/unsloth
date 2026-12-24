@@ -49,6 +49,18 @@ model = FastLanguageModel.get_peft_model(
     target_modules = targets,
     **gc,
 )
+if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
+    # Block compile on CPU ranks: aot_eager stands in for inductor behind an open CUDA gate.
+    from unsloth.models import _block_compile as bc
+    real, available = torch.compile, torch.cuda.is_available
+    def aot_eager(fn, **kwargs):
+        kwargs.pop("options", None)
+        return real(fn, **{**kwargs, "backend": "aot_eager"})
+    torch.cuda.is_available, torch.compile = (lambda: True), aot_eager
+    try:
+        assert bc.patch_block_compile(model)
+    finally:
+        torch.cuda.is_available, torch.compile = available, real
 packed = sum(type(p).__name__ == "Params4bit" and "experts" in n for n, p in model.named_parameters())
 grads, calls = {}, []
 def named():
@@ -63,17 +75,22 @@ args = SFTConfig(
     output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 4,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
     optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, max_length = 128, report_to = "none",
-    save_strategy = "no", fp16 = False, bf16 = False, router_aux_loss_coef = 0.5 if aux else 0.0,
+    save_strategy = "no", fp16 = False, bf16 = False,
+    **({"router_aux_loss_coef": 0.5 if aux else 0.0} if "router_aux_loss_coef" in SFTConfig.__dataclass_fields__ else {}),
 )
+if "router_aux_loss_coef" not in SFTConfig.__dataclass_fields__ and hasattr(model.config, "output_router_logits"):
+    model.config.output_router_logits = bool(aux)  # this TRL leaves the router loss to the model's config
 trainer = SFTTrainer(
     model = model, processing_class = tok, args = args, train_dataset = Dataset.from_list(rows), callbacks = [Record()]
 )
-if not gpu:  # a hook would change what block compile traces
+if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
             module.input_layernorm.register_forward_pre_hook(lambda *_: calls.append(1))
 from unsloth import parallel_capabilities as caps
 memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
+from unsloth.utils import compile_counters
+before = compile_counters.snapshot()
 trainer.train()
 from unsloth.models._block_compile import get_block_compile_stats
 log = [x for x in trainer.state.log_history if "loss" in x]
@@ -81,7 +98,7 @@ torch.save(
     dict(
         loss = [x["loss"] for x in log], grads = grads, weights = {n: p.detach().cpu().clone() for n, p in named().items()},
         calls = len(calls), packed = packed, memory = memory, compiled = compiled,
-        blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
+        blocks = {k: dict(v) for k, v in get_block_compile_stats().items()}, used = compile_counters.since(before), stage = str(getattr(trainer, "_unsloth_pipeline_parallel", None)),
     ),
     out + "." + os.environ.get("RANK", "0"),
 )
@@ -110,6 +127,7 @@ def _checkpoint(
         max_position_embeddings = 256,
     )
     prefix, extra = {
+        "qwen3": ("Qwen3", dict(head_dim = 16)),
         "qwen3_moe": (
             "Qwen3Moe",
             dict(head_dim = 16, moe_intermediate_size = 32, num_experts = 4, num_experts_per_tok = 2),
@@ -166,6 +184,7 @@ def _train(
     case,
     aux,
     gpus = "",
+    **extra,
 ):
     drop = (
         "UNSLOTH_ALLOW_CPU",
@@ -184,6 +203,7 @@ def _train(
         UNSLOTH_DISABLE_STATISTICS = "1",
         HF_HUB_OFFLINE = "1",
         TOKENIZERS_PARALLELISM = "false",
+        **extra,
     )
     if stages > 1:
         with socket.socket() as s:
@@ -282,6 +302,43 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
         _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], limit)
 
 
+@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize("family", ("qwen3", *FAMILIES))
+def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
+    """Rows with and without padding in one step (the micro-batches of a stage run forward before the first one's
+    recompute) and router logits recorded inside the compiled block: both ended in a CheckpointError."""
+    pytest.importorskip("torch.distributed.pipelining")
+    from packaging.version import Version
+
+    if Version(Version(torch.__version__).base_version) < Version("2.13"):
+        pytest.skip("block compile over pipeline stages needs torch 2.13")
+    four = CASES[case].get("four", 0)
+    if four:
+        pytest.importorskip("bitsandbytes")
+    path = str(tmp_path / "model")
+    _checkpoint(family, path)
+    limit = 2e-3 if four else 2e-5
+    old = Version(pytest.importorskip("transformers").__version__) < Version("5.0")
+    # Transformers 4 does not record the router logits of OLMoE and Qwen2-MoE: the split refuses their router loss.
+    no_aux = family == "qwen3" or (old and family in ("olmoe", "qwen2_moe"))
+    for aux in (True, False) if family == "qwen3_moe" else (not no_aux,):
+        [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
+        two = _train(
+            str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, TEST_BLOCK_COMPILE = "1"
+        )
+        for res in two:
+            assert res["memory"] == "gc" and res["compiled"] == "block"
+            [blocks] = res["blocks"].values()
+            assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
+            # A stage's list of router logits must not become one graph per layer and micro-batch.
+            reasons = " ".join(res["used"]["recompile_reasons"])
+            assert "router_logits" not in reasons, reasons
+            assert res["loss"] == pytest.approx(one["loss"], abs = 1e-3 if four else 1e-5)
+        for step, want in one["grads"].items():
+            _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, limit)
+        _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], limit)
+
+
 def _query(**kw):
     from unsloth import parallel_capabilities as caps
     base = dict(
@@ -300,8 +357,10 @@ def _query(**kw):
 
 @pytest.mark.parametrize("mode", ["lora", "qlora"])
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_gc", "unsloth_offload"])
-def test_the_default_run_is_supported(mode, memory):
+@pytest.mark.parametrize("compile", ["eager", "block"])
+def test_the_default_run_is_supported(mode, memory, compile):
     for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}):
+        kw = {**kw, "compile": compile}
         caps, query = _query(mode = mode, memory = memory, **kw)
         status, cell = caps.cell_status(query)
         assert status == "supported" and "test_pp_moe_checkpoint_gloo" in cell.parity, (kw, cell)
@@ -310,7 +369,8 @@ def test_the_default_run_is_supported(mode, memory):
 def test_what_no_run_covers_stays_refused():
     for kw in (
         {"pp": 4},
-        {"compile": "block"},
+        {"compile": "block", "torch": (2, 12)},
+        {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
         {"block_swap": True},
@@ -353,6 +413,9 @@ def test_block_compile_left_on_by_default_runs_eager_where_only_eager_is_proven(
     monkeypatch, capsys
 ):
     caps, _ = _query()
+    monkeypatch.setattr(
+        caps, "_torch_version", lambda: (2, 12)
+    )  # block compile is proven from 2.13 on
     monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
     monkeypatch.setenv("RANK", "0")
     model = _compiled_model("qwen3_moe")
@@ -370,11 +433,12 @@ def test_block_compile_left_on_by_default_runs_eager_where_only_eager_is_proven(
 
 def test_block_compile_the_user_asked_for_keeps_the_refusal(monkeypatch):
     caps, _ = _query()
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 12))
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
     monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
     model = _compiled_model("qwen3_moe")
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
-    with pytest.raises(NotImplementedError, match = "compile='block'"):
+    with pytest.raises(NotImplementedError, match = "torch >= 2.13 only"):
         caps.check(caps.query_from(_Layout(), object, model, None))
 
 

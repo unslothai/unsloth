@@ -1155,9 +1155,11 @@ _MOE_PP_BLOCK_COMPILE = {
         "[1f1b|gpipe]"
     ),
 }
-# Two stages with checkpointing, eager only: block compile's trial run calls the router again (the aux loss counts it
-# twice), and a 4-bit recompute returned float32 where the forward saved bf16.
+# Two stages with checkpointing, eager and block compiled (aot_eager on CPU ranks, inductor in the NCCL test).
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
+_MOE_PP2_COMPILED = (
+    "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_block_compiled_trainer_matches_one_process"
+)
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
@@ -1524,6 +1526,18 @@ def _moe_cells():
                                 note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
                             )
                         )
+                        proof = f"{_MOE_PP2_COMPILED}[{family}-{_MOE_PP2_CASES[precision]}]"
+                        cells.append(
+                            Cell(
+                                name + ", two stages, checkpointing, block compile",
+                                {**two, "compile": ("block",)},
+                                proof,
+                                proof,
+                                proof,
+                                note = "default run on two GPUs: tests/test_pp_moe_defaults_nccl.py",
+                                min_torch = BLOCK_COMPILE_TORCH,
+                            )
+                        )
                     if evidence:
                         if family in _MOE_ATTENTION:
                             match = {**match, "attention": _MOE_ATTENTION[family]}
@@ -1852,7 +1866,8 @@ def settle_pipeline_moe_defaults(
     if int(os.environ.get("RANK", "0") or 0) == 0:
         print(
             f"Unsloth: pipeline parallel runs the {layers} decoder layers of this mixture-of-experts model without "
-            "torch.compile (not supported for it over several stages yet). Gradient checkpointing stays as you set it."
+            f"torch.compile (over several stages it needs torch {'.'.join(map(str, BLOCK_COMPILE_TORCH))} or newer and a "
+            "family it was tested on). Gradient checkpointing stays as you set it."
         )
     return True
 

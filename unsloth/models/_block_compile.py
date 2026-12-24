@@ -1710,6 +1710,37 @@ def _no_output_capture(layer):
 _HIDDEN_STATES_EXPOSED = [False]
 
 
+# Objects whose `router_logits` (a list, or None: not collecting) a router's hook appends to: pipeline stages.
+ROUTER_COLLECTORS = weakref.WeakSet()
+_NO_SCRATCH = contextlib.nullcontext()
+
+
+@contextlib.contextmanager
+def _router_scratch(layer):
+    """One compiled block call with its router logits in an empty list of its own, moved to the real list after it.
+
+    The hook is traced into the block: on the real list Dynamo guards its length (one graph per layer index), and a
+    checkpoint recompute, which runs after the stage stopped collecting, would take a graph without that output and
+    save other tensors than the forward pass did (CheckpointError). So a recompute gets the forward's layout back,
+    and its logits, like those of the trial call, are dropped."""
+    recompute = torch._C._current_graph_task_id() != -1
+    hosts = [(host, host.router_logits) for host in list(ROUTER_COLLECTORS)]
+    if not recompute:
+        layer.__dict__["_unsloth_block_router_layout"] = {
+            id(host): real is not None for host, real in hosts
+        }
+    layout = layer.__dict__.get("_unsloth_block_router_layout") or {}
+    for host, real in hosts:
+        host.router_logits = [] if layout.get(id(host), real is not None) else None
+    try:
+        yield
+    finally:
+        for host, real in hosts:
+            captured, host.router_logits = host.router_logits, real
+            if real is not None and captured and not recompute and not _IN_TRIAL[0]:
+                real.extend(captured)
+
+
 def _note_hidden_states_exposed(module, args, kwargs):
     want = kwargs.get("output_hidden_states")
     if want is None:
@@ -5517,6 +5548,18 @@ def _materialise_mask(layout, causal, batch, seq_len, device):
     return mask
 
 
+# On a block's input: (mask layout, mask flags) its forward pass without a mask ran with. A checkpoint recompute gets
+# the same input back, but the layer's own record may be of a later batch by then (pipeline stages run several
+# micro-batches forward before the first one's backward), and another mask saves other tensors (CheckpointError).
+_MASK_REPLAY = "_unsloth_block_mask_replay"
+
+
+def _mask_replay(hidden_states):
+    if torch._C._current_graph_task_id() == -1:
+        return None
+    return hidden_states.__dict__.get(_MASK_REPLAY)
+
+
 def _normalise_mask(layer, hidden_states, kwargs):
     if _MASK_KWARG not in kwargs or hidden_states.dim() != 3:
         return kwargs
@@ -5530,6 +5573,11 @@ def _normalise_mask(layer, hidden_states, kwargs):
                 layer.__dict__.pop(_MASK_SPEC, None)
         return kwargs
     layout = layer.__dict__.get(_MASK_SPEC)
+    replay = _mask_replay(hidden_states)
+    if replay is not None:
+        layout = replay[0]
+    elif torch.is_grad_enabled() and not _IN_TRIAL[0] and _in_nonreentrant_checkpoint():
+        hidden_states.__dict__[_MASK_REPLAY] = (layout, None)
     if layout is None or kwargs.get("is_causal") is not None:
         return kwargs
     causal = _layer_is_causal(layer) if layout[0] == 4 else None
@@ -5541,7 +5589,7 @@ def _normalise_mask(layer, hidden_states, kwargs):
     return kwargs if mask is None else {**kwargs, _MASK_KWARG: mask}
 
 
-def _settle_mask_flags(layer, kwargs):
+def _settle_mask_flags(layer, kwargs, hidden_states):
     # Dynamo guards on fast-path flags: keep one only where the last real mask had it.
     mask = kwargs.get(_MASK_KWARG)
     if not isinstance(mask, torch.Tensor):
@@ -5549,11 +5597,21 @@ def _settle_mask_flags(layer, kwargs):
     if not getattr(mask, _MATERIALISED_ATTR, False):
         layer.__dict__[_MASK_FLAGS] = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
         return
+    replay = _mask_replay(hidden_states)
+    if replay is not None and replay[1] is not None:
+        for name, value in zip(_MASK_FLAG_ATTRS, replay[1]):
+            if value is not None:
+                setattr(mask, name, value)
+        return
     flags = layer.__dict__.get(_MASK_FLAGS)
     for i, name in enumerate(_MASK_FLAG_ATTRS):
         if hasattr(mask, name):
             prior = flags[i] if flags is not None else None
             setattr(mask, name, bool(getattr(mask, name)) and prior is True)
+    noted = hidden_states.__dict__.get(_MASK_REPLAY)
+    if noted is not None and replay is None and not _IN_TRIAL[0]:
+        settled = tuple(getattr(mask, name, None) for name in _MASK_FLAG_ATTRS)
+        hidden_states.__dict__[_MASK_REPLAY] = (noted[0], settled)
 
 
 # Mode of the block being traced (_SPLIT: flex_attention outside); dynamo guards on it.
@@ -6266,7 +6324,8 @@ def _wrap(
                     kwargs = {**kwargs, _HF_VARLEN_KWARG: varlen}
             # Capture hooks (router_logits) append to empty scratch lists: no guard on the layer index.
             scratch = capture_scratch(owner = self) if scratch_takes_owner else capture_scratch()
-            with scratch, _no_ddp_graph_split():
+            routers = _router_scratch(self) if ROUTER_COLLECTORS else _NO_SCRATCH
+            with scratch, routers, _no_ddp_graph_split():
                 use_graphs = graphs
                 if _AUTO_QUIET[0]:
                     # A setup check (tiny packed rows no bucket covers): compiled, no graphs, no verdict.
@@ -6519,7 +6578,7 @@ def _wrap(
             kwargs = _normalise_mask(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)
-            _settle_mask_flags(self, kwargs)
+            _settle_mask_flags(self, kwargs, hidden_states)
             # The trial re-enters this forward: give it the caller's mask, not the view built below.
             trial_kwargs = kwargs
             kwargs = _global_interval_mask(self, hidden_states, kwargs)
