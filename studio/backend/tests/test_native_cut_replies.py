@@ -628,6 +628,11 @@ def test_only_a_call_with_an_open_value_is_half_written(style):
         first = len(ahead) + call.index("x = {1")
         for end in range(first, first + len(text)):
             assert _half_written((ahead + call)[:end], _calls_in)
+        if style in _TAGGED:
+            # Inside the tag that opens the next value.
+            name = len(ahead) + call.index("edits")
+            for end in range((ahead + call).rindex("<", 0, name) + 2, name):
+                assert _half_written((ahead + call)[:end], _calls_in), (ahead + call)[:end]
 
 
 @pytest.mark.parametrize(

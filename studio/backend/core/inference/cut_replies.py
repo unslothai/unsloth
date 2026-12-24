@@ -112,12 +112,11 @@ def _own_words(text: str, shown: int) -> str:
 def _texts_begin(said: str, begins: int, calls: list[dict]) -> list[int]:
     """Where the texts of the last call begin: read from the call, so that no format has to be known.
     JSON with bare quotes is no call until it is whole."""
-    found, at = [value.end() for value in _VALUE.finditer(said, begins)], begins
+    found = [value.end() for value in _VALUE.finditer(said, begins)]
     for text in _strings(_parsed(calls[-1]["function"]["arguments"])) if calls else ():
-        spelled = next((s for s in (spell(text) for spell in _SPELLED) if s in said[at:]), "")
-        if spelled.strip():
-            found.append(said.index(spelled, at))
-            at = found[-1] + len(spelled)
+        if text.strip():
+            places = (said.find(spell(text), begins) for spell in _SPELLED)
+            found += (place for place in places if place >= 0)
     return found
 
 
