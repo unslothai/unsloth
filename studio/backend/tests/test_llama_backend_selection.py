@@ -495,6 +495,7 @@ def test_forced_rocm_on_a_lone_igpu_follows_the_torch_refusal(
         physical_compute_caps = ["86"],
     )
     monkeypatch.setattr(ilp, "detect_host", lambda **_: igpu)
+    monkeypatch.setattr(ilp, "_kfd_rocm_gfx_targets", lambda: [])
 
     assert _route("auto").host.has_usable_nvidia is not follows
 
@@ -504,10 +505,11 @@ def test_forced_rocm_on_a_lone_igpu_follows_the_torch_refusal(
     assert (ilp.main() == 0) is follows
 
 
+@pytest.mark.parametrize("probed", [None, "gfx1030"], ids = ["no-arch", "hsa-spoof"])
 @pytest.mark.parametrize(
     "kfd, keeps_cuda", [(["gfx1036"], True), (["gfx1036", "gfx1201"], False), ([], False)]
 )
-def test_forced_rocm_reads_kfd_when_the_probe_names_no_arch(monkeypatch, kfd, keeps_cuda):
+def test_forced_rocm_reads_the_physical_igpu_from_kfd(monkeypatch, kfd, keeps_cuda, probed):
     for name in (
         "HIP_VISIBLE_DEVICES",
         "ROCR_VISIBLE_DEVICES",
@@ -519,7 +521,7 @@ def test_forced_rocm_reads_kfd_when_the_probe_names_no_arch(monkeypatch, kfd, ke
     monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: False)
     monkeypatch.setattr(ilp, "_kfd_rocm_gfx_targets", lambda: kfd)
     seen = ilp.dataclasses_replace(
-        _NVIDIA_ONLY_PROFILE, has_rocm = True, rocm_gfx_target = None, physical_compute_caps = ["86"]
+        _NVIDIA_ONLY_PROFILE, has_rocm = True, rocm_gfx_target = probed, physical_compute_caps = ["86"]
     )
     monkeypatch.setattr(ilp, "detect_host", lambda **_: seen)
 
@@ -548,6 +550,7 @@ def test_forced_rocm_takes_the_igpu_when_nvidia_is_only_in_proc(
         physical_compute_caps = caps,
     )
     monkeypatch.setattr(ilp, "detect_host", lambda **_: igpu)
+    monkeypatch.setattr(ilp, "_kfd_rocm_gfx_targets", lambda: [])
 
     assert _route("auto").host.has_usable_nvidia is keeps_cuda
 

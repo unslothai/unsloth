@@ -11460,8 +11460,8 @@ def _rocm_request_refused_for_igpu(probed: HostInfo) -> bool:
         or not _nvidia_device_reachable(probed)
     ):
         return False
-    # amd-smi can see the card without naming its arch; torch reads KFD then.
-    target = probed.rocm_gfx_target or _pick_rocm_gfx_target("\n".join(_kfd_rocm_gfx_targets()))
+    # KFD first: rocminfo repeats an HSA_OVERRIDE_GFX_VERSION spoof and amd-smi may name no arch.
+    target = _pick_rocm_gfx_target("\n".join(_kfd_rocm_gfx_targets())) or probed.rocm_gfx_target
     return target in SHADOWING_INTEGRATED_GFX
 
 
