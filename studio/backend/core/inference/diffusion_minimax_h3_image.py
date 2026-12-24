@@ -40,6 +40,7 @@ from loggers import get_logger
 
 from . import diffusion_minimax_h3_image_batch as h3_batch
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
+from .windows_free_pages import make_room_for_load
 from . import diffusion_minimax_h3_image_split as h3_split
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .stop_pacing import image_stop_enabled, stop_before_calls
@@ -2378,7 +2379,7 @@ class ModuleListStreamer:
         self.handles = []
         self.streamed = 0
         self.keeps_parameters = True
-        self.stager: Optional[StagedUploads] = None
+        self.stager: Any = None  # StagedUploads or EncoderReadAhead
         self._host: dict = {}
         self._blocks: dict = {}
         self.left_gemm = 0
@@ -2491,6 +2492,8 @@ class ModuleListStreamer:
         for handle in self.handles:
             handle.remove()
         self.handles = []
+        if self.stager is not None:
+            self.stager.close()
         self.stager = None
         # a forward that raised skipped its post-hook: its block may still read device copies
         for entries in self._host.values():
@@ -2538,6 +2541,9 @@ class StagedUploads:
         staged.copy_(host)
         # blocking: the next tensor reuses the buffer
         return staged.to(self.device, copy = True)
+
+    def close(self) -> None:
+        self._buffer = None
 
     def move(self, module: Any) -> None:
         """What ``copy`` takes of ``module``; a ``module.to`` after it moves the rest."""
@@ -6188,22 +6194,6 @@ _HOSTED_LORA_MODULES = (
 _HOSTED_LORA_LEAVES = (".attn.", ".ff.", ".mlp.")
 
 
-def _lora_file_keys(source: Any, hf_token: Optional[str] = None) -> list[str]:
-    if isinstance(source, tuple):
-        from huggingface_hub import HfApi
-        try:
-            meta = HfApi().parse_safetensors_file_metadata(*source, token = hf_token or None)
-            return list(meta.tensors)
-        except Exception:  # noqa: BLE001 - offline
-            from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
-            source = hf_hub_download_with_xet_fallback(
-                *source, hf_token, local_files_only = True, reuse_other_cache_root = True
-            )
-    from safetensors import safe_open
-    with safe_open(str(source), framework = "pt", device = "cpu") as f:
-        return list(f.keys())
-
-
 def hosted_dit_lora_refusal(keys: Sequence[str]) -> Optional[str]:
     """None for plain A/B factors on the int8 file's Linears; DoRA, biases, LoKr, LoHa need the released DiT."""
     from .video_lora import h3_kohya_module
@@ -6224,6 +6214,7 @@ def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = Non
     from core._torchao_stub import torch_is_rocm
 
     from .diffusion_denoiser_prequant import hosted_int8_loras_enabled
+    from .diffusion_lora import lora_file_keys
 
     if not sources:
         return True
@@ -6231,7 +6222,7 @@ def hosted_dit_takes_loras(sources: Sequence[Any], hf_token: Optional[str] = Non
         return False
     for source in sources:
         try:
-            why = hosted_dit_lora_refusal(_lora_file_keys(source, hf_token))
+            why = hosted_dit_lora_refusal(lora_file_keys(source, hf_token))
         except Exception as exc:  # noqa: BLE001 - the dense path names what is wrong with the file
             why = f"unreadable header ({type(exc).__name__})"
         if why is not None:
@@ -7892,7 +7883,17 @@ def _place_text_encoder(
         )
         if keep is not None:
             # after the streamer's hooks, so each tail layer is back on its host views
-            install_te_page_drop(layers, keep, sizes)
+            leaving = install_te_page_drop(layers, keep, sizes)
+            if stager is None and leaving:
+                try:
+                    from .diffusion_minimax_h3_image_te_read import encoder_read_ahead
+                    stager = encoder_read_ahead(
+                        pipe, te_streamer, layers, len(layers) - leaving, device
+                    )
+                except Exception as exc:  # noqa: BLE001 - the copies out of the mapping need none of this
+                    logger.warning(
+                        "diffusion.minimax_h3_image: encoder read-ahead skipped: %r", exc
+                    )
             te_streamer.stager = stager
     return encoder
 
@@ -8471,6 +8472,13 @@ def load_minimax_h3_image_pipeline(
     if text_encoder is None and rdna_reason is None:
         from .diffusion_minimax_h3_image_cards import plan_with_encoder_card
         plan = plan_with_encoder_card(plan, te_gb_for(te_scheme), plan_args, device)
+    make_room_for_load(
+        (plan.dit_gb + plan.te_gb + plan.vae_gb) * 1e9 / 2**20,
+        device,
+        (repo_id, te_repo),
+        logger,
+        check = check,
+    )
     logger.info(
         "diffusion.minimax_h3_image: dit=%s (%s) te=%s placement=%s reasons=%s",
         scheme or "bf16",

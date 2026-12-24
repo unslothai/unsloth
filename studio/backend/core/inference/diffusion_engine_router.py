@@ -1125,7 +1125,9 @@ def select_and_activate_engine(
     lora_guard(choice)
     if requested == ENGINE_SD_CPP or native_gguf_only(fam, model_kind):
         # Refuse before anything unloads rather than silently fall back to diffusers.
-        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}.")
+        failure = None if binary or server_binary else last_native_start_failure()
+        detail = f" ({failure[1]})" if failure and not incapable_build else ""
+        raise ValueError(f"The native sd.cpp engine cannot load this model here: {reason}{detail}.")
     if before_fallback is not None:
         before_fallback()
     return _activate(ENGINE_DIFFUSERS, reason)
