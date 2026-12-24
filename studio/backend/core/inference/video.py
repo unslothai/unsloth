@@ -6080,9 +6080,7 @@ def _video_hosted_read_dit_gb(
 
 # "0" restores the refusal: auto on unified memory never switches to the hosted int8 DiT.
 VIDEO_UNIFIED_AUTO_INT8_ENV = "UNSLOTH_VIDEO_UNIFIED_AUTO_INT8"
-# Chips where auto takes the hosted int8 DiT although the bf16 weights fit. Linux: measured faster and as close to bf16
-# (LPIPS) as bf16 is to its own eager maths. Windows: bf16 passes the memory check, then its first step ended the server
-# in 5 of 5 starts (128 GB PC).
+# Linux: int8 is as close to bf16 (LPIPS) as bf16 is to its eager maths. Windows: bf16 ended the server in 5/5 starts.
 VIDEO_UNIFIED_INT8_FIRST: dict[str, frozenset] = {"ltx-2.5": frozenset({"gfx1151"})}
 VIDEO_UNIFIED_INT8_FIRST_WHY = {
     "linux": "measured faster than bf16 on this chip",
@@ -6091,7 +6089,6 @@ VIDEO_UNIFIED_INT8_FIRST_WHY = {
 
 
 def _video_unified_int8_first(fam: Any, target: Any) -> Optional[str]:
-    """Why auto prefers the hosted int8 DiT to a bf16 one that fits, or None."""
     archs = VIDEO_UNIFIED_INT8_FIRST.get(str(getattr(fam, "name", "") or ""))
     why = VIDEO_UNIFIED_INT8_FIRST_WHY.get(sys.platform)
     if not archs or why is None:
@@ -6161,8 +6158,7 @@ def _video_unified_auto_int8(
     hosted_ready: Callable[[], bool] = lambda: False,
 ) -> bool:
     """Whether an auto load runs as an explicit int8 one: on unified memory, where the hosted int8 file fits, read
-    without its dense shards, and the dense bf16 DiT would be refused (no offload to fall back on) or is the worse
-    pick there (``VIDEO_UNIFIED_INT8_FIRST``; ``hosted_ready``: this load can read the file). Never raises."""
+    without its dense shards. Never raises."""
     try:
         raw = (os.environ.get(VIDEO_UNIFIED_AUTO_INT8_ENV) or "").strip().lower()
         if raw in ("0", "off", "false", "no") or kind != "pipeline":

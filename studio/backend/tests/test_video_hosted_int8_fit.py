@@ -371,7 +371,6 @@ def _unified_host(
     int8_first = False,
     platform = "linux",
 ):
-    """``int8_first``: whether this chip is in the table of those where auto prefers int8, on ``platform``."""
     _host(monkeypatch, rocm = True)
     if not int8_first:
         monkeypatch.setitem(V.VIDEO_UNIFIED_INT8_FIRST, "ltx-2.5", frozenset())
@@ -728,7 +727,7 @@ def test_a_reload_counts_the_encoder_process_it_stops(monkeypatch, resident, sch
 @pytest.mark.parametrize(
     "host, requested, speed_mode, expect",
     [
-        ({"free_gib": 118, "total_gib": 120}, None, None, "int8"),  # bf16 fits, int8 is preferred
+        ({"free_gib": 118, "total_gib": 120}, None, None, "int8"),
         ({}, None, None, "int8"),
         ({"free_gib": 30, "total_gib": 80}, None, None, None),  # the guard answers
         ({"kind": "discrete_vram", "free_gib": 118, "total_gib": 120}, None, None, None),
