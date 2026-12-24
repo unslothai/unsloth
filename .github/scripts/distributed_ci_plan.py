@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import ast
 import collections
+import contextlib
 import glob
 import gzip
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -58,14 +60,15 @@ LOADED = re.compile(
 )
 
 FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
-# Calls and decorators at module level that only make a value. Any other can do anything where the module loads.
-PURE = set(
-    "abstractmethod attrgetter bool cache cached_property chain classmethod compile contextmanager copy count dataclass "
-    "defaultdict deque dict encode enumerate field format frozenset fromkeys get getLogger getenv inference_mode "
-    "isinstance itemgetter items join keys len list local lower lru_cache max min namedtuple no_grad object overload "
-    "partial property range replace set setter sorted split staticmethod str strip tuple union upper values wraps zip "
-    "ContextVar Counter Lock MappingProxyType OrderedDict Path RLock TypeVar WeakKeyDictionary WeakSet "
-    "WeakValueDictionary".split()
+# Decorators that only wrap, and calls that cannot fail with literal arguments. Anything else at module level can fail or
+# act where the module loads.
+DECORATORS = set(
+    "abstractmethod cache cached_property classmethod contextmanager inference_mode lru_cache no_grad overload property "
+    "setter staticmethod wraps".split()
+)
+EMPTY = set("Counter OrderedDict defaultdict deque dict list set tuple frozenset".split())
+CALLS = set(
+    "ContextVar Lock RLock TypeVar WeakKeyDictionary WeakSet WeakValueDictionary field getLogger getenv local object".split()
 )
 
 
@@ -94,7 +97,7 @@ def units(source: str, layout = None) -> dict:
             old = out[key]
             digest, names, binds = old[0] + digest, old[1] | names, (*old[2], *binds)
         out[key] = (digest, names, tuple(binds))
-        if layout is not None and key[0] in "is":
+        if layout is not None and (key[0] in "is" or "." not in key):
             layout.append((key, tuple(place)))
 
     def walk(node, parts, names, prefix):
@@ -163,9 +166,10 @@ def units(source: str, layout = None) -> dict:
                     walk(d, parts, names, name + ".")
             for d in _signature(x, lazy) if x is not n else ():
                 walk(d, parts, names, name + ".")
-        bases = (b for b in n.bases if not _of_torch(b))
+        bases = (b for b in n.bases if not (_plain_type(b) and not isinstance(b, ast.Constant)))
         for x in (*bases, *n.keywords, *_without_docstring(n.body)):
-            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and not _pure(x):
+            # A class decorator such as dataclass checks the fields.
+            if not isinstance(x, (*FUNCTION, ast.ClassDef)) and (n.decorator_list or not _pure(x)):
                 walk(x, parts, names, name + ".")
         if parts:
             put("s:!class " + name, parts, names)
@@ -217,7 +221,12 @@ def units(source: str, layout = None) -> dict:
                     module = a.name
                     if isinstance(n, ast.ImportFrom):
                         module = "." * n.level + (n.module or "")
-                    put("i:" + bound, of, {bound, "!" + module, *a.name.split(".")}, (bound,))
+                    put(
+                        "i:" + bound,
+                        of,
+                        {bound, "!" + module, f"?{module}:{of[2]}", *a.name.split(".")},
+                        (bound,),
+                    )
             elif not isinstance(n, ast.Pass) and not (
                 isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant)
             ):
@@ -254,21 +263,107 @@ def _without_docstring(body: list) -> list:
 
 
 def _pure(n) -> bool:
-    """Whether a statement or expression only makes values, from constants, names and PURE calls."""
-    if isinstance(n, ast.Call):
-        return _last(n.func) in PURE and all(map(_pure, (*n.args, *(k.value for k in n.keywords))))
-    if isinstance(n, ast.Expr) and _binds(n):  # TABLE.append(x)
-        return all(map(_pure, (*n.value.args, *(k.value for k in n.value.keywords))))
-    if isinstance(n, ast.AnnAssign):
-        return n.value is None or _pure(n.value)
+    """Whether a statement or expression at module level is known to only make a value and not to fail."""
     if isinstance(n, ast.Assign):
+        for t in n.targets:
+            pairs = isinstance(t, ast.Tuple) and isinstance(n.value, ast.Tuple)
+            if pairs and len(t.elts) == len(n.value.elts):
+                if all(isinstance(x, ast.Name) for x in t.elts):
+                    continue
+            if not isinstance(t, ast.Name):
+                return False
         return _pure(n.value)
-    if isinstance(n, ast.Attribute):  # another library may not have it
-        root = n.value
-        while isinstance(root, ast.Attribute):
-            root = root.value
-        return isinstance(root, ast.Name) and root.id in sys.stdlib_module_names
-    return isinstance(n, ast.Lambda) or all(map(_pure, ast.iter_child_nodes(n)))
+    if isinstance(n, ast.AnnAssign):
+        return (
+            isinstance(n.target, ast.Name)
+            and _plain_type(n.annotation)
+            and (n.value is None or _pure(n.value))
+        )
+    if isinstance(n, (ast.Pass, ast.Constant, ast.Name, ast.Lambda)):
+        return True
+    if isinstance(n, (ast.Tuple, ast.List)):
+        return all(map(_pure, n.elts))
+    if isinstance(n, ast.Set):
+        return all(map(_hashable, n.elts))
+    if isinstance(n, ast.Dict):
+        return all(map(_hashable, n.keys)) and all(map(_pure, n.values))
+    if isinstance(n, (ast.UnaryOp, ast.BinOp)):
+        return _number(n)
+    if isinstance(n, ast.Compare):
+        kinds = (ast.Eq, ast.NotEq, ast.In, ast.NotIn)
+        literal = all(isinstance(c, ast.Tuple) and _hashable(c) for c in n.comparators) or all(
+            isinstance(c, ast.Constant) and isinstance(c.value, str) for c in n.comparators
+        )
+        return _text(n.left) and literal and all(isinstance(o, kinds) for o in n.ops)
+    if isinstance(n, ast.Attribute):
+        module, _, name = ast.unparse(n).rpartition(".")
+        return _in_stdlib(module, name)
+    return isinstance(n, ast.Call) and _pure_call(n)
+
+
+def _pure_call(n) -> bool:
+    name, arguments = _last(n.func), [*n.args, *(k.value for k in n.keywords)]
+    if ast.unparse(n.func) == "re.compile":
+        try:
+            pattern, *flags = map(ast.unparse, arguments)
+            if all(re.fullmatch(r"re\.[A-Z]+( \| re\.[A-Z]+)*", f) for f in flags):
+                flags = [eval(f, {"re": re}) for f in flags]  # noqa: S307 - only re.X | re.Y
+                re.compile(ast.literal_eval(pattern), *flags)
+                return True
+        except Exception:  # noqa: BLE001 - not a literal, or not a pattern
+            pass
+        return False
+    if name in EMPTY:
+        one = arguments[0] if len(arguments) == 1 and not n.keywords else None
+        literal = isinstance(one, (ast.Tuple, ast.List, ast.Set)) and name != "dict"
+        types = isinstance(one, ast.Name) and name == "defaultdict"
+        return not arguments or types or literal and all(map(_hashable, one.elts))
+    if _text(n):
+        return True
+    known = name in CALLS or ast.unparse(n.func) == "os.environ.get"
+    return known and all(map(_pure, arguments))
+
+
+def _hashable(n) -> bool:
+    if isinstance(n, ast.Tuple):
+        return all(map(_hashable, n.elts))
+    return isinstance(n, ast.Constant) or _number(n)
+
+
+def _text(n) -> bool:
+    """os.environ.get("NAME", "default"), also with .strip() and .lower()."""
+    if not isinstance(n, ast.Call) or not isinstance(n.func, ast.Attribute):
+        return False
+    if ast.unparse(n.func) == "os.environ.get":
+        texts = [a for a in n.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+        return len(texts) == len(n.args) == 2 and not n.keywords
+    return n.func.attr in ("strip", "lower", "upper") and not n.args and _text(n.func.value)
+
+
+def _number(n) -> bool:
+    if isinstance(n, ast.UnaryOp):
+        return isinstance(n.op, (ast.USub, ast.UAdd)) and _number(n.operand)
+    if isinstance(n, ast.BinOp):
+        safe = isinstance(n.op, (ast.Add, ast.Sub, ast.Mult)) and _number(n.right)
+        right = n.right.value if isinstance(n.right, ast.Constant) else None
+        whole = isinstance(n.op, (ast.Pow, ast.LShift, ast.FloorDiv)) and type(right) is int
+        whole = whole and not any(isinstance(getattr(x, "value", 0), float) for x in ast.walk(n))
+        return _number(n.left) and (safe or whole and 0 < right < 100)
+    return isinstance(n, ast.Constant) and type(n.value) in (int, float)
+
+
+def _in_stdlib(module: str, name: str) -> bool:
+    """Whether the standard library has a module and, unless empty, a name in it."""
+    top = module.split(".")[0]
+    if top not in sys.stdlib_module_names or top in ("this", "antigravity"):
+        return False
+    try:
+        found = importlib.import_module(module)
+        if name and name != "*" and not hasattr(found, name):
+            importlib.import_module(f"{module}.{name}")
+        return True
+    except Exception:  # noqa: BLE001 - not on this platform or not there at all
+        return False
 
 
 def _signature(n, lazy: bool) -> list:
@@ -278,22 +373,27 @@ def _signature(n, lazy: bool) -> list:
     if not lazy:
         every = (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
         notes = [n.returns, *(x.annotation for x in every if x)]
-        found += [x for x in notes if x and not _pure(x) and not _of_torch(x)]
+        found += [x for x in notes if x and not _plain_type(x)]
     return found
 
 
-def _of_torch(annotation) -> bool:
-    """Whether an annotation or a base takes only torch.Tensor and the like, which every supported version has."""
+def _plain_type(n) -> bool:
+    """Whether an annotation or a base takes only names, torch.Tensor and the like, or the standard library."""
     known = ("torch.Tensor", "torch.dtype", "torch.device", "torch.nn.Module", "nn.Module")
-    outer = [x for x in ast.walk(annotation) if isinstance(x, ast.Attribute)]
-    inner = {id(x.value) for x in outer}
-    return not any(isinstance(x, ast.Call) for x in ast.walk(annotation)) and all(
-        ast.unparse(x) in known for x in outer if id(x) not in inner
-    )
+    if isinstance(n, ast.Attribute):
+        return ast.unparse(n) in known or _pure(n)
+    if isinstance(n, ast.BinOp):
+        text = any(isinstance(x, ast.Constant) and x.value is not None for x in (n.left, n.right))
+        return isinstance(n.op, ast.BitOr) and not text and all(map(_plain_type, (n.left, n.right)))
+    if isinstance(n, ast.Subscript):
+        return _plain_type(n.value) and _plain_type(n.slice)
+    if isinstance(n, (ast.Tuple, ast.List)):
+        return all(map(_plain_type, n.elts))
+    return isinstance(n, (ast.Name, ast.Constant))
 
 
 def _pure_decorator(d) -> bool:
-    return _last(d.func if isinstance(d, ast.Call) else d) in PURE
+    return _last(d.func if isinstance(d, ast.Call) else d) in DECORATORS
 
 
 def _last(n) -> str:
@@ -369,7 +469,22 @@ class Git:
         for blob, layout in ((before, old), (after, new)):
             units(self.run("cat-file", "blob", blob), layout)
         both = {key for key, _ in old} & {key for key, _ in new}
-        return [x for x in old if x[0] in both] != [x for x in new if x[0] in both]
+
+        def order(layout):
+            """Functions in a row are in no order: only what runs between them can need one."""
+            rows, last = [], None
+            for x in (x for x in layout if x[0] in both):
+                if x[0][0] != "f":
+                    last = None
+                    rows.append(x)
+                elif last is None:
+                    last = [x]
+                    rows.append(last)
+                else:
+                    last.append(x)
+            return [sorted(x) if isinstance(x, list) else x for x in rows]
+
+        return order(old) != order(new)
 
     def words(self, blob: str) -> set:
         """The words of a file of tests/; another test file only where it is imported or a string."""
@@ -491,6 +606,8 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
     def loads(path):
         """The tests for which the module loads: in `import unsloth`, or in a function that names it."""
         names[_module(path)].add(path)
+        if path == TRAINER_WRITERS[1] and record.trainers:
+            return record.trainers
         return record.imported.get(f"{path}:<module>", set()) | record.of_module.get(path, set())
 
     def safe_import(unit, others):
@@ -499,7 +616,8 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
         for origin in (name[1:] for name in unit[1] if name[0] == "!"):
             top = origin.split(".")[0]
             if top and top != "unsloth":
-                if top not in sys.stdlib_module_names:
+                takes = [n[1:].split(":") for n in unit[1] if n.startswith(f"?{origin}:")]
+                if not all(_in_stdlib(m, "" if n == m else n) for m, n in takes):
                     return False
             elif (unit[1] & modules) - set(origin.split(".")) or not any(
                 "!" + origin in u[1] for k, u in others.items() if k[0] == "i"
@@ -661,10 +779,7 @@ def select(git: Git, base: str, head: str, record: Record) -> set:
             tests |= set().union(*(record.ran[n] for n in record.methods.get(full, ())))
             names[last].add(path)
         elif name.startswith("!"):
-            if path == TRAINER_WRITERS[1] and record.trainers:
-                tests |= record.trainers
-            else:
-                tests |= loads(path)
+            tests |= loads(path)
         else:
             if not propagated and any("!load" in u[1] for u in (before, after) if u):
                 tests |= loads(path)
@@ -936,7 +1051,8 @@ def main(argv: list) -> int:
         print("usage: distributed_ci_plan.py plan EVENT RECORD | merge FOLDER OUT", file = sys.stderr)
         return 2
     try:
-        out = plan(argv[2], argv[3])
+        with contextlib.redirect_stdout(sys.stderr):  # stdout is the job's output
+            out = plan(argv[2], argv[3])
     except Exception as e:  # noqa: BLE001 - any failure runs every test
         print(f"::warning::running every multi-rank test: {type(e).__name__}: {e}", file = sys.stderr)
         out = {"all": "true", "jobs": "[]", "floor": "[]"}

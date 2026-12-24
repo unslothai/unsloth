@@ -197,6 +197,16 @@ def _change(
             "def nobody(x: torch.Tensor, y = LIMIT, *, z = None) -> list[int]",
             set(),
         ),
+        # What cannot fail or act.
+        *(
+            ("def nobody", f"{new}\n\ndef nobody", set())
+            for new in (
+                "NEW = {'a': (1, 2 ** 20), 'b': [-1.5]}",
+                "NEW, OTHER = 1, 2",
+                "import re\nWORD = re.compile(r'\\w+', re.M | re.S)",
+                "import os\nON = os.environ.get('ON', '1').strip().lower() not in ('0', 'no')",
+            )
+        ),
     ],
 )
 def test_a_change_starts_the_tests_that_run_it(repo, old, new, tests):
@@ -324,6 +334,14 @@ def test_a_constant_of_another_module(repo, files, changed, new):
         ("", "LIMIT = 4", "LIMIT = 4\n_DONE = setup()"),
         ("", "def nobody", "@register('x')\ndef fresh(x):\n    return x\n\ndef nobody"),
         ("", "    size = 1", "    size = setup()"),
+        ("", "from os import path", "from os import path, definitely_missing"),
+        ("", "LIMIT = 4", "LIMIT = 1 / 0"),
+        ("", "LIMIT = 4", "LIMIT = TABLE['none']"),
+        ("", "LIMIT = 4", "LIMIT = {[]: 1}"),
+        ("", "LIMIT = 4", "LIMIT, OTHER = 4, 5, 6"),
+        ("", "LIMIT = 4", "LIMIT = 4\nimport re\nWORD = re.compile('(')"),
+        ("@dataclass\nclass D:\n    a: int\n", "    a: int", "    b: int = 1\n    a: int"),
+        ("def late():\n    return 1\nlate()\n", "def late():\n    return 1\nlate()", "late()\ndef late():\n    return 1"),
         ("", "def nobody(x)", "def nobody(x = int('invalid'))"),
         ("", "def save(self)", "def save(self, x = setup())"),
         ("", "class Model:", "class Unused(int('invalid')):\n    pass\n\nclass Model:"),
@@ -332,7 +350,7 @@ def test_a_constant_of_another_module(repo, files, changed, new):
         ("if path:\n    Q = 9\nelse:\n    pass\n", "    Q = 9\nelse:\n    pass", "    pass\nelse:\n    Q = 9"),
         ("setup()\nprint(1)\n", "setup()\nprint(1)", "print(1)\nsetup()"),
     ],
-    ids = ["module", "library", "call", "decorator", "class body", "default", "method default", "base", "annotation", "except", "else", "order"],
+    ids = ["module", "library", "call", "decorator", "class body", "missing name", "division", "subscript", "unhashable", "unpacking", "pattern", "dataclass", "definition", "default", "method default", "base", "annotation", "except", "else", "order"],
 )  # fmt: skip
 def test_what_can_fail_or_act_where_the_module_loads(repo, extra, old, new):
     _commit(repo, {"unsloth/a.py": A + extra})
