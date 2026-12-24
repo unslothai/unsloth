@@ -27,10 +27,9 @@ _RUNNING_TTL_SECONDS = 60.0
 
 @dataclass(frozen = True)
 class Machine:
-    os: str  # windows, macos or linux
+    os: str
     home: Path
     env: Mapping[str, str] = field(default_factory = dict)
-    # Prefix of its absolute paths as seen from here.
     mount: str = ""
 
     def _env_dir(self, name: str, *default: str) -> Path:

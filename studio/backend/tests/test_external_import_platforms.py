@@ -3,6 +3,8 @@
 
 """Detection on every OS and across WSL, from fixtures."""
 
+import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -14,7 +16,6 @@ from core.external_import import (
     claude,
     codex,
     homes,
-    jan,
     llamacpp,
     lmstudio,
     project_root,
@@ -22,6 +23,7 @@ from core.external_import import (
     sources,
     strata,
     sync,
+    t3code,
 )
 from core.external_import.homes import Machine
 
@@ -36,7 +38,6 @@ def one_computer(monkeypatch):
     monkeypatch.setattr(external_import, "elsewhere", lambda: [])
 
 
-# Windows, macOS, Linux; one entry when all three agree.
 _FOLDERS = {
     "claude": [".claude"],
     "codex": [".codex"],
@@ -44,16 +45,12 @@ _FOLDERS = {
     "dsh": [".dsh"],
     "gemini": [".gemini"],
     "hermes": ["AppData/Local/hermes", ".hermes", ".hermes"],
-    "jan": [
-        "AppData/Roaming/Jan/data",
-        "Library/Application Support/Jan/data",
-        ".local/share/Jan/data",
-    ],
     "lmstudio": [".lmstudio"],
     "ollama": ["AppData/Local/Ollama", "Library/Application Support/Ollama", ".ollama"],
     "opencode": [".local/share/opencode"],
     "pi": [".pi/agent"],
     "strata": [".strata"],
+    "t3code": [".t3"],
     "unsloth": [".unsloth/studio"],
 }
 
@@ -65,13 +62,9 @@ def test_every_app_is_looked_for_where_each_os_keeps_it(tmp_path):
         assert found == {k: tmp_path / (v * 3)[index] for k, v in _FOLDERS.items()}
 
 
-def test_jan_and_lmstudio_follow_the_folder_the_user_moved_chats_to(tmp_path):
-    app = tmp_path / ".local/share/Jan"
-    _json(app / "settings.json", {"data_folder": str(tmp_path / "J")})
+def test_lmstudio_follows_the_folder_the_user_moved_chats_to(tmp_path):
     (tmp_path / ".lmstudio-home-pointer").write_text(f"{tmp_path / 'LM'}\n", "utf-8-sig")
-    machine = Machine("linux", tmp_path)
-    assert jan.SOURCE._home_on(machine) == tmp_path / "J"
-    assert lmstudio.SOURCE._home_on(machine) == tmp_path / "LM"
+    assert lmstudio.SOURCE._home_on(Machine("linux", tmp_path)) == tmp_path / "LM"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "WSL is Linux")
@@ -80,7 +73,7 @@ def test_studio_in_wsl_finds_the_apps_on_the_windows_side(monkeypatch, tmp_path)
     monkeypatch.setenv("PATH", f"/usr/bin:{windows_home}/AppData/Local/Microsoft/WindowsApps")
     [machine] = homes._windows_from_wsl()
     assert (machine.os, machine.home) == ("windows", windows_home)
-    assert machine.path(r"D:\AI\jan") == tmp_path / "mnt/d/AI/jan"
+    assert machine.path(r"D:\AI\chats") == tmp_path / "mnt/d/AI/chats"
 
     linux_home = tmp_path / "home/me"
     monkeypatch.setattr(external_import, "here", lambda: Machine("linux", linux_home))
@@ -136,22 +129,12 @@ def test_counts_leave_out_subagents_and_name_unreadable_chats(monkeypatch, tmp_p
     assert client.get("/api/import/ollama/status").json()["unreadable"] is True
 
 
-def test_lmstudio_folders_and_jan_projects_become_projects(monkeypatch, tmp_path):
+def test_lmstudio_folders_become_projects(monkeypatch, tmp_path):
     lm = _home(monkeypatch, tmp_path, "UNSLOTH_LMSTUDIO_HOME")
     _json(lm / "conversations/Work/2.conversation.json", {"messages": [_pick(_say("user", "Hi"))]})
-    folder = _home(monkeypatch, tmp_path, "UNSLOTH_JAN_HOME") / "threads/t1"
-    _json(
-        folder / "thread.json", {"id": "t1", "metadata": {"project": {"id": "p", "name": "Novel"}}}
-    )
-    parts = [{"type": kind, "text": {"value": kind}} for kind in ("reasoning", "text")]
-    _write(folder / "messages.jsonl", [{"id": "m1", "role": "assistant", "content": parts}])
-    names = []
-    for source, sid in ((lmstudio.SOURCE, "2"), (jan.SOURCE, "t1")):
-        run_import(source)
-        chat, rows = _chat(source, sid)
-        names.append(studio_db.get_chat_project(chat["projectId"])["name"])
-    assert names == ["LM Studio · Work", "Jan · Novel"]
-    assert _texts(rows) == ["reasoning", "text"]
+    run_import(lmstudio.SOURCE)
+    project = studio_db.get_chat_project(_chat(lmstudio.SOURCE, "2")[0]["projectId"])
+    assert project["name"] == "LM Studio · Work"
 
 
 def _strata_chat(home, sid, messages, **session):
@@ -226,3 +209,98 @@ def test_llama_cpp_is_offered_only_to_people_who_have_it(monkeypatch, tmp_path, 
     else:
         (tmp_path / trace).mkdir(parents = True)
     assert llamacpp.installed()
+
+
+def _t3code(
+    home,
+    threads,
+    items,
+    runs = (),
+    agents = (),
+):
+    db = home / "userdata/statev2.sqlite"
+    db.parent.mkdir(parents = True, exist_ok = True)
+    db.unlink(missing_ok = True)
+    at = "2026-08-01T10:00:{:02}.000Z"
+    conn = sqlite3.connect(db)
+    v2 = "orchestration_v2_projection_"
+    conn.executescript(f"""
+        CREATE TABLE projection_projects (project_id, title, workspace_root);
+        INSERT INTO projection_projects VALUES ('p', 'Site', '/code/site');
+        CREATE TABLE {v2}threads (thread_id, project_id, title, created_at, updated_at, archived_at,
+            deleted_at, payload_json);
+        CREATE TABLE {v2}runs (run_id, thread_id, status);
+        CREATE TABLE {v2}turn_items (turn_item_id, thread_id, run_id, ordinal, payload_json);
+        CREATE TABLE {v2}provider_threads (thread_id, payload_json);
+    """)
+    for tid, payload in threads.items():
+        row = (tid, "p", tid, at.format(0), at.format(9), None, None, json.dumps(payload))
+        conn.execute(f"INSERT INTO {v2}threads VALUES (?,?,?,?,?,?,?,?)", row)
+    conn.executemany(f"INSERT INTO {v2}runs VALUES (?,?,?)", runs)
+    for ordinal, (tid, run, kind, fields) in enumerate(items):
+        payload = {"type": kind, "startedAt": at.format(ordinal), **fields}
+        row = (f"{tid}-{ordinal}", tid, run, ordinal, json.dumps(payload))
+        conn.execute(f"INSERT INTO {v2}turn_items VALUES (?,?,?,?,?)", row)
+    for tid, driver, native in agents:
+        payload = {"driver": driver, "nativeThreadRef": {"nativeId": native}}
+        conn.execute(f"INSERT INTO {v2}provider_threads VALUES (?,?)", (tid, json.dumps(payload)))
+    conn.commit()
+    conn.close()
+
+
+def test_t3code_chats_keep_thinking_tools_and_forks(monkeypatch, tmp_path, client):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_T3CODE_HOME")
+    said = lambda text: {"text": text}
+    items = [
+        ("t1", "r1", "user_message", said("List files")),
+        ("t1", "r1", "reasoning", said("Run ls")),
+        ("t1", "r1", "command_execution", {"input": "ls", "output": "a.py"}),
+        ("t1", "r1", "assistant_message", said("One file.")),
+        ("t1", "r2", "user_message", said("Rewound")),
+        ("t1", "r3", "user_message", said("Again")),
+        ("t2", "r5", "user_message", said("Forked")),
+        ("t1", "r4", "user_message", said("Still running")),
+    ]
+    runs = [("r1", "t1", "completed"), ("r2", "t1", "rolled_back"), ("r3", "t1", "failed")]
+    runs += [("r4", "t1", "running"), ("r5", "t2", "completed")]
+    fork = {"forkedFrom": {"type": "run", "threadId": "t1", "runId": "r1"}}
+    side = {"lineage": {"relationshipToParent": "fork", "sideChat": True}}
+    _t3code(home, {"t1": {}, "t2": fork, "t3": side}, items, runs)
+    assert client.get("/api/import/t3code/status").json() == {"available": True, "chats": 2}
+    assert client.post("/api/import/t3code").json()["new_chats"] == 2
+    chat, rows = _chat(t3code.SOURCE, "t1")
+    assert _texts(rows) == ["List files", "Run ls", "a.py", "One file.", "Again"]
+    assert [m["role"] for m in rows] == ["user", "assistant", "user"]
+    assert studio_db.get_chat_project(chat["projectId"])["name"] == "T3 Code · /code/site"
+    assert _texts(_chat(t3code.SOURCE, "t2")[1])[-2:] == ["One file.", "Forked"]
+
+
+def test_a_t3code_chat_waiting_to_be_moved_to_v2_still_imports(monkeypatch, tmp_path):
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_T3CODE_HOME")
+    _t3code(home, {"t1": {}}, [])
+    conn = sqlite3.connect(home / "userdata/statev2.sqlite")
+    conn.execute(
+        "CREATE TABLE projection_thread_messages (message_id, thread_id, role, text, is_streaming, created_at)"
+    )
+    conn.execute(
+        "INSERT INTO projection_thread_messages VALUES ('m', 't1', 'user', 'Hi', 0, '2026-08-01T10:00:00Z')"
+    )
+    conn.commit()
+    conn.close()
+    run_import(t3code.SOURCE)
+    assert _texts(_chat(t3code.SOURCE, "t1")[1]) == ["Hi"]
+
+
+@pytest.mark.parametrize("first", ["claude", "t3code"])
+def test_a_chat_claude_code_saved_for_t3code_comes_in_once(monkeypatch, tmp_path, client, first):
+    claude_home = _home(monkeypatch, tmp_path, "UNSLOTH_CLAUDE_HOME")
+    _write(claude_home / "projects/app/s1.jsonl", [c_user("u1", "Hi")])
+    home = _home(monkeypatch, tmp_path, "UNSLOTH_T3CODE_HOME")
+    items = [("t1", None, "user_message", {"text": "Hi"})]
+    _t3code(home, {"t1": {}}, items, agents = [("t1", "claudeAgent", "s1")])
+    second = {"claude": "t3code", "t3code": "claude"}[first]
+    assert sync.import_source(first).new_chats == 1
+    assert sync.import_source(second).new_chats == 0
+    assert len(studio_db.list_chat_threads()) == 1
+    studio_db.delete_chat_threads([t["id"] for t in studio_db.list_chat_threads()])
+    assert sync.import_source(second, automatic = True).new_chats == 0

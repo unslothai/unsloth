@@ -280,7 +280,6 @@ MCP_READERS: dict[str, Callable[[], list[McpServer]]] = {
     "cursor": _json_servers("cursor", "mcp.json"),
     "gemini": _json_servers("gemini", "settings.json", reference = _GEMINI_REFERENCE),
     "lmstudio": _json_servers("lmstudio", "mcp.json"),
-    "jan": _json_servers("jan", "mcp_config.json"),
     "opencode": _opencode_servers,
     "hermes": _hermes_servers,
 }

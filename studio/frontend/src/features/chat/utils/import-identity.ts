@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Stable ids, so a newer export of a chat adds to it. */
 
 import type { MessageRecord, ParsedConversation } from "../types";
 import { isLlamaCppChat } from "./llamacpp-import";
@@ -31,7 +30,6 @@ export function withImportedIds(
   threadId: string,
 ): ParsedConversation {
   const { messages, sourceIds } = conversation;
-  // Without the source's own ids, a message is known by who wrote it and when.
   const ids = new Map(
     messages.map(({ id, role, createdAt }) => [
       id,
@@ -66,7 +64,6 @@ export function newImportedMessages(
     }
   }
   if (settled.size === 0) {
-    // An edited first message starts a new root; otherwise every imported message was deleted here.
     const imported = `${messages[0]?.threadId}-`;
     if (![...storedIds].some((id) => id.startsWith(imported))) return [];
   }
@@ -83,7 +80,6 @@ export function newImportedMessages(
 
 type Part = { type?: string; toolCallId?: string; result?: unknown };
 
-/** Stored messages whose tool calls were still running when they were first exported. */
 export function withFinishedToolCalls(
   messages: MessageRecord[],
   stored: MessageRecord[],

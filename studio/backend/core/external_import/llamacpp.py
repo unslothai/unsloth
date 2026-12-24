@@ -27,7 +27,6 @@ def _folders(machine: Machine) -> list[Path]:
 
 
 def _programs(machine: Machine) -> list[Path]:
-    # A desktop app's PATH leaves most of these out.
     if machine.os == "windows":
         links = machine.local_app_data / "Microsoft" / "WinGet" / "Links"
         return [links / "llama-server.exe"]

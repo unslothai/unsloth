@@ -19,7 +19,6 @@ export function importableApps<Source extends string>(
     .filter(({ chats }) => chats > 0);
 }
 
-/** The server answers 200 with warnings for chats it could not read. */
 export function importOutcome(result: {
   newChats: number;
   messages: number;

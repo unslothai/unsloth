@@ -352,7 +352,6 @@ function oaiMessagesToRecords(
     });
     const sourceId = (msg as { [SOURCE_ID]?: string })[SOURCE_ID];
     if (sourceId) {
-      // One Claude answer becomes several messages when it calls tools.
       const part = sourceParts.get(sourceId) ?? 0;
       sourceParts.set(sourceId, part + 1);
       sourceIds?.set(id, part ? `${sourceId}-${part}` : sourceId);
@@ -931,7 +930,6 @@ async function importConversation(
     await writeConversation(conversation, projectId);
     return { kind: "imported", threadId: conversation.threadId };
   }
-  // Picking the file again asks for a chat deleted here, so it returns under the next free id.
   for (let copy = 0; ; copy++) {
     const threadId = `${conversation.importId}${copy ? `-${copy}` : ""}`;
     if (isChatThreadDeleted(threadId)) continue;

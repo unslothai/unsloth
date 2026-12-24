@@ -25,7 +25,6 @@ export function isLlamaCppChat(value: unknown): value is LlamaCppChat {
   );
 }
 
-/** `read` answers undefined for a foreign line, null mid-chat, and the chat once the next one starts. */
 export function llamaCppReader() {
   let open: LlamaCppChat | null = null;
   const finish = () => {
@@ -54,7 +53,6 @@ export function llamaCppReader() {
   };
 }
 
-// Builds before the separate field wrote reasoning into the text.
 const INLINE_REASONING =
   /<<<reasoning_content_start>>>([\s\S]*?)(?:<<<reasoning_content_end>>>|$)/g;
 
@@ -150,13 +148,11 @@ export function llamaCppToConversation(
   const threadId = crypto.randomUUID();
   const messages: MessageRecord[] = [];
   const sourceIds = new Map<string, string>();
-  // The nearest kept message at or above each node: skipped ones hand their children up.
   const kept = new Map<string, string | null>();
   let previous = 0;
   for (const { id: sourceId, parentId, raw: row } of nodes) {
     const parent = parentId ? (kept.get(parentId) ?? null) : null;
     kept.set(sourceId, parent);
-    // Not turns: the root, compaction summaries and synthetic notes.
     if (row.type === "root" || row.type === "compaction" || row.isSynthetic) {
       continue;
     }

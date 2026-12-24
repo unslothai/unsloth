@@ -267,7 +267,6 @@ for (const app of Object.keys(EXPORTS)) {
     assert.deepEqual(await read(2), { imported: 1, failed: 0 });
     assert.deepEqual(await read(2), { imported: 0, failed: 0, unchanged: 1 });
     const id = threads[0].id;
-    // Deleted here since, so it stays out.
     messages.set(id, (messages.get(id) ?? []).slice(1));
     assert.deepEqual(await read(4), { imported: 0, failed: 0, updated: 1 });
     const records = messages.get(id) ?? [];

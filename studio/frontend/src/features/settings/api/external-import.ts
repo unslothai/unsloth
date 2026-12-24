@@ -9,10 +9,10 @@ export const EXTERNAL_IMPORT_SOURCES = [
   "claude",
   "codex",
   "cursor",
+  "t3code",
   "lmstudio",
   "ollama",
   "strata",
-  "jan",
   "opencode",
   "gemini",
   "hermes",
@@ -24,6 +24,7 @@ export type ExternalImportSource = (typeof EXTERNAL_IMPORT_SOURCES)[number];
 
 export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   cursor: "Cursor",
+  t3code: "T3 Code",
   claude: "Claude Code",
   codex: "OpenAI Codex",
   opencode: "OpenCode",
@@ -31,7 +32,6 @@ export const EXTERNAL_IMPORT_LABELS: Record<ExternalImportSource, string> = {
   lmstudio: "LM Studio",
   ollama: "Ollama",
   strata: "Strata",
-  jan: "Jan",
   pi: "Pi",
   gemini: "Gemini CLI",
   hermes: "Hermes Agent",
@@ -48,7 +48,6 @@ export type ExternalImportStatus = {
 export type ExternalImportResult = {
   newChats: number;
   messages: number;
-  /** Chats with nothing to show, or deleted from Unsloth before. */
   skipped: number;
   warnings: string[];
   instructionsAdded: boolean;

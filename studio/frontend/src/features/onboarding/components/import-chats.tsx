@@ -9,7 +9,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
-import { EXTERNAL_IMPORT_LABELS } from "@/features/settings/api/external-import";
 import { ImportSourceLogo } from "@/features/settings/components/import-source-logo";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -18,7 +17,7 @@ import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { motion } from "motion/react";
 import { LIGHT_CARD } from "../lib/card";
-import type { ChatImport } from "../use-chat-import";
+import { type ChatImport, IMPORT_APP_LABELS } from "../use-chat-import";
 
 const MAX_CIRCLES = 4;
 
@@ -33,8 +32,9 @@ export function ImportChats({ state }: { state: ChatImport }) {
       : t("settings.importExport.chatCount", { count });
   const done = phase === "done" && !problem;
   const choosable = phase === "idle" && apps.length > 1;
-  const found = [chatCount(chosen.reduce((sum, { chats }) => sum + chats, 0))];
-  if (chosen.length === 1) found.push(EXTERNAL_IMPORT_LABELS[chosen[0].source]);
+  const total = chosen.reduce((sum, { chats }) => sum + chats, 0);
+  const found = total > 0 || chosen.length === 0 ? [chatCount(total)] : [];
+  if (chosen.length === 1) found.push(IMPORT_APP_LABELS[chosen[0].source]);
   const detail = done ? t("onboarding.import.doneBody") : found.join(" · ");
 
   const listed = chosen.length > 0 ? chosen : apps;
@@ -136,10 +136,12 @@ export function ImportChats({ state }: { state: ChatImport }) {
                 onSelect={(event) => event.preventDefault()}
               >
                 <ImportSourceLogo source={source} />
-                <span className="flex-1">{EXTERNAL_IMPORT_LABELS[source]}</span>
-                <span className="text-muted-foreground text-xs">
-                  {chatCount(chats)}
-                </span>
+                <span className="flex-1">{IMPORT_APP_LABELS[source]}</span>
+                {chats > 0 ? (
+                  <span className="text-muted-foreground text-xs">
+                    {chatCount(chats)}
+                  </span>
+                ) : null}
               </DropdownMenuCheckboxItem>
             ))}
           </DropdownMenuContent>

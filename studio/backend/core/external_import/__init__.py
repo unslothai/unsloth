@@ -745,7 +745,6 @@ def _import_session(
 
 
 def _all_filed(source: Source, project: SourceProject) -> bool:
-    """Making this project would leave it empty."""
     return not project.moved_from and all(
         studio_db.get_chat_thread(thread_id_for(source, source.session_id(path)))
         for path in project.sessions
@@ -823,6 +822,14 @@ def project_key(project: SourceProject) -> str:
     return project.slug or ""
 
 
+def _imported_elsewhere(source: Source, automatic: bool) -> set[str]:
+    from core.external_import import t3code
+    try:
+        return t3code.imported_elsewhere(source, automatic)
+    except (OSError, sqlite3.Error):
+        return set()
+
+
 def run_import(
     source: Source,
     *,
@@ -840,6 +847,10 @@ def run_import(
             for project in projects
             for p in project.sessions
         )
+    if home is None and (twins := _imported_elsewhere(source, automatic = not lift_tombstones)):
+        for project in projects:
+            project.sessions = [p for p in project.sessions if source.session_id(p) not in twins]
+        projects = [p for p in projects if p.sessions]
     for project in projects:
         _import_project(source, project, summary, now_ms)
     _drop_emptied_projects(
@@ -870,12 +881,12 @@ def sources() -> dict[str, Source]:
         dsh,
         gemini,
         hermes,
-        jan,
         lmstudio,
         ollama,
         opencode,
         pi,
         strata,
+        t3code,
         unsloth,
     )
     return {
@@ -888,8 +899,8 @@ def sources() -> dict[str, Source]:
             dsh.SOURCE,
             lmstudio.SOURCE,
             ollama.SOURCE,
-            jan.SOURCE,
             strata.SOURCE,
+            t3code.SOURCE,
             pi.SOURCE,
             gemini.SOURCE,
             hermes.SOURCE,

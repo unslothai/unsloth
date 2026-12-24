@@ -10,7 +10,12 @@ const SOURCE_ICONS: Record<
 > = {
   claude: { logo: "anthropic" },
   codex: { logo: "openai" },
-  cursor: { mark: "C", color: "#26251e" },
+  cursor: {
+    icon: "cursor-light.svg",
+    darkIcon: "cursor-dark.svg",
+    compact: true,
+  },
+  t3code: { icon: "t3code.svg" },
   opencode: {
     icon: "opencode-light.svg",
     darkIcon: "opencode-dark.svg",
@@ -25,7 +30,6 @@ const SOURCE_ICONS: Record<
   llamacpp: { icon: "llamacpp-light.svg", darkIcon: "llamacpp-dark.svg" },
   ollama: { logo: "ollama" },
   strata: { icon: "strata-light.svg", darkIcon: "strata-dark.svg" },
-  jan: { icon: "jan.png" },
   pi: { icon: "pi-light.svg", darkIcon: "pi-dark.svg", compact: true },
   gemini: { logo: "gemini" },
   hermes: { icon: "hermes.png" },

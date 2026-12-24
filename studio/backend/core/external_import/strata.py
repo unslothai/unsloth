@@ -114,7 +114,6 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         updated_ms = iso_ms(session.get("updatedAt")) or updated,
     )
     transcript.thread = {"archived": bool(session.get("archived"))}
-    # Editing a message drops the ones after it, so a count of turns would skip what replaced them.
     transcript.by_time = True
     return transcript
 

@@ -33,7 +33,6 @@ const importedTimes = (record: unknown) => {
   ]);
 };
 
-/** Without the symbol-keyed ids and times. */
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 
 const node = (id: string, parent: string | null, message: unknown) => ({

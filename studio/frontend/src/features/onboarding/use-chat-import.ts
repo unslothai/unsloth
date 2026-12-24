@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useIsAccountOwner } from "@/features/auth";
-import { notifyChatProjectsUpdated } from "@/features/chat";
+import { notifyChatProjectsUpdated, pickAndImportChats } from "@/features/chat";
 import {
   EXTERNAL_IMPORT_LABELS,
   EXTERNAL_IMPORT_SOURCES,
@@ -20,16 +20,25 @@ import {
   importableApps,
 } from "./lib/importable";
 
-export type ChatImport = {
-  apps: ImportableApp<ExternalImportSource>[];
-  left: ReadonlySet<ExternalImportSource>;
-  phase: "idle" | "importing" | "done";
-  problem: string | null;
-  toggle: (source: ExternalImportSource) => void;
-  start: () => void;
+export type ImportApp = ExternalImportSource | "llamacpp";
+
+export const IMPORT_APP_LABELS: Record<ImportApp, string> = {
+  ...EXTERNAL_IMPORT_LABELS,
+  llamacpp: "llama.cpp",
 };
 
-/** Held by the dialog, so an import outlives the first page. */
+export type ChatImport = {
+  apps: ImportableApp<ImportApp>[];
+  left: ReadonlySet<ImportApp>;
+  phase: "idle" | "importing" | "done";
+  problem: string | null;
+  toggle: (source: ImportApp) => void;
+  start: () => void;
+  guideOpen: boolean;
+  setGuideOpen: (open: boolean) => void;
+  chooseFile: () => void;
+};
+
 export function useChatImport(onStart: () => void): ChatImport {
   const t = useT();
   const isOwner = useIsAccountOwner();
@@ -37,6 +46,7 @@ export function useChatImport(onStart: () => void): ChatImport {
   const [left, setLeft] = useState<ChatImport["left"]>(new Set());
   const [phase, setPhase] = useState<ChatImport["phase"]>("idle");
   const [problem, setProblem] = useState<string | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
   const mounted = useRef(true);
 
   useEffect(() => {
@@ -57,16 +67,20 @@ export function useChatImport(onStart: () => void): ChatImport {
           await loadExternalImportStatus(source).catch(() => null),
         ]),
       ),
+      loadExternalImportStatus("llamacpp").catch(() => null),
     ]).then(
-      ([overview, statuses]) => {
+      ([overview, statuses, llamaCpp]) => {
         if (cancelled) return;
-        setApps(
-          importableApps(
+        setApps([
+          ...importableApps(
             EXTERNAL_IMPORT_SOURCES,
             Object.fromEntries(statuses),
             overview.sources,
           ),
-        );
+          ...(llamaCpp?.available
+            ? [{ source: "llamacpp" as const, chats: 0 }]
+            : []),
+        ]);
       },
       () => undefined,
     );
@@ -76,7 +90,7 @@ export function useChatImport(onStart: () => void): ChatImport {
   }, [isOwner]);
 
   const toggle = useCallback(
-    (source: ExternalImportSource) =>
+    (source: ImportApp) =>
       setLeft((current) => {
         const next = new Set(current);
         if (!next.delete(source)) next.add(source);
@@ -87,11 +101,19 @@ export function useChatImport(onStart: () => void): ChatImport {
 
   const start = async () => {
     onStart();
+    const chosen = apps.filter((app) => !left.has(app.source));
+    const onDisk = chosen.flatMap(({ source }) =>
+      source === "llamacpp" ? [] : [source],
+    );
+    if (onDisk.length === 0) {
+      setGuideOpen(true);
+      return;
+    }
     setPhase("importing");
     setProblem(null);
     const failed: string[] = [];
     const partial: string[] = [];
-    for (const { source } of apps.filter((app) => !left.has(app.source))) {
+    for (const source of onDisk) {
       try {
         const outcome = importOutcome(await importExternalChats(source));
         if (outcome === "failed") failed.push(EXTERNAL_IMPORT_LABELS[source]);
@@ -112,6 +134,7 @@ export function useChatImport(onStart: () => void): ChatImport {
     if (mounted.current) {
       setProblem(message || null);
       setPhase("done");
+      setGuideOpen(onDisk.length < chosen.length);
     } else if (message) toast.error(message);
     else
       toast.success(t("onboarding.import.doneTitle"), {
@@ -119,5 +142,15 @@ export function useChatImport(onStart: () => void): ChatImport {
       });
   };
 
-  return { apps, left, phase, problem, toggle, start: () => void start() };
+  return {
+    apps,
+    left,
+    phase,
+    problem,
+    toggle,
+    start: () => void start(),
+    guideOpen,
+    setGuideOpen,
+    chooseFile: () => void pickAndImportChats({}),
+  };
 }

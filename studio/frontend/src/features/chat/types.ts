@@ -102,10 +102,8 @@ export interface ParsedConversation {
   branchHeadId?: string;
   archived?: boolean;
   createdAt?: number;
-  /** Stable across exports of the same chat. */
   importId?: string;
   sourceIds?: Map<string, string>;
-  /** Used unless the user picked a destination. */
   project?: { id: string; name: string };
   thread?: Partial<Omit<ThreadRecord, "id" | "title" | "archived">>;
 }

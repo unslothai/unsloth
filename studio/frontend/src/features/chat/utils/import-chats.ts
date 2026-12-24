@@ -15,7 +15,7 @@ import {
 export const CHAT_IMPORT_ACCEPT = ".json,.jsonl,.ndjson,.csv,.md,.markdown,.zip";
 
 export interface ChatImportTarget {
-  projectId: string | null;
+  projectId?: string | null;
   sectionId?: string;
   name?: string;
 }

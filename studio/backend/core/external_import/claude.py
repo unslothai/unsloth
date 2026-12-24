@@ -70,7 +70,6 @@ def _session_cwd(path: Path) -> str:
 
 
 def _is_session(path: Path) -> bool:
-    # agent-<id>.jsonl is a subagent's run, which its parent session already shows.
     return path.suffix == ".jsonl" and not path.name.startswith("agent-") and path.is_file()
 
 

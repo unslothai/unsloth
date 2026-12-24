@@ -8,8 +8,8 @@ import { importOutcome, importableApps } from "../src/features/onboarding/lib/im
 test("the first page offers only apps that hold chats and were never imported", () => {
   assert.deepEqual(
     importableApps(
-      ["claude", "ollama", "strata", "jan"],
-      { claude: { chats: 12 }, ollama: { chats: 0 }, strata: { chats: 1 }, jan: null },
+      ["claude", "ollama", "strata", "t3code"],
+      { claude: { chats: 12 }, ollama: { chats: 0 }, strata: { chats: 1 }, t3code: null },
       { strata: { lastImportedAt: 5 } },
     ),
     [{ source: "claude", chats: 12 }],

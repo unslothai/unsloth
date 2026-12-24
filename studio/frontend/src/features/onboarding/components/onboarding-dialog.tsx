@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { triggerShortcut } from "@/features/settings/hooks/use-shortcut";
+import { LlamaCppImportDialog } from "@/features/settings/components/llamacpp-import-dialog";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { TOUR_OPEN_EVENT, isTourListening } from "@/features/tour";
 import { useT } from "@/i18n";
@@ -252,6 +253,11 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
         }}
         className="flex max-h-[calc(100dvh-var(--studio-window-chrome-top,0px)-2rem)] min-h-[min(calc(41.5rem*var(--ui-space-scale,1)),calc(100dvh-var(--studio-window-chrome-top,0px)-2rem))] flex-col gap-0 overflow-hidden not-dark:bg-white p-0 sm:max-w-[calc(45rem*var(--ui-space-scale,1))] sm:rounded-[2rem]"
       >
+        <LlamaCppImportDialog
+          open={chatImport.guideOpen}
+          onOpenChange={chatImport.setGuideOpen}
+          onChooseFile={chatImport.chooseFile}
+        />
         <DialogTitle className="sr-only">
           {t("onboarding.dialogTitle")}
         </DialogTitle>
