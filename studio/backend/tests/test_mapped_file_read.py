@@ -118,6 +118,22 @@ def test_a_file_that_was_replaced_is_not_read(mapped, ring):
     assert reader.read_bytes == 0 and _same(out, want)
 
 
+def test_a_file_rewritten_in_place_reads_as_its_mapping_does(mapped, ring):
+    path, tensors, _ = mapped
+    old = [t.clone() for t in tensors]
+    with open(path, "r+b") as handle:  # same size, and no chunk's edges move
+        for at in range(MIB // 2, SIZE, MIB):
+            handle.seek(at)
+            handle.write(os.urandom(1000))
+    want = [t.clone() for t in tensors]
+    assert not _same(old, want)
+    reader = mf.mapped_file_reader(tensors)
+    out = ring(tensors, "cpu", reader)
+    assert reader.read_bytes == SIZE - 256
+    reader.close()
+    assert _same(out, want)
+
+
 def test_a_failing_read_falls_back_and_close_lets_go_of_the_file(mapped, ring, monkeypatch):
     path, tensors, _ = mapped
     want = [t.clone() for t in tensors]
@@ -267,3 +283,31 @@ def test_the_groups_take_the_uploaded_copies_and_copy_the_rest_themselves(monkey
         assert torch.equal(p.data, host[name]), name
         assert (p.data.data_ptr() in copies) is name.endswith("weight"), name
     assert len(sent) == 4 and len(alone) == 4
+
+
+def test_a_copy_that_does_not_fit_beside_later_groups_goes_again_without_them():
+    from core.inference import diffusion_memory as dm
+
+    uploaded = {1: "later"}
+    tries: list = []
+
+    def copy():
+        tries.append(len(uploaded))
+        if uploaded:
+            raise RuntimeError("out of memory")
+        return "moved"
+
+    assert dm._copy_with_room(copy, uploaded) == "moved" and tries == [1, 0]
+    with pytest.raises(ZeroDivisionError):
+        dm._copy_with_room(lambda: 1 / 0, {})
+
+
+def test_only_weights_still_on_the_host_go_up():
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_memory as dm
+
+    here, there = torch.zeros(2), torch.zeros(3)
+    group = SimpleNamespace(modules = [], parameters = [here, there], buffers = [])
+    (host,) = dm._uncast_hosts([group], {}, lambda t: t is there)
+    assert host is here

@@ -6675,7 +6675,7 @@ def _undo_partial_resident_move(
 
 
 def _groups_that_fit(ordered: list, tied: dict, left: int, only: Optional[set]) -> list:
-    """``(tied groups, their tensors, bytes)`` of every group of ``ordered`` that ``left`` bytes still hold."""
+    """``(tied groups, bytes)`` of every group of ``ordered`` that ``left`` bytes still hold."""
     chosen: list = []
     done: set = set()
     for group in ordered:
@@ -6685,8 +6685,8 @@ def _groups_that_fit(ordered: list, tied: dict, left: int, only: Optional[set]) 
             continue
         closure = tied.get(id(group)) or [group]
         done.update(id(g) for g in closure)
-        tensors = list({id(t): t for member in closure for t in _resident_tensors(member)}.values())
-        need = sum(sum(_storage_nbytes(t)) for t in tensors)
+        tensors = {id(t): t for member in closure for t in _resident_tensors(member)}
+        need = sum(sum(_storage_nbytes(t)) for t in tensors.values())
         if all(getattr(g, "_unsloth_resident", False) for g in closure):
             left -= need
             continue
@@ -6697,21 +6697,32 @@ def _groups_that_fit(ordered: list, tied: dict, left: int, only: Optional[set]) 
         ):
             # too large (a later, smaller group may still fit), or another release's group
             continue
-        chosen.append((closure, tensors, need))
+        chosen.append((closure, need))
         left -= need
     return chosen
 
 
-def _uncast_hosts(closure: list, cast_to: dict) -> list:
-    """The host tensors of ``closure`` that go to the card in the dtype they have."""
+def _uncast_hosts(closure: list, cast_to: dict, placed: Callable[[Any], bool]) -> list:
+    """The host tensors of ``closure`` that still go to the card, in the dtype they have."""
     out: list = []
     for member in closure:
         cpu = getattr(member, "cpu_param_dict", None) or {}
         for t in _resident_tensors(member):
             src = cpu.get(t, t)
-            if cast_to.get(id(t)) in (None, src.dtype):
+            if cast_to.get(id(t)) in (None, src.dtype) and not placed(t):
                 out.append(src)
     return out
+
+
+def _copy_with_room(copy: Callable[[], Any], uploaded: dict) -> Any:
+    """``copy()``; if it fails while copies for later groups wait on the card, once more without them."""
+    try:
+        return copy()
+    except Exception:  # noqa: BLE001
+        if not uploaded:
+            raise
+        uploaded.clear()
+    return copy()
 
 
 def _keep_groups_resident(
@@ -6808,11 +6819,17 @@ def _keep_groups_resident(
         if onload.type == "cuda" and not stable:
             from .diffusion_fast_load import upload_mapped
             uploaded = upload_mapped(
-                [host for closure, _, _ in chosen for host in _uncast_hosts(closure, cast_to)],
+                [
+                    host
+                    for closure, _ in chosen
+                    for host in _uncast_hosts(
+                        closure, cast_to, lambda t: _placed_on(t, onload.type, is_torchao)
+                    )
+                ],
                 onload,
                 logger,
             )
-        for closure, tensors, need in chosen:
+        for closure, need in chosen:
             undo: list = []
             arena: list = []
             try:
@@ -6857,12 +6874,19 @@ def _keep_groups_resident(
                         src = cpu.get(t, t)
                         want = cast_to.get(id(t))
                         if want is not None and src.dtype != want:
-                            moved = _resident_cast_copy(src, onload, want, staging, cast_to, module)
+                            moved = _copy_with_room(
+                                lambda src = src, want = want: _resident_cast_copy(
+                                    src, onload, want, staging, cast_to, module
+                                ),
+                                uploaded,
+                            )
                             cast_bytes += moved.numel() * moved.element_size()
                         else:
                             moved = uploaded.pop(id(src), None)
                             if moved is None:
-                                moved = _resident_device_copy(src, onload)
+                                moved = _copy_with_room(
+                                    lambda src = src: _resident_device_copy(src, onload), uploaded
+                                )
                         if is_torchao(t):
                             go_compat.swap(
                                 t, moved, go
