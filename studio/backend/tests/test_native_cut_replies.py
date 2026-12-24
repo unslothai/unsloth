@@ -532,6 +532,23 @@ def test_a_text_that_begins_again_ends_where_it_did(monkeypatch, style, name):
     assert shown[-1] == "Finished."
 
 
+@pytest.mark.parametrize("style", _MARKED)
+@pytest.mark.parametrize("name", ["terminal", "edit_file"])
+def test_parts_with_the_same_headings_are_no_text_that_begins_again(monkeypatch, style, name):
+    text = "\n\n".join(
+        f"## Dish {n}\n\n"
+        + "\n\n".join(
+            f"{heading}:\n" + "\n".join(f"  - {heading} {n}.{k} of the dish" for k in range(9))
+            for heading in ("Ingredients", "Preparation", "Nutrition")
+        )
+        for n in range(1, 15)
+    )
+    asked = {"content": text} if name == "terminal" else {"path": "a.md", "edits": _edits(text)}
+    writer = _Writer([_WRITES[style](name, asked), "Finished."], 2048)
+    ran, shown = writer.run(monkeypatch, tools = [_TERMINAL, tools.EDIT_FILE_TOOL])
+    assert ran == [asked] and len(writer.prompts) > 3 and shown[-1] == "Finished."
+
+
 @pytest.mark.parametrize(
     "style, opening, rest",
     [
