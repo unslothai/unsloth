@@ -737,7 +737,11 @@ def _allows_null(schema: Any) -> bool:
     )
 
 
-def _resolved(schema: Any, root: dict, depth: int = 0) -> Any:
+def _resolved(
+    schema: Any,
+    root: dict,
+    depth: int = 0,
+) -> Any:
     """The schema with its local $ref, and those of its anyOf/oneOf members, followed."""
     if not isinstance(schema, dict) or depth > 16:
         return schema
