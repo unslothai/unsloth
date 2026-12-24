@@ -718,7 +718,9 @@ export function EditsPanel() {
   const place = JSON.stringify([projectId, workingFolder]);
   const unticked = useUnticked((all) => all[place]);
   const listed =
-    folder?.scope === "uncommitted" && folder.refresh === gitRefresh
+    folder?.scope === "uncommitted" &&
+    folder.refresh === refresh &&
+    gitRefresh === refresh
       ? folder.data
       : null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: once for each list read

@@ -16,6 +16,7 @@ function openStudio(folders: Record<string, Folder>) {
   let shown = Object.keys(folders)[0];
   let before: string[] = [];
   let undo = () => {};
+  let gitReply = Promise.resolve();
   let turns = 0;
   let slots: { value: unknown; deps?: unknown[]; cleanup?: () => void }[] | null = null;
   let at = 0;
@@ -101,10 +102,11 @@ function openStudio(folders: Record<string, Folder>) {
         }),
       },
       "../api/project-git-api": {
-        getGitState: async (id: string) => ({
-          state: { ...read(id), large: [], secret: read(id).secret ?? [], leftOut: 0, hidden: 0 },
-          refused: null,
-        }),
+        getGitState: async (id: string) => {
+          const state = { ...read(id), large: [], secret: read(id).secret ?? [], leftOut: 0, hidden: 0 };
+          await gitReply;
+          return { state, refused: null };
+        },
         gitDiscard: async (id: string, { paths }: { paths: string[] | null }) => {
           const { changed } = read(id);
           before = changed;
@@ -221,6 +223,15 @@ function openStudio(folders: Record<string, Folder>) {
       undo();
       await settle();
     },
+    async undoDiscardBeforeGitReplies(commit: Partial<Folder>) {
+      let reply = () => {};
+      gitReply = new Promise((resolve) => (reply = resolve));
+      await studio.change("repo", commit);
+      undo();
+      reply();
+      await new Promise((resolve) => setImmediate(resolve));
+      await settle();
+    },
     ticked: (path: string) => box(path).props.checked,
     commit: () => find(({ type }) => type === "GitDock").props.choice as Choice,
   };
@@ -312,6 +323,13 @@ test("a left out file that is discarded comes back left out, also after a commit
     await studio.undoDiscard();
     assert.equal(studio.ticked("notes.md"), false, `commit: ${commit}`);
   }
+});
+
+test("a discard undone while the read after a commit is on its way still comes back left out", async () => {
+  const studio = await withoutNotes();
+  await studio.discard("notes.md");
+  await studio.undoDiscardBeforeGitReplies({ head: "b" });
+  assert.equal(studio.ticked("notes.md"), false);
 });
 
 test("a private file ticked on purpose goes back to left out with the panel or the branch", async () => {
