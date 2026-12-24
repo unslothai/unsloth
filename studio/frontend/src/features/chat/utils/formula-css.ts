@@ -11,6 +11,7 @@ export async function formulaCss(body: string): Promise<string> {
 }
 
 async function fontDataUrl(url: string): Promise<string> {
+  // The page's CSP refuses fetch() on the data: URLs Vite makes of small fonts.
   if (url.startsWith("data:")) return url;
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Could not load ${url}`);
