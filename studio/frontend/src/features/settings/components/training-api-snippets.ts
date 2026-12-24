@@ -561,9 +561,9 @@ const imageTrainBody = {
   train_steps: TRAIN.imageSteps,
 };
 
-// Uploads to an existing dataset add to it, so every run names a new one and splices the name into the body.
-const imageDataDir = (body: string, expression: string): string =>
-  body.replace(JSON.stringify(TRAIN.imageData), () => expression);
+// An upload adds to an existing dataset and a run overwrites its output_dir, so each script names both anew.
+const imageBody = (quote: (text: string) => string, name: string): string =>
+  quote(JSON.stringify(imageTrainBody, null, 2)).replaceAll(TRAIN.imageData, () => name);
 
 // The scripts stop at the first refused request or failed run, and follow only the jobs they started. Bash runs in
 // a subshell and PowerShell in a script block, so stopping leaves a pasted-into terminal open.
@@ -597,7 +597,7 @@ curl -sSf "$BASE/api/train/diffusion/dataset" \\
 JOB=$(curl -sSf "$BASE/api/train/diffusion/start" \\
   -H "Authorization: Bearer $KEY" \\
   -H "Content-Type: application/json" \\
-  -d '${imageDataDir(shSingle(JSON.stringify(imageTrainBody, null, 2)), `"'"$DATASET"'"`)}') || exit 1
+  -d '${imageBody(shSingle, `'"$DATASET"'`)}') || exit 1
 JOB_ID=$(jq -r .job_id <<<"$JOB")
 while :; do
   STATUS=$(curl -sSf "$BASE/api/train/diffusion/status" -H "Authorization: Bearer $KEY") || exit 1
@@ -644,7 +644,7 @@ function curlTrainingWindows(base: string, key: string): string {
     -H "Authorization: Bearer $key" \`
     -F "name=$dataset" -F "files=@cat1.png" -F "files=@cat2.png" | ConvertFrom-Json
   if (-not $upload) { throw "The images were not uploaded" }
-  $body = '${imageDataDir(psSingle(JSON.stringify(imageTrainBody, null, 2)), `"' + $dataset + '"`)}'
+  $body = '${imageBody(psSingle, "' + $dataset + '")}'
   Set-Content -Path image-train.json -Value $body -Encoding ascii
   $job = curl.exe -sSf "$base/api/train/diffusion/start" \`
     -H "Authorization: Bearer $key" \`
@@ -708,7 +708,7 @@ dataset = f"${TRAIN.imageData}-{int(time.time())}"
 files = [("files", open(p, "rb")) for p in ["cat1.png", "cat2.png"]]
 requests.post(f"{BASE}/api/train/diffusion/dataset", headers=HEADERS,
               data={"name": dataset}, files=files).raise_for_status()
-r = requests.post(f"{BASE}/api/train/diffusion/start", headers=HEADERS, json=${imageDataDir(pyDict(imageTrainBody), "dataset")})
+r = requests.post(f"{BASE}/api/train/diffusion/start", headers=HEADERS, json=${pyDict(imageTrainBody).replaceAll(`"${TRAIN.imageData}`, 'f"{dataset}')})
 r.raise_for_status()
 job_id = r.json()["job_id"]
 

@@ -596,7 +596,8 @@ for (const { lang, os, command, file, ready } of NATIVE_RUNNERS) {
         assert.deepEqual(seen, expected);
         assert.equal(code === 0, ok);
         if (!bodies[IMAGE_START]) return;
-        const dataset = JSON.parse(bodies[IMAGE_START])["data_dir"];
+        const { data_dir: dataset, output_dir: output } = JSON.parse(bodies[IMAGE_START]);
+        assert.equal(output, `${dataset}-lora`);
         assert.match(dataset, /^my-images-\d+$/);
         assert.match(bodies[UPLOAD], new RegExp(`name="name"\\r\\n\\r\\n${dataset}\\r\\n`));
       } finally {
