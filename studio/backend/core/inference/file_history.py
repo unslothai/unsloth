@@ -671,6 +671,8 @@ class FileHistory:
         root = os.path.join(workdir, rel)
         if version[0] != "blob" or os.path.islink(root) or not os.path.isdir(root):
             return False
+        if not os.access(os.path.dirname(root), os.W_OK | os.X_OK):
+            return True
         try:
             self._get_blob(version[1])
             # os.walk goes into a Windows junction, which islink does not report.

@@ -1381,6 +1381,21 @@ def test_a_folder_with_a_closed_subfolder_keeps_all_its_files(chat, mode):
     assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
 
 
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs folder permissions that bind"
+)
+def test_a_folder_whose_place_cannot_be_written_keeps_its_files(chat):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt")
+    workdir.chmod(0o555)
+    try:
+        report = _rewind(history, ["u1"])
+    finally:
+        workdir.chmod(0o755)
+    assert "config" in report.conflicts
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
 @pytest.mark.parametrize("linked", [False, True])
 def test_a_file_spelled_in_another_case_keeps_the_folder(chat, linked):
     workdir, history = chat
