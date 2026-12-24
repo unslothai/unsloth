@@ -8048,6 +8048,7 @@ export const it = {
       droppedImagesFailed: "Impossibile allegare le immagini rilasciate",
       droppedDocumentFailed: "Impossibile allegare il documento rilasciato",
       audioReadFailed: "Impossibile leggere questo file audio.",
+      loadChatFailed: "Impossibile caricare questa chat",
       prepareAttachmentsFailed: "Impossibile preparare gli allegati",
       removeOrRetryFile: "Rimuovilo o riprova, poi invia il messaggio.",
       sendWithoutFile: "Invia senza il file",

@@ -8051,6 +8051,7 @@ export const es = {
       droppedImagesFailed: "No se pudieron adjuntar las imágenes soltadas",
       droppedDocumentFailed: "No se pudo adjuntar el documento soltado",
       audioReadFailed: "No se pudo leer ese archivo de audio.",
+      loadChatFailed: "No se ha podido cargar este chat",
       prepareAttachmentsFailed: "No se pudieron preparar los adjuntos",
       removeOrRetryFile: "Quítalo o vuelve a intentarlo y luego envía el mensaje.",
       sendWithoutFile: "Enviar sin él",
