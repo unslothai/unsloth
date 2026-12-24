@@ -100,19 +100,23 @@ def _write(path: Path, data: dict) -> None:
         raise
 
 
-def _library(path: Path) -> dict:
-    # A profile list that is there but unreadable is never written over.
-    try:
-        text = _retry(path.read_text, "utf-8")
-    except FileNotFoundError:
-        return {}
+def _load(path: Path) -> dict:
+    # A file that is there but unreadable is never written over.
+    text = _retry(path.read_text, "utf-8")
     try:
         data = json.loads(text)
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        raise OSError(f"Claude Desktop's profile list at {path} couldn't be read.")
+        raise OSError(f"Claude Desktop's settings at {path} couldn't be read.")
     return data
+
+
+def _library(path: Path) -> dict:
+    try:
+        return _load(path)
+    except FileNotFoundError:
+        return {}
 
 
 def _others(meta: dict) -> list:
@@ -208,7 +212,7 @@ def set_model(expected: dict, label: str, window: int) -> None:
         raise OSError("Claude Desktop session changed. Try again.")
     profile, _, state_path = _paths()
     models = [{"name": MODEL_NAME, "labelOverride": label}]
-    _write(profile, {**_read(profile), "inferenceModels": models})
+    _write(profile, {**_load(profile), "inferenceModels": models})
     _write(state_path, {**expected, "model": label, "window": window})
 
 
@@ -424,7 +428,9 @@ def open_app(window: int) -> None:
 
 
 def _session_digest(record: dict) -> str:
-    return hashlib.sha256(json.dumps(record, sort_keys = True).encode()).hexdigest()
+    # Open can change the model within a session, and a waiting restore must still know it.
+    session = {k: v for k, v in record.items() if k not in ("model", "window")}
+    return hashlib.sha256(json.dumps(session, sort_keys = True).encode()).hexdigest()
 
 
 def restore_when_closed(record: dict, keep_key: bool = False) -> bool:
