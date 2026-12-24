@@ -322,6 +322,8 @@ import {
 } from "../hooks/use-chat-model-runtime";
 import {
   clampReasoningEffortToLevels,
+  reasoningIsOn,
+  researchReasoningRequested,
   externalMaxOutputTokensNeedsConnectionCap,
   externalStopWindow,
   externalRequestMaxTokens,
@@ -2598,7 +2600,7 @@ export function buildLocalTokenCountReasoning(
           ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
           : { enable_thinking: false }
         : reasoningStyle === "reasoning_effort"
-          ? reasoningEnabled
+          ? reasoningIsOn(state)
             ? { reasoning_effort: localReasoningEffort }
             : {}
           : { enable_thinking: reasoningEnabled }
@@ -5035,9 +5037,6 @@ async function deepResearchRunSettings(
       "Deep research requires a selected local model or a provider that supports Unsloth tools.",
     );
   }
-  const reasoningRequested =
-    runtime.reasoningAlwaysOn ||
-    (runtime.reasoningEnabled && runtime.reasoningEffort !== "none");
   const inferenceRequest = buildResearchInferenceRequest({
     checkpoint: pinnedCheckpoint(
       servedCheckpoint(
@@ -5073,7 +5072,7 @@ async function deepResearchRunSettings(
     temperature: params.temperature,
     topP: params.topP,
     maxTokens: params.maxTokens,
-    reasoningRequested,
+    reasoningRequested: researchReasoningRequested(runtime),
     reasoningStyle: runtime.reasoningStyle,
     reasoningEffort: runtime.reasoningEffort,
     reasoningEffortLevels: runtime.reasoningEffortLevels,
@@ -5982,6 +5981,7 @@ export function createOpenAIStreamAdapter(
       ) || providerModelReplaysReasoning(
         externalProvider?.providerType,
         externalSelection?.modelId,
+        externalProvider?.baseUrl,
       );
       const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
       const omittedImages = dropEarlierImages && omitEarlierImages(survivingMessages);
@@ -6388,6 +6388,10 @@ export function createOpenAIStreamAdapter(
       const isManagedEngineForCompaction =
         !isExternalModelId(params.checkpoint) && runtime.loadedEngine !== "auto";
       const isNpuForCompaction = isNpuModelId(params.checkpoint);
+      const isTransformersForCompaction =
+        !isExternalModelId(params.checkpoint) &&
+        runtime.loadedIsGguf === false &&
+        runtime.loadedIsMlx === false;
       const isCloudForCompaction = isExternalModelId(params.checkpoint);
       // Taken once, so a retried request still carries it and the next turn does not.
       const compactNow =
@@ -7205,7 +7209,7 @@ export function createOpenAIStreamAdapter(
             ? { enable_thinking: true, reasoning_effort: localReasoningEffort }
             : { enable_thinking: false }
           : reasoningStyle === "reasoning_effort"
-            ? reasoningEnabled
+            ? reasoningIsOn(runtime)
               ? { reasoning_effort: localReasoningEffort }
               : {}
             : { thinking: { type: reasoningEnabled ? "enabled" : "disabled" } }
@@ -7851,6 +7855,7 @@ export function createOpenAIStreamAdapter(
               isMlx: isMlxForCompaction,
               isManagedEngine: isManagedEngineForCompaction,
               isNpu: isNpuForCompaction,
+              isTransformers: isTransformersForCompaction,
               autoCompactEnabled: runtime.autoCompactEnabled,
               rolling: characterRun != null,
               compactNow,

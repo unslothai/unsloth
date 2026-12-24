@@ -5,12 +5,14 @@
 
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_MARK_KEY } from "@/features/auth";
+import type { SystemPromptEditorValue } from "@/features/chat";
 
 export type MemoryDraft = { kind: "new" | "edit"; key: string; value: string };
 
 interface PersonalizationDrafts {
   instructions: string | null;
   systemPrompt: string | null;
+  systemPromptEditor: Partial<SystemPromptEditorValue> | null;
   // By project id ("" is Personal); the last draft is the one on screen.
   memories: Record<string, MemoryDraft[]>;
 }
@@ -18,6 +20,7 @@ interface PersonalizationDrafts {
 const NO_DRAFTS: PersonalizationDrafts = {
   instructions: null,
   systemPrompt: null,
+  systemPromptEditor: null,
   memories: {},
 };
 
