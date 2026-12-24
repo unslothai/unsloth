@@ -162,14 +162,18 @@ def _towers(adapter):
     return {k: v for k, v in adapter.items() if any(w in k for w in words)}
 
 
-@pytest.mark.parametrize("family", ["gemma4_e2b", "qwen3_5"])
+@pytest.mark.parametrize("family", ["gemma3", "gemma4_e2b", "qwen3_5"])
 def test_checkpoints_resume_with_and_without_a_pipeline(family, tmp_path):
     pytest.importorskip("trl")
     pytest.importorskip(f"transformers.models.{'gemma4' if family == 'gemma4_e2b' else family}")
+    if family == "gemma3":
+        import transformers
+        if int(transformers.__version__.split(".")[0]) < 5:
+            pytest.skip("pipeline parallel refuses this transformers' Gemma 3 loss")
     tmp = str(tmp_path)
     _checkpoint(family, os.path.join(tmp, "model"))
     one, want = _train(tmp, "one", 1, tower = 0.25)
-    if family == "gemma4_e2b":
+    if family != "qwen3_5":  # its tower has other layer names
         assert _towers(want), "no tower LoRA: the test proves nothing"
     at_two = os.path.join(tmp, "{}_run", "checkpoint-2")
     # Written by one process, by a pipeline that resumed that file, and by a pipeline from the start.
