@@ -247,3 +247,105 @@ def test_dequantize_without_scheme_decodes_even_with_compressed_tensors(monkeypa
     scheme_base.dequantize_()
     assert calls == [scheme_base] and not scheme_base.weight.data.any()
     assert "quantization_scheme" not in scheme_base.__dict__
+
+
+def _fp8_row_linear(
+    out = 256,
+    inp = 256,
+    seed = 0,
+):
+    """As the loader leaves the FP8 layers of a checkpoint that mixes them with NVFP4 ones."""
+    from unsloth.models import loader_utils as L
+
+    base = torch.nn.Linear(inp, out, bias = False, dtype = torch.bfloat16)
+    g = torch.Generator().manual_seed(seed)
+    w = torch.randn((out, inp), generator = g) * 0.02
+    scale = w.abs().amax(1, keepdim = True) / 448.0
+    base.weight = torch.nn.Parameter((w / scale).to(torch.float8_e4m3fn), requires_grad = False)
+    base.weight_scale = torch.nn.Parameter(scale, requires_grad = False)
+    base.forward = L._unsloth_compressed_tensors_fp8_forward.__get__(base)
+    base._apply = L._unsloth_compressed_tensors_fp8_apply.__get__(base)
+    base._unsloth_compressed_tensors_fp8 = True
+    base._unsloth_ct_compute_dtype = torch.bfloat16
+    return base
+
+
+def _attached(base):
+    state = int8_lora.Int8FP8RowBaseState(base)
+    base.__dict__["_unsloth_fp8_lora"] = state
+    base.forward = types.MethodType(int8_lora._int8_nf4_base_forward, base)
+    base._apply = types.MethodType(int8_lora._fp8_row_base_apply, base)
+    return state
+
+
+def _fp8_dense(base):
+    """The weight the layer trains with today."""
+    from unsloth.kernels.fp8 import weight_dequant
+    return weight_dequant(base.weight, base.weight_scale, torch.bfloat16)
+
+
+def test_fp8_layers_beside_nvfp4_ones_do_not_turn_int8_off(geforce, monkeypatch):
+    model = _nvfp4_model()
+    model.append(_Lora(_fp8_row_linear()))
+    assert f8t._nf4_base_convertible(model)
+    assert f8t.int8_lora_auto_reason(model) is None
+    monkeypatch.setattr(int8_lora, "nf4_eligible_base", lambda module: None)
+    assert len(f8t._nf4_int8_candidates(model)) == 3
+    # An FP8 layer with block scales has no int8 route here: the whole model stays as it was.
+    model[-1].base_layer.block_size = [128, 128]
+    assert not f8t._nf4_base_convertible(model)
+
+
+@pytest.mark.parametrize("N, K, rows", [(300, 256, 128), (100, 128, 4096)])
+def test_fp8_row_tiles_give_the_dense_codes(N, K, rows):
+    base = _fp8_row_linear(out = N, inp = K)
+    before = int8_lora.INT8_LORA_STATS["fp8_row_decode"]
+    qs = int8_lora._packed_quant_state(base)
+    wq, ws = int8_lora.quantize_nf4_weight(base.weight, qs, base.weight.device, rows_per_chunk = rows)
+    assert int8_lora.INT8_LORA_STATS["fp8_row_decode"] - before == -(-N // rows)
+    rq, rs = int8_lora.quantize_weight(_fp8_dense(base))
+    assert torch.equal(wq, rq) and torch.equal(ws, rs)
+
+
+def test_fp8_row_codes_take_no_more_memory_than_the_weight():
+    grow, peak = f8t._nf4_int8_growth([_fp8_row_linear(out = 512, inp = 256)])
+    assert grow == 4 * 512 + (int8_lora._CACHE_T * 512 * 256) and peak >= 512 * 256
+
+
+def test_detach_gives_the_fp8_layer_its_own_methods_back():
+    from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+
+    base = _fp8_row_linear()
+    own, x = (base.forward, base._apply), torch.randn(3, 256, dtype = torch.bfloat16)
+    calls = []
+    _attached(base).module_methods["forward"] = lambda x: calls.append(x)
+    base(x)  # no int8 codes off the GPU: the layer's own forward runs
+    assert calls and calls[0] is x
+    base.__dict__["_unsloth_fp8_lora"].module_methods["forward"] = own[0]
+    detach_fp8_lora_base(base)
+    assert (base.forward, base._apply) == own and "_unsloth_fp8_lora" not in base.__dict__
+    assert base.weight.dtype == torch.float8_e4m3fn
+
+
+def test_fp8_row_apply_keeps_the_checkpoint_dtypes():
+    base = _fp8_row_linear()
+    scale, state = base.weight_scale.clone(), _attached(base)
+    base.half()
+    assert base.weight.dtype == torch.float8_e4m3fn and torch.equal(base.weight_scale, scale)
+    assert state.dtype == base._unsloth_ct_compute_dtype == torch.float16
+    state.offloaded, packed = True, base.weight
+    state.restore = lambda module: pytest.fail("a move to where the codes are restored the master")
+    base.to(torch.device("cpu"))
+    assert base.weight is packed
+
+
+def test_merge_dequantize_detaches_an_fp8_row_base():
+    from unsloth.models.loader_utils import _dequantize_routed_linear_
+
+    base = _fp8_row_linear()
+    dense = _fp8_dense(base)
+    _attached(base)
+    _dequantize_routed_linear_(base)
+    for key in ("_unsloth_fp8_lora", "forward", "_apply"):
+        assert key not in base.__dict__
+    assert torch.equal(base.weight.data, dense)

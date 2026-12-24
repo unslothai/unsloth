@@ -845,8 +845,13 @@ def _nvfp4_linear(module) -> bool:
 
 
 def _nf4_linear(module) -> bool:
+    """A packed base the int8 weights are made from: bitsandbytes NF4, NVFP4, or the FP8 layers beside NVFP4 ones."""
     if type(module).__name__ == "_UnslothNVFP4Linear":
         return _nvfp4_linear(module)
+    from ..kernels.int8_lora import _fp8_row_base
+
+    if _fp8_row_base(module):
+        return isinstance(module, torch.nn.Linear)
     weight = getattr(module, "weight", None)
     return (
         isinstance(module, torch.nn.Linear)
@@ -1326,10 +1331,10 @@ def _nf4_int8_growth(bases):
     rows = int8_lora.QUANTIZE_ROWS
     grow = peak = 0
     for base in bases:
-        weight = base.weight
-        N, K = (int(x) for x in weight.quant_state.shape)
+        weight, quant_state = base.weight, int8_lora._packed_quant_state(base)
+        N, K = (int(x) for x in quant_state.shape)
         grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
-        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, weight.quant_state, rows) else N
+        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, quant_state, rows) else N
         peak = max(peak, codes * N * K + 2 * decoded * K + 16 * min(N, rows) * K)
     return grow, peak
 

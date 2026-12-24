@@ -1507,6 +1507,7 @@ def detach_fp8_lora_base(
         hook.remove()
     module.__dict__.pop("forward", None)
     module.__dict__.pop("_apply", None)
+    module.__dict__.update(getattr(state, "module_methods", {}))
 
 
 def fp8_lora_memory(model) -> dict:
