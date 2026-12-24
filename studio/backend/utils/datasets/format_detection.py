@@ -625,6 +625,23 @@ def detect_custom_format_heuristic(dataset):
     return None
 
 
+# A real transcript beats TTS line names (SparkTTS "prompt", LJSpeech "normalized_text").
+AUDIO_TEXT_COLUMNS = (
+    ("text", "sentence", "transcript", "transcription", "label"),
+    ("prompt", "normalized_text"),
+)
+SPEAKER_COLUMNS = ("source", "speaker", "speaker_id")
+
+
+def first_column_named(columns, *name_groups):
+    """The first column, ignoring case, whose name is in the earliest group that has a match."""
+    for names in name_groups:
+        for column in columns:
+            if column.lower() in names:
+                return column
+    return None
+
+
 def detect_multimodal_dataset(dataset):
     try:
         sample = next(iter(dataset))
@@ -720,29 +737,12 @@ def detect_multimodal_dataset(dataset):
         multimodal_columns += video_columns
         modality_types.add("video")
 
-    detected_text_col = None
-    if audio_columns:
-        # A real transcript beats TTS line names (SparkTTS "prompt", LJSpeech "normalized_text").
-        transcript_names = ("text", "sentence", "transcript", "transcription", "label")
-        fallback_names = ("prompt", "normalized_text")
-        for candidates in (transcript_names, fallback_names):
-            for col_name in column_names:
-                if col_name.lower() in candidates:
-                    detected_text_col = col_name
-                    break
-            if detected_text_col:
-                break
-
     is_audio = len(audio_columns) > 0
-
-    # speaker_id column for TTS datasets (CSM, Orpheus, Spark)
-    detected_speaker_col = None
-    if audio_columns:
-        speaker_keywords = ["source", "speaker", "speaker_id"]
-        for col_name in column_names:
-            if col_name.lower() in speaker_keywords:
-                detected_speaker_col = col_name
-                break
+    detected_text_col = detected_speaker_col = None
+    if is_audio:
+        detected_text_col = first_column_named(column_names, *AUDIO_TEXT_COLUMNS)
+        # speaker_id column for TTS datasets (CSM, Orpheus, Spark)
+        detected_speaker_col = first_column_named(column_names, SPEAKER_COLUMNS)
 
     return {
         "is_image": len(multimodal_columns) > 0,

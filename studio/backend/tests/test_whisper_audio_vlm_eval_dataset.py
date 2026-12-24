@@ -615,15 +615,16 @@ class _DamagedClips(_FakeAudioDataset):
         return super().__getitem__(idx)
 
 
-def test_whisper_skips_a_damaged_clip_in_either_split(audio_trainer):
+@pytest.mark.parametrize("damaged, kept", [((0,), [2, 3]), ((1,), [1, 3])])
+def test_whisper_skips_a_damaged_clip_in_either_split(audio_trainer, damaged, kept):
     audio_trainer.tokenizer = _FakeWhisperTokenizer()
 
     train_data, eval_data = audio_trainer._preprocess_whisper_dataset(
-        _DamagedClips(["a", "bb", "ccc"], damaged = (1,)),
+        _DamagedClips(["a", "bb", "ccc"], damaged = damaged),
         eval_dataset = _DamagedClips(["dddd", "eeeee"], damaged = (0,)),
     )
 
-    assert [row["labels"] for row in train_data] == [[1], [3]]
+    assert [row["labels"] for row in train_data] == [[n] for n in kept]
     assert [row["labels"] for row in eval_data] == [[5]]
     assert not audio_trainer.training_progress.warnings
 
