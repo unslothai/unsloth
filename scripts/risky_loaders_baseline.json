@@ -733,6 +733,14 @@
     {
       "file": "unsloth/_compressed_quantize.py",
       "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "73148fd1a3ba2e5d",
+      "count": 1,
+      "reason": "Iterates a fixed tuple of three compressed_tensors module paths written out just above, to replace their FP4 packing."
+    },
+    {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "f899abbca58d16e7",
       "count": 1,
