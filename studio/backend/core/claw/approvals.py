@@ -37,7 +37,9 @@ _NAMES_RULE_FILE = re.compile(rf"(?<![\w-]){_RULE_FILE}(?![\w-])", re.IGNORECASE
 # Commands that only show a file do not ask.
 _READERS = frozenset("cat head tail type get-content grep findstr wc ls dir diff cd echo".split())
 _QUIET_REDIRECT = re.compile(r"\d?>\s*(?:&\d|/dev/null|nul\b)", re.IGNORECASE)
-_MEMORY_FILES = re.compile(r"\b(?:MEMORY|USER|TOOLS|HEARTBEAT|AGENTS|SOUL|IDENTITY)\.md", re.IGNORECASE)
+_MEMORY_FILES = re.compile(
+    r"\b(?:MEMORY|USER|TOOLS|HEARTBEAT|AGENTS|SOUL|IDENTITY)\.md", re.IGNORECASE
+)
 _PYTHON_UPLOAD = re.compile(
     r"\.(?:post|put|patch|sendall|sendto|sendmail|storbinary)\s*\(|urlopen\s*\([^)]*\bdata\s*=",
     re.IGNORECASE,
