@@ -395,15 +395,27 @@ async def _load_media(
     from fastapi import HTTPException
 
     from core.inference.media_auto_switch import maybe_auto_switch_media_model
-    try:
-        # openai_errors: only that shape carries the refusal code (model_loading, multi_model_always).
-        await maybe_auto_switch_media_model(
+
+    # openai_errors: only that shape carries the refusal code (model_loading, multi_model_always).
+    switch = asyncio.ensure_future(
+        maybe_auto_switch_media_model(
             name,
             owner = owner,
             current_subject = subject,
             openai_errors = True,
             load_token = load_token,
         )
+    )
+    while not (await asyncio.wait({switch}, timeout = _POLL_S))[0]:
+        if abort.is_set():
+            # Not switch.cancel(): its setup is detached and would still start the load. Asked again until the
+            # switch ends, since the load may not be registered yet.
+            await _unload_named(owner, load_token, subject)
+    if abort.is_set():
+        switch.exception()
+        return
+    try:
+        switch.result()
     except HTTPException as exc:
         # The switch answers within ~90 s and leaves a slow load running: wait the rest out here.
         if _http_code(exc) != "model_loading":
@@ -411,22 +423,25 @@ async def _load_media(
         await _await_loaded(owner, name, pick, deadline, abort)
 
 
-async def _unload_media(swap: "_Swap", subject: str) -> None:
-    """Unloads or cancels only this call's load, and waits out a switch still setting it up."""
+async def _unload_named(owner: str, load_token: str, subject: str) -> None:
+    """Unloads or cancels the media load ``load_token`` names, and no other."""
     from core.inference.gpu_arbiter import VIDEO
     from models.inference import MediaUnloadRequest
 
-    if swap.owner == VIDEO:
+    if owner == VIDEO:
         from routes.video import unload_video_model as unload
     else:
         from routes.inference import unload_diffusion_model as unload
-    request = MediaUnloadRequest(expected_load_id = swap.load_token)
+    request = MediaUnloadRequest(expected_load_id = load_token)
     try:
         await unload(request, current_subject = subject, via_api_key = False)
     except Exception as exc:  # noqa: BLE001 - the chat reload makes room anyway
-        logger.warning(
-            "use_library_model: %s model unload failed: %s", swap.kind, exc, exc_info = True
-        )
+        logger.warning("use_library_model: %s unload failed: %s", owner, exc, exc_info = True)
+
+
+async def _unload_media(swap: "_Swap", subject: str) -> None:
+    """Unloads or cancels this call's load, and waits out a switch still setting it up."""
+    await _unload_named(swap.owner, swap.load_token, subject)
     end = time.monotonic() + _RESTORE_WAIT_S
     while _switch_lock(swap.owner).locked() and time.monotonic() < end:
         await asyncio.sleep(_POLL_S)
@@ -933,7 +948,9 @@ def _speech_ids() -> tuple[list[str], list[str]]:
 
     try:
         from core.inference.audio_cpp_models import downloaded_models
-        tts = [model.id for model in downloaded_models("tts")]
+
+        # A clone-only voice needs a reference clip, which the tool has no argument for.
+        tts = [model.id for model in downloaded_models("tts") if "speak" in model.workflows]
     except Exception:  # noqa: BLE001 - no audio.cpp here
         tts = []
     return tts, [obj["id"] for obj in _stt_model_objects(0)]
@@ -1393,17 +1410,23 @@ def _decision_ids() -> list[str]:
 
         if not systemone_settings.get_enabled():
             return []
-        return [
-            name for name in catalog.CHECKPOINTS if laya_runtime.is_cached(catalog.resolve(name))
-        ]
+        # The default too: it can be a local folder the settings name. A connection runs elsewhere.
+        found = [*catalog.CHECKPOINTS.values(), *catalog.fine_tunes(), catalog.default_checkpoint()]
+        return list(
+            dict.fromkeys(
+                c.name
+                for c in found
+                if isinstance(c, catalog.Checkpoint) and laya_runtime.is_cached(c)
+            )
+        )
     except Exception:  # noqa: BLE001 - no decision runtime here
         return []
 
 
 def _settings_decision_model() -> Optional[str]:
     try:
-        from utils import systemone_settings
-        return _decision_model(systemone_settings.get_model())
+        from core.systemone import catalog
+        return _decision_model(catalog.default_checkpoint().name)
     except Exception:  # noqa: BLE001 - no decision runtime here
         return None
 

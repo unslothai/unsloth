@@ -453,6 +453,33 @@ def test_a_slow_switch_is_waited_out(monkeypatch):
     assert seen == {"waited": True}
 
 
+@pytest.mark.parametrize("ends", ["refused", "landed"])
+def test_a_stop_cancels_a_media_load_the_switch_still_waits_for(monkeypatch, ends):
+    abort, cancelled = threading.Event(), []
+
+    async def switch(name, **kwargs):
+        # The load registers late: the first cancel finds nothing.
+        while len(cancelled) < 2:
+            await asyncio.sleep(0.01)
+        if ends == "refused":
+            raise HTTPException(status_code = 503, detail = "cancelled")
+
+    async def unload(owner, load_token, subject):
+        cancelled.append((owner, load_token))
+
+    monkeypatch.setattr(media_auto_switch, "maybe_auto_switch_media_model", switch)
+    monkeypatch.setattr(tool, "_unload_named", unload)
+    monkeypatch.setattr(tool, "_POLL_S", 0.02)
+    threading.Timer(0.1, abort.set).start()
+
+    async def run():
+        load = tool._load_media(DIFFUSION, "org/image-model", PICK, "alice", 1e18, abort, "mine")
+        await asyncio.wait_for(load, 10)
+
+    asyncio.run(run())
+    assert set(cancelled) == {(DIFFUSION, "mine")}
+
+
 @pytest.mark.parametrize(
     "unload, expected", [("false", "does not fit beside"), (None, "set to Always")]
 )
@@ -1047,7 +1074,6 @@ def test_a_music_run_asks_for_a_song_and_is_instrumental_without_lyrics(monkeypa
 def test_questions_without_a_model_use_the_decision_model_from_settings(world, monkeypatch):
     from core.systemone import catalog, laya_runtime
     from routes import systemone
-    from utils import systemone_settings
 
     seen = []
 
@@ -1057,7 +1083,7 @@ def test_questions_without_a_model_use_the_decision_model_from_settings(world, m
 
     monkeypatch.setattr(tool, "_decision_model", lambda name: "laya" if name == "laya" else None)
     monkeypatch.setattr(tool, "_evict_chat_model", lambda: setattr(world, "chat", None))
-    monkeypatch.setattr(systemone_settings, "get_model", lambda: "laya")
+    monkeypatch.setattr(catalog, "default_checkpoint", lambda: SimpleNamespace(name = "laya"))
     monkeypatch.setattr(systemone, "_decide", decide)
     monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
     monkeypatch.setattr(catalog, "resolve", lambda name: object())
@@ -1073,6 +1099,37 @@ def test_questions_without_a_model_use_the_decision_model_from_settings(world, m
     assert result.startswith("laya decided:")
     assert seen == ["an email"]
     assert world.chat == CHAT
+
+
+def test_fine_tuned_and_configured_local_decision_models_are_offered(monkeypatch):
+    from core.systemone import catalog, laya_runtime
+    from utils import systemone_settings
+
+    tuned = catalog.Checkpoint("laya-ft:mine", "/outputs/mine", None, "")
+    local = catalog.Checkpoint(catalog.LOCAL_NAME, "/models/laya", None, "")
+    monkeypatch.setattr(systemone_settings, "get_enabled", lambda: True)
+    monkeypatch.setattr(catalog, "fine_tunes", lambda: [tuned])
+    monkeypatch.setattr(laya_runtime, "is_cached", lambda c: c.source.startswith("/"))
+    monkeypatch.setattr(catalog, "default_checkpoint", lambda: local)
+    assert tool._decision_ids() == ["laya-ft:mine", catalog.LOCAL_NAME]
+    assert tool._settings_decision_model() == catalog.LOCAL_NAME
+    monkeypatch.setattr(catalog, "default_checkpoint", lambda: tuned)
+    assert tool._decision_ids() == ["laya-ft:mine"]
+    assert tool._settings_decision_model() == "laya-ft:mine"
+    monkeypatch.setattr(catalog, "default_checkpoint", lambda: catalog.Connection("p", "m"))
+    assert tool._settings_decision_model() is None
+
+
+def test_a_voice_that_only_clones_is_not_offered(monkeypatch):
+    from core.inference import audio_cpp_models
+
+    models = [
+        SimpleNamespace(id = "org/clone-only", workflows = {"clone": None}),
+        SimpleNamespace(id = "org/speaks", workflows = {"speak": None, "clone": None}),
+    ]
+    monkeypatch.setattr(audio_cpp_models, "downloaded_models", lambda task = None: models)
+    monkeypatch.setattr(inference, "_stt_model_objects", lambda created: [])
+    assert tool._speech_ids()[0] == ["org/speaks"]
 
 
 def test_a_stop_reaches_a_non_media_model_call(world, monkeypatch):
