@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import ctypes
-import gc
 import re
 import subprocess
 import sys
@@ -41,9 +40,6 @@ def error_mode(monkeypatch):
     monkeypatch.setattr(ctypes, "WinDLL", lambda _name: _Kernel32(), raising = False)
     yield state
     # A failed test can leave a holder behind; the record is process-wide.
-    if getattr(subprocess_compat._ERROR_MODE, "for_process", None) is not None:
-        subprocess_compat._ERROR_MODE.for_process.__exit__(None, None, None)
-        subprocess_compat._ERROR_MODE.for_process = None
     subprocess_compat._ERROR_MODE.held.clear()
 
 
@@ -109,9 +105,15 @@ def test_the_mode_is_restored_when_the_launch_raises(error_mode):
 def test_the_backend_keeps_the_boxes_off_for_good(error_mode):
     subprocess_compat.turn_windows_loader_error_boxes_off()
     subprocess_compat.turn_windows_loader_error_boxes_off()
-    gc.collect()
-    assert len(subprocess_compat._ERROR_MODE.held) == 1
+    assert error_mode["value"] == 0x8001
     with subprocess_compat.windows_loader_error_boxes_suppressed(0x0002):
+        assert error_mode["value"] == 0x8003
+    assert error_mode["value"] == 0x8001
+
+
+def test_boxes_turned_off_during_a_launch_stay_off_after_it(error_mode):
+    with subprocess_compat.windows_loader_error_boxes_suppressed(0x0002):
+        subprocess_compat.turn_windows_loader_error_boxes_off()
         assert error_mode["value"] == 0x8003
     assert error_mode["value"] == 0x8001
 
@@ -129,7 +131,10 @@ def test_a_dll_windows_cannot_load_fails_instead_of_opening_a_box(tmp_path):
     code = (
         "import ctypes, sys\n"
         "from utils.subprocess_compat import turn_windows_loader_error_boxes_off\n"
+        "kernel32 = ctypes.WinDLL('kernel32')\n"
+        "kernel32.SetErrorMode(0)\n"  # some shells already pass the setting on
         "turn_windows_loader_error_boxes_off()\n"
+        "assert kernel32.GetErrorMode() & 1\n"
         "try: ctypes.WinDLL(sys.argv[1])\n"
         "except OSError as e: print('refused', e.winerror)\n"
     )
@@ -148,6 +153,7 @@ def test_off_windows_the_mode_is_untouched(monkeypatch):
     monkeypatch.setattr(
         ctypes, "WinDLL", lambda _name: pytest.fail("kernel32 loaded off Windows"), raising = False
     )
+    subprocess_compat.turn_windows_loader_error_boxes_off()
     with subprocess_compat.windows_loader_error_boxes_suppressed():
         pass
 
