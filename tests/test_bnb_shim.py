@@ -686,19 +686,21 @@ def test_paged_optimizers_still_offload_their_state():
     assert out["real_paged"] is True
 
 
-@pytest.mark.parametrize("one_step", [False, True])
-def test_torch_compile_does_not_keep_the_decoded_weights(one_step):
+@pytest.mark.parametrize("route", ["checkpoint", "one step", "one step with room"])
+def test_torch_compile_does_not_keep_the_decoded_weights(route):
     """A traced step saved every layer's 16-bit weight from the forward to the backward: 2.4 GB more for a 2B model.
-    one_step: the route on a Radeon, here without its kernel."""
+    One step: the route on a GPU, here without a kernel. It keeps them only while the GPU has room."""
     out = run(
         """
         assert shim.install()
         import os, torch, bitsandbytes as bnb
         from bitsandbytes.autograd import _functions as M
-        ran = []
-        if os.environ["ONE_STEP"] == "1":
+        ran, decode = [], M.F._dequantize_4bit_impl
+        route = os.environ["ROUTE"]
+        if route != "checkpoint":
+            M._room_to_keep = lambda W: route.endswith("room")
             M._one_step = lambda A, quant_state: torch.compiler.is_compiling()
-            M._radeon_kernels = lambda: ran.append(1)
+            M.F._dequantize_4bit_impl = lambda *a: (ran.append(1), decode(*a))[1]
         layers = []
         for _ in range(3):
             w = torch.randn(256, 192) * 0.02
@@ -711,20 +713,44 @@ def test_torch_compile_does_not_keep_the_decoded_weights(one_step):
         want.backward()
         grad = model[0][0].weight.grad.clone()
         model.zero_grad()
+        ran.clear()
         traced, saved = torch.compile(model, backend = "aot_eager_decomp_partition"), []
-        keep = lambda t: (saved.append((tuple(t.shape), t.is_floating_point())), t)[1]
+        keep = lambda t: (saved.append((t.is_floating_point(), t.untyped_storage().nbytes())), t)[1]
         with torch.autograd.graph.saved_tensors_hooks(keep, lambda t: t):
             y = traced(x).sum()
+        forward = len(ran)
         y.backward()
         got = [
             len(saved) > 0,
-            sum(1 for shape, floating in saved if floating and shape in ((256, 192), (192, 256))),
+            sum(1 for floating, size in saved if floating and size == 256 * 192 * 4),
             torch.allclose(y, want, rtol = 1e-5),
             torch.allclose(model[0][0].weight.grad, grad, rtol = 1e-4, atol = 1e-6),
-            len(ran),
+            [forward, len(ran) - forward],
         ]
         print("OUT " + json.dumps(got))
         """,
-        extra_env = {"ONE_STEP": str(int(one_step))},
+        extra_env = {"ROUTE": route},
     )
-    assert out == [True, 0, True, True, 3 if one_step else 0]
+    decoded = {"checkpoint": [0, 0], "one step": [3, 3], "one step with room": [3, 0]}[route]
+    assert out == [True, 0, True, True, decoded]
+
+
+def test_decoded_weights_stay_only_while_half_of_the_gpu_is_free():
+    out = run(
+        """
+        assert shim.install()
+        import torch
+        from bitsandbytes.autograd import _functions as M
+        W, clock, free, asked = torch.zeros(5, 2, dtype = torch.float16), [100.0], [75], []  # 20 bytes
+        M.time = type("T", (), {"monotonic": staticmethod(lambda: clock[0])})
+        torch.cuda.mem_get_info = lambda device: (asked.append(1), (free[0], 100))[1]
+        torch.cuda.memory_reserved, torch.cuda.memory_allocated = lambda device: 30, lambda device: 10
+        got = [M._room_to_keep(W) for _ in range(4)]  # 95 of 100 free: 45 above the half, two weights
+        clock[0], free[0] = 101.0, 40
+        got.append(M._room_to_keep(W))
+        clock[0], free[0] = 102.0, 50
+        got.append(M._room_to_keep(W))
+        print("OUT " + json.dumps([got, len(asked)]))
+        """
+    )
+    assert out == [[True, True, False, False, False, True], 3]
