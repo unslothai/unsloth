@@ -47,6 +47,8 @@ test("the client hits each source's routes and maps new_chats", async () => {
     warnings: [],
     instructions_added: true,
     mcp_servers_added: 2,
+    missing_documents: ["lease.pdf"],
+    indexing_documents: { "job-1": "rules.pdf" },
   };
   assert.deepEqual(await importExternalChats("claude"), {
     newChats: 4,
@@ -55,6 +57,8 @@ test("the client hits each source's routes and maps new_chats", async () => {
     warnings: [],
     instructionsAdded: true,
     mcpServersAdded: 2,
+    missingDocuments: ["lease.pdf"],
+    indexingDocuments: { "job-1": "rules.pdf" },
   });
   assert.deepEqual(calls, [
     "GET /api/import/cursor/status",

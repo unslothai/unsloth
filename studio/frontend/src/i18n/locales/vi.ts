@@ -4596,6 +4596,7 @@ export const vi = {
       sourceUpdated: "Đã thêm {count} tin nhắn mới từ {source}.",
       sourceUpToDate: "Các cuộc trò chuyện {source} đã được cập nhật đầy đủ.",
       importedSourcePartial: "Không thể nhập một số cuộc trò chuyện {source}.",
+      documentsNotImported: "Không thể nhập một số tài liệu.",
       importFromUnsloth: "Nhập từ một bản cài đặt Unsloth khác",
       importFromUnslothDescription:
         "Gộp các cuộc trò chuyện và dự án từ một bản cài đặt Unsloth khác, chẳng hạn bản cũ hơn hoặc bản sao từ máy tính khác.",

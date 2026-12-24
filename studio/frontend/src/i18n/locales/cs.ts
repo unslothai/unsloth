@@ -4618,6 +4618,7 @@ export const cs = {
       sourceUpToDate: "Konverzace ze zdroje {source} jsou již aktuální.",
       importedSourcePartial:
         "Některé konverzace ze zdroje {source} se nepodařilo importovat.",
+      documentsNotImported: "Některé dokumenty se nepodařilo importovat.",
       importFromUnsloth: "Importovat z jiné instalace Unsloth",
       importFromUnslothDescription:
         "Slučte chaty a projekty z jiné instalace Unsloth, například starší nebo kopie z jiného počítače.",

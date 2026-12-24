@@ -4411,6 +4411,7 @@ export const he = {
       sourceUpdated: "נוספו {count} הודעות חדשות מ-{source}.",
       sourceUpToDate: "השיחות מ-{source} כבר מעודכנות.",
       importedSourcePartial: "לא ניתן היה לייבא חלק מהשיחות מ-{source}.",
+      documentsNotImported: "לא ניתן היה לייבא חלק מהמסמכים.",
       importFromUnsloth: "ייבוא מהתקנת Unsloth אחרת",
       importFromUnslothDescription:
         "מיזוג צ'אטים ופרויקטים מהתקנת Unsloth אחרת, למשל התקנה ישנה יותר או עותק ממחשב אחר.",

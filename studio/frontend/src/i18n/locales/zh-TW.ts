@@ -4415,6 +4415,7 @@ export const zhTW = {
       sourceUpdated: "已從 {source} 新增 {count} 則訊息。",
       sourceUpToDate: "{source} 對話已是最新狀態。",
       importedSourcePartial: "部分 {source} 對話無法匯入。",
+      documentsNotImported: "部分文件無法匯入。",
       importFromUnsloth: "從另一個 Unsloth 匯入",
       importFromUnslothDescription: "合併來自另一個 Unsloth 安裝的聊天和專案,例如較舊的版本或從另一台電腦複製的副本。",
       importFromUnslothDialogDescription: "聊天和專案會複製到你現有內容旁邊。再次匯入同一個資料夾只會加入新的內容。",

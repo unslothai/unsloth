@@ -4600,6 +4600,7 @@ export const tr = {
       sourceUpdated: "{source} kaynağından {count} yeni mesaj eklendi.",
       sourceUpToDate: "{source} sohbetleri zaten güncel.",
       importedSourcePartial: "Bazı {source} sohbetleri içe aktarılamadı.",
+      documentsNotImported: "Bazı belgeler içe aktarılamadı.",
       importFromUnsloth: "Başka bir Unsloth kurulumundan içe aktar",
       importFromUnslothDescription:
         "Daha eski bir kurulum veya başka bir bilgisayardan alınmış bir kopya gibi başka bir Unsloth kurulumundaki sohbetleri ve projeleri birleştirin.",

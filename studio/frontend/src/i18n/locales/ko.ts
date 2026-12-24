@@ -4309,6 +4309,7 @@ export const ko = {
       sourceUpdated: "{source}에서 새 메시지 {count}개를 추가했습니다.",
       sourceUpToDate: "{source} 대화가 이미 최신 상태입니다.",
       importedSourcePartial: "일부 {source} 대화를 가져오지 못했습니다.",
+      documentsNotImported: "일부 문서를 가져오지 못했습니다.",
       importFromUnsloth: "다른 Unsloth에서 가져오기",
       importFromUnslothDescription: "이전 설치본이나 다른 컴퓨터에서 복사한 사본 등 다른 Unsloth 설치본의 채팅과 프로젝트를 병합합니다.",
       importFromUnslothDialogDescription: "채팅과 프로젝트가 기존 항목과 함께 복사됩니다. 같은 폴더를 다시 가져오면 새 항목만 추가됩니다.",

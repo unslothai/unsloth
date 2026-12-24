@@ -4448,6 +4448,7 @@ export const th = {
       sourceUpdated: "เพิ่มข้อความใหม่ {count} ข้อความจาก {source} แล้ว",
       sourceUpToDate: "การสนทนาจาก {source} เป็นปัจจุบันอยู่แล้ว",
       importedSourcePartial: "ไม่สามารถนำเข้าการสนทนาบางรายการจาก {source} ได้",
+      documentsNotImported: "ไม่สามารถนำเข้าเอกสารบางรายการได้",
       importFromUnsloth: "นำเข้าจาก Unsloth อีกชุดหนึ่ง",
       importFromUnslothDescription:
         "รวมแชตและโปรเจกต์จาก Unsloth ที่ติดตั้งไว้อีกชุดหนึ่ง เช่น ชุดที่เก่ากว่าหรือสำเนาจากคอมพิวเตอร์เครื่องอื่น",

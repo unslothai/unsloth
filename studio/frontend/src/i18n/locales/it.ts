@@ -4125,6 +4125,7 @@ export const it = {
       sourceUpdated: "Aggiunti {count} nuovi messaggi da {source}.",
       sourceUpToDate: "Le conversazioni di {source} sono già aggiornate.",
       importedSourcePartial: "Alcune conversazioni di {source} non sono state importate.",
+      documentsNotImported: "Alcuni documenti non sono stati importati.",
       importFromUnsloth: "Importa da un'altra installazione di Unsloth",
       importFromUnslothDescription:
         "Unisci chat e progetti da un'altra installazione di Unsloth, ad esempio una più vecchia o una copia da un altro computer.",

@@ -4641,6 +4641,7 @@ export const pl = {
       sourceUpToDate: "Rozmowy z {source} są już aktualne.",
       importedSourcePartial:
         "Nie udało się zaimportować niektórych rozmów z {source}.",
+      documentsNotImported: "Nie udało się zaimportować niektórych dokumentów.",
       importFromUnsloth: "Importuj z innej instalacji Unsloth",
       importFromUnslothDescription:
         "Scal czaty i projekty z innej instalacji Unsloth, na przykład starszej lub kopii z innego komputera.",

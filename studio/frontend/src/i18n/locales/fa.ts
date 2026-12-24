@@ -4582,6 +4582,7 @@ export const fa = {
       sourceUpdated: "{count} پیام جدید از {source} اضافه شد.",
       sourceUpToDate: "گفتگوهای {source} از قبل به‌روز هستند.",
       importedSourcePartial: "برخی از گفتگوهای {source} وارد نشدند.",
+      documentsNotImported: "برخی از سندها وارد نشدند.",
       importFromUnsloth: "وارد کردن از یک نصب دیگر Unsloth",
       importFromUnslothDescription:
         "گفتگوها و پروژه‌های یک نصب دیگر Unsloth را ادغام کنید، مثلاً یک نصب قدیمی‌تر یا نسخه‌ای از رایانه‌ای دیگر.",

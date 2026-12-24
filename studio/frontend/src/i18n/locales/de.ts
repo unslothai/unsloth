@@ -4389,6 +4389,7 @@ export const de = {
       sourceUpdated: "{count} neue Nachrichten aus {source} hinzugefügt.",
       sourceUpToDate: "Die {source}-Konversationen sind bereits aktuell.",
       importedSourcePartial: "Einige {source}-Konversationen konnten nicht importiert werden.",
+      documentsNotImported: "Einige Dokumente konnten nicht importiert werden.",
       importFromUnsloth: "Aus einer anderen Unsloth-Installation importieren",
       importFromUnslothDescription:
         "Chats und Projekte aus einer anderen Unsloth-Installation zusammenführen, etwa einer älteren oder einer Kopie von einem anderen Computer.",

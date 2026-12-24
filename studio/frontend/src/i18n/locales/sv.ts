@@ -4507,6 +4507,7 @@ export const sv = {
       sourceUpdated: "Lade till {count} nya meddelanden från {source}.",
       sourceUpToDate: "{source}-konversationerna är redan uppdaterade.",
       importedSourcePartial: "Vissa {source}-konversationer kunde inte importeras.",
+      documentsNotImported: "Vissa dokument kunde inte importeras.",
       importFromUnsloth: "Importera från en annan Unsloth-installation",
       importFromUnslothDescription:
         "Slå ihop chattar och projekt från en annan Unsloth-installation, till exempel en äldre eller en kopia från en annan dator.",

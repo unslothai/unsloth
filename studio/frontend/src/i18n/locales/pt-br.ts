@@ -4357,6 +4357,7 @@ export const ptBR = {
       sourceUpdated: "{count} novas mensagens adicionadas do {source}.",
       sourceUpToDate: "As conversas do {source} já estão atualizadas.",
       importedSourcePartial: "Algumas conversas do {source} não puderam ser importadas.",
+      documentsNotImported: "Alguns documentos não puderam ser importados.",
       importFromUnsloth: "Importar de outra instalação do Unsloth",
       importFromUnslothDescription:
         "Mescle chats e projetos de outra instalação do Unsloth, como uma mais antiga ou uma cópia de outro computador.",

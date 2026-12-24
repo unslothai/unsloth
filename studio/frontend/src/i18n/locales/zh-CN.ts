@@ -4271,6 +4271,7 @@ export const zhCN = {
       sourceUpdated: "已从 {source} 添加 {count} 条新消息。",
       sourceUpToDate: "{source} 对话已是最新。",
       importedSourcePartial: "部分 {source} 对话未能导入。",
+      documentsNotImported: "部分文档未能导入。",
       importFromUnsloth: "从另一个 Unsloth 导入",
       importFromUnslothDescription: "合并来自另一个 Unsloth 安装的聊天和项目,例如旧版本或从另一台电脑复制的副本。",
       importFromUnslothDialogDescription: "聊天和项目会复制到你现有内容旁边。再次导入同一文件夹只会添加新内容。",

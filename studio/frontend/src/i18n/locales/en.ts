@@ -4360,6 +4360,7 @@ export const en = {
       sourceUpdated: "Added {count} new messages from {source}.",
       sourceUpToDate: "{source} conversations are already up to date.",
       importedSourcePartial: "Some {source} conversations could not be imported.",
+      documentsNotImported: "Some documents could not be imported.",
       importFromUnsloth: "Import from another Unsloth",
       importFromUnslothDescription:
         "Merge chats and projects from another Unsloth install, like an older one or a copy from another computer.",

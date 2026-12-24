@@ -4631,6 +4631,7 @@ export const uk = {
       sourceUpdated: "Нових повідомлень додано з {source}: {count}.",
       sourceUpToDate: "Розмови з {source} уже актуальні.",
       importedSourcePartial: "Деякі розмови з {source} не вдалося імпортувати.",
+      documentsNotImported: "Деякі документи не вдалося імпортувати.",
       importFromUnsloth: "Імпорт з іншої інсталяції Unsloth",
       importFromUnslothDescription:
         "Об'єднайте чати та проєкти з іншої інсталяції Unsloth, наприклад старішої або копії з іншого комп'ютера.",

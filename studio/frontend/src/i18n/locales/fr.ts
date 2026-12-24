@@ -4386,6 +4386,7 @@ export const fr = {
       sourceUpdated: "{count} nouveaux messages ajoutés depuis {source}.",
       sourceUpToDate: "Les conversations {source} sont déjà à jour.",
       importedSourcePartial: "Certaines conversations {source} n'ont pas pu être importées.",
+      documentsNotImported: "Certains documents n'ont pas pu être importés.",
       importFromUnsloth: "Importer depuis une autre installation d'Unsloth",
       importFromUnslothDescription:
         "Fusionnez les discussions et les projets d'une autre installation d'Unsloth, par exemple une ancienne ou une copie provenant d'un autre ordinateur.",

@@ -4602,6 +4602,7 @@ export const id = {
       sourceUpToDate: "Percakapan {source} sudah yang terbaru.",
       importedSourcePartial:
         "Beberapa percakapan {source} tidak dapat diimpor.",
+      documentsNotImported: "Beberapa dokumen tidak dapat diimpor.",
       importFromUnsloth: "Impor dari instalasi Unsloth lain",
       importFromUnslothDescription:
         "Gabungkan obrolan dan proyek dari instalasi Unsloth lain, misalnya yang lebih lama atau salinan dari komputer lain.",

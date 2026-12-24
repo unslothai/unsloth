@@ -4301,6 +4301,7 @@ export const ja = {
       sourceUpdated: "{source} から {count} 件の新しいメッセージを追加しました。",
       sourceUpToDate: "{source} の会話はすでに最新です。",
       importedSourcePartial: "一部の {source} の会話をインポートできませんでした。",
+      documentsNotImported: "一部のドキュメントをインポートできませんでした。",
       importFromUnsloth: "別の Unsloth からインポート",
       importFromUnslothDescription: "古いインストールや別のコンピューターからのコピーなど、別の Unsloth のチャットとプロジェクトを統合します。",
       importFromUnslothDialogDescription:

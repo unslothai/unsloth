@@ -4641,6 +4641,7 @@ export const nl = {
       sourceUpToDate: "{source}-gesprekken zijn al up-to-date.",
       importedSourcePartial:
         "Sommige {source}-gesprekken konden niet worden geïmporteerd.",
+      documentsNotImported: "Sommige documenten konden niet worden geïmporteerd.",
       importFromUnsloth: "Importeren uit een andere Unsloth-installatie",
       importFromUnslothDescription:
         "Voeg chats en projecten samen uit een andere Unsloth-installatie, zoals een oudere of een kopie van een andere computer.",

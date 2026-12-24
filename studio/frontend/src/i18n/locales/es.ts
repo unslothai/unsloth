@@ -4379,6 +4379,7 @@ export const es = {
         "Las conversaciones de {source} ya están actualizadas.",
       importedSourcePartial:
         "No se pudieron importar algunas conversaciones de {source}.",
+      documentsNotImported: "No se pudieron importar algunos documentos.",
       importFromUnsloth: "Importar desde otra instalación de Unsloth",
       importFromUnslothDescription:
         "Combina chats y proyectos de otra instalación de Unsloth, como una más antigua o una copia de otro ordenador.",

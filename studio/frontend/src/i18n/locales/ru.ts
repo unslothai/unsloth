@@ -4352,6 +4352,7 @@ export const ru = {
       sourceUpdated: "Добавлено новых сообщений из {source}: {count}.",
       sourceUpToDate: "Диалоги {source} уже актуальны.",
       importedSourcePartial: "Некоторые диалоги {source} не удалось импортировать.",
+      documentsNotImported: "Некоторые документы не удалось импортировать.",
       importFromUnsloth: "Импорт из другой установки Unsloth",
       importFromUnslothDescription:
         "Объедините чаты и проекты из другой установки Unsloth, например более старой или копии с другого компьютера.",

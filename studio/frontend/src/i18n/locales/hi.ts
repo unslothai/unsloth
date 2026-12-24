@@ -4349,6 +4349,7 @@ export const hi = {
       sourceUpdated: "{source} से {count} नए संदेश जोड़े गए।",
       sourceUpToDate: "{source} वार्तालाप पहले से अद्यतित हैं।",
       importedSourcePartial: "कुछ {source} वार्तालाप इंपोर्ट नहीं हो सके।",
+      documentsNotImported: "कुछ दस्तावेज़ इंपोर्ट नहीं हो सके।",
       importFromUnsloth: "किसी दूसरे Unsloth से आयात करें",
       importFromUnslothDescription:
         "किसी दूसरे Unsloth इंस्टॉल से चैट और प्रोजेक्ट मिलाएँ, जैसे कोई पुराना इंस्टॉल या किसी दूसरे कंप्यूटर से ली गई कॉपी।",

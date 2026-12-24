@@ -28,7 +28,7 @@ const {
   invalidateProjectSources,
   subscribeProjectSourcesUpdated,
 } = await import("../src/features/rag/api/rag-api.ts");
-const { saveMarkdownAsProjectSource } = await import(
+const { failedIngestions, saveMarkdownAsProjectSource } = await import(
   "../src/features/rag/api/save-markdown-source.ts"
 );
 
@@ -162,6 +162,25 @@ test("an ingest that fails after the upload is not left silent", async () => {
   assert.equal(failure?.kind, "error");
   assert.equal(failure?.description, "Could not parse the document");
   assert.equal(seen.filter((id) => id === "p4").length, 2);
+});
+
+test("imported documents that cannot be indexed are named, through a restart", async () => {
+  const answers: Record<string, Response[]> = {
+    i1: [json({ status: "completed" })],
+    i2: [
+      json({ status: "running" }),
+      json({ detail: "Restarting" }, 503),
+      json({ status: "failed", error: "Not a PDF" }),
+    ],
+  };
+  setAuthFetchHandler((input) => {
+    const next = answers[input.split("/jobs/")[1] ?? ""]?.shift();
+    return next ?? json({ detail: "Job not found" }, 404);
+  });
+  assert.deepEqual(
+    await failedIngestions({ i1: "a.pdf", i2: "b.pdf", gone: "c.pdf" }),
+    ["b.pdf: Not a PDF"],
+  );
 });
 
 /** Only assert things the code does before what is polled, or the wait races it. */

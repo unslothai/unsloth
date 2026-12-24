@@ -13,6 +13,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -41,6 +42,8 @@ class ImportSummary:
     messages: int = 0
     skipped: int = 0
     warnings: list[str] = field(default_factory = list)
+    missing_documents: list[str] = field(default_factory = list)
+    indexing_documents: dict[str, str] = field(default_factory = dict)  # {job id: name}
 
 
 @dataclass
@@ -85,6 +88,7 @@ class Transcript:
     new_ids: bool = False
     # {message id: what an older reader stored}; a row still holding it is upgraded, rest are final.
     superseded: dict[str, list[dict]] = field(default_factory = dict)
+    on_new: Optional[Callable[[], None]] = None
 
 
 @dataclass(frozen = True)
@@ -107,6 +111,12 @@ class Source:
     # Outside state read_transcript depends on; None if a change could go unseen. Leave unset when
     # the source also reads a database or attachments: those are always read again.
     stamp: Optional[Callable[[Path], Optional[tuple]]] = None
+    # (project, its id here if new, its new chats, summary, what holds back indexing)
+    copy_documents: Optional[
+        Callable[
+            [SourceProject, Optional[str], list[Path], ImportSummary, threading.Semaphore], None
+        ]
+    ] = None
 
     def session_id(self, path: Path) -> str:
         return self.session_key(path) if self.session_key else session_id_of(path)
@@ -724,6 +734,8 @@ def _import_session(
         except studio_db.ChatThreadDeletedError:
             summary.skipped += 1
             return False
+    if not existing and transcript.on_new:
+        transcript.on_new()
     # One read of the thread's rows serves both passes; nothing writes between them.
     stored = studio_db.list_chat_messages(thread_id) if existing else []
     stored_mark = studio_db.get_external_import_mark(source.key, session_id) if existing else None
@@ -819,6 +831,7 @@ def _import_project(
     project: SourceProject,
     summary: ImportSummary,
     now_ms: int,
+    indexing: threading.Semaphore,
     settled: Optional[_Settled] = None,
 ) -> None:
     if project.slug is None:
@@ -846,7 +859,9 @@ def _import_project(
         project_id = None
     before = (summary.new_chats, summary.messages)
     imported = 0
+    added = []
     for path in project.sessions:
+        new_chats = summary.new_chats
         moved_from = project.moved_from.get(path)
         if moved_from is not None:
             moved_from = project_id_for(source, moved_from)
@@ -861,6 +876,11 @@ def _import_project(
             raise  # storage failure, not a corrupt file
         except Exception as exc:
             summary.warnings.append(f"{path.name}: could not be imported ({exc}).")
+        if summary.new_chats > new_chats:
+            added.append(path)
+    if added and source.copy_documents:
+        new_project_id = None if existing else project_id
+        source.copy_documents(project, new_project_id, added, summary, indexing)
     if project_id is None:
         summary.chats += imported
     elif studio_db.list_chat_threads(project_id = project_id):
@@ -924,8 +944,13 @@ def run_import(
         for project in projects:
             project.sessions = [p for p in project.sessions if source.session_id(p) not in twins]
         projects = [p for p in projects if p.sessions]
-    for project in projects:
-        _import_project(source, project, summary, now_ms, settled)
+    # Every document is listed before the first is read, then two at a time.
+    indexing = threading.Semaphore(0)
+    try:
+        for project in projects:
+            _import_project(source, project, summary, now_ms, indexing, settled)
+    finally:
+        indexing.release(2)
     if settled is not None:
         _SETTLED[source.key] = settled.now
     _drop_emptied_projects(

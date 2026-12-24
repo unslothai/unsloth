@@ -4336,6 +4336,7 @@ export const ar = {
       sourceUpdated: "تمت إضافة {count} رسالة جديدة من {source}.",
       sourceUpToDate: "محادثات {source} محدَّثة بالفعل.",
       importedSourcePartial: "تعذّر استيراد بعض محادثات {source}.",
+      documentsNotImported: "تعذّر استيراد بعض المستندات.",
       importFromUnsloth: "الاستيراد من تثبيت Unsloth آخر",
       importFromUnslothDescription:
         "ادمج المحادثات والمشاريع من تثبيت Unsloth آخر، مثل تثبيت أقدم أو نسخة من حاسوب آخر.",
