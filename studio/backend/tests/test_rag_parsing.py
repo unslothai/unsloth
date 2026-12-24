@@ -80,6 +80,96 @@ def test_pdf_markdown_keeps_text_drawn_over_a_picture(tmp_path, monkeypatch):
         assert sidebar in text
 
 
+_PASSAGE = [
+    "The review found that storage costs rose faster than",
+    "expected because the northern warehouse was closed for eleven weeks and every",
+    "pallet had to be moved by road.",
+]
+
+
+def _page_with_a_marked_passage(mark):
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((60, 60), "Storage report", fontsize = 18)
+    for i in range(18):
+        page.insert_text((60, 90 + 15 * i), f"Body line {i} describes the depot network.")
+    lines = [
+        pymupdf.Rect(60, 392 + 15 * i, 60 + pymupdf.get_text_length(line), 406 + 15 * i)
+        for i, line in enumerate(_PASSAGE)
+    ]
+    if mark:
+        mark(page, lines)
+    for box, line in zip(lines, _PASSAGE):
+        page.insert_text((box.x0, box.y1 - 3), line)
+    for i in range(4):
+        page.draw_line((60, 500 + 24 * i), (360, 500 + 24 * i))
+        page.draw_line((60 + 100 * i, 500), (60 + 100 * i, 572))
+        for c in range(3 if i < 3 else 0):
+            page.insert_text((66 + 100 * c, 516 + 24 * i), f"cell {i}{c}", fontsize = 9)
+    return doc
+
+
+def _highlight(page, lines):
+    page.add_highlight_annot([box.quad for box in lines])
+
+
+def _drawn_highlight(page, lines):
+    for box in lines:
+        page.draw_rect(box, color = None, fill = (1, 1, 0))
+
+
+def _shaded_panel(page, lines):
+    page.draw_rect(lines[0] + (-10, -22, 60, 40), color = None, fill = (0.9, 0.94, 1))
+    page.draw_rect(lines[0] + (-10, -22, -60, -16), color = None, fill = (0.2, 0.4, 0.8))
+
+
+@pytest.mark.parametrize("mark", [_highlight, _drawn_highlight, _shaded_panel])
+def test_pdf_markdown_keeps_text_under_highlights_and_shaded_boxes(tmp_path, monkeypatch, mark):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    if pymupdf4llm.to_markdown.__module__ != "pymupdf4llm.helpers.pymupdf_rag":
+        pytest.skip("the layout analyzer reads the page")
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+
+    def text(name, mark):
+        doc = _page_with_a_marked_passage(mark)
+        doc.save(str(tmp_path / name))
+        doc.close()
+        return parsers.parse(str(tmp_path / name))[0].text
+
+    marked = text("marked.pdf", mark)
+    assert marked.split() == text("plain.pdf", None).split()
+    assert " ".join(_PASSAGE) in " ".join(marked.split())
+    assert "# Storage report" in marked
+    assert "|cell 20|cell 21|cell 22|" in marked
+
+
+@pytest.mark.parametrize("version", ["0.3.4", "0.4.0"])
+def test_reading_a_pdf_leaves_pymupdf4llm_as_it_was(tmp_path, monkeypatch, version):
+    pymupdf4llm = pytest.importorskip("pymupdf4llm")
+    from pymupdf4llm.helpers import pymupdf_rag
+
+    from core.rag import config, parsers
+
+    monkeypatch.setattr(config, "PDF_MARKDOWN", True)
+    monkeypatch.setattr(pymupdf4llm, "VERSION", version)
+    is_significant, seen = pymupdf_rag.is_significant, []
+
+    def failing(*args, **kwargs):
+        seen.append(pymupdf_rag.is_significant)
+        raise RuntimeError("damaged page")
+
+    monkeypatch.setattr(pymupdf4llm, "to_markdown", failing)
+    pdf = tmp_path / "table.pdf"
+    _table_pdf(pdf)
+    assert "Quarter" in parsers.parse(str(pdf))[0].text
+    assert (seen[0] is is_significant) == (version == "0.4.0")
+    assert pymupdf_rag.is_significant is is_significant
+
+
 def test_pdf_markdown_does_not_render_scanned_pages(tmp_path, monkeypatch):
     # Scanned pages skip pymupdf4llm's background probe, which starved the event loop (issue 13094).
     pytest.importorskip("pymupdf4llm")

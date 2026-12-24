@@ -739,9 +739,7 @@ export function recordToConversation(
   const createdAt = typeof obj.created_at === "number" ? obj.created_at : NaN;
   const baseTs = Number.isNaN(createdAt)
     ? Date.now()
-    : createdAt < 1e12
-      ? createdAt * 1000
-      : createdAt;
+    : Math.round(createdAt < 1e12 ? createdAt * 1000 : createdAt);
 
   let messages: MessageRecord[] = [];
   if (Array.isArray(obj.messages) && obj.messages.length > 0) {

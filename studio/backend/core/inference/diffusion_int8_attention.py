@@ -3048,15 +3048,13 @@ def _pipe_dits(pipe: Any) -> list:
 
 def _routed(dit: Any) -> list:
     try:
-        from .diffusion_int8_attention_dispatch import Int8Route
+        from .diffusion_int8_attention_dispatch import Int8Route, _dit_modules
     except Exception:  # noqa: BLE001
         return []
-    modules = getattr(dit, "modules", None)
-    if not callable(modules):
-        return []
+    # also the blocks of a denoiser split over two cards, which are outside ``modules()``; each block counts once
     return [
         b
-        for m in modules()
+        for m in _dit_modules(dit, first_card_only = True)
         if isinstance(
             b := getattr(getattr(m, "processor", None), "_attention_backend", None), Int8Route
         )

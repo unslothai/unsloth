@@ -23,6 +23,11 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._windows_refused_libraries import install as _survive_refused_libraries
+
+_survive_refused_libraries()
+del _survive_refused_libraries
+
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers

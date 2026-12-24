@@ -5189,6 +5189,10 @@ from ._windows_safetensors import patch_windows_safetensors_pread
 
 patch_windows_safetensors_pread()
 
+from ._large_file_maps import patch_private_file_maps
+
+patch_private_file_maps()
+
 # Faster safetensors loads on UMA GPUs; the lazy gate keeps this import fork-safe (no CUDA init). No-op off-UMA, opt out with UNSLOTH_DISABLE_UMA_CLONE_LOAD=1.
 from ._uma_safetensors import patch_unified_memory_safetensors_load
 
@@ -8514,10 +8518,40 @@ def patch_gradient_accumulation_fix(Trainer):
                 )
             except Exception:
                 pass
-            return _training_step_before_host_promotion(self, *args, **kwargs)
+            _dequant_cache.KEEPING[0] = _kept_outputs_step(
+                self, args[1] if len(args) > 1 else kwargs.get("inputs")
+            )
+            try:
+                return _training_step_before_host_promotion(self, *args, **kwargs)
+            finally:
+                _dequant_cache.KEEPING[0] = False
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
+
+
+_KEPT_OUTPUTS_SWAP = [lambda: None]
+
+
+def _kept_outputs_step(trainer, inputs):
+    kept = _dequant_cache._KEPT
+    if kept is None:
+        return False
+    try:
+        from ._decode_promote import _live_swap
+
+        swap = _live_swap(getattr(trainer, "model", None))
+        swap = swap if getattr(swap, "blocks", None) else None
+        if swap is not _KEPT_OUTPUTS_SWAP[0]():
+            kept.reset_kept_outputs()
+            _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
+        if swap is None:
+            return False
+        ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
+        kept.step_begin(ids.numel() if isinstance(ids, torch.Tensor) else None)
+        return kept.LINEARS[0]
+    except Exception:
+        return False
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -8800,6 +8834,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
+        if tp_env_set:
+            from .tp_native import tp_refuse_swapped_layers
+            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(
@@ -13223,6 +13260,7 @@ patch_hf_quantizer()
 
 # DoRA: PEFT rebuilds the dense B @ A update per forward for the row norm; use the rank-r factored identity instead.
 from ..kernels.dora import patch_peft_dora_factored_norm
+from ..kernels import dequant_cache as _dequant_cache
 from ..kernels.dequant_cache import vllm_engine_loaded as _vllm_engine_loaded
 
 patch_peft_dora_factored_norm()
@@ -15541,12 +15579,7 @@ def _give_back_after_oom(trainer, planner, marks):
         or not _drop_partial_grads(trainer.model, marks)
     ):
         return None
-    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
-    if zoo_gc is not None:
-        # The aborted graph is gone: the next checkpointed layer is the first of a new one.
-        zoo_gc.CURRENT_GC_INDEX = 0
-        zoo_gc.BACKWARD_PASS = True
-        _AutoCheckpointSkip._recount_offload()
+    _checkpoint_calls_start_over(recount = True)
     again = kept and planner.checkpoint_all()
     if cached:
         cache.clear_dequant_cache(oom = True)
@@ -15554,6 +15587,58 @@ def _give_back_after_oom(trainer, planner, marks):
         if cache.STATS["oom_clears"] > 1:
             cache._DISABLED = True
     return "less" if again else "kept" if kept else "cached"
+
+
+def _checkpoint_calls_start_over(recount):
+    import sys
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if zoo_gc is not None:
+        zoo_gc.CURRENT_GC_INDEX = 0
+        zoo_gc.BACKWARD_PASS = True
+        # An unfinished count is wrong; a finished one stays right for the batches that still run together.
+        if recount or getattr(zoo_gc, "FIRST_PASS", True):
+            _AutoCheckpointSkip._recount_offload()
+
+
+def _step_draws_random(trainer, state):
+    """Dropout: rows alone draw other masks than the batch, so loss and random state would differ."""
+    _, cpu, cuda, _ = state
+    if not torch.equal(cpu, torch.get_rng_state()):
+        return True
+    if cuda is not None and any(
+        not torch.equal(a, b) for a, b in zip(cuda, torch.cuda.get_rng_state_all())
+    ):
+        return True
+    for m in trainer.model.modules():
+        p = m.p if isinstance(m, torch.nn.modules.dropout._DropoutNd) else None
+        p = getattr(m, "attention_dropout", None) if p is None else p
+        if m.training and isinstance(p, (int, float)) and p > 0:
+            return True
+    return False
+
+
+def _rows_alone_after_oom(trainer, marks, state):
+    import sys
+
+    varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+    held = trainer.__dict__
+    last = None if varlen_pack is None else held.pop(varlen_pack.TOGETHER, None)
+    if last is None:
+        return None
+    # KTO: the forward that holds the activations, not a shorter one without gradients after it.
+    failed = last[1] or last[0]
+    if (
+        failed >= held.get(varlen_pack.ALONE_FROM, math.inf)
+        or varlen_pack.rows_alone_mode() != "auto"
+        or marks is None
+        or _step_runs_once(trainer)
+        or _step_draws_random(trainer, state)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = False)
+    held[varlen_pack.ALONE_FROM] = failed
+    return "rows"
 
 
 def _oom_retry_covers(trainer):
@@ -15566,9 +15651,37 @@ def _oom_retry_covers(trainer):
     return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
 
 
-def _retry_step_on_oom(training_step):
-    """Runs a step that ran out of memory once more, without what Unsloth kept on the GPU only for speed."""
+def _before_oom_retry(trainer, state, freed):
+    import gc
 
+    gc.collect()
+    torch.cuda.empty_cache()
+    _restore_step_state(trainer, state)
+    if freed == "rows":
+        if trainer.__dict__.get("_unsloth_rows_alone_said", False):
+            return
+        trainer.__dict__["_unsloth_rows_alone_said"] = True
+        note = (
+            "Out of memory with all answers of the batch in one forward. Retrying this step one answer at a time, "
+            "as for every batch of this size or longer from now on: same loss and gradients, less memory. "
+            "UNSLOTH_PREFERENCE_ROWS_ALONE = 1 always does this, 0 never."
+        )
+    elif freed == "cached":
+        note = (
+            "Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step without "
+            "them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
+        )
+    else:
+        note = (
+            "Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this step "
+            "with every layer recomputed, "
+            + ("then keeping fewer. " if freed == "less" else "and training on that way. ")
+            + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
+        )
+    print("Unsloth: " + note)
+
+
+def _retry_step_on_oom(training_step):
     @functools.wraps(training_step)
     def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
         import sys
@@ -15589,30 +15702,32 @@ def _retry_step_on_oom(training_step):
             marks = {}
         else:
             marks = None if planner is None else planner.grad_marks()
-        state = _step_state(self)
+        state, freed = _step_state(self), None
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        if varlen_pack is not None:
+            adds = marks != {} and not _step_runs_once(self)
+            self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
+            varlen_pack.step_starts(self)
         try:
-            return training_step(self, *args, **kwargs)
-        except torch.cuda.OutOfMemoryError:
-            freed = _give_back_after_oom(self, planner, marks)
-            if freed is None:
-                raise
-        # Outside the handler: the traceback, and with it the aborted graph, is gone.
-        del marks
-        import gc
-
-        gc.collect()
-        torch.cuda.empty_cache()
-        _restore_step_state(self, state)
-        print(
-            "Unsloth: Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this "
-            "step with every layer recomputed, "
-            + ("then keeping fewer. " if freed == "less" else "and training on that way. ")
-            + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
-            if freed != "cached"
-            else "Unsloth: Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step "
-            "without them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
-        )
-        return training_step(self, *args, **kwargs)
+            while True:
+                try:
+                    return training_step(self, *args, **kwargs)
+                except torch.cuda.OutOfMemoryError:
+                    if varlen_pack is not None:
+                        marks = varlen_pack.restore_held_grads(self, marks)
+                    if freed == "rows":
+                        raise
+                    freed = None if freed else _give_back_after_oom(self, planner, marks)
+                    freed = freed or _rows_alone_after_oom(self, marks, state)
+                    if freed is None:
+                        raise
+                # Outside the handler: the traceback, and with it the aborted graph, is gone.
+                _before_oom_retry(self, state, freed)
+                state = _step_state(self)
+        finally:
+            if varlen_pack is not None:
+                self.__dict__.pop(varlen_pack.HELD_GRADS, None)
+                self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
 
     return _unsloth_training_step_retrying_oom
 
