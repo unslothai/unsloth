@@ -9,16 +9,7 @@
 import type { ThreadMessage } from "@assistant-ui/react";
 import { useChatRuntimeStore } from "@/features/chat";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
-import { type ChatFeatures, sessionRequestBody } from "../lib/bench-math";
-
-export interface SessionToolCall {
-  id: string;
-  name: string;
-  args: Record<string, unknown>;
-  argsText: string;
-  result?: string;
-  provenance?: unknown;
-}
+import { type ChatFeatures, type SessionToolCall, sessionRequestBody } from "../lib/bench-math";
 
 export function userMessage(id: string, text: string): ThreadMessage {
   return {

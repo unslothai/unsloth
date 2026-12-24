@@ -11707,6 +11707,17 @@ def _args_run_a_draft_context(
     )
 
 
+def _launched_draft_cache_types(
+    args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> Optional[tuple[str, str]]:
+    """Draft KV types (K, V) on a launched argv, or None when it runs no draft context."""
+    env = env or {}
+    if not _args_run_a_draft_context(args, env):
+        return None
+    k_type, v_type = _extra_args_draft_cache_types(args, env)
+    return (k_type or "f16").strip().lower(), (v_type or "f16").strip().lower()
+
+
 _DRAFT_GPU_LAYER_FLAGS = frozenset(
     {"--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft"}
 )
@@ -19959,6 +19970,8 @@ class LlamaCppBackend:
         self._launched_batch_sizes: Optional[tuple[int, int]] = None
         self._flash_attn_enabled: bool = True
         self._effective_cache_types: tuple[str, str] = ("f16", "f16")
+        # None when no draft context runs.
+        self._effective_draft_cache_types: Optional[tuple[str, str]] = None
         # The pair this load ASKED for, before any launch-time rewrite.
         self._requested_cache_types: tuple[str, str] = ("f16", "f16")
         # Total KV context over all slots; _effective_context_length becomes the per-slot limit after /props.
@@ -37834,6 +37847,7 @@ class LlamaCppBackend:
         self._idle_slot_clearing_active = False
         self._flash_attn_enabled = True
         self._effective_cache_types = ("f16", "f16")
+        self._effective_draft_cache_types = None
         self._requested_cache_types = ("f16", "f16")
         self._requested_cache_type_kv = None
         self._kv_cache_context_total = None
@@ -62182,6 +62196,9 @@ class LlamaCppBackend:
                     _last_spawn_cmd,
                     env,
                 )
+                self._effective_draft_cache_types = _launched_draft_cache_types(
+                    _last_spawn_cmd, env
+                )
                 if self._effective_cache_type_kv is not None:
                     _ek, _ev = self._effective_cache_types
                     self._effective_cache_type_kv = _ek if _ek == _ev else None
@@ -63542,6 +63559,7 @@ class LlamaCppBackend:
             self._launched_batch_sizes = None
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
+            self._effective_draft_cache_types = None
             self._requested_cache_types = ("f16", "f16")
             self._requested_cache_type_kv = None
             self._kv_cache_context_total = None

@@ -513,6 +513,9 @@ export interface ServedStatus {
   cache_type_kv?: string | null;
   /** The KV dtype llama-server runs, env and extras included; set even when Studio passed no flag. */
   cache_type_kv_served?: string | null;
+  /** Draft depth and draft KV dtype llama-server runs; a start-up retry can change the dtype. */
+  spec_draft_n_max_served?: number | null;
+  spec_draft_cache_type_served?: string | null;
   parallel_slots?: number | null;
   /** A virtualised Mac GPU: every load is rewritten to run on the CPU. */
   gpu_placement_paravirtual?: boolean | null;
@@ -573,6 +576,13 @@ const DRAFT_CACHE_FLAGS = [
   "--spec-draft-type-v",
 ];
 
+/** The flag as the loader reads it: underscores fold to hyphens in long flags, and -np8 is -np. */
+function flagName(arg: string): string {
+  const name = arg.trim().split("=", 1)[0];
+  if (name.startsWith("--")) return name.replace(/_/g, "-");
+  return /^-np[-+]?\d/.test(name) ? "-np" : name;
+}
+
 function stripFlags(
   args: readonly string[],
   valueFlags: readonly string[],
@@ -580,10 +590,10 @@ function stripFlags(
 ): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    const eq = args[i].indexOf("=");
-    const name = eq >= 0 ? args[i].slice(0, eq) : args[i];
+    const name = flagName(args[i]);
     if (valueFlags.includes(name)) {
-      if (eq < 0) i++;
+      const attached = args[i].includes("=") || (name === "-np" && args[i].trim() !== "-np");
+      if (!attached) i++;
       continue;
     }
     if (boolFlags.includes(name)) continue;
@@ -664,6 +674,10 @@ export function servedMismatch(
     const got = canonicalSpec(st.speculative_type_served ?? st.speculative_type);
     if (got !== canonicalSpec(want))
       return `The server ran ${got} instead of ${canonicalSpec(want)}`;
+    const depth = variant.load.spec_draft_n_max;
+    const ranDepth = st.spec_draft_n_max_served;
+    if (depth && typeof ranDepth === "number" && ranDepth !== depth)
+      return `The server drafted ${ranDepth} tokens instead of ${depth}`;
   }
   const ranKv = servedKv(st as Record<string, unknown>);
   if (variant.load.cache_type_kv && ranKv && ranKv !== variant.load.cache_type_kv) {
@@ -671,6 +685,10 @@ export function servedMismatch(
   }
   if (variant.load.spec_draft_cache_type && st.draft_cache_type === false)
     return "this llama.cpp build has no draft KV cache flags, so the drafter kept its default cache";
+  const wantDraftKv = variant.load.spec_draft_cache_type;
+  const ranDraftKv = st.spec_draft_cache_type_served;
+  if (wantDraftKv && ranDraftKv && ranDraftKv !== wantDraftKv)
+    return `The server ran draft KV ${ranDraftKv} instead of ${wantDraftKv}`;
   // A build without --kv-unified clamps multi-slot loads back to one.
   const wantSlots = variant.load.n_parallel;
   if (
@@ -844,6 +862,38 @@ export interface PromptSet {
 
 // Several per set: ngram's cache learns a repeated answer, so one prompt would measure copying.
 // Each turn replays the whole history the way chat does. See api/chat-session.ts.
+
+export interface SessionToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+  argsText: string;
+  result?: string;
+  provenance?: unknown;
+}
+
+/** Record a server tool event. A large call starts twice under one id: a provisional start with no
+ *  arguments, then the real one. Ids can repeat across rounds, so only a call without a result matches. */
+export function noteToolEvent(tools: SessionToolCall[], event: Record<string, unknown>): void {
+  const open = tools.find((t) => t.id === event.tool_call_id && t.result === undefined);
+  if (event.type === "tool_end") {
+    if (open) open.result = typeof event.result === "string" ? event.result : "";
+    return;
+  }
+  const args =
+    event.arguments && typeof event.arguments === "object"
+      ? (event.arguments as Record<string, unknown>)
+      : {};
+  const call: SessionToolCall = {
+    id: String(event.tool_call_id ?? `tool-${tools.length}`),
+    name: String(event.tool_name ?? ""),
+    args,
+    argsText: typeof event.arguments_text === "string" ? event.arguments_text : JSON.stringify(args),
+    provenance: event.provenance,
+  };
+  if (open) Object.assign(open, call);
+  else tools.push(call);
+}
 
 /** A session turn's request body from chat's builders. Drops what ties it to a chat (thread id, Max
  *  Tokens) and the history's own `rolling` flag, which rides in the extras, not the body. */

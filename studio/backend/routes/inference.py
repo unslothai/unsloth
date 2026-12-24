@@ -10202,13 +10202,13 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
     }
 
 
-def _served_cache_type_kv(llama_backend) -> Optional[str]:
+def _served_cache_type_kv(llama_backend, field: str = "_effective_cache_types") -> Optional[str]:
     """KV dtype llama-server runs, env and pass-through flags included ("q8_0", or "q8_0/f16" when K and V differ)."""
     if not getattr(llama_backend, "is_loaded", False) or getattr(
         llama_backend, "is_diffusion", False
     ):
         return None
-    pair = getattr(llama_backend, "_effective_cache_types", None)
+    pair = getattr(llama_backend, field, None)
     if (
         not isinstance(pair, tuple)
         or len(pair) != 2
@@ -10293,6 +10293,9 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
         speculative_type_served = getattr(llama_backend, "speculative_type_served", None),
         spec_draft_n_max_served = getattr(llama_backend, "spec_draft_n_max_served", None),
         cache_type_kv_served = _served_cache_type_kv(llama_backend),
+        spec_draft_cache_type_served = _served_cache_type_kv(
+            llama_backend, "_effective_draft_cache_types"
+        ),
         requested_parallel_slots = (
             None if llama_backend.is_diffusion else llama_backend.requested_parallel_slots
         ),

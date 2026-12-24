@@ -9,6 +9,7 @@ import {
   type BenchRun,
   type LoadPayload,
   type RunResult,
+  type SessionToolCall,
   type Variant,
   type VariantOutcome,
   aggregate,
@@ -18,6 +19,7 @@ import {
   chatFeaturesText,
   drafterNote,
   ngramIdleNote,
+  noteToolEvent,
   tied,
   vsBaselineText,
   completionTokens,
@@ -399,6 +401,36 @@ test("draft-cache rows are skipped on a build that drops the draft KV dtype", ()
   assert.equal(servedMismatch(q4, { ...served, draft_cache_type: true }), null);
   assert.equal(servedMismatch(q4, { ...served, draft_cache_type: null }), null);
   assert.equal(servedMismatch(plain, { ...served, draft_cache_type: false }), null);
+});
+
+test("a row is skipped when the server ran another draft depth or draft KV dtype", () => {
+  const row: Variant = {
+    label: "DSpark · 3 · draft KV q4_0",
+    load: { speculative_type: "dspark", spec_draft_n_max: 3, spec_draft_cache_type: "q4_0" },
+  };
+  const ran = { speculative_type: "dspark", spec_draft_n_max_served: 3, spec_draft_cache_type_served: "q4_0" };
+  assert.equal(servedMismatch(row, ran), null);
+  assert.equal(
+    servedMismatch(row, { ...ran, spec_draft_cache_type_served: "q4_0/f16" }),
+    "The server ran draft KV q4_0/f16 instead of q4_0",
+  );
+  assert.equal(
+    servedMismatch(row, { ...ran, spec_draft_n_max_served: 8 }),
+    "The server drafted 8 tokens instead of 3",
+  );
+});
+
+test("chat's flags are dropped in every spelling the loader accepts", () => {
+  const sent = (load: Variant["load"], args: string[]) =>
+    variantLoad({ model_path: "m.gguf", llama_extra_args: args }, { label: "row", load }).llama_extra_args;
+  assert.deepEqual(
+    sent({ speculative_type: "mtp", spec_draft_n_max: 1 }, [
+      "--spec_type", "draft-mtp", "--spec_draft_n_max=8", "--draft_max", "8", "--jinja",
+    ]),
+    ["--jinja"],
+  );
+  assert.deepEqual(sent({ n_parallel: 2 }, ["-np8", "-t", "8"]), ["-t", "8"]);
+  assert.deepEqual(sent({ n_parallel: 2 }, ["-np", "8", "-t", "8"]), ["-t", "8"]);
 });
 
 test("a value every row shares prints as pinned, not varied", () => {
@@ -1148,4 +1180,26 @@ test("a sweep that holds chat's own --spec-type leaves it alone", () => {
   const served = { speculative_type: null, speculative_type_served: "draft-mtp,ngram-mod", spec_draft_n_max_served: 3 };
   assert.deepEqual(pinFromServed("kv", base, served), {});
   assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, served).speculative_type, "mtp+ngram");
+});
+
+test("a tool call announced before its arguments is replayed with the real ones", () => {
+  const tools: SessionToolCall[] = [];
+  const start = { type: "tool_start", tool_name: "python", tool_call_id: "call_0" };
+  noteToolEvent(tools, { ...start, arguments: {} });
+  noteToolEvent(tools, { ...start, arguments: { code: "print(1)" }, provenance: { source: "local" } });
+  noteToolEvent(tools, { type: "tool_end", tool_call_id: "call_0", result: "1" });
+  const first = {
+    id: "call_0",
+    name: "python",
+    args: { code: "print(1)" },
+    argsText: '{"code":"print(1)"}',
+    provenance: { source: "local" },
+    result: "1",
+  };
+  assert.deepEqual(tools, [first]);
+  // A later round can reuse the id; the finished call stays as it was.
+  noteToolEvent(tools, { ...start, arguments: { code: "print(2)" } });
+  noteToolEvent(tools, { type: "tool_end", tool_call_id: "call_0", result: "2" });
+  assert.deepEqual(tools[0], first);
+  assert.equal(tools[1].result, "2");
 });
