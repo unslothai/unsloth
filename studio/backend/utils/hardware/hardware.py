@@ -1580,14 +1580,16 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
     if "amd" in others and platform.system() == "Linux":
         # DRM sysfs numbers AMD and Intel cards together and its gfx is host-wide, so read ROCm's own order instead.
         candidates = _linux_rocm_cards() or []
+        # ROCm skips a card whose render node it cannot open and renumbers the rest.
+        unmapped = len(candidates) > 1 and not _rocm_kfd_render_nodes_openable()
     else:
         # block=False: /api/system holds _system_gpu_cache_lock for the whole call.
         candidates = get_physical_gpu_inventory(block = False).get("devices") or []
-    # Windows numbers AMD adapters by DirectX LUID, which HIP's order only matches when there is one to number.
-    unmapped = (
-        platform.system() == "Windows"
-        and sum(1 for d in candidates if d.get("vendor") == "amd") > 1
-    )
+        # Windows numbers AMD adapters by DirectX LUID, which HIP's order only matches when there is one to number.
+        unmapped = (
+            platform.system() == "Windows"
+            and sum(1 for d in candidates if d.get("vendor") == "amd") > 1
+        )
     rows = []
     for device in candidates:
         vendor = device.get("vendor")

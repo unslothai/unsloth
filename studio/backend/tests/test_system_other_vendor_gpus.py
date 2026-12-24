@@ -297,6 +297,7 @@ def _linux_kfd_host(monkeypatch, cards):
     monkeypatch.setattr(hw, "get_physical_gpu_inventory", _refuse)
     monkeypatch.setattr(hw, "_rocm_kfd_gpu_pci_ids", lambda: [pci for pci, _, _ in cards])
     monkeypatch.setattr(amd, "amd_kfd_gpu_gfx_targets", lambda: [gfx for _, gfx, _ in cards])
+    monkeypatch.setattr(hw, "_rocm_kfd_render_nodes_openable", lambda: True)
     monkeypatch.setattr(
         hw,
         "_rocm_linux_sysfs_vram_by_pci_gb",
@@ -329,6 +330,20 @@ def test_a_discrete_card_keeps_its_ordinal_after_an_igpu(monkeypatch):
 
     rows = hw.other_vendor_gpu_report("cuda")["other_vendor_devices"]
     assert [row["qualified_id"] for row in rows] == ["rocm:0"]
+
+
+def test_a_closed_render_node_unmaps_the_linux_amd_rows(monkeypatch):
+    """A container given only the second card's render node: ROCm numbers that card 0, KFD still 1."""
+    hw = _linux_kfd_host(
+        monkeypatch,
+        [("0000:03:00.0", "gfx1201", 31.86), ("0000:0a:00.0", "gfx1100", 23.98)],
+    )
+    report = lambda: hw.other_vendor_gpu_report("cuda")["other_vendor_devices"]
+    assert [row["qualified_id"] for row in report()] == ["rocm:0", "rocm:1"]
+
+    monkeypatch.setattr(hw, "_rocm_kfd_render_nodes_openable", lambda: False)
+    assert [(row["index"], row["qualified_id"]) for row in report()] == [(None, None)] * 2
+    assert [row["memory_total_gb"] for row in report()] == [31.86, 23.98]
 
 
 def test_disagreeing_kfd_readers_list_nothing(monkeypatch):
