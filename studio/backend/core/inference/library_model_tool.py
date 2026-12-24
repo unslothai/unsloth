@@ -40,6 +40,10 @@ ERR_OWN_MODEL = (
     "Error: '{model}' is the model answering in this chat, so there is nothing to ask it. Answer "
     "directly, or name another model."
 )
+ERR_EDITS_ONLY = "Error: {model} only edits images, and this tool sends it none."
+ERR_REFERENCES_ONLY = (
+    "Error: {model} only makes video from reference images or clips, and this tool sends it none."
+)
 ERR_NEEDS_LYRICS = (
     "Error: {model} makes songs. Give the words in lyrics and describe the music in prompt."
 )
@@ -162,14 +166,34 @@ def _may_unload_chat() -> bool:
     return current_load_policy() is LoadPolicy.ANY and not keyless
 
 
+def _needs_media_input(owner: str, pick) -> Optional[str]:
+    """The error for a model that only works from an image or clip, which this text-only tool never sends."""
+    from core.inference.gpu_arbiter import VIDEO
+    from core.inference.media_locality import is_edit_only, normalized_pick
+    from core.inference.media_model_index import expected_partition
+
+    if owner == VIDEO:
+        if expected_partition(normalized_pick(pick)) == "ref2va":
+            return ERR_REFERENCES_ONLY.format(model = pick.model_id)
+    elif is_edit_only(pick):
+        return ERR_EDITS_ONLY.format(model = pick.model_id)
+    return None
+
+
 def _listing(groups: tuple = ()) -> str:
     """``groups`` adds (kind, ids) pairs the media index does not cover, such as chat models."""
+    from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+    from core.inference.media_auto_switch import _resolve_pick
     from core.inference.media_model_index import IMAGE_TASK, VIDEO_TASK, available_media_model_ids
+
+    def runs(owner: str, name: str, task: str) -> bool:
+        pick = _resolve_pick(owner, name, task)
+        return pick is None or _needs_media_input(owner, pick) is None
 
     parts = []
     found = [
-        (kind, available_media_model_ids(task))
-        for kind, task in (("image", IMAGE_TASK), ("video", VIDEO_TASK))
+        (kind, [name for name in available_media_model_ids(task) if runs(owner, name, task)])
+        for kind, owner, task in (("image", DIFFUSION, IMAGE_TASK), ("video", VIDEO, VIDEO_TASK))
     ]
     for kind, ids in [*groups, *found]:
         if ids:
@@ -638,6 +662,10 @@ async def _swap_and_render(
     valid, mode = _unload_mode(arguments)
     if not valid:
         return ERR_UNLOAD_ARG
+    # Before the chat model is unloaded for a load that could make nothing.
+    refusal = await asyncio.to_thread(_needs_media_input, swap.owner, pick)
+    if refusal is not None:
+        return refusal
 
     async def render():
         with multi_model_mode_for_request(mode):

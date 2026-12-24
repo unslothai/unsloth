@@ -632,6 +632,52 @@ def test_the_listing_shows_image_and_video_models(world, video):
     )
 
 
+@pytest.mark.parametrize(
+    "task, pick, error",
+    [
+        (
+            IMAGE_TASK,
+            media_model_index.MediaModelPick("unsloth/Qwen-Image-Edit-2511", "/models/edit"),
+            tool.ERR_EDITS_ONLY,
+        ),
+        (
+            VIDEO_TASK,
+            media_model_index.MediaModelPick(
+                "unsloth/MiniMax-H3-GGUF",
+                "/models/h3",
+                "ref2va/minimax_h3_ref2va-Q4_K_M.gguf",
+                "gguf",
+            ),
+            tool.ERR_REFERENCES_ONLY,
+        ),
+    ],
+)
+def test_a_model_that_needs_an_image_or_clip_never_unloads_the_chat_model(
+    world, video, monkeypatch, task, pick, error
+):
+    wanted, fallback = (pick.model_id, task), media_auto_switch.resolve_local_media_model
+    ids = media_model_index.available_media_model_ids
+    monkeypatch.setattr(
+        media_auto_switch,
+        "resolve_local_media_model",
+        lambda name, task: pick if (name, task) == wanted else fallback(name, task),
+    )
+    monkeypatch.setattr(
+        media_model_index,
+        "available_media_model_ids",
+        lambda listed: ids(listed) + ([pick.model_id] if listed == task else []),
+    )
+    listing = _call(world, {})
+    assert "org/image-model" in listing and "org/video-model" in listing
+    assert pick.model_id not in listing
+
+    assert _call(world, {"model": pick.model_id, "prompt": "a fox"}) == error.format(
+        model = pick.model_id
+    )
+    assert video.owners == [] and world.calls == []
+    assert world.chat == CHAT
+
+
 def _note_load(started = True):
     """What the switch's own check does when a request loads its model."""
     if started and tool._LOADS.get() is not None:
