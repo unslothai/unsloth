@@ -20,7 +20,6 @@ def _tools(name):
 
 
 def _run(out, route):
-    # conftest.py fakes a GPU through these; the worker trains on the CPU, on either set of trainers.
     fake = ("UNSLOTH_ALLOW_CPU", "UNSLOTH_FORCE_GPU_PATH", "UNSLOTH_DISABLE_CPU_FALLBACK")
     env = {k: v for k, v in os.environ.items() if k not in fake}
     env.update(CUDA_VISIBLE_DEVICES = "", UNSLOTH_FORCE_CPU = "1", UNSLOTH_COMPILE_DISABLE = "1")

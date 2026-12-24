@@ -3723,7 +3723,6 @@ RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__tokenize_prompts)
 
 
 def rl_trainer_row_tools_prompts(function_name, function):
-    """TRL 1.x renders a batch of prompts in one call, without the rows' own `tools`."""
     if function_name == "_generate_and_score_completions":
         batch = 'prompts = [x["prompt"] for x in inputs]'
         return function.replace(

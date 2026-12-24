@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The `tools` column in the preference trainers and GRPO: TRL reads it only for DPO and KTO, from 1.x on."""
-
 from __future__ import annotations
 
 import importlib
@@ -17,7 +15,6 @@ _ORIGINAL = {}
 
 
 def _without_nulls(value):
-    # Arrow gives every function the parameter names of all the others, as nulls.
     if isinstance(value, dict):
         return {k: _without_nulls(v) for k, v in value.items() if v is not None}
     if isinstance(value, (list, tuple)):
@@ -66,7 +63,6 @@ def patch_trl_row_tools():
 
 
 def _spoken(prompt):
-    # For a vision model TRL turns the text of a turn into content blocks and adds the images after the batch is read.
     if not isinstance(prompt, list):
         return prompt
     turns = []
@@ -88,7 +84,6 @@ def grpo_batch_tools(inputs):
 
 
 def grpo_chat_template(trainer, prompts):
-    """A chat template renderer giving each prompt its own row's functions; the trainer's own `tools`, if set, win."""
     render = trainer.processing_class.apply_chat_template
     batch = getattr(trainer, "_unsloth_batch_tools", None)
     if not batch or getattr(trainer, "tools", None):

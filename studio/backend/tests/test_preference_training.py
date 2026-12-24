@@ -574,7 +574,6 @@ def test_rows_whose_tools_do_not_fit_are_left_out_and_counted():
     config = {"max_length": 128, "max_prompt_length": 64, "max_completion_length": 64}
     kept, dropped = pref.fit_rows_with_tools(data, _WordTokenizer(), config)
     assert dropped == 1 and [bool(t) for t in kept["tools"]] == [True, True, False]
-    # The half and half split would have cut the long list of functions.
     assert 64 < config["max_prompt_length"] <= 128 and config["max_completion_length"] == 64
     config = {"max_length": 128, "max_prompt_length": 40}
     assert pref.fit_rows_with_tools(data, _WordTokenizer(), config, 40)[1] == 2

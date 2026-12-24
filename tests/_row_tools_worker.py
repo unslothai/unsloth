@@ -100,7 +100,7 @@ def rollout(kind, form, out):
     def spy(*args, **kwargs):
         ids = kwargs["input_ids"] if "input_ids" in kwargs else args[0]
         seen.extend(tokenizer.batch_decode(ids))
-        if kind == "rloo":  # its backward fails on the CPU with TRL 0.23
+        if kind == "rloo":
             raise _Generated
         return generate(*args, **kwargs)
 
@@ -115,12 +115,12 @@ def rollout(kind, form, out):
 if __name__ == "__main__":
     out, route = sys.argv[1:]
     if route == "gpu":
-        import unsloth.models  # noqa: F401  (replaces TRL's trainers, as on a GPU)
+        import unsloth.models  # noqa: F401
     result = {}
     for form in ("list", "json", "none"):
         for kind in ("dpo", "kto", "orpo"):
             result[f"{kind}/{form}"] = preference(kind, form, out)
-        if route == "gpu":  # CPU training keeps TRL's own GRPO and RLOO
+        if route == "gpu":
             for kind in ("grpo", "rloo"):
                 result[f"{kind}/{form}"] = rollout(kind, form, out)
     with open(f"{out}/prompts.json", "w", encoding = "utf-8") as f:

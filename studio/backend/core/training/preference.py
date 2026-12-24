@@ -660,8 +660,7 @@ def fit_rows_with_tools(
     config: dict,
     max_prompt_length: Optional[int] = None,
 ):
-    """Drops rows that overflow the context with their functions, as TRL would cut them silently. Older TRL halves
-    the context between prompt and answer, so `config`'s limits grow to fit, unless `max_prompt_length` is set."""
+    """Drops rows overflowing the context with their functions. Older TRL halves the context; `config`'s limits grow."""
     limit = config["max_length"]
     longest = {"max_prompt_length": 0, "max_completion_length": 0}
     kept = []
