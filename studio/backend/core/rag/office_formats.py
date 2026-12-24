@@ -868,6 +868,31 @@ def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> 
     return strings[index]
 
 
+_ODF_HIDEABLE = frozenset(_q("text", tag) for tag in ("section", "p", "h"))
+
+
+def _odf_hidden_fields(node: ET.Element):
+    """Whether each hidden-paragraph field hides, for this paragraph and not the ones nested in it."""
+    for child in node:
+        if child.tag == _q("text", "hidden-paragraph"):
+            yield child.get(_q("text", "is-hidden")) == "true"
+        elif child.tag not in _ODF_HIDEABLE:
+            yield from _odf_hidden_fields(child)
+
+
+def _odf_hidden(node: ET.Element) -> bool:
+    """Whether this is a section or paragraph that is hidden in the saved document."""
+    if node.tag not in _ODF_HIDEABLE:
+        return False
+    if node.tag == _q("text", "section"):
+        # A conditional section records its state in is-hidden, and only while it is hidden.
+        display, hidden = node.get(_q("text", "display")), node.get(_q("text", "is-hidden"))
+        return display == "none" or hidden == "true"
+    # One field that does not hide the paragraph keeps it visible.
+    fields = list(_odf_hidden_fields(node))
+    return bool(fields) and all(fields)
+
+
 def _odf_inline(node: ET.Element, budget: _Budget) -> str:
     parts = [node.text or ""]
     for child in node:
@@ -880,9 +905,10 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             parts.append("\n")
         elif tag == _q("text", "note"):
             body = child.find(_q("text", "note-body"))
-            if body is not None:
-                parts.append(" [" + " ".join(_odf_blocks(body, budget)) + "]")
-        elif tag in (
+            lines = _odf_blocks(body, budget) if body is not None else []
+            if lines:
+                parts.append(" [" + " ".join(lines) + "]")
+        elif _odf_hidden(child) or tag in (
             _q("office", "annotation"),
             _q("office", "binary-data"),
             _q("text", "ruby-text"),
@@ -992,24 +1018,12 @@ def _ods_streamed(zf: "_Archive", budget: _Budget) -> list[Section]:
 _ODF_SKIP = frozenset(
     (_q("office", "annotation"), _q("presentation", "notes"), _q("text", "tracked-changes"))
 )
-_ODF_HIDEABLE = frozenset(_q("text", tag) for tag in ("section", "p", "h"))
-
-
-def _odf_hidden(node: ET.Element) -> bool:
-    """Whether a section or paragraph is hidden in the saved document."""
-    hidden = _q("text", "is-hidden")
-    if node.tag == _q("text", "section"):
-        # A conditional section records its state in is-hidden, and only while it is hidden.
-        return node.get(_q("text", "display")) == "none" or node.get(hidden) == "true"
-    # One field that does not hide the paragraph keeps it visible.
-    fields = [field.get(hidden) == "true" for field in node.iter(_q("text", "hidden-paragraph"))]
-    return bool(fields) and all(fields)
 
 
 def _odf_blocks(node: ET.Element, budget: _Budget) -> list[str]:
     lines: list[str] = []
     for child in node:
-        if child.tag in _ODF_HIDEABLE and _odf_hidden(child):
+        if _odf_hidden(child):
             continue
         if child.tag in (_q("text", "p"), _q("text", "h")):
             text = _odf_inline(child, budget)

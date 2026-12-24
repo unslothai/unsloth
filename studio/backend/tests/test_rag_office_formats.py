@@ -1826,6 +1826,41 @@ def test_odt_drops_only_the_sections_and_paragraphs_that_are_hidden(tmp_path):
     assert _text(path) == "Limit: $120\nTravel\nMeals"
 
 
+@pytest.mark.parametrize(
+    "nested, expected",
+    [
+        (
+            "<text:note><text:note-citation>1</text:note-citation>"
+            "<text:note-body>{hidden}</text:note-body></text:note>",
+            "Total is 500 due",
+        ),
+        (
+            "<text:note><text:note-citation>1</text:note-citation>"
+            "<text:note-body>{hidden}<text:p>net</text:p></text:note-body></text:note>",
+            "Total is 500 [net] due",
+        ),
+        ("<draw:frame><draw:text-box>{hidden}</draw:text-box></draw:frame>", "Total is 500 due"),
+        (
+            '<draw:frame><draw:text-box><text:section text:display="none"><text:p>draft</text:p>'
+            "</text:section></draw:text-box></draw:frame>",
+            "Total is 500 due",
+        ),
+        ("<text:span>{field}</text:span>", ""),
+    ],
+    ids = ["footnote", "footnote-part", "text-frame", "section-in-frame", "own-field-in-span"],
+)
+def test_odt_nested_hidden_content_does_not_hide_the_paragraph_around_it(
+    tmp_path, nested, expected
+):
+    field = '<text:hidden-paragraph text:condition="ooow:draft==1" text:is-hidden="true"/>'
+    nested = nested.format(field = field, hidden = f"<text:p>{field}draft</text:p>")
+    path = _odf(
+        tmp_path / "nested.odt",
+        f"<office:text><text:p>Total is 500{nested} due</text:p></office:text>",
+    )
+    assert _text(path) == expected
+
+
 def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
     def row(attributes, *cells):
         cells = "".join(
