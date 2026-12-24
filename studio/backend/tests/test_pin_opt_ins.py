@@ -102,6 +102,7 @@ ALL = (
     "GGML_CPU_REPACK_MMID_GEMM",
     "LLAMA_MOE_CACHE_SEED",
     "GGML_CPU_Q8_THREE",
+    "LLAMA_MOE_PROMPT_STAGE_LOOP",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -1858,3 +1859,41 @@ def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "aarch64")
     assert run() == []
+
+
+STAGE_LOOP = "LLAMA_MOE_PROMPT_STAGE_LOOP"
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_uploads_looped_down_experts_early(tmp_path, x86, monkeypatch, arch):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (STAGE_LOOP,)})
+    assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000]) == ([STAGE_LOOP], {STAGE_LOOP: "1"})
+    # The staging buffer was not measured on the tight plans of 8 to 12 GB cards; an unknown card counts as one.
+    for free in ([7600], [12000], None):
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = free)[0] == [], free
+    # Only what was measured: other backends, two cards, a CPU launch and one without the expert cache stay as they are.
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert (
+            _run(binary, CACHE, arch = arch, backend = backend, gpu_free_mib = [15000])[0] == []
+        ), backend
+    assert _run(binary, CACHE, arch = arch, n_gpus = 2, gpu_free_mib = [15000])[0] == []
+    assert _run(binary, [*CACHE, "-ngl", "0"], arch = arch, gpu_free_mib = [15000])[0] == []
+    assert _run(binary, [], arch = arch, gpu_free_mib = [15000])[0] == []
+    # A user's value stays, and the row has its own kill switch.
+    _, env = _run(binary, CACHE, env = {STAGE_LOOP: "0"}, arch = arch, gpu_free_mib = [15000])
+    assert env == {STAGE_LOOP: "0"}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_INKLING_STAGE_LOOP", "off")
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
+    # Not measured on Windows.
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
+
+
+def test_early_down_upload_leaves_other_models_and_older_builds_alone(tmp_path):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (STAGE_LOOP,)})
+    for arch in ("gemma4", "qwen4exp", "muse-glimmer", "nemochonk", "qwen35"):
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == [], arch
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libllama.so.1.1.1": ("LLAMA_MOE_PROMPT_STAGE_ANY",)})
+    assert _run(old, CACHE, arch = "inkling2", gpu_free_mib = [15000]) == ([], {})

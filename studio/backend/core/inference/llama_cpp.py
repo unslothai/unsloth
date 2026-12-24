@@ -17517,6 +17517,19 @@ _PIN_OPT_INS = (
         host = _x86_64_linux,
         cpu_only = True,
     ),
+    # The down experts of a looped layer upload while the product before them runs. Inkling-2-Mini UD-Q4_K_XL, 8K / 32K prompts:
+    # RTX 5060 Ti 16 GB +3.9% / not run, RTX 3090 held at 15.8 GB free +2.0% / +3.5%, same text and log probabilities. Takes up
+    # to 64 MiB of VRAM during a prompt while 128 MiB stay free: not on the tight 8 to 12 GB plans, nor on Windows, until measured.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_STAGE_LOOP",
+        "UNSLOTH_INKLING_STAGE_LOOP",
+        _LLAMA_LIB_GLOBS,
+        _INKLING2_ARCHS,
+        when = _moe_cache_on,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = (13 * 1024, 1 << 20),
+    ),
 )
 
 
