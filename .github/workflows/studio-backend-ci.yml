@@ -171,22 +171,22 @@ jobs:
         include:
           - python: '3.13'
             scope: full
-            shard: a-g
+            shard: a-d
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!a-g]*.py
+              --ignore-glob=tests/test_[!a-d]*.py
               --ignore-glob=tests/test_diffusion*.py
           - python: '3.13'
             scope: full
-            shard: diffusion+t
-            # fnmatch cannot negate a word: one letter at a time, so test_diffusers* stays in a-g.
+            shard: diffusion+e-g
+            # fnmatch cannot negate a word: one letter at a time, so test_diffusers* stays in a-d.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!dt]*.py
+              --ignore-glob=tests/test_[!de-g]*.py
               --ignore-glob=tests/test_d[!i]*.py
               --ignore-glob=tests/test_di[!f]*.py
               --ignore-glob=tests/test_dif[!f]*.py
@@ -197,26 +197,34 @@ jobs:
               --ignore-glob=tests/test_diffusio[!n]*.py
           - python: '3.13'
             scope: full
-            shard: h-l+r
+            shard: h-k+r
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!h-lr]*.py
+              --ignore-glob=tests/test_[!h-kr]*.py
           - python: '3.13'
             scope: full
-            shard: m-q
+            shard: l+n-q
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!m-q]*.py
+              --ignore-glob=tests/test_[!ln-q]*.py
+          - python: '3.13'
+            scope: full
+            shard: m+u-z
+            selection: >-
+              tests/
+              --ignore-glob=tests/*/*
+              --ignore-glob=tests/*_test.py
+              --ignore-glob=tests/test_[!mu-z]*.py
           - python: '3.13'
             scope: full
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-rt]*.py
+              --ignore-glob=tests/test_[a-ru-z]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
@@ -408,7 +416,7 @@ jobs:
           fi
 
       - name: Backend tests that cannot share a worker
-        if: matrix.scope == 'full' && matrix.shard == 'a-g' && !steps.plan.outputs.narrow
+        if: matrix.scope == 'full' && matrix.shard == 'a-d' && !steps.plan.outputs.narrow
         working-directory: studio/backend
         # Relative timing tests run serially in one process.
         run: |
