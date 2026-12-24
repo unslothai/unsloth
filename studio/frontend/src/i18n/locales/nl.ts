@@ -1311,6 +1311,7 @@ export const nl = {
     cantListenWith: "Spraakmodus kan nog niet luisteren met dat model.",
     chatModelVoice: "Stem van het chatmodel",
     chatModelVoiceHint: "Hoort je en antwoordt met een eigen stem",
+    chatModelSpeakerNote: "Wordt gebruikt als het model een antwoord voorleest. Als het direct op je spraak antwoordt, kiest het zelf de stem.",
     chatModelCannotSpeak: "Het chatmodel kan niet met spraak antwoorden. Laad LFM3-Audio-2B of LFM3-Omni-2B, of kies een andere stem.",
     lfmGgufCannotSpeak: "GGUF-versies van LFM3 kunnen niet met hun eigen stem antwoorden (die van LFM3-Audio draait op audio.cpp alleen als stem). Laad daarvoor het safetensors-model van LFM3, of kies een andere stem.",
     speakerFemale: "Vrouwelijk",

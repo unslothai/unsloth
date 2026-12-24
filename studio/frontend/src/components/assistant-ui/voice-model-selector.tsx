@@ -248,6 +248,9 @@ export const VoicePresetPanel: FC<{
               )}
             </button>
           ))}
+          {isChatModelVoice(preset.modelId) && (
+            <p className="px-2 pb-1 pt-1 text-ui-11 text-muted-foreground">{t("voicePanel.chatModelSpeakerNote")}</p>
+          )}
         </>
       )}
       {preset.canClone && (

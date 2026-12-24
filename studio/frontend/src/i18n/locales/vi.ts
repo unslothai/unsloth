@@ -1303,6 +1303,7 @@ export const vi = {
     cantListenWith: "Chế độ giọng nói chưa thể lắng nghe bằng mô hình đó.",
     chatModelVoice: "Giọng của mô hình chat",
     chatModelVoiceHint: "Nghe bạn và trả lời bằng giọng của chính nó",
+    chatModelSpeakerNote: "Dùng khi mô hình đọc to câu trả lời. Khi trả lời trực tiếp lời nói của bạn, mô hình tự chọn giọng.",
     chatModelCannotSpeak: "Mô hình chat không thể trả lời bằng giọng nói. Hãy tải LFM3-Audio-2B hoặc LFM3-Omni-2B, hoặc chọn giọng khác.",
     lfmGgufCannotSpeak: "Bản GGUF của LFM3 không thể trả lời bằng giọng của chính nó (LFM3-Audio chạy trên audio.cpp chỉ như một giọng đọc). Hãy tải mô hình LFM3 dạng safetensors để làm điều đó, hoặc chọn giọng khác.",
     speakerFemale: "Nữ",

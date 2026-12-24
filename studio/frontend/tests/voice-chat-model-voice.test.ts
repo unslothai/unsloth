@@ -4,6 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { readSrc } from "./helpers/kit.ts";
+
 import { joinWavBase64, pcmWavBase64 } from "../src/features/chat/utils/wav-chunks.ts";
 import {
   coalescedTurnAudio,
@@ -168,4 +170,13 @@ test("the speaker resets only when crossing to or from the chat model's voice", 
   assert.equal(speakerCarriesOver(VOICE_CHAT_MODEL_VOICE, "audiocpp-kokoro"), false);
   assert.equal(speakerCarriesOver("audiocpp-kokoro", "audiocpp-other"), true);
   assert.equal(speakerCarriesOver(VOICE_CHAT_MODEL_VOICE, VOICE_CHAT_MODEL_VOICE), true);
+});
+
+test("both speaker pickers say the chat model picks its own voice when it answers speech", () => {
+  for (const file of [
+    "components/assistant-ui/voice-model-selector.tsx",
+    "features/settings/components/voice-mode-switches.tsx",
+  ]) {
+    assert.ok(readSrc(file).includes('t("voicePanel.chatModelSpeakerNote")'), file);
+  }
 });

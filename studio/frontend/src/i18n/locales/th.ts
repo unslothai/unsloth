@@ -1253,6 +1253,7 @@ export const th = {
     cantListenWith: "โหมดเสียงยังฟังด้วยโมเดลนั้นไม่ได้",
     chatModelVoice: "เสียงของโมเดลแชท",
     chatModelVoiceHint: "ฟังคุณและตอบด้วยเสียงของตัวเอง",
+    chatModelSpeakerNote: "ใช้เมื่อโมเดลอ่านคำตอบออกเสียง เมื่อตอบเสียงพูดของคุณโดยตรง โมเดลจะเลือกเสียงเอง",
     chatModelCannotSpeak: "โมเดลแชทตอบเป็นเสียงพูดไม่ได้ โหลด LFM3-Audio-2B หรือ LFM3-Omni-2B หรือเลือกเสียงอื่น",
     lfmGgufCannotSpeak: "LFM3 รุ่น GGUF ตอบด้วยเสียงของตัวเองไม่ได้ (LFM3-Audio ทำงานบน audio.cpp เป็นเสียงอย่างเดียว) โหลดโมเดล LFM3 แบบ safetensors เพื่อให้ตอบด้วยเสียงตัวเอง หรือเลือกเสียงอื่น",
     speakerFemale: "หญิง",

@@ -1172,6 +1172,7 @@ export const ko = {
     modelsOwnVoice: "모델 고유의 목소리",
     chatModelVoice: "채팅 모델의 목소리",
     chatModelVoiceHint: "내 말을 듣고 자신의 목소리로 답합니다",
+    chatModelSpeakerNote: "모델이 답변을 소리 내어 읽을 때 사용됩니다. 내 말에 직접 답할 때는 모델이 목소리를 스스로 고릅니다.",
     chatModelCannotSpeak: "채팅 모델이 음성으로 답할 수 없습니다. LFM3-Audio-2B 또는 LFM3-Omni-2B를 불러오거나 다른 목소리를 고르세요.",
     lfmGgufCannotSpeak: "LFM3의 GGUF 버전은 자기 목소리로 답할 수 없습니다(LFM3-Audio는 audio.cpp에서 목소리로만 동작합니다). 자기 목소리로 답하게 하려면 safetensors 버전 LFM3를 불러오거나 다른 목소리를 고르세요.",
     speakerFemale: "여성",

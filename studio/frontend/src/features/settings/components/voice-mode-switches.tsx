@@ -272,7 +272,11 @@ function SpeakingVoiceRow() {
   return (
     <SettingsRow
       label={label}
-      description={t("settings.voice.voiceMode.voice.description", { model: modelName })}
+      description={
+        chatVoice
+          ? t("voicePanel.chatModelSpeakerNote")
+          : t("settings.voice.voiceMode.voice.description", { model: modelName })
+      }
       below={
         chatVoice ? null : (
           <div className="w-full">

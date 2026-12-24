@@ -1209,6 +1209,7 @@ export const he = {
     modelsOwnVoice: "הקול של המודל עצמו",
     chatModelVoice: "הקול של מודל הצ'אט",
     chatModelVoiceHint: "שומע אותך ועונה בקולו",
+    chatModelSpeakerNote: "בשימוש כשהמודל מקריא תשובה. כשהוא עונה ישירות לדיבור שלך, הוא בוחר את הקול בעצמו.",
     chatModelCannotSpeak: "מודל הצ'אט לא יכול לענות בדיבור. טען את LFM3-Audio-2B או LFM3-Omni-2B, או בחר קול אחר.",
     lfmGgufCannotSpeak: "גרסאות GGUF של LFM3 לא יכולות לענות בקול שלהן (LFM3-Audio רץ ב-audio.cpp כקול בלבד). לשם כך טען את מודל LFM3 בפורמט safetensors, או בחר קול אחר.",
     speakerFemale: "נשי",

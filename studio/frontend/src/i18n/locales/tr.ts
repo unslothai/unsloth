@@ -1296,6 +1296,7 @@ export const tr = {
     cantListenWith: "Ses modu henüz bu modelle dinleyemiyor.",
     chatModelVoice: "Sohbet modelinin sesi",
     chatModelVoiceHint: "Sizi duyar ve kendi sesiyle yanıt verir",
+    chatModelSpeakerNote: "Model bir yanıtı sesli okurken kullanılır. Konuşmanıza doğrudan yanıt verirken sesi kendisi seçer.",
     chatModelCannotSpeak: "Sohbet modeli sesli yanıt veremiyor. LFM3-Audio-2B veya LFM3-Omni-2B yükleyin ya da başka bir ses seçin.",
     lfmGgufCannotSpeak: "LFM3'ün GGUF sürümleri kendi sesiyle yanıt veremez (LFM3-Audio, audio.cpp üzerinde yalnızca ses olarak çalışır). Bunun için LFM3'ün safetensors modelini yükleyin ya da başka bir ses seçin.",
     speakerFemale: "Kadın",

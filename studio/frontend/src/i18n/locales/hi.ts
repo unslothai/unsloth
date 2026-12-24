@@ -1173,6 +1173,7 @@ export const hi = {
     modelsOwnVoice: "मॉडल की अपनी आवाज़",
     chatModelVoice: "चैट मॉडल की आवाज़",
     chatModelVoiceHint: "आपको सुनता है और अपनी आवाज़ में जवाब देता है",
+    chatModelSpeakerNote: "जब मॉडल जवाब पढ़कर सुनाता है तब इस्तेमाल होता है। जब वह सीधे आपकी बोली का जवाब देता है, तो आवाज़ खुद चुनता है।",
     chatModelCannotSpeak: "चैट मॉडल बोलकर जवाब नहीं दे सकता। LFM3-Audio-2B या LFM3-Omni-2B लोड करें, या कोई दूसरी आवाज़ चुनें।",
     lfmGgufCannotSpeak: "LFM3 के GGUF संस्करण अपनी आवाज़ में जवाब नहीं दे सकते (LFM3-Audio, audio.cpp पर सिर्फ़ आवाज़ के रूप में चलता है)। इसके लिए LFM3 का safetensors मॉडल लोड करें, या कोई दूसरी आवाज़ चुनें।",
     speakerFemale: "महिला",

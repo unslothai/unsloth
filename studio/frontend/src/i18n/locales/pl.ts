@@ -1310,6 +1310,7 @@ export const pl = {
       "Tryb głosowy nie potrafi jeszcze słuchać za pomocą tego modelu.",
     chatModelVoice: "Głos modelu czatu",
     chatModelVoiceHint: "Słyszy cię i odpowiada własnym głosem",
+    chatModelSpeakerNote: "Używany, gdy model czyta odpowiedź na głos. Gdy odpowiada bezpośrednio na twoją mowę, sam wybiera głos.",
     chatModelCannotSpeak: "Model czatu nie potrafi odpowiadać mową. Załaduj LFM3-Audio-2B lub LFM3-Omni-2B albo wybierz inny głos.",
     lfmGgufCannotSpeak: "Wersje GGUF modelu LFM3 nie potrafią odpowiadać własnym głosem (wersja LFM3-Audio działa w audio.cpp tylko jako głos). Załaduj do tego model LFM3 w formacie safetensors albo wybierz inny głos.",
     speakerFemale: "Żeński",

@@ -1302,6 +1302,7 @@ export const cs = {
     cantListenWith: "Hlasový režim zatím s tímto modelem neumí poslouchat.",
     chatModelVoice: "Hlas chatovacího modelu",
     chatModelVoiceHint: "Slyší vás a odpovídá vlastním hlasem",
+    chatModelSpeakerNote: "Použije se, když model čte odpověď nahlas. Když odpovídá přímo na vaši řeč, volí si hlas sám.",
     chatModelCannotSpeak: "Chatovací model neumí odpovídat řečí. Načtěte LFM3-Audio-2B nebo LFM3-Omni-2B, nebo vyberte jiný hlas.",
     lfmGgufCannotSpeak: "Verze GGUF modelu LFM3 neumí odpovídat vlastním hlasem (verze LFM3-Audio běží v audio.cpp jen jako hlas). Načtěte k tomu model LFM3 ve formátu safetensors, nebo vyberte jiný hlas.",
     speakerFemale: "Ženský",

@@ -1183,6 +1183,7 @@ export const en = {
     modelsOwnVoice: "Model's own voice",
     chatModelVoice: "Chat model's voice",
     chatModelVoiceHint: "Hears you and answers in its own voice",
+    chatModelSpeakerNote: "Used when the model reads a reply aloud. When it answers your speech directly, it picks the voice itself.",
     chatModelCannotSpeak: "The chat model can't answer in speech. Load LFM3-Audio-2B or LFM3-Omni-2B, or pick another voice.",
     lfmGgufCannotSpeak: "GGUF builds of LFM3 can't answer in their own voice (LFM3-Audio's runs on audio.cpp as a voice only). Load the safetensors LFM3 model for that, or pick another voice.",
     speakerFemale: "Female",
