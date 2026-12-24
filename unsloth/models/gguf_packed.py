@@ -4656,6 +4656,9 @@ def _arch_parameter_scales(arch):
     return re.compile("|".join(patterns))
 
 
+_GGML_NVFP4 = 40
+
+
 def _weight_scale_tensors(header):
     """{weight tensor name: its `.scale` TensorInfo} for llama.cpp's optional per-tensor ({1}, 2-D weight) or
     per-expert ({n_expert}, 3-D stack) F32 scale: llama.cpp multiplies the weight's matmul output by it
@@ -4673,6 +4676,10 @@ def _weight_scale_tensors(header):
             continue
         weight = by_name.get(name[: -len(suffix)] + ".weight")
         if weight is None:
+            continue
+        if suffix == ".input_scale" and weight.ggml_type == _GGML_NVFP4:
+            # ModelOpt's calibrated range for 4-bit activations, not part of the weight: llama.cpp loads it and
+            # multiplies nothing by it, and training computes with 16-bit activations.
             continue
         experts = weight.shape[0] if len(weight.shape) == 3 else 1
         numel = 1
@@ -5544,8 +5551,14 @@ def gguf_layer_bytes(
         header, _ = _merged_header(path)
     header = _split_fused_gguf_tensors(header)
     shapes = {info.name: info.shape for info in header.tensors}
-    # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks stay packed.
-    scaled = {name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2}
+    # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks and NVFP4 stay packed.
+    types_of = {info.name: info.ggml_type for info in header.tensors}
+    scaled = {
+        name
+        for name, info in _weight_scale_tensors(header).items()
+        if len(shapes[name]) == 2
+        and not _native_nvfp4_scale(types_of[name], math.prod(info.shape))
+    }
     dense = _dequantized_tensor_names(header, config) | scaled
     padded = _padded_half_bytes(header, config)
     dtype_size = torch.empty((), dtype = dtype).element_size()
@@ -6423,6 +6436,72 @@ def _carry_disk_ref(old, new):
     return new
 
 
+def _native_nvfp4_scale(ggml_type, scale_numel):
+    """Whether a 2-D weight with a GGUF scale stays packed as Unsloth's NVFP4 Linear instead of becoming dense."""
+    return int(ggml_type) == _GGML_NVFP4 and int(scale_numel) == 1
+
+
+def _nvfp4_layout_of_gguf(packed):
+    """GGUF NVFP4 blocks `(rows, blocks * 36)` as compressed-tensors' NVFP4 (codes, E4M3 group scales): the same bits
+    in another order. A block holds 64 values: 4 scale bytes, then 4 groups of 8 bytes, whose low nibbles are values
+    0 to 7 and high nibbles values 8 to 15 of the group. None when a scale does not fit E4M3."""
+    rows = packed.shape[0]
+    blocks = packed.reshape(rows, -1, 36)
+    scale = blocks[:, :, :4].reshape(rows, -1)
+    if bool((scale == 0xFF).any()):
+        return None  # 480 to ggml, which E4M3 cannot hold (converters clear the top bit, so no file of theirs has it)
+    # ggml reads 0x7F as 0, E4M3 as NaN; it ignores the top bit.
+    scale = torch.where(scale == 0x7F, torch.zeros_like(scale), scale & 0x7F)
+    scale = scale.view(torch.float8_e4m3fn)
+    groups = blocks[:, :, 4:].reshape(rows, -1, 8)
+    low, high = groups & 0x0F, groups >> 4
+    even = torch.cat([low[..., 0::2], high[..., 0::2]], dim = -1)
+    odd = torch.cat([low[..., 1::2], high[..., 1::2]], dim = -1)
+    return (even | (odd << 4)).reshape(rows, -1).contiguous(), scale.contiguous()
+
+
+def _native_nvfp4_linear(module, weight_scale, bias, dtype):
+    """The Linear of an NVFP4 GGUF weight that has a per-tensor scale, on Unsloth's NVFP4 kernels (they carry that
+    scale; the GGUF ones do not), or None when it has to become dense."""
+    weight = module.weight
+    if (
+        weight_scale is None
+        or not _native_nvfp4_scale(module.ggml_type, weight_scale.numel())
+        or module.input_permutation is not None
+        or _disk_backed(weight)
+    ):
+        return None
+    factor = float(weight_scale.reshape(-1)[0])
+    if not (math.isfinite(factor) and factor > 0):
+        return None
+    layout = _nvfp4_layout_of_gguf(weight.data)
+    if layout is None:
+        return None
+    codes, scale = layout
+    from .onthefly_quant import _dense_state_dict_hook, _dequantize_onthefly_, _routed_linear_parts
+
+    cls, _, forward = _routed_linear_parts()
+    new = cls(module.in_features, module.out_features, bias = False, device = "meta")
+    del new._parameters["weight"]
+    # The kernels divide by the per-tensor scale (compressed-tensors' convention).
+    divisor = torch.tensor([1.0 / factor], dtype = torch.float32, device = codes.device)
+    for name, value in (
+        ("weight_packed", codes),
+        ("weight_scale", scale),
+        ("weight_global_scale", divisor),
+    ):
+        new.register_parameter(name, nn.Parameter(value, requires_grad = False))
+    if bias is not None:
+        new.bias = nn.Parameter(bias.detach().to(dtype), requires_grad = False)
+    # As `load_in_4bit = "nvfp4"` leaves its layers: merges, DoRA and saves decode with Unsloth's own kernels.
+    new._unsloth_nvfp4_dtype = dtype
+    new.forward = forward.__get__(new)
+    new.dequantize_ = _dequantize_onthefly_.__get__(new)
+    new._unsloth_onthefly_fp4 = True
+    new._register_state_dict_hook(_dense_state_dict_hook)
+    return new
+
+
 def convert_gguf_packed_model(model, dtype = None):
     """Swap transformers' GGUF modules for Unsloth's trainable ones, dequantize embeddings and lm_head, wrap expert
     stacks, and drop the (not trainable) quantizer. Returns a census dict."""
@@ -6483,7 +6562,15 @@ def convert_gguf_packed_model(model, dtype = None):
                     census["types"].get(head.ggml_type_name, 0) + 1
                 )
                 continue
-            if module is output_embeddings or name.endswith("lm_head") or weight_scale is not None:
+            is_head = module is output_embeddings or name.endswith("lm_head")
+            native = None if is_head else _native_nvfp4_linear(module, weight_scale, module.bias, dtype)
+            if native is not None:
+                model.set_submodule(name, native)
+                module.weight = None  # the blocks go now, not when the whole model is converted
+                census["native_nvfp4"] = census.get("native_nvfp4", 0) + 1
+                census["types"]["NVFP4"] = census["types"].get("NVFP4", 0) + 1
+                continue
+            if is_head or weight_scale is not None:
                 _refuse_disk_backed(module.weight, name)
                 # lm_head stays 16-bit, as with NF4.
                 # A 2-D weight with a GGUF weight scale: dense too, the scale folded in float32.
@@ -6594,6 +6681,10 @@ def convert_gguf_packed_model(model, dtype = None):
             model.tie_weights()
         except Exception:
             pass
+    if census.get("native_nvfp4"):
+        from .onthefly_quant import _routed_linear_parts
+
+        _routed_linear_parts()[1]()
     _warn_float32_packed_experts(dtype, census["packed_experts"])
     _drop_gguf_quantizer(model)
     if not getattr(model.config, "architectures", None):
