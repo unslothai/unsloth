@@ -12,7 +12,7 @@ import math
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Any, Collection, Literal, Mapping, Sequence
+from typing import Any, Collection, Literal, Mapping, NamedTuple, Sequence
 from urllib.parse import urlparse
 
 from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
@@ -1205,25 +1205,36 @@ _SETTLED_RESULTS = 3
 _WAITED_S = 5.0
 POLL_TOOLS = _SANDBOX_TOOLS | {"background_task"}
 _TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
+# The notices `tools._truncate` ends a cut output with, and all that can follow them.
 _CUT_NOTE = re.compile(
-    r"(?:\n\n\.\.\. \((?:truncated to \d+ chars for the model; )?(?:showing [^\n]*?, )?|\(output omitted: )"
-    r"(\d+) chars[^\n]*?(?:saved to (\S+?\.txt)|$)",
-    re.M,
+    r"(?:\n\n\.\.\. \(truncated to \d+ chars for the model; (?:showing [^\n]*?, )?"
+    r"|\A\(output omitted: )"
+    r"(\d+) chars[^\n]*?(?:saved to \S*?(\w+\.txt)[^\n]*)?(?:\n  (?:sed -n|tail -c) [^\n]*\))?"
+    r"(?:\nHint: [^\n]*)?(?:\nExecution timed out after \d+ seconds\.)?\Z"
 )
 
 
-def _whole_output(text: str) -> tuple[str, str]:
-    """What is shown of an output, and what tells the whole of it if that was cut: the length and the
-    saved file, named by its content. A small window cuts the same output elsewhere each time."""
-    *_, note = [None, *_CUT_NOTE.finditer(text, max(0, len(text) - 2000))]
-    return (text[: note.start()], f"{note[1]} {note[2] or ''}") if note else (text, "")
+class _Output(NamedTuple):
+    """What is shown of an output, with the length and content name of the whole of it."""
+
+    shown: str
+    size: int
+    name: str | None
 
 
-def _same_whole(one: tuple[str, str], other: tuple[str, str]) -> bool:
-    if one[1] != other[1] or not one[1]:
-        return one == other
-    shorter, longer = sorted((one[0], other[0]), key = len)
-    return one[1].endswith(".txt") or longer.startswith(shorter)
+def _whole_output(text: str) -> _Output:
+    note = _CUT_NOTE.search(text, max(0, len(text) - 2000))
+    if note is None or int(note[1]) <= note.start():
+        from .tools import _digest_and_head
+        return _Output(text, len(text), f"{_digest_and_head(text, 0)[0]}.txt")
+    return _Output(text[: note.start()], int(note[1]), note[2])
+
+
+def _same_whole(one: _Output, other: _Output) -> bool:
+    """A small window cuts the same output at another place each time, or not at all."""
+    if one.size != other.size or (one.name and other.name and one.name != other.name):
+        return False
+    return one.shown.startswith(other.shown) or other.shown.startswith(one.shown)
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1511,7 +1522,7 @@ class ToolLoopController:
         self._workspace_novel = 0
         self._workspace_novel_at: dict[str, int] = {}
         self._batch_commands: set[str] = set()
-        self._same_output: dict[str, tuple[tuple[str, str], int]] = {}
+        self._same_output: dict[str, tuple[_Output, int]] = {}
         self._new_outputs = 0
         self._duplicate_noop_counts: dict[str, int] = {}
         self._duplicate_noop_limit = max(1, duplicate_noop_limit)
@@ -1539,7 +1550,7 @@ class ToolLoopController:
         return (
             tool_name in _SANDBOX_TOOLS
             and key not in self._batch_commands
-            and self._same_output.get(key, (("", ""), 0))[1] < _SETTLED_RESULTS
+            and self._same_output.get(key, (None, 0))[1] < _SETTLED_RESULTS
         )
 
     def _note_output(self, decision: ToolCallDecision, text: str) -> None:
@@ -1553,7 +1564,7 @@ class ToolLoopController:
         if waited:
             self._same_output.clear()
         if last is not None and _same_whole(output, last):
-            self._same_output[decision.key] = (last, times + (not waited))
+            self._same_output[decision.key] = (output, times + (not waited))
         else:
             self._same_output[decision.key] = (output, 1)
             self._new_outputs += 1

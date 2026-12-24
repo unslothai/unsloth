@@ -47,6 +47,7 @@ from core.inference.tool_call_parser import (
 )
 from core.inference.tools import (
     _timed_out_result,
+    _truncate,
     ALL_TOOLS,
     MAX_TOOL_TEXT_CHARS,
     _mcp_specs_for_server,
@@ -1536,6 +1537,43 @@ def test_a_command_stuck_on_one_output_still_ends(outputs, waited):
     ]
     assert actions[:5] == ["execute"] * 3 + ["duplicate"] * 2
     assert controller.force_final_answer
+
+
+_ROWS = "".join(f"order {i} costs {i * 7}\n" for i in range(120))
+
+
+@pytest.mark.parametrize("saved", [False, True], ids = ["unsaved", "saved"])
+def test_one_output_cut_at_any_place_or_not_at_all_is_the_same(tmp_path, saved):
+    for limits in ((900, 1200, 700, 1500), (9999, 900, 9999, 0), (0, 100, 900, 9999)):
+        controller = ToolLoopController(tools = [_tool("terminal")])
+        actions = [
+            _run_command(
+                controller,
+                f"c{limit}",
+                _truncate(_ROWS, limit, str(tmp_path) if saved else None),
+            )
+            for limit in limits
+        ]
+        assert actions == ["execute"] * 3 + ["duplicate"]
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        lambda i, note: f"(output omitted: 500 chars)\nstatus {i}",
+        lambda i, note: f"rows{note}\nstatus {i}",
+        lambda i, note: f"status {i}{note}",
+        lambda i, note: "row\n" * i + "\n\n... (500 chars)",
+        lambda i, note: _truncate(_ROWS * i, 900),
+    ],
+    ids = ["stub", "after-notice", "before-notice", "own-notice", "cut-log-grows"],
+)
+def test_an_output_that_changes_around_a_cut_notice_keeps_running(tmp_path, output):
+    controller = ToolLoopController(tools = [_tool("terminal")])
+    note = _truncate(_ROWS, 900, str(tmp_path))[-300:]
+    note = note[note.index("\n\n... (") :]
+    actions = [_run_command(controller, f"c{i}", output(i, note)) for i in range(1, 8)]
+    assert set(actions) == {"execute"}
 
 
 def test_what_a_repeated_command_wrote_can_be_read_again_but_not_written_again():
