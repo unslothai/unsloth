@@ -41,7 +41,6 @@ import {
   MagicWand01Icon,
   MaskTheater02Icon,
   McpServerIcon,
-  Scroll01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
@@ -153,17 +152,6 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={McpServerIcon}
-        strokeWidth={2}
-        className={PLUS_MENU_ICON_CLASS}
-      />
-    ),
-  },
-  {
-    id: "skills",
-    labelKey: "settings.chat.menu.skills",
-    icon: (
-      <HugeiconsIcon
-        icon={Scroll01Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />

@@ -6,7 +6,7 @@ from __future__ import annotations
 import contextlib
 import os
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 
 class StopRequested(RuntimeError):
@@ -31,22 +31,19 @@ def record_device_event() -> Any:
         return None
 
 
-@contextlib.contextmanager
-def stop_before_calls(
-    modules: Iterable[Any],
+def paced_check(
     check_cancel: Any,
     record_event: Optional[Any] = None,
     long_call_s: Optional[float] = None,
-):
-    """Call n waits for call n-2 to finish, so at most one earlier call is pending.
+) -> Callable[..., None]:
+    """To run before each call: call n waits for call n-2 to finish, so at most one earlier call is pending.
 
     Once such a wait took ``long_call_s``, each call waits for all earlier ones: a Stop outlasts only the running call."""
     record = record_event or record_device_event
-    handles: list = []
     pending: list = []
     queued = 1
 
-    def before_call(_module: Any, _args: Any) -> None:
+    def before_call(*_args: Any) -> None:
         nonlocal queued
         check_cancel()
         pending.append(record())
@@ -65,6 +62,18 @@ def stop_before_calls(
                 queued = 0
         check_cancel()
 
+    return before_call
+
+
+@contextlib.contextmanager
+def stop_before_calls(
+    modules: Iterable[Any],
+    check_cancel: Any,
+    record_event: Optional[Any] = None,
+    long_call_s: Optional[float] = None,
+):
+    before_call = paced_check(check_cancel, record_event, long_call_s)
+    handles: list = []
     for module in modules:
         register = getattr(module, "register_forward_pre_hook", None)
         if not callable(register):

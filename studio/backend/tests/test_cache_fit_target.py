@@ -55,7 +55,62 @@ def test_other_launches_stay(cmd, env, arch):
     assert L._cache_fit_target_argv(cmd, env, arch) is None
 
 
+LEND = {"LLAMA_KV_LEND": "20480"}
+
+
+@pytest.mark.parametrize("have", ["512", "992"])
+def test_lending_on_rocm_raises_the_target_once(have):
+    assert L._rocm_lend_fit_target_argv(_cmd(have), LEND, "qwen4exp") == _cmd("1120")
+    assert L._rocm_lend_fit_target_argv(_cmd("1120"), LEND, "qwen4exp") is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env, arch",
+    [
+        (_cmd(), {}, "qwen4exp"),
+        (_cmd(), {"LLAMA_KV_LEND": "0"}, "qwen4exp"),
+        (_cmd(cache = ()), LEND, "qwen4exp"),
+        (_cmd(fit = "off"), LEND, "qwen4exp"),
+        (_cmd("2048"), LEND, "qwen4exp"),
+        (_cmd(), LEND, "gemma4"),
+    ],
+)
+def test_other_rocm_launches_stay(cmd, env, arch):
+    assert L._rocm_lend_fit_target_argv(cmd, env, arch) is None
+
+
 QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
+
+
+KEEP = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
+
+
+@pytest.mark.parametrize("free", [(10241,), (11900,), (13312,)])
+def test_gemma_that_lends_on_12gb_raises_the_target_once(free):
+    want = str(L._GEMMA_12GB_FIT_TARGET_MIB)
+    assert L._gemma_lend_fit_target_argv(_cmd(), KEEP, "gemma4", free) == _cmd(want)
+    assert L._gemma_lend_fit_target_argv(_cmd(want), KEEP, "gemma4", free) is None
+    assert L._gemma_lend_fit_target_argv(_cmd("1024"), KEEP, "gemma4", free) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env, arch, free",
+    [
+        (_cmd(), KEEP, "gemma4", (10240,)),
+        (_cmd(), KEEP, "gemma4", (15900,)),
+        (_cmd(), KEEP, "gemma4", (11900, 11900)),
+        (_cmd(), KEEP, "gemma4", None),
+        (_cmd(), KEEP, "qwen4exp", (11900,)),
+        (_cmd(), LEND, "gemma4", (11900,)),
+        (_cmd(), {**KEEP, "LLAMA_KV_LEND_KEEP": "0"}, "gemma4", (11900,)),
+        (_cmd(), {**KEEP, "LLAMA_KV_LEND": "0"}, "gemma4", (11900,)),
+        (_cmd(), {}, "gemma4", (11900,)),
+        (_cmd(cache = ()), KEEP, "gemma4", (11900,)),
+        (_cmd(fit = "off"), KEEP, "gemma4", (11900,)),
+    ],
+)
+def test_other_gemma_launches_stay(cmd, env, arch, free):
+    assert L._gemma_lend_fit_target_argv(cmd, env, arch, free) is None
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")

@@ -344,6 +344,7 @@ def test_wrapper_untouched_off_class_and_outside_range(monkeypatch):
 
 
 def test_a100_keeps_its_tuned_backward(monkeypatch):
+    monkeypatch.setattr(u.torch.version, "hip", None, raising = False)
     wrapped, seen = _wrapped(monkeypatch, small_ok = False, tuned_ok = True)
     monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: True)
     wrapped(_Causal(), *_qkv(256), object())

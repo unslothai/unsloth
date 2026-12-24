@@ -16,13 +16,15 @@ from contextlib import contextmanager
 from typing import Any, Iterable, Optional
 
 from .grpo import (
+    _TOOL_FIELDS,
     _content_text,
     _finite,
-    _messages as _chat_messages,
-    _reasoning_message_features,
+    _is_empty,
+    _messages,
     _row_system_prompt,
     _turn_keys,
     map_rows,
+    turn_features,
 )
 
 METHODS = ("dpo", "orpo", "kto")
@@ -35,7 +37,6 @@ CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen")
 REJECTED_COLUMN_CANDIDATES = ("rejected", "rejected_response", "dispreferred", "response_rejected")
 COMPLETION_COLUMN_CANDIDATES = ("completion", "response", "output", "answer")
 LABEL_COLUMN_CANDIDATES = ("label", "desirable", "is_desirable", "preferred")
-_TOOL_FIELDS = ("name", "tool_call_id", "tool_calls")
 _TRUE = frozenset({"true", "1", "yes", "y", "good", "desirable", "chosen", "positive"})
 _FALSE = frozenset({"false", "0", "no", "n", "bad", "undesirable", "rejected", "negative"})
 
@@ -107,36 +108,6 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
 
 
 # ---------------------------------------------------------------- rows
-
-
-def _iso_text(value: Any) -> str:
-    """The JSON loader reads date strings as timestamps; write them back as dates."""
-    text = value.isoformat() if hasattr(value, "isoformat") else str(value)
-    return text.removesuffix("T00:00:00")
-
-
-def _tool_calls(calls: Any) -> list[dict]:
-    from utils.datasets.chat_templates import _drop_none_values, _json_cell
-
-    # Only a JSON string can hold a null the dataset wrote; Arrow adds nulls to loaded dicts.
-    clean = (lambda value: value) if isinstance(calls, str) else _drop_none_values
-    calls = _json_cell(calls)
-    out = []
-    for call in calls if isinstance(calls, list) else ():
-        function = (call.get("function") or call) if isinstance(call, dict) else None
-        if not isinstance(function, dict):
-            continue
-        arguments = function.get("arguments")
-        if not isinstance(arguments, str):
-            arguments = json.dumps(clean(arguments or {}), ensure_ascii = False, default = _iso_text)
-        out.append(
-            {
-                "id": call.get("id"),
-                "type": "function",
-                "function": {"name": function.get("name"), "arguments": arguments},
-            }
-        )
-    return out
 
 
 def _same_turn(left: dict, right: dict) -> bool:
@@ -291,61 +262,92 @@ def _check_pairs_render_apart(dataset, render) -> None:
             )
 
 
+def text_tokenizer(tokenizer):
+    """The tokenizer inside a vision model's processor, with the processor's chat template; else the tokenizer itself."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not callable(inner):
+        return tokenizer
+    if getattr(tokenizer, "chat_template", None):
+        inner.chat_template = tokenizer.chat_template
+    return inner
+
+
+def _typed_text(turns):
+    """One chat or a batch with plain text content written as [{"type": "text", "text": ...}]."""
+    if turns and isinstance(turns[0], list):
+        return [_typed_text(chat) for chat in turns]
+    return [
+        {**turn, "content": [{"type": "text", "text": turn["content"]}]}
+        if isinstance(turn.get("content"), str)
+        else turn
+        for turn in turns
+    ]
+
+
+def _typed_text_render(tokenizer):
+    """The renderer for a vision model whose chat template skips plain text content (LLaVA, Granite Vision), else None."""
+    if "type" not in str(getattr(tokenizer, "chat_template", None)):
+        return None
+    render = tokenizer.apply_chat_template
+
+    def typed(conversation, *args, **kwargs):
+        return render(_typed_text(conversation), *args, **kwargs)
+
+    def shows_text(form):
+        try:
+            return "probe" in form([{"role": "user", "content": "probe"}], tokenize = False)
+        except Exception:
+            return False
+
+    return typed if not shows_text(render) and shows_text(typed) else None
+
+
 @contextmanager
-def tool_call_rendering(tokenizer, dataset):
-    """Adapt the tool calls to the chat template while TRL renders the pairs."""
+def tool_call_rendering(tokenizer, *datasets):
+    """Adapt the tool calls and the text content to the chat template while TRL renders the pairs, or one or a batch
+    of GRPO prompts."""
     from utils.datasets.chat_templates import _drop_none_values
 
-    features = str(getattr(dataset, "features", None))
-    if not any(f"'{key}'" in features for key in _TOOL_FIELDS):
+    features = str([getattr(dataset, "features", None) for dataset in datasets])
+    has_tools = any(f"'{key}'" in features for key in _TOOL_FIELDS)
+    typed = _typed_text_render(tokenizer)
+    if not has_tools and typed is None:
         yield
         return
     own = vars(tokenizer).get("apply_chat_template")
-    render = tokenizer.apply_chat_template
-    form = _tool_call_form(render)
+    render = typed or tokenizer.apply_chat_template
+    form = _tool_call_form(render) if has_tools else None
 
     def apply_chat_template(conversation, *args, **kwargs):
+        if conversation and isinstance(conversation[0], list):
+            chats = [adapted(_drop_none_values(turns)) for turns in conversation]
+            return render(chats, *args, **kwargs)
         turns = _drop_none_values(conversation)
         if turns[-1].get("tool_calls") and kwargs.get("continue_final_message"):
             # A call has no text to continue; TRL cuts the prompt to what the reply shares with it.
             kwargs["continue_final_message"] = False
+        return render(adapted(turns), *args, **kwargs)
+
+    def adapted(turns):
         if form is not None:
-            return render(form(turns), *args, **kwargs)
+            return form(turns)
         if turns[-1].get("tool_calls") and not _content_text(turns[-1].get("content")).strip():
             raise PreferenceConfigError(
                 "A response is only a tool call, which this model's chat template does not render."
             )
-        return render(_without_tool_calls(turns), *args, **kwargs)
+        return _without_tool_calls(turns)
 
-    _check_pairs_render_apart(dataset, apply_chat_template)
-    tokenizer.apply_chat_template = apply_chat_template
+    for dataset in datasets if has_tools else ():
+        columns = getattr(dataset, "column_names", ("chosen",))
+        if dataset is not None and {"chosen", "completion"} & set(columns):
+            _check_pairs_render_apart(dataset, apply_chat_template)
+    tokenizer.apply_chat_template = apply_chat_template if has_tools else typed
     try:
         yield
     finally:
         del tokenizer.apply_chat_template
         if own is not None:
             tokenizer.apply_chat_template = own
-
-
-def _messages(value: Any) -> Optional[list[dict]]:
-    messages = _chat_messages(value)
-    if messages is None:
-        return None
-    for source, message in zip(value, messages):
-        if message["role"] == "assistant" and source.get("tool_calls"):
-            tool_calls = _tool_calls(source["tool_calls"])
-            if tool_calls:
-                message["tool_calls"] = tool_calls
-        if message["role"] == "tool":
-            for key in ("tool_call_id", "name"):
-                if source.get(key) not in (None, ""):
-                    message[key] = str(source[key])
-    return messages
-
-
-def _is_empty(message: dict) -> bool:
-    """No text (missing or only whitespace) and no tool call."""
-    return not message["content"].strip() and not message.get("tool_calls")
 
 
 def _prompt_messages(value: Any, system_prompt: Optional[str]) -> list[dict]:
@@ -585,15 +587,10 @@ def _row_features(dataset, cols: dict, method: str) -> dict:
     """The mapped columns; fixed, so an optional field may first appear after the first map batch."""
     from datasets import Value
 
-    text = Value("string")
-    turns = _reasoning_message_features(dataset, cols.values())
-    turn = turns[0] if turns else {"role": text, "content": text}
-    call = {"id": text, "type": text, "function": {"name": text, "arguments": text}}
-    for key in sorted(_turn_keys(dataset, cols.values(), _TOOL_FIELDS)):
-        turn = {**turn, key: [call] if key == "tool_calls" else text}
+    turns = turn_features(dataset, cols.values(), _turn_keys(dataset, cols.values(), _TOOL_FIELDS))
     if method == "kto":
-        return {"prompt": [turn], "completion": [turn], "label": Value("bool")}
-    return {"prompt": [turn], "chosen": [turn], "rejected": [turn]}
+        return {"prompt": turns, "completion": turns, "label": Value("bool")}
+    return {"prompt": turns, "chosen": turns, "rejected": turns}
 
 
 def build_preference_dataset(

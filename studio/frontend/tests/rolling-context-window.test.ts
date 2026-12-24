@@ -202,7 +202,7 @@ test("the compaction notice renders from persisted metadata, not from a message"
   assert.match(DERIVED, /\.custom\.contextTruncation/);
   assert.match(THREAD, /<CompactionDivider truncation=\{truncation\} \/>/);
   assert.match(THREAD, /compactionToolCallDividers\(thread\.messages\)/);
-  assert.match(THREAD, /ToolGroup: ToolGroupThenCompaction,/);
+  assert.match(THREAD, /ToolGroup: settledRound\(ToolGroupThenCompaction\),/);
   assert.match(COMPACTION_DIVIDER, /Context compacted/);
 });
 

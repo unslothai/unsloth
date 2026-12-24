@@ -246,7 +246,7 @@ import {
   mediaGgufPickerStatus,
   type PickerFitStatus,
 } from "./media-picker-fit";
-import { AMBER, isOverBudget, VRAM_VERDICT } from "./fit-verdict";
+import { AMBER, fitVerdict, isOverBudget } from "./fit-verdict";
 import { ModelDeleteAction } from "./model-delete-action";
 import { ModelLoadSettingsAction } from "./model-load-settings-action";
 import { ModelRowMenu } from "./model-row-menu";
@@ -280,6 +280,7 @@ import {
   isMobileVariant,
   isRecommendableFormat,
   loadScopedGpu,
+  withMediaLoadRam,
   matchesFormatFilter,
   orderRecommendedRows,
   paramsFromId,
@@ -921,7 +922,9 @@ function VramBadge({
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
-  const fitVerdict = status ? VRAM_VERDICT[status] : null;
+  const statusVerdict = status
+    ? fitVerdict(status, unifiedLoadBudgetGb !== null)
+    : null;
   const verdict =
     status === "marginal" && unifiedLoadBudgetGb !== null
       ? {
@@ -929,11 +932,11 @@ function VramBadge({
           tone: AMBER,
           hint: t("picker.unifiedTightFitHint"),
         }
-      : fitVerdict
+      : statusVerdict
         ? {
-            label: t(fitVerdict.labelKey),
-            tone: fitVerdict.tone,
-            hint: t(fitVerdict.hintKey),
+            label: t(statusVerdict.labelKey),
+            tone: statusVerdict.tone,
+            hint: t(statusVerdict.hintKey),
           }
         : null;
   if (!verdict) return null;
@@ -1223,7 +1226,7 @@ function ConnectedGroupHeading({
               <button
                 type="button"
                 onClick={onConfigure}
-                aria-label={configureLabel ?? "Connection settings"}
+                aria-label={configureLabel ?? "Provider settings"}
                 className={cn(
                   HEADING_ACTION_CLASS,
                   "opacity-0 group-hover/heading:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
@@ -1237,7 +1240,7 @@ function ConnectedGroupHeading({
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" className="tooltip-compact">
-              {configureLabel ?? "Connection settings"}
+              {configureLabel ?? "Provider settings"}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -1268,6 +1271,7 @@ export function ModelRow({
   vramStatus,
   vramEst,
   vramBudget,
+  offloadRamGb,
   gpuGb,
   tooltipText,
   hubUrl,
@@ -1296,6 +1300,8 @@ export function ModelRow({
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
   vramBudget?: CuratedBudget;
+  /** Free RAM a measured offload tier asks for; replaces the bf16 size in the tooltip. */
+  offloadRamGb?: number;
   gpuGb?: number;
   tooltipText?: ReactNode;
   /** Hugging Face address shown on hover for Hub rows. */
@@ -1335,7 +1341,7 @@ export function ModelRow({
           ? curatedBudgetText(vramEst, gpuGb, vramBudget)
           : `Needs ~${formatGiB(vramEst)} memory (GPU: ${formatGiB(gpuGb)})`
         : vramStatus === "offload"
-          ? `~${formatGiB(vramEst)} memory. Might be slower with RAM offloading.`
+          ? `${offloadRamGb ? `Needs ~${formatGiB(offloadRamGb)} of free RAM` : `~${formatGiB(vramEst)} memory`}. Might be slower with RAM offloading.`
           : vramStatus === "tight" || vramStatus === "marginal"
             ? `~${formatGiB(vramEst)} VRAM (tight fit on ${formatGiB(gpuGb)})`
             : `~${formatGiB(vramEst)} VRAM`
@@ -3029,6 +3035,7 @@ function GgufVariantExpander({
         cardGb,
         hostQuantLadder,
         repoId,
+        tablesStream: !diffusionLoad && unifiedLoadBudgetGb !== null,
       }),
     [
       variantGroups,
@@ -3039,6 +3046,8 @@ function GgufVariantExpander({
       cardGb,
       hostQuantLadder,
       repoId,
+      diffusionLoad,
+      unifiedLoadBudgetGb,
     ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.
@@ -3746,7 +3755,7 @@ const FORMAT_FILTER_OPTIONS: HubOption<FormatFilter>[] = (
 type ConnectedSortKey = "provider" | "name" | "recent";
 
 const CONNECTED_SORT_OPTIONS: HubOption<ConnectedSortKey>[] = [
-  { value: "provider", label: "Connection" },
+  { value: "provider", label: "Provider" },
   { value: "name", label: "Name" },
   { value: "recent", label: "Recent" },
 ];
@@ -3970,7 +3979,17 @@ export function HubModelPicker({
   };
   cpuLoad?: boolean;
 }) {
-  const gpu = useGpuInfo();
+  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
+  // task-scoped but runs its GGUFs under llama.cpp / whisper.
+  const diffusionLoad = useMemo(() => {
+    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
+    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
+  }, [task]);
+  const gpuInfo = useGpuInfo();
+  const gpu = useMemo(
+    () => (diffusionLoad ? withMediaLoadRam(gpuInfo) : gpuInfo),
+    [diffusionLoad, gpuInfo],
+  );
   const inferenceGpu = useInferenceGpuInfo();
   const audioCardGb = audioCppCardGb(gpu, cpuLoad);
   // Threaded into every fit call, not only the quant rows.
@@ -3989,12 +4008,6 @@ export function HubModelPicker({
       ),
     [task, quantFormatsKey],
   );
-  // Whether THIS picker's rows load through the diffusion backend. Not `Boolean(task)`: Audio is
-  // task-scoped but runs its GGUFs under llama.cpp / whisper.
-  const diffusionLoad = useMemo(() => {
-    const tasks = task ? (typeof task === "string" ? [task] : task) : [];
-    return tasks.some((entry) => DIFFUSION_TASKS.has(entry));
-  }, [task]);
   const imageLoad = useMemo(() => {
     const tasks = task ? (typeof task === "string" ? [task] : task) : [];
     return (
@@ -5041,6 +5054,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         est: number;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     /** Returns the verdict, not a boolean, so `marginal`/`partial` still badge. */
@@ -5158,6 +5172,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           est: curatedFit.sizeGb ? Math.round(curatedFit.sizeGb) : 0,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -6818,6 +6833,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         detail: string | null;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     const pipelineBudget = artifactBudget(loadScopedGpu(gpu, Boolean(task)));
@@ -6833,6 +6849,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           detail: params ? formatCompact(params) : null,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -8158,7 +8175,7 @@ export function HubModelPicker({
               connectedMatches.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
                   {externalModels.length === 0
-                    ? "No models from your connections. Set up in Settings then Connections."
+                    ? "No models from your providers. Set up in Settings then Model providers."
                     : "No models match your search."}
                 </div>
               ) : (
@@ -8212,7 +8229,7 @@ export function HubModelPicker({
                                 ? () => onConfigureConnection(group.providerId)
                                 : undefined
                             }
-                            configureLabel={`${group.providerName} connection settings`}
+                            configureLabel={`${group.providerName} provider settings`}
                           />
                         ) : null}
                         {collapsed
@@ -8872,6 +8889,7 @@ export function HubModelPicker({
                                 vramStatus={info?.status ?? null}
                                 vramEst={info?.est}
                                 vramBudget={info?.budget}
+                                offloadRamGb={info?.ramGb}
                                 gpuGb={isG ? expanderGpuGb : expanderSystemGpuGb}
                                 onArrowDownIntoChildren={
                                   expandedGguf === id
@@ -9001,6 +9019,9 @@ export function HubModelPicker({
                               }
                               vramBudget={
                                 isKnownGgufRepo(id) ? undefined : vram?.budget
+                              }
+                              offloadRamGb={
+                                isKnownGgufRepo(id) ? undefined : vram?.ramGb
                               }
                               gpuGb={
                                 isKnownGgufRepo(id)

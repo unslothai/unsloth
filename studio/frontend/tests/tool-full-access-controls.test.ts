@@ -59,6 +59,8 @@ function harness({ owner = true, disclosure = false, grantedThread = "", scopedF
           return [values[slot], (next: unknown) => { values[slot] = next; }];
         },
       },
+      "@/features/chat/utils/mcp-tool-name": { mcpToolFromProvenance: () => undefined },
+      "@/features/chat/mcp-tool-permission": { alwaysAllowMcpTool: async () => {} },
       "@/components/ui/button": { Button: "Button" },
       "@/components/ui/dropdown-menu": {
         DropdownMenu: "Menu", DropdownMenuContent: "MenuContent", DropdownMenuItem: "MenuItem", DropdownMenuTrigger: "MenuTrigger",

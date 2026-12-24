@@ -710,6 +710,7 @@ def packed_rows_lose_graphs():
 
 
 def packed_row_bucket():
+    """Bucket of the rows DPO / KTO pack inside the model (no padding on several ranks: never timed there)."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
         return int
     if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
@@ -976,8 +977,13 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
-        if packed and _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
-            # Auto mode never graphs packed rows on several ranks (_auto_observe): padding would only add tokens.
+        if (
+            packed
+            and _CUDAGRAPH_MODE == "auto"
+            and _auto_world() > 1
+            and _dist_packed_refusal() is not None
+        ):
+            # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
         if packed and not _packed_rows_graphable_here():
@@ -1469,6 +1475,9 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
     """A Hugging Face block's bucketed packed row: its static varlen inputs join the kwargs before the trial,
     the graph decision and the graph key (the compiled region gets them in _run otherwise)."""
     if not (_PACKED_GRAPHS and _HF_PACKED_GRAPHS):
+        return kwargs
+    # Auto mode never records graphs on ROCm: joining there only raises the first step's peak memory.
+    if _CUDAGRAPH_MODE != "on" and is_rocm_torch(torch):
         return kwargs
     module = sys.modules.get(_PACKED_MODULE)
     static = getattr(module, "block_varlen_static", None)
@@ -1966,9 +1975,9 @@ _MOE_GRAPHS_4BIT = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_4BIT", "1").stri
 # Diagnosis only: graph the no-grad pass too.
 _MOE_NO_GRAD_GRAPHS = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_MOE_NO_GRAD", "0").strip() == "1"
 _MOE_GRAPHS_MIN_TORCH = "2.13"
-_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+_MOE_GRAPHS_PROVEN_CAPS = ((8, 0), (8, 6), (8, 9), (12, 0))
 # NF4 experts: measured exact and faster (or equal, where auto mode declines) on these.
-_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 9), (12, 0))
+_MOE_4BIT_PROVEN_CAPS = ((8, 0), (8, 6), (8, 9), (12, 0))
 _MOE_TRITON_KINDS = ("lora", "many", "mid", "few")
 
 
@@ -2347,6 +2356,12 @@ except (KeyError, ValueError):
     _SHAPE_PAYBACK = 1.3
 # Seconds a replay saves (forward and backward) per second launches outlast the GPU; the low end measured on an RTX 4090.
 _SAVING_PER_LAUNCH = 1.2
+# RTX 30 (8, 6) MoE runs must also pay by a second estimate; the other cards keep the rule above. Where the GPU takes more than a
+# third of the launch time a block saves less: its launches count 1.6 and its GPU time 2.4 times, backward included (Qwen3 MoE
+# LoRA steps on an RTX 3060, 3090 and 4090). A recomputed block saves half (RTX 4090).
+_MOE_CAREFUL_CAPS = ((8, 6),)
+_MOE_STEP_LAUNCH, _MOE_STEP_GPU = 1.6, 2.4
+_MOE_RECOMPUTED_SHARE = 0.5
 # Per graph (warmup and capture) before this run has timed its own; the key is _FAST_RECORD.
 _GRAPH_SECONDS = {True: 0.012, False: 0.036}
 _MOE_GRAPH_SECONDS = 0.15  # many more kernels per block
@@ -2659,6 +2674,12 @@ def _shape_gain(shape):
     return gain, (_graphs_per_block(layer) if moe else 2) * blocks * each * _ranks_waiting()
 
 
+def _recomputed_share():
+    """The share of the graphed blocks a checkpoint recomputes."""
+    layers = list(_CUDAGRAPH_STATE["plan"]["layers"])
+    return sum(_gc_kind(layer) == "recompute" for layer in layers) / max(1, len(layers))
+
+
 def _ranks_waiting():
     """Ranks whose batch shapes differ compile and record at different steps, and the others wait each time."""
     return max(1, _auto_world()) if len(_CUDAGRAPH_STATE["plan"]["uses"]) > 1 else 1
@@ -2677,12 +2698,19 @@ def _run_pays_for_graphs():
         compiling = max(compiling, _MOE_COMPILE_LAUNCHES * auto["launch"])
         if auto.get("packed_recompute"):
             compiling *= 2  # a static packed row's plain recompute: a second new region
+        careful = auto.get("careful")
+        if careful is not None:
+            recomputed = _recomputed_share()
+            careful *= 1 - (1 - _MOE_RECOMPUTED_SHARE) * recomputed
+            gains = [gain * careful for gain in gains]
+            if recomputed and not auto.get("packed_recompute"):
+                compiling *= 2  # a block that later keeps its activations compiles again
     return sum(gains) > _SHAPE_PAYBACK * recording + compiling * _ranks_waiting()
 
 
 def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
-    for key in ("detail", "saving", "launch", "shapes", "note", "late", "collated"):
+    for key in ("detail", "saving", "launch", "careful", "shapes", "note", "late", "collated"):
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -2730,6 +2758,11 @@ _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
+# SFT's packed rows padded to a bucket take part like padded ones. Each rank records its own row lengths; the others wait
+# in the gradient all_reduce, never for a graph.
+_AUTO_DIST_PACKED = os.environ.get(
+    "UNSLOTH_BLOCK_CUDAGRAPHS_DIST_PACKED", "1"
+).strip().lower() not in ("0", "false", "no", "off")
 # DeepSpeed ZeRO-0/1/2 engines built by accelerate take part like DDP (gradients reduce in hooks after each
 # block's backward, outside any capture); ZeRO-3, offload, model / sequence / pipeline parallel stay off.
 _AUTO_DEEPSPEED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DEEPSPEED", "1").strip() != "0"
@@ -2977,6 +3010,24 @@ def _auto_ddp_step(ddp, compiling):
     session["count"] += 1
     if session["count"] >= session["next"]:
         _auto_ddp_agree(auto, session, ddp, live)
+
+
+def _sft_rows():
+    """Rows DPO / KTO / GRPO pack inside the model can sit on a bucket length by chance: only SFT's rows count."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    return any(c.__name__.endswith("SFTTrainer") for c in type(trainer).__mro__)
+
+
+def _dist_packed_refusal():
+    """Why packed rows on several ranks get no graphs whatever their layout (None: they may)."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    session = auto["ddp"]
+    if not session:
+        return "distributed, not DDP"
+    kind = session.get("kind", "DDP")
+    if not _AUTO_DIST_PACKED or auto["moe"] or kind not in ("DDP", "FSDP2") or not _sft_rows():
+        return f"packed / padding-free rows under {kind}"
+    return session["why"]
 
 
 def _auto_ddp_veto(auto, why):
@@ -3393,7 +3444,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         if why is _NOT_OURS:
             return "plain"
         if why is None and layer.training and _packed_kwargs(kwargs):
-            why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
+            why = _dist_packed_refusal()
+            if why is None and not _packed_graphable(kwargs):
+                why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
         if why is not None:
             _auto_ddp_veto(auto, why)
             return "plain"
@@ -3498,8 +3551,26 @@ def _auto_decide(auto, device):
     host, gpu = statistics.median(auto["host"]), statistics.median(auto["gpu"])
     auto["saving"] = _SAVING_PER_LAUNCH * max(0.0, host - gpu)
     auto["launch"] = host
+    auto["careful"] = (
+        _careful_share(host, gpu) if auto["moe"] and _careful_moe_device(device) else None
+    )
     auto["detail"] = detail
     _auto_settle(auto)
+
+
+def _careful_moe_device(device):
+    try:
+        return tuple(torch.cuda.get_device_capability(device)) in _MOE_CAREFUL_CAPS
+    except Exception:
+        return True
+
+
+def _careful_share(host, gpu):
+    """How much of the estimated saving the second MoE estimate leaves, 0 to 1."""
+    saving = _SAVING_PER_LAUNCH * (host - gpu)
+    if saving <= 0:
+        return 0.0
+    return min(1.0, max(0.0, _MOE_STEP_LAUNCH * host - _MOE_STEP_GPU * gpu) / saving)
 
 
 def _auto_settle(auto):
@@ -4975,6 +5046,16 @@ def _gemma4_router_hook():
                     enable_gqa = True,
                 )
                 return out.transpose(1, 2).contiguous(), None
+            segments = getattr(attention_mask, _SEGMENTS_ATTR, None)
+            if (
+                segments is not None
+                and not (dropout and module.training)
+                and kwargs.get("softcap", None) is None
+                and query.dtype == key.dtype == value.dtype
+                and query.dtype in (torch.float16, torch.bfloat16)
+                and query.shape[2] == key.shape[2]
+            ):
+                return _segment_attention(query, key, value, segments, window, scaling), None
             if (
                 window
                 and attention_mask is not None
@@ -5168,6 +5249,149 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         return kwargs
     prepared = mask.view_as(mask)
     setattr(prepared, _INTERVALS_ATTR, intervals)
+    return {**kwargs, _MASK_KWARG: prepared}
+
+
+_SEGMENTS_ATTR = "_unsloth_block_segments"
+_SEGMENTS_SEEN = "_unsloth_block_segments_seen"
+_SEGMENTS_CACHE = "_unsloth_block_segments_cache"
+
+
+def _segment_attention(query, key, value, segments, window, scaling):
+    batch, _, length, head_dim = query.shape
+    query, key, value = (
+        x.transpose(1, 2).flatten(0, 1).transpose(0, 1).unsqueeze(0) for x in (query, key, value)
+    )
+    scale = scaling if scaling is not None else head_dim**-0.5
+    out = sys.modules[_PACKED_MODULE]._flash_varlen(
+        query, key, value, segments, length, scale, window
+    )
+    return out[0].unflatten(0, (batch, length)).contiguous()
+
+
+def _padded_segments(
+    mask,
+    window,
+    _rows = 1024,
+):
+    batch, heads, length, width = mask.shape
+    if mask.dtype != torch.bool or heads != 1 or length != width or length < 2 or window < 2:
+        return None
+    # A real token is read by the next token; the last token has none, so its own key decides.
+    before = mask.diagonal(offset = -1, dim1 = -2, dim2 = -1)[:, 0]
+    own = mask[:, 0, -1, -1]
+    real = torch.cat([before, (own & (before[:, -1] | ~before.any(-1)))[:, None]], dim = -1)
+    index = torch.arange(length, device = mask.device)
+    wrong = (real[:, 1:] & ~real[:, :-1]).sum(-1).add(real[:, 0]).gt(1).any()
+    for start in range(0, length, _rows):
+        rows = index[start : start + _rows, None]
+        band = (index <= rows) & (index > rows - window)
+        seen = band & real[:, None]
+        other = mask[:, 0, start : start + _rows] != seen
+        # A padding token keeps its own key only where it would see nothing else.
+        wrong = wrong | (other & ((index != rows) | real[:, None] | seen.any(-1, True))).any()
+    first = real.to(torch.uint8).argmax(-1)
+    wrong, *first = torch.cat([wrong[None].to(first.dtype), first]).tolist()
+    if wrong:
+        return None
+    cuts = {row * length + offset for row, start in enumerate(first) for offset in (0, start)}
+    with torch.inference_mode(False):
+        return torch.tensor(sorted(cuts | {batch * length}), dtype = torch.int32, device = mask.device)
+
+
+def _sdpa_state():
+    # What a caller can switch between two calls: read in every layer, so only cheap reads.
+    cuda = torch.backends.cuda
+    return (
+        os.environ.get(_BAND_KERNEL_ENV, ""),
+        torch.are_deterministic_algorithms_enabled(),
+        cuda.flash_sdp_enabled(),
+        cuda.cudnn_sdp_enabled(),
+        cuda.mem_efficient_sdp_enabled(),
+        cuda.math_sdp_enabled(),
+        tuple(getattr(torch._C, "_get_sdp_priority_order", tuple)()),
+    )
+
+
+def _segments_supported(attn, mask, window, dtype):
+    forced = os.environ.get(_BAND_KERNEL_ENV, "")
+    device = mask.device
+    if forced == "0" or not mask.is_cuda or is_rocm_torch(torch):
+        return False
+    # sm8x / sm12x: masked head_dim 256 runs the slow memory-efficient kernel; sm90 / sm100 may use cuDNN, untimed.
+    if forced != "1" and torch.cuda.get_device_capability(device)[0] not in (8, 12):
+        return False
+    try:
+        from unsloth.utils import hf_packed_attention as packed
+        from unsloth.utils.attention_dispatch import _varlen_backward_overflows_int32
+
+        heads = packed._head_counts(attn, attn.config)
+        shape = (dtype, attn.head_dim, *heads)
+        batch, length = mask.shape[0], mask.shape[-1]
+        return bool(
+            not packed._eager_varlen_rejects(attn, {}, attn.head_dim)
+            and not packed._sdpa_policy_requested(device, *shape)
+            and not _varlen_backward_overflows_int32(
+                2 * batch, batch * length, heads[0], attn.head_dim
+            )
+            and packed._varlen_in_graph(device.index, *shape, window, packed.active_flash_impl())
+        )
+    except torch.OutOfMemoryError:
+        return False
+    except Exception:
+        return False
+
+
+def _segment_mask(layer, hidden_states, kwargs):
+    mask = kwargs.get(_MASK_KWARG)
+    attn = getattr(layer, "self_attn", None)
+    if (
+        mask is None
+        or not getattr(attn, "is_sliding", False)
+        or not type(attn).__name__.startswith("Gemma4")
+        or getattr(mask, "_unsloth_block_band", None) is not False
+        or getattr(mask, _LONG_BAND_ATTR, None) is not False
+        or getattr(getattr(attn, "config", None), "_attn_implementation", None)
+        not in (None, "sdpa")
+        or hidden_states.dtype not in (torch.float16, torch.bfloat16)
+        or mask.shape[0] != hidden_states.shape[0]
+        or mask.requires_grad
+        or mask.is_inference()
+        or _packed_kwargs(kwargs)
+    ):
+        return kwargs
+    window = _sliding_window(layer)
+    if not window:
+        return kwargs
+    materialised = getattr(mask, _MATERIALISED_ATTR, False)
+    if materialised and not (
+        layer.__dict__.get(_SEGMENTS_SEEN, False)
+        and _layer_is_causal(layer) is True
+        # Transformers drops the window only when the sequence fits in it, so a rebuilt mask is causal only then.
+        and mask.shape[-1] <= window
+    ):
+        return kwargs
+    # The layers of a step share the mask, so they share its one scan and check, until the SDPA policy changes.
+    key = (mask._version, window, hidden_states.dtype, attn.head_dim, _sdpa_state())
+    cached = getattr(mask, _SEGMENTS_CACHE, None)
+    if cached is None or cached[0] != key:
+        segments = None
+        if _segments_supported(attn, mask, window, hidden_states.dtype):
+            try:
+                segments = _padded_segments(mask, window)
+            except torch.OutOfMemoryError:
+                return kwargs
+        if segments is not None:
+            torch._dynamo.maybe_mark_dynamic(segments, 0)
+        cached = (key, segments)
+        setattr(mask, _SEGMENTS_CACHE, cached)
+    segments = cached[1]
+    if not materialised:
+        layer.__dict__[_SEGMENTS_SEEN] = segments is not None
+    if segments is None:
+        return kwargs
+    prepared = mask.view_as(mask)
+    setattr(prepared, _SEGMENTS_ATTR, segments)
     return {**kwargs, _MASK_KWARG: prepared}
 
 
@@ -5558,8 +5782,19 @@ def _shared_kv_scratch(layer, kwargs):
         scratch = type(shared)()
     except Exception:
         return kwargs, None
+    if "MistralLarge4" in type(attn).__name__:
+        _create_mistral_large4_kv_state(shared)
     _carry_shared_kv_side_state(shared, scratch)
     return {**kwargs, "shared_kv_states": scratch}, (shared, scratch)
+
+
+def _create_mistral_large4_kv_state(shared):
+    """unsloth_zoo creates it on the first writer's dict. Inside the block that is the scratch, so the readers never saw
+    it and the writers lost their K/V gradients under reentrant checkpointing."""
+    zoo = sys.modules.get("unsloth_zoo.temporary_patches.mistral_large4")
+    create = getattr(zoo, "_mistral_large4_kv_state", None)
+    if create is not None and hasattr(shared, "__dict__"):
+        create(shared)
 
 
 # unsloth_zoo's Gemma 3n reentrant-checkpoint gradient leaves: a UserDict attribute (transformers 5.23+), else a dict item.
@@ -6288,6 +6523,7 @@ def _wrap(
             # The trial re-enters this forward: give it the caller's mask, not the view built below.
             trial_kwargs = kwargs
             kwargs = _global_interval_mask(self, hidden_states, kwargs)
+            kwargs = _segment_mask(self, hidden_states, kwargs)
             marked = (hidden_states, args, kwargs, _block_intervals(kwargs))
             _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
             if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
@@ -7004,6 +7240,17 @@ def _rebind_hooked_instances(model, cls, before):
             module._old_forward = types.MethodType(cls.forward, module)
             rebound += 1
     return rebound
+
+
+def disable_block_compile(model):
+    """Run every wrapped block of `model` eager, as UNSLOTH_BLOCK_COMPILE=0 at load would. Returns how many."""
+    count = 0
+    for module in model.modules():
+        if getattr(type(module).forward, _MARK, False):
+            count += module.__dict__.get("_unsloth_block_mode") != _OFF
+            module.__dict__["_unsloth_block_mode"] = _OFF
+            module.__dict__["_unsloth_block_disabled"] = True
+    return count
 
 
 def patch_block_compile(model):

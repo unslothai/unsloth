@@ -435,12 +435,14 @@ function keepPinned(
   tail: number | null,
 ): RowWindow {
   const selection = heldSelection(viewport);
-  const dialog = document.querySelector(OPEN_DIALOG) !== null;
+  let dialog: boolean | undefined;
   const pins: number[] = [];
   for (const child of viewport.children) {
     const index = rowIndex(child, lookup);
     if (index === undefined || (index >= next.start && index < next.end)) continue;
-    if (dialog || index === tail || isPinned(child, selection)) pins.push(index);
+    if (index === tail || (dialog ??= document.querySelector(OPEN_DIALOG) !== null) || isPinned(child, selection)) {
+      pins.push(index);
+    }
   }
   return withPins(next, pins, lookup.metas.length);
 }
@@ -732,21 +734,31 @@ function useThreadWindow(
       if (streaming) next = planFill(current, total, 1, heightOf);
     } else {
       chunkRef.current = 0;
-      next = planSlide({
-        win: current,
-        count: total,
-        rows: inWindow,
-        viewHeight: viewport.clientHeight,
-        threadTop: measured.threadTop,
-        slack: slackRef.current,
-        heightOf,
-        maxStep: SLIDE_STEP,
-        trim: (trim =
+      const slide = (letGo: boolean) =>
+        holdTailTurn(
+          planSlide({
+            win: current,
+            count: total,
+            rows: inWindow,
+            viewHeight: viewport.clientHeight,
+            threadTop: measured.threadTop,
+            slack: slackRef.current,
+            heightOf,
+            maxStep: SLIDE_STEP,
+            trim: letGo,
+          }),
+          total,
+          lookup.tailTurn,
+        );
+      next = slide(true);
+      // Searching the page for a dialog walks all of it: only when a row could go.
+      if (next != null && (next.start > current.start || next.end < current.end || current.pins?.length)) {
+        trim =
           heldSelection(viewport) === null &&
           !inputPointerHeld() &&
-          document.querySelector(OPEN_DIALOG) === null),
-      });
-      next = holdTailTurn(next, total, lookup.tailTurn);
+          document.querySelector(OPEN_DIALOG) === null;
+        if (!trim) next = slide(false);
+      }
     }
     if (next != null) next = keepPinned(viewport, lookup, next, tail);
     if (sameWindow(next, current)) {

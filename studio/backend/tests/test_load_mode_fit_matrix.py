@@ -18,6 +18,8 @@ from core.inference.llama_server_args import (
     split_policy_starves_devices,
 )
 
+from ._sparse_file import extend_sparse
+
 GIB = 1024**3
 FIT_MODE = LlamaCppBackend._FIT_LOAD_MODE
 MIB = 1024 * 1024
@@ -1534,7 +1536,7 @@ def test_the_fit_prices_pass_through_adapter_weights(tmp_path, monkeypatch):
     import os as _os
 
     with open(adapter, "wb") as fh:  # sparse, so the test costs no disk
-        fh.truncate(3 * GIB)
+        extend_sparse(fh, 3 * GIB)
     assert _os.stat(adapter).st_size == 3 * GIB
 
     stub = _Stub(1024)
@@ -1564,7 +1566,7 @@ def test_the_fit_prices_the_legacy_two_token_scaled_adapter(tmp_path, monkeypatc
     monkeypatch.setattr(hardware, "is_apple_silicon", lambda: False)
     adapter = tmp_path / "adapter.gguf"
     with open(adapter, "wb") as fh:  # sparse, so the test costs no disk
-        fh.truncate(3 * GIB)
+        extend_sparse(fh, 3 * GIB)
 
     stub = _Stub(1024)
 

@@ -31,6 +31,8 @@ from studio_mcp.tools import as_dict, number, opt_text, route_json, strings, try
 POLL_INTERVAL_S = 2.0
 # The longest a load_model or get_job call waits before returning (user decision); clients must allow more.
 MAX_WAIT_S = 240
+# What an unset wait_s means to an agent: several clients end a tool call at 60 s.
+DEFAULT_WAIT_S = 50
 # Bound for wait_s, not MAX_WAIT_S: tests patch that while get_job's lazy schema is built.
 WAIT_S_LIMIT = 240
 # What a caller still waiting on a job is told to wait before its next get_job without wait_s.
@@ -84,7 +86,7 @@ class LoadJob(job_store.Job):
     posted: bool = False
     # A media load POST, shielded: cancelling the job leaves it running, since the route registers its load from a thread.
     post: Optional[asyncio.Future] = field(default = None, repr = False)
-    # The media load's load_token: an unload naming it ends this load only, even if its POST is still out.
+    # The id sent with the load: an unload naming it ends this load only, even if its POST is still out.
     load_token: Optional[str] = None
     # A chat tool call's key fingerprint: only that call follows the job, which stops with it.
     scoped: Optional[str] = None
@@ -111,10 +113,11 @@ LOADS = job_store.JobStore(
 )
 
 
-def deadline_after(wait_s: Optional[float]) -> float:
-    """When a wait of ``wait_s`` seconds (None: the longest) that starts now ends, on the monotonic clock."""
-    wait = MAX_WAIT_S if wait_s is None else max(0, min(wait_s, MAX_WAIT_S))
-    return time.monotonic() + wait
+def deadline_after(wait_s: Optional[float], caller: Optional[Caller] = None) -> float:
+    if wait_s is None:
+        short = caller is not None and not caller.call_scoped
+        wait_s = DEFAULT_WAIT_S if short else MAX_WAIT_S
+    return time.monotonic() + max(0, min(wait_s, MAX_WAIT_S))
 
 
 def _same(left: Optional[str], right: Optional[str]) -> bool:
@@ -161,7 +164,7 @@ def _stop_loads(
     slots: Any,
     model: Optional[str] = None,
 ) -> list[LoadJob]:
-    """Mark this caller's loads of ``slots`` still running in the job store cancelled. cancel has no load kind, so unload_model is how an agent stops one; the caller's unload route stops the load server-side."""
+    """Mark this caller's loads of ``slots`` still running in the job store cancelled; the caller's unload route stops the load server-side."""
     jobs = [
         job
         for job in LOADS.running(caller.account_id)
@@ -444,6 +447,7 @@ async def load_llm(
                 gpu_layers = gpu_layers,
             )
         )
+        job.load_token = body["load_request_id"] = uuid.uuid4().hex
         try:
             payload = await with_progress(
                 None,
@@ -531,7 +535,18 @@ async def _watch_llm(
 
 
 async def _llm_resident(caller: Caller) -> tuple[list[str], list[str], set[str]]:
-    status = as_dict(await route_json("GET", "/api/inference/status", caller = caller))
+    return _resident_names(await _chat_status(caller))
+
+
+async def _chat_status(caller: Caller) -> dict:
+    return as_dict(await route_json("GET", "/api/inference/status", caller = caller))
+
+
+def _loading_name(status: dict, model: Optional[str]) -> Optional[str]:
+    return next((n for n in strings(status.get("loading")) if model and _same(n, model)), None)
+
+
+def _resident_names(status: dict) -> tuple[list[str], list[str], set[str]]:
     serving, checkpoints = (
         strings(status.get("serving")),
         strings(status.get("serving_checkpoints")),
@@ -539,12 +554,52 @@ async def _llm_resident(caller: Caller) -> tuple[list[str], list[str], set[str]]
     return serving, checkpoints, {*serving, *checkpoints, *strings(status.get("loaded"))}
 
 
+async def cancel_load(caller: Caller, job_id: str) -> tuple[bool, Optional[str]]:
+    job = LOADS.lookup(caller.account_id, job_id)
+    if job.finished:
+        return False, f"That load has already ended ({job.status})."
+    if job.slot == "stt":
+        if job.posted:
+            return False, "Its download is done and it is loading now; unload it once it is loaded."
+        await _stop_stt_load(caller, job)
+        return True, None
+    if job.slot in MEDIA_ROUTES:
+        job_store.mark_cancelled(job)
+        if job.load_token:
+            await asyncio.shield(_unload_media_token(caller, job.slot, job.load_token))
+        return True, None
+    # A load Unsloth Studio already ran (followed, not posted) has no id: stop it by its listed name.
+    target = (
+        {"model_path": job.model, "cancel_load_request_id": job.load_token}
+        if job.load_token
+        else {"model_path": _loading_name(await _chat_status(caller), job.model)}
+    )
+    if target["model_path"] is not None:
+        await route_json("POST", "/api/inference/unload", caller = caller, json_body = target)
+    job_store.mark_cancelled(job)
+    return True, None
+
+
 async def unload_llm(
     caller: Caller,
     model: Optional[str],
     kind: str = "llm",
 ) -> UnloadResult:
-    serving, checkpoints, before = await _llm_resident(caller)
+    status = await _chat_status(caller)
+    was_loading = _loading_name(status, model) is not None
+    # An export loads under a ref: handle, which the status lists by its file name instead.
+    own = [
+        job
+        for job in LOADS.running(caller.account_id)
+        if model
+        and not was_loading
+        and job.slot in CHAT_ROUTE_KINDS
+        and job.load_token
+        and _same_id(job.model, model)
+    ]
+    for job in own:
+        await cancel_load(caller, job.job_id)
+    serving, checkpoints, before = _resident_names(status)
     if model is None:
         if not checkpoints:
             return UnloadResult(kind = kind, unloaded = False)
@@ -562,14 +617,20 @@ async def unload_llm(
         "POST", "/api/inference/unload", caller = caller, json_body = {"model_path": target}
     )
     # An id that matches nothing still answers success, so compare what is resident before and after.
-    _serving, _checkpoints, after = await _llm_resident(caller)
+    status = await _chat_status(caller)
+    _serving, _checkpoints, after = _resident_names(status)
     was_loaded = bool({model, target} & before)
     # The other quant of its repo keeps the id resident, so only a copy's own name tells.
     named = [c for c in checkpoints if model is not None and c.startswith(f"{model}:")]
     if target in named:
         named = [target]
     unloaded = any(c not in after for c in named) if named else not ({model, target} & after)
-    return UnloadResult(kind = kind, model = model, unloaded = was_loaded and unloaded)
+    stopped = was_loading and _loading_name(status, model) is None
+    if stopped:
+        _stop_loads(caller, CHAT_ROUTE_KINDS, model)
+    return UnloadResult(
+        kind = kind, model = model, unloaded = (was_loaded and unloaded) or stopped or bool(own)
+    )
 
 
 MEDIA_ROUTES = {
@@ -1110,17 +1171,20 @@ async def _stop_stt_loads(caller: Caller, model: Optional[str]) -> Optional[str]
         if job.slot == "stt" and not job.posted and (model is None or _same_id(job.model, model))
     ]
     for job in jobs:
-        job_store.mark_cancelled(job)
         stopped = job.model
-        # Partial files stay cached, so a later load resumes the download.
-        if job.download is not None:
-            await route_json(
-                "POST",
-                "/api/inference/audio/stt/download/cancel",
-                caller = caller,
-                json_body = job.download,
-            )
+        await _stop_stt_load(caller, job)
     return stopped
+
+
+async def _stop_stt_load(caller: Caller, job: LoadJob) -> None:
+    job_store.mark_cancelled(job)
+    if job.download is not None:
+        await route_json(
+            "POST",
+            "/api/inference/audio/stt/download/cancel",
+            caller = caller,
+            json_body = job.download,
+        )
 
 
 async def unload_stt(caller: Caller, model: Optional[str]) -> UnloadResult:
@@ -1167,6 +1231,16 @@ async def unload_all(caller: Caller) -> UnloadAllResult:
             raise ToolError("Unsloth Studio did not say which chat models are loaded") from None
 
     unloaded: list[SlotModel] = []
+    for job in LOADS.running(caller.account_id):
+        if job.slot not in CHAT_ROUTE_KINDS:
+            continue
+        try:
+            stopped, _why = await cancel_load(caller, job.job_id)
+        except ToolError as exc:
+            failed.append(f"{job.model}: {exc}")
+        else:
+            if stopped:
+                unloaded.append(SlotModel(kind = "llm", model = job.model))
     try:
         serving, checkpoints, _before = await resident()
         pairs = list(zip(serving, checkpoints))

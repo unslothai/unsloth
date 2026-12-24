@@ -713,6 +713,7 @@ export interface OpenAIChatCompletionsRequest {
   image_base64?: string;
   audio_base64?: string;
   extra_audio_base64?: string[];
+  modalities?: ("text" | "audio")[];
   video_base64?: string;
   use_adapter?: boolean | string | null;
   enable_thinking?: boolean | null;

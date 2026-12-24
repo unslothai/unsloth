@@ -19,7 +19,7 @@ import {
   ActivityIcon,
   CheckListIcon,
   FolderLibraryIcon,
-  ListChecksIcon,
+  ComputerTerminal01Icon,
   MessageCirclePlusIcon,
   PlusMinusSquare01Icon,
   Telescope02Icon,
@@ -154,7 +154,7 @@ registerSurface("edits", {
 const ACTIVITY = { surface: "activity" } as const;
 
 registerSurface("activity", {
-  icon: ListChecksIcon,
+  icon: ComputerTerminal01Icon,
   title: "browser.surfaces.activity",
   description: "browser.surfaces.activityDescription",
   empty: "browser.surfaces.activityEmpty",

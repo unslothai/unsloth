@@ -266,9 +266,13 @@ export function AppIcon({ connectorId, name, serverId }: {
   if (custom) {
     return <img src={custom.src} alt="" title={name} draggable={false} className={cn("size-10 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape])} />;
   }
+  return <AppIconFrame><ConnectorLogo connectorId={connectorId} name={name} className="size-6" /></AppIconFrame>;
+}
+
+export function AppIconFrame({ children }: { children: ReactNode }) {
   return (
     <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
-      <ConnectorLogo connectorId={connectorId} name={name} className="size-6" />
+      {children}
     </span>
   );
 }
