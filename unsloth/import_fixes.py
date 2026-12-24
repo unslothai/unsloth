@@ -16088,6 +16088,175 @@ def fix_compressed_tensors_kv_cache_in_training():
     )
 
 
+def _ct_wrapper_module_names(model):
+    """Modules that only hold a `linear` child (Gemma 4's clipped vision and audio layers). A target like
+    `self_attn.q_proj$` also matches them, and compressed-tensors before 0.21 refuses a module that is no Linear."""
+    import torch
+    return [
+        name
+        for name, module in model.named_modules()
+        if name
+        and not isinstance(module, (torch.nn.Linear, torch.nn.Embedding))
+        and isinstance(module._modules.get("linear"), torch.nn.Linear)
+    ]
+
+
+def _ct_layers_of_two_groups(model, config):
+    """{group: layer names} for the layers that match the targets of more than one config group. A checkpoint stores
+    such a layer in the format of the first group. compressed-tensors takes the target that sorts first as text, so
+    the FP8 MLPs of the Gemma 4 E2B, E4B and 31B NVFP4 checkpoints were set up as NVFP4 and could not be loaded."""
+    import torch
+
+    groups = config.config_groups
+    if len(groups) < 2:
+        return {}
+    from compressed_tensors.utils.match import is_match
+
+    shared = {}
+    for name, module in model.named_modules():
+        if not isinstance(module, (torch.nn.Linear, torch.nn.Embedding)):
+            continue
+        matches = [group for group, s in groups.items() if is_match(name, module, s.targets)]
+        if len(matches) > 1:
+            shared.setdefault(matches[0], []).append(name)
+    return shared
+
+
+def _ct_ignored_under_another_name(model, config):
+    """Modules the config ignores by a name this transformers no longer uses: Gemma 3 FP8 files say
+    `vision_tower.vision_model.encoder`, transformers 5.27 `vision_tower.encoder`. Their 16-bit weights would be read
+    as FP8 without a scale."""
+    names = {name for name, _ in model.named_modules()}
+    found = []
+    for entry in config.ignore or []:
+        if entry.startswith("re:") or "." not in entry or entry in names:
+            continue
+        parts = entry.split(".")
+        shorter = {".".join(parts[:i] + parts[i + 1 :]) for i in range(1, len(parts) - 1)}
+        found += sorted(shorter & names)
+    return found
+
+
+def _ct_heads_differ_per_layer(model):
+    """Gemma 4: transformers 5 has no single head count or head size for the model and raises on reading it."""
+    config = getattr(model, "config", None)
+    config = config.get_text_config() if hasattr(config, "get_text_config") else config
+    for name in ("num_attention_heads", "num_key_value_heads", "head_dim"):
+        try:
+            getattr(config, name, None)
+        except RuntimeError:  # AmbiguousGlobalPerLayerAttributeError
+            return True
+    return False
+
+
+def _ct_config_for_unsloth(model, config):
+    """The quantization config a compressed-tensors load applies to the modules: no wrapper modules, each layer in
+    the group its weights are stored in, and no KV cache scheme where the library cannot set one up."""
+    skipped = _ct_wrapper_module_names(model) + _ct_ignored_under_another_name(model, config)
+    drop_cache = getattr(
+        config, "kv_cache_scheme", None
+    ) is not None and _ct_heads_differ_per_layer(model)
+    shared = _ct_layers_of_two_groups(model, config)
+    if not skipped and not drop_cache and not shared:
+        return config
+    config = config.model_copy(deep = True)
+    for group, names in shared.items():
+        # A full name wins over every pattern.
+        scheme = config.config_groups[group]
+        scheme.targets = list(scheme.targets) + names
+    if skipped:
+        config.ignore = list(config.ignore or []) + skipped
+    if drop_cache:
+        config.kv_cache_scheme = None
+        # The checkpoint's cache scales have no module to go to any more.
+        ignored = getattr(model, "_keys_to_ignore_on_load_unexpected", None)
+        if ignored is None:
+            import transformers
+
+            # transformers 5 joins it with a set, 4.x adds a list.
+            ignored = set() if int(transformers.__version__.split(".")[0]) >= 5 else []
+        model._keys_to_ignore_on_load_unexpected = type(ignored)(
+            [*ignored, r"\.[kv]_(scale|zero_point)$"]
+        )
+    return config
+
+
+def _ct_prepare_packed_embeddings(model, buffers):
+    """A packed embedding (Gemma 4 E2B / E4B `embed_tokens_per_layer`) has no `weight` until it is decompressed, but
+    transformers' weight init reads it when it fills the buffers of the module, here `embed_scale`: hand it an empty
+    one marked as loaded. compressed-tensors also turns the buffers into parameters that no checkpoint holds."""
+    import torch
+
+    packed = []
+    for module, names in buffers.items():
+        if "weight" in module._parameters or "weight_packed" not in module._parameters:
+            continue
+        for name in names:
+            value = module._parameters.pop(name, None)
+            if value is not None:
+                module.register_buffer(name, value.data, persistent = False)
+        placeholder = torch.empty(0)
+        placeholder._is_hf_initialized = True
+        module.__dict__["weight"] = placeholder
+        packed.append(module)
+    return packed
+
+
+def fix_compressed_tensors_model_setup():
+    """Load the compressed-tensors checkpoints (FP8, NVFP4) that _ct_config_for_unsloth describes."""
+    if importlib.util.find_spec("compressed_tensors") is None:
+        return
+    try:
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return
+    method = CompressedTensorsHfQuantizer.__dict__.get("_process_model_before_weight_loading")
+    if method is None or getattr(method, "_unsloth_model_setup", False):
+        return
+
+    @functools.wraps(method)
+    def _process_model_before_weight_loading(self, model, *args, **kwargs):
+        import compressed_tensors.quantization as ct_quantization
+        import torch
+
+        apply = ct_quantization.apply_quantization_config
+
+        def apply_quantization_config(target, config, *a, **k):
+            return apply(target, _ct_config_for_unsloth(target, config), *a, **k)
+
+        buffers = {
+            module: list(module._non_persistent_buffers_set)
+            for module in model.modules()
+            if isinstance(module, torch.nn.Embedding)
+        }
+        # Transformers imports the function inside this method, so it is replaced only for this load.
+        ct_quantization.apply_quantization_config = apply_quantization_config
+        try:
+            result = method(self, model, *args, **kwargs)
+        finally:
+            ct_quantization.apply_quantization_config = apply
+        self._unsloth_packed_embeddings = _ct_prepare_packed_embeddings(model, buffers)
+        return result
+
+    after = CompressedTensorsHfQuantizer._process_model_after_weight_loading
+
+    @functools.wraps(after)
+    def _process_model_after_weight_loading(self, model, *args, **kwargs):
+        for module in self.__dict__.pop("_unsloth_packed_embeddings", ()):
+            module.__dict__.pop("weight", None)
+        return after(self, model, *args, **kwargs)
+
+    CompressedTensorsHfQuantizer._process_model_after_weight_loading = (
+        _process_model_after_weight_loading
+    )
+    _process_model_before_weight_loading._unsloth_model_setup = True
+    CompressedTensorsHfQuantizer._process_model_before_weight_loading = (
+        _process_model_before_weight_loading
+    )
+
+
 def fix_transformers_longcat_lsa_config():
     """Answer AutoConfig's "Unrecognized model" on a LongcatCausalLM config (no model_type,
     auto_map or modeling code) with ``models/longcat_lsa.py``; all other loads are untouched."""

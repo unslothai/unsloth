@@ -3924,7 +3924,8 @@ def _route_compressed_tensors_fp8_to_unsloth(
         scheme = getattr(module, "quantization_scheme", None)
         if scheme is None or getattr(scheme, "weights", None) is None:
             continue
-        if module is lm_head:
+        # A packed embedding table (Gemma 4 E2B / E4B) must not cost the attention layers their FP8 kernels.
+        if module is lm_head or isinstance(module, torch.nn.Embedding):
             decompress.append(module)
             continue
         block = None

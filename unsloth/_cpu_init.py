@@ -54,6 +54,11 @@ from .import_fixes import fix_compressed_tensors_kv_cache_in_training
 
 fix_compressed_tensors_kv_cache_in_training()
 del fix_compressed_tensors_kv_cache_in_training
+# FP8 / NVFP4 checkpoints with a KV cache scheme or wrapped Linears (Gemma 4) load here too.
+from .import_fixes import fix_compressed_tensors_model_setup
+
+fix_compressed_tensors_model_setup()
+del fix_compressed_tensors_model_setup
 
 # FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
 from .import_fixes import fix_transformers_fp8_modulelist_experts
@@ -609,6 +614,22 @@ def _register_cpu_glm5_next(name, adapter_base, where):
         _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
 
 
+@contextlib.contextmanager
+def _cpu_packed_experts():
+    """Experts of an NVFP4 / MXFP8 checkpoint in 16-bit, as every other layer of it on CPU. Transformers has no
+    converter for the experts of some models (Gemma 4 26B-A4B) and would leave them random."""
+    from .models.packed_expert_loader import PACKED_EXPERTS_ENV, install_packed_expert_loading
+
+    if not install_packed_expert_loading() or os.environ.get(PACKED_EXPERTS_ENV) is not None:
+        yield
+        return
+    os.environ[PACKED_EXPERTS_ENV] = "0"
+    try:
+        yield
+    finally:
+        os.environ.pop(PACKED_EXPERTS_ENV, None)
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -673,7 +694,14 @@ def _cpu_from_pretrained(
             kwargs.get("local_files_only"),
             kwargs.get("cache_dir"),
         )
-    with packed_load or contextlib.nullcontext(), tokenizer_overrides, tokenizer_hub, pissa_init:
+    packed_experts = _cpu_packed_experts() if packed_load is None else contextlib.nullcontext()
+    with (
+        packed_load or contextlib.nullcontext(),
+        packed_experts,
+        tokenizer_overrides,
+        tokenizer_hub,
+        pissa_init,
+    ):
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
