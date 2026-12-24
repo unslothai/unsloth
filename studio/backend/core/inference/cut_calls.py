@@ -43,7 +43,8 @@ _LINE_START = re.compile(r'(?<!\\)(?:\\\\)*(?:\\n|")')
 _DANGLING_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*(\\(?:u[0-9a-fA-F]{0,3})?)\Z")
 # The text of a JSON string without the white space, or the first half of a character pair, at its end.
 _AT_REST = re.compile(
-    r"(?:(?:\s|\\[nrt])*(?:[^\\\s]|\\[^nrtu]|\\u(?![dD][89abAB]\w\w(?:\\\w{0,4})?\Z)[0-9a-fA-F]{4}))*",
+    r"(?:(?:\s|\\[nrt])*(?:[^\\\s]|\\(?![nrt]|u[0-9a-fA-F]{0,3}\Z"
+    r"|u[dD][89abAB]\w\w(?:\s|\\[nrt])*(?:\\\w{0,4})?\Z).))*",
     re.DOTALL,
 )
 _TEXT_HERE = "@@cut-reply-text@@"

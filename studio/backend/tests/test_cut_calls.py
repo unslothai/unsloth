@@ -7,6 +7,7 @@ cannot go on with it, it does not run, and its text is kept in a file."""
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -324,6 +325,14 @@ def test_a_call_cut_at_a_line_or_a_character_pair_ends_at_the_last_thing_written
         ("x\\", "x"),
     ):
         assert cut_calls._at_rest(f'{{"a": "{text}') == f'{{"a": "{kept}'
+
+
+@pytest.mark.parametrize("sign", ["\\n", " ", "\\n  "])
+def test_a_call_that_ends_in_thousands_of_breaks_is_read_at_once(sign):
+    raw = '{"command": "echo one' + " and more words" * 2000 + sign * 8000
+    started = time.process_time()
+    assert cut_calls._inside_a_value(raw) == raw
+    assert time.process_time() - started < 5
 
 
 def _opened(arguments, name = "tagged"):
