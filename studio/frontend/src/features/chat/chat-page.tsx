@@ -5120,7 +5120,15 @@ export function ChatPage({
     if (residentRunSettingsTarget) {
       const resident = useChatRuntimeStore.getState();
       handOffRunSettings(
-        residentRunSettingsTarget,
+        {
+          ...residentRunSettingsTarget,
+          // A desktop-picked file stays readable here only through its own token.
+          meta: {
+            ...residentRunSettingsTarget.meta,
+            nativePathToken: resident.activeNativePathToken ?? undefined,
+            nativePathExpiresAtMs: resident.activeNativePathExpiresAtMs,
+          },
+        },
         (config) => handleReloadActiveModel(config, resident),
         { isDiffusion: activeModelIsDiffusion, loadedConfig: activeModelConfig },
       );

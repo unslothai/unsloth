@@ -17,7 +17,7 @@ test("the sidebar links to the picker's Run settings instead of embedding them",
   // Same target and reload path the embedded page used, so saved settings keep their keys.
   assert.match(
     page,
-    /handOffRunSettings\(\s*residentRunSettingsTarget,\s*\(config\) => handleReloadActiveModel\(config, resident\),\s*\{ isDiffusion: activeModelIsDiffusion, loadedConfig: activeModelConfig \},/,
+    /handOffRunSettings\(\s*\{\s*\.\.\.residentRunSettingsTarget,[\s\S]*?nativePathToken: resident\.activeNativePathToken \?\? undefined,[\s\S]*?\},\s*\(config\) => handleReloadActiveModel\(config, resident\),\s*\{ isDiffusion: activeModelIsDiffusion, loadedConfig: activeModelConfig \},/,
   );
   // The load id and path token are read on open, or a model loaded meanwhile reloads under this one's name.
   assert.match(
