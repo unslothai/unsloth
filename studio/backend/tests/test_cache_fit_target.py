@@ -206,7 +206,7 @@ def test_text_only_retry_is_raised_too(tmp_path):
 
 FLOOR = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
 G16 = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
-CARD16 = (16311,)  # RTX 5060 Ti
+CARD16 = (16311,)
 
 
 def _g16(
@@ -245,7 +245,6 @@ def test_gemma_on_16gb_gets_its_reserve_and_the_floor(monkeypatch, linux):
     want = _g16(ft = str(row.fit_target))
     assert L._measured_reserve_argv(_g16(), done, "gemma4", CARD16) == want
     assert L._measured_reserve_argv(want, done, "gemma4", CARD16) is None
-    # A build that does not read the floor, or a floor the user set, keeps the plan.
     assert L._measured_reserve_argv(_g16(), KEEP, "gemma4", CARD16) is None
     assert L._measured_reserve_argv(_g16(), {**KEEP, FLOOR: "0"}, "gemma4", CARD16) is None
     monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")

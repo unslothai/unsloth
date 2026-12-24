@@ -16579,18 +16579,15 @@ def _kv_lend_10gb_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 # Below 256 MiB free at the lowest with the planned 512: reading a long prompt takes memory that fit does not count.
-# UNSLOTH_MEASURED_RESERVE=0 keeps the plan.
 _MEASURED_RESERVE_SWITCH = "UNSLOTH_MEASURED_RESERVE"
 _LM_GROW_FLOOR_ENV = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
 
 
 class _MeasuredReserve(NamedTuple):
-    """One launch measured on Linux CUDA: the --fit-target it needs, and what llama.cpp's prompt groups must leave free."""
-
-    card_mib: tuple  # (low, high] total memory: llama.cpp's own floor differs from 15 GiB on
+    card_mib: tuple
     archs: frozenset
     quant: str
-    ctx: tuple  # (low, high] -c
+    ctx: tuple
     ubatch: str
     mtp: bool
     lends: bool
@@ -16620,7 +16617,6 @@ def _measured_reserve(
     arch: Optional[str],
     total_mib: Optional[Sequence[int]],
 ) -> Optional[_MeasuredReserve]:
-    """The row of ``_MEASURED_RESERVES`` this launch is, or None."""
     if (
         _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
         or not _x86_64_linux()
@@ -16659,7 +16655,6 @@ def _measured_reserve_argv(
     arch: Optional[str],
     total_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """``cmd`` with the measured --fit-target, or None. A row with a floor needs that floor in ``env``."""
     row = _measured_reserve(cmd, env, arch, total_mib)
     if row is None or (row.grow_floor and env.get(_LM_GROW_FLOOR_ENV) != str(row.grow_floor)):
         return None
