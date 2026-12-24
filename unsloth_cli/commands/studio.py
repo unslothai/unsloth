@@ -32,6 +32,7 @@ from typer.core import TyperCommand
 
 from unsloth_cli import _studio_deps, _studio_runtime_gate, _studio_stage
 from unsloth_cli._argv import _expand_attached_np_short as _expand_attached_np_short
+from unsloth_cli._argv import _attached_np_value
 from unsloth_cli._inference import SpeculativeType
 from unsloth_cli.commands import _password_prompt
 from studio.backend.utils.pid_records import (
@@ -2365,11 +2366,17 @@ class _LlamaPassthroughCommand(TyperCommand):
     def make_parser(self, ctx):
         parser = super().make_parser(ctx)
         match_short = getattr(parser, "_match_short_opt", None)
+        match_long = getattr(parser, "_match_long_opt", None)
         short_opts = getattr(parser, "_short_opt", None)
         if match_short is None or short_opts is None or not ctx.ignore_unknown_options:
             return parser
 
         def _match_short_opt(arg, state):
+            # Here arg is an option, never the value of another option or a token after --.
+            # Match the attached multi-character -np spelling before Click clusters its letters.
+            if match_long is not None and (value := _attached_np_value(arg)) is not None:
+                match_long("-np", value, state)
+                return
             if len(arg) > 2 and arg[:2] not in short_opts:
                 state.largs.append(arg)
                 return

@@ -4,7 +4,7 @@
 import os as _os
 import sys as _sys
 
-# Entry-point-only behaviour (stream guard, -np<N> rewrite): must not reach a host that imports us.
+# Entry-point-only stream guard: must not reach a host that imports us.
 _entry_base = _os.path.basename(_sys.argv[0]).lower() if _sys.argv else ""
 _is_entry_point = _entry_base in {"unsloth", "unsloth.exe"}
 _windows_studio_mutation_entry = (
@@ -173,12 +173,11 @@ def _prepare_entry_point():
         return
     _reconfigure_entry_point_streams()
     _drop_unwritable_ssl_keylog_file()
-    _expand_attached_np_short()
     # Set last, so a raise leaves the work retryable rather than silently skipped.
     _entry_point_prepared = True
 
 
-# Canonicalise `-np<N>` only under the console-script; imports keep their argv intact.
+# Configure the console script; imports keep their argv intact.
 if _is_entry_point:
     _prepare_entry_point()
 del _entry_base, _is_entry_point, _orig_argv, _runs_unsloth_cli
