@@ -7264,6 +7264,19 @@ def disable_block_compile(model):
     return count
 
 
+def _guard_own_dict_reads(model):
+    """Reads of an object's own `__dict__` in a compiled layer get a guard (_dynamo_dict_guards.py). The expert LoRA
+    records of unsloth_zoo are such reads: they are made before the trace, else every MoE layer compiles twice."""
+    try:
+        from unsloth_zoo.temporary_patches.moe_utils import prepare_moe_lora_records
+
+        from ._dynamo_dict_guards import install
+    except Exception:
+        return False  # an older unsloth_zoo makes them inside the trace
+    prepare_moe_lora_records(model)
+    return install()
+
+
 def patch_block_compile(model):
     """Compile every decoder-layer class of `model` as one region. Returns the classes wrapped."""
     # getattr: PeftModel delegates. The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -7335,6 +7348,7 @@ def patch_block_compile(model):
     _set_block_peers(compiled_layers)
     if not classes:
         return []
+    _guard_own_dict_reads(model)
     _install_router_capture_hooks(model)
     inner = {type(m) for layer in compiled_layers for m in layer.modules()}
     # Taken before the rebind replaces cls.forward: accelerate hooks hold the load-time forward.
