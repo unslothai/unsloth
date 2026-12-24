@@ -432,8 +432,7 @@ def test_whisper_plan_eligible_when_behind(monkeypatch, tmp_path, platform, pin)
     assert plan["phase"]["install_dir"] == install_dir
     assert plan["phase"]["repo"] == "unslothai/whisper.cpp"
     assert plan["phase"]["backend"] == "cpu"
-    # Unpinned, the installer's /releases/latest can lag and reinstall an older build in a loop. A Mac stays
-    # unpinned: it may need an older release that still has a build for it.
+    # Unpinned, /releases/latest can lag and loop reinstalls. A Mac stays unpinned: an older release may have its build.
     assert plan["phase"]["pin_release_tag"] == pin
 
 

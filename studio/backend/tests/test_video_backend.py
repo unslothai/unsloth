@@ -6016,7 +6016,6 @@ def _bin_404_only() -> BaseException:
 
 @pytest.fixture
 def _processor_classes():
-    """The load compares component types with these; Transformers imports them on first use, which needs the real torch."""
     transformers = pytest.importorskip("transformers")
     return transformers.PreTrainedTokenizerBase, transformers.ProcessorMixin
 

@@ -461,7 +461,6 @@ def test_threading_import_is_present_for_the_lazy_fetch():
 
 @pytest.fixture
 def _hardware_warm(monkeypatch):
-    """Off a Mac the MLX repair runs only once hardware is known: do not lean on an earlier test having probed it."""
     import main as main_mod
     monkeypatch.setattr(main_mod, "_startup_ml_warmup_features", frozenset({"hardware"}))
 
