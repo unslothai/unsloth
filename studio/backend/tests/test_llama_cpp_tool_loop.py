@@ -27,7 +27,7 @@ from core.inference.llama_cpp import (
 from core.inference.tool_call_parser import NUDGE_TOOL_CALLS_STATUS
 from state import tool_approvals
 from state.tool_approvals import TOOL_REJECTED_MESSAGE, resolve_tool_decision
-from core.inference import llama_cpp
+from core.inference import llama_cpp, prefix_boundary
 from core.inference.llama_cpp import _should_suppress_forced_no_tool_output as suppress
 import httpx
 
@@ -411,6 +411,51 @@ def test_seeded_zero_tool_iterations_keeps_cold_cache_on_the_final_pass(monkeypa
     assert len(payloads) == 1
     assert payloads[0]["seed"] == 3407
     assert payloads[0]["cache_prompt"] is False
+
+
+@pytest.mark.parametrize("server_died", [False, True])
+@pytest.mark.parametrize("max_tool_iterations", [0, 1, 2])
+def test_a_compacted_chat_stays_compacted(monkeypatch, max_tool_iterations, server_died):
+    """/compact replays once while the chat still fits, with tool calls off and after a respawn too."""
+    dead = [httpx.ConnectError("server is down")] if server_died else []
+    call = (
+        [_structured_tool_call("web_search", {"query": "q"}, "call_1")]
+        if max_tool_iterations
+        else []
+    )
+    streams = [*dead, *call, [_sse({"content": "ok"}), _done()]]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    backend._effective_context_length = 4000
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_kw: "result")
+    respawned = _patch_successful_respawn(monkeypatch, backend)
+
+    def count(messages, *_a, **_kw):
+        if server_died and not respawned:
+            raise httpx.ConnectError("server is down")
+        return sum(len(str(m.get("content", ""))) for m in messages)
+
+    monkeypatch.setattr(backend, "count_chat_tokens", count)
+    monkeypatch.setattr(llama_cpp, "_sticky_compaction_details", lambda *_a, **_kw: (2, True, True))
+
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "ancient " * 5},
+            {"role": "assistant", "content": "Prior answer"},
+            {"role": "user", "content": "Kept question"},
+            {"role": "assistant", "content": "Kept answer"},
+            {"role": "user", "content": "continue"},
+        ],
+        [{"type": "function", "function": {"name": "web_search"}}],
+        max_tool_iterations = max_tool_iterations,
+        context_overflow = "truncate_oldest",
+        max_tokens = 80,
+    )
+
+    sent = [m["content"] for m in payloads[-1]["messages"]]
+    assert "Prior answer" not in sent
+    assert {"Kept question", "Kept answer", "continue"} <= set(sent)
+    assert any(m.startswith("result") for m in sent) == bool(max_tool_iterations)
 
 
 def test_tool_stream_reports_progress_without_leaking_a_content_event(monkeypatch):
@@ -1781,29 +1826,37 @@ def test_duplicate_web_search_noop_allows_distinct_followup_tool(monkeypatch):
     assert len(duplicate_nudges) == 1
 
 
-@pytest.mark.parametrize("deduplicate", [True, False])
-def test_rebuild_without_an_edit_runs_again_only_when_deduplication_is_off(
-    monkeypatch, deduplicate
+@pytest.mark.parametrize(
+    ("deduplicate", "seconds", "runs"), [(True, 0, 3), (True, 60, 4), (False, 0, 4)]
+)
+def test_a_repeated_command_runs_until_its_output_has_settled(
+    monkeypatch, tool_clock, deduplicate, seconds, runs
 ):
-    # #10379: a second identical build command after no file edit is a duplicate by default.
+    # #10379: once settled, a repeat is a duplicate unless the call waited or deduplication is off.
     build = {"command": "./gradlew build"}
     streams = [
-        [_tool_call_sse("terminal", build, "call_build_1"), _done()],
-        [_tool_call_sse("terminal", build, "call_build_2"), _done()],
+        *([_tool_call_sse("terminal", build, f"call_build_{n}"), _done()] for n in range(4)),
         [_sse({"content": "Built."}), _done()],
     ]
     backend = _make_backend(monkeypatch, streams, [])
-    calls = _record_tool_calls(monkeypatch, lambda name: "BUILD SUCCESSFUL")
 
-    _run_tool_loop(
+    def result(_name):
+        tool_clock[0] += seconds
+        return "BUILD SUCCESSFUL"
+
+    calls = _record_tool_calls(monkeypatch, result)
+
+    events = _run_tool_loop(
         backend,
-        [{"role": "user", "content": "build it twice"}],
+        [{"role": "user", "content": "build it until it settles"}],
         [{"type": "function", "function": {"name": "terminal"}}],
-        max_tool_iterations = 3,
+        max_tool_iterations = 5,
         deduplicate_tool_calls = deduplicate,
     )
 
-    assert calls == [("terminal", build)] * (1 if deduplicate else 2)
+    assert calls == [("terminal", build)] * runs
+    noted = [e for e in events if "returned exactly this" in str(e.get("result"))]
+    assert len(noted) == (0 if seconds else 1)
 
 
 def _duplicate_after_a_fit(monkeypatch, context_length):
@@ -3762,6 +3815,7 @@ def test_tool_loop_refits_each_preflight_path_after_context_shrinking_respawn(mo
                 tools = [{"type": "function", "function": {"name": "python"}}],
                 max_tool_iterations = max_tool_iterations,
                 context_overflow = "truncate_oldest",
+                context_policy = "rolling",
             )
         )
 
@@ -4490,11 +4544,13 @@ def test_rolling_preflight_counts_the_sanitized_payload(monkeypatch):
     backend._effective_context_length = 100
     counted: list[list[dict]] = []
 
-    def count_tokens(candidate, *_args, **_kwargs):
-        counted.append(copy.deepcopy(candidate))
-        return 10
+    def llama_server(request):
+        if request.url.path == "/apply-template":
+            counted.append(json.loads(request.content)["messages"])
+        return httpx.Response(200, json = {"prompt": "rendered", "tokens": [0] * 10})
 
-    monkeypatch.setattr(backend, "count_chat_tokens", count_tokens)
+    client, transport = httpx.Client, httpx.MockTransport(llama_server)
+    monkeypatch.setattr(httpx, "Client", lambda **_kw: client(transport = transport))
     messages = [
         {
             "role": "user",
@@ -4556,6 +4612,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
             tools = [{"type": "function", "function": {"name": "python"}}],
             max_tool_iterations = 1,
             context_overflow = "truncate_oldest",
+            context_policy = "rolling",
             thread_id = "t-respawn-archive",
         )
     )
@@ -4613,6 +4670,8 @@ def test_the_respawn_retry_keeps_the_thread(monkeypatch):
 
 def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeypatch):
     """A smaller replacement window can evict more without repeating the first eviction."""
+    # An earlier test cuts the same chat.
+    prefix_boundary.clear()
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -4644,6 +4703,7 @@ def test_rolling_respawn_retry_refits_when_the_effective_context_changes(monkeyp
                 {"role": "user", "content": "final"},
             ],
             context_overflow = "truncate_oldest",
+            context_policy = "rolling",
         )
     )
 
