@@ -1707,7 +1707,8 @@ async def _list_model_capabilities(payload: ProviderModelsRequest, via_api_key: 
     finally:
         await client.close()
     capabilities = provider_model_capabilities(payload.provider_type, models)
-    if capabilities:
+    # A self-hosted server can restart with other levels, so a Custom answer is not kept.
+    if capabilities and payload.provider_type != "custom":
         now = time.monotonic()
         for key in [
             key

@@ -24,7 +24,7 @@ import _launch_plan_harness as H  # noqa: E402
 pytestmark = pytest.mark.xdist_group("dflash_ngram_chain_plan")
 
 GROUPS = ("cuda-linux", "cuda-win", "rocm-linux", "rocm-win")
-CHAIN = "ngram-mod,dflash:7+md"
+CHAIN = "ngram-mod:24/48/64,dflash:7+md"
 ALONE = "dflash:7+md"
 _TIGHT_CUT = 0.01  # below the 2.5% the chain costs on the cuda-linux 24 GB plan
 
@@ -38,87 +38,81 @@ runpy.run_path({harness!r}, run_name = "__main__")
 """
 
 
-def _cells(group, profiles):
-    return [
-        dict(
-            id = f"{group}|muse_glimmer_q4kxl|v24|g4|r64|{p}",
-            group = group,
-            model = "muse_glimmer_q4kxl",
-            vram_gb = 24,
-            gen = 4,
-            ram_gb = 64,
-            profile = p,
-        )
-        for p in profiles
-    ]
+PROFILES = ("auto", "mmfloor", "mmfloor_off", "mmfloor_q8", "mmfloor_user")
+
+
+def _cell(group, profile):
+    return f"{group}|muse_glimmer_q4kxl|v24|g4|r64|{profile}"
+
+
+def _readable(row, models_dir):
+    argv = tuple(
+        os.path.basename(t) if os.sep in t else t for t in H.normalize(row.get("argv") or [], None)
+    )
+    return argv, dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
 
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("chainplan")
     models_dir = root / "models"
-    H.materialize(str(models_dir))
+    out = {}
+    # One process imports Studio for all of these: one per group and arm took over 300 s on a busy CI runner.
+    cells = [_cell(group, profile) for group in GROUPS for profile in PROFILES]
+    arms = {"default": {}, "off": {"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"}}
+    for arm, rows in zip(arms, H.plan_variants(root, [(cells, env) for env in arms.values()])):
+        for cid, (row, *_rest) in rows.items():
+            out[(arm, cid)] = _readable(row, models_dir)
+    # The tight limit is a constant of the module, so it needs its own process.
     harness = str(_TESTS_DIR / "_launch_plan_harness.py")
     wrapper = root / "tight_cut.py"
     wrapper.write_text(
         _WRAPPER.format(backend = str(_BACKEND_DIR), cut = _TIGHT_CUT, harness = harness),
         encoding = "utf-8",
     )
-    arms = {
-        "default": ({}, harness),
-        "off": ({"UNSLOTH_DFLASH_NGRAM_CHAIN": "0"}, harness),
-        "tight": ({}, str(wrapper)),
-    }
-    out = {}
-    for arm, (env_extra, script) in arms.items():
-        for group in GROUPS:
-            cdir = root / f"{arm}-{group}"
-            cdir.mkdir()
-            cells = _cells(group, ["auto", "mmfloor", "mmfloor_off", "mmfloor_q8", "mmfloor_user"])
-            (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
-            env = dict(os.environ)
-            env.pop("UNSLOTH_DFLASH_NGRAM_CHAIN", None)
-            env["LAUNCH_PLAN_ENV"] = json.dumps(env_extra)
-            res = subprocess.run(
-                [
-                    sys.executable,
-                    script,
-                    "--group",
-                    group,
-                    "--cells",
-                    str(cdir / "cells.json"),
-                    "--models",
-                    str(models_dir),
-                    "--workdir",
-                    str(cdir),
-                    "-j",
-                    "4",
-                ],
-                capture_output = True,
-                text = True,
-                env = env,
-                timeout = 900,
-            )
-            assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
-            for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
-                argv = tuple(
-                    os.path.basename(t) if os.sep in t else t
-                    for t in H.normalize(row.get("argv") or [], None)
-                )
-                summ = dict(kv.split("=", 1) for kv in H.summary(row, str(models_dir)).split())
-                out[(arm, cid)] = (argv, summ)
+    env = {k: v for k, v in os.environ.items() if k != "UNSLOTH_DFLASH_NGRAM_CHAIN"}
+    env["LAUNCH_PLAN_ENV"] = "{}"
+    for group in ("cuda-linux", "rocm-linux"):
+        cdir = root / f"tight-{group}"
+        cdir.mkdir()
+        cells = [H.cell_from_id(_cell(group, profile)) for profile in PROFILES]
+        (cdir / "cells.json").write_text(json.dumps(cells), encoding = "utf-8")
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(wrapper),
+                "--group",
+                group,
+                "--cells",
+                str(cdir / "cells.json"),
+                "--models",
+                str(models_dir),
+                "--workdir",
+                str(cdir),
+                "-j",
+                "4",
+            ],
+            capture_output = True,
+            text = True,
+            env = env,
+            timeout = 900,
+        )
+        assert res.returncode == 0, res.stdout[-2000:] + res.stderr[-2000:]
+        for cid, row in json.loads((cdir / "results.json").read_text(encoding = "utf-8")).items():
+            out[("tight", cid)] = _readable(row, models_dir)
     return out
 
 
 def _plan(plans, arm, group, profile):
-    return plans[(arm, f"{group}|muse_glimmer_q4kxl|v24|g4|r64|{profile}")]
+    return plans[(arm, _cell(group, profile))]
 
 
 @pytest.mark.parametrize("profile", ["mmfloor", "mmfloor_off"])
 def test_projector_change_stands_the_chain_down(plans, profile):
     argv, summ = _plan(plans, "default", "cuda-linux", profile)
     off_argv, off_summ = _plan(plans, "off", "cuda-linux", profile)
-    assert "ngram-mod," not in summ["spec"]
+    assert not ("ngram-mod" in summ["spec"] and "dflash" in summ["spec"])
     assert argv == off_argv and summ == off_summ
 
 
@@ -188,6 +182,7 @@ sys.exit(H.main())
 
 
 def _picked_plans(tmp_path, profile):
+    H.needs_fork()
     models_dir = tmp_path / "models"
     H.materialize(str(models_dir))
     harness = str(_TESTS_DIR / "_launch_plan_harness.py")

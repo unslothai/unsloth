@@ -6,9 +6,9 @@
 process. CPU gloo, fp32, tiny random checkpoints."""
 
 import os
-import socket
 import subprocess
 import sys
+import time
 
 import pytest
 import torch
@@ -34,7 +34,7 @@ from trl import SFTConfig, SFTTrainer
 path, out, four, aux = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 targets = sys.argv[5].split(",")
 gpu = torch.cuda.is_available()  # test_pp_moe_defaults_nccl.py: what a user gets without choosing anything
-gc = {} if gpu else {"use_gradient_checkpointing": True}
+gc = {} if gpu else {"use_gradient_checkpointing": os.environ.get("TEST_NO_GC") != "1"}
 assert os.path.realpath(unsloth.__file__).startswith(os.path.realpath(os.environ["TEST_REPO"]))
 if four and not gpu:
     # A one-process CPU load applies these after the load, so the experts would stay 16-bit there.
@@ -53,9 +53,16 @@ if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
     # Block compile on CPU ranks: aot_eager stands in for inductor behind an open CUDA gate.
     from unsloth.models import _block_compile as bc
     real, available = torch.compile, torch.cuda.is_available
+    built = []
+    def refuses(graph, inputs):  # the layer up to its router compiles and runs, the rest does not
+        built.append(1)
+        if len(built) % int(os.environ["TEST_COMPILE_FAILS"]) == 0:
+            raise RuntimeError("no kernel for this layer")
+        return graph
     def aot_eager(fn, **kwargs):
         kwargs.pop("options", None)
-        return real(fn, **{**kwargs, "backend": "aot_eager"})
+        fails = bool(os.environ.get("TEST_COMPILE_FAILS"))
+        return real(fn, **{**kwargs, "backend": refuses if fails else "aot_eager"})
     torch.cuda.is_available, torch.compile = (lambda: True), aot_eager
     try:
         assert bc.patch_block_compile(model)
@@ -70,10 +77,12 @@ class Record(TrainerCallback):
         grads[state.global_step] = {n: None if p.grad is None else p.grad.cpu().clone() for n, p in named().items()}
 def words(start, n):
     return " ".join(f"t{5 + (start * 37 + j * (start % 7 + 3)) % 100}" for j in range(n))
-rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7) % 20)) for i in range(14)]
+first = os.environ.get("TEST_LONGEST_FIRST") == "1"  # the run starts with a micro-batch that has no padding, so no mask
+rows = [dict(prompt = words(i, 4 + i % 5) + " ", completion = words(i + 50, 5 + (i * 7 + 19 * first) % 20)) for i in range(14)]
 args = SFTConfig(
     output_dir = out + "_run", per_device_train_batch_size = 4, gradient_accumulation_steps = 1, max_steps = 4,
     num_train_epochs = 1, learning_rate = 2e-3, lr_scheduler_type = "constant", warmup_steps = 0, logging_steps = 1,
+    gradient_checkpointing = bool(gc.get("use_gradient_checkpointing", True)),
     optim = "adamw_torch", adam_epsilon = 1e-5, weight_decay = 0.0, seed = 3407, max_length = 128, report_to = "none",
     save_strategy = "no", fp16 = False, bf16 = False,
     **({"router_aux_loss_coef": 0.5 if aux else 0.0} if "router_aux_loss_coef" in SFTConfig.__dataclass_fields__ else {}),
@@ -83,6 +92,8 @@ if "router_aux_loss_coef" not in SFTConfig.__dataclass_fields__ and hasattr(mode
 trainer = SFTTrainer(
     model = model, processing_class = tok, args = args, train_dataset = Dataset.from_list(rows), callbacks = [Record()]
 )
+if first:
+    trainer._get_train_sampler = lambda *_: torch.utils.data.SequentialSampler(trainer.train_dataset)
 if not gpu and os.environ.get("TEST_BLOCK_COMPILE") != "1":  # a hook would change what block compile traces
     for name, module in model.named_modules():
         if type(module).__name__.endswith("DecoderLayer"):
@@ -206,13 +217,11 @@ def _train(
         **extra,
     )
     if stages > 1:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
+        from tests._rendezvous_port import free_port
         env.update(
             UNSLOTH_PARALLEL = f"pp={stages}",
             MASTER_ADDR = "127.0.0.1",
-            MASTER_PORT = str(port),
+            MASTER_PORT = str(free_port()),
             WORLD_SIZE = str(stages),
             LOCAL_WORLD_SIZE = str(stages),
         )
@@ -244,7 +253,13 @@ def _train(
             )
         )
     try:
-        codes = [p.wait(600) for p in procs]
+        # A rank that stopped leaves the others waiting for it: end the run then, with every log in the message.
+        deadline = time.monotonic() + 600
+        while None in [p.poll() for p in procs] and time.monotonic() < deadline:
+            if any(p.returncode for p in procs):
+                deadline = min(deadline, time.monotonic() + 20)
+            time.sleep(0.2)
+        codes = [p.poll() for p in procs]
     finally:
         for p in procs:
             if p.poll() is None:
@@ -252,7 +267,7 @@ def _train(
         text = []
         for log in logs:
             log.seek(0)
-            text.append(log.read()[-3000:])
+            text.append(log.read()[-12000:])
             log.close()
     assert codes == [0] * stages, "\n".join(text)
     return [torch.load(f"{out}.{rank}", weights_only = False) for rank in range(stages)]
@@ -273,6 +288,7 @@ def _close(got, want, limit):
 def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
     pytest.importorskip("torch.distributed.pipelining")
     trl = pytest.importorskip("trl")
+    transformers = pytest.importorskip("transformers")
     if "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {}):
         pytest.skip("this TRL's SFTConfig has no router_aux_loss_coef")
     four = CASES[case].get("four", 0)
@@ -280,7 +296,9 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
         pytest.importorskip("bitsandbytes")
     path = str(tmp_path / "model")
     _checkpoint(family, path)
-    for aux in (True, False) if family == "qwen3_moe" else (True,):
+    # transformers 4.x records no router logits for these two, so pipeline parallelism refuses their aux loss.
+    refused = family in ("olmoe", "qwen2_moe") and int(transformers.__version__.split(".")[0]) < 5
+    for aux in (True, False) if family == "qwen3_moe" else (not refused,):
         [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
         two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux)
         # Rows of different lengths per batch size: 4-bit experts round their products differently (1e-4).
@@ -305,10 +323,11 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
 @pytest.mark.parametrize("case", list(CASES))
 @pytest.mark.parametrize("family", ("qwen3", *FAMILIES))
 def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
-    """Rows with and without padding in one step (the micro-batches of a stage run forward before the first one's
-    recompute) and router logits recorded inside the compiled block: both ended in a CheckpointError."""
+    """A first micro-batch without padding, so without a mask, then padded ones: a stage runs them all forward before
+    the first one's recompute, which then got a later batch's mask (CheckpointError). And router logits recorded inside
+    the compiled block: the trial call counted as extra routers, and a recompute compiled a graph of its own."""
     pytest.importorskip("torch.distributed.pipelining")
-    pytest.importorskip("trl")
+    trl = pytest.importorskip("trl")
     from packaging.version import Version
 
     if Version(Version(torch.__version__).base_version) < Version("2.13"):
@@ -322,11 +341,13 @@ def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
     old = Version(pytest.importorskip("transformers").__version__) < Version("5.0")
     # Transformers 4 does not record the router logits of OLMoE and Qwen2-MoE: the split refuses their router loss.
     no_aux = family == "qwen3" or (old and family in ("olmoe", "qwen2_moe"))
-    for aux in (True, False) if family == "qwen3_moe" else (not no_aux,):
-        [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux)
-        two = _train(
-            str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, TEST_BLOCK_COMPILE = "1"
-        )
+    # An older TRL checkpoints reentrantly, where the split refuses the router loss: those families train without it.
+    no_aux |= "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {})
+    for aux in (True, False) if family == "qwen3_moe" and not no_aux else (not no_aux,):
+        extra = {"TEST_LONGEST_FIRST": "1"}
+        [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, **extra)
+        extra["TEST_BLOCK_COMPILE"] = "1"
+        two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, **extra)
         for res in two:
             assert res["memory"] == "gc" and res["compiled"] == "block"
             assert (res["packed"] > 0) == (bool(four) and family != "qwen3")  # really 4-bit experts
@@ -356,6 +377,28 @@ def _query(**kw):
         torch = (2, 15),
     )
     return caps, caps.Query(**{**base, **kw})
+
+
+@pytest.mark.parametrize("stages, failing_graph", [(1, 3), (2, 2)])
+def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_path):
+    """The failed attempt has recorded its router logits by then: they must not count as another router's (one process
+    trains without checkpointing, so without the trial call that hides them)."""
+    trl = pytest.importorskip("trl")
+    if tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13):
+        pytest.skip("block compile over pipeline stages needs torch 2.13")
+    aux = "router_aux_loss_coef" in getattr(trl.SFTConfig, "__dataclass_fields__", {})
+    path = str(tmp_path / "model")
+    _checkpoint("mixtral", path)
+    case, extra = CASES["lora_attention"], {"TEST_NO_GC": "1"} if stages == 1 else {}
+    [want] = _train(str(tmp_path), "want", 1, path, case, aux, **extra)
+    extra.update(TEST_BLOCK_COMPILE = "1", TEST_COMPILE_FAILS = str(failing_graph))
+    got = _train(str(tmp_path), "got", stages, path, case, aux, **extra)
+    for res in got:
+        [blocks] = res["blocks"].values()
+        assert blocks["fallback"], blocks
+        assert res["memory"] == ("none" if stages == 1 else "gc"), res["memory"]
+        assert res["loss"] == pytest.approx(want["loss"], abs = 1e-5)
+    _close({n: w for res in got for n, w in res["weights"].items()}, want["weights"], 2e-5)
 
 
 @pytest.mark.parametrize("mode", ["lora", "qlora"])

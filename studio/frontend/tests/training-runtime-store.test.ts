@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   isTrainingStartPending,
+  mergeRlHistory,
   useTrainingRuntimeStore,
 } from "../src/features/training/stores/training-runtime-store.ts";
 import { trainingStopScope } from "../src/features/training/lib/training-stop-scope.ts";
@@ -657,4 +658,40 @@ test("resolved download repo follows status and clears between loads and jobs", 
   runtime.applyStatus(status);
   runtime.resetRuntime();
   assert.equal(useTrainingRuntimeStore.getState().modelDownloadRepoId, null);
+});
+
+test("a status poll that repeats the RL history keeps the same array", () => {
+  const current = [
+    { step: 1, reward: 0.5, rewards: { format: 1, correct: 0 } },
+    { step: 2, reward: 0.7, rewards: { format: 1, correct: 1 }, eval_reward: 2 },
+  ];
+  const poll = () => JSON.parse(JSON.stringify(current)) as typeof current;
+  assert.equal(mergeRlHistory(current, poll()), current);
+  assert.equal(mergeRlHistory(current, poll().slice(0, 1)), current);
+  assert.equal(
+    mergeRlHistory(current, [{ step: 2, reward: 0.7 }]),
+    current,
+  );
+});
+
+test("a changed or new RL point still merges and leaves the others alone", () => {
+  const current = [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 3, reward: 0.7, rewards: { format: 1 } },
+  ];
+  const merged = mergeRlHistory(current, [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 3, eval_reward: 2, rewards: { format: 1, correct: 0 } },
+    { step: 2, reward: 0.6 },
+  ]);
+  assert.deepEqual(merged, [
+    { step: 1, reward: 0.5, rewards: { format: 1 } },
+    { step: 2, reward: 0.6 },
+    { step: 3, reward: 0.7, eval_reward: 2, rewards: { format: 1, correct: 0 } },
+  ]);
+  assert.equal(merged[0], current[0]);
+  assert.notEqual(
+    mergeRlHistory(current, [{ step: 1, reward: 0.5, rewards: {} }]),
+    current,
+  );
 });

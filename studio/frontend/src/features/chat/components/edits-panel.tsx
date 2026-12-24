@@ -64,7 +64,7 @@ import {
   editsOfMessage,
   unifiedDiff,
 } from "../lib/chat-edits";
-import { commitChoice, gitErrorText } from "../lib/git-actions";
+import { commitChoice, gitErrorText, stillUnticked } from "../lib/git-actions";
 import { useChatEdits, useEditsStore } from "../stores/chat-edits-store";
 import { useDiffPrefsStore } from "../stores/diff-prefs-store";
 import { splitProjectPath } from "../utils/project-files";
@@ -86,6 +86,7 @@ import {
   useGitState,
   useReplyElsewhere,
   useReplyRunning,
+  useUnticked,
 } from "./git-common";
 import { type CommitChoice, GitDock } from "./git-dock";
 import { GitHistory } from "./git-history";
@@ -157,6 +158,7 @@ function useFolderChanges(
   const [state, setState] = useState<{
     projectId: string;
     scope: ProjectChangeScope;
+    refresh: string;
     data: ProjectChanges;
   } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: refresh only asks again
@@ -164,7 +166,7 @@ function useFolderChanges(
     if (!projectId) return;
     const controller = new AbortController();
     getProjectChanges(projectId, controller.signal, scope).then(
-      (data) => setState({ projectId, scope, data }),
+      (data) => setState({ projectId, scope, refresh, data }),
       () => {
         if (controller.signal.aborted) return;
         const data = {
@@ -176,7 +178,7 @@ function useFolderChanges(
         setState((last) =>
           last?.projectId === projectId && last.scope === scope
             ? last
-            : { projectId, scope, data },
+            : { projectId, scope, refresh, data },
         );
       },
     );
@@ -682,7 +684,7 @@ export function EditsPanel() {
   const [picked, setPicked] = useState<Scope | null>(null);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const [commit, setCommit] = useState<GitCommit | null>(null);
-  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [ticked, setTicked] = useState<Record<string, boolean | undefined>>({});
   const workingFolder = projects.find(
     ({ id }) => id === projectId,
   )?.workingFolder;
@@ -702,13 +704,49 @@ export function EditsPanel() {
   const wanted = (picked && folderScope(picked)) || "uncommitted";
   const folder = useFolderChanges(projectId, wanted, refresh);
   const changes = folder?.data;
-  const { state: git, refused } = useGitState(projectId, refresh);
+  const {
+    state: git,
+    refused,
+    refresh: gitRefresh,
+  } = useGitState(projectId, refresh);
   const checkout = JSON.stringify([projectId, workingFolder, git?.branch]);
   const [tickedIn, setTickedIn] = useState(checkout);
   if (tickedIn !== checkout) {
     setTickedIn(checkout);
     setTicked({});
   }
+  const place = JSON.stringify([projectId, workingFolder]);
+  const unticked = useUnticked((all) => all[place]);
+  const listed =
+    folder?.scope === "uncommitted" &&
+    folder.refresh === refresh &&
+    gitRefresh === refresh
+      ? folder.data
+      : null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once for each list read
+  useEffect(() => {
+    if (!unticked || !git || !listed?.repo || listed.truncated) return;
+    useUnticked.setState({
+      [place]: stillUnticked(unticked, git, listed.changes),
+    });
+  }, [listed]);
+  const left = unticked?.paths ?? [];
+  const ticks = {
+    ...ticked,
+    ...Object.fromEntries(left.map((path) => [path, false])),
+  };
+  const tick = (paths: string[], on: boolean) => {
+    if (!git) return;
+    const { branch, head } = unticked ?? git;
+    const others = left.filter((path) => !paths.includes(path));
+    setTicked({
+      ...ticked,
+      ...Object.fromEntries(paths.map((path) => [path, on || undefined])),
+    });
+    useUnticked.setState({
+      [place]: { branch, head, paths: on ? others : [...others, ...paths] },
+    });
+  };
   const elsewhere = useReplyElsewhere(git?.replying);
   const running = useReplyRunning() || elsewhere;
 
@@ -773,7 +811,7 @@ export function EditsPanel() {
 
   const committing = scope === "uncommitted" && git !== null && projectId !== null;
   const commits = committing
-    ? commitChoice(git, files, ticked, Boolean(changes?.truncated))
+    ? commitChoice(git, files, ticks, Boolean(changes?.truncated))
     : null;
   const chosen = commits?.chosen ?? [];
   const choice: CommitChoice | null =
@@ -796,13 +834,23 @@ export function EditsPanel() {
             paths,
             head: git.head,
           });
+          const leftOut = left.filter((path) => !paths || paths.includes(path));
           const show = failed.length ? toast.warning : toast.success;
           show(t(`chatExtras.git.${failed.length ? "discardedSome" : "discarded"}`), {
             duration: 15_000,
             description: failed.slice(0, 3).join(", ") || undefined,
             action: {
               label: t("chatExtras.git.undo"),
-              onClick: () => void act(() => gitRestore(projectId, saved)),
+              onClick: () =>
+                void act(async () => {
+                  await gitRestore(projectId, saved);
+                  // A commit made in between has forgotten them.
+                  const now = useUnticked.getState()[place];
+                  if (now)
+                    useUnticked.setState({
+                      [place]: { ...now, paths: [...new Set([...now.paths, ...leftOut])] },
+                    });
+                }),
             },
           });
         }),
@@ -844,10 +892,10 @@ export function EditsPanel() {
             aria-label={t("chatExtras.git.includeAll")}
             checked={chosen.length === files.length}
             onCheckedChange={(on) =>
-              setTicked({
-                ...ticked,
-                ...Object.fromEntries(files.map(({ path }) => [path, on === true])),
-              })
+              tick(
+                files.map(({ path }) => path),
+                on === true,
+              )
             }
             className="ms-1.5"
           />
@@ -1012,9 +1060,7 @@ export function EditsPanel() {
                             : undefined
                       }
                       checked={chosen.includes(file)}
-                      onCheckedChange={(on) =>
-                        setTicked({ ...ticked, [file.path]: on === true })
-                      }
+                      onCheckedChange={(on) => tick([file.path], on === true)}
                       className="ms-3"
                     />
                   ) : undefined

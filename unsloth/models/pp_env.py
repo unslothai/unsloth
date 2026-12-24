@@ -2109,7 +2109,12 @@ def _pp_load_from_checkpoint(self, *args, **kwargs):
     from .tp_native import _tp_load_from_checkpoint
 
     release_replica(self.model)
-    return _tp_load_from_checkpoint(self, *args, **kwargs)
+    out = _tp_load_from_checkpoint(self, *args, **kwargs)
+    stage = self.__dict__.get("_unsloth_pipeline_parallel")
+    checkpoint = args[0] if args else kwargs.get("resume_from_checkpoint")
+    if stage is not None and checkpoint is not None and stage._tower_trainables:
+        stage.restore_tower_adapter(checkpoint)
+    return out
 
 
 def pp_trainer_setup(trainer):

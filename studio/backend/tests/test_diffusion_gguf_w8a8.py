@@ -416,7 +416,7 @@ def test_install_marks_the_linears_of_the_int8_build_only(w8, monkeypatch):
     [
         dict(requested = "off"),
         dict(requested = "none"),
-        dict(backend = "rocm"),
+        dict(backend = "rocm"),  # no chip name: test_diffusion_gguf_w8a8_radeon has the measured ones
         dict(device = "mps"),
         dict(dtype = torch.float16),
         dict(cap = (10, 0)),  # B200: INT8 measured slower than bf16
