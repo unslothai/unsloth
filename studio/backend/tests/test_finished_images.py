@@ -495,18 +495,19 @@ def test_an_edit_keeps_one_request_so_its_input_images_are_encoded_once(monkeypa
     assert [p["batch_count"] for p in server.payloads] == [4]
 
 
-def test_a_mac_that_keeps_the_weights_in_memory_gets_one_request_per_image(monkeypatch):
+@pytest.mark.parametrize("device", ["mps", "cuda", "vulkan"])
+def test_a_card_or_mac_that_keeps_the_weights_gets_one_request_per_image(monkeypatch, device):
     import dataclasses
 
     backend, server = _native_backend(monkeypatch)
-    backend._state = dataclasses.replace(backend._state, device = "mps")
+    backend._state = dataclasses.replace(backend._state, device = device)
     server.weights_on_device = True
     _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 3)
     assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
 
 
 @pytest.mark.parametrize(
-    "change", ["offload", "budget", "card", "small mac", "adapter", "switch", "one image"]
+    "change", ["offload", "budget", "small card", "no plan", "adapter", "switch", "one image"]
 )
 def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothing(
     monkeypatch, change
@@ -516,11 +517,9 @@ def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothi
     (backend, server), more = _native_backend(monkeypatch), {}
     if change == "offload":
         backend._state = dataclasses.replace(backend._state, offload_flags = ("--offload-to-cpu",))
-    elif change == "card":
+    elif change in ("small card", "no plan"):
         backend._state = dataclasses.replace(backend._state, device = "cuda")
-    elif change == "small mac":
-        backend._state = dataclasses.replace(backend._state, device = "mps")
-        server.weights_on_device = False
+        server.weights_on_device = None if change == "no plan" else False
     elif change == "budget":
         backend._state = dataclasses.replace(backend._state, vram_budget = "4")
     elif change == "adapter":
