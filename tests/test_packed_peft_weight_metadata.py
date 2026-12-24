@@ -149,10 +149,13 @@ class _DtypeBlock(_Block):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_checkpoint_recompute_in_autograd_thread_runs_the_forward_graph(kind):
+def test_checkpoint_recompute_in_autograd_thread_runs_the_forward_graph(kind, monkeypatch):
     # CUDA's backward, and with it the recompute, runs in a thread of its own, where the readers' thread-local is unset.
     from torch._dynamo.backends.debugging import aot_eager_decomp_partition
 
+    from unsloth.models import mxfp4_compressed_linear
+
+    monkeypatch.setattr(mxfp4_compressed_linear, "_LUT_CACHE", {})
     graphs = []
 
     def backend(gm, inputs):
