@@ -3,9 +3,12 @@
 
 """The released Windows installers are started, not only scanned (#25581)."""
 
+import json
+import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -65,6 +68,41 @@ def test_the_released_installers_are_checked_again_after_publishing():
         ("Defender", False),
         ("Smart App Control", True),
     }
+
+
+@pytest.mark.parametrize(
+    "reports, code",
+    [
+        ({"defender-1": False, "sac-1": False}, 0),
+        ({"defender-1": True, "sac-1": False}, 1),
+        # One machine that was refused outweighs another that was not.
+        ({"defender-1": False, "sac-1": True, "sac-2": False}, 1),
+        # A machine that hung leaves no report: not checked, not refused.
+        ({"defender-1": False}, 0),
+        ({}, 0),
+    ],
+)
+def test_only_a_refusal_turns_the_watch_red(tmp_path, reports, code):
+    for name, refused in reports.items():
+        folder = tmp_path / "reports" / f"verdict-{name}"
+        folder.mkdir(parents = True)
+        guard = "Defender" if name.startswith("defender") else "Smart App Control"
+        row = {"guard": guard, "file": "a.exe", "refused": refused, "reason": "", "sha256": "0"}
+        (folder / "verdict.json").write_text(json.dumps([row]), encoding = "utf-8")
+        (folder / "tag.txt").write_text("v1", encoding = "utf-8")
+    script = _load(WATCH)["jobs"]["verdict"]["steps"][-1]["run"]
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd = tmp_path,
+        env = {**os.environ, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
+        capture_output = True,
+        text = True,
+    )
+    assert done.returncode == code, done.stderr
+    summary = (tmp_path / "summary.md").read_text(encoding = "utf-8")
+    assert ("**refused**" in summary) == bool(code)
+    working = {n.split("-")[0] for n in reports}
+    assert ("Not checked" in summary) == (working != {"defender", "sac"})
 
 
 def test_the_check_never_runs_installer_code_and_needs_working_controls():

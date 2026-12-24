@@ -34,16 +34,20 @@ jobs:
     if: >-
       (github.event_name != 'schedule' || github.repository == 'unslothai/unsloth')
       && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
-    name: ${{ matrix.guard }}
+    name: ${{ matrix.guard }} (${{ matrix.machine }})
+    # Only a refusal is red, and the verdict job decides that: these machines sometimes hang for good
+    # once Smart App Control is on, so that half runs on two.
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { guard: Defender, os: windows-latest, sac: false }
+          - { guard: Defender, machine: 1, os: windows-latest, sac: false }
           # Smart App Control only exists on Windows 11, which GitHub hosts on Arm64 only.
-          - { guard: Smart App Control, os: windows-11-arm, sac: true }
+          - { guard: Smart App Control, machine: 1, os: windows-11-arm, sac: true }
+          - { guard: Smart App Control, machine: 2, os: windows-11-arm, sac: true }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,18 +79,61 @@ jobs:
           TAG: ${{ steps.get.outputs.tag }}
           DIR: ${{ steps.get.outputs.dir }}
         run: |
-          $report = Join-Path $env:RUNNER_TEMP 'report.json'
+          New-Item -ItemType Directory -Force -Path report | Out-Null
           $files = @(Get-ChildItem $env:DIR -Filter *.exe | ForEach-Object FullName)
-          .github/scripts/Test-InstallerLaunch.ps1 -Path $files -Report $report -SmartAppControl:$${{ matrix.sac }}
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $files -Report report/verdict.json -SmartAppControl:$${{ matrix.sac }}
           $code = $LASTEXITCODE
-          if ($code -eq 2) { "**Not checked:** ${{ matrix.guard }} was not working on this runner." >> $env:GITHUB_STEP_SUMMARY; exit 0 }
-          $rows = Get-Content $report -Raw | ConvertFrom-Json
-          $text = @("## $env:TAG, ${{ matrix.guard }}", '', '| Installer | Starts | Reason | SHA-256 |', '| --- | --- | --- | --- |')
-          $text += $rows | ForEach-Object { "| $($_.file) | $(if ($_.refused) { '**refused**' } else { 'yes' }) | $($_.reason) | $($_.sha256) |" }
-          if ($code) {
-            $text += @('', 'Windows is refusing this release for new installs and in-app updates.', '',
-              '1. Report each refused file at https://www.microsoft.com/en-us/wdsi/filesubmission (signed in, **Software developer**, **Incorrectly detected**). This clears Defender and Smart App Control.',
-              '2. Until it is cleared, make the previous release the latest one: the download links and the updater follow `releases/latest`.')
-          }
-          $text -join "`n" >> $env:GITHUB_STEP_SUMMARY
+          if (Test-Path report/verdict.json) { $env:TAG | Set-Content report/tag.txt }
           exit $code
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verdict-${{ matrix.sac && 'sac' || 'defender' }}-${{ matrix.machine }}
+          path: report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verdict:
+    needs: start
+    if: always() && needs.start.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: verdict-*
+          path: reports
+      - name: Refused anywhere?
+        shell: python
+        run: |
+          import json, os, pathlib, sys
+          rows, tag = {}, ""
+          for f in sorted(pathlib.Path("reports").rglob("verdict.json")):
+              tag = (f.parent / "tag.txt").read_text(encoding="utf-8-sig").strip()
+              for r in json.loads(f.read_text(encoding="utf-8-sig")):
+                  key = (r["guard"], r["file"])
+                  if key not in rows or r["refused"]:
+                      rows[key] = r
+          out = [f"## {tag or 'Not checked'}", ""]
+          for guard in ("Defender", "Smart App Control"):
+              if not any(g == guard for g, _ in rows):
+                  out += [f"**Not checked:** {guard} was not working on any runner this time.", ""]
+                  print(f"::warning::{guard} did not work on any runner, so nothing was checked with it")
+          if rows:
+              out += ["| Guard | Installer | Starts | Reason | SHA-256 |", "| --- | --- | --- | --- | --- |"]
+              for (guard, name), r in sorted(rows.items()):
+                  out.append(f"| {guard} | {name} | {'**refused**' if r['refused'] else 'yes'} | {r['reason']} | {r['sha256']} |")
+          refused = [k for k, r in rows.items() if r["refused"]]
+          if refused:
+              out += ["", "Windows is refusing this release for new installs and in-app updates.", "",
+                  "1. Report each refused file at https://www.microsoft.com/en-us/wdsi/filesubmission (signed in, **Software developer**, **Incorrectly detected**). This clears Defender and Smart App Control.",
+                  "2. Until it is cleared, make the previous release the latest one: the download links and the updater follow `releases/latest`."]
+              for guard, name in refused:
+                  print(f"::error::{guard} refuses to start {name}")
+          text = "\n".join(out)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(text + "\n")
+          sys.exit(bool(refused))
