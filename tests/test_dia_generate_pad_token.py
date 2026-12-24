@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Dia generation keeps its own audio pad token instead of EOS (#2560)."""
+"""Dia (#2560) and T5 generation keep their own pad token instead of EOS."""
 
 import ast
 import copy
@@ -70,7 +70,7 @@ def _captured_generate_kwargs(config, **generate_kwargs):
         "_copy_generation_config": _load_function(
             "_copy_generation_config", {"copy": copy}, VISION_PATH.with_name("_utils.py")
         ),
-        "_is_text_seq2seq_config": lambda config: False,
+        "_is_text_seq2seq_config": lambda config: config.model_type == "t5",
     }
     fast_generate = _load_function("unsloth_base_fast_generate", namespace)
     captured = {}
@@ -122,6 +122,15 @@ def test_dia_pad_beats_a_pad_on_the_callers_generation_config():
     captured = _captured_generate_kwargs(_dia_config(), generation_config = generation_config)
     assert "pad_token_id" not in captured
     assert captured["generation_config"].pad_token_id == 1025
+    assert generation_config.pad_token_id == 7
+
+
+def test_t5_pad_beats_a_pad_on_the_callers_generation_config():
+    config = SimpleNamespace(model_type = "t5", eos_token_id = 1, pad_token_id = 0)
+    generation_config = SimpleNamespace(pad_token_id = 7)
+    captured = _captured_generate_kwargs(config, generation_config = generation_config)
+    assert "pad_token_id" not in captured
+    assert captured["generation_config"].pad_token_id == 0
     assert generation_config.pad_token_id == 7
 
 
