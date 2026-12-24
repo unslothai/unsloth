@@ -70699,6 +70699,11 @@ class LlamaCppBackend:
                         if _stream_done:
                             break  # exit outer for
 
+                _written_thought = reasoning_accum
+                _written = len(content_accum) - sum(_carried_args)
+                _written += sum(len(c["function"]["arguments"]) for c in tool_calls_acc.values())
+                _carried, _copied_alone = _open_reply.size, False
+
                 # ── Resolve BUFFERING at stream end ──
                 if detect_state == _S_BUFFERING:
                     stripped_buf = content_buffer.lstrip()
@@ -71180,13 +71185,6 @@ class LlamaCppBackend:
                 else:
                     # ── DRAINING path: assemble tool_calls ──
                     tool_calls = None
-                    _written_thought = reasoning_accum
-                    _written = (
-                        sum(len(c["function"]["arguments"]) for c in tool_calls_acc.values())
-                        - sum(_carried_args)
-                        + len(content_accum)
-                    )
-                    _carried, _copied_alone = _open_reply.size, False
                     if _open_reply:
                         # One reply again: what it said before the calls, and the calls as a whole.
                         content_accum = _open_reply.text + content_accum
