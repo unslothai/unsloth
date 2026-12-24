@@ -16,8 +16,8 @@ from fastapi import HTTPException
 
 from core.inference import (
     chat_media_swap,
-    ensure_model,
     generate_image_tool,
+    gpu_arbiter,
     library_model_tool as tool,
     llama_keepwarm,
     media_auto_switch,
@@ -94,7 +94,7 @@ def world(monkeypatch, server_loop, tmp_path):
     monkeypatch.setattr(media_switch_backends, "backend_for", lambda owner: state.backend)
     monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: state.chat)
     monkeypatch.setattr(llama_keepwarm, "launch_to_replay", lambda backend = None: {"kwargs": {}})
-    monkeypatch.setattr(ensure_model, "media_load_keeps_chat", lambda owner: state.fits_beside)
+    monkeypatch.setattr(gpu_arbiter, "would_evict", lambda owner, **kw: not state.fits_beside)
     monkeypatch.setattr(
         media_chat_tools,
         "media_chat_status",
@@ -1726,7 +1726,7 @@ def decision_runtime(monkeypatch):
 
     def load(checkpoint, unloads):
         state.started.append(checkpoint.name)
-        state.gate.wait(10)
+        state.gate.wait(60)
         with laya_runtime._state_lock:
             if laya_runtime._unloads == unloads:
                 laya_runtime._agent, laya_runtime._loaded = object(), checkpoint
@@ -2032,7 +2032,7 @@ def test_other_chats_go_on_while_an_image_renders_beside_the_chat_model(world, m
 
 def test_a_chat_model_that_lands_while_the_swap_waits_for_the_gates_is_put_back(world, monkeypatch):
     """No chat model yet, so nothing to keep; the load holding the gates then brings one in."""
-    monkeypatch.setattr(ensure_model, "media_load_keeps_chat", lambda owner: world.chat is None)
+    monkeypatch.setattr(gpu_arbiter, "would_evict", lambda owner, **kw: world.chat is not None)
     world.chat = None
     out = []
     call = threading.Thread(
@@ -2050,6 +2050,22 @@ def test_a_chat_model_that_lands_while_the_swap_waits_for_the_gates_is_put_back(
         world.chat = CHAT
     call.join(30)
     assert "loaded back" in out[0]
+    assert world.calls[-1] == ("restore", CHAT) and world.chat == CHAT
+
+
+def test_a_cpu_only_torch_does_not_prove_the_chat_model_stays(world, monkeypatch):
+    """A Vulkan or CUDA sd.cpp build takes the GPU from the chat model all the same."""
+    from core.inference import diffusion_device
+
+    monkeypatch.setattr(
+        diffusion_device,
+        "resolve_diffusion_device_target",
+        lambda *a, **kw: SimpleNamespace(device = "cpu"),
+    )
+    result = _call(
+        world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"}
+    )
+    assert "loaded back" in result
     assert world.calls[-1] == ("restore", CHAT) and world.chat == CHAT
 
 

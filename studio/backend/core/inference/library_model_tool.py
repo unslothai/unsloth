@@ -654,11 +654,12 @@ async def _swap_and_render_as(
 ):
     from fastapi import HTTPException
 
-    from core.inference.ensure_model import media_load_keeps_chat
+    from core.inference import gpu_arbiter
     from core.inference.media_model_index import satisfied_by
     from core.inference.media_switch_backends import backend_for
     from routes.inference import _chat_model_resident
     from utils.account_context import current_account
+    from utils.multi_model_settings import get_multi_model_mode
 
     subject = current_account().username
 
@@ -685,7 +686,8 @@ async def _swap_and_render_as(
             return await render(own_load = False)
 
         def keeps_chat() -> bool:
-            fits = media_load_keeps_chat(swap.owner)
+            # Not by torch's device: sd.cpp can run on the GPU beside a CPU-only torch.
+            fits = not gpu_arbiter.would_evict(swap.owner, policy = get_multi_model_mode())
             if mode == "always" and not fits and _chat_model_resident():
                 raise _Refused(no_fit)
             return mode == "always" or fits
