@@ -4958,6 +4958,187 @@ def test_an_edited_turn_newer_than_its_reply_still_ends_on_the_reply(monkeypatch
     assert studio_db.get_chat_message("edited", prompt_id)["parentId"] == "e2"
 
 
+def _chat_with_photos(thread_id, turns):
+    messages = []
+    for index, (role, text, photos) in enumerate(turns):
+        messages.append(
+            {
+                "id": f"{thread_id}-{index}",
+                "threadId": thread_id,
+                "parentId": f"{thread_id}-{index - 1}" if index else None,
+                "role": role,
+                "content": [{"type": "text", "text": text}] if text else [],
+                "attachments": [
+                    {
+                        "id": name,
+                        "type": "image",
+                        "name": name,
+                        "content": [{"type": "image", "image": _photo_url(name)}],
+                        **({"mcpToolOnly": True} if name == "private.jpg" else {}),
+                    }
+                    for name in photos
+                ],
+                "createdAt": 10 * (index + 1),
+            }
+        )
+    _chat_with(thread_id, [])
+    studio_db.sync_chat_messages(thread_id, messages)
+    return make_task(threadId = thread_id)
+
+
+def _photo_url(name):
+    return f"data:image/jpeg;base64,{name.encode().hex()}"
+
+
+def _shown(message):
+    if isinstance(message.content, str):
+        return message.content
+    names = {_photo_url(name): name for name in ("plan.jpg", *(f"{n}.jpg" for n in range(10)))}
+    return [
+        part.text if part.type == "text" else names[part.image_url.url] for part in message.content
+    ]
+
+
+def _read_by_the_model(
+    monkeypatch,
+    task,
+    llama = None,
+    checkpoint = None,
+    npu = None,
+):
+    from core.inference import npu_backend
+
+    class Captured(Exception):
+        pass
+
+    seen = []
+
+    def capture(payload, *args):
+        seen.extend((m.role, _shown(m)) for m in payload.messages[1:])
+        raise Captured()
+
+    async def no_switch(*args, **kwargs):
+        return None
+
+    async def npu_chat(payload, *args):
+        capture(payload)
+
+    peeked = npu and SimpleNamespace(is_loaded = True, loaded_context_length = 4096, loaded_model = npu)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: peeked)
+    monkeypatch.setattr(inference_routes, "_npu_chat_completions", npu_chat)
+    monkeypatch.setattr(inference_routes, "_maybe_auto_switch_model", no_switch)
+    monkeypatch.setattr(inference_routes, "_monitor_context_length", lambda: 4096)
+    monkeypatch.setattr(inference_routes, "_normalize_chat_reasoning_controls", capture)
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = llama is not None, is_vision = bool(llama), model_identifier = "org/gguf"
+        ),
+    )
+    monkeypatch.setattr(
+        inference_routes,
+        "_peek_inference_backend",
+        lambda: SimpleNamespace(
+            active_model_name = checkpoint and "org/model", models = {"org/model": checkpoint}
+        ),
+    )
+    with pytest.raises(Captured):
+        generate(monkeypatch, inference_routes.produce_openai_chat_completions, task = task)
+    return seen
+
+
+_SEES = [
+    {"llama": True},
+    {"checkpoint": {"is_vision": True}},
+    {"npu": SimpleNamespace(vision = True, model_path = "org/npu")},
+]
+_SEES_NOTHING = [
+    {"llama": False},
+    {"checkpoint": {"is_vision": False}},
+    {"npu": SimpleNamespace(vision = False, model_path = "org/npu")},
+]
+
+
+@pytest.mark.parametrize("model", [*_SEES, *_SEES_NOTHING])
+@pytest.mark.parametrize("typed", ["This is my pill plan.", ""])
+def test_a_run_sees_the_photos_in_its_chat_when_its_model_can(monkeypatch, typed, model):
+    answer = "It lists seven days."
+    task = _chat_with_photos(
+        "plan", [("user", typed, ["plan.jpg", "private.jpg"]), ("assistant", answer, [])]
+    )
+
+    read = _read_by_the_model(monkeypatch, task, **model)
+
+    sees = ["plan.jpg", typed] if typed else ["plan.jpg"]
+    assert read == [
+        ("user", sees if model in _SEES else typed or "[image omitted]"),
+        ("assistant", answer),
+        ("user", task["prompt"]),
+    ]
+
+
+def test_a_run_gets_the_newest_eight_photos_of_its_chat(monkeypatch):
+    names = [f"{index}.jpg" for index in range(10)]
+    task = _chat_with_photos(
+        "many",
+        [
+            ("user", "", names[:1]),
+            ("assistant", "One.", []),
+            ("user", "Three more.", names[1:4]),
+            ("assistant", "Four.", []),
+            ("user", "", names[4:6]),
+            ("user", "And the rest.", names[6:]),
+            ("assistant", "Ten.", []),
+        ],
+    )
+
+    assert _read_by_the_model(monkeypatch, task, llama = True)[:6] == [
+        ("user", "[image omitted]"),
+        ("assistant", "One."),
+        ("user", [*names[2:4], "Three more."]),
+        ("assistant", "Four."),
+        ("user", ["And the rest.", *names[4:]]),
+        ("assistant", "Ten."),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("provider_type", "model", "sees"),
+    [
+        ("openai", "gpt-5-mini", True),
+        ("deepseek", "deepseek-v4-pro", False),
+        ("huggingface", "org/unknown", False),
+        ("ollama", "qwen3:0.6b", False),
+        ("openai_codex", "unknown", False),
+    ],
+)
+def test_a_connection_gets_the_photos_only_when_it_is_known_to_read_them(
+    monkeypatch, provider_type, model, sees
+):
+    from storage import providers_db
+
+    config = {
+        "id": "conn-1",
+        "is_enabled": 1,
+        "display_name": "C",
+        "provider_type": provider_type,
+    }
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    _chat_with_photos("c", [("user", "My plan.", ["plan.jpg"]), ("assistant", "Noted.", [])])
+    producer = FakeProducer(completion("Done."))
+
+    generate(
+        monkeypatch,
+        producer,
+        task = make_task(id = "task-2", threadId = "c", model = f"external::conn-1::{model}"),
+    )
+
+    assert _shown(producer.payload.messages[1]) == (
+        ["plan.jpg", "My plan."] if sees else "My plan."
+    )
+
+
 def test_an_answer_stays_under_the_turns_it_read_when_the_chat_moves_on(monkeypatch):
     make_chat()
     task = make_task(threadId = "chat-1")
