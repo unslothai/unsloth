@@ -207,6 +207,27 @@ def test_a_page_not_read_yet_is_read_from_its_beginning(research_home, monkeypat
     assert calls[2] == {"url": "https://other.test/tools"}
 
 
+@pytest.mark.parametrize("prefix", ["Error: ", "Exit code 1\n"])
+def test_page_text_that_starts_like_an_error_is_read(research_home, monkeypatch, prefix):
+    page = BODY[:12000] + prefix + BODY[12000:]
+    _create()
+    finished, calls, _ = _process(
+        monkeypatch, [_fetch(start = 12000), _fetch()], pages = [("text", LINKED, page)]
+    )
+
+    assert [step["status"] for step in finished["steps"][:3]] == ["completed"] * 3
+    assert [call.get("start", 0) for call in calls][:2] == [0, 12000] and calls[2]["start"] > 23000
+    assert prefix in finished["steps"][1]["result"]["excerpt"]
+
+
+def test_a_fetch_that_fails_is_still_a_failed_step(research_home, monkeypatch):
+    _create(maxSteps = 2)
+    pages = [("text", LINKED, BODY), "Failed to fetch URL: timed out"]
+    finished, _, _ = _process(monkeypatch, [_fetch(start = 12000)], pages = pages)
+
+    assert [step["status"] for step in finished["steps"]] == ["completed", "failed"]
+
+
 def test_a_page_that_got_shorter_is_a_failed_step(research_home, monkeypatch):
     _create(maxSteps = 2)
     pages = [("text", LINKED, BODY), ("text", LINKED, "short")]

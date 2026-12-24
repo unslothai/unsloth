@@ -1213,11 +1213,19 @@ def _question_url(question: str, match: re.Match) -> str:
         url = trimmed
 
 
-def _research_step_failed(web_result: str, rag_sources: list[dict]) -> bool:
+def _research_step_failed(
+    web_result: str,
+    rag_sources: list[dict],
+    page_read: bool = False,
+) -> bool:
     """empty searches must report missing evidence even when the tool succeeds."""
     if rag_sources:
         return False
-    return is_tool_error(web_result) or found_nothing(web_result) or is_unreadable_page(web_result)
+    return (
+        (is_tool_error(web_result) and not page_read)
+        or found_nothing(web_result)
+        or is_unreadable_page(web_result)
+    )
 
 
 def _preferred_step_error(current: str, candidate: str) -> str:
@@ -1458,6 +1466,7 @@ class ResearchSupervisor:
         if not targets:
             return "", []
         cancel_event = self._cancel_event(run["id"])
+        page_outs: list[dict] = [{} for _ in targets]
         results = await asyncio.gather(
             *(
                 asyncio.to_thread(
@@ -1467,19 +1476,20 @@ class ResearchSupervisor:
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    page_out = page_out,
                 )
-                for source in targets
+                for source, page_out in zip(targets, page_outs)
             ),
             return_exceptions = True,
         )
         pages = []
         fetched = []
         partly_read = {}
-        for source, result in zip(targets, results):
+        for source, result, page_out in zip(targets, results, page_outs):
             if isinstance(result, BaseException) or not isinstance(result, str):
                 continue
             body = strip_result_for_model(result, "web_search")
-            if is_tool_error(body):
+            if is_tool_error(body) and not page_out.get("read"):
                 continue
             body, read_to, total = _page_part(body)
             body = _clean_scraped_text(body)
@@ -3009,6 +3019,7 @@ class ResearchSupervisor:
             await self._check_worker_write(run["id"], seq is not None)
             mcp_sources = []
             page_part: dict[str, Any] = {}
+            page_out: dict[str, Any] = {}
             if action["action"] == "fetch":
                 fetched.add((argument, start))
                 page_part = {"start": start} if start else {}
@@ -3020,6 +3031,7 @@ class ResearchSupervisor:
                     timeout = tool_timeout,
                     website_policy = website_policy,
                     page_chars = _MAX_STEP_RESULT_CHARS,
+                    page_out = page_out,
                 )
                 rag_result = ""
             else:
@@ -3118,6 +3130,7 @@ class ResearchSupervisor:
                 document_sources.append({**source, "stepPosition": position})
                 rag_sources.append(source)
             step_sources = []
+            page_read = bool(page_out.get("read"))
             found_sources = (
                 [
                     {k: match.group(k).strip() for k in ("title", "url", "snippet")}
@@ -3125,7 +3138,7 @@ class ResearchSupervisor:
                 ]
                 if action["action"] == "search"
                 else [{"title": argument, "url": argument, "snippet": ""}]
-                if not _research_step_failed(result, [])
+                if not _research_step_failed(result, [], page_read)
                 else []
             )
             for source in found_sources:
@@ -3152,8 +3165,8 @@ class ResearchSupervisor:
                     self.worker_id,
                 )
                 await self._check_worker_write(run["id"], written)
-            tool_failed = is_tool_error(result)
-            step_failed = _research_step_failed(result, rag_sources)
+            tool_failed = is_tool_error(result) and not page_read
+            step_failed = _research_step_failed(result, rag_sources, page_read)
             if action["action"] == "fetch" and step_failed:
                 if (argument, start) not in failed_fetches:
                     failed_fetches.add((argument, start))
