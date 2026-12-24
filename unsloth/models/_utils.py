@@ -5189,6 +5189,10 @@ from ._windows_safetensors import patch_windows_safetensors_pread
 
 patch_windows_safetensors_pread()
 
+from ._large_file_maps import patch_private_file_maps
+
+patch_private_file_maps()
+
 # Faster safetensors loads on UMA GPUs; the lazy gate keeps this import fork-safe (no CUDA init). No-op off-UMA, opt out with UNSLOTH_DISABLE_UMA_CLONE_LOAD=1.
 from ._uma_safetensors import patch_unified_memory_safetensors_load
 
@@ -8800,6 +8804,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
+        if tp_env_set:
+            from .tp_native import tp_refuse_swapped_layers
+            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(
