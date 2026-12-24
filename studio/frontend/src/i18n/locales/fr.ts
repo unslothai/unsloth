@@ -4535,7 +4535,7 @@ export const fr = {
         "Exportez les discussions de Récents et des projets dans le format de votre choix.",
       trainingSummary:
         "Transformez vos discussions en jeu de données pour le réglage fin.",
-      confirmDeletionSummary: "Demander confirmation avant de supprimer une discussion.",
+      confirmDeletionSummary: "Demander confirmation avant de supprimer une discussion ou un message.",
       sandboxFiles: "Fichiers du bac à sable",
       sandboxFilesDescription:
         "Action par défaut lors de la suppression d’une discussion.",
@@ -8400,6 +8400,11 @@ export const fr = {
       markdownExportFailed: "Impossible d'enregistrer l'export Markdown.",
       noContent: "Aucun contenu à enregistrer.",
       notInProject: "Ce chat ne fait partie d'aucun projet.",
+    },
+    deleteConfirm: {
+      title: "Supprimer ce message ?",
+      prompt: "Votre message et sa réponse seront supprimés. Cette action est irréversible.",
+      reply: "La réponse sera supprimée. Cette action est irréversible.",
     },
   },
   chatPage: {

@@ -4455,7 +4455,7 @@ export const ko = {
       archiveVideosLabel: "동영상",
       exportFormatsSummary: "최근 항목과 프로젝트의 채팅을 원하는 형식으로 내보냅니다.",
       trainingSummary: "채팅을 미세 조정용 데이터셋으로 만듭니다.",
-      confirmDeletionSummary: "개별 채팅을 삭제하기 전에 확인합니다.",
+      confirmDeletionSummary: "채팅이나 메시지를 삭제하기 전에 확인합니다.",
       sandboxFiles: "채팅 샌드박스 파일",
       sandboxFilesDescription: "채팅 삭제 시 기본 동작입니다.",
       keepSandboxFiles: "샌드박스 파일 유지",
@@ -8236,6 +8236,11 @@ export const ko = {
       markdownExportFailed: "Markdown 내보내기를 저장하지 못했습니다.",
       noContent: "저장할 내용이 없습니다.",
       notInProject: "이 채팅은 프로젝트에 속해 있지 않습니다.",
+    },
+    deleteConfirm: {
+      title: "이 메시지를 삭제할까요?",
+      prompt: "이 메시지와 답변이 삭제됩니다. 되돌릴 수 없습니다.",
+      reply: "답변이 삭제됩니다. 되돌릴 수 없습니다.",
     },
   },
   chatPage: {

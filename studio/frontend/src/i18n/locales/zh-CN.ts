@@ -4413,7 +4413,7 @@ export const zhCN = {
       archiveVideosLabel: "视频",
       exportFormatsSummary: "以所需格式导出最近对话和项目中的对话。",
       trainingSummary: "将对话转换为微调数据集。",
-      confirmDeletionSummary: "删除单个对话前询问确认。",
+      confirmDeletionSummary: "删除聊天或消息前先询问。",
       sandboxFiles: "对话沙盒文件",
       sandboxFilesDescription: "删除对话时的默认操作。",
       keepSandboxFiles: "保留沙盒文件",
@@ -8135,6 +8135,11 @@ export const zhCN = {
       markdownExportFailed: "无法保存 Markdown 导出文件。",
       noContent: "没有可保存的内容。",
       notInProject: "此聊天不在任何项目中。",
+    },
+    deleteConfirm: {
+      title: "删除这条消息？",
+      prompt: "将删除您的消息及其回复，且无法撤销。",
+      reply: "将删除这条回复，且无法撤销。",
     },
   },
   chatPage: {

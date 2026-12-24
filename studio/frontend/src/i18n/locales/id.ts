@@ -4754,7 +4754,7 @@ export const id = {
       exportFormatsSummary:
         "Ekspor chat Terbaru dan proyek dalam format pilihan Anda.",
       trainingSummary: "Ubah chat Anda menjadi dataset fine-tuning.",
-      confirmDeletionSummary: "Tanya sebelum menghapus chat satu per satu.",
+      confirmDeletionSummary: "Minta konfirmasi sebelum menghapus chat atau pesan.",
       sandboxFiles: "File sandbox chat",
       sandboxFilesDescription: "Tindakan default saat menghapus chat.",
       keepSandboxFiles: "Simpan file sandbox",
@@ -8698,6 +8698,11 @@ export const id = {
       markdownExportFailed: "Tidak dapat menyimpan ekspor Markdown.",
       noContent: "Tidak ada konten untuk disimpan.",
       notInProject: "Chat ini tidak berada dalam proyek.",
+    },
+    deleteConfirm: {
+      title: "Hapus pesan ini?",
+      prompt: "Pesan Anda dan balasannya akan dihapus. Tindakan ini tidak dapat dibatalkan.",
+      reply: "Balasan akan dihapus. Tindakan ini tidak dapat dibatalkan.",
     },
   },
   chatPage: {

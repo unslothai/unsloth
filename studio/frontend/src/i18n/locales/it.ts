@@ -4272,7 +4272,7 @@ export const it = {
       exportFormatsSummary:
         "Esporta le chat di Recenti e dei progetti nel formato che preferisci.",
       trainingSummary: "Trasforma le chat in un dataset per il fine-tuning.",
-      confirmDeletionSummary: "Chiedi conferma prima di eliminare le singole chat.",
+      confirmDeletionSummary: "Chiedi conferma prima di eliminare una chat o un messaggio.",
       sandboxFiles: "File della sandbox delle chat",
       sandboxFilesDescription: "Azione predefinita quando elimini una chat.",
       keepSandboxFiles: "Conserva i file della sandbox",
@@ -8376,6 +8376,11 @@ export const it = {
       markdownExportFailed: "Impossibile salvare l'esportazione Markdown.",
       noContent: "Nessun contenuto da salvare.",
       notInProject: "Questa chat non fa parte di un progetto.",
+    },
+    deleteConfirm: {
+      title: "Eliminare questo messaggio?",
+      prompt: "Il tuo messaggio e la relativa risposta verranno eliminati. L'operazione non può essere annullata.",
+      reply: "La risposta verrà eliminata. L'operazione non può essere annullata.",
     },
   },
   chatPage: {

@@ -4482,7 +4482,7 @@ export const ar = {
       exportFormatsSummary:
         "تصدير المحادثات الأخيرة ومحادثات المشاريع بالتنسيق المفضل لديك.",
       trainingSummary: "تحويل محادثاتك إلى مجموعة بيانات للضبط الدقيق.",
-      confirmDeletionSummary: "طلب التأكيد قبل حذف المحادثات الفردية.",
+      confirmDeletionSummary: "طلب التأكيد قبل حذف محادثة أو رسالة.",
       sandboxFiles: "ملفات بيئة المحادثة المعزولة",
       sandboxFilesDescription: "الإجراء الافتراضي عند حذف محادثة.",
       keepSandboxFiles: "الاحتفاظ بملفات البيئة المعزولة",
@@ -8282,6 +8282,11 @@ export const ar = {
       markdownExportFailed: "تعذّر حفظ ملف تصدير Markdown.",
       noContent: "لا يوجد محتوى لحفظه.",
       notInProject: "هذه المحادثة ليست ضمن مشروع.",
+    },
+    deleteConfirm: {
+      title: "حذف هذه الرسالة؟",
+      prompt: "سيؤدي هذا إلى حذف رسالتك والرد عليها. لا يمكن التراجع عن ذلك.",
+      reply: "سيؤدي هذا إلى حذف الرد. لا يمكن التراجع عن ذلك.",
     },
   },
   chatPage: {

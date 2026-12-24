@@ -4592,7 +4592,7 @@ export const th = {
       archiveVideosLabel: "วิดีโอ",
       exportFormatsSummary: "ส่งออกรายการล่าสุดและแชทในโปรเจกต์ในรูปแบบที่คุณต้องการ",
       trainingSummary: "เปลี่ยนแชทของคุณให้เป็นชุดข้อมูลสำหรับปรับแต่งโมเดล",
-      confirmDeletionSummary: "ถามก่อนลบแชทแต่ละรายการ",
+      confirmDeletionSummary: "ถามก่อนลบแชทหรือข้อความ",
       sandboxFiles: "ไฟล์แซนด์บ็อกซ์ของแชท",
       sandboxFilesDescription: "การดำเนินการเริ่มต้นเมื่อลบแชท",
       keepSandboxFiles: "เก็บไฟล์แซนด์บ็อกซ์ไว้",
@@ -8400,6 +8400,11 @@ export const th = {
       markdownExportFailed: "ไม่สามารถบันทึกไฟล์ส่งออก Markdown ได้",
       noContent: "ไม่มีเนื้อหาให้บันทึก",
       notInProject: "แชทนี้ไม่ได้อยู่ในโปรเจกต์",
+    },
+    deleteConfirm: {
+      title: "ลบข้อความนี้หรือไม่",
+      prompt: "การดำเนินการนี้จะลบข้อความของคุณและการตอบกลับ และไม่สามารถย้อนกลับได้",
+      reply: "การดำเนินการนี้จะลบการตอบกลับ และไม่สามารถย้อนกลับได้",
     },
   },
   chatPage: {

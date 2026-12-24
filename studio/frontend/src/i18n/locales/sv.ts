@@ -4661,7 +4661,7 @@ export const sv = {
         "Exportera Senaste och projektchattar i önskat format.",
       trainingSummary:
         "Gör om dina chattar till en datauppsättning för finjustering.",
-      confirmDeletionSummary: "Fråga innan enskilda chattar tas bort.",
+      confirmDeletionSummary: "Fråga innan en chatt eller ett meddelande tas bort.",
       sandboxFiles: "Chattens sandlådefiler",
       sandboxFilesDescription: "Standardåtgärd när en chatt tas bort.",
       keepSandboxFiles: "Behåll sandlådefiler",
@@ -8540,6 +8540,11 @@ export const sv = {
       markdownExportFailed: "Det gick inte att spara Markdown-exporten.",
       noContent: "Inget innehåll att spara.",
       notInProject: "Den här chatten ingår inte i något projekt.",
+    },
+    deleteConfirm: {
+      title: "Ta bort det här meddelandet?",
+      prompt: "Det här tar bort ditt meddelande och svaret på det. Det går inte att ångra.",
+      reply: "Det här tar bort svaret. Det går inte att ångra.",
     },
   },
   chatPage: {

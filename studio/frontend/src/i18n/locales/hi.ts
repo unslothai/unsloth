@@ -4493,7 +4493,7 @@ export const hi = {
       exportFormatsSummary:
         "Recents और प्रोजेक्ट की चैट को अपने पसंदीदा फ़ॉर्मैट में एक्सपोर्ट करें।",
       trainingSummary: "अपनी चैट से फ़ाइन-ट्यूनिंग के लिए डेटासेट बनाएँ।",
-      confirmDeletionSummary: "अलग-अलग चैट हटाने से पहले पुष्टि माँगें।",
+      confirmDeletionSummary: "चैट या संदेश हटाने से पहले पूछें।",
       sandboxFiles: "चैट की सैंडबॉक्स फ़ाइलें",
       sandboxFilesDescription: "चैट हटाते समय डिफ़ॉल्ट कार्रवाई।",
       keepSandboxFiles: "सैंडबॉक्स फ़ाइलें रखें",
@@ -8302,6 +8302,11 @@ export const hi = {
       markdownExportFailed: "Markdown एक्सपोर्ट सहेजा नहीं जा सका।",
       noContent: "सहेजने के लिए कोई सामग्री नहीं है।",
       notInProject: "यह चैट किसी प्रोजेक्ट में नहीं है।",
+    },
+    deleteConfirm: {
+      title: "यह संदेश हटाएँ?",
+      prompt: "आपका संदेश और उसका जवाब हट जाएगा। इसे पहले जैसा नहीं किया जा सकता।",
+      reply: "यह जवाब हट जाएगा। इसे पहले जैसा नहीं किया जा सकता।",
     },
   },
   chatPage: {

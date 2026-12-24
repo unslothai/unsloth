@@ -4772,7 +4772,7 @@ export const cs = {
       exportFormatsSummary:
         "Exportujte chaty z Nedávných a projektů v preferovaném formátu.",
       trainingSummary: "Převeďte své chaty na datovou sadu pro doladění.",
-      confirmDeletionSummary: "Ptát se před smazáním jednotlivých chatů.",
+      confirmDeletionSummary: "Ptát se před smazáním chatu nebo zprávy.",
       sandboxFiles: "Soubory sandboxu chatu",
       sandboxFilesDescription: "Výchozí akce při mazání chatu.",
       keepSandboxFiles: "Zachovat soubory sandboxu",
@@ -8713,6 +8713,11 @@ export const cs = {
       markdownExportFailed: "Export do Markdownu se nepodařilo uložit.",
       noContent: "Není co uložit.",
       notInProject: "Tento chat není v žádném projektu.",
+    },
+    deleteConfirm: {
+      title: "Smazat tuto zprávu?",
+      prompt: "Smaže se vaše zpráva i odpověď na ni. Nelze to vrátit zpět.",
+      reply: "Smaže se odpověď. Nelze to vrátit zpět.",
     },
   },
   chatPage: {

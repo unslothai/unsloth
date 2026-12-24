@@ -4753,7 +4753,7 @@ export const tr = {
       exportFormatsSummary:
         "Son Kullanılanları ve proje sohbetlerini tercih ettiğiniz biçimde dışa aktarın.",
       trainingSummary: "Sohbetlerinizi bir ince ayar veri kümesine dönüştürün.",
-      confirmDeletionSummary: "Tek tek sohbetleri silmeden önce sorun.",
+      confirmDeletionSummary: "Bir sohbeti veya mesajı silmeden önce sorun.",
       sandboxFiles: "Sohbet korumalı alan dosyaları",
       sandboxFilesDescription:
         "Bir sohbet silinirken uygulanacak varsayılan işlem.",
@@ -8691,6 +8691,11 @@ export const tr = {
       markdownExportFailed: "Markdown dışa aktarması kaydedilemedi.",
       noContent: "Kaydedilecek içerik yok.",
       notInProject: "Bu sohbet bir projede değil.",
+    },
+    deleteConfirm: {
+      title: "Bu mesaj silinsin mi?",
+      prompt: "Bu işlem mesajınızı ve yanıtını siler. Geri alınamaz.",
+      reply: "Bu işlem yanıtı siler. Geri alınamaz.",
     },
   },
   chatPage: {

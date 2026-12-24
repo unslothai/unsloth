@@ -4441,7 +4441,7 @@ export const ja = {
       archiveVideosLabel: "動画",
       exportFormatsSummary: "履歴とプロジェクトのチャットをお好みの形式でエクスポートします。",
       trainingSummary: "チャットからファインチューニング用のデータセットを作成します。",
-      confirmDeletionSummary: "個別のチャットを削除する前に確認します。",
+      confirmDeletionSummary: "チャットやメッセージを削除する前に確認します。",
       sandboxFiles: "チャットのサンドボックスファイル",
       sandboxFilesDescription: "チャット削除時の既定の動作です。",
       keepSandboxFiles: "サンドボックスファイルを保持",
@@ -8198,6 +8198,11 @@ export const ja = {
       markdownExportFailed: "Markdown のエクスポートを保存できませんでした。",
       noContent: "保存する内容がありません。",
       notInProject: "このチャットはプロジェクトに入っていません。",
+    },
+    deleteConfirm: {
+      title: "このメッセージを削除しますか？",
+      prompt: "あなたのメッセージとその応答を削除します。元に戻すことはできません。",
+      reply: "この応答を削除します。元に戻すことはできません。",
     },
   },
   chatPage: {

@@ -4740,7 +4740,7 @@ export const fa = {
       exportFormatsSummary:
         "از گفتگوهای «اخیر» و پروژه‌ها با قالب دلخواه خود خروجی بگیرید.",
       trainingSummary: "گفتگوهای خود را به مجموعه‌دادهٔ تنظیم دقیق تبدیل کنید.",
-      confirmDeletionSummary: "پیش از حذف تک‌تک گفتگوها پرسیده شود.",
+      confirmDeletionSummary: "پیش از حذف یک گفتگو یا پیام پرسیده شود.",
       sandboxFiles: "فایل‌های سندباکس گفتگو",
       sandboxFilesDescription: "کنش پیش‌فرض هنگام حذف یک گفتگو.",
       keepSandboxFiles: "نگه داشتن فایل‌های سندباکس",
@@ -8663,6 +8663,11 @@ export const fa = {
       markdownExportFailed: "ذخیرهٔ خروجی Markdown ممکن نشد.",
       noContent: "محتوایی برای ذخیره وجود ندارد.",
       notInProject: "این گفتگو در هیچ پروژه‌ای نیست.",
+    },
+    deleteConfirm: {
+      title: "این پیام حذف شود؟",
+      prompt: "پیام شما و پاسخ آن حذف می‌شود. این کار قابل بازگشت نیست.",
+      reply: "پاسخ حذف می‌شود. این کار قابل بازگشت نیست.",
     },
   },
   chatPage: {

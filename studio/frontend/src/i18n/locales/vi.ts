@@ -4755,7 +4755,7 @@ export const vi = {
         "Xuất cuộc trò chuyện trong Gần đây và dự án theo định dạng bạn muốn.",
       trainingSummary:
         "Biến cuộc trò chuyện của bạn thành tập dữ liệu tinh chỉnh.",
-      confirmDeletionSummary: "Hỏi trước khi xóa từng cuộc trò chuyện.",
+      confirmDeletionSummary: "Hỏi trước khi xóa một cuộc trò chuyện hoặc tin nhắn.",
       sandboxFiles: "Tệp sandbox của cuộc trò chuyện",
       sandboxFilesDescription: "Thao tác mặc định khi xóa một cuộc trò chuyện.",
       keepSandboxFiles: "Giữ tệp sandbox",
@@ -8694,6 +8694,11 @@ export const vi = {
       markdownExportFailed: "Không thể lưu bản xuất Markdown.",
       noContent: "Không có nội dung để lưu.",
       notInProject: "Cuộc trò chuyện này không thuộc dự án nào.",
+    },
+    deleteConfirm: {
+      title: "Xóa tin nhắn này?",
+      prompt: "Tin nhắn của bạn và câu trả lời cho nó sẽ bị xóa. Không thể hoàn tác.",
+      reply: "Câu trả lời sẽ bị xóa. Không thể hoàn tác.",
     },
   },
   chatPage: {

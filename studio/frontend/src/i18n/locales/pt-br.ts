@@ -4500,7 +4500,7 @@ export const ptBR = {
       exportFormatsSummary:
         "Exporte os chats de Recentes e dos projetos no formato que preferir.",
       trainingSummary: "Transforme seus chats em um conjunto de dados para ajuste fino.",
-      confirmDeletionSummary: "Pedir confirmação antes de excluir chats individuais.",
+      confirmDeletionSummary: "Perguntar antes de excluir uma conversa ou uma mensagem.",
       sandboxFiles: "Arquivos da sandbox dos chats",
       sandboxFilesDescription: "Ação padrão ao excluir um chat.",
       keepSandboxFiles: "Manter arquivos da sandbox",
@@ -8331,6 +8331,11 @@ export const ptBR = {
       markdownExportFailed: "Não foi possível salvar a exportação em Markdown.",
       noContent: "Nenhum conteúdo para salvar.",
       notInProject: "Este chat não está em um projeto.",
+    },
+    deleteConfirm: {
+      title: "Excluir esta mensagem?",
+      prompt: "Isso exclui sua mensagem e a resposta dela. Não é possível desfazer.",
+      reply: "Isso exclui a resposta. Não é possível desfazer.",
     },
   },
   chatPage: {

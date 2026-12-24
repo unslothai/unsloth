@@ -4812,7 +4812,7 @@ export const es419 = {
       trainingSummary:
         "Convierte tus chats en un conjunto de datos para ajuste fino.",
       confirmDeletionSummary:
-        "Pide confirmación antes de eliminar chats individuales.",
+        "Pedir confirmación antes de eliminar un chat o un mensaje.",
       sandboxFiles: "Archivos del sandbox del chat",
       sandboxFilesDescription: "Acción predeterminada al eliminar un chat.",
       keepSandboxFiles: "Conservar archivos del sandbox",
@@ -8795,6 +8795,11 @@ export const es419 = {
       markdownExportFailed: "No se pudo guardar la exportación en Markdown.",
       noContent: "No hay contenido que guardar.",
       notInProject: "Este chat no está en ningún proyecto.",
+    },
+    deleteConfirm: {
+      title: "¿Eliminar este mensaje?",
+      prompt: "Se eliminarán tu mensaje y su respuesta. Esta acción no se puede deshacer.",
+      reply: "Se eliminará la respuesta. Esta acción no se puede deshacer.",
     },
   },
   chatPage: {

@@ -4558,7 +4558,7 @@ export const zhTW = {
       archiveVideosLabel: "影片",
       exportFormatsSummary: "以您偏好的格式匯出「最近項目」與專案中的聊天。",
       trainingSummary: "將您的聊天轉換為微調資料集。",
-      confirmDeletionSummary: "刪除個別聊天前先詢問。",
+      confirmDeletionSummary: "刪除聊天或訊息前先詢問。",
       sandboxFiles: "聊天沙箱檔案",
       sandboxFilesDescription: "刪除聊天時的預設動作。",
       keepSandboxFiles: "保留沙箱檔案",
@@ -8309,6 +8309,11 @@ export const zhTW = {
       markdownExportFailed: "無法儲存 Markdown 匯出檔案。",
       noContent: "沒有可儲存的內容。",
       notInProject: "此聊天不在任何專案中。",
+    },
+    deleteConfirm: {
+      title: "要刪除這則訊息嗎？",
+      prompt: "將刪除您的訊息及其回覆，且無法復原。",
+      reply: "將刪除這則回覆，且無法復原。",
     },
   },
   chatPage: {

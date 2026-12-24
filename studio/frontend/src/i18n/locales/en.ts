@@ -4502,7 +4502,7 @@ export const en = {
       archiveVideosLabel: "Videos",
       exportFormatsSummary: "Export Recents and project chats in your preferred format.",
       trainingSummary: "Turn your chats into a fine-tuning dataset.",
-      confirmDeletionSummary: "Ask before deleting individual chats.",
+      confirmDeletionSummary: "Ask before deleting a chat or a message.",
       sandboxFiles: "Chat sandbox files",
       sandboxFilesDescription: "Default action when deleting a chat.",
       keepSandboxFiles: "Keep sandbox files",
@@ -8348,6 +8348,11 @@ export const en = {
       markdownExportFailed: "Could not save Markdown export.",
       noContent: "No content to save.",
       notInProject: "This chat isn't in a project.",
+    },
+    deleteConfirm: {
+      title: "Delete this message?",
+      prompt: "This deletes your message and its reply. It can't be undone.",
+      reply: "This deletes the reply. It can't be undone.",
     },
   },
   chatPage: {

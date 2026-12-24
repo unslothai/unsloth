@@ -4799,7 +4799,7 @@ export const nl = {
         "Recent en projectchats exporteren in je voorkeursindeling.",
       trainingSummary: "Maak van je chats een dataset voor finetuning.",
       confirmDeletionSummary:
-        "Vragen voordat afzonderlijke chats worden verwijderd.",
+        "Vragen voor het verwijderen van een chat of bericht.",
       sandboxFiles: "Sandboxbestanden van chats",
       sandboxFilesDescription:
         "Standaardactie bij het verwijderen van een chat.",
@@ -8765,6 +8765,11 @@ export const nl = {
       markdownExportFailed: "Kan de Markdown-export niet opslaan.",
       noContent: "Geen inhoud om op te slaan.",
       notInProject: "Deze chat zit niet in een project.",
+    },
+    deleteConfirm: {
+      title: "Dit bericht verwijderen?",
+      prompt: "Hiermee verwijder je je bericht en het antwoord erop. Dit kan niet ongedaan worden gemaakt.",
+      reply: "Hiermee verwijder je het antwoord. Dit kan niet ongedaan worden gemaakt.",
     },
   },
   chatPage: {

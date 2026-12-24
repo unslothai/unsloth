@@ -4556,7 +4556,7 @@ export const he = {
       exportFormatsSummary:
         "ייצא צ'אטים מ'אחרונים' ומפרויקטים בפורמט המועדף עליך.",
       trainingSummary: "הפוך את הצ'אטים שלך למערך נתונים לכוונון עדין.",
-      confirmDeletionSummary: "בקש אישור לפני מחיקת צ'אטים בודדים.",
+      confirmDeletionSummary: "בקשת אישור לפני מחיקת צ'אט או הודעה.",
       sandboxFiles: "קבצי ארגז חול של הצ'אט",
       sandboxFilesDescription: "פעולת ברירת המחדל בעת מחיקת צ'אט.",
       keepSandboxFiles: "שמור קבצי ארגז חול",
@@ -8366,6 +8366,11 @@ export const he = {
       markdownExportFailed: "לא ניתן לשמור את ייצוא ה-Markdown.",
       noContent: "אין תוכן לשמירה.",
       notInProject: "הצ'אט הזה אינו בפרויקט.",
+    },
+    deleteConfirm: {
+      title: "למחוק את ההודעה הזאת?",
+      prompt: "ההודעה שלך והתשובה עליה יימחקו. לא ניתן לבטל את הפעולה.",
+      reply: "התשובה תימחק. לא ניתן לבטל את הפעולה.",
     },
   },
   chatPage: {

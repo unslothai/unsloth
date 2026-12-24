@@ -4535,7 +4535,7 @@ export const de = {
       exportFormatsSummary:
         "Exportiere Chats aus Zuletzt und Projekten im gewünschten Format.",
       trainingSummary: "Erstelle aus deinen Chats einen Datensatz für das Fine-Tuning.",
-      confirmDeletionSummary: "Vor dem Löschen einzelner Chats nachfragen.",
+      confirmDeletionSummary: "Vor dem Löschen eines Chats oder einer Nachricht nachfragen.",
       sandboxFiles: "Sandbox-Dateien der Chats",
       sandboxFilesDescription: "Standardaktion beim Löschen eines Chats.",
       keepSandboxFiles: "Sandbox-Dateien behalten",
@@ -8389,6 +8389,11 @@ export const de = {
       markdownExportFailed: "Markdown-Export konnte nicht gespeichert werden.",
       noContent: "Kein Inhalt zum Speichern.",
       notInProject: "Dieser Chat gehört zu keinem Projekt.",
+    },
+    deleteConfirm: {
+      title: "Diese Nachricht löschen?",
+      prompt: "Deine Nachricht und die Antwort darauf werden gelöscht. Das lässt sich nicht rückgängig machen.",
+      reply: "Die Antwort wird gelöscht. Das lässt sich nicht rückgängig machen.",
     },
   },
   chatPage: {

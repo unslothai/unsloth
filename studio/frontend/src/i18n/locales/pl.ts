@@ -4802,7 +4802,7 @@ export const pl = {
       exportFormatsSummary:
         "Eksportuj czaty z sekcji Ostatnie i projektów w wybranym formacie.",
       trainingSummary: "Zamień swoje czaty w zbiór danych do dostrajania.",
-      confirmDeletionSummary: "Pytaj przed usunięciem pojedynczych czatów.",
+      confirmDeletionSummary: "Pytaj przed usunięciem czatu lub wiadomości.",
       sandboxFiles: "Pliki piaskownicy czatu",
       sandboxFilesDescription: "Domyślne działanie przy usuwaniu czatu.",
       keepSandboxFiles: "Zachowaj pliki piaskownicy",
@@ -8752,6 +8752,11 @@ export const pl = {
       markdownExportFailed: "Nie udało się zapisać eksportu Markdown.",
       noContent: "Brak treści do zapisania.",
       notInProject: "Ten czat nie należy do żadnego projektu.",
+    },
+    deleteConfirm: {
+      title: "Usunąć tę wiadomość?",
+      prompt: "Spowoduje to usunięcie Twojej wiadomości i odpowiedzi na nią. Tej operacji nie można cofnąć.",
+      reply: "Spowoduje to usunięcie odpowiedzi. Tej operacji nie można cofnąć.",
     },
   },
   chatPage: {
