@@ -208,6 +208,7 @@ _UNSLOTH_PREBUILT_REUSED_TORCH_MM: dict[tuple[str, str], str] = {
     ("linux_x86_64", "2.15"): "2.14",
     ("linux_x86_64", "2.16"): "2.14",
     ("win_amd64", "2.15"): "2.14",
+    ("win_amd64", "2.16"): "2.14",
     ("linux_aarch64", "2.15"): "2.14",
     ("linux_aarch64", "2.16"): "2.14",
 }

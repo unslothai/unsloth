@@ -33,10 +33,16 @@ def _stub_if_missing(name, attrs):
 
 
 _stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"))
+_stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
 
 from core.inference import worker  # noqa: E402
 from core.inference.worker import RowRefused  # noqa: E402
 from core.inference.worker import StopLedger  # noqa: E402
+
+try:  # here, while the stub is in place: conftest drops it once this file is collected
+    from core.inference.inference import InferenceBackend  # noqa: E402
+except ImportError:
+    InferenceBackend = None
 
 
 class _RespQueue:
@@ -489,7 +495,8 @@ def test_a_batch_that_will_not_open_still_answers_the_reply(monkeypatch):
 
 def test_a_row_override_the_backend_cannot_take_is_dropped_not_raised():
     """The route varies the seed per row, and the fallback decodes on backends without one."""
-    InferenceBackend = pytest.importorskip("core.inference.inference").InferenceBackend
+    if InferenceBackend is None:
+        pytest.skip(reason = "core.inference.inference cannot be imported here")
 
     class _NoSeedBackend(_DecliningBackend):
         """Transformers-shaped: wraps() carries the real signature, which declares no seed."""
@@ -592,3 +599,8 @@ def test_only_a_screenshot_request_its_context_affords_reaches_the_model_as_take
     replies = _queue.Queue()
     worker._handle_image_tokens(_Undeclared(16384), {"width": 8, "height": 8}, replies)
     assert {"tokens", "error"}.isdisjoint(replies.get()), "an engine without the budget must say so"
+
+
+def test_the_fake_unsloth_does_not_outlive_collection():
+    """find_spec("unsloth") raises on a module without a spec, for every later test."""
+    assert getattr(sys.modules.get("unsloth"), "__spec__", True) is not None

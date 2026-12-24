@@ -128,7 +128,7 @@ def test_a_result_beside_shortened_older_calls_does_not_cost_the_older_turn(monk
         {"role": "tool", "name": "terminal", "tool_call_id": "c0", "content": "Fine."},
         {"role": "assistant", "content": "Did it."},
     ]
-    _, shown, _, sent = _run(monkeypatch, 410, _LOG, history = history)
+    _, shown, _, sent = _run(monkeypatch, 440, _LOG, history = history)
 
     assert _LOG.strip() in shown
     assert [message["content"] for message in sent if message["role"] == "user"][0] == "Old."
@@ -138,7 +138,8 @@ def test_a_result_beside_shortened_older_calls_does_not_cost_the_older_turn(monk
 def test_a_call_with_room_for_a_short_result_is_priced_as_before(monkeypatch):
     room, shown, arguments, _ = _run(monkeypatch, 380, "line of output\n" * 400)
 
-    assert 256 <= room < 600
+    # Half of what the window has left (#25568): less than the output, so the output is cut.
+    assert 256 <= room < 800
     assert len(shown) < 4 * room
     assert _LINE * 3 in json.loads(str(arguments))["command"]
 
@@ -162,7 +163,7 @@ _LOG = "".join(f"FAILED test_{n}: expected {n * 7}, got {n * 7 + 1}\n" for n in 
 
 
 def test_a_long_thought_gives_way_to_the_result_of_its_call(monkeypatch):
-    _, shown, arguments, sent = _run(monkeypatch, 2, _LOG, thought = _thinks(1350))
+    _, shown, arguments, sent = _run(monkeypatch, 2, _LOG, thought = _thinks(1600))
 
     assert _LOG.strip() in shown
     assert json.loads(str(arguments))["command"] == _LINE * 2

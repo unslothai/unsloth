@@ -157,16 +157,22 @@ def _pin_video_fetch_to_the_named_repo(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
 
 
-@pytest.fixture(autouse = True)
-def _roomy_host_ram(monkeypatch):
+def roomy_host_ram(monkeypatch):
     """Native H3 loads fit against the host's available RAM, which a CI runner may not have (macos-15: about 3 GiB).
     Tests that need a tight host stub usable_host_ram_mib themselves, after this. CPU-only loads (no GPU here) are
-    also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan."""
-    from core.inference import diffusion_small_host
+    also sized against host RAM before downloading (video_cpu_host), so a 16 GB runner refused cosmos3-nano / Wan.
+    A Mac sizes the whole load against that RAM too (diffusion_memory)."""
+    from core.inference import diffusion_memory, diffusion_small_host
     from utils import host_memory
 
     monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda *a, **k: 1 << 30)
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (1 << 30, 1 << 30))
+    monkeypatch.setattr(diffusion_memory, "_system_memory_mib", lambda: (1 << 30, 1 << 30))
+
+
+@pytest.fixture(autouse = True)
+def _roomy_host_ram(monkeypatch):
+    roomy_host_ram(monkeypatch)
 
 
 @pytest.fixture(autouse = True)
@@ -5285,6 +5291,125 @@ def test_h3_native_sage_attention_needs_the_flag_and_honours_the_veto(monkeypatc
     assert "--sage-attn" not in offload
 
 
+_SAGE_HELP_ALL = _GRAPH_CUT_HELP + (
+    "  --sage-attn                              alias of --attn-type diffusion=sage: CUDA, HIP or Vulkan\n"
+    "                                           SageAttention in the diffusion model\n"
+    "  --next-option                            Metal\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("devices", "installed", "now", "later"),
+    [
+        ("Vulkan0\tAMD Radeon RX 7800 XT\n", "vulkan", False, True),
+        ("ROCm0\tAMD Radeon RX 7900 XTX\n", "rocm", False, True),
+        ("cuda 7.5", "cuda", False, False),
+        ("cuda 8.0", "cuda", True, True),
+        ("cuda 12.0", "cuda", True, True),
+    ],
+)
+def test_h3_native_sage_attention_only_where_the_build_has_it(
+    monkeypatch, tmp_path, devices, installed, now, later
+):
+    """The engine refuses the model when the device has no SageAttention kernel, so the option goes only to a class its
+    own help names; a later build that names Vulkan is taken without a list."""
+    monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
+    if devices.startswith("cuda"):
+        devices = _cuda_devices(devices.split()[1])
+    for help_text, wanted in ((_SAGE_HELP, now), (_SAGE_HELP_ALL, later)):
+        state, offload = _load_h3_native_offload(
+            monkeypatch,
+            tmp_path,
+            help_text = help_text,
+            speed_mode = "max",
+            devices = devices,
+            installed_accelerator = installed,
+        )
+        assert ("--sage-attn" in offload) is wanted
+        assert state.attention_backend == ("sage" if wanted else "flash")
+        assert state.speed_mode == ("max" if wanted else "off")
+        assert ("not available" in state.resolved["attention_backend"]["reason"]) is not wanted
+        assert state.resolved["speed_mode"]["status"] == ("applied" if wanted else "fell_back")
+
+
+def test_sage_attention_help_entry_reads_only_its_own_lines(monkeypatch):
+    from core.inference import sd_cpp_backend as sd
+
+    monkeypatch.setattr(sd, "_sd_cpp_probe_output", lambda *_a, **_k: _SAGE_HELP_ALL)
+    assert sd.sd_cpp_supports_sage_attn("/x/sd-cli", "vulkan")
+    assert not sd.sd_cpp_supports_sage_attn("/x/sd-cli", "metal")
+    monkeypatch.setattr(sd, "_sd_cpp_probe_output", lambda *_a, **_k: None)
+    assert not sd.sd_cpp_supports_sage_attn("/x/sd-cli", "cuda")
+
+
+@pytest.mark.parametrize(
+    ("caps", "split", "wanted"),
+    [
+        (("8.9", "7.5"), None, True),
+        (("7.5", "8.9"), None, False),
+        (("8.9", "7.5"), (0, 1), True),
+        (("7.5", "8.9"), (1, 0), True),
+        (("8.9", "7.5"), (1, 0), False),
+    ],
+)
+def test_h3_native_sage_attention_follows_the_denoiser_card(
+    monkeypatch, tmp_path, caps, split, wanted
+):
+    """Unpinned renders on CUDA0 and a split keeps only the text encoder on the second card, so the other card's age
+    must not take SageAttention away."""
+    from core.inference import sd_cpp_multigpu as smg
+
+    monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
+    card = split and smg.H3EncoderCard(*split, *(f"CUDA{i}" for i in split), "r")
+    monkeypatch.setattr(smg, "h3_split_for_load", lambda *_a, **_k: (card, None))
+    state, offload = _load_h3_native_offload(
+        monkeypatch,
+        tmp_path,
+        help_text = _SAGE_HELP,
+        speed_mode = "max",
+        devices = _cuda_devices(*caps),
+    )
+    assert ("--sage-attn" in offload) is wanted
+    assert state.attention_backend == ("sage" if wanted else "flash")
+
+
+_SAGE_REFUSAL = (
+    "sd-server exited with code 1 [ERROR] diffusion_engine.cpp:874 - SageAttention is unavailable on Vulkan0; it "
+    "requires patched GGML, CUDA Toolkit 12.0 or newer, and SM80 or newer kernels"
+)
+
+
+def test_h3_native_sage_refusal_reruns_without_it_and_corrects_the_status(monkeypatch, tmp_path):
+    from core.inference import video as video_mod
+
+    monkeypatch.delenv("UNSLOTH_H3_SAGE_ATTN", raising = False)
+    state, _offload = _load_h3_native_offload(
+        monkeypatch, tmp_path, help_text = _SAGE_HELP, speed_mode = "max", devices = _cuda_devices("8.6")
+    )
+    runtime, launches = state.pipe, []
+
+    def run(flags):
+        launches.append("--sage-attn" in flags)
+        if launches[-1]:
+            raise RuntimeError(_SAGE_REFUSAL)
+        return "/out.avi"
+
+    for _ in range(2):  # the second render does not try it again
+        out = video_mod._h3_one_shot_with_vram_retry(
+            runtime, run, runtime.offload_flags, threading.Event()
+        )
+        assert out == "/out.avi"
+    assert launches == [True, False, False]
+    video_mod._h3_settle_refused_sage(state)
+    assert (state.attention_backend, state.speed_mode) == ("flash", "off")
+    assert state.resolved["attention_backend"]["value"] == "flash"
+    speed = state.resolved["speed_mode"]
+    assert "not available" in speed["reason"]
+    # An honoured status would keep showing Max in the Speed control without a badge.
+    assert (speed["requested"], speed["value"], speed["status"]) == ("max", "off", "fell_back")
+    assert state.resolved["attention_backend"]["status"] == "applied"
+
+
 def _cuda_devices(*caps):
     """sd-cli --list-devices on a CUDA build: ggml_cuda_init's stderr lines, then the device table."""
     lines = [f"ggml_cuda_init: found {len(caps)} CUDA devices (Total VRAM: 1 MiB):"]
@@ -5438,7 +5563,8 @@ def test_h3_native_status_names_the_matmul_route(monkeypatch, tmp_path):
         == "sd.cpp SageAttention + BF16 cuBLAS"
     )
     assert reason(devices = _cuda_devices("7.5")) == "sd.cpp exact kernels"
-    assert reason(devices = _cuda_devices("7.5"), speed_mode = "max") == "sd.cpp SageAttention"
+    declined = reason(devices = _cuda_devices("7.5"), speed_mode = "max")
+    assert declined.startswith("SageAttention") and declined.endswith("sd.cpp exact kernels")
     assert reason(accelerator = False) == "sd.cpp exact kernels"
     monkeypatch.setenv("GGML_CUDA_QUANT_CUBLAS_MIN_BATCH", "0")
     assert reason(devices = _cuda_devices("10.0"), speed_mode = "max") == "sd.cpp SageAttention"
@@ -6010,6 +6136,13 @@ def _bin_404_only() -> BaseException:
     return error
 
 
+@pytest.fixture
+def _processor_classes():
+    """Transformers imports these on first use, which fails once the fake torch is in."""
+    transformers = pytest.importorskip("transformers")
+    return transformers.PreTrainedTokenizerBase, transformers.ProcessorMixin
+
+
 @pytest.mark.parametrize(
     "error, kind, text",
     [
@@ -6019,7 +6152,7 @@ def _bin_404_only() -> BaseException:
     ],
 )
 def test_h3_modular_load_fails_when_the_vae_cannot_be_fetched(
-    fake_runtime, monkeypatch, error, kind, text
+    _processor_classes, fake_runtime, monkeypatch, error, kind, text
 ):
     from core.inference.diffusion_component_fetch import ComponentFetchError
 
@@ -9223,7 +9356,14 @@ def _resolved_picture_references():
     return MiniMaxH3References(images = (object(),))
 
 
-def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
+@pytest.fixture
+def _no_keep_awake(monkeypatch):
+    """On Windows generate() also starts the keep-awake thread, which must not be a test's fake Thread."""
+    from utils import keep_awake
+    monkeypatch.setattr(keep_awake, "_kernel32", lambda: None)
+
+
+def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch, _no_keep_awake):
     import core.inference.video as video_mod
 
     backend = _h3_ref_backend(monkeypatch, [])
@@ -9271,7 +9411,7 @@ def test_h3_begin_generate_reuses_preflight_resolved_references(monkeypatch):
     assert len(resolve_calls) == 2
 
 
-def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch):
+def test_a_v1_videos_job_id_stays_out_of_the_replayable_worker_kwargs(monkeypatch, _no_keep_awake):
     """Keep the /v1/videos job id out of worker kwargs, or replays into generate() raise TypeError."""
     import core.inference.video as video_mod
 
