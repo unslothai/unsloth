@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Clips decode with capped frame threads; the frames, errors and Stop stay what the plain decode gives."""
-
 from __future__ import annotations
 
 import hashlib
@@ -59,7 +57,6 @@ def clip_bytes(tmp_path_factory):
 
 @pytest.fixture
 def opened(monkeypatch):
-    """The video codec of every clip opened for reading: its thread settings outlive the container."""
     monkeypatch.setattr("utils.cpu_threads._usable_cpus", lambda: 32)
     real, codecs = av.open, []
 
@@ -165,7 +162,7 @@ KINDS = ["truncated", "corrupt-a", "corrupt-b", "corrupt-c"]
 
 
 def _verdict(site, blob, tmp_path):
-    """The refusal, or how much came back: concealed pixels differ between two plain decodes of a damaged clip."""
+    """The refusal, or the frame count: damaged-clip pixels may differ with frame threads, so they are not compared."""
     try:
         value = SITES[site](blob, tmp_path)
     except Exception as exc:  # noqa: BLE001 -- the refusal is what is compared
@@ -218,7 +215,7 @@ def test_one_cpu_or_the_switch_keeps_the_plain_decode(
 
 
 def _stream_time_seek(blob):
-    """Every frame after a seek; a transport stream seek can land between two keyframes."""
+    """A transport stream seek can land between two keyframes."""
 
     @video_frames.frame_threads_first
     def run():
@@ -260,8 +257,6 @@ def test_a_cut_clip_gives_the_same_pixels(site, clip_bytes, monkeypatch, tmp_pat
 
 
 def test_a_file_that_breaks_off_still_gives_the_frames_before_the_break(clip_bytes, opened):
-    """The frames still in the frame threads when reading fails are not lost."""
-
     @video_frames.frame_threads_first
     def first_frames(count):
         with av.open(io.BytesIO(clip_bytes)) as src:

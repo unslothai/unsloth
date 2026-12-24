@@ -20,7 +20,6 @@ NONFINITE_CHECK_ENV = "UNSLOTH_VIDEO_NONFINITE_CHECK"
 # "0" reads clips with non-square pixels in their stored shape (squeezed or stretched).
 PIXEL_ASPECT_ENV = "UNSLOTH_VIDEO_PIXEL_ASPECT"
 _WIDEN_MAX = 4096
-# "0" decodes clips without frame threads: one core for the usual one-slice-per-frame H.264 clip.
 DECODE_THREADS_ENV = "UNSLOTH_VIDEO_DECODE_THREADS"
 # Each frame thread holds about one more decoded frame (12 MB at 4K).
 _DECODE_THREADS_MAX = 8
@@ -52,7 +51,6 @@ _threaded_decode: contextvars.ContextVar[Optional[_ThreadedDecode]] = contextvar
 
 
 def decoded_frames(container: Any, stream: Any) -> Iterator[Any]:
-    """``container.decode(stream)``, on several cores inside a ``frame_threads_first`` function."""
     state = _threaded_decode.get()
     if state is None:
         yield from container.decode(stream)
@@ -72,7 +70,6 @@ def decoded_frames(container: Any, stream: Any) -> Iterator[Any]:
 
 
 def packet_frames(packet: Any) -> Iterator[Any]:
-    """``packet.decode()``, on several cores inside a ``frame_threads_first`` function."""
     state = _threaded_decode.get()
     codec = packet.stream.codec_context
     if state is not None and not codec.is_open:
@@ -122,8 +119,7 @@ def packet_frames(packet: Any) -> Iterator[Any]:
 
 
 def frame_threads_first(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Run ``fn`` with frame threads for its ``decoded_frames``, and again without them on a damaged clip: frame
-    threads conceal errors differently and can take a file the plain decode refuses, or refuse one it takes."""
+    """Run ``fn`` with frame threads, and without them on a damaged clip: they accept or refuse clips differently."""
 
     @functools.wraps(fn)
     def run(*args: Any, **kwargs: Any) -> Any:
