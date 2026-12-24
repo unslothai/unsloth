@@ -30,8 +30,13 @@ def _embedder(root, *names):
     return root
 
 
-def test_missing_normalize_folder_is_complete(tmp_path):
+# sentence-transformers 5.4 moved the class, and saves name it by its new path.
+@pytest.mark.parametrize("package", ["models", "sentence_transformer.modules.normalize"])
+def test_missing_normalize_folder_is_complete(tmp_path, package):
     root = _embedder(tmp_path, "Pooling", "Normalize")
+    modules = json.loads((root / "modules.json").read_text(encoding = "utf-8"))
+    modules[-1]["type"] = f"sentence_transformers.{package}.Normalize"
+    (root / "modules.json").write_text(json.dumps(modules), encoding = "utf-8")
     (root / "1_Pooling").mkdir()
     (root / "1_Pooling" / "config.json").write_text("{}", encoding = "utf-8")
     assert checkpoint_directory_is_complete(root)
