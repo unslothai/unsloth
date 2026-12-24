@@ -413,6 +413,20 @@ def test_refresh_keeps_token_auth_where_import_does(vault, headers, login):
     assert _listed(row.id).use_oauth is False
 
 
+def test_one_refusal_does_not_turn_a_working_server_into_a_sign_in_app(vault, monkeypatch):
+    async def listed(**_):
+        return mcp_client.McpToolList([{"name": "lookup"}])
+
+    row = _import({"Open": {"url": vault.url, "disabled": True}})["Open"]
+    with monkeypatch.context() as working:
+        working.setattr(routes_mcp, "list_tools_async", listed)
+        assert asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u")).ok
+    vault.accept("good-token", login = "advertised")
+    result = asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
+    assert result.access_refused and not result.sign_in_required
+    assert _listed(row.id).use_oauth is False
+
+
 def test_an_imported_catalog_app_signs_in_as_that_app(monkeypatch):
     async def list_without_login(**_):
         return []

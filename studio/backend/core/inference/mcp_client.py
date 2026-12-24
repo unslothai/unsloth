@@ -3163,12 +3163,16 @@ def cache_tools(server_id: str, tools: list[dict]) -> None:
 def save_tools(server: dict, tools: Optional[list[dict]]) -> None:
     from storage import mcp_servers_db
 
-    if not is_stdio(server["url"]) or server.get("builtin_id"):
+    if server.get("builtin_id"):
         return
-    if not getattr(tools, "complete", True):
+    remote = not is_stdio(server["url"])
+    if not remote and not getattr(tools, "complete", True):
         return
     saved = (
-        json.dumps(
+        # Only that it worked: a later 401 must not turn it into a sign-in app.
+        "{}"
+        if remote and tools is not None
+        else json.dumps(
             {
                 "tools": list(tools),
                 "resources": getattr(tools, "resources", None),

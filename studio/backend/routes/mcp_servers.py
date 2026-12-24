@@ -1218,6 +1218,8 @@ async def _switched_to_sign_in(server: dict, refusal: McpAccessRefused) -> bool:
         return False
     if mcp_local_configs.url_has_credential(url) or mcp_local_configs.is_token_app(url):
         return False
+    if mcp_servers_db.saved_tools(server):
+        return False
     if not await offers_sign_in(url, refusal, probe_timeout(url, False)):
         return False
     current = mcp_servers_db.get_server(server["id"])
