@@ -194,6 +194,34 @@ def test_lora_gradients_match_finite_differences(checkpoint):
             assert torch.equal(param.grad, grads[name]), name
 
 
+def test_gguf_adapter_reorders_the_householder_rows(checkpoint, tmp_path):
+    gguf = pytest.importorskip("gguf")
+    from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf, updates_first
+
+    _, converted, _, _ = checkpoint
+    model = _lora_model(converted)
+    model.save_pretrained(str(tmp_path / "adapter"))
+    config = model.base_model.model.config
+    path = str(tmp_path / "adapter.gguf")
+    adapter_to_gguf(str(tmp_path / "adapter"), path, config)
+    tensors = {t.name: torch.from_numpy(t.data.copy()) for t in gguf.GGUFReader(path).tensors}
+    attention = model.base_model.model.model.layers[0].self_attn
+    heads, updates, width = (
+        config.linear_num_heads,
+        config.linear_num_householder,
+        config.linear_key_head_dim,
+    )
+    ours = attention.k_proj.lora_B["default"].weight.detach().float()
+    stored = tensors["blk.0.attn_k.weight.lora_b"].view(updates, heads, width, -1)
+    assert torch.equal(stored.transpose(0, 1).reshape_as(ours), ours)
+    assert torch.equal(
+        torch.sort(updates_first(ours.shape[0], config))[0], torch.arange(ours.shape[0])
+    )
+    # full attention keeps its order
+    full = model.base_model.model.model.layers[2].self_attn.k_proj.lora_B["default"].weight
+    assert torch.equal(tensors["blk.2.attn_k.weight.lora_b"], full.detach().float())
+
+
 def test_config_refuses_what_the_model_does_not_implement():
     from unsloth.models.nemochonk.configuration import config_from_params
 
