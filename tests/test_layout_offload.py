@@ -122,6 +122,46 @@ def test_fsdp2_takes_the_count_as_its_own_cpu_offload():
     assert layout_offload.fsdp2_config(model, explicit) == explicit
 
 
+def _stage(
+    monkeypatch,
+    request,
+    owned,
+    free = 100,
+    budget = 1000,
+    layer = 10,
+):
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(_utils, "usable_cuda_bytes", lambda device: free)
+    monkeypatch.setattr(_utils, "host_offload_budget_bytes", lambda: budget)
+    monkeypatch.setattr(_utils, "estimate_training_reserve_bytes", lambda *a, **k: 40)
+    layers = Model(8).model.layers
+    for i, l in enumerate(layers):
+        l._unsloth_pipeline_stand_in = False
+    monkeypatch.setattr("unsloth_zoo.block_swap.lora_param_count", lambda layers: 0)
+    return layout_offload.StageHost(request, layers, owned, layer, torch.device("cuda", 0), None)
+
+
+def test_a_stage_reads_only_its_own_swapped_layers_into_host_ram(monkeypatch):
+    first = _stage(monkeypatch, (4, 2), range(0, 4))
+    second = _stage(monkeypatch, (4, 2), range(4, 8))
+    from unsloth_zoo.block_swap import swap_indices
+
+    assert sorted(first.indices + second.indices) == sorted(swap_indices(8, 4, "spread"))
+    assert first.ids() == {id(p) for i in first.indices for p in first.layers[i].parameters()}
+    with pytest.raises(ValueError, match = "more pipeline stages"):
+        _stage(monkeypatch, (8, 2), range(0, 4), budget = 30)
+
+
+def test_auto_moves_out_what_the_step_needs(monkeypatch):
+    # 4 layers of 10 + 40 for the step fit 100 bytes; in 70 bytes 20 are missing: 2 layers, and 3 slots to fetch into.
+    assert _stage(monkeypatch, ("auto", 2), range(0, 4)).indices == []
+    assert len(_stage(monkeypatch, ("auto", 1), range(0, 8), free = 100).indices) == 4
+    assert (
+        len(_stage(monkeypatch, ("auto", 2), range(0, 4), free = 70).indices) == 3
+    )  # one layer stays
+
+
 def test_layers_swapped_before_the_layout_are_refused():
     model = Model()
     model._unsloth_block_swap = types.SimpleNamespace(indices = [1])
