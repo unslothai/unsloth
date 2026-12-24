@@ -32,6 +32,12 @@ def _target(device = "cuda"):
     )
 
 
+@pytest.fixture(autouse = True)
+def weights_need_ram(monkeypatch):
+    """The advice of a host that cannot read the GGUF from disk, also when these tests run on a Mac."""
+    monkeypatch.setattr(vmh3, "_h3_gguf_maps_from_disk", lambda *a: False)
+
+
 @pytest.fixture
 def host(monkeypatch):
     """A host with ``total_gb`` RAM, ``available_gb`` of it available, ``held_gb`` held by this process."""
