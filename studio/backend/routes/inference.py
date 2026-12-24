@@ -12150,6 +12150,7 @@ async def _refuse_ignored_alias_load_settings(
         request.url.path.rstrip("/").endswith("/embeddings")
         or connection_api.is_published_id(alias["model"])
         or _connection_model_ref(alias["model"]) is not None
+        or linked_instances.split_model(alias["model"]) is not None
     )
     if not ignored:
         from core.inference.local_model_resolver import local_target_is_gguf
@@ -45718,17 +45719,21 @@ async def loaded_inference_models(current_subject: str = Depends(get_current_sub
     return {"object": "list", "data": [{**entry, "loaded": True} for entry in models]}
 
 
-async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
+async def _openai_catalog_with_aliases(
+    quant_pins: bool = False, linked_for: Optional[Request] = None
+) -> list[dict]:
+    """The catalog plus alias rows. ``linked_for`` adds the linked models that request may use."""
     from utils.model_aliases import alias_model_objects
 
-    if quant_pins:
-        objects = await _openai_catalog_objects(quant_pins = True)
-    else:
-        objects = await _openai_catalog_objects()
+    objects, linked = await asyncio.gather(
+        _openai_catalog_objects(quant_pins = True) if quant_pins else _openai_catalog_objects(),
+        linked_instances.catalog_objects(linked_for),
+    )
     # Add grants after the shared local scan. Never cache one key's models for another.
     connected = await asyncio.to_thread(connection_api.catalog)
     if connected:
         objects = [*objects, *connected]
+    objects = [*objects, *linked]
     aliases = await asyncio.to_thread(
         lambda: [
             _alias_row_for_its_launch(row)
@@ -45763,11 +45768,7 @@ async def openai_list_models(
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     data: list = []
     if wanted != {"decisions"}:
-        local, linked = await asyncio.gather(
-            _openai_catalog_with_aliases(quant_pins = True),
-            linked_instances.catalog_objects(request),
-        )
-        data = local + linked
+        data = await _openai_catalog_with_aliases(quant_pins = True, linked_for = request)
     if wanted & {"all", "decisions"}:
         from routes.systemone import decision_model_objects
         data += await asyncio.to_thread(decision_model_objects)
@@ -45917,7 +45918,10 @@ async def openai_retrieve_model(
         ):
             return _with_openai_residency({**entry, "loaded": True})
 
-    objects = await _openai_catalog_with_aliases()
+    # Linked servers are asked only for an alias of theirs: an offline one takes seconds to fail.
+    objects = await _openai_catalog_with_aliases(
+        linked_for = request if linked_instances.split_model(aliased) else None
+    )
     for model in objects:
         # Case-insensitive to match the resolver, which lowercases its index.
         mid = model.get("id")

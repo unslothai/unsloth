@@ -5,15 +5,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
 from fastapi import HTTPException
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 
 from auth import storage as auth_storage
 from core.inference import linked_instances
+from core.inference.api_monitor import ApiMonitor
 from storage import credential_secrets, linked_instances_db
+from utils.account_context import bind_account, current_account, reset_account
 
 REMOTE_KEY = "sk-unsloth-" + "a" * 32
 LAN_ADDRESS = {"remote": "192.168.1.20"}
@@ -1035,3 +1038,115 @@ def test_a_forwarded_non_json_reply_is_never_relayed_as_a_document(monkeypatch):
     assert response.media_type == "application/octet-stream"
     assert response.headers["x-content-type-options"] == "nosniff"
     assert response.headers["content-disposition"] == "attachment"
+
+
+@pytest.mark.parametrize("load_policy, ok", [("any", True), ("never", False)])
+def test_an_inference_only_key_cannot_use_linked_instances(monkeypatch, load_policy, ok):
+    # Forwarded with the owner's key, its request could run tools and load models on the remote.
+    monkeypatch.setattr(linked_instances, "_may_use_linked", _REAL_MAY_USE_LINKED)
+    account = replace(current_account(), via_api_key = True, load_policy = load_policy)
+    token = bind_account(account)
+    try:
+        assert linked_instances._may_use_linked(_request({})) is ok
+    finally:
+        reset_account(token)
+
+
+@pytest.mark.parametrize(
+    "usage, prompt",
+    [
+        ({"input_tokens": 2, "cache_read_input_tokens": 98, "output_tokens": 5}, 100),
+        ({"input_tokens": 100, "input_tokens_details": {"cached_tokens": 98}}, 100),
+        ({"prompt_tokens": 100, "completion_tokens": 5}, 100),
+    ],
+)
+def test_cached_input_counts_toward_the_prompt(monkeypatch, usage, prompt):
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    entry_id = monitor.start(endpoint = "/v1/messages", method = "POST", model = "@a/m", prompt = "")
+    linked_instances._record_usage(entry_id, usage)
+    assert monitor._find_locked(entry_id).prompt_tokens == prompt
+
+
+@pytest.mark.parametrize(
+    "event, status",
+    [
+        ({"type": "response.failed", "response": {"error": {"message": "boom"}}}, "error"),
+        ({"type": "error", "error": {"type": "api_error", "message": "boom"}}, "error"),
+        ({"type": "error", "message": "boom"}, "error"),
+        ({"error": {"message": "boom"}}, "error"),
+        ({"type": "response.completed", "response": {"error": None}}, "completed"),
+        ({"choices": [{"delta": {"content": "hi"}}], "error": None}, "completed"),
+    ],
+)
+def test_an_error_inside_a_200_stream_fails_the_monitor_row(monkeypatch, event, status):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    raw = f"data: {json.dumps(event)}\n\n".encode()
+    _remote(
+        lambda r: httpx.Response(200, content = raw, headers = {"content-type": "text/event-stream"}),
+        monkeypatch,
+    )
+    request = _request({"model": "@wsl/x", "stream": True})
+
+    async def run():
+        target = await linked_instances.resolve(request, "@wsl/x")
+        response = await linked_instances.forward(request, "responses", target)
+        return b"".join([chunk async for chunk in response.body_iterator])
+
+    assert asyncio.run(run()) == raw
+    (entry,) = monitor._entries
+    assert (entry.status, entry.error) == (status, "boom" if status == "error" else None)
+
+
+def test_the_callers_hugging_face_token_reaches_the_remote(monkeypatch):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    seen = []
+    _remote(lambda r: (seen.append(r.headers), httpx.Response(200, json = {}))[1], monkeypatch)
+
+    async def run(headers):
+        request = _request({"model": "@wsl/x"}, headers)
+        target = await linked_instances.resolve(request, "@wsl/x")
+        await linked_instances.forward(request, "chat/completions", target)
+
+    asyncio.run(run({"X-Unsloth-HF-Token": "hf_mine"}))
+    asyncio.run(run({}))
+    assert [h.get("x-unsloth-hf-token") for h in seen] == ["hf_mine", None]
+
+
+@pytest.mark.parametrize("dies_on", ["http.response.start", "http.response.body"])
+def test_a_client_gone_during_a_send_closes_the_remote_and_the_monitor_row(monkeypatch, dies_on):
+    linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
+    monitor = ApiMonitor()
+    monkeypatch.setattr(linked_instances, "api_monitor", monitor)
+    closed = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(3):
+                yield b"data: {}\n\n"
+
+        async def aclose(self):
+            closed.append(True)
+
+    _remote(
+        lambda r: httpx.Response(200, stream = Body(), headers = {"content-type": "text/event-stream"}),
+        monkeypatch,
+    )
+    request = _request({"model": "@wsl/x", "stream": True})
+
+    async def send(message):
+        if message["type"] == dies_on:
+            raise OSError("client gone")
+
+    async def run():
+        target = await linked_instances.resolve(request, "@wsl/x")
+        response = await linked_instances.forward(request, "chat/completions", target)
+        scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+        with pytest.raises(ClientDisconnect):
+            await response(scope, request.receive, send)
+        # Read here: the event loop's shutdown would close a suspended relay by itself.
+        return list(closed), [e.status for e in monitor._entries]
+
+    assert asyncio.run(run()) == ([True], ["cancelled"])

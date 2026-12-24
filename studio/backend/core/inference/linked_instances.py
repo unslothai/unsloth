@@ -17,6 +17,7 @@ from fastapi.responses import Response, StreamingResponse
 
 from core.inference.api_monitor import api_monitor
 from loggers import get_logger
+from hub.dependencies import HUB_HF_TOKEN_HEADER
 from storage import linked_instances_db
 
 logger = get_logger(__name__)
@@ -26,7 +27,8 @@ MODEL_PREFIX = "@"
 HOP_HEADER = "X-Unsloth-Linked-Hop"
 # Body `enable_tools: false` loses to a remote's `--enable-tools`; this header does not.
 TOOLS_OFF_HEADER = "X-Unsloth-Linked-Tools-Off"
-_FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta")
+# The Hugging Face token is the caller's own, for a private model the remote downloads by request.
+_FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta", HUB_HF_TOKEN_HEADER)
 
 _TOOL_FIELDS = (
     "enable_tools",
@@ -117,11 +119,15 @@ def _auth_headers(instance: dict) -> dict[str, str]:
 
 def _may_use_linked(request: Request) -> bool:
     from auth.authentication import request_admitted_without_credential
+    from core.inference.load_policy import LoadPolicy, current_load_policy
     from hub.services.models import account_access
 
     if request.headers.get(HOP_HEADER):
         return False
     if account_access.managed_account():
+        return False
+    # An inference only key: the linked server would see the owner's key, model loads included.
+    if current_load_policy() is LoadPolicy.NEVER:
         return False
     return not request_admitted_without_credential(request)
 
@@ -150,7 +156,7 @@ async def resolve(request: Request, model: object) -> Optional[tuple[dict, str]]
     if not _may_use_linked(request):
         raise HTTPException(
             status_code = 403,
-            detail = "Linked instances need the owner's API key as Authorization: Bearer, or a UI session. Keyless callers can't use them.",
+            detail = "Linked instances need the owner's full access API key as Authorization: Bearer, or a UI session. Keyless callers and inference only keys can't use them.",
         )
     instance = await asyncio.to_thread(linked_instances_db.get_instance_by_name, name)
     if instance is None:
@@ -179,7 +185,18 @@ def _prompt_preview(body: dict) -> str:
 
 
 def _record_usage(entry_id: str, usage: object) -> None:
-    if isinstance(usage, dict):
+    if not isinstance(usage, dict):
+        return
+    if "cache_read_input_tokens" in usage or "cache_creation_input_tokens" in usage:
+        # Anthropic counts cached input apart from input_tokens.
+        api_monitor.set_usage(
+            entry_id,
+            uncached_prompt_tokens = usage.get("input_tokens"),
+            cached_prompt_tokens = usage.get("cache_read_input_tokens"),
+            cache_creation_prompt_tokens = usage.get("cache_creation_input_tokens"),
+            completion_tokens = usage.get("output_tokens"),
+        )
+    else:
         api_monitor.set_usage(
             entry_id,
             prompt_tokens = usage.get("prompt_tokens", usage.get("input_tokens")),
@@ -245,7 +262,7 @@ def _record_sse_line(entry_id: str, line: str) -> Optional[dict]:
     _record_usage(
         entry_id,
         event.get("usage")
-        or (event.get("message") or {}).get("usage")
+        or _dict(event.get("message")).get("usage")
         or _dict(event.get("response")).get("usage"),
     )
     return event
@@ -264,6 +281,20 @@ def _stream_error(event: Optional[dict]) -> Optional[str]:
     if isinstance(error, dict):
         return _text(error.get("message")) or "Error event from the linked instance"
     return _text(error) or "Error event from the linked instance"
+
+
+class _RelayResponse(StreamingResponse):
+    """Always releases the remote: a relay the client left before or between chunks runs no finally."""
+
+    def __init__(self, *args, release, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._release = release
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._release()
 
 
 def _is_usage_only(event: Optional[dict]) -> bool:
@@ -395,19 +426,20 @@ async def forward(
                 api_monitor.fail(entry_id, error)
             else:
                 api_monitor.finish(entry_id)
-        except asyncio.CancelledError:
-            api_monitor.finish(entry_id, "cancelled")
-            raise
         except Exception as exc:
             api_monitor.fail_open(
                 entry_id, f"{type(exc).__name__} while streaming from '{instance['name']}'"
             )
             raise
-        finally:
-            await upstream.aclose()
 
-    return StreamingResponse(
+    async def release():
+        # No effect on a row the relay already closed.
+        api_monitor.finish(entry_id, "cancelled")
+        await upstream.aclose()
+
+    return _RelayResponse(
         relay(),
+        release = release,
         status_code = upstream.status_code,
         media_type = relayed_media_type(media_type),
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", **_RELAY_SAFETY_HEADERS},

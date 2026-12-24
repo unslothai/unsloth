@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from storage import credential_secrets
+from storage.studio_db import connect_studio_db
 from utils.paths import ensure_dir, studio_db_path
 
 LINKED_INSTANCE_API_KEY_KIND = "linked_instance_api_key"
@@ -50,7 +51,7 @@ def reset_schema_state_for_tests() -> None:
 def get_connection() -> sqlite3.Connection:
     db_path = studio_db_path()
     ensure_dir(db_path.parent)
-    conn = sqlite3.connect(str(db_path), timeout = 5.0)
+    conn = connect_studio_db(db_path, timeout = 5.0)
     conn.row_factory = sqlite3.Row
     if db_path not in _schema_ready:
         with _schema_lock:
