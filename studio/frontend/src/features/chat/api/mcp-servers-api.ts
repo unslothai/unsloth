@@ -29,6 +29,7 @@ export const EVERY_MCP_TOOL = "*";
 export interface McpServerConfig {
   program?: string | null;
   tool_permissions?: Record<string, McpPermission>;
+  shared_with_agents?: boolean;
   id: string;
   builtin_id: string | null;
   display_name: string;
@@ -359,6 +360,7 @@ export function updateMcpServer(
     enableTools?: string[];
     disableTools?: string[];
     toolPermissions?: Record<string, McpPermission>;
+    sharedWithAgents?: boolean;
   },
 ): Promise<McpServerConfig> {
   const body: Record<string, unknown> = {};
@@ -381,6 +383,7 @@ export function updateMcpServer(
   if (payload.enableTools) body.enable_tools = payload.enableTools;
   if (payload.disableTools) body.disable_tools = payload.disableTools;
   if (payload.toolPermissions) body.tool_permissions = payload.toolPermissions;
+  if (payload.sharedWithAgents !== undefined) body.shared_with_agents = payload.sharedWithAgents;
   if (payload.disabledTools !== undefined)
     body.disabled_tools = payload.disabledTools;
   const stricter = Object.values(payload.toolPermissions ?? {}).some((choice) => choice !== "allow");

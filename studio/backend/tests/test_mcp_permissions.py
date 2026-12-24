@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from core.inference import mcp_client
-from core.inference.mcp_permissions import saved_permissions
+from core.inference.mcp_permissions import needs_approval, saved_permissions
 from core.inference.studio_tools_mcp import STUDIO_TOOLS_MCP_PATH
 from core.inference.tools import is_high_risk_tool_call
 from models.mcp_servers import McpServerUpdate
@@ -91,6 +91,8 @@ def test_apps_with_their_own_approval_do_not_ask_twice_and_managed_ones_do_ask()
     gmail = "https://gmailmcp.googleapis.com/mcp/v1"
     db.create_server("g1", "Gmail", gmail, connector_id = "gmail", use_oauth = True)
     assert _asks("create_draft", server = "g1") is False
+    draft = ("mcp__g1__create_draft", {}, "auto", lambda: False)
+    assert needs_approval(*draft) is False and needs_approval(*draft, for_agent = True) is True
     db.create_server("b1", "Blender", "https://b.example/mcp", builtin_id = "blender")
     assert _asks("delete_object", server = "blender") is True
     _update("b1", tool_permissions = {"delete_object": "allow"})

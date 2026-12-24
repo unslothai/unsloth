@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import AfterValidator, BaseModel, Field, JsonValue, StrictStr
 
@@ -81,6 +81,7 @@ class McpServerUpdate(BaseModel):
     tool_permissions: Optional[dict[str, Literal["allow", "ask", "changes"]]] = Field(
         None, max_length = 1024
     )
+    shared_with_agents: Optional[bool] = None
 
 
 class McpServerResponse(BaseModel):
@@ -104,9 +105,43 @@ class McpServerResponse(BaseModel):
     program: Optional[str] = None
     tool_permissions: dict[str, Literal["allow", "ask", "changes"]] = Field(default_factory = dict)
     all_chat_tools_off: bool = False
+    shared_with_agents: bool = False
     probe_error: Optional[str] = None
     created_at: str
     updated_at: str
+
+
+class AgentApp(BaseModel):
+    app_id: str
+    app: str
+    tools: list[str] = Field(default_factory = list)
+    problem: Optional[str] = None
+
+
+class AgentAppTool(BaseModel):
+    app_id: str
+    app: str
+    tool: str
+    description: str
+    input_schema: dict[str, Any]
+    needs_permission: bool
+
+
+class AgentApps(BaseModel):
+    apps: list[AgentApp]
+    tools: list[AgentAppTool] = Field(default_factory = list)
+
+
+class AgentAppCall(BaseModel):
+    app_id: str
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory = dict)
+
+
+class AgentAppResult(BaseModel):
+    text: str
+    images: list[dict[str, Any]] = Field(default_factory = list)
+    is_error: bool = False
 
 
 class McpServerTestRequest(BaseModel):

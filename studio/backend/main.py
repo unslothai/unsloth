@@ -518,6 +518,7 @@ from routes import (
     external_import_router,
     inference_router,
     inference_studio_router,
+    mcp_agent_apps_router,
     mcp_servers_router,
     mcp_servers_public_router,
     openai_fine_tuning_router,
@@ -2449,6 +2450,7 @@ app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"
 app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_agent_apps_router, prefix = "/api/mcp/agent-apps", tags = ["mcp"])
 app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])

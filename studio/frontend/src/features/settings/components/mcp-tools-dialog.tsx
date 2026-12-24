@@ -43,6 +43,7 @@ import {
   LibrariesIcon,
   McpServerIcon,
   RemoveCircleIcon,
+  Search01Icon,
   SpeechToTextIcon,
   StopCircleIcon,
   Task01Icon,
@@ -86,6 +87,8 @@ const TOOL_ICONS: Readonly<Record<string, ToolIcon>> = {
   export_model: FolderExportIcon,
   list_media: LibrariesIcon,
   voices: MicIcon,
+  find_app_tools: Search01Icon,
+  use_app_tool: McpServerIcon,
   cancel: StopCircleIcon,
 };
 

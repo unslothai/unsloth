@@ -128,6 +128,7 @@ from models.mcp_servers import (
     McpUiToolCallRequest,
     McpUiToolCallResult,
 )
+from routes.mcp_agent_apps import can_share
 from storage import mcp_servers_db
 from utils.account_context import current_account_id, is_owner_context
 from utils.utils import log_and_http_error
@@ -388,6 +389,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         program = mcp_paste.program(row["url"], True) if is_stdio(row["url"]) else None,
         tool_permissions = saved_permissions(row),
         all_chat_tools_off = _all_chat_tools_off(row),
+        shared_with_agents = bool(row.get("shared_with_agents")),
         probe_error = probe_problem(row["id"]),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
@@ -909,6 +911,12 @@ def _validated_edits(
         changes["tool_permissions_json"] = permissions_json(
             {**saved_permissions(old), **payload.tool_permissions}
         )
+    if payload.shared_with_agents is not None:
+        if via_api_key or no_credential:
+            raise HTTPException(
+                status_code = 403, detail = "Share an app with agents in the Unsloth app itself."
+            )
+        changes["shared_with_agents"] = "1" if payload.shared_with_agents else None
     if payload.disable_tools or payload.enable_tools:
         if "disabled_tools" in payload.model_fields_set:
             raise HTTPException(status_code = 400, detail = "Use either a tool list or tool changes.")
@@ -993,14 +1001,14 @@ def _validated_edits(
         and _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
         changes["headers_json"] = None
-    if (
-        changes.get("url", old["url"]) != old["url"]
-        and (is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"]))
-        and payload.tool_permissions is None
+    if changes.get("url", old["url"]) != old["url"] and (
+        is_stdio(changes["url"]) or _http_origin(changes["url"]) != _http_origin(old["url"])
     ):
-        changes["tool_permissions_json"] = permissions_json(
-            {name: c for name, c in saved_permissions(old).items() if c != ALLOW}
-        )
+        if payload.tool_permissions is None:
+            changes["tool_permissions_json"] = permissions_json(
+                {name: c for name, c in saved_permissions(old).items() if c != ALLOW}
+            )
+        changes.setdefault("shared_with_agents", None)
     return changes
 
 
@@ -1012,10 +1020,13 @@ async def update_mcp_server(
     current_subject: str = Depends(get_current_subject),
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
+    request: Request = None,
 ):
     old = mcp_servers_db.get_server(server_id)
     if not old:
         raise HTTPException(status_code = 404, detail = "MCP server not found")
+    if payload.shared_with_agents and not can_share(payload.url or old["url"], request):
+        raise HTTPException(status_code = 400, detail = "Agents can only use web-based apps.")
     return await _apply_server_update(old, payload, via_api_key, no_credential)
 
 

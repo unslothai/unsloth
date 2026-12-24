@@ -90,7 +90,7 @@ function ToolRow({ tool, choice, disabled, onChange }: {
 export function ConnectorDetail({
   server, entry, discordApp, telegramWebhook, status, authState, account, tools, toolsLoading, busy, checking, signIn,
   onBack, fromGoogle, onEnabledChange, onSignIn, onSignOut, onCheck, onEdit,
-  onDelete, onClearData, onAddAccount, onToolsChange, onReopen, onCancelSignIn, onAllSettings, onPermissionChange, onToolChoice,
+  onDelete, onClearData, onAddAccount, onToolsChange, onReopen, onCancelSignIn, onAllSettings, onPermissionChange, onShareChange, onToolChoice,
 }: {
   server: McpServerConfig;
   entry: ConnectorEntry | undefined;
@@ -119,6 +119,7 @@ export function ConnectorDetail({
   onCancelSignIn: () => void;
   onAllSettings: () => void;
   onPermissionChange: (tool: string, choice: McpPermission) => void;
+  onShareChange: (shared: boolean) => void;
   onToolChoice: (tool: McpServerToolInfo, choice: ToolChoice) => void;
 }) {
   const t = useT();
@@ -294,6 +295,16 @@ export function ConnectorDetail({
               </SelectContent>
             </Select>
           </FieldRow>
+          {!isLocalServer(server) && (
+            <FieldRow id="app-share" label={t("settings.connectors.shareAgents")} description={t("settings.connectors.shareAgentsHint")}>
+              <Switch
+                id="app-share"
+                checked={server.is_enabled && Boolean(server.shared_with_agents)}
+                disabled={busy || !server.is_enabled}
+                onCheckedChange={onShareChange}
+              />
+            </FieldRow>
+          )}
         </section>
 
         {canCheck && (

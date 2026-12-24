@@ -72,7 +72,12 @@ def _asks_by_itself(row: Mapping[str, Any]) -> bool:
 
 
 def needs_approval(
-    name: str, arguments: Any, permission_mode: Optional[str], risky: Callable[[], bool]
+    name: str,
+    arguments: Any,
+    permission_mode: Optional[str],
+    risky: Callable[[], bool],
+    *,
+    for_agent: bool = False,
 ) -> bool:
     from core.inference import tools
     from core.inference.mcp_client import MCP_RESOURCE_TOOL, get_cached_tools
@@ -94,7 +99,8 @@ def needs_approval(
         return False
     if choice == ASK or permission_mode != "auto":
         return True
-    if _asks_by_itself(row) or raw_name == MCP_RESOURCE_TOOL:
+    # An agent's call cannot answer the app's own question.
+    if (_asks_by_itself(row) and not for_agent) or raw_name == MCP_RESOURCE_TOOL:
         return risky()
     tool = next(
         (

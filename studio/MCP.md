@@ -744,6 +744,8 @@ token in chat.
 | `start_training` | Start LLM, text-to-speech or image LoRA training. A config with no dataset or an unknown setting is refused. Follow it with `get_job`. |
 | `list_training_runs` | Past runs and their checkpoints, by name. |
 | `export_model` | Export a checkpoint to GGUF, merged weights, a LoRA adapter or the base model. An upload to the Hub is private unless `private` is false. |
+| `find_app_tools` | What the apps shared with agents can do. Listed only while an app is shared. |
+| `use_app_tool` | Run one tool of a shared app. |
 | `cancel` | Stop running work of a given kind; the kinds are listed in the tool's schema. |
 
 Long work keeps running in Unsloth Studio when a tool call times out.
@@ -767,6 +769,22 @@ choices.
 Agents read the tool list when they connect, so an agent that is already
 connected keeps showing a tool you turned off until it reconnects. Its calls to
 that tool are refused at once.
+
+### Connected apps
+
+An agent can use an app connected in **Settings → Apps, MCP & Skills** without a
+second setup. Open the app there and turn on **Share with agents**. The agent then
+gets `find_app_tools` and `use_app_tool`; reconnect it if it was already connected.
+Unsloth Studio makes each call with the saved sign-in, and the agent never sees it.
+
+- Only tools that run without asking work, because an agent's call cannot show an
+  approval card. Any other call is refused and names the tool to set to **Allow** on
+  the app's page. The app's [permission](#permissions) applies as usual.
+- An app or tool that is turned off is off for agents too.
+- Sharing is off by default, is set per account, and cannot be turned on with an API
+  key. Moving the app to another address turns it off.
+- Apps that run as a local command, the editors above and Unsloth's own tools cannot
+  be shared.
 
 ### Kind inference
 

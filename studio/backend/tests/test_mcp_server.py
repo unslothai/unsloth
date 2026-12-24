@@ -15,6 +15,7 @@ from utils.mcp_access import MCP_DISABLED_TOOLS_SETTING_KEY, set_mcp_settings
 
 READ_ONLY = {
     "embed",
+    "find_app_tools",
     "get_job",
     "list_models",
     "list_media",
@@ -26,6 +27,7 @@ READ_ONLY = {
 DESTRUCTIVE = {
     "cancel",
     "unload_model",
+    "use_app_tool",
     "voices",
 }
 OTHERS = {
@@ -55,7 +57,7 @@ def test_studio_mcp_registers_control_plane_tools():
     for name, tool in tools.items():
         hints = tool.annotations
         assert hints is not None, name
-        assert hints.openWorldHint is (name == "export_model"), name
+        assert hints.openWorldHint is (name in ("export_model", "use_app_tool")), name
         assert hints.readOnlyHint is (name in READ_ONLY), name
         # MCP reads an unset hint as destructive, so tools that only add work say so.
         if name not in READ_ONLY:
@@ -167,7 +169,7 @@ def test_the_catalog_is_the_registered_tools_in_order(fresh_access):
     ]
     assert [entry["name"] for entry in tool_catalog()] == registered
     assert list(tool_names()) == registered
-    assert len(registered) == 23
+    assert len(registered) == 25
     areas = {module.__name__.rsplit(".", 1)[-1] for module in TOOL_MODULES}
     assert {entry["area"] for entry in tool_catalog()} == areas
     assert tool_catalog()[0] == {"name": "studio_status", "area": "status"}
