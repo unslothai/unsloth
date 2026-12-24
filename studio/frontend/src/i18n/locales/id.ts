@@ -7976,19 +7976,11 @@ export const id = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Memperbarui backend...",
-    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend...",
-    downloadingApp: "Mengunduh pembaruan aplikasi...",
-    installing: "Menginstal pembaruan...",
+    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend",
+    installing: "Menginstal pembaruan",
+    restartWhenDone: "Unsloth akan dimulai ulang setelah pemasangan selesai.",
     failed: "Pembaruan gagal",
-    updating: "Memperbarui...",
-    updatingBackendDetail:
-      "Proses ini dapat memakan waktu beberapa menit. Jangan tutup aplikasi.",
-    percentDownloaded: "{percent}% diunduh",
-    restartShortly: "Aplikasi akan segera dimulai ulang.",
     failedDetail: "Terjadi kesalahan selama pembaruan.",
-    downloadingFile: "Mengunduh {file}",
-    downloadingAppLabel: "Mengunduh pembaruan aplikasi",
     skipRestart: "Lewati & Mulai Ulang",
     banner: {
       dismiss: "Tutup notifikasi pembaruan aplikasi",

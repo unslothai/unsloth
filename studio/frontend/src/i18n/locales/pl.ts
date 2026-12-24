@@ -8029,19 +8029,11 @@ export const pl = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Aktualizowanie backendu...",
-    updatingUnslothAndBackend: "Aktualizowanie Unsloth i backendu...",
-    downloadingApp: "Pobieranie aktualizacji aplikacji...",
-    installing: "Instalowanie aktualizacji...",
+    updatingUnslothAndBackend: "Aktualizowanie Unsloth i backendu",
+    installing: "Instalowanie aktualizacji",
+    restartWhenDone: "Unsloth uruchomi się ponownie po zakończeniu instalacji.",
     failed: "Aktualizacja nie powiodła się",
-    updating: "Aktualizowanie...",
-    updatingBackendDetail:
-      "Może to potrwać kilka minut. Nie zamykaj aplikacji.",
-    percentDownloaded: "Pobrano {percent}%",
-    restartShortly: "Aplikacja wkrótce uruchomi się ponownie.",
     failedDetail: "Podczas aktualizacji coś poszło nie tak.",
-    downloadingFile: "Pobieranie: {file}",
-    downloadingAppLabel: "Pobieranie aktualizacji aplikacji",
     skipRestart: "Pomiń i uruchom ponownie",
     banner: {
       dismiss: "Odrzuć powiadomienie o aktualizacji aplikacji",
