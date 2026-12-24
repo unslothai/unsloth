@@ -322,6 +322,12 @@ test("asking again takes back Always allow", async () => {
   open(state, null);
   state().setPermissionMode("ask");
   assert.deepEqual(remembered(), [], "Compare has no open chat, so its panes ask again too");
+
+  allow();
+  state().setActiveThreadId("draft");
+  state().applyThreadScopedSettings(null, null);
+  state().setPermissionMode("ask");
+  assert.deepEqual(remembered(), [], "an unsent chat's level is the default");
 });
 
 test("Always allow holds when pressed while asking, and through every looser level", async () => {
@@ -357,4 +363,48 @@ test("Ask takes back Always allow in the open chat and its side chats together, 
   state().setPermissionMode("auto");
   state().setPermissionMode("ask");
   assert.deepEqual(remembered(), ["other", "side-1", "side-of-other"], "a closed side chat is no longer asked for");
+});
+
+test("a level picked for the open chat ends its side chat's own Full access, and no other chat's", async () => {
+  const state = await load("side-chat-full-access");
+  open(state, "main");
+  const close = state.module.shareLevelWithSideChat(() => "side");
+  const grant = () => {
+    for (const threadId of ["side", "other"]) {
+      state().grantChatFullAccess({ runId: `run-${threadId}`, threadId, sessionId: "s" });
+    }
+  };
+  const granted = () => Object.keys(state().chatFullAccessGrants).sort();
+  for (const pick of [() => state().setPermissionMode("ask"), () => state().setPermissionMode("auto"), () => state().setConfirmToolCalls(true)]) {
+    grant();
+    pick();
+    assert.deepEqual(granted(), ["run-other"]);
+  }
+  grant();
+  state().setDeepResearchEnabled(true);
+  assert.deepEqual(granted(), ["run-other", "run-side"], "Deep research is no level");
+  close();
+});
+
+test("a side chat started in a used tab is allowed nothing the last one was", async () => {
+  const state = await load("side-chat-reused-tab");
+  open(state, "main");
+  for (const threadId of ["side", "main"]) {
+    state().allowToolAlways(`_default:${threadId}`, "terminal");
+    state().grantChatFullAccess({ runId: `run-${threadId}`, threadId, sessionId: "s" });
+  }
+  const version = state().chatPermissionChoiceVersion;
+  state.module.forgetChatPermissions("side");
+  assert.equal(state().chatPermissionChoiceVersion, version + 1, "a late answer grants nothing");
+  assert.deepEqual([...state().alwaysAllowToolsBySession.keys()], ["_default:main"]);
+  assert.deepEqual(Object.keys(state().chatFullAccessGrants), ["run-main"]);
+  assert.equal(state().permissionMode, "full");
+});
+
+test("picking Ask while already on Ask reaches the store", async () => {
+  const { readSrcAsync } = await import("./helpers/kit.ts");
+  assert.match(
+    await readSrcAsync("features/chat/permission-mode-select.tsx"),
+    /if \(option\.value === permissionMode && option\.value !== "ask"\) return;/,
+  );
 });

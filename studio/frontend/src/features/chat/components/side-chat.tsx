@@ -37,7 +37,7 @@ import {
   takeSideChatQuotes,
   useSideChatInbox,
 } from "../side-chat-return";
-import { shareLevelWithSideChat, useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { forgetChatPermissions, shareLevelWithSideChat, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { trackThreadScroll } from "../thread-scroll-flag";
 import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
@@ -136,7 +136,14 @@ const MAX_RESTORES = 5;
 // A save mid-switch would file one side chat as another.
 const switchingTabs = new Set<string>();
 
-function switchSideChat(tabId: string, session: SideChatSession | null, show: () => void): void {
+function switchSideChat(
+  tabId: string,
+  threadId: string | undefined,
+  session: SideChatSession | null,
+  show: () => void,
+): void {
+  // The tab keeps its thread id, so the last side chat's grants would carry over.
+  if (threadId) forgetChatPermissions(threadId);
   switchingTabs.add(tabId);
   try {
     bindSideChatTab(tabId, session?.id ?? null);
@@ -258,7 +265,7 @@ function threadTitle(messages: readonly unknown[]): string {
 function useReopen(tabId: string): (session: SideChatSession) => void {
   const aui = useAui();
   return (session) => {
-    switchSideChat(tabId, session, () =>
+    switchSideChat(tabId, aui.threadListItem().getState().remoteId, session, () =>
       aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]),
     );
   };
@@ -330,7 +337,7 @@ function SideChatBar({ tabId, chat }: { tabId: string; chat: string }) {
   const reopen = useReopen(tabId);
   if (empty) return null;
   const startNew = () => {
-    switchSideChat(tabId, null, () => aui.thread().reset());
+    switchSideChat(tabId, aui.threadListItem().getState().remoteId, null, () => aui.thread().reset());
   };
   const newLabel = t("browser.surfaces.sideNew");
   const earlierLabel = t("browser.surfaces.sideEarlier");
