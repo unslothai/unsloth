@@ -8734,7 +8734,13 @@ def _reasoning_prefix_groups(template: str, style: str, levels: tuple) -> Option
         name: ids.setdefault(tuple(column[name] for column in columns), len(ids))
         for name in options
     }
-    return groups if len(ids) > 1 else None
+    # Preserve thinking rewrites every past turn that has a thought, not the opening.
+    preserve_rewrites = _template_replays_past_thought(
+        template, True
+    ) and not _template_replays_past_thought(template, False)
+    if preserve_rewrites:
+        groups.update(preserve_off = 0, preserve_on = 1)
+    return groups if len(ids) > 1 or preserve_rewrites else None
 
 
 def _reasoning_effort_from_env(env: Mapping[str, str]) -> Optional[str]:

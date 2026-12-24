@@ -10,6 +10,7 @@ import {
   reasoningChangeRewritesPrefix,
   reasoningOptionKey,
   reasoningPrefixNotice,
+  replayedThoughtTokens,
   shouldWarnReasoningChange,
 } from "../src/features/chat/lib/reasoning-prefix.ts";
 
@@ -114,6 +115,8 @@ test("High then Low still restores the setting actually sent, and undo clears th
       {
         from: "medium",
         to: effort,
+        preserve: null,
+        whole: true,
         tokens: 35612,
         reference: lastReply.reasoningCacheRef,
       },
@@ -212,4 +215,91 @@ test("toggle and effort-only templates restore the actual previous mode", () => 
     "medium",
   );
   assert.equal(reasoningPrefixNotice(QWEN38, implicit, high, null), null);
+});
+
+// Qwen3.8 drops past thoughts from the prompt once Preserve thinking is off.
+const QWEN38_PRESERVE = { ...QWEN38, preserve_off: 0, preserve_on: 1 };
+const question = { role: "user", content: [{ type: "text", text: "q" }] };
+const reply = (promptTokens: number, thought = "t") => ({
+  role: "assistant",
+  content: [
+    { type: "reasoning", text: thought },
+    { type: "text", text: "a" },
+  ],
+  metadata: { custom: { contextUsage: { promptTokens } } },
+});
+const preserved = (reasoning_effort: string) => ({
+  totalTokens: 13140,
+  reasoningKey: contextUsageReasoningKey({
+    enable_thinking: true,
+    reasoning_effort,
+    preserve_thinking: true,
+  }),
+});
+const chat = [question, reply(2583), question, reply(9000)];
+
+test("turning Thinking off with Preserve thinking warns within one prefix group", () => {
+  assert.deepEqual(
+    reasoningPrefixNotice(
+      QWEN38_PRESERVE,
+      preserved("medium"),
+      { enabled: false, effort: "medium", preserve: false },
+      null,
+      chat,
+    ),
+    {
+      from: "medium",
+      to: "off",
+      preserve: true,
+      whole: false,
+      tokens: 10557,
+      reference: null,
+    },
+  );
+});
+
+test("going back to the level alone keeps the notice until Preserve thinking is back", () => {
+  const back = (preserve: boolean) =>
+    reasoningPrefixNotice(
+      QWEN38_PRESERVE,
+      preserved("high"),
+      { enabled: true, effort: "high", preserve },
+      null,
+      chat,
+    );
+  const notice = back(false);
+  assert.equal(notice?.from, "high");
+  assert.equal(notice?.to, "high");
+  assert.equal(notice?.preserve, true);
+  assert.equal(notice?.whole, false);
+  assert.equal(back(true), null);
+});
+
+test("Preserve thinking is silent where it rewrites little or nothing", () => {
+  const off = { enabled: false, effort: "medium", preserve: false };
+  const notice = (groups: Record<string, number>, messages: typeof chat) =>
+    reasoningPrefixNotice(groups, preserved("medium"), off, null, messages);
+  // The template replays the same text either way.
+  assert.equal(notice(QWEN38, chat), null);
+  // A long opening document stays cached.
+  assert.equal(
+    notice(QWEN38_PRESERVE, [question, reply(9000), question, reply(12000)]),
+    null,
+  );
+  // No thought has been replayed yet.
+  assert.equal(notice(QWEN38_PRESERVE, [question, reply(100)]), null);
+  assert.equal(
+    notice(QWEN38_PRESERVE, [question, reply(100, ""), question, reply(200)]),
+    null,
+  );
+});
+
+test("replayed thoughts count from the first reply that has one", () => {
+  assert.equal(replayedThoughtTokens(chat, 13140), 13140 - 2583);
+  assert.equal(
+    replayedThoughtTokens([question, reply(100, ""), ...chat], 13140),
+    13140 - 2583,
+  );
+  // Compaction can leave the chat shorter than an early prompt.
+  assert.equal(replayedThoughtTokens(chat, 2000), 0);
 });

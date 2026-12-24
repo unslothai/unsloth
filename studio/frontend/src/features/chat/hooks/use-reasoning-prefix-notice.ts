@@ -16,7 +16,8 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { modelReadsSamplingSeed } from "../types/runtime";
 
 export function useReasoningPrefixNotice() {
-  const last = useAuiState(({ thread }) => thread.messages.at(-1));
+  const messages = useAuiState(({ thread }) => thread.messages);
+  const last = messages.at(-1);
   const picker = useComposerReasoning();
   const { model, variant, groups, defaultEffort, useDefault, eligible } =
     useChatRuntimeStore(
@@ -57,8 +58,13 @@ export function useReasoningPrefixNotice() {
       ? reasoningPrefixNotice(
           groups,
           usage,
-          { enabled: picker.enabled, effort: nextEffort },
+          {
+            enabled: picker.enabled,
+            effort: nextEffort,
+            preserve: picker.preserve,
+          },
           defaultEffort,
+          messages,
         )
       : null;
 
@@ -102,13 +108,10 @@ export function useReasoningPrefixNotice() {
   return {
     from: change.from,
     to: change.to,
-    // The number in the copy describes chat size. A slot length alone cannot
-    // forecast how many tokens the scheduler will reuse for the new prompt.
+    whole: change.whole,
+    // Counted from the chat. A slot length alone cannot forecast how many
+    // tokens the scheduler will reuse for the new prompt.
     tokens: change.tokens,
-    restore: () => {
-      if (change.from === "on" || change.from === "off")
-        picker.setEnabled(change.from === "on");
-      else picker.setValue(change.from);
-    },
+    restore: () => picker.restore(change.from, change.preserve),
   };
 }

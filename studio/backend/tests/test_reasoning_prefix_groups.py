@@ -115,3 +115,27 @@ def test_runtime_tojson_arguments_and_special_tokens_render():
     flags = detect_reasoning_flags(template, "unsloth/gemma-4-E2B-it-GGUF", log_level = "debug")
     groups = flags["reasoning_prefix_groups"]
     assert groups is not None and groups["on"] != groups["off"]
+
+
+# Qwen3.6 / Qwen3.8 style: past thoughts are replayed only with Preserve thinking.
+_PRESERVE_GATE = (
+    "{%- if m.role == 'assistant' and m.reasoning_content and preserve_thinking %}"
+    "<think>{{ m.reasoning_content }}</think>{%- endif %}"
+)
+
+
+def test_preserve_thinking_that_rewrites_past_turns_splits_its_own_groups():
+    at_end = _EFFORT_AT_END.replace("\n{{ m.content }}", "\n" + _PRESERVE_GATE + "{{ m.content }}")
+    flags = detect_reasoning_flags(at_end, "unsloth/Qwen3.6-27B-GGUF", log_level = "debug")
+    groups = flags["reasoning_prefix_groups"]
+    assert groups["off"] == groups["on"]
+    assert groups["preserve_off"] != groups["preserve_on"]
+
+
+def test_preserve_thinking_that_changes_nothing_adds_no_groups():
+    unused = "{%- set keep = preserve_thinking | default(false) %}"
+    flags = detect_reasoning_flags(
+        unused + _TOGGLE_AT_START, "unsloth/gemma-4-E2B-it-GGUF", log_level = "debug"
+    )
+    assert flags["supports_preserve_thinking"]
+    assert flags["reasoning_prefix_groups"] == {"off": 0, "on": 1}

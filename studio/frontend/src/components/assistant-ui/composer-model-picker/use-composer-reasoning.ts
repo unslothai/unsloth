@@ -43,6 +43,8 @@ export interface ComposerReasoning {
   setValue: (value: string) => void;
   enabled: boolean;
   setEnabled: (next: boolean) => void;
+  /** Back to an earlier level, "on" or "off", with Preserve thinking as it was. */
+  restore: (option: string, preserve: boolean | null) => void;
   supportsPreserve: boolean;
   supportsFast: boolean;
   codexFast: boolean;
@@ -195,7 +197,7 @@ export function useComposerReasoning(
     : [];
   const value = sliderValue(enabled, effort, offStop);
 
-  const turnOn = (nextEffort?: ReasoningEffort) => {
+  const turnOn = (nextEffort?: ReasoningEffort, nextPreserve?: boolean | null) => {
     if (pane) {
       setPaneChoice(pane.key, {
         enabled: true,
@@ -207,17 +209,18 @@ export function useComposerReasoning(
     applyQwenThinkingParams(true, () => {
       if (nextEffort !== undefined) setReasoningEffort(nextEffort);
       setReasoningEnabled(true);
+      if (nextPreserve != null) setPreserveThinking(nextPreserve);
       if (isKimiExternal && toolsEnabled) setToolsEnabled(false, { persist: false });
     });
   };
-  const turnOff = () => {
+  const turnOff = (nextPreserve = false) => {
     if (pane) {
       setPaneChoice(pane.key, { enabled: false });
       return;
     }
     applyQwenThinkingParams(false, () => {
       setReasoningEnabled(false);
-      setPreserveThinking(false);
+      setPreserveThinking(nextPreserve);
     });
   };
 
@@ -232,6 +235,13 @@ export function useComposerReasoning(
     if (lockedOn) return;
     if (next) turnOn();
     else turnOff();
+  };
+  const restore = (option: string, nextPreserve: boolean | null) => {
+    if (option === "off") {
+      if (!lockedOn) turnOff(nextPreserve ?? false);
+    } else {
+      turnOn(option === "on" ? undefined : (option as ReasoningEffort), nextPreserve);
+    }
   };
   const codexFast = provider?.providerType === "openai_codex";
   const fast = useChatRuntimeStore((s) =>
@@ -286,6 +296,7 @@ export function useComposerReasoning(
     setValue,
     enabled,
     setEnabled,
+    restore,
     supportsPreserve: !pane && supportsPreserve,
     codexFast,
     supportsFast,

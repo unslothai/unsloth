@@ -31,18 +31,23 @@ export function ReasoningPrefixNotice({
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-2">
             <div className="min-w-0 flex-[1_1_23rem] break-words">
               <p className="text-ui-15 leading-5 font-semibold">
-                {notice.to === "off"
-                  ? t("chatPage.reasoningPrefix.thinkingOff")
-                  : notice.to === "on"
-                    ? t("chatPage.reasoningPrefix.thinkingOn")
-                    : t("chatPage.reasoningPrefix.effort", {
-                        effort: localizedEffortLabel(t, notice.to),
-                      })}
+                {notice.to === notice.from
+                  ? t("chatPage.reasoningPrefix.preserve")
+                  : notice.to === "off"
+                    ? t("chatPage.reasoningPrefix.thinkingOff")
+                    : notice.to === "on"
+                      ? t("chatPage.reasoningPrefix.thinkingOn")
+                      : t("chatPage.reasoningPrefix.effort", {
+                          effort: localizedEffortLabel(t, notice.to),
+                        })}
               </p>
               <p className="mt-0.5 text-ui-14 leading-[1.4] text-[#79582e] dark:text-amber-100/80">
-                {t("chatPage.reasoningPrefix.body", {
-                  tokens: formatTokenCount(notice.tokens),
-                })}
+                {t(
+                  notice.whole
+                    ? "chatPage.reasoningPrefix.body"
+                    : "chatPage.reasoningPrefix.bodyPartial",
+                  { tokens: formatTokenCount(notice.tokens) },
+                )}
               </p>
             </div>
             <Button
@@ -61,13 +66,15 @@ export function ReasoningPrefixNotice({
                 strokeWidth={2}
                 className="size-3.5 rtl:scale-x-[-1]"
               />
-              {notice.from === "off"
-                ? t("chatPage.reasoningPrefix.restoreOff")
-                : notice.from === "on"
-                  ? t("chatPage.reasoningPrefix.restoreOn")
-                  : t("chatPage.reasoningPrefix.restore", {
-                      effort: localizedEffortLabel(t, notice.from),
-                    })}
+              {notice.to === notice.from
+                ? t("chatPage.reasoningPrefix.restorePreserve")
+                : notice.from === "off"
+                  ? t("chatPage.reasoningPrefix.restoreOff")
+                  : notice.from === "on"
+                    ? t("chatPage.reasoningPrefix.restoreOn")
+                    : t("chatPage.reasoningPrefix.restore", {
+                        effort: localizedEffortLabel(t, notice.from),
+                      })}
             </Button>
           </div>
         </div>
