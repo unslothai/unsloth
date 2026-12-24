@@ -2093,6 +2093,13 @@ def _multidevice_reason(model, devices):
 def _fingerprint(model, state = None):
     """Keys graphs by parameter address, dtype, shape, quant state and adapter state; None for
     non-CUDA, offload or other hooks; state gets the other cards and refusal"""
+    from ._decode_promote import caches_experts
+
+    if caches_experts(model):
+        # Each step copies the experts it is routed to: host work a replay would skip.
+        if state is not None:
+            state.fp_reason = "offload_layers reads routed experts per step"
+        return None
     items = []
     host = _offloaded_input_embedding(model)
     # Its weights stay fingerprinted, by identity too (a swapped table re-captures); only their device is exempt.

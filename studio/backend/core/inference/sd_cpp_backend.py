@@ -138,7 +138,8 @@ logger = get_logger(__name__)
 _STEP_RE = re.compile(r"(\d+)\s*/\s*(\d+)")
 
 # Serialises the one-time binary install so concurrent first-loads don't race.
-_install_lock = threading.Lock()
+# Reentrant: _usable_or_discard_managed also runs inside an install.
+_install_lock = threading.RLock()
 
 # Installs are writers, one-shot sd-cli runs readers: admission must be one decision.
 # Held only across the state change; readers never take _install_lock, so no lock cycle.
@@ -602,6 +603,7 @@ def _probe_server_binary_runnable(binary: str) -> tuple[bool, bool]:
 def _usable_or_discard_managed(binary: str) -> bool:
     """Removes an unrunnable binary only if the installer owns it; a user's own build is reported as-is."""
     if _server_binary_runnable(binary):
+        _forget_refused_build(binary)
         return True
     if not is_managed_binary(binary):
         logger.warning(
@@ -610,12 +612,26 @@ def _usable_or_discard_managed(binary: str) -> bool:
             binary,
         )
         return True  # not ours to replace; the router's own probe still refuses it
-    logger.warning("managed sd.cpp binary %s is not runnable; removing it so it reinstalls", binary)
+    if not _install_lock.acquire(blocking = False):
+        return False  # another load is installing: it may just have written this file and not recorded it yet
     try:
+        if refused_build_reason(_installed_accelerator_of(binary)):
+            # The same build again would not start either. Kept on disk, so a repaired PC runs it without a download.
+            logger.warning(
+                "sd.cpp binary %s still cannot start on this PC; not downloading it again", binary
+            )
+            return True
+        if _server_binary_runnable(binary):
+            return True  # an install replaced it since the check above
+        logger.warning(
+            "managed sd.cpp binary %s is not runnable; removing it so it reinstalls", binary
+        )
         Path(binary).unlink()
     except OSError as exc:
         logger.warning("could not remove the unusable managed binary %s: %s", binary, exc)
         return True  # cannot repair it; don't spin on a reinstall that will find it again
+    finally:
+        _install_lock.release()
     return False
 
 
@@ -1422,7 +1438,7 @@ def _pin_moved(binary: str, accelerator: str) -> bool:
         want = mod._pinned_tag()
         if not want or (want, mod.accelerator_class(accelerator)) in _failed_pin_upgrades:
             return False
-        return bool(mod.install_is_stale(root))
+        return bool(mod.install_is_stale(root)) and not refused_build_reason(accelerator)
     except Exception:  # noqa: BLE001 -- cannot tell -> keep the existing binary
         return False
 
@@ -1435,6 +1451,169 @@ def _note_failed_pin_upgrade(accelerator: str) -> None:
             _failed_pin_upgrades.add((want, mod.accelerator_class(accelerator)))
     except Exception:  # noqa: BLE001
         pass
+
+
+# Builds that did not start here, per accelerator class, so no request downloads one again. Stored beside the
+# accelerator failures and cleared with them; those pick the next build, these also cover a class that has none.
+_REFUSED_BUILDS_KEY = "sd_cpp_refused_builds"
+# For a repair the fingerprint cannot see (an antivirus exclusion, a file replaced in place).
+_REFUSED_BUILD_RETRY_S = 7 * 24 * 3600.0
+_LIBRARY_FINGERPRINT_TTL_S = 5.0
+_library_fingerprint_memo: Optional[tuple[float, str]] = None
+
+
+def _library_fingerprint() -> str:
+    """The shared libraries an sd.cpp build can load on this PC: a new driver, PyTorch, CUDA / ROCm runtime or VC++
+    runtime changes it."""
+    global _library_fingerprint_memo
+    memo, now = _library_fingerprint_memo, time.monotonic()
+    if memo is None or now - memo[0] > _LIBRARY_FINGERPRINT_TTL_S:
+        memo = _library_fingerprint_memo = (now, _read_library_fingerprint())
+    return memo[1]
+
+
+def _read_library_fingerprint() -> str:
+    import hashlib
+    import platform
+
+    from core.inference import sd_cpp_engine
+
+    managed = managed_install_root()
+    dirs = list(_windows_dll_search_dirs()) if _on_windows() else []
+    if not dirs:
+        dirs = os.environ.get(sd_cpp_engine._lib_path_var(), "").split(os.pathsep)
+    dirs += sd_cpp_engine.host_cuda_runtime_dirs(
+        sd_cpp_engine._llama_server_binary() or str(managed / "sd-cli")
+    )
+    seen: set[tuple] = {("macos", platform.mac_ver()[0])}
+    for folder in {os.path.realpath(d) for d in dirs if d}:
+        # Never the engine's own folder: installing another build there is no repair of this one.
+        if Path(folder).is_relative_to(managed.resolve()):
+            continue
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    name = entry.name.lower()
+                    if name.endswith((".dll", ".dylib", ".so")) or ".so." in name:
+                        stat = entry.stat(
+                            follow_symlinks = False
+                        )  # a dangling link must not end the scan
+                        seen.add((name, stat.st_size, stat.st_mtime_ns))
+        except OSError:
+            continue
+    try:
+        # Linux: rewritten by ldconfig whenever a package or a driver installer adds or updates a library.
+        seen.add(("ld.so.cache", os.stat("/etc/ld.so.cache").st_mtime_ns))
+    except OSError:
+        pass
+    return hashlib.sha256(repr(sorted(seen, key = repr)).encode()).hexdigest()[:16]
+
+
+def _requested_build_fingerprint(accelerator: str) -> dict:
+    """The build an install of ``accelerator`` would fetch now, and the PC it would have to start on."""
+    mod = _installer_module()
+    return {
+        "bundle": f"{mod._repo()}@{mod._pinned_tag() or 'latest'}",
+        "cuda_major": _install_kwargs(accelerator).get("cuda_major"),
+        "libraries": _library_fingerprint(),
+        **_host_fingerprint(),
+    }
+
+
+def _stored_refused_builds() -> dict[str, dict]:
+    try:
+        from storage.studio_db import get_app_setting
+        from utils.account_context import OWNER, run_as
+        stored = run_as(OWNER, get_app_setting, _REFUSED_BUILDS_KEY, None)
+    except Exception:  # noqa: BLE001 -- unreadable: install as if nothing was recorded
+        return {}
+    if not isinstance(stored, dict):
+        return {}
+    return {k: v for k, v in stored.items() if isinstance(v, dict)}
+
+
+def _persist_refused_builds(records: dict[str, dict]) -> None:
+    try:
+        from storage.studio_db import upsert_app_settings
+        from utils.account_context import OWNER, run_as
+        run_as(OWNER, upsert_app_settings, {_REFUSED_BUILDS_KEY: records})
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not persist the refused sd.cpp builds: %s", exc)
+
+
+def _note_refused_build(
+    accelerator: str,
+    why: str,
+    binary: Optional[str] = None,
+) -> None:
+    """``binary``: the executable that did not start, None when the bundle was refused before it was installed."""
+    try:
+        records = _stored_refused_builds()
+        records[_accelerator_class_of(accelerator)] = {
+            "why": str(why)[:400],
+            "binary": os.path.basename(binary) if binary else None,
+            "at": time.time(),
+            "fingerprint": _requested_build_fingerprint(accelerator),
+        }
+        _persist_refused_builds(records)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("could not record the refused sd.cpp build: %s", exc)
+
+
+def _note_if_installed_build_is_dead(binary: Optional[str], accelerator: str) -> None:
+    """Right after an install: CUDA bundles are not started before it, and a crash without a loader message passes."""
+    if not binary or not is_managed_binary(binary) or _server_binary_runnable(binary):
+        return
+    failure = last_native_start_failure()
+    why = failure[1] if failure else f"{os.path.basename(binary)} did not start"
+    logger.warning("sd_cpp.installed_build_cannot_start: %s build: %s", accelerator, why)
+    _note_refused_build(accelerator, why, binary)
+
+
+def refused_build_reason(accelerator: Optional[str]) -> Optional[str]:
+    """Why an install of ``accelerator`` would only download a build that already did not start here, else None.
+    None again after an engine, driver, PyTorch or library change, or once the engine's folder is deleted."""
+    if not accelerator:
+        return None
+    try:
+        klass = _accelerator_class_of(accelerator)
+        record = _stored_refused_builds().get(klass)
+        if record is None:
+            return None
+        if not 0 <= time.time() - float(record.get("at") or 0) < _REFUSED_BUILD_RETRY_S:
+            return None
+        if not (managed_install_root() / _installer_module().OWNERSHIP_MARKER).is_file():
+            return None
+        if not _fingerprint_still_applies(
+            record.get("fingerprint"), _requested_build_fingerprint(klass)
+        ):
+            return None
+    except Exception as exc:  # noqa: BLE001 -- cannot tell: install, as before
+        logger.debug("could not check the refused sd.cpp builds: %s", exc)
+        return None
+    return (
+        f"the {klass} stable-diffusion.cpp build cannot start on this PC ({record.get('why')}); it is downloaded "
+        "again after an engine, driver, PyTorch or library update"
+    )
+
+
+def _forget_refused_build(binary: str) -> None:
+    """``binary`` starts: drop its record, unless that is about a newer build this one was kept over."""
+    if not _install_lock.acquire(blocking = False):
+        return  # an install may be writing a record; the next load drops this one
+    try:
+        records = _stored_refused_builds()
+        root = owning_managed_root(binary) if records else None
+        record = records.get(_installed_accelerator_of(binary) or "") if root else None
+        if record is None or record.get("binary") not in (None, os.path.basename(binary)):
+            return
+        if not _installer_module().install_is_stale(root):
+            del records[_installed_accelerator_of(binary)]
+            _persist_refused_builds(records)
+    except Exception as exc:  # noqa: BLE001 -- cannot tell: keep the record
+        logger.debug("could not check the refused sd.cpp builds: %s", exc)
+    finally:
+        _install_lock.release()
 
 
 def _needs_reinstall(binary: str, accelerator: str) -> bool:
@@ -1841,8 +2020,10 @@ def _fingerprint_still_applies(stored: Optional[dict], current: Optional[dict]) 
     """Whether a record written under ``stored`` still speaks for a host fingerprinted ``current``. Both sides must be known and DIFFER, else a flaky probe flips the host."""
     if not isinstance(stored, dict) or not isinstance(current, dict):
         return True
-    for key in ("bundle", "runtime", "gpus"):
+    for key in ("bundle", "runtime", "gpus", "cuda_major", "libraries"):
         was, now = stored.get(key), current.get(key)
+        if key == "libraries" and was and now is None:
+            now = _library_fingerprint()
         if was in (None, "", []) or now in (None, "", []):
             continue
         if was != now:
@@ -2186,6 +2367,7 @@ def clear_accelerator_runtime_failures() -> None:
     _rocm_missing_memo = None
     _accelerator_runtime_failures.clear()
     _persist_accelerator_runtime_failures({})
+    _persist_refused_builds({})
 
 
 # DECISIVE: the build has no code for this card. First two are #9278 verbatim.
@@ -2593,7 +2775,7 @@ def _accelerator_changed(binary: str, accelerator: str) -> bool:
         want = mod.accelerator_class(accelerator)
         if want in _failed_accelerator_upgrades:
             return False
-        return _record_mismatch(mod, root, want)
+        return _record_mismatch(mod, root, want) and not refused_build_reason(want)
     except Exception:  # noqa: BLE001 -- cannot tell -> keep the existing binary
         return False
 
@@ -2939,11 +3121,18 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
     refused: list[str] = []
 
     def _note_refused(fingerprint: dict) -> None:
+        # A loader refusal: a library or driver update is the repair, so it lifts this record too.
+        fingerprint = {**fingerprint, "libraries": _library_fingerprint()}
         for klass in refused:
             note_accelerator_runtime_failure(klass, proven = True, fingerprint = fingerprint)
 
     while True:
+        known = refused_build_reason(current)
         try:
+            if known:
+                raise _installer_module().UnrunnableBuildError(
+                    known, accelerator = current, asset = "", tag = None
+                )
             path = _install(**_install_kwargs(current))
         except Exception as exc:  # noqa: BLE001
             if not _unrunnable_build(exc):
@@ -2953,6 +3142,8 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
             klass = _accelerator_class_of(current)
             tried.add(klass)
             refused.append(klass)
+            if not known:
+                _note_refused_build(klass, str(exc))
             nxt = fallback_accelerator_for(klass)
             logger.warning(
                 "sd_cpp.unrunnable_build: %s; %s",
@@ -2963,11 +3154,28 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
                 _note_refused(_pin_fingerprint())
                 raise
             current = nxt
-            continue
+            path = find_sd_cpp_binary()
+            if (
+                _installed_accelerator_of(path) != _accelerator_class_of(nxt)
+                or _pin_moved(path, nxt)
+                or not _server_binary_runnable(path)
+            ):
+                continue
+            # The retried build was refused again and the step below it is still installed: nothing to fetch.
         # Keyed on the installed build: a fallback may carry a tag other than the pin.
         if refused:
             _note_refused(_accelerator_fingerprint(path) if path else _pin_fingerprint())
         return path, current
+
+
+def _note_install_failure(exc: BaseException) -> None:
+    text = str(exc)
+    if not _unrunnable_build(exc):
+        note_native_start_failure(NATIVE_FAILURE_INSTALL, text)
+    elif any(f"0x{code:08X}" in text for code in _WINDOWS_IMAGE_LOAD_FAILURE_STATUSES):
+        note_native_start_failure(NATIVE_FAILURE_DLL, text)
+    else:
+        note_native_start_failure(NATIVE_FAILURE_EXEC, text)
 
 
 def _pin_fingerprint() -> dict:
@@ -3038,17 +3246,18 @@ def ensure_sd_cpp_binary(*, allow_install: bool = True, accelerator: str = "cpu"
                 )
                 return fallback  # something is running in there; retry on a later load
             try:
-                path, _used = _install_down_the_ladder(_install, accelerator)
+                path, used = _install_down_the_ladder(_install, accelerator)
                 logger.info("sd-cli installed at %s", path)
+                _note_if_installed_build_is_dead(str(path), used)
                 return str(path)
             except Exception as exc:  # noqa: BLE001 -- download/extract failure -> fall back
                 logger.warning("sd-cli auto-install failed: %s", exc)
-                note_native_start_failure(NATIVE_FAILURE_INSTALL, str(exc))
+                _note_install_failure(exc)
                 if _incomplete_tree_replacement(exc):
                     # Partial sweep may have removed the fallback; re-find via the usability gate, since a fresh POSIX copy lacks its exec bit until _make_executable runs.
                     refound = find_sd_cpp_binary()
                     return refound if refound and _usable_or_discard_managed(refound) else None
-                if fallback is not None:
+                if fallback is not None and not refused_build_reason(accelerator):
                     _note_failed_upgrade(accelerator)
                     _note_failed_pin_upgrade(accelerator)
                 return fallback
@@ -3096,17 +3305,20 @@ def ensure_sd_server_binary(
                 _path, accelerator = _install_down_the_ladder(_install, accelerator)
             except Exception as exc:  # noqa: BLE001 -- download/extract failure -> fall back
                 logger.warning("sd-server auto-install failed: %s", exc)
-                note_native_start_failure(NATIVE_FAILURE_INSTALL, str(exc))
+                _note_install_failure(exc)
                 # Also when only the CLI survives: the following ensure_sd_cpp_binary probe would re-download.
                 if _incomplete_tree_replacement(exc):
                     # The fallback may name a copy the partial sweep removed; a fresh extract skipped _make_executable.
                     refound = find_sd_server_binary()
                     return refound if refound and _usable_or_discard_managed(refound) else None
-                if fallback is not None or find_sd_cpp_binary() is not None:
+                if (
+                    fallback is not None or find_sd_cpp_binary() is not None
+                ) and not refused_build_reason(accelerator):
                     _note_failed_upgrade(accelerator)
                     _note_failed_pin_upgrade(accelerator)
                 return fallback
         installed = find_sd_server_binary()
+        _note_if_installed_build_is_dead(installed, accelerator)
         # Finder may return a legacy server for another accelerator; return None, not the fallback, so the freshly installed sd-cli runs.
         if installed and _needs_reinstall(installed, accelerator):
             return None
