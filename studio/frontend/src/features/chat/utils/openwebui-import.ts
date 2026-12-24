@@ -90,7 +90,7 @@ export function isOpenWebUIRecord(value: unknown): boolean {
 
 // Unclosed fences are anchored to line start; unanchored, a stray ``` swallowed the message.
 const FENCED_CODE =
-  /```[\s\S]*?```|~~~[\s\S]*?~~~|(?:^|\n)[ \t]{0,3}(?:```|~~~)[\s\S]*$/g;
+  /```[\s\S]*?```|~~~[\s\S]*?~~~|(?:^|\n)[ \t]{0,3}(?:```(?![\s\S]*?```)|~~~(?![\s\S]*?~~~))[\s\S]*$/g;
 const DETAILS_BLOCK = /<details\b([^>]*)>([\s\S]*?)<\/details>/gi;
 const ATTRIBUTE = /([\w-]+)="([^"]*)"/g;
 

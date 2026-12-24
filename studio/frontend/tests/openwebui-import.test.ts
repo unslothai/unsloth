@@ -1232,6 +1232,20 @@ test("source numbers inside formulas and link addresses are left alone", () => {
   ]);
 });
 
+test("a closed code block after some words does not hide what follows it", () => {
+  const sources = [webSource("https://a.example/1")];
+  const code = "Run this:\n```py\nrow[1]\n```\n";
+  assert.deepEqual(answerWith({ content: `${code}It works [1].\n\n~~~\nrow[1]`, sources }), [
+    { type: "text", text: `${code}It works [[1]](<https://a.example/1>).\n\n~~~\nrow[1]` },
+  ]);
+  const thought = '<details type="reasoning"><summary>Thought</summary>\n> Hm.\n</details>';
+  assert.deepEqual(answerWith({ content: `${code}${thought}\nDone.` }), [
+    { type: "text", text: code.trim() },
+    { type: "reasoning", text: "Hm." },
+    { type: "text", text: "Done." },
+  ]);
+});
+
 test("a reference link the answer defines keeps its own address", () => {
   const sources = [webSource("https://a.example/1", "https://b.example/2")];
   const content = "See [docs][1] and [2].\n\n[1]: https://own.example/";
