@@ -12,9 +12,9 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from loggers import get_logger
 
-from core.claw import carry, engine, fit, prompt, store, workspace
+from core.claw import carry, engine, fit, memory_view, prompt, store, workspace
 from core.claw.channels.base import Outgoing
-from core.claw.conversation import USAGE_PREFIX
+from core.claw.conversation import USAGE_PREFIX, add_note
 from core.claw.engine import TurnFailed, _task_cancelling, answer_parts, chat_sampling
 from core.claw.live import RunMirror
 from core.claw.models import is_connection
@@ -393,8 +393,11 @@ class ChatLane:
 
         claw = self.claw
         context.said = "\n".join(item["text"] or "" for item in queued)
+        files, note = await asyncio.to_thread(memory_view.update, thread_id, state.get("context"))
+        if note:
+            await asyncio.to_thread(add_note, thread_id, queued[-1]["id"], "memory", note)
         system = await asyncio.to_thread(
-            claw.system_prompt, "chat", context, None, state.get("context")
+            claw.system_prompt, "chat", context, None, state.get("context"), files
         )
         await self.tell_small_window(context, state.get("context"))
         history = await asyncio.to_thread(

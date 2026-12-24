@@ -217,11 +217,20 @@ def _shares(sizes: dict[str, int], budget: int) -> dict[str, int]:
     return shares
 
 
-def persona_sections(include_memory: bool, budget: Optional[int] = None) -> list[tuple[str, str]]:
+def shown_files() -> dict[str, str]:
+    return {name: _read(name) for name in (*dict(PERSONA_FILES), MEMORY_FILE)}
+
+
+def persona_sections(
+    include_memory: bool,
+    budget: Optional[int] = None,
+    files: Optional[dict[str, str]] = None,
+) -> list[tuple[str, str]]:
     from core.claw.fit import tokens
 
     names = [name for name, _ in PERSONA_FILES] + ([MEMORY_FILE] if include_memory else [])
-    raw = {name: _read(name).encode("utf-8") for name in names}
+    files = files or shown_files()
+    raw = {name: files.get(name, "").encode("utf-8") for name in names}
     shares = {name: file_cap(name) or 0 for name in names}
     sections = _sections(raw, shares, include_memory)
     room = sum(min(len(data), shares[name]) for name, data in raw.items())

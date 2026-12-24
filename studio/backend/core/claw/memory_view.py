@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The memory files as a conversation is shown them: fixed until it is compacted. What changes in the
+meantime comes with the owner's next message, because a changed system prompt makes the model read
+the whole conversation again."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from core.claw import store, workspace
+
+STATE_KEY = "memory_views"
+KEPT_CONVERSATIONS = 8
+NOTE_CHARS = 1600
+LINE_CHARS = 300
+
+
+def _compacted_at(thread_id: str) -> Optional[list]:
+    """Where the newest reply's prompt began: another place means that Studio rebuilt the prompt."""
+    from core.scheduled_tasks.scheduler import _shown_branch
+    from storage import studio_db
+
+    if not studio_db.chat_thread_has_context_truncation(thread_id):
+        return None
+    for message in reversed(_shown_branch(studio_db.list_chat_messages(thread_id))):
+        metadata = message.get("metadata") or {}
+        if message.get("role") == "assistant" and "delivery" not in (metadata.get("claw") or {}):
+            cut = metadata.get("contextTruncation")
+            if not isinstance(cut, dict):
+                return None
+            return [cut.get("boundary_messages"), cut.get("boundary_anchor")]
+    return None
+
+
+def _changes(before: dict[str, str], after: dict[str, str]) -> str:
+    def lines(text: str) -> list[str]:
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    out = []
+    for name, text in after.items():
+        old, new = lines(before.get(name, "")), lines(text)
+        gone, added = set(old) - set(new), set(new) - set(old)
+        if gone or added:
+            out.append(f"{name}:")
+            out += [f"  no longer there: {line[:LINE_CHARS]}" for line in old if line in gone]
+            out += [f"  there now: {line[:LINE_CHARS]}" for line in new if line in added]
+    return "\n".join(out)
+
+
+def held(thread_id: Optional[str]) -> Optional[dict[str, str]]:
+    view = store.get_state(STATE_KEY, {}).get(thread_id or "")
+    return view["files"] if view else None
+
+
+def update(thread_id: str, window: Optional[int]) -> tuple[dict[str, str], str]:
+    """The files to show in the system prompt, and what to tell about changes since."""
+    views = store.get_state(STATE_KEY, {})
+    view, now, note = views.pop(thread_id, None), workspace.shown_files(), ""
+    key = [window, _compacted_at(thread_id)]
+    if view is not None and view["key"] == key:
+        if view["told"] == now:
+            return view["files"], ""
+        note = _changes(view["told"], now)
+    if view is None or view["key"] != key or len(note) > NOTE_CHARS:
+        view, note = {"key": key, "files": now}, ""
+    views[thread_id] = {**view, "told": now}
+    store.set_state(STATE_KEY, dict(list(views.items())[-KEPT_CONVERSATIONS:]))
+    if note:
+        note = f"[Your memory files have changed since you were shown them:\n{note}]"
+    return view["files"], note

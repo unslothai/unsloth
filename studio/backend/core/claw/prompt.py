@@ -127,16 +127,16 @@ def system_prompt(
     missing: Sequence[str] = (),
     window: Optional[int] = None,
     tool_tokens: int = 0,
+    files: Optional[dict[str, str]] = None,
 ) -> tuple[str, str]:
     chat = SHORT_PREAMBLE if fit.short_intro(window) else PREAMBLE
     preamble = {"chat": chat, "job": JOB_PREAMBLE, "heartbeat": HEARTBEAT_PREAMBLE}[kind]
     facts = environment_facts(access, tz, workspace_dir, browser, training_alerts, studio, missing)
     intro = f"{preamble}\n\n{facts}"
     budget = fit.memory_tokens(window, tool_tokens + fit.tokens(intro)) if window else None
-    files = "\n\n".join(
-        f"# {name}\n{text}" for name, text in workspace.persona_sections(kind == "chat", budget)
-    )
-    return f"{intro}\n\n{files}" if files else intro, files
+    sections = workspace.persona_sections(kind == "chat", budget, files)
+    shown = "\n\n".join(f"# {name}\n{text}" for name, text in sections)
+    return f"{intro}\n\n{shown}" if shown else intro, shown
 
 
 def _gap(ms: int) -> str:
@@ -206,7 +206,8 @@ def user_text(message: dict) -> str:
     meta = (message.get("metadata") or {}).get("claw") or {}
     prefix = meta.get("prefix") or ""
     body = meta.get("modelText") or _text_of(message.get("content"))
-    return f"{prefix}\n{body}".strip() if prefix else body
+    body = f"{prefix}\n{body}".strip() if prefix else body
+    return "\n\n".join([*(meta.get("notes") or {}).values(), body])
 
 
 def _result_text(result: Any) -> str:

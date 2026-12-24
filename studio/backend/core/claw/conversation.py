@@ -10,7 +10,7 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, Optional
 
-from core.claw import prompt, store, workspace
+from core.claw import memory_view, prompt, store, workspace
 
 if TYPE_CHECKING:
     from core.claw.service import ClawService
@@ -49,6 +49,20 @@ def save_message(
         ],
         return_rows = False,
     )
+
+
+def add_note(thread_id: str, message_id: str, kind: str, note: str) -> None:
+    """Saved with the owner's message, so that every later prompt repeats it unchanged."""
+    from storage import studio_db
+
+    row = studio_db.get_chat_message(thread_id, message_id)
+    if row is None:
+        return
+    claw = dict((row.get("metadata") or {}).get("claw") or {})
+    notes = dict(claw.get("notes") or {})
+    notes[kind] = "\n".join(part for part in (notes.get(kind), note) if part)
+    metadata = {**(row.get("metadata") or {}), "claw": {**claw, "notes": notes}}
+    studio_db.sync_chat_messages(thread_id, [{**row, "metadata": metadata}], return_rows = False)
 
 
 class Conversation:
@@ -220,7 +234,8 @@ class Conversation:
         window = state.get("context")
         thread_id = await asyncio.to_thread(self.ensure_thread)
         context = claw.context("chat")
-        system = await asyncio.to_thread(claw.system_prompt, "chat", context, None, window)
+        files = await asyncio.to_thread(memory_view.held, thread_id)
+        system = await asyncio.to_thread(claw.system_prompt, "chat", context, None, window, files)
         history = await asyncio.to_thread(prompt.history_messages, thread_id)
         messages = [{"role": "system", "content": system}, *history]
         if len(messages) == 1:

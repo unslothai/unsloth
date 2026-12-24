@@ -690,6 +690,7 @@ class ClawService:
         context: ClawContext,
         tz: Optional[str] = None,
         window: Optional[int] = None,
+        files: Optional[dict[str, str]] = None,
     ) -> str:
         enabled = self.enabled_tools(kind, True, context)
         chosen = fit.choose(window, enabled, own_tools(context))
@@ -706,6 +707,7 @@ class ClawService:
             missing = context.missing,
             window = window,
             tool_tokens = context.tool_tokens,
+            files = files,
         )
         context.saw(text)
         return text
