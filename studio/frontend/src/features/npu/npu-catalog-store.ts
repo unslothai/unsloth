@@ -7,6 +7,7 @@ import { create } from "zustand";
 import {
   NpuDownloadCancelled,
   NpuDownloadError,
+  type NpuDownloadEvent,
   type NpuDownloadPhase,
   type NpuModel,
   cancelNpuModelDownload,
@@ -16,6 +17,11 @@ import {
   listNpuModels,
 } from "./api";
 import { npuDisplayNameOf } from "./display-name";
+import {
+  type NpuDownloadMirror,
+  type NpuDownloadOutcome,
+  mirrorNpuDownload,
+} from "./npu-download-mirror";
 
 interface NpuCatalogState {
   models: NpuModel[] | null;
@@ -74,6 +80,7 @@ function setReconnecting(id: string, reconnecting: boolean): void {
 }
 
 function setProgress(id: string, percent: number | null): void {
+  mirrors.get(id)?.progress(percent);
   useNpuCatalogStore.setState((state) =>
     state.progress[id] === percent
       ? state
@@ -94,17 +101,23 @@ function setPhase(id: string, phase: NpuDownloadPhase | undefined): void {
   });
 }
 
-export async function cancelNpuDownload(id: string): Promise<void> {
+async function requestCancel(id: string): Promise<void> {
   try {
     await cancelNpuModelDownload(id);
   } catch (error) {
     toast.error(`Could not cancel ${id}`, {
       description: error instanceof Error ? error.message : String(error),
     });
+    throw error;
   }
 }
 
+export async function cancelNpuDownload(id: string): Promise<void> {
+  await requestCancel(id).catch(() => undefined);
+}
+
 const following = new Map<string, Promise<boolean>>();
+const mirrors = new Map<string, NpuDownloadMirror>();
 // Delay = RECONNECT_DELAY_MS x (1 + consecutive stalled reconnects), capped at MAX_BACKOFF.
 const RECONNECT_DELAY_MS = 1000;
 const MAX_BACKOFF = 5;
@@ -137,7 +150,16 @@ export function followNpuDownload(
 ): Promise<boolean> {
   const current = following.get(id);
   if (current) return current;
+  const mirror = mirrorNpuDownload(
+    id,
+    useNpuCatalogStore.getState().models?.find((model) => model.id === id),
+    () => requestCancel(id),
+  );
+  mirrors.set(id, mirror);
   setProgress(id, percent);
+  // A pull that ends with no word was stopped elsewhere, as in another tab.
+  let outcome: NpuDownloadOutcome = "cancelled";
+  let failure: string | undefined;
 
   const run = async (): Promise<boolean> => {
     let joined = follow;
@@ -151,7 +173,8 @@ export function followNpuDownload(
       return true;
     };
     let streamed = false;
-    const onProgress = (event: { event: string; percent?: number }) => {
+    const onProgress = (event: NpuDownloadEvent) => {
+      mirror.sized(event);
       setReconnecting(id, false);
       // A followed stream replays in order, so the last event read names the phase.
       setPhase(
@@ -164,6 +187,8 @@ export function followNpuDownload(
       if (advance(event.percent)) streamed = true;
     };
     const fail = (description: string): false => {
+      outcome = "error";
+      failure = description;
       const name =
         npuDisplayNameOf(useNpuCatalogStore.getState().models, id) ?? id;
       toast.error(`Could not download ${name}`, { description });
@@ -215,8 +240,13 @@ export function followNpuDownload(
     }
   };
 
-  const job = run().finally(() => {
+  const job = run().then((done) => {
+    if (done) outcome = "complete";
+    return done;
+  }).finally(() => {
     following.delete(id);
+    mirrors.delete(id);
+    mirror.finish(outcome, failure);
     useNpuCatalogStore.setState((state) => {
       const progress = { ...state.progress };
       const reconnecting = { ...state.reconnecting };
@@ -229,4 +259,12 @@ export function followNpuDownload(
   });
   following.set(id, job);
   return job;
+}
+
+/** Picks up the pulls the backend still runs, as after a page reload. */
+export async function followRunningNpuDownloads(): Promise<void> {
+  const running = await listNpuDownloads().catch(() => []);
+  for (const { model, percent } of running) {
+    void followNpuDownload(model, { follow: true, percent });
+  }
 }

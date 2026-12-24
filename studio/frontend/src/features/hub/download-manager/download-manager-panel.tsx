@@ -13,7 +13,9 @@ import {
   audioCppDisplayName,
   isAudioCppFolderId,
 } from "../../audio/audio-cpp-catalog";
+import { isAccountOwner } from "@/features/auth/account-session";
 import { hasAuthToken, mustChangePassword } from "@/features/auth/session";
+import { followRunningNpuDownloads } from "@/features/npu/npu-catalog-store";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { cn } from "@/lib/utils";
@@ -313,6 +315,7 @@ export function DownloadManagerPanel({
   useEffect(() => {
     if (!enabled) return;
     hydrateDownloadManager();
+    if (isAccountOwner()) void followRunningNpuDownloads();
   }, [enabled]);
 
   const selectOrderedJobKeys = useMemo(createOrderedJobKeysSelector, []);
