@@ -8766,6 +8766,8 @@ def _ps_shows_environment(tokens: "list[str]", start: int) -> bool:
             and (value.startswith("-") or set(value) <= _PS_BSD_LETTERS - _PS_BSD_VALUE_LETTERS)
             for _, name, value in options
         )
+        # Only the BSD `O` takes a sort key: signed, or one letter that is not a column (c, f, s).
+        or any(name == "O" and re.match(r"[+-]|[^cfs]$", value) for _, name, value in options)
     )
     if not rejected:
         return False
@@ -9610,10 +9612,14 @@ def _python_is_high_risk(code: str) -> bool:
             return True
         return isinstance(value, ast.Name) and value.id in _PY_DESTRUCTIVE_FS_MODULES
 
+    called = {id(node.func) for node in _tree_nodes(tree) if isinstance(node, ast.Call)}
+
     def _reads_process_environment(node) -> bool:
-        if isinstance(node, ast.Constant):
-            return node.value == "environ"
+        if _folded_str_literal(node) in {"environ", "as_dict"}:
+            return True
         if isinstance(node, ast.Attribute):
+            if node.attr == "as_dict":  # read = process.as_dict; read()
+                return id(node) not in called
             return node.attr == "environ" and not _is_os_module_ref(node.value)
         if not isinstance(node, ast.Call):
             return False
