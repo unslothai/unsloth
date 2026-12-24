@@ -13,6 +13,7 @@ import functools
 import importlib.util
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -1023,6 +1024,78 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     assert stats["recompile_limit"] >= 1 and stats["compiled"] == 1, stats
     out = capsys.readouterr().out
     assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
+
+
+def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_graph(monkeypatch):
+    # Layers past the limit run eager, forward and recompute alike; a recompute on another graph raises CheckpointError.
+    # The backward runs in a thread of its own, as CUDA's does.
+    from torch.utils.checkpoint import checkpoint
+
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "2")
+    M = _load()
+    real_compile, graphs = torch.compile, []
+
+    def backend(gm, inputs):
+        from torch._dynamo.backends.debugging import aot_eager_decomp_partition
+        graphs.append(gm)
+        return aot_eager_decomp_partition(gm, inputs)
+
+    def compile(fn, **kwargs):
+        kept = {k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")}
+        return real_compile(fn, backend = backend, **kept)
+
+    monkeypatch.setattr(torch, "compile", compile)
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 2)
+
+    class LimitStepDecoderLayer(torch.nn.Module):
+        def __init__(self, power):
+            super().__init__()
+            self.power, self.up, self.down = power, torch.nn.Linear(8, 16), torch.nn.Linear(16, 8)
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            up = self.up(hidden_states)
+            # A string: Dynamo makes an integer that differs by layer dynamic instead of compiling again.
+            return hidden_states + self.down(torch.tanh(up) * up.sigmoid() ** int(self.power))
+
+    original = LimitStepDecoderLayer.forward
+    torch._dynamo.reset()
+    M._wrap(LimitStepDecoderLayer, {})
+    layers = [LimitStepDecoderLayer(power).train() for power in "23452345"]
+    errors = []
+
+    def backward(loss):
+        try:
+            loss.backward()
+        except Exception as e:
+            errors.append(e)
+
+    try:
+        for length in (5, 7, 9):
+            x = torch.randn(2, length, 8, requires_grad = True)
+            h = x
+            for layer in layers:
+                layer.zero_grad()
+                h = checkpoint(layer, h, use_reentrant = False)
+            thread = threading.Thread(target = backward, args = (h.square().sum(),))
+            thread.start()
+            thread.join()
+            assert not errors
+            ref = x_ref = x.detach().requires_grad_()
+            for layer in layers:
+                ref = original(layer, ref)
+            grad = torch.autograd.grad(ref.square().sum(), [x_ref, layers[3].up.weight])
+            torch.testing.assert_close(x.grad, grad[0])
+            torch.testing.assert_close(layers[3].up.weight.grad, grad[1])
+    finally:
+        torch._dynamo.reset()
+    assert M.get_block_compile_stats()["LimitStepDecoderLayer"]["recompile_limit"] >= 1
+    assert len(graphs) == 2
 
 
 def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
