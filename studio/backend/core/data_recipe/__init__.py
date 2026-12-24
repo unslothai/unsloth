@@ -4,10 +4,10 @@
 """Data Recipe core (DataDesigner wrapper + job runner)."""
 
 from .jobs import JobManager, get_job_manager
-from .jsonpath_compat import use_python_jsonpath_on_windows
+from .jsonpath_compat import load_jsonpath_on_first_use
 from .mcp_compat import install_streamablehttp_alias
 
 install_streamablehttp_alias()
-use_python_jsonpath_on_windows()
+load_jsonpath_on_first_use()
 
 __all__ = ["JobManager", "get_job_manager"]
