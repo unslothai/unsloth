@@ -83,6 +83,7 @@ import { buildVideoTourSteps } from "./tour";
 import {
   type ConnectedVideoSettings,
   connectedPhaseLabel,
+  connectedVideoForRestore,
   connectedVideoId,
   connectedVideoRequest,
   findConnectedVideo,
@@ -2954,9 +2955,7 @@ function VideoGenerator({
       setNegativePrompt(restoredNegative);
       if (restoredNegative) setNegativeOpen(true);
       if (video.seed != null) setSeed(String(video.seed));
-      const connection =
-        findConnectedVideo(connectedModels, video.generator) ??
-        (video.model_kind === "connection" ? connectedModels.find((m) => m.label === video.model) : undefined);
+      const connection = connectedVideoForRestore(connectedModels, video, generator);
       if (video.generator || video.connection_options) {
         if (connection) setGenerator(connectedVideoId(connection));
         setConnectedSettings({
@@ -3041,7 +3040,7 @@ function VideoGenerator({
         toast.info(`This clip was made with ${reloadModel}`, { description: recipeModelReloadNote(video, "clip") });
       }
     },
-    [sizeLimits, durationOptions, fps, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels],
+    [sizeLimits, durationOptions, fps, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3537,6 +3536,25 @@ function VideoGenerator({
       } catch {
         // No tab-local handle is available.
       }
+      const findMoreClips = async () => {
+        if (signal.aborted) return;
+        try {
+          const followed = queuedIdRef.current ?? genVideoId.current;
+          for (const job of await getQueue()) {
+            const waits = job.status === "queued" || job.status === "starting";
+            if (signal.aborted) return;
+            if (waits && job.source === "page" && job.video_id !== followed) {
+              addMoreClip(job.video_id, job.prompt, job.queue_position);
+            }
+          }
+          for (const clip of await getVideoCloudRunning(signal)) {
+            if (signal.aborted) return;
+            if (clip.video_id !== followed) addMoreClip(clip.video_id, clip.prompt);
+          }
+        } catch {
+          // Older backends have no queue route.
+        }
+      };
       let resumedRender = false;
       try {
         const recovery = savedJob
@@ -3556,6 +3574,7 @@ function VideoGenerator({
             if (savedJob) storeVideoJob(null, savedJob);
             if (recovery.kind === "failed") showVideoFailureToast(recovery.error);
           }
+          await findMoreClips();
           return;
         }
         const g = recovery.progress;
@@ -3598,23 +3617,7 @@ function VideoGenerator({
           // Older backends have no queue route.
         }
       }
-      if (signal.aborted) return;
-      try {
-        const followed = queuedIdRef.current ?? genVideoId.current;
-        for (const job of await getQueue()) {
-          const waits = job.status === "queued" || job.status === "starting";
-          if (signal.aborted) return;
-          if (waits && job.source === "page" && job.video_id !== followed) {
-            addMoreClip(job.video_id, job.prompt, job.queue_position);
-          }
-        }
-        for (const clip of await getVideoCloudRunning(signal)) {
-          if (signal.aborted) return;
-          if (clip.video_id !== followed) addMoreClip(clip.video_id, clip.prompt);
-        }
-      } catch {
-        // Older backends have no queue route.
-      }
+      await findMoreClips();
     })().finally(() => {
       clearTimeout(timeout);
       if (!disposed) setRecoveringVideo(false);

@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { ConnectedVideoModel } from "../src/features/video/api.ts";
 import {
+  connectedVideoForRestore,
   connectedVideoId,
   connectedVideoRequest,
   connectedVideoSettings,
@@ -32,6 +33,17 @@ const MODEL: ConnectedVideoModel = {
   has_audio: true,
 };
 const INPUTS = { prompt: "a fox", negativePrompt: "blur", firstFrame: null, lastFrame: "data:last" };
+
+test("a restored clip never moves to another account's connection", () => {
+  const second = { ...MODEL, provider_id: "p2" };
+  const clip = { generator: connectedVideoId(second), model: MODEL.label, model_kind: "connection" };
+  const fromFile = { ...clip, generator: null };
+  assert.equal(connectedVideoForRestore([MODEL, second], clip, connectedVideoId(MODEL)), second);
+  assert.equal(connectedVideoForRestore([MODEL], clip, null), null);
+  assert.equal(connectedVideoForRestore([MODEL, second], fromFile, connectedVideoId(second)), second);
+  assert.equal(connectedVideoForRestore([MODEL, second], fromFile, null), null);
+  assert.equal(connectedVideoForRestore([MODEL], fromFile, null), MODEL);
+});
 
 test("a model id with a slash survives the round trip to its provider", () => {
   assert.equal(findConnectedVideo([MODEL], connectedVideoId(MODEL)), MODEL);

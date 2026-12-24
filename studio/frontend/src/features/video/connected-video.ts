@@ -25,6 +25,18 @@ export function findConnectedVideo(
   return models.find((m) => m.provider_id === parsed.providerId && m.id === parsed.modelId) ?? null;
 }
 
+/** Never another account's connection; a clip loaded from a file names none, only its model. */
+export function connectedVideoForRestore(
+  models: readonly ConnectedVideoModel[],
+  video: { generator?: string | null; model?: string | null; model_kind?: string | null },
+  current: string | null,
+): ConnectedVideoModel | null {
+  if (video.generator) return findConnectedVideo(models, video.generator);
+  if (video.model_kind !== "connection") return null;
+  const offering = models.filter((m) => m.label === video.model);
+  return findConnectedVideo(offering, current) ?? (offering.length === 1 ? offering[0] : null);
+}
+
 export function connectedVideoSettings(
   model: ConnectedVideoModel,
   kept: ConnectedVideoSettings,
