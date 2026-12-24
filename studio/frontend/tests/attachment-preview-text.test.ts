@@ -1277,7 +1277,7 @@ test("attachmentTextLanguage maps source files and leaves prose alone", () => {
 });
 
 /** Tables are plain object literals, so Object.prototype member names must not resolve. */
-test("prototype member names do not resolve as table entries", async () => {
+test("prototype member names do not resolve as table entries", () => {
   assert.equal(attachmentTextLanguage("notes.constructor", null), null);
   assert.equal(attachmentTextLanguage("notes.toString", null), null);
   assert.equal(attachmentTextLanguage("notes.py", null), "python");
@@ -1296,9 +1296,8 @@ test("prototype member names do not resolve as table entries", async () => {
     ),
     "pay&constructor;load.bin": strToU8("a".repeat(11 * 1024 * 1024)),
   });
-  const bomb = fakeDocumentFile("bomb.docx", bytes.length, bytes, []);
-  await assert.rejects(
-    readAttachmentText(bomb, bomb.name, undefined),
+  assert.throws(
+    () => previewDocx("bomb.docx", bytes),
     /DOCX XML file is too large: bomb\.docx:pay&constructor;load\.bin/,
   );
 });
