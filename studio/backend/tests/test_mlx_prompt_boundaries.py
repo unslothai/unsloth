@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Prompt reuse for models whose KV cache cannot be rewound: a sliding window (gpt-oss, Gemma 3)
-or recurrent state (LFM2). Real mlx-lm model classes with tiny random weights, on any MLX device.
+or recurrent state (LFM2, Qwen3-Next). Real mlx-lm model classes with tiny random weights, on any MLX device.
 
 Run as a script it prints the reused token counts and prefill times of one long chat."""
 
@@ -81,6 +81,31 @@ def _model(kind):
             block_auto_adjust_ff_dim = False,
             rope_theta = 1e6,
             layer_types = ["conv", "full_attention"] * 2,
+            **shared,
+        )
+    elif kind == "qwen3_next":
+        from mlx_lm.models import qwen3_next as module
+        args = module.ModelArgs(
+            model_type = "qwen3_next",
+            num_hidden_layers = 4,
+            intermediate_size = 32,
+            linear_num_value_heads = 2,
+            linear_num_key_heads = 2,
+            linear_key_head_dim = 16,
+            linear_value_head_dim = 16,
+            linear_conv_kernel_dim = 4,
+            num_experts = 2,
+            num_experts_per_tok = 1,
+            decoder_sparse_step = 1,
+            shared_expert_intermediate_size = 32,
+            mlp_only_layers = [],
+            moe_intermediate_size = 32,
+            rms_norm_eps = 1e-5,
+            rope_theta = 1e4,
+            partial_rotary_factor = 0.25,
+            max_position_embeddings = 8192,
+            head_dim = 16,
+            full_attention_interval = 2,
             **shared,
         )
     else:
@@ -183,7 +208,7 @@ def _ids(n, seed):
     return [draw.randrange(1, VOCAB) for _ in range(n)]
 
 
-STUCK = ["gpt_oss", "gemma3", "lfm2"]
+STUCK = ["gpt_oss", "gemma3", "lfm2", "qwen3_next"]
 
 
 @pytest.mark.parametrize("kind", STUCK)
