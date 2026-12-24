@@ -1587,6 +1587,38 @@ def test_a_reward_holding_deleted_files_open_stops_the_worker(worker_factory, mo
         worker.score(["hider"], ["p"], ["c"], {})
 
 
+_needs_os_sandbox = pytest.mark.skipif(
+    os.environ.get("UNSLOTH_TEST_OS_SANDBOX") != "1" or not _os_sandbox_available(),
+    reason = "set UNSLOTH_TEST_OS_SANDBOX=1 on a host with OS isolation (MXC, Landlock, Seatbelt)",
+)
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "MXC gives a worker no other writable folder")
+@_needs_os_sandbox
+@pytest.mark.parametrize("folder", ["/tmp", "/dev/shm", "XDG_RUNTIME_DIR"])
+def test_the_disk_quota_counts_the_sandboxs_scratch_folders(monkeypatch, folder):
+    if (folder == "XDG_RUNTIME_DIR") != (sys.platform == "darwin"):
+        pytest.skip("not a scratch folder of this platform's sandbox")
+    code = (
+        "import os\n"
+        "def reward(completions, **kw):\n"
+        f"    folder = os.environ.get({folder!r}, {folder!r})\n"
+        "    os.makedirs(folder + '/deep')\n"
+        "    with open(folder + '/deep/big.bin', 'wb') as f:\n"
+        "        f.write(b'x' * (2 << 20))\n"
+        "    return [1.0]\n"
+    )
+    worker = _os_sandboxed([_spec("t", code)])
+    try:
+        assert worker._check_quota() is False
+        assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [1.0]}
+        monkeypatch.setattr(python_rewards, "REWARD_WORKDIR_BYTES", 1 << 20)
+        assert worker._check_quota() is True
+        assert worker._over_quota == "disk"
+    finally:
+        worker.close()
+
+
 def test_the_disk_quota_counts_allocated_blocks_not_only_the_length():
     # fallocate(KEEP_SIZE) reserves blocks while st_size stays 0.
     class Stat:
@@ -1896,12 +1928,6 @@ def _os_sandboxed(specs, **kwargs):
         return RewardWorker(specs, mode = "required", **kwargs).start()
     except SandboxUnavailableError as exc:
         pytest.skip(f"no OS isolation for this test process: {exc}")
-
-
-_needs_os_sandbox = pytest.mark.skipif(
-    os.environ.get("UNSLOTH_TEST_OS_SANDBOX") != "1" or not _os_sandbox_available(),
-    reason = "set UNSLOTH_TEST_OS_SANDBOX=1 on a host with OS isolation (MXC, Landlock, Seatbelt)",
-)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "only bubblewrap shares the model cache")
