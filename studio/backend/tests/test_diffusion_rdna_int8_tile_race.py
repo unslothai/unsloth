@@ -499,7 +499,7 @@ def test_h3_video_shapes_skip_the_inline_race_on_gfx1151(env, monkeypatch, n, k,
     assert info["source"] == "preraced"
 
 
-@pytest.mark.parametrize("m", [4096, 32768])
+@pytest.mark.parametrize("m", [1024, 2048])
 def test_h3_video_shapes_outside_the_measured_rows_still_race(env, monkeypatch, m):
     monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
     monkeypatch.setattr(race, "_defer_armed", lambda: False)
@@ -522,18 +522,128 @@ def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
 def test_shipped_preraced_keys_name_todays_gfx1151_tile():
     # each shipped key carries the tile gfx1151 builds today for its shape, so the verdict keeps the default build
     keys = race.PRERACED_TODAY["gfx1151"]
-    assert len(keys) == 14
+    assert len(keys) == 19
     flux3 = ((3072, 3072), (18432, 3072), (3072, 9216))
     h3_video = ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
+    h3_text = ((7168, 5376), (5376, 7168), (5376, 14336))
     for skey in keys:
         nk, mb, dt, b, today = skey.split("|")
         n, k = (int(v) for v in nk.split("x"))
         if (n, k) in flux3:
             assert mb in ("m4096", "m8192")
+        elif (n, k) == (5376, 5120):  # the context embedder, the only one with a bias
+            assert mb in ("m4096", "m8192") and b == "bias1"
+        elif mb == "m4096":
+            assert (n, k) in h3_text
         else:
             assert (n, k) in h3_video and mb in ("m8192", "m16384")
-        assert dt == "torch.bfloat16" and b == "bias0"
+        assert dt == "torch.bfloat16" and b == f"bias{int(k == 5120)}"
         cfg = rdna._mm_cfg(int(mb[1:]), k, "gfx1151")
-        live = race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", False), cfg)
+        live = race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", k == 5120), cfg)
         # the short-K tile runs with redirected lanes by default; _preraced_today matches without that suffix
         assert live.removesuffix("|zero_tail") == skey
+
+
+# Rows of real MiniMax-H3 clips: 1344x768 without a reference, 864x480 with one and with two 5 s reference videos.
+LONG_ROWS = (37_727, 58_815, 102_213)
+H3_VIDEO_SHAPES = ((7168, 5376), (5376, 7168), (28672, 5376), (5376, 14336))
+
+
+def _long_call(
+    launch,
+    m,
+    n = 256,
+    k = 512,
+    index = 0,
+):
+    # expanded: the shape of a real call without its memory
+    xq = torch.zeros(1, 1, dtype = torch.int8).expand(m, k)
+    xs = torch.ones(1, 1).expand(m, 1)
+    out = torch.zeros(1, 1, dtype = torch.bfloat16).expand(m, n)
+    return race.pick(index, launch, TODAY, xq, xs, None, None, None, out, m, n, k)
+
+
+@pytest.mark.parametrize("m", LONG_ROWS)
+def test_a_long_clip_races_on_16384_rows_and_its_last_partial_tile(env, m):
+    seen = []
+
+    def launch(cfg, xq, xs, wq, ws, bias, out, rows, n, k):
+        seen.append((rows, xq.shape[0], xs.shape[0], out.shape[0]))
+        env["launch"](cfg, xq, xs, wq, ws, bias, out, rows, n, k)
+
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _long_call(launch, m) == FAST
+    want = 16384 + m % 128
+    assert seen and set(seen) == {(want,) * 4}
+    ((_, key, rec),) = env["store"].puts
+    assert "|m16384|" in key and rec["m"] == want
+
+
+def test_a_reference_added_to_the_clip_does_not_race_again(env):
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _call(env, m = 16500) == FAST
+    done = len(env["launches"])
+    assert [_long_call(env["launch"], m) for m in LONG_ROWS] == [FAST] * 3
+    assert len(env["launches"]) == done and race.report()["races"] == 1
+
+
+def test_calls_below_32768_rows_race_on_all_their_rows(env):
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _call(env, m = 29_987) == FAST
+    ((_, key, rec),) = env["store"].puts
+    assert "|m16384|" in key and rec["m"] == 29_987
+
+
+def test_the_row_limit_can_be_switched_off(env, monkeypatch):
+    monkeypatch.setenv(race.MAX_ROWS_ENV, "0")
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    assert _call(env, m = 37_727) == FAST
+    ((_, key, rec),) = env["store"].puts
+    assert "|m32768|" in key and rec["m"] == 37_727
+
+
+@pytest.mark.parametrize("m", LONG_ROWS)
+def test_h3_video_never_races_its_long_clips_on_gfx1151(env, monkeypatch, m):
+    ran = []
+
+    def launch(
+        *a,
+    ):  # ends a race at its first launch: its outputs would take up to 11.7 GB here too
+        ran.append(a[7:])
+        raise RuntimeError("raced")
+
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    for n, k in H3_VIDEO_SHAPES:
+        assert _long_call(launch, m, n, k) is None
+    assert ran == []
+
+
+def test_a_queued_unit_gets_the_limited_rows(env, monkeypatch):
+    got = []
+    monkeypatch.setattr(race, "_defer_armed", lambda: True)
+    monkeypatch.setattr(race, "_defer", lambda *a: got.append(a[6]))
+    assert _long_call(env["launch"], 58_815) is None
+    assert got == [16384 + 58_815 % 128]
+
+
+def test_the_layer_writes_every_row_after_a_limited_race(env, monkeypatch):
+    """Through the layer's own GEMM entry, with the reference maths behind every tile."""
+    rows = []
+
+    def tile(cfg, xq, xs, wq, ws, bias, out, m, n, k):
+        rows.append(m)
+        out.copy_(rdna.reference_mm_stock(xq[:m], xs[:m], wq, ws, bias, out.dtype))
+
+    pick = race.pick
+    monkeypatch.setattr(race, "pick", lambda index, *a: pick(0, *a))
+    monkeypatch.setattr(rdna, "_launch_tile", tile)
+    monkeypatch.setitem(rdna._STATE, "broken", None)
+    env["ms"] = {"today": 10.0, FAST: 8.0}
+    gen = torch.Generator().manual_seed(0)
+    m, n, k = 37_727, 8, 16
+    xq = torch.randint(-127, 128, (m, k), generator = gen, dtype = torch.int8)
+    wq = torch.randint(-127, 128, (n, k), generator = gen, dtype = torch.int8)
+    xs, ws = torch.rand(m, 1, generator = gen), torch.rand(n, generator = gen)
+    out = rdna._mm_launch(xq, xs, wq, ws, None, torch.bfloat16)
+    assert torch.equal(out, rdna.reference_mm_stock(xq, xs, wq, ws, None, torch.bfloat16))
+    assert rows[-1] == m and set(rows[:-1]) == {16384 + m % 128}
