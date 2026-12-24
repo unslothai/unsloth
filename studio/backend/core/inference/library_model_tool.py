@@ -13,7 +13,7 @@ import json
 import threading
 import time
 import uuid
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from loggers import get_logger
 
@@ -301,11 +301,11 @@ async def _exclusive(
     subject: str,
     *,
     evict: bool = False,
-    keeps_chat: bool = False,
+    keeps_chat: Optional[Callable[[], bool]] = None,
 ):
     """One swap as a single step: other loads and new requests wait from the checks below until the chat model is
     back, while this call's own requests pass. ``evict`` unloads the chat model first, and whatever took its
-    place afterwards; ``keeps_chat`` says the load cannot unload it."""
+    place afterwards; ``keeps_chat`` tells whether the load cannot unload it, asked once no other load can land."""
     from core.inference import swap_hold
     from core.inference.chat_media_swap import ERR_BUSY as ERR_CHAT_BUSY
     from core.inference.chat_media_swap import ERR_MEDIA_BUSY, StudioChat
@@ -317,7 +317,8 @@ async def _exclusive(
             raise _Refused(ERR_STOPPED if abort.is_set() else ERR_CHAT_BUSY)
         if await asyncio.to_thread(_any_media_job):
             raise _Refused(ERR_MEDIA_BUSY)
-        snap = None if keeps_chat else await _snapshot_chat(subject)
+        keeps = keeps_chat is not None and await asyncio.to_thread(keeps_chat)
+        snap = None if keeps else await _snapshot_chat(subject)
 
         async def chat_may_go() -> None:
             """After a load that left the chat model alone, other chats use it again."""
@@ -682,10 +683,13 @@ async def _swap_and_render_as(
     try:
         if await loaded():
             return await render(own_load = False)
-        fits = await asyncio.to_thread(media_load_keeps_chat, swap.owner)
-        if mode == "always" and not fits and _chat_model_resident():
-            return no_fit
-        keeps_chat = mode == "always" or fits
+
+        def keeps_chat() -> bool:
+            fits = media_load_keeps_chat(swap.owner)
+            if mode == "always" and not fits and _chat_model_resident():
+                raise _Refused(no_fit)
+            return mode == "always" or fits
+
         async with _exclusive(swap, subject, keeps_chat = keeps_chat) as chat_may_go:
             try:
                 await _load_media(swap.owner, name, pick, subject, deadline, abort, swap.load_token)

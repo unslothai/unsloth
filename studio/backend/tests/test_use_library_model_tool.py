@@ -2030,6 +2030,29 @@ def test_other_chats_go_on_while_an_image_renders_beside_the_chat_model(world, m
     assert locked == [(False, False, True)]
 
 
+def test_a_chat_model_that_lands_while_the_swap_waits_for_the_gates_is_put_back(world, monkeypatch):
+    """No chat model yet, so nothing to keep; the load holding the gates then brings one in."""
+    monkeypatch.setattr(ensure_model, "media_load_keeps_chat", lambda owner: world.chat is None)
+    world.chat = None
+    out = []
+    call = threading.Thread(
+        target = lambda: out.append(
+            _call(
+                world,
+                {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"},
+            )
+        )
+    )
+    with llama_keepwarm._load_lock:
+        call.start()
+        time.sleep(0.5)
+        assert world.calls == []
+        world.chat = CHAT
+    call.join(30)
+    assert "loaded back" in out[0]
+    assert world.calls[-1] == ("restore", CHAT) and world.chat == CHAT
+
+
 def test_a_busy_model_gate_refuses_the_swap_instead_of_waiting_forever(world, llm, monkeypatch):
     from core.inference.chat_media_swap import ERR_BUSY
 
