@@ -21,6 +21,8 @@ import {
   assertNativeFileUsable,
   chatBaseLoad,
   chatNativeFile,
+  chatReasoning,
+  chatResidentLoad,
   chatRestoreLoad,
   chatSampling,
   chatSettings,
@@ -200,7 +202,7 @@ async function streamOnce(
   model: string,
   prompt: string,
   config: BenchConfig,
-  sampling: ChatSampling,
+  settings: ChatSampling & Record<string, unknown>,
   signal: AbortSignal,
   leaseHolder?: string,
 ): Promise<Completion> {
@@ -219,7 +221,7 @@ async function streamOnce(
       stream_options: { include_usage: true },
       // biome-ignore lint/style/useNamingConvention: API schema
       max_tokens: config.maxTokens,
-      ...sampling,
+      ...settings,
       seed: config.seed,
     }),
     signal,
@@ -326,7 +328,7 @@ export async function runBenchmark(
   // it at restore time would put the original model back with the last variant's KV/context/etc.
   const originalLoad = chatRestoreLoad(original);
   const nativeFile = chatNativeFile();
-  assertNativeFileUsable(nativeFile);
+  assertNativeFileUsable(original, nativeFile);
   const prompts = promptsFor(config.promptSet, config.customPrompt);
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
@@ -385,8 +387,9 @@ export async function runBenchmark(
         "Benchmarks run on GGUF models. The loaded model runs on another backend.",
       );
 
-    const base = chatBaseLoad(status);
+    const base = chatResidentLoad(status);
     const sampling = chatSampling(useChatRuntimeStore.getState());
+    const reasoning = chatReasoning(useChatRuntimeStore.getState(), status);
     config = { ...config, temperature: sampling.temperature };
     run = {
       id: `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -507,7 +510,7 @@ export async function runBenchmark(
                 modelId,
                 prompts[promptIndex],
                 config,
-                sampling,
+                { ...sampling, ...reasoning },
                 s,
                 events.leaseHolder,
               ),

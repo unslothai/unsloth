@@ -224,7 +224,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           );
         };
         try {
-          assertNativeFileUsable(nativeFile);
+          assertNativeFileUsable(original, nativeFile);
           // The server refuses this too, but only after the pick below has been loaded.
           if ((status.serving?.length ?? 0) > 1)
             throw new Error(

@@ -11,7 +11,13 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { type Variant, variantLoad } from "../lib/bench-math";
-import { chatBaseLoad, chatNativeFile, withNativeFile } from "./chat-base";
+import {
+  assertNativeFileUsable,
+  chatBaseLoad,
+  chatNativeFile,
+  chatResidentLoad,
+  withNativeFile,
+} from "./chat-base";
 
 export async function applyVariantToChat(
   variant: Variant,
@@ -25,7 +31,7 @@ export async function applyVariantToChat(
     target === status.active_model &&
     (ggufVariant === undefined || ggufVariant === status.gguf_variant);
   const base = same
-    ? chatBaseLoad(status)
+    ? chatResidentLoad(status)
     : {
         ...chatBaseLoad({
           ...status,
@@ -34,6 +40,7 @@ export async function applyVariantToChat(
         }),
         gguf_variant: ggufVariant ?? null,
       };
+  if (same) assertNativeFileUsable(status, chatNativeFile());
   const payload = await withNativeFile(
     variantLoad(base, variant),
     same ? chatNativeFile() : null,

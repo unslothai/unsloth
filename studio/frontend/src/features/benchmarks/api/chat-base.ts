@@ -6,7 +6,9 @@
 
 import {
   type InferenceStatusResponse,
+  buildLocalTokenCountReasoning,
   type loadModel,
+  reasoningCapsFromLoad,
   useChatRuntimeStore,
 } from "@/features/chat";
 import { consumeNativePathToken } from "@/features/native-intents";
@@ -199,13 +201,32 @@ export function chatSampling(s: ChatState): ChatSampling {
   };
 }
 
-/** The desktop app forgets a picked file after a while, though the model stays loaded. A run
- * has to know before it unloads that model, because it could not load it again. */
-export function assertNativeFileUsable(file: NativeFile): void {
+/** Chat's thinking toggle and effort as the measured model takes them, sent like the sampling:
+ * the server would otherwise use the model's default mode. */
+export function chatReasoning(
+  s: ChatState,
+  status: InferenceStatusResponse,
+): Record<string, unknown> {
+  return buildLocalTokenCountReasoning({
+    ...s,
+    ...reasoningCapsFromLoad(status),
+    supportsReasoning: status.supports_reasoning ?? false,
+    supportsPreserveThinking: status.supports_preserve_thinking ?? false,
+  });
+}
+
+/** The desktop app forgets a picked file after a while, or when its window reloads, though the
+ * model stays loaded. A run has to know before it unloads that model, because it could not load
+ * it again. */
+export function assertNativeFileUsable(
+  status: InferenceStatusResponse,
+  file: NativeFile,
+): void {
+  if (!status.native_load_id) return;
   const expires = file.activeNativePathExpiresAtMs;
-  if (file.activeNativePathToken && expires != null && Date.now() >= expires)
+  if (!file.activeNativePathToken || (expires != null && Date.now() >= expires))
     throw new Error(
-      "Access to chat's model file has expired. Select the file again in chat, then start the benchmark.",
+      "Access to chat's model file has expired. Select the file again in chat, then retry.",
     );
 }
 
@@ -263,14 +284,22 @@ export function chatBaseLoad(
   return base;
 }
 
-/** The load that puts chat's own model back. Another model may have been loaded since, so what a
- * plain reload would inherit has to be sent: the engine, the template, and MLX's options. */
-export function chatRestoreLoad(
+/** `chatBaseLoad` for the model that is loaded, not for a pick: a template belongs to its model. */
+export function chatResidentLoad(
   status: InferenceStatusResponse,
 ): LoadModelRequest {
   const load = chatBaseLoad(status);
   if (status.chat_template_override)
     load.chat_template_override = status.chat_template_override;
+  return load;
+}
+
+/** The load that puts chat's own model back. Another model may have been loaded since, so what a
+ * plain reload would inherit has to be sent: the engine, remote code trust, and MLX's options. */
+export function chatRestoreLoad(
+  status: InferenceStatusResponse,
+): LoadModelRequest {
+  const load = chatResidentLoad(status);
   if (status.requires_trust_remote_code) load.trust_remote_code = true;
   // Its context and GPUs are not on the sheet's llama.cpp controls.
   if (status.is_gguf === false) {

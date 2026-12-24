@@ -252,9 +252,13 @@ test("a model opened as a desktop file is loaded with fresh access to that file"
     assertNativeFileUsable,
     withNativeFile,
     chatBaseLoad,
+    chatReasoning,
+    chatResidentLoad,
     chatRestoreLoad,
   } = loadWithStubs<{
-    assertNativeFileUsable: (file: object) => void;
+    assertNativeFileUsable: (status: object, file: object) => void;
+    chatReasoning: (state: object, status: object) => unknown;
+    chatResidentLoad: (status: object) => Record<string, unknown>;
     withNativeFile: (payload: object, file: object | null) => Promise<object>;
     chatRestoreLoad: (status: object) => Record<string, unknown>;
     chatBaseLoad: (status: object) => { load_in_4bit: boolean };
@@ -269,6 +273,10 @@ test("a model opened as a desktop file is loaded with fresh access to that file"
       },
       "@/features/chat": {
         useChatRuntimeStore: { getState: () => ({}) },
+        buildLocalTokenCountReasoning: (state: object) => state,
+        reasoningCapsFromLoad: (status: { reasoning_style: string }) => ({
+          reasoningStyle: status.reasoning_style,
+        }),
       },
       "zustand/react/shallow": { useShallow: (f: unknown) => f },
     },
@@ -286,12 +294,27 @@ test("a model opened as a desktop file is loaded with fresh access to that file"
   });
   assert.deepEqual(consumed[0], ["t", "load-model"]);
   assert.equal(await withNativeFile(load, null), load);
-  assert.throws(() => assertNativeFileUsable(file), /expired/);
-  for (const usable of [
-    { ...file, activeNativePathExpiresAtMs: Date.now() + 60_000 },
-    { activeNativePathToken: null, activeNativePathExpiresAtMs: 1 },
-  ])
-    assert.doesNotThrow(() => assertNativeFileUsable(usable));
+  const native = { active_model: "picked", native_load_id: "abc" };
+  // The token is gone after the desktop window reloads.
+  const lost = { activeNativePathToken: null, activeNativePathExpiresAtMs: null };
+  for (const unusable of [file, lost])
+    assert.throws(() => assertNativeFileUsable(native, unusable), /expired/);
+  const fresh = { ...file, activeNativePathExpiresAtMs: Date.now() + 60_000 };
+  assert.doesNotThrow(() => assertNativeFileUsable(native, fresh));
+  assert.doesNotThrow(() => assertNativeFileUsable({ active_model: "m" }, lost));
+  // Chat's choice, on the measured model's terms: it may not be the model chat has loaded.
+  assert.deepEqual(
+    chatReasoning(
+      { reasoningEnabled: false, supportsReasoning: false },
+      { supports_reasoning: true, reasoning_style: "enable_thinking" },
+    ),
+    {
+      reasoningEnabled: false,
+      supportsReasoning: true,
+      supportsPreserveThinking: false,
+      reasoningStyle: "enable_thinking",
+    },
+  );
   assert.equal(
     chatBaseLoad({ active_model: "m", load_in_4bit: false }).load_in_4bit,
     false,
@@ -314,6 +337,11 @@ test("a model opened as a desktop file is loaded with fresh access to that file"
     requires_trust_remote_code: true,
   };
   assert.equal("engine" in chatBaseLoad(vllm), false);
+  assert.equal("chat_template_override" in chatBaseLoad(vllm), false);
+  assert.equal(
+    chatResidentLoad(vllm).chat_template_override,
+    "{{ messages }}",
+  );
   const restored = chatRestoreLoad(vllm);
   assert.equal(restored.engine, "vllm");
   assert.equal(restored.engine_precision, "fp8");

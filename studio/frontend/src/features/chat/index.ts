@@ -88,8 +88,10 @@ export type {
   GgufVariantsResponse,
   InferenceStatusResponse,
 } from "./types/api";
+export { buildLocalTokenCountReasoning } from "./api/chat-adapter";
 export {
   applyActiveModelStatusToStore,
+  reasoningCapsFromLoad,
   resolveInferenceCheckpointId,
 } from "./lib/apply-inference-status-to-store";
 export { isSpeechOnlyStatus } from "./lib/speech-only-status";
