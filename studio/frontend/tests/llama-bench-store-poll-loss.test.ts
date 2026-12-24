@@ -69,6 +69,11 @@ function world(
         chatBaseLoad: (status: { active_model: string | null }) => ({
           model_path: status.active_model,
         }),
+        // Chat clears it once the run unloads the model.
+        chatNativeFile: () => ({
+          activeNativePathToken: unloaded ? null : "picked-file",
+          activeNativePathExpiresAtMs: null,
+        }),
       },
       "./llama-bench-api": {
         startLlamaBench: async (_config: unknown, runId: string) => {
@@ -102,6 +107,10 @@ test("a finished run puts chat's model back under the run's lease, then lets it 
   await store.getState().start(null, null);
   assert.equal(calls.restore.length, 1);
   assert.equal((calls.restore[0] as unknown[])[2], calls.runIds[0]);
+  assert.deepEqual((calls.restore[0] as unknown[])[3], {
+    activeNativePathToken: "picked-file",
+    activeNativePathExpiresAtMs: null,
+  });
   assert.deepEqual(calls.release, [calls.runIds[0]]);
   assert.equal(store.getState().pendingRestore, null);
   assert.equal(store.getState().phase, "idle");
@@ -213,4 +222,47 @@ test("a tab that wakes up to another device's run does not follow it or free its
   await store.getState().start(null, null);
   assert.equal((calls.restore[0] as unknown[])[2], calls.runIds[0]);
   assert.deepEqual(calls.release, [calls.runIds[0]]);
+});
+
+test("a model opened as a desktop file is loaded with fresh access to that file", async () => {
+  const consumed: unknown[] = [];
+  const { withNativeFile, chatBaseLoad } = loadWithStubs<{
+    withNativeFile: (payload: object, file: object | null) => Promise<object>;
+    chatBaseLoad: (status: object) => { load_in_4bit: boolean };
+  }>(
+    new URL("../src/features/benchmarks/api/chat-base.ts", import.meta.url),
+    {
+      "@/features/native-intents": {
+        consumeNativePathToken: async (...args: unknown[]) => {
+          consumed.push(args);
+          return { nativePathLease: `lease-${consumed.length}` };
+        },
+      },
+      "@/features/chat": {
+        useChatRuntimeStore: { getState: () => ({}) },
+      },
+      "zustand/react/shallow": { useShallow: (f: unknown) => f },
+    },
+    { relativePassthrough: true },
+  );
+  const file = { activeNativePathToken: "t", activeNativePathExpiresAtMs: 1 };
+  const load = { model_path: "picked.gguf" };
+  assert.deepEqual(await withNativeFile(load, file), {
+    ...load,
+    nativePathLease: "lease-1",
+  });
+  assert.deepEqual(await withNativeFile(load, file), {
+    ...load,
+    nativePathLease: "lease-2",
+  });
+  assert.deepEqual(consumed[0], ["t", "load-model"]);
+  assert.equal(await withNativeFile(load, null), load);
+  assert.equal(
+    chatBaseLoad({ active_model: "m", load_in_4bit: false }).load_in_4bit,
+    false,
+  );
+  assert.equal(
+    chatBaseLoad({ active_model: "m", load_in_4bit: null }).load_in_4bit,
+    true,
+  );
 });

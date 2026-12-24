@@ -607,10 +607,23 @@ def _select_gguf(checkpoint: Checkpoint, questions, preference: str) -> Checkpoi
     return checkpoint
 
 
-def _gpu_taken() -> bool:
-    """A chat, image or video model is resident on the GPU (a decision server does not count)."""
+def _benchmark_running() -> bool:
+    from routes.benchmarks import benchmark_holds_gpu
+    return benchmark_holds_gpu()
+
+
+def _refuse_during_benchmark() -> None:
     from core.inference import gpu_arbiter
-    return any(owner != gpu_arbiter.DECISIONS for owner in gpu_arbiter.residents())
+    if _benchmark_running():
+        raise gpu_arbiter.GpuOwnerBusyError(gpu_arbiter.CHAT)
+
+
+def _gpu_taken() -> bool:
+    """A benchmark or a chat, image or video model has the GPU (a decision server does not count)."""
+    from core.inference import gpu_arbiter
+    return _benchmark_running() or any(
+        owner != gpu_arbiter.DECISIONS for owner in gpu_arbiter.residents()
+    )
 
 
 def _torch_gpu(checkpoint: Checkpoint) -> bool:
@@ -1136,6 +1149,7 @@ def _load_mlx(checkpoint: Checkpoint):
         with _state_lock:
             _gpu_load = True
         try:
+            _refuse_during_benchmark()
             gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
         except gpu_arbiter.GpuOwnerBusyError:
             raise RuntimeError(_GPU_BUSY.format(checkpoint.name)) from None
@@ -1354,6 +1368,7 @@ def _load_native(checkpoint: Checkpoint):
         with _state_lock:
             _gpu_load = True
         try:
+            _refuse_during_benchmark()
             gpu_arbiter.acquire_for(gpu_arbiter.DECISIONS, allow_evict = False)
         except gpu_arbiter.GpuOwnerBusyError:
             raise NativeError(_GPU_BUSY.format("a decision model through llama.cpp")) from None

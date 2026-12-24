@@ -14,7 +14,11 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { restore } from "../api/bench-runner";
 import { releaseBenchLease } from "../api/bench-runs-api";
-import { chatBaseLoad } from "../api/chat-base";
+import {
+  type NativeFile,
+  chatBaseLoad,
+  chatNativeFile,
+} from "../api/chat-base";
 import {
   type LlamaBenchConfig,
   type LlamaBenchJob,
@@ -68,6 +72,7 @@ interface LlamaBenchState {
 interface PendingRestore {
   original: InferenceStatusResponse;
   originalLoad: ReturnType<typeof chatBaseLoad>;
+  nativeFile?: NativeFile;
   /** The run it belongs to, named by this tab before the server has it. */
   jobId: string;
   benched: { model: string | null; variant: string | null };
@@ -97,7 +102,12 @@ async function putChatBack(
         pending.benched,
       )
     )
-      await restore(pending.original, pending.originalLoad, holder);
+      await restore(
+        pending.original,
+        pending.originalLoad,
+        holder,
+        pending.nativeFile,
+      );
   } catch (err) {
     set({
       error: `The run finished, but chat's model didn't load back: ${
@@ -192,6 +202,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
         const pending: PendingRestore = {
           original,
           originalLoad,
+          nativeFile: chatNativeFile(),
           jobId: runId,
           benched: {
             model: model ?? original.active_model,

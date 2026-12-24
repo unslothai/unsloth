@@ -148,7 +148,8 @@ def claim_lease(
     global _lease
     now = time.monotonic()
     with _lease_lock:
-        if _lease and _lease["holder"] != holder and _lease["expires"] > now:
+        live = bool(_lease and _lease["expires"] > now)
+        if live and _lease["holder"] != holder:
             raise HTTPException(
                 status_code = 409,
                 detail = {
@@ -158,7 +159,7 @@ def claim_lease(
                     "Stop it or let it finish first.",
                 },
             )
-        if _loads_pending(holder) and not (_lease and _lease["holder"] == holder):
+        if _loads_pending(holder) and not live:
             # It passed the fence before this lease existed and would land after the run's first load.
             raise HTTPException(
                 status_code = 409,

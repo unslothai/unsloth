@@ -9,11 +9,23 @@ import {
   type loadModel,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { consumeNativePathToken } from "@/features/native-intents";
 import { useShallow } from "zustand/react/shallow";
 import { type BaseSetting, fmtTokens, userExtraArgs } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
+export type NativeFile = Pick<
+  ChatState,
+  "activeNativePathToken" | "activeNativePathExpiresAtMs"
+>;
+
+/** The desktop file chat has loaded. Chat clears it once it sees the model unloaded. */
+export function chatNativeFile(): NativeFile {
+  const { activeNativePathToken, activeNativePathExpiresAtMs } =
+    useChatRuntimeStore.getState();
+  return { activeNativePathToken, activeNativePathExpiresAtMs };
+}
 
 const SPEC_LABEL: Record<string, string> = {
   auto: "Auto",
@@ -187,6 +199,18 @@ export function chatSampling(s: ChatState): ChatSampling {
   };
 }
 
+/** `payload` plus fresh access to a file picked or dropped in Unsloth Desktop: the status names such
+ * a model by its label only. `file` is chat's, read while that model was loaded. */
+export async function withNativeFile(
+  payload: LoadModelRequest,
+  file: NativeFile | null | undefined,
+): Promise<LoadModelRequest> {
+  const token = file?.activeNativePathToken;
+  if (!token) return payload;
+  const { nativePathLease } = await consumeNativePathToken(token, "load-model");
+  return { ...payload, nativePathLease };
+}
+
 /** The load chat would send for the loaded model with its sheet as it stands now. */
 export function chatBaseLoad(
   status: InferenceStatusResponse,
@@ -196,7 +220,8 @@ export function chatBaseLoad(
     model_path: status.active_model ?? "",
     gguf_variant: status.gguf_variant ?? s.activeGgufVariant ?? null,
     hf_token: null,
-    load_in_4bit: true,
+    // Null for a GGUF. The model restored after a run can be a full-precision checkpoint.
+    load_in_4bit: status.load_in_4bit ?? true,
     is_lora: false,
     max_seq_length: s.customContextLength ?? 0,
     cache_type_kv: s.kvCacheDtype,

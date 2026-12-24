@@ -385,7 +385,7 @@ def test_the_child_gets_chats_gpu_mask(bench, monkeypatch):
     assert spawned[0]["CUDA_VISIBLE_DEVICES"] == "1" and "HIP_VISIBLE_DEVICES" not in spawned[0]
 
 
-@pytest.mark.parametrize("busy", ["kept", "image", "training", "export"])
+@pytest.mark.parametrize("busy", ["kept", "image", "decisions", "training", "export"])
 def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch, busy):
     from core.inference import gpu_arbiter, model_slots
 
@@ -395,6 +395,8 @@ def test_a_run_is_refused_while_something_else_holds_the_gpu(bench, monkeypatch,
         monkeypatch.setattr(model_slots, "slots", [object()])
     elif busy == "image":
         monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DIFFUSION)
+    elif busy == "decisions":
+        monkeypatch.setattr(gpu_arbiter, "holds", lambda kind: kind == gpu_arbiter.DECISIONS)
     elif busy == "export":
         from core.export import get_export_backend
         monkeypatch.setattr(get_export_backend(), "current_checkpoint", "/runs/checkpoint")

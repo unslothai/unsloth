@@ -406,7 +406,8 @@ def _refuse_beside_other_gpu_work() -> None:
             detail = "An export is using the GPU. Start llama-bench once it finishes.",
         )
     if model_slots.resident() or any(
-        gpu_arbiter.holds(kind) for kind in (gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO)
+        gpu_arbiter.holds(kind)
+        for kind in (gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO, gpu_arbiter.DECISIONS)
     ):
         raise HTTPException(
             status_code = 409,

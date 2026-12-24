@@ -344,6 +344,11 @@ def test_a_lease_waits_out_a_load_that_passed_the_fence_first(monkeypatch):
     own.start()
     assert entered.wait(5)
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    # Once the lease has run out, a stray load may have passed the fence: it is a new claim.
+    monkeypatch.setattr(benchmarks_routes, "_loads_pending", lambda _holder: True)
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 409
     release.set()
     own.join(5)
     assert benchmarks_routes._loads_in_flight == {}

@@ -17,9 +17,12 @@ import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import {
   type ChatSampling,
+  type NativeFile,
   chatBaseLoad,
+  chatNativeFile,
   chatSampling,
   chatSettings,
+  withNativeFile,
 } from "./chat-base";
 import {
   type BenchConfig,
@@ -318,6 +321,7 @@ export async function runBenchmark(
   // goes back to Chat mid-run its status polling adopts each variant's settings, so recomputing
   // it at restore time would put the original model back with the last variant's KV/context/etc.
   const originalLoad = chatBaseLoad(original);
+  const nativeFile = chatNativeFile();
   const prompts = promptsFor(config.promptSet, config.customPrompt);
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
@@ -419,8 +423,12 @@ export async function runBenchmark(
       const loadStarted = performance.now();
       let modelId: string;
       try {
+        const load = await withNativeFile(
+          variantLoad(base, variant),
+          swapped ? null : nativeFile,
+        );
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          loadModel(variantLoad(base, variant), {
+          loadModel(load, {
             signal: s,
             runtime: "chat",
             headers: leaseHeaders(events.leaseHolder),
@@ -592,7 +600,12 @@ export async function runBenchmark(
       events.onProgress("Restoring your original settings");
       // Restore the model chat had open, not the one a tuneModel run swapped in.
       // Keep the finished run, but tell the user if chat was left on the benchmark model.
-      await restore(original, originalLoad, events.leaseHolder).catch((err) =>
+      await restore(
+        original,
+        originalLoad,
+        events.leaseHolder,
+        nativeFile,
+      ).catch((err) =>
         events.onRestoreError?.(
           err instanceof Error ? err.message : String(err),
         ),
@@ -609,14 +622,20 @@ export async function restore(
   before: InferenceStatusResponse,
   base: ReturnType<typeof chatBaseLoad>,
   leaseHolder?: string,
+  nativeFile?: NativeFile,
 ): Promise<void> {
   await loadModel(
-    {
-      ...base,
-      llama_extra_args:
-        before.requested_llama_extra_args ?? base.llama_extra_args,
-      force_reload: true,
-    },
+    await withNativeFile(
+      {
+        ...base,
+        llama_extra_args:
+          before.requested_llama_extra_args ?? base.llama_extra_args,
+        force_reload: true,
+      },
+      nativeFile,
+    ),
     { runtime: "chat", headers: leaseHeaders(leaseHolder) },
   );
+  if (nativeFile?.activeNativePathToken)
+    useChatRuntimeStore.setState(nativeFile);
 }
