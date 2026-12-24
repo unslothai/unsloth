@@ -10297,32 +10297,32 @@ class DiffusionBackend:
                         ),
                         device_memory_override = replace(memory, free_mib = memory.total_mib),
                     )
-                    # An install that has the full-size weights is not made to download the int8 file as well.
-                    if (
-                        balanced
-                        and self._released_transformer_on_disk(fetch_base, base, repo_id)
-                        and not denoiser_prequant_cached(
+                    if balanced:
+                        int8_cached = denoiser_prequant_cached(
                             fam,
                             rung,
                             base_repo = base,
                             path_override = transformer_prequant_path,
                             cache_dir = hub_cache_dir(),
                         )
-                    ):
-                        return None
-                    # RAM can pin the int8 build of the full-size denoiser: that streams more layers as int8.
-                    if balanced and self._inplace_int8_streams(
-                        target,
-                        base or repo_id or "",
-                        fam,
-                        memory_mode,
-                        reclaimable_host_mib,
-                        kind = kind,
-                        repo_id = repo_id,
-                        fetch_base = fetch_base,
-                        device_memory_override = replace(memory, free_mib = memory.total_mib),
-                    ):
-                        return None
+                        full_cached = self._released_transformer_on_disk(fetch_base, base, repo_id)
+                        # With one of the two on disk, that one loads: free RAM changes between loads and must not
+                        # start a second download. Otherwise RAM decides: where it can pin the int8 build of the
+                        # full-size denoiser, that one streams more layers as int8.
+                        if full_cached and not int8_cached:
+                            return None
+                        if full_cached == int8_cached and self._inplace_int8_streams(
+                            target,
+                            base or repo_id or "",
+                            fam,
+                            memory_mode,
+                            reclaimable_host_mib,
+                            kind = kind,
+                            repo_id = repo_id,
+                            fetch_base = fetch_base,
+                            device_memory_override = replace(memory, free_mib = memory.total_mib),
+                        ):
+                            return None
                     if not torchao_survives_plan(
                         planned,
                         rung,
@@ -10350,7 +10350,7 @@ class DiffusionBackend:
                     return rung
                 if offloaded_rung is not None:
                     return offloaded_rung
-                return PIPELINE_SEED_DECLINED if declined else None
+                return PIPELINE_SEED_DECLINED if declined and not balanced else None
         except Exception as exc:  # noqa: BLE001 -- an unanswerable probe keeps the released shards
             logger.warning("diffusion.denoiser_prequant_plan_failed: %s", exc)
             return None

@@ -459,14 +459,32 @@ def _balanced_backend(
     return backend
 
 
-@pytest.mark.parametrize("full_size, int8, expected", [(True, False, None), (True, True, "int8")])
-def test_balanced_downloads_no_int8_file_beside_full_size_weights(
-    monkeypatch, full_size, int8, expected
+@pytest.mark.parametrize(
+    "ram_pins_it, full_size, int8, expected",
+    [
+        (False, True, False, None),
+        (True, False, True, "int8"),
+        (False, True, True, "int8"),
+        (True, True, True, None),
+    ],
+)
+@pytest.mark.parametrize("offline", [False, True])
+def test_balanced_loads_what_is_on_disk(
+    monkeypatch, ram_pins_it, full_size, int8, expected, offline
 ):
+    """More free RAM than at the last load must not fetch the full-size weights beside the int8 file."""
     backend = _balanced_backend(
-        monkeypatch, ram_pins_it = False, full_size_on_disk = full_size, int8_on_disk = int8
+        monkeypatch, ram_pins_it = ram_pins_it, full_size_on_disk = full_size, int8_on_disk = int8
     )
-    assert _settle(backend, memory_mode = "balanced") == expected
+    monkeypatch.setattr(dmod, "denoiser_prequant_source", lambda *_a, **_k: ("repo", "int8"))
+    assert _settle(backend, memory_mode = "balanced", local_files_only = offline) == expected
+
+
+@pytest.mark.parametrize("takes_loras, expected", [(True, "int8"), (False, None)])
+def test_balanced_lora_follows_the_family(monkeypatch, takes_loras, expected):
+    backend = _balanced_backend(monkeypatch, ram_pins_it = False)
+    monkeypatch.setattr(dmod, "hosted_int8_takes_loras", lambda _fam: takes_loras)
+    assert _settle(backend, memory_mode = "balanced", loras = LORA) == expected
 
 
 @pytest.mark.parametrize("ram_pins_it, expected", [(False, "int8"), (True, None)])
@@ -503,7 +521,7 @@ def test_balanced_keeps_the_released_weights(monkeypatch, why):
 
 def test_balanced_leaves_a_scheme_that_cannot_stream(monkeypatch):
     backend = _balanced_backend(monkeypatch, ram_pins_it = False, scheme = "fp8")
-    assert _settle(backend, memory_mode = "balanced") in (None, denoiser_mod.PIPELINE_SEED_DECLINED)
+    assert _settle(backend, memory_mode = "balanced") is None
 
 
 def _forced_offload_backend(
