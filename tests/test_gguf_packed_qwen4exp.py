@@ -449,6 +449,11 @@ def _reference(config, state):
     return model.eval()
 
 
+def _mlp(layer, x):
+    out = layer.mlp(x)
+    return out[0] if isinstance(out, tuple) else out
+
+
 def _dense_experts(model):
     """Swap packed expert stacks for float32 dense copies, for an exact check (the packed MoE path runs in bf16)."""
     for module in model.modules():
@@ -571,8 +576,14 @@ def test_packed_load_matches_the_dense_reference(fixture):
     tmp, paths, config, model, state, tensors, kv = fixture
     packed = _gguf_load(paths)
     census = packed._unsloth_gguf_packed_census
-    assert census["packed_experts"] == 2 * 3 + 1
-    assert type(packed.model.layers[0].mlp.experts.gate_up_proj).__name__ != "GgufExpertParam"
+    assert census["packed_experts"] == 2 * 4
+    # Layer 0 quantizes its gate and up experts differently: one stack, both halves packed.
+    halves = packed.model.layers[0].mlp.experts.gate_up_proj
+    assert gp._type_halves(halves.ggml_type) == (_TYPES["IQ2_XXS"], _TYPES["Q8_0"])
+    assert (
+        census["types"]["IQ2_XXS + Q8_0"] == 1
+        and halves.nbytes < halves._original_shape.numel() * 2
+    )
     assert packed.model.layers[1].mlp.experts.gate_up_proj.packed_format == "gguf"
     assert type(packed.model.layers[0].linear_attn.in_proj_qkv).__name__ == "UnslothGGUFLinear"
     assert type(packed.model.layers[0].linear_attn.out_proj).__name__ == "UnslothGGUFLinear"
@@ -604,10 +615,15 @@ def test_packed_load_matches_the_dense_reference(fixture):
     ids = _ids()
     with torch.no_grad():
         want = reference(input_ids = ids).logits
-        bf16_experts = packed(input_ids = ids).logits
-        exact = _dense_experts(packed)(input_ids = ids).logits
+        # Per layer and on one input: over the whole random model a rounding difference of the 16-bit packed experts
+        # can route a token elsewhere, which says nothing about them.
+        torch.manual_seed(0)
+        x = torch.randn(2, 16, config.get_text_config().hidden_size)
+        for i, layer in enumerate(packed.model.layers):
+            rounded, full = _mlp(layer, x), _mlp(_dense_experts(layer), x)
+            assert (rounded - full).norm() < 0.02 * full.norm(), i
+        exact = packed(input_ids = ids).logits
     torch.testing.assert_close(exact, want, rtol = 1e-5, atol = 1e-5)
-    assert (bf16_experts - want).abs().max() < 0.05 * want.abs().max()
 
 
 def test_fused_converter_layout_loads_the_same(fixture, tmp_path):
@@ -670,7 +686,7 @@ def test_lora_trains_and_adapter_reloads(fixture):
     assert any("linear_attn.in_proj_qkv" in n for n in trainable) and any(
         "shared_expert" in n for n in trainable
     )
-    optimizer = torch.optim.SGD(trainable.values(), lr = 0.05)
+    optimizer = torch.optim.SGD(trainable.values(), lr = 0.005)
     ids = _ids()
     losses = []
     for step in range(3):
