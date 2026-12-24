@@ -166,7 +166,6 @@ export const DEVICE_SORT_DESC: Record<DeviceSort, boolean> = {
   size: true,
   name: false,
 };
-/** Connected sorts by provider (last used first in each) or by name. */
 export type ConnectedSort = "provider" | "name";
 export const CONNECTED_SORT_LABEL: Record<ConnectedSort, TranslationKey> = {
   provider: "composerModelPicker.connections.fallbackName",

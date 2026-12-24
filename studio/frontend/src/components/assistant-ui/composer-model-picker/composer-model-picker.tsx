@@ -1656,7 +1656,8 @@ function rowCapabilities(
     row.gguf?.has_vision ??
     (known?.isVision ? true : undefined);
   const found = detectHubCapabilities(
-    hit?.tags ?? row.cached?.tags,
+    // The backend sends null for a cached repo without tags.
+    hit?.tags ?? row.cached?.tags ?? undefined,
     task,
     id,
   ).filter(
@@ -3375,7 +3376,6 @@ export function ComposerModelPicker({
   const [connectedSort, setConnectedSort] = useState<ConnectedSort>("provider");
   const [connectedModality, setConnectedModality] =
     useState<ConnectedModality>("all");
-  // The marks read catalog state a provider sync writes later.
   const catalogVersion = useSyncExternalStore(
     subscribeModelCatalog,
     modelCatalogVersion,
@@ -3398,7 +3398,7 @@ export function ComposerModelPicker({
         ? marks.vision
         : marks.capabilities.imageGen;
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- catalogVersion is the marks' staleness key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the marks read catalog state a provider sync writes later.
     [connectedModality, providers, catalogVersion],
   );
   // Stamped here too: the header picker that used to record chat loads is gone from Chat.
@@ -5163,13 +5163,18 @@ export function ComposerModelPicker({
     const sizeBytes =
       row.kind === "hub" && sizeFilter ? hubSizeOf(row.id) : undefined;
     const sizeLabel = sizeBytes ? formatBytes(sizeBytes) : null;
-    const known = chatModels.find(
-      (m) => m.id.toLowerCase() === (row.loadedId ?? row.id).toLowerCase(),
-    );
+    // Call only inside the memoized render: a hover must not search the models for every row.
+    const known = () =>
+      chatModels.find(
+        (m) => m.id.toLowerCase() === (row.loadedId ?? row.id).toLowerCase(),
+      );
     const hubHit =
       row.kind === "hub" ? hubHits.get(row.id.toLowerCase()) : undefined;
-    const capabilities =
-      row.kind === "external" ? [] : rowCapabilities(row, known, hubHit);
+    // Two connections can serve one model id, so a row without a connection header names its own.
+    const connectionName =
+      viewed === CONNECTED_TAB && connectedSort === "name"
+        ? row.providerName
+        : undefined;
     const onDisk = deviceQuants.get(row.inventoryKey ?? row.key) ?? NO_QUANTS;
     const hubCached =
       row.kind === "hub" && row.onDevice && row.hub?.isGguf
@@ -5260,6 +5265,7 @@ export function ComposerModelPicker({
           paramLabel,
           sizeLabel,
           hubHit,
+          connectionName,
           t,
         ]}
         render={() => (
@@ -5355,7 +5361,17 @@ export function ComposerModelPicker({
                 {row.variant}
               </span>
             ) : null}
-            <RowCapabilities capabilities={capabilities} dimmed={dimmed} />
+            {connectionName ? (
+              <span className="max-w-[45%] shrink-0 truncate text-ui-12 text-muted-foreground">
+                {connectionName}
+              </span>
+            ) : null}
+            {row.kind === "external" ? null : (
+              <RowCapabilities
+                capabilities={rowCapabilities(row, known(), hubHit)}
+                dimmed={dimmed}
+              />
+            )}
             {row.media ? (
               <StatusTag
                 tone="accent"
@@ -5455,7 +5471,7 @@ export function ComposerModelPicker({
                     details={
                       row.tab === DEVICE_TAB ? (
                         <ModelFacts
-                          facts={modelFacts(row, onDisk, known)}
+                          facts={modelFacts(row, onDisk, known())}
                         />
                       ) : undefined
                     }

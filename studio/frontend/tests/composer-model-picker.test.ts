@@ -40,7 +40,7 @@ import {
   sortConnectedRows,
 } from "../src/components/assistant-ui/composer-model-picker/picker-model.ts";
 import { enText } from "./helpers/en-text.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 const row = (over: Partial<PickerRow>): PickerRow => ({
   key: over.id ?? "k",
@@ -794,7 +794,7 @@ test("the details menu shows modalities with the Model Hub's coloured icons", ()
     picker,
     /<CapabilityGlyph\s+capability=\{c\}\s+className=\{glyphScale\(c\.key, c\.label\)\}/,
   );
-  assert.match(picker, /detectHubCapabilities\(\s+hit\?\.tags \?\? row\.cached\?\.tags,\s+task,\s+id,\s+\)/);
+  assert.match(picker, /hit\?\.tags \?\? row\.cached\?\.tags \?\? undefined,\s+task,\s+id,\s+\)/);
 });
 
 test("an MLX variant's gear keeps its format, and exported GGUFs delete per quant", () => {
@@ -818,14 +818,40 @@ test("Discover and Device rows show what the model does, from the facts' own sou
   assert.match(picker, /const found = rowCapabilities\(row, known\);/);
   assert.match(
     picker,
-    /row\.kind === "external" \? \[\] : rowCapabilities\(row, known, hubHit\)/,
+    /row\.kind === "external" \? null : \(\s+<RowCapabilities\s+capabilities=\{rowCapabilities\(row, known\(\), hubHit\)\}/,
   );
   // A Discover row reads its Hub tags and task.
   assert.match(picker, /\{ tags: r\.tags, pipelineTag: r\.pipelineTag \}/);
   assert.match(
     picker,
-    /\{row\.variant\}\s+<\/span>\s+\) : null\}\s+<RowCapabilities capabilities=\{capabilities\} dimmed=\{dimmed\} \/>/,
+    /\{connectionName\}\s+<\/span>\s+\) : null\}\s+\{row\.kind === "external" \? null : \(\s+<RowCapabilities/,
   );
+});
+
+test("a cached repo whose tags are null still gets its capabilities", async () => {
+  registerBundlerResolver();
+  const { detectCapabilities } = await import(
+    "../src/features/hub/lib/model-capabilities.ts"
+  );
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const from = picker.indexOf("function rowCapabilities(");
+  const to = picker.indexOf("function RowCapabilities(");
+  assert.ok(from > 0 && to > from);
+  const order = ["vision", "audio"];
+  const rowCapabilities = new Function(
+    "detectHubCapabilities",
+    "SHOWN_CAPABILITIES",
+    "CAPABILITY_ORDER",
+    `${stripTypeScriptTypes(picker.slice(from, to))}; return rowCapabilities;`,
+  )(detectCapabilities, new Set(order), order);
+  const keys = (tags: string[] | null) =>
+    rowCapabilities({ id: "org/some-model", cached: { tags } }).map(
+      (c: { key: string }) => c.key,
+    );
+  assert.deepEqual(keys(null), []);
+  assert.deepEqual(keys(["image-text-to-text"]), ["vision"]);
 });
 
 test("Connected filters by Vision or Image gen and sorts by connection or name", () => {
@@ -873,6 +899,11 @@ test("Connected filters by Vision or Image gen and sorts by connection or name",
     /viewed === CONNECTED_TAB &&\s+connectedSort === "provider" &&\s+foundRows\.length > 0/,
   );
   assert.match(picker, /sort: t\(CONNECTED_SORT_LABEL\[connectedSort\]\)/);
+  // Two connections can serve one model id, so a row in that list names its connection.
+  assert.match(
+    picker,
+    /viewed === CONNECTED_TAB && connectedSort === "name"\s+\? row\.providerName\s+: undefined;/,
+  );
 });
 
 test("the details menu lists every modality, preferring the backend's flags", () => {
