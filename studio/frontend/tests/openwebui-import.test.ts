@@ -1265,3 +1265,40 @@ test("sources without a web address leave the answer as it was", () => {
   assert.deepEqual(answerWith({ content, sources }), [{ type: "text", text: content }]);
   assert.deepEqual(answerWith({ content }), [{ type: "text", text: content }]);
 });
+
+test("a later answer links the sources only an earlier turn holds", () => {
+  const file = { source: { id: "file-1", name: "notes.pdf" }, document: ["x"], metadata: [{ source: "notes.pdf" }] };
+  const turn = (id: string, parentId: string | null, content: string, fields = {}) => ({
+    id, parentId, childrenIds: [], role: id.startsWith("u") ? "user" : "assistant", content, timestamp: 1, ...fields,
+  });
+  const conversation = openWebUIRecordToConversation(
+    recordOf(
+      [
+        turn("u1", null, "Which shop?"),
+        turn("a1", "u1", "Corner [1][2].", { sources: [webSource("https://a.example/1", "https://b.example/2")] }),
+        turn("u2", "a1", "Sure [1]?"),
+        turn("a2", "u2", "Yes [2], as said [3]."),
+        turn("u3", "a2", "And today?"),
+        turn("a3", "u3", "Open [1][2][4].", {
+          sources: [file, { ...webSource("https://d.example/4"), citation_ids: [4] }],
+        }),
+        turn("a2b", "u2", "No [4]."),
+      ],
+      "a3",
+    ),
+    "fallback",
+  );
+  assert.ok(conversation);
+  assert.deepEqual(
+    conversation.messages.map((_, index) => parts(conversation, index)[0].text as string).sort(),
+    [
+      "Which shop?",
+      "Corner [[1]](<https://a.example/1>)[[2]](<https://b.example/2>).",
+      "Sure [1]?",
+      "Yes [[2]](<https://b.example/2>), as said [3].",
+      "And today?",
+      "Open [1][[2]](<https://b.example/2>)[[4]](<https://d.example/4>).",
+      "No [4].",
+    ].sort(),
+  );
+});

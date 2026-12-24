@@ -265,7 +265,7 @@ function toolResultText(content: unknown): string {
 
 // Code, formulas and links, which a link inside would break.
 const UNLINKABLE =
-  /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|\$\$[\s\S]*?(?:\$\$|$)|(`+)(?!`)[^\n]*?[^`\n]\1(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g;
+  /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|\$\$[\s\S]*?(?:\$\$|$)|(`+)(?!`)[^\n]*?[^`\n]\2(?!`)|\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)/g;
 
 function withCitedLinks(text: string, citations: unknown): string {
   if (objects(citations).length === 0) return text;

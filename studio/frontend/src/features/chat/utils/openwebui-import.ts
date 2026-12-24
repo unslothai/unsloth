@@ -437,31 +437,71 @@ const SOURCE_MARKS = new RegExp(
   "g",
 );
 
-// Numbered as Open WebUI's getCitations does: by document, unless a number was saved.
-function sourceUrls(sources: unknown): Map<number, string> {
-  const urls = new Map<number, string>();
-  const seen = new Set<string>();
-  for (const entry of Array.isArray(sources) ? sources : []) {
-    if (!isDict(entry) || !Array.isArray(entry.document)) continue;
+interface SourceDocument {
+  id: string;
+  url: string;
+  saved?: number;
+}
+
+/** A turn's sources, linked to those of the turns before it. */
+interface SourcedTurn {
+  documents: SourceDocument[];
+  earlier?: SourcedTurn;
+}
+
+function sourceDocuments(message: Dict): SourceDocument[] {
+  const sources = message.sources ?? message.citations;
+  return (Array.isArray(sources) ? sources : []).flatMap((entry) => {
+    if (!isDict(entry) || !Array.isArray(entry.document)) return [];
     const origin = isDict(entry.source) ? entry.source : {};
     const metadata = Array.isArray(entry.metadata) ? entry.metadata : [];
     const saved = Array.isArray(entry.citation_ids) ? entry.citation_ids : [];
-    for (const index of entry.document.keys()) {
+    return entry.document.map((_, index) => {
       const id = str(metadata[index]?.source) ?? str(origin.id) ?? "N/A";
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const url =
-        isSafeNavigableSourceUrl(id) || isSafeNavigableSourceUrl(origin.url);
-      if (url) urls.set(saved[index] || seen.size, url);
-    }
+      return {
+        id,
+        url: isSafeNavigableSourceUrl(id) || isSafeNavigableSourceUrl(origin.url),
+        saved: Number.isInteger(saved[index]) && saved[index] > 0 ? saved[index] : undefined,
+      };
+    });
+  });
+}
+
+// Numbered as Open WebUI's getCitations does: by document, unless a number was saved.
+function ownUrls(documents: SourceDocument[]): Map<number, string> {
+  const urls = new Map<number, string>();
+  const seen = new Set<string>();
+  for (const { id, url, saved } of documents) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    urls.set(saved ?? seen.size, url);
   }
   return urls;
 }
 
-function linkSources(parts: unknown[], sources: unknown): void {
-  const urls = sourceUrls(sources);
+// Open WebUI's getCarriedSources: an answer can cite a source only an earlier turn holds.
+function carriedUrls(turn: SourcedTurn | undefined): Map<number, string> {
+  const turns: SourcedTurn[] = [];
+  for (let at = turn; at; at = at.earlier) turns.push(at);
+  const numbers = new Map<string, number>();
+  const urls = new Map<number, string>();
+  let highest = 0;
+  for (const { id, url, saved } of turns.reverse().flatMap((at) => at.documents)) {
+    const number = saved ?? numbers.get(id) ?? highest + 1;
+    highest = Math.max(highest, number);
+    numbers.set(id, number);
+    urls.set(number, url);
+  }
+  return urls;
+}
+
+function linkSources(parts: unknown[], { documents, earlier }: SourcedTurn): void {
+  const own = ownUrls(documents);
   const texts = (parts as Dict[]).filter((part) => part.type === "text");
-  if (urls.size === 0 || texts.length === 0) return;
+  if ((own.size === 0 && !earlier) || texts.length === 0) return;
+  let carried: Map<number, string> | undefined;
+  const urlOf = (number: number) =>
+    own.get(number) ?? (carried ??= carriedUrls(earlier)).get(number);
   const written = new Set(
     JSON.stringify(texts).match(/https?:\/\/[^\s"'<>()[\]\\]+/g),
   );
@@ -474,10 +514,10 @@ function linkSources(parts: unknown[], sources: unknown): void {
       SOURCE_MARKS,
       (whole, code: string | undefined, _ticks: string | undefined, marks: string) => {
         const cited = code ? [] : marks.split(/,\s*/).map((mark) => Number.parseInt(mark, 10));
-        if (!cited.some((number) => urls.has(number)) || cited.some((number) => defined.has(number))) return whole;
+        if (!cited.some(urlOf) || cited.some((number) => defined.has(number))) return whole;
         return cited
           .map((number) => {
-            const url = urls.get(number);
+            const url = urlOf(number);
             if (url) written.add(url);
             return webLinkMarkdown(url, `[${number}]`) || `[${number}]`;
           })
@@ -486,7 +526,7 @@ function linkSources(parts: unknown[], sources: unknown): void {
     );
   }
   // Open WebUI lists every source under the answer.
-  const unmentioned = [...urls.values()].filter((url) => !written.has(url));
+  const unmentioned = [...own.values()].filter((url) => url && !written.has(url));
   if (unmentioned.length > 0) {
     pushText(parts, `(${unmentioned.map((url) => webLinkMarkdown(url)).join(", ")})`);
   }
@@ -495,6 +535,7 @@ function linkSources(parts: unknown[], sources: unknown): void {
 function messageParts(
   message: Dict,
   role: MessageRecord["role"],
+  turn: SourcedTurn,
 ): { content: unknown[]; attachments: unknown[] } {
   const parts: unknown[] = [];
   let sawMessage = false;
@@ -516,7 +557,7 @@ function messageParts(
     else if (content.trim()) parts.push({ type: "text", text: content });
   }
 
-  if (role === "assistant") linkSources(parts, message.sources ?? message.citations);
+  if (role === "assistant") linkSources(parts, turn);
 
   const { parts: fileParts, attachments } = filesToParts(message.files);
   parts.push(...fileParts);
@@ -663,10 +704,14 @@ export function openWebUIRecordToConversation(
   // Stored messages sort by createdAt, so timestamps must strictly increase.
   let previousTs = createdAt - 1;
   const keptIdByOriginal = new Map<string, string>();
+  const turns = new Map<string, SourcedTurn | undefined>();
 
   for (const node of nodes) {
     const role = roleOf(node.raw);
-    const { content, attachments } = messageParts(node.raw, role);
+    const earlier = node.parentId ? turns.get(node.parentId) : undefined;
+    const turn = { documents: sourceDocuments(node.raw), earlier };
+    turns.set(node.id, turn.documents.length > 0 ? turn : earlier);
+    const { content, attachments } = messageParts(node.raw, role, turn);
     // Empty messages are dropped and children relink; attachment-only user turns still render.
     const renders = content.length > 0 || (role === "user" && attachments.length > 0);
     const parentId = node.parentId ? (keptIdByOriginal.get(node.parentId) ?? null) : null;
