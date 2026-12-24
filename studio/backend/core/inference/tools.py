@@ -24934,8 +24934,12 @@ def _truncate(
     if _request_result_room() is not None:
         cost += _RESULT_NOTICE_RESERVE
         limit = _dense_char_limit(text, cap, cost)
-    if limit <= 0 and len(_zero_room_stub(size, None, True)) >= len(text):
-        return text + hint
+    if limit <= 0:
+        from .tool_call_parser import starved_result_message  # noqa: PLC0415
+
+        # What is said instead takes as much room as the result itself.
+        if len(starved_result_message("", _zero_room_stub(size, None, True))) >= len(text):
+            return text + hint
     if reader in _TOOL_TEXT_READERS:
         spill, complete = _save_reader_output(text, session_id, None)
         if limit > 0 and spill:

@@ -174,7 +174,7 @@ def is_plain_text_dataset(dataset) -> bool:
     for row in _sample_dataset_rows(dataset, limit = _PLAIN_TEXT_SAMPLE_ROWS):
         if not isinstance(row, dict) or len(row) != 1:
             return False
-        value = next(iter(row.values()))
+        col_name, value = next(iter(row.items()))
         if value is not None and not isinstance(value, str):
             return False
         text = (value or "").strip()
@@ -185,7 +185,7 @@ def is_plain_text_dataset(dataset) -> bool:
         if (
             _is_image_value(value)
             or text.lower().endswith(_AUDIO_EXTENSIONS)
-            or _is_video_value(value)
+            or (_is_video_value(value) and not _is_prose_cell(col_name, value))
         ):
             return False
         has_text = True
@@ -999,9 +999,39 @@ def video_parts(messages) -> list:
     ]
 
 
+_MEDIA_WORDS = frozenset(
+    "video videos clip clips movie movies media image images img file files filename filepath path paths url urls".split()
+)
+
+
+def _is_prose_cell(col_name, value) -> bool:
+    if not isinstance(value, str) or not _is_video_value(value) or len(value.split()) < 2:
+        return False
+    words = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", str(col_name))
+    if not _MEDIA_WORDS.isdisjoint(word.lower() for word in words):
+        return False
+    import os
+
+    from utils.security.dataset_media import require_readable_media
+
+    from .remote_images import is_network_share
+
+    path = value.strip()
+    # Opening a share signs Windows in to its host (NTLM); training refuses it with its own message.
+    if is_network_share(path):
+        return False
+    try:
+        require_readable_media(path)
+    except (OSError, ValueError):
+        return True
+    return not os.path.isfile(path)
+
+
 def detect_video_columns(sample: dict) -> list:
     columns = []
     for col_name, value in sample.items():
+        if _is_prose_cell(col_name, value):
+            continue
         if _is_video_value(value) or video_parts(value) or _is_hf_video(value):
             columns.append(col_name)
         elif _keyword_in_column("video", col_name) and _is_video_value(
