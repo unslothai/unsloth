@@ -657,7 +657,6 @@ from utils.process_lifetime import spawn_on_lifetime_thread as _spawn_on_lifetim
 from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     MAX_ACT_REPROMPTS as _MAX_REPROMPTS,
-    CONTINUE_AFTER_LENGTH_STATUS as _CONTINUE_AFTER_LENGTH_STATUS,
     NUDGE_TOOL_CALLS_STATUS as _NUDGE_TOOL_CALLS_STATUS,
     REPROMPT_MAX_CHARS as _REPROMPT_MAX_CHARS,
     is_reprompt_repeat as _is_reprompt_repeat,
@@ -3658,6 +3657,7 @@ _CUT_REPLY_TOKENS = 32_768
 _MAX_CUT_CALLS_IN_A_ROW = 6
 # Tools whose call is a program or a file: what is written once, before it is written again, is whole.
 _CALLS_THAT_WRITE = frozenset({"python", "terminal", "edit_file"})
+_CONTINUE_AFTER_LENGTH_STATUS = "Continuing after a long thought..."
 _CONTINUE_TRUNCATED_ANSWER_STATUS = "Continuing the answer..."
 _CONTINUE_CUT_CALL_STATUS = "Continuing the tool call..."
 _FINAL_ANSWER_TOOL_LIMIT_MESSAGE = (

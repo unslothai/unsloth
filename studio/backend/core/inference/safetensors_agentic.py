@@ -23,6 +23,7 @@ from loggers import get_logger
 
 from core.inference.llama_cpp import (
     _CALLS_THAT_WRITE,
+    _CONTINUE_AFTER_LENGTH_STATUS,
     _FINAL_ANSWER_TOOL_LIMIT_MESSAGE,
     _has_answer_artifact,
     client_tool_calls_in,
@@ -39,7 +40,6 @@ from core.inference.tool_call_parser import (
     strip_segment as _parser_strip_segment,
     BUDGET_EXHAUSTED_NUDGE,
     MAX_ACT_REPROMPTS,
-    CONTINUE_AFTER_LENGTH_STATUS,
     NUDGE_TOOL_CALLS_STATUS,
     StreamingMarkupStripper,
     TOOL_XML_SIGNALS,
@@ -1368,7 +1368,7 @@ def run_safetensors_tool_loop(
                 len(content_accum),
             )
             if cut_replies.thought is not None:
-                yield {"type": "status", "text": CONTINUE_AFTER_LENGTH_STATUS}
+                yield {"type": "status", "text": _CONTINUE_AFTER_LENGTH_STATUS}
                 notes, spent = _notes_of_the_thought()
                 if cancel_event is not None and cancel_event.is_set():
                     return
