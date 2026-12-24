@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from collections.abc import Callable
 
 from core.inference.turn_record import _HEADING, _MORE, _URL, _blocks, _headed, _words
 
@@ -137,9 +138,16 @@ def _joined(text: str, picked: dict[int, tuple[str, str]]) -> list[tuple[int, st
     return quotes
 
 
-def told(text: str, begin: int, request: str, chars: int) -> str:
+def told(
+    text: str,
+    begin: int,
+    request: str,
+    chars: int,
+    page_end: Callable[[int], int] | None = None,
+) -> str:
     """The ``matches`` as the model reads them, and where to find the best ones that had no room: an
-    item nothing is said about looks as if the page did not have it."""
+    item nothing is said about looks as if the page did not have it. ``page_end`` gives where the
+    page shown beside so many characters ends; what it shows in full is not named."""
     if chars < _LEAST_CHARS:
         return ""
     columns = _best(text, begin, request)
@@ -148,13 +156,25 @@ def told(text: str, begin: int, request: str, chars: int) -> str:
     left = {
         column[0][0]: column[0][1:] for column in columns if column and column[0][0] not in picked
     }
-    places = [f"{at} ({_label(*left[at])})" for at in sorted(left)]
+    places = {at: f"{at} ({_label(*left[at])})" for at in sorted(left)}
     room = min(_MORE_CHARS, chars // 3) - len(_MORE)
-    if len(", ".join(places)) > room:
-        places = [str(at) for at in sorted(left)]
-        while places and len(", ".join(places)) > room:
-            places.pop()
-    return "\n".join([*lines, *([_MORE + ", ".join(places)] if places else [])])
+    if len(", ".join(places.values())) > room:
+        places = {at: str(at) for at in places}
+        while places and len(", ".join(places.values())) > room:
+            places.popitem()
+
+    def written() -> str:
+        return "\n".join([*lines, *([_MORE + ", ".join(places.values())] if places else [])])
+
+    if places and page_end:
+        end = page_end(len(written()))
+        # Only ever shorter, so the page still shows what is left out here.
+        places = {
+            at: place
+            for at, place in places.items()
+            if text.index(left[at][1], at) + len(left[at][1]) > end
+        }
+    return written()
 
 
 def _label(lead: str, passage: str) -> str:

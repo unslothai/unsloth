@@ -2204,6 +2204,31 @@ def test_disabled_tool_call_is_internal_noop(monkeypatch):
     assert "tool_calls" not in reasoning_turn
 
 
+def test_a_wrong_tool_name_does_not_end_the_run(monkeypatch):
+    streams = [
+        [_tool_call_sse("bash", {"command": "ls"}, "call_wrong"), _done()],
+        [_tool_call_sse("terminal", {"command": "ls"}, "call_right"), _done()],
+        [_sse({"content": "There is one file."}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    ran = []
+
+    def execute(name, arguments, **_kwargs):
+        ran.append((name, arguments))
+        return "a.py"
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", execute)
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "which files are here?"}],
+        [{"type": "function", "function": {"name": "terminal"}}],
+    )
+
+    assert ran == [("terminal", {"command": "ls"})]
+    assert payloads[1].get("tools")
+    assert "The tools you have are: terminal." in str(payloads[1]["messages"][-1]["content"])
+
+
 def test_render_html_success_does_not_reprompt_render_html_intent(monkeypatch):
     """Once render_html succeeds, its intent text is not re-prompted, since the canvas already exists."""
 
@@ -2294,6 +2319,34 @@ def test_post_tool_stall_still_nudged_after_a_pre_tool_reprompt(monkeypatch):
     assert len(nudges) == 2
     content_texts = [event.get("text", "") for event in events if event.get("type") == "content"]
     assert content_texts[-1] == "Final answer: the square is red."
+
+
+@pytest.mark.parametrize(
+    "reply, requests", [("Fixed the loop, all tests pass.", 2), ("Fixing the loop now.", 3)]
+)
+def test_a_thought_after_reply_and_record_is_not_nudged(monkeypatch, reply, requests):
+    streams = [
+        [
+            _sse({"content": reply}),
+            _tool_call_sse("update_memory", {"content": "loop fixed"}, "call_1"),
+            _done(),
+        ],
+        [_sse({"reasoning_content": "I'll wait for the next message."}), _done()],
+        [_sse({"content": "ANSWER"}), _done()],
+    ]
+    backend, payloads = _backend_and_payloads(monkeypatch, streams)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "Saved.")
+    tool = _web_search_tool()
+    tool["function"]["name"] = "update_memory"
+    _run_tool_loop(
+        backend,
+        [{"role": "user", "content": "Fix the loop."}],
+        [tool],
+        max_tool_iterations = 3,
+        nudge_tool_calls = True,
+    )
+
+    assert len(payloads) == requests
 
 
 def test_post_tool_reprompt_budget_is_one(monkeypatch):
@@ -2512,7 +2565,7 @@ def test_forced_turn_answer_with_an_intent_lead_in_survives_pre_tool(monkeypatch
         [_sse({"content": text}), _done()]
         for text in (
             "I will look that up for you.",
-            "Now I have the search results. The capital of Japan is Tokyo.",
+            "Now I see the search results. The capital of Japan is Tokyo.",
             "Now I can confirm it. Japan's capital city is Tokyo.",
             answer,
         )

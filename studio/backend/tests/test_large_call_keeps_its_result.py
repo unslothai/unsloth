@@ -135,6 +135,16 @@ def test_a_result_beside_shortened_older_calls_does_not_cost_the_older_turn(monk
     assert _count(sent) < _CTX - _CTX // 4
 
 
+@pytest.mark.parametrize("overflow", ["error", "truncate_middle", None])
+def test_a_large_call_runs_without_automatic_compaction(monkeypatch, overflow):
+    history = [{"role": "user", "content": "word " * 1900}, {"role": "assistant", "content": "Ok."}]
+    room, shown, _, _ = _run(monkeypatch, 180, _ERROR, history = history, overflow = overflow)
+
+    # Shortened, it still leaves less than a page: no preview of a fit that never runs.
+    assert 256 < room < _CTX * tools_module._PAGE_CONTEXT_SHARE
+    assert _ERROR in shown
+
+
 def test_a_call_with_room_for_a_short_result_is_priced_as_before(monkeypatch):
     room, shown, arguments, _ = _run(monkeypatch, 380, "line of output\n" * 400)
 
