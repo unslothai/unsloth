@@ -69,9 +69,9 @@ test("a row cleared by signing out comes back with its progress, and a live one 
   mirror.finish("cancelled");
 });
 
-test("the panel looks for running NPU pulls when it opens, for the owner only", () => {
+test("the panel looks for running NPU pulls when it opens and when the owner signs in", () => {
   assert.match(
     readSrc("features/hub/download-manager/download-manager-panel.tsx"),
-    /hydrateDownloadManager\(\);\s*if \(isAccountOwner\(\)\) void followRunningNpuDownloads\(\);/,
+    /const isOwner = useIsAccountOwner\(\);\s*useEffect\(\(\) => \{\s*if \(enabled && isOwner\) void followRunningNpuDownloads\(\);\s*\}, \[enabled, isOwner\]\);/,
   );
 });
