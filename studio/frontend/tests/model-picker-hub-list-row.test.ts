@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Recommended, its filtered twin and the Hub search list say the same things about a model.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -108,7 +106,6 @@ test("a row carries the same verdict, meta and downloaded mark in all three list
     assert.equal(props.vramEst, 30, list);
     assert.equal(props.meta, "7.1B · GGUF", list);
     assert.equal(props.downloaded, true, list);
-    // Keyboard order tells the lists apart, so the option key is the one difference.
     assert.equal(props.optionProps, `${list}::org/model-GGUF`);
   }
 });

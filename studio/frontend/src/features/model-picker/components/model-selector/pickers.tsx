@@ -5059,7 +5059,6 @@ export function HubModelPicker({
     diffusionLoad,
   ]);
 
-  // What the Hub reports for a repo, for rows whose own data leaves it out.
   const listedRowById = useMemo(() => {
     const map = new Map<string, HfModelResult>();
     for (const r of [...results, ...recommendedSearch.results]) {
@@ -5075,9 +5074,7 @@ export function HubModelPicker({
     [listedRowById, catalog],
   );
 
-  // Per-row meta and VRAM badge for every Hub row, browsed or searched. The first list naming a repo
-  // supplies its row: the recommended listing, then the curated seeds, so a curated row the listing
-  // never returns keeps its chip.
+  // The first list naming a repo wins; the seeds keep the chip of a curated row no listing returns.
   const recommendedMeta = useMemo(() => {
     const map = new Map<
       string,
@@ -7199,7 +7196,6 @@ export function HubModelPicker({
     />
   );
 
-  /** The one Hub row, for Recommended and both search lists, so they show the same details. */
   const renderHubListRow = (
     id: string,
     list: "recommended" | "search-recommended" | "search-hf",
