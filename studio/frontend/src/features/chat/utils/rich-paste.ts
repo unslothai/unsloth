@@ -11,10 +11,10 @@ export interface PasteNode {
 
 // white-space: collapse (normal/nowrap), line (pre-line: newlines only), pre (pre/pre-wrap/break-spaces).
 // buttons: whose text is kept, a disclosure's (a FAQ question) outside a page's navigation, header and footer.
-// scoped: inside a SCOPE element, whose header and footer are its own, not the page's.
+// labels: inside a kept button. scoped: inside a SCOPE element, whose header and footer are its own, not the page's.
 type Ctx = {
   space: "collapse" | "line" | "pre"; bold: boolean; italic: boolean;
-  buttons: "disclosure" | "all" | "none"; scoped: boolean;
+  buttons: "disclosure" | "all" | "none"; labels: boolean; scoped: boolean;
 };
 
 // Everything convert() can turn into Markdown, styled spans included.
@@ -47,10 +47,25 @@ function elements(node: PasteNode): PasteNode[] {
   return Array.from(node.childNodes).filter((child) => child.nodeType === 1);
 }
 
+const FLEX = /display:\s*(?:inline-)?(?:flex|grid)/i;
+
 function children(node: PasteNode, ctx: Ctx): string {
-  return Array.from(node.childNodes)
-    .map((child) => convert(child, ctx))
-    .join("");
+  const parts = Array.from(node.childNodes);
+  const flex = ctx.labels && FLEX.test(attr(node, "style"));
+  if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
+  // A button lays out its parts apart, so the copied HTML has no space between them. Text beside
+  // an element is apart only in a flex box, which Chromium and WebKit copy and Firefox does not.
+  let said = "";
+  const inner = parts.map((part, i) => {
+    const words = convert(part, ctx);
+    const next = words.trim() ? text(part) : words;
+    const boxes = part.nodeType === 1 && parts[i - 1]?.nodeType === 1;
+    const apart = (flex || boxes) && Boolean(said && next);
+    const space = apart && !continues(said, next) ? " " : "";
+    said = `${said}${apart ? "\n" : ""}${next}`.slice(-32);
+    return space + words;
+  });
+  return inner.join("");
 }
 
 // A heading or cell with no words but its one button's is named by it; several, or one next to other words, are controls.
@@ -71,6 +86,7 @@ function continues(said: string, next: string): boolean {
   if (/\s$/.test(said) || /^[\s.,:;!?%)\]]/.test(next) || /[\p{Sc}#@([]$/u.test(said)) return true;
   if (/^\p{N}/u.test(next)) {
     if (/(?:\p{N}\n[.,:]|(?:^|\s)[-+−±])$/u.test(said)) return true;
+    if (/(?:^|\n)\p{N}{1,2}:$/u.test(said)) return /^\p{N}{2}(?:$|:|\s*[ap]m\b)/iu.test(next);
     if (!/\p{N}[.,]$/u.test(said)) return false;
     // 1234. 56 is one amount; Step 1. 2 minutes and 2024, 25 people are not.
     const short = /(?:^|\P{N})\p{N}{1,3}[.,]$/u.test(said);
@@ -299,18 +315,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "BUTTON": {
       const discloses = /^(?:true|false)$/.test(attr(node, "aria-expanded")) && /^(?:false)?$/.test(attr(node, "aria-haspopup"));
       if (ctx.buttons === "none" || (ctx.buttons === "disclosure" && !discloses)) return "";
-      // A button lays out its parts apart, so the copied HTML has no space between them.
-      const parts = Array.from(node.childNodes);
-      let said = "";
-      const inner = parts.map((part, i) => {
-        const words = convert(part, ctx);
-        const next = words.trim() ? text(part) : words;
-        const apart = part.nodeType === 1 && parts[i - 1]?.nodeType === 1 && Boolean(said && next);
-        const space = apart && !continues(said, next) ? " " : "";
-        said = `${said}${apart ? "\n" : ""}${next}`.slice(-32);
-        return space + words;
-      });
-      return ` ${inner.join("")} `;
+      return ` ${children(node, { ...ctx, labels: true })} `;
     }
     case "NAV":
     case "HEADER":
@@ -386,7 +391,7 @@ function convert(node: PasteNode, parent: Ctx): string {
 const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
 export function htmlNodeToMarkdown(root: PasteNode): string {
-  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", scoped: false })).replace(
+  return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false })).replace(
     FINAL,
     (mark, fenced?: string) =>
       fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",

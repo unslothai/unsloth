@@ -113,6 +113,13 @@ test("a button's value stays in one piece, and its words apart", () => {
   assert.equal(says("Step 1.", "2 minutes"), "## Step 1. 2 minutes");
   assert.equal(says("Total $1,", "234"), "## Total $1,234");
   assert.equal(says("1.", "5 million"), "## 1.5 million");
+  assert.equal(says("12:", "30 pm"), "## 12:30 pm");
+  assert.equal(says("3:", "10 rules"), "## 3: 10 rules");
+  const flex = { style: "display: flex; gap: 8px;" };
+  const label = (...parts: (string | PasteNode)[]) => htmlNodeToMarkdown(el("h2", el("button", ...parts)));
+  assert.equal(htmlNodeToMarkdown(el("h2", el("button", flex, "Total", el("span", "2026")))), "## Total 2026");
+  assert.equal(label(el("span", flex, el("span", "Open"), el("span", "now"))), "## Open now");
+  assert.equal(label("Un", el("b", "sloth")), "## Unsloth");
   assert.equal(says("Weights:", "All"), "## Weights: All");
   assert.equal(says("Any fees?", "See prices"), "## Any fees? See prices");
   assert.equal(says("New", " ", "York"), "## New York");
