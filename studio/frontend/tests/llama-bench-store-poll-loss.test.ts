@@ -323,4 +323,13 @@ test("a model opened as a desktop file is loaded with fresh access to that file"
   assert.deepEqual(restored.gpu_ids, [1]);
   assert.equal(restored.chat_template_override, "{{ messages }}");
   assert.equal(restored.trust_remote_code, true);
+
+  const npu = chatRestoreLoad({
+    active_model: "qwen3-0.6b-FLM",
+    model_identifier: "lemonade:qwen3-0.6b-FLM",
+    is_npu: true,
+    npu_power_mode: "turbo",
+  });
+  assert.equal(npu.model_path, "lemonade:qwen3-0.6b-FLM");
+  assert.equal(npu.npu_power_mode, "turbo");
 });

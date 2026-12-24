@@ -279,6 +279,17 @@ export function chatRestoreLoad(
     if (status.requested_gpu_ids?.length)
       load.gpu_ids = status.requested_gpu_ids;
   }
+  if (status.is_npu) {
+    // `active_model` is the bare name, which would load as an ordinary checkpoint.
+    load.model_path = status.model_identifier ?? load.model_path;
+    if (status.npu_power_mode)
+      load.npu_power_mode =
+        status.npu_power_mode as LoadModelRequest["npu_power_mode"];
+    if (status.npu_prefill_chunk_len != null)
+      load.npu_prefill_chunk_len = status.npu_prefill_chunk_len;
+    if (status.npu_img_pre_resize != null)
+      load.npu_img_pre_resize = status.npu_img_pre_resize;
+  }
   if (status.engine && status.engine !== "auto") {
     load.engine = status.engine;
     load.engine_precision = status.engine_precision ?? "auto";

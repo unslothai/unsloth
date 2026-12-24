@@ -470,6 +470,29 @@ def test_an_export_sees_a_run_that_started_while_it_was_being_checked(monkeypatc
     assert refused.value.detail == benchmarks_routes.GPU_BUSY_DETAIL
 
 
+def test_an_export_that_was_reading_metadata_does_not_spawn_beside_a_run(monkeypatch, tmp_path):
+    from fastapi import HTTPException
+
+    from core.export.orchestrator import ExportOrchestrator
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+
+    def run_starts_meanwhile(*_args):
+        benchmarks_routes.claim_lease("llama-bench-0123456789ab", "llama-bench")
+        return False
+
+    monkeypatch.setattr(
+        "utils.models.checkpoints.is_unquantized_full_finetune", run_starts_meanwhile
+    )
+    export = ExportOrchestrator()
+    spawned = []
+    monkeypatch.setattr(export, "_spawn_subprocess", spawned.append)
+    with pytest.raises(HTTPException) as refused:
+        export.load_checkpoint("org/checkpoint", load_in_4bit = None)
+    assert refused.value.status_code == 409
+    assert spawned == [] and not export.is_export_active()
+
+
 def test_other_gpu_work_is_refused_during_a_run(bench):
     from fastapi import HTTPException
 
