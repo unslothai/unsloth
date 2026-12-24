@@ -690,6 +690,25 @@ def test_smart_app_control_does_not_start_the_launcher(monkeypatch, studio, tmp_
     assert calls and {argv[0] for argv, _ in calls} == {str(scripts / "python.exe")}
 
 
+@pytest.mark.parametrize(
+    "switched_on, has_cmd, kept",
+    [(True, True, False), (True, False, True), (False, True, True)],
+)
+def test_an_update_leaves_only_the_cmd_where_smart_app_control_is_on(
+    monkeypatch, studio, tmp_path, switched_on, has_cmd, kept
+):
+    """Unsloth Desktop updates skip install.ps1 --shortcuts-only, so the update drops the .exe itself."""
+    _configure_windows(monkeypatch, studio, tmp_path)
+    monkeypatch.setattr(studio, "smart_app_control_is_on", lambda: switched_on)
+    shim = _shim(studio)
+    if has_cmd:
+        shim.with_suffix(".cmd").write_bytes(b" ".join(studio._CMD_SHIM_MARKERS))
+
+    _shared_setup_4(monkeypatch, studio)
+
+    assert shim.exists() is kept
+
+
 @pytest.mark.parametrize("winerror", POLICY_WINERRORS)
 def test_installer_setup_survives_a_policy_blocked_launcher(
     monkeypatch, studio, tmp_path, winerror

@@ -5027,7 +5027,11 @@ class _WindowsLauncherUpdateTransaction:
         # Only once the launcher is back: a quarantined stub can be judged healthy while every restore failed, and the copies are the only recovery material.
         if not self._is_valid_pe(self.launcher):
             return
-        for orphan in (self.stale, self.backup, self.legacy_backup):
+        orphans = [self.stale, self.backup, self.legacy_backup]
+        # As install.ps1 leaves it: beside an .exe, typing "unsloth" would start the refused .exe.
+        if smart_app_control_is_on() and _is_managed_cmd_shim(STUDIO_HOME / "bin" / "unsloth.cmd"):
+            orphans.append(self.shim)
+        for orphan in orphans:
             if orphan is None:
                 continue
             try:
