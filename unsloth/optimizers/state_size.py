@@ -69,11 +69,11 @@ _TORCHAO_MIN = 4096
 _4BIT_BLOCK = 128
 _4BIT_MIN = 4096
 
-# nn.Embedding keeps float32 states under 8-bit (the Trainer's 32-bit override).
 _BNB_FAMILIES = (("ademamix", 3), ("lion", 1), ("rmsprop", 1), ("adam", 2))
 _BNB_BLOCK = 256
 _BNB_MIN_8BIT = 4096
 _BNB_PAGED_MIN = 100_000
+_BNB_ADEMAMIX_FLAT_DEVICES = ("cuda", "xpu")
 
 
 def bnb_layout(label):
@@ -94,10 +94,26 @@ def bnb_layout(label):
     return None
 
 
-def _bnb_embedding_ids(model):
+def _bnb_embedding_ids(
+    model,
+    own_adam = False,
+    device = None,
+):
+    """ids of nn.Embedding weights kept float32 by the Trainer's 32-bit override. own_adam: unpaged 8-bit Adam/AdamW."""
     if model is None:
         return set()
-    return {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Embedding)}
+    # Only GPU init loads own_8bit. By name: fsdp2_perf loads this file by path.
+    own = sys.modules.get("unsloth.optimizers.own_8bit") if own_adam else None
+    return {
+        id(m.weight)
+        for m in model.modules()
+        if isinstance(m, torch.nn.Embedding)
+        and (
+            own is None
+            or type(m).__name__ == "StableEmbedding"
+            or not own.plans_embedding_state_8bit(m.weight, device)
+        )
+    }
 
 
 def resolve_optim_name(args):
@@ -120,18 +136,63 @@ def _parsed_optim_args(module, args):
         return {}  # the Trainer raises on it when it builds the optimizer
 
 
-def _adamw_4bit_options(args, model, options):
-    """(min_4bit_numel, embedding numels kept in float32): optim_args, then explicit optimizer kwargs."""
-    settings = {**_parsed_optim_args(_sibling("adamw_4bit"), args), **(options or {})}
+def _adamw_4bit_options(
+    args,
+    model,
+    options,
+    kwargs_built = False,
+):
+    """(min_4bit_numel, embedding numels, their state bits): optim_args, then explicit optimizer kwargs.
+    kwargs_built (a class from optimizer_cls_and_kwargs): only the Trainer's optim name path matches embeddings,
+    so they keep 4-bit state unless the kwargs ask otherwise."""
+    module = _sibling("adamw_4bit")
+    settings = {**_parsed_optim_args(module, args), **(options or {})}
+    explicit = (
+        settings.get("embedding_32bit", False) or settings.get("embedding_bits", None) is not None
+    )
+    try:
+        bits = module.resolve_embedding_bits(
+            settings.get("embedding_32bit", False), settings.get("embedding_bits", None)
+        )
+    except ValueError:
+        bits = 32  # the optimizer raises on it when it is built
+    if (
+        kwargs_built
+        and not explicit
+        and settings.get("embedding_numels") is None
+        and not settings.get("token_row_ids")
+    ):
+        bits = 4
     embeddings = set()
-    if settings.get("embedding_32bit") and hasattr(model, "get_input_embeddings"):
+    if bits != 4 and settings.get("embedding_numels") is not None:
+        embeddings = set(settings["embedding_numels"])
+    elif bits != 4 and model is not None:
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
-        found = [
-            model.get_input_embeddings(),
-            getattr(model, "get_output_embeddings", lambda: None)(),
-        ]
-        embeddings = {m.weight.numel() for m in found if m is not None and hasattr(m, "weight")}
-    return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings
+        embeddings = set(module.embedding_numels(model))
+    rows = _adamw_4bit_token_rows(model, settings, kwargs_built, bits)
+    # As the optimizer: the CPU default reads the trained tensors' device; use_cpu fixes it before they move.
+    if (
+        bits == 8
+        and not explicit
+        and (embeddings or rows)
+        and model is not None
+        and (not torch.cuda.is_available() or getattr(args, "use_cpu", False))
+    ):
+        params = [p for p in model.parameters() if p.numel() in embeddings or id(p) in rows]
+        if params and module.cpu_keeps_4bit(params):
+            bits, embeddings = 4, set()
+    return int(settings.get("min_4bit_numel", _4BIT_MIN)), embeddings, bits
+
+
+def _adamw_4bit_token_rows(model, options, kwargs_built, bits):
+    """ids of the PEFT token rows and input embedding factors AdamW4bitFromTrainer may give the embedding state bits."""
+    if bits == 4:
+        return set()
+    if kwargs_built:
+        return set((options or {}).get("token_row_ids") or ())
+    return (
+        set(_sibling("adamw_4bit")._token_row_ids(model, options)) if model is not None else set()
+    )
 
 
 def _muon_adamw_ids(model, options):
@@ -156,6 +217,7 @@ def state_bytes_fn(
     options = None,
     paged_on_host = False,
     sharded = False,
+    device = None,
 ):
     """A function p -> optimizer state bytes for weight p, or None for optimizers priced elsewhere.
     options: explicit optimizer kwargs (Trainer optimizer_cls_and_kwargs). world > 1: the layout follows each
@@ -172,11 +234,23 @@ def state_bytes_fn(
             eight = True
         paged = paged or bool(options.get("is_paged", False))
         min_8bit = int(options.get("min_8bit_size", _BNB_MIN_8BIT))
-        embeddings = _bnb_embedding_ids(model) if eight else set()
+        own_adam = states == 2 and not paged and not options.get("skip_zeros", False)
+        embeddings = _bnb_embedding_ids(model, own_adam, device) if eight else set()
+
+        # As fsdp2_bnb_optim does: ragged AdEMAMix 8-bit shards stay float32 where absmax1 is flat (CUDA, XPU).
+        ragged_fp32 = "ademamix" in name and (sharded or world > 1)
+        flat_type = None if device is None else torch.device(device).type
 
         def per_shard(p, shape, n):
             # Precision follows the full weight (fsdp2_bnb_optim picks it on the full size), bytes the shard.
             quantized = eight and id(p) not in embeddings and p.numel() >= min_8bit
+            if (
+                quantized
+                and ragged_fp32
+                and n % _BNB_BLOCK
+                and (flat_type or p.device.type) in _BNB_ADEMAMIX_FLAT_DEVICES
+            ):
+                quantized = False
             scales = states * (-(-n // _BNB_BLOCK)) * 4 if quantized else 0
             if paged and paged_on_host and n >= _BNB_PAGED_MIN:
                 return scales  # absmax stays on the device
@@ -192,10 +266,27 @@ def state_bytes_fn(
             return 2 * n * p.element_size()
 
     elif name == "adamw_4bit_unsloth":
-        min_numel, embeddings = _adamw_4bit_options(args, model, options)
+        min_numel, embeddings, embedding_bits = _adamw_4bit_options(
+            args, model, options, kwargs_built
+        )
+
+        row_ids = _adamw_4bit_token_rows(
+            model,
+            {**_parsed_optim_args(_sibling("adamw_4bit"), args), **(options or {})},
+            kwargs_built,
+            embedding_bits,
+        )
 
         def per_shard(p, shape, n):
-            if p.numel() not in embeddings and n >= min_numel and n % _4BIT_BLOCK == 0:
+            # As AdamW4bit._bits: only token rows that would take 4-bit move to the embedding bits.
+            embedding = p.numel() in embeddings or (
+                id(p) in row_ids and p.numel() >= min_numel and n % _4BIT_BLOCK == 0
+            )
+            if embedding and embedding_bits == 8:
+                # uint8 m and v, a float32 absmax per 256 each, two 256-entry float32 maps
+                return 2 * n + 2 * (-(n // -_BNB_BLOCK)) * 4 + 2 * 256 * 4
+            # As AdamW4bit._bits: the full weight's size picks 4-bit, the local shard's must fit whole blocks.
+            if not embedding and p.numel() >= min_numel and n % _4BIT_BLOCK == 0:
                 cols = shape[-1] if len(shape) >= 2 and shape[-1] % _4BIT_BLOCK == 0 else 0
                 return n + 2 * (n // _4BIT_BLOCK) * 4 + cols * 4
             return 8 * n
@@ -212,10 +303,25 @@ def state_bytes_fn(
             explicit = False  # kwargs-built optimizer without the flag: class default
         eight_bit = muon.resolve_momentum_8bit(args, model, explicit, sharded = sharded or world > 1)
         floor = muon._muon_8bit_min_numel() if eight_bit else 0
+        off = ("0", "false", "no", "off")
+        owner_2d = os.environ.get(muon._ROW_SHARD_ENV, "1").strip().lower() not in off
+        rounding = (
+            os.environ.get("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "1").strip().lower() not in off
+        )
+
+        def sharded_q8(p, shape):
+            # Mirrors muon._q8_eligible for DTensors: stochastically rounded bf16 shards, and 2-D weights without
+            # the owner gather or with rows not whole 256-value blocks, keep full momentum.
+            if rounding and p.dtype == torch.bfloat16 and p.requires_grad:
+                return False
+            if muon._is_dtensor(p) and muon._row_sharded(p, p, p) is None:
+                return False  # placed other than Shard(0) (a custom shard_placement_fn)
+            return len(shape) != 2 or (owner_2d and shape[-1] % 256 == 0)
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
-                if eight_bit and p.numel() >= floor:
+                q8 = (world == 1 and not sharded) or sharded_q8(p, shape)
+                if eight_bit and p.numel() >= floor and q8:
                     matrices = shape[0] if len(shape) == 3 else 1
                     per = n // max(1, matrices)
                     return n + 4 * matrices * (-(-per // 256))
@@ -292,27 +398,22 @@ def muon_workspace_bytes(
             experts = 1 if p.ndim == 2 else -(-p.shape[0] // world)
             counts[key] = counts.get(key, 0) + experts
     peak = adamw_temp
+    local = M.local_stacks_peak_bytes(counts)
     if owned:
         grad_dtypes = {p.dtype for p in owned}
-        peak = max(
-            peak,
-            M.owner_gather_peak_bytes(
-                [tuple(p.shape) for p in owned],
-                world,
-                _step_device(owned[0]),
-                ns_dtype = settings.get("ns_dtype"),
-                grad_dtype = max(grad_dtypes, key = lambda d: torch.empty((), dtype = d).element_size()),
-                nesterov = settings.get("nesterov", True),
-                batched = settings.get("batched", True),
-            ),
+        kwargs = dict(
+            ns_dtype = settings.get("ns_dtype"),
+            grad_dtype = max(grad_dtypes, key = lambda d: torch.empty((), dtype = d).element_size()),
+            nesterov = settings.get("nesterov", True),
+            batched = settings.get("batched", True),
         )
-    for ((m, n), dtype), count in counts.items():
-        ns = torch.empty((), dtype = dtype).element_size()
-        stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
-        k = min(count, max(1, M._MAX_STACK_BYTES // max(1, m * n * stack)))
-        s = min(m, n)
-        peak = max(peak, k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns))
-    return peak
+        shapes, device = [tuple(p.shape) for p in owned], _step_device(owned[0])
+        peak = max(peak, M.owner_gather_peak_bytes(shapes, world, device, **kwargs))
+        # The local expert stacks step while the last owner reply is still allocated.
+        tail = M.owner_gather_peak_bytes(shapes, world, device, reply_tail = True, **kwargs)
+        if local and tail and not settings.get("distributed_ns", False):
+            local += tail
+    return max(peak, local)
 
 
 def _step_device(p):

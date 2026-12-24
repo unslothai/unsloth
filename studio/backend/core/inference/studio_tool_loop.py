@@ -39,8 +39,10 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
+import os
 import queue
 import threading
+import time
 import urllib.parse
 
 from dataclasses import dataclass, field
@@ -49,7 +51,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
-from core.inference.chat_template_helpers import append_assistant_turn
+from core.inference.chat_template_helpers import append_assistant_turn, forced_tool_name
 from core.inference.context_window import (
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -57,9 +59,10 @@ from core.inference.context_window import (
     tool_result_budget,
 )
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
-from core.inference.sse_control_frames import sanitize_provider_sse_line
+from core.inference.sse_control_frames import is_sse_error, sanitize_provider_sse_line
 from core.inference.tool_call_parser import (
     MAX_ACT_REPROMPTS,
+    answered_before_tools,
     is_reprompt_repeat,
     is_short_intent_without_action,
     reprompt_to_act_message,
@@ -86,6 +89,7 @@ def _append_mcp_images_owned(
     )
 
 
+from core.inference.tool_facts import ASK_USER_TOOL_NAME
 from core.inference.tool_loop_controller import (
     UNPARSED_ARGUMENTS_KEY,
     ToolLoopController,
@@ -98,6 +102,8 @@ from core.inference.tool_loop_controller import (
     with_appended_text,
     strip_result_for_model,
 )
+from core.inference.tool_tasks import offers_background_tasks
+from core.inference.turn_record import request_text
 from core.inference.tool_stream_exec import (
     TOOL_HEARTBEAT_INTERVAL_S,
     accepts_kwarg,
@@ -108,20 +114,21 @@ from core.inference.tool_stream_exec import (
 from core.inference.tools import (
     build_rag_autoinject,
     execute_tool,
+    result_reader_for,
     PythonCallAnalyses,
     is_high_risk_tool_call,
     mcp_image_share,
     mcp_image_targets,
     never_needs_approval,
 )
+from loggers import get_logger
 from state.tool_approvals import (
-    DECISION_EXPIRED,
-    TOOL_APPROVAL_EXPIRED_MESSAGE,
-    TOOL_REJECTED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
     decision_reason,
     new_approval_id,
+    bind_mcp_approval,
+    connection_token,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -145,6 +152,39 @@ _TOOL_TRUNCATED = (
     "output limit."
 )
 
+_TOOL_PROVIDER_FAILED = (
+    "Unsloth did not execute this tool call because the provider failed before finishing "
+    "its response."
+)
+
+logger = get_logger(__name__)
+
+_PROVIDER_RETRY_CODES = frozenset({408, 500, 502, 503, 504, 524, 529})
+_PROVIDER_RETRY_TYPES = frozenset({"provider_unavailable", "overloaded_error", "timeout"})
+_PROVIDER_RETRY_BASE_S = 2.0
+_PROVIDER_RETRY_STATUS = "Waiting for the provider to recover (retry {attempt} of {limit})"
+
+
+def _provider_retry_limit() -> int:
+    try:
+        return max(0, int(os.environ.get("UNSLOTH_STUDIO_PROVIDER_RETRIES", "3")))
+    except ValueError:
+        return 3
+
+
+def _is_transient_provider_error(error: Any) -> bool:
+    if not isinstance(error, dict):
+        return False
+    try:
+        if int(error.get("code")) in _PROVIDER_RETRY_CODES:
+            return True
+    except (TypeError, ValueError):
+        pass
+    metadata = error.get("metadata")
+    kinds = {error.get("type"), metadata.get("error_type") if isinstance(metadata, dict) else None}
+    return not kinds.isdisjoint(_PROVIDER_RETRY_TYPES)
+
+
 _TOOL_CHOICE_NONE = (
     "Unsloth did not execute this tool call because tool calls are turned off for this request "
     '(tool_choice is "none").'
@@ -155,7 +195,11 @@ _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
     "render_html_repeat": "Unsloth did not run this call because render_html already ran.",
+    "schema_needed": "Unsloth did not run this call because its text could not be read exactly. "
+    "The model was asked to make it again.",
 }
+
+_ASK_USER_SKIPPED = "Unsloth did not show this question because one was already asked."
 
 # Verbatim from the local loops: the last pass answers instead of asking for more.
 _BUDGET_EXHAUSTED_NUDGE = (
@@ -416,6 +460,9 @@ class ToolLoopRun:
     promoted_image_parts: tuple = ()
     served_window: Callable[[], Awaitable[int | None]] | None = None
     max_tokens: int | None = None
+    loaded_mcp_tools: tuple = ()
+    # None declares deferred schemas on the wire. An empty exchange keeps the listing fixed.
+    mcp_match_exchange: dict | None = None
 
 
 @dataclass(frozen = True)
@@ -630,6 +677,8 @@ class _Turn:
     healed: list[dict[str, Any]] = field(default_factory = list)
     text: list[str] = field(default_factory = list)
     reasoning: list[str] = field(default_factory = list)
+    # Kept even when not replayed: a turn that only thought is nudged.
+    thought: list[str] = field(default_factory = list)
     reasoning_extra: dict[str, Any] | None = None
     finish_reason: str | None = None
     # Provider-run tool results keyed by call id, so a repeated end event cannot record one twice.
@@ -1528,6 +1577,7 @@ async def _stream_with_studio_tools(
     # search_conversation filters on this: the request plus every message the loop added, so a
     # result of this turn that a refit evicted stays findable (llama_cpp's _extend_live_branch).
     live_branch = list(restored)
+    request = request_text(live_branch)
     live_branch_ids = {id(message) for message in conversation}
 
     def extend_live_branch() -> list[dict]:
@@ -1619,6 +1669,21 @@ async def _stream_with_studio_tools(
             yield _sse(event)
         conversation.extend(autoinject["messages"])
 
+    exchange = run.mcp_match_exchange
+    if (
+        exchange
+        and exchange.get("messages")
+        and tool_choice != "none"
+        and not forced_tool_name(tool_choice)
+        and not run.continue_final_message
+        and (unlimited or remaining > 0)
+        # A knowledge-base search already ends the prompt in a tool result.
+        and (autoinject or not exchange.get("costs_thinking"))
+    ):
+        for event in exchange["events"]:
+            yield _sse(event)
+        conversation.extend(exchange["messages"])
+
     round_id = 0
     executed_any = False
     model_name = run.model or "external"
@@ -1631,6 +1696,7 @@ async def _stream_with_studio_tools(
         deduplicate_tool_calls = policy.deduplicate_tool_calls is not False,
         session_id = session_id,
         thread_id = thread_id,
+        loaded_mcp_tools = run.loaded_mcp_tools,
     )
     if hasattr(transport, "before_send"):
         transport.before_send = controller.messages_to_send
@@ -1638,6 +1704,8 @@ async def _stream_with_studio_tools(
     reprompts = 0
     max_reprompts = MAX_ACT_REPROMPTS
     last_reprompt_text = ""
+    thought_nudged = False
+    reply_before_tools = ""
     provider_turns = 0
     used_call_ids: set[str] = _replayed_call_ids(conversation)
     # The client keeps one card list across rounds, so numbering carries over.
@@ -1646,6 +1714,7 @@ async def _stream_with_studio_tools(
     fruitless_turns = 0
     # Headroom for no-op, nudge and final-answer passes; unlimited keeps its own budget, not a smaller cap, or productive runs get cut short.
     max_provider_turns = max(1, remaining) + 2 * MAX_ACT_REPROMPTS + 4
+    provider_retries = 0
 
     while not cancel_event.is_set():
         if provider_turns >= max_provider_turns:
@@ -1663,11 +1732,32 @@ async def _stream_with_studio_tools(
         healer = None
         # Hold the turn-ending chunk until finalize() says whether a call was promoted, then arm the headerless stripper; arming at promotion is too late.
         held_final: str | None = None
+        provider_error_line: str | None = None
+        provider_error: Any = None
 
-        # External APIs cannot separate decoding schemas from the prompt's tools.
-        active_tools = controller.active_tools(include_deferred = True)
+        # A model that searches again and finds nothing new is not using the found tools, so declare them.
+        held = exchange is not None and not controller.release_mcp_listing
+        controller.mcp_listing_held = held
+        # Text healing still needs the schemas delivered in search results.
+        active_tools = controller.active_tools(include_deferred = not held)
+        decoding_tools = controller.active_tools(include_deferred = True) if held else active_tools
+        if hasattr(transport, "grammar_tools"):
+            transport.grammar_tools = decoding_tools if decoding_tools != active_tools else None
+        loaded = (
+            [t for t in decoding_tools if (t.get("function") or {}).get("name") not in heal_names]
+            if heal_names
+            else []
+        )
+        turn_heal_tools = tools + loaded if loaded else tools
+        turn_heal_names = (
+            heal_gate(policy.auto_heal, turn_heal_tools, tool_choice) if loaded else heal_names
+        )
         tools_available = (
-            tool_choice != "none" and bool(active_tools) and (unlimited or remaining > 0)
+            tool_choice != "none"
+            and bool(active_tools)
+            and (unlimited or remaining > 0)
+            # The last turn is always the answer.
+            and provider_turns < max_provider_turns
         )
         # Withdraw the catalog and pin "none" so the model cannot call a tool it was just denied.
         turn_tool_choice = tool_choice if tools_available else "none"
@@ -1700,13 +1790,27 @@ async def _stream_with_studio_tools(
                 upstream_model = payload.get("model")
                 if isinstance(upstream_model, str) and upstream_model:
                     model_name = upstream_model
+                if "usage" in payload and isinstance(payload.get("usage"), dict):
+                    if turn.usage is None:
+                        turn.usage = {}
+                    _update_usage_snapshot(turn.usage, payload["usage"])
+                # Strata sends timings on the finish chunk, not with usage.
+                if isinstance(payload.get("timings"), dict):
+                    last_timings = payload["timings"]
+                error = payload.get("error")
+                if is_sse_error(error):
+                    # Choice and usage filtering can swallow a mixed error chunk.
+                    if "choices" in payload or "usage" in payload:
+                        line = _sse({"error": error})
+                    if healer is not None:
+                        for kind, value in healer.finalize(promote = False):
+                            if kind == "text" and value:
+                                turn.text.append(value)
+                                yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                    provider_error_line = line
+                    provider_error = error
+                    break
                 if "usage" in payload:
-                    if isinstance(payload.get("usage"), dict):
-                        if turn.usage is None:
-                            turn.usage = {}
-                        _update_usage_snapshot(turn.usage, payload["usage"])
-                    if isinstance(payload.get("timings"), dict):
-                        last_timings = payload["timings"]
                     if _is_usage_only(payload):
                         # Usage is withheld and sent as one sum at loop end, so multi-turn answers avoid partial counts.
                         continue
@@ -1719,10 +1823,10 @@ async def _stream_with_studio_tools(
                 if not isinstance(choice, dict):
                     yield line
                     continue
-                if heal_names and healer is None and choices:
+                if turn_heal_names and healer is None and choices:
                     healer = StreamToolCallHealer(
-                        heal_names,
-                        tools,
+                        turn_heal_names,
+                        turn_heal_tools,
                         native = getattr(transport, "native_tool_format", None),
                         skip_leading_think = True,
                         prefilled_thought_closers = getattr(
@@ -1738,8 +1842,10 @@ async def _stream_with_studio_tools(
                     reasoning = delta.get("reasoning")
                 if healer is not None and isinstance(reasoning, str):
                     healer.separate_reasoning_seen()
-                if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
-                    turn.reasoning.append(reasoning)
+                if isinstance(reasoning, str):
+                    turn.thought.append(reasoning)
+                    if getattr(transport, "preserves_reasoning", False):
+                        turn.reasoning.append(reasoning)
                 content = delta.get("content")
                 raw_calls = delta.get("tool_calls")
                 extra = delta.get("extra_content")
@@ -1815,25 +1921,26 @@ async def _stream_with_studio_tools(
                     else:
                         yield _rewrite_content(payload, choice, visible)
 
-            if healer is not None:
-                for kind, value in healer.finalize():
-                    if kind == "text":
-                        if value:
-                            turn.text.append(value)
-                            yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
-                    elif kind == "tool_call":
-                        turn.healed.append(value)
+            else:
+                if healer is not None:
+                    for kind, value in healer.finalize():
+                        if kind == "text":
+                            if value:
+                                turn.text.append(value)
+                                yield _sse({"choices": [{"index": 0, "delta": {"content": value}}]})
+                        elif kind == "tool_call":
+                            turn.healed.append(value)
 
-            # Arm without held_final: [DONE]-only lacks finish_reason; openai-node rejects it.
-            if (
-                turn.healed
-                and turn.finish_reason not in ("length", "content_filter")
-                and policy.on_withheld_tool_call is not None
-            ):
-                policy.on_withheld_tool_call()
-            if held_final is not None:
-                yield held_final
-                held_final = None
+                # Arm without held_final: [DONE]-only lacks finish_reason; openai-node rejects it.
+                if (
+                    turn.healed
+                    and turn.finish_reason not in ("length", "content_filter")
+                    and policy.on_withheld_tool_call is not None
+                ):
+                    policy.on_withheld_tool_call()
+                if held_final is not None:
+                    yield held_final
+                    held_final = None
 
         finally:
             # Release the upstream now; async-generator finalisation runs after the route closed.
@@ -1844,6 +1951,11 @@ async def _stream_with_studio_tools(
                 except (RuntimeError, GeneratorExit):
                     pass
 
+        anchor = getattr(transport, "prompt_usage", None)
+        if anchor is not None:
+            anchor.record(
+                transport.sent_messages, turn.usage if provider_error_line is None else None
+            )
         if turn.usage is not None:
             parts = _usage_int(turn.usage, "prompt_tokens") + _usage_int(
                 turn.usage, "completion_tokens"
@@ -1859,7 +1971,45 @@ async def _stream_with_studio_tools(
         if policy.on_provider_turn_end is not None:
             policy.on_provider_turn_end()
 
-        if turn.provider_compaction is not None:
+        provider_failed = provider_error_line is not None
+        retry_limit = _provider_retry_limit()
+        if (
+            provider_failed
+            and provider_retries < retry_limit
+            and _is_transient_provider_error(provider_error)
+            # Only reasoning reached the client, so a retry duplicates nothing else.
+            and not (
+                turn.text
+                or turn.by_index
+                or turn.hosted_results
+                or turn.provider_compaction
+                or turn.reasoning_extra
+            )
+        ):
+            provider_retries += 1
+            logger.warning(
+                "Provider stream failed (%s); retrying the model call (%d/%d)",
+                provider_error,
+                provider_retries,
+                retry_limit,
+            )
+            yield _status_sse(
+                _PROVIDER_RETRY_STATUS.format(attempt = provider_retries, limit = retry_limit)
+            )
+            delay = min(_PROVIDER_RETRY_BASE_S * 2 ** (provider_retries - 1), 30.0)
+            deadline = time.monotonic() + delay
+            beat = time.monotonic()
+            while not cancel_event.is_set() and (left := deadline - time.monotonic()) > 0:
+                await asyncio.sleep(min(left, 0.25))
+                if time.monotonic() - beat >= TOOL_HEARTBEAT_INTERVAL_S:
+                    beat = time.monotonic()
+                    yield _SSE_KEEPALIVE
+            yield _status_sse("")
+            provider_turns -= 1
+            continue
+        if not provider_failed:
+            provider_retries = 0
+        if not provider_failed and turn.provider_compaction is not None:
             compaction_message = turn.compaction_replay_message()
             assert compaction_message is not None
             system_messages = [
@@ -1875,7 +2025,7 @@ async def _stream_with_studio_tools(
             resumes_partial = False
 
         # stop is exempt: llama.cpp, vLLM finish valid calls with it; refusing disables them.
-        truncated = turn.finish_reason in ("length", "content_filter")
+        truncated = not provider_failed and turn.finish_reason in ("length", "content_filter")
         if truncated and healer is not None and turn.healed:
             # Truncated calls must not run; give back the exact healed span so the text survives, released at turn end since length is only known then.
             for healed_call in turn.healed:
@@ -1884,9 +2034,12 @@ async def _stream_with_studio_tools(
                     continue
                 turn.text.append(span)
                 yield _sse({"choices": [{"index": 0, "delta": {"content": span}}]})
-        # Truncation wins: half-written arguments are never shown.
         unrun_reason = None
-        if truncated:
+        if provider_failed:
+            # Healed calls have not been relayed.
+            turn.healed.clear()
+            unrun_reason = _TOOL_PROVIDER_FAILED
+        elif truncated:
             unrun_reason = _TOOL_TRUNCATED
         elif tool_choice == "none":
             unrun_reason = _TOOL_CHOICE_NONE
@@ -1898,7 +2051,7 @@ async def _stream_with_studio_tools(
                 for card_line in _unrun_call_card(
                     tool_name = name,
                     tool_call_id = unrun_id,
-                    arguments = {} if truncated else raw_call.get("arguments"),
+                    arguments = {} if truncated or provider_failed else raw_call.get("arguments"),
                     result = unrun_reason,
                     provenance = _unrun_provenance(name, round_id + 1),
                 ):
@@ -1909,8 +2062,14 @@ async def _stream_with_studio_tools(
             # Clear the badge only when a call was streamed, so the client closes the card of a refused call; [DONE]-only streams have no other boundary.
             if turn.by_index:
                 yield _status_sse("")
+            if provider_error_line is not None:
+                yield provider_error_line
+                break
             # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
+            # A turn that only thought leaves a blank reply (#23890): nudged once.
+            thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
+            intent_text = "".join(turn.thought) if thought_only else visible_answer
             # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -1918,14 +2077,20 @@ async def _stream_with_studio_tools(
                 and nudge_enabled(policy.nudge_tool_calls)
                 and not controller.force_final_answer
                 and reprompts < max_reprompts
-                and is_short_intent_without_action(visible_answer)
-                and not is_reprompt_repeat(visible_answer, last_reprompt_text)
+                and (
+                    not thought_nudged
+                    and not answered_before_tools(conversation, reply_before_tools)
+                    if thought_only
+                    else is_short_intent_without_action(visible_answer)
+                )
+                and not is_reprompt_repeat(intent_text, last_reprompt_text)
             ):
                 reprompts += 1
-                last_reprompt_text = visible_answer
+                thought_nudged = thought_nudged or thought_only
+                last_reprompt_text = intent_text
                 stalled_hosted = turn.hosted_replay_text()
-                if stalled_hosted:
-                    # A hosted tool ran with no local call after it; this path skips the replay the reprompt relies on.
+                if stalled_hosted or visible_answer.strip():
+                    # Without its own reply in the prompt the model answers the same message again.
                     stalled_message: dict[str, Any] = {
                         "role": "assistant",
                         "content": visible_answer,
@@ -1955,6 +2120,7 @@ async def _stream_with_studio_tools(
         started_fetches.clear()
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
+        controller.begin_batch(calls)
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
                 break
@@ -2022,7 +2188,12 @@ async def _stream_with_studio_tools(
                         call.get("card_id") or call.get("stream_id") or decision.tool_call_id
                     ),
                     arguments = decision.arguments,
-                    result = _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call."),
+                    result = (
+                        _ASK_USER_SKIPPED
+                        if decision.tool_name == ASK_USER_TOOL_NAME
+                        and decision.action == "render_html_repeat"
+                        else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
+                    ),
                     provenance = decision.provenance,
                 ):
                     yield card_line
@@ -2076,9 +2247,12 @@ async def _stream_with_studio_tools(
             if needs_confirmation:
                 note_host_access(approval_id, name, arguments)
 
+            connection = bind_mcp_approval(decision_slot, decision.tool_name)
             start_event = decision.tool_start_event()
             start_event["approval_id"] = approval_id
             start_event["awaiting_confirmation"] = needs_confirmation
+            if connection:
+                start_event["mcp_connection"] = connection_token(connection)
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirmation:
@@ -2134,25 +2308,12 @@ async def _stream_with_studio_tools(
                     abort_tool_decision(decision_slot, approval_id)
 
             if denied:
-                # An unanswered approval is not a user decision; do not say the user declined.
-                denied_text = (
-                    TOOL_APPROVAL_EXPIRED_MESSAGE
-                    if denied_reason == DECISION_EXPIRED
-                    else TOOL_REJECTED_MESSAGE
-                )
-                yield _sse(
-                    {
-                        "type": "tool_end",
-                        "tool_name": name,
-                        "tool_call_id": card_id,
-                        "result": denied_text,
-                        "provenance": decision.provenance,
-                    }
-                )
+                denial = decision.tool_denied_event(denied_reason)
+                yield _sse(denial)
                 denied_message: dict[str, Any] = {
                     "role": "tool",
                     "name": name,
-                    "content": denied_text,
+                    "content": denial["result"],
                 }
                 if call_id:
                     denied_message["tool_call_id"] = call_id
@@ -2167,6 +2328,7 @@ async def _stream_with_studio_tools(
             def _invoke(
                 output_callback: Any,
                 call = decision,
+                approved_connection = connection,
                 approved = host_access_approved,
                 strict = strict_isolation,
                 share = image_share,
@@ -2201,12 +2363,16 @@ async def _stream_with_studio_tools(
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
+                if accepts_kwarg(execute_tool, "request_text"):
+                    kwargs["request_text"] = request
                 if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
+                    if accepts_kwarg(execute_tool, "result_reader"):
+                        kwargs["result_reader"] = result_reader_for(allowed_tool_names)
                     kwargs["result_budget_tokens"] = _result_budget_tokens(
                         window,
                         run.max_tokens,
                         getattr(transport, "sent_messages", None) or conversation,
-                        controller.active_tools(include_deferred = True),
+                        controller.active_tools(include_deferred = not held),
                         turn,
                         calls,
                         tool_messages,
@@ -2224,11 +2390,17 @@ async def _stream_with_studio_tools(
                 if accepts_output_callback(execute_tool):
                     kwargs["output_callback"] = output_callback
                 kwargs.update(search_images_kwargs(execute_tool, call.tool_name))
+                if approved_connection is not None:
+                    kwargs["mcp_approval"] = approved_connection
                 if share is not None:
                     kwargs["mcp_image"] = share["image"]
                 if analyses is not None and accepts_kwarg(execute_tool, "python_analyses"):
                     kwargs["python_analyses"] = analyses
-                return execute_tool(call.tool_name, call.arguments, **kwargs)
+                if offers_background_tasks(tools) and accepts_kwarg(
+                    execute_tool, "background_tasks"
+                ):
+                    kwargs["background_tasks"] = True
+                return call.run(execute_tool, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
             if tool_stream is not None and not (
@@ -2380,6 +2552,7 @@ async def _stream_with_studio_tools(
 
         yield _status_sse("")
 
+        reply_before_tools = "".join(turn.text)
         assistant_message: dict[str, Any] = {
             "role": "assistant",
             # Markup never replays: the call is carried structurally below.
@@ -2419,17 +2592,23 @@ async def _stream_with_studio_tools(
                 loop_mcp_image_parts,
                 _lead,
             )
+        if controller.asked_user:
+            break
 
         if turn_executed_real_tool:
             max_reprompts = _MAX_POST_TOOL_REPROMPTS
             reprompts = 0
             fruitless_turns = 0
-        else:
+        # A listing released in this round still owes the model the declared tools.
+        elif not (held and controller.release_mcp_listing) and not controller.retrying_wrong_name:
             fruitless_turns += 1
             if fruitless_turns >= _MAX_FRUITLESS_TURNS:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
                 break
-        if remaining <= 0 and not unlimited and not controller.force_final_answer:
+        out_of_turns = provider_turns == max_provider_turns - 1
+        if (
+            out_of_turns or (remaining <= 0 and not unlimited)
+        ) and not controller.force_final_answer:
             if spent_budget_passes:
                 # After the budget-gone nudge it asked for a tool anyway: allow one answer pass, then stop.
                 break

@@ -8,7 +8,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import ast  # noqa: E402
 import logging  # noqa: E402
@@ -34,6 +35,7 @@ _NAMES = (
     "_mark_checkpoint_skips",
     "_mark_layer_kept",
     "_pipeline_stand_in",
+    "_stores_shared_kv",
     "_fsdp2_sharded",
 )
 

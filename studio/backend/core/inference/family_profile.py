@@ -52,6 +52,11 @@ class UntiledVae:
     output_scale: Optional[tuple[int, int]] = None
     bytes_per_frame_latent_pixel: Optional[float] = None
     temporal_scale: Optional[int] = None
+    # (factor, MiB) on top of the estimate, from the measured peak of an untiled 16-bit decode on an NVIDIA RTX card;
+    # None: the generic allowance
+    measured_margin: Optional[tuple[float, int]] = None
+    # largest measured (latent frames, latent pixels); a clip past either keeps the generic allowance
+    measured_up_to: tuple[int, int] = (0, 0)
 
 
 @dataclass(frozen = True)
@@ -66,11 +71,17 @@ class FamilyProfile:
     # tokens above. For layers whose quantisation error is measured to dominate the image delta regardless of the
     # scheme (FLUX.3: per-token modulations, the 20480-wide text projection, the text-stream per-mode blocks).
     quant_exclude_tokens: tuple[str, ...] = ()
+    # Name tokens left dense for the fp8 scheme only (int8 keeps its own table above, so hosted int8 files still
+    # validate). Baked into fp8 artifacts like the rest: a hosted fp8 file built without them is refused online, used offline.
+    fp8_exclude_tokens: tuple[str, ...] = ()
     # fp8 Linears dequantised to bf16 at load (no act quant); not an exclusion, so hosted fp8 files still validate.
     fp8_weight_only_tokens: tuple[str, ...] = ()
     # int8 name tokens whose small-M Linears get activation rows PADDED to the ``_int_mm`` floor instead of excluded.
     int8_pad_tokens: tuple[str, ...] = ()
     int8_convrot: Optional[ConvRotSpec] = None
+    int8_rotate_hosted: tuple[str, ...] = ()
+    # Prefixes whose Linears keep int8 weights but take unquantised inputs.
+    int8_hosted_weight_only: tuple[str, ...] = ()
     # nvfp4 Linears reachable with an EMPTY activation (zero-row guard after quantization).
     nvfp4_zero_row_tokens: tuple[str, ...] = ()
     # Schemes denied per model (even explicit); a passing NVFP4 gate lifts nvfp4 deny per base.
@@ -89,6 +100,10 @@ class FamilyProfile:
     rdna_explicit_w8a8: Optional[str] = None
     # Turing (sm_75, fp16-only) AUTO int8 evidence; None = fp16. Kill switch UNSLOTH_DIFFUSION_FP16_CARD_INT8=0.
     turing_auto_int8: Optional[str] = None
+    turing_auto_int8_variants: tuple[tuple[str, str], ...] = ()
+    # (repo, evidence): an int8 load of it with speed unset runs better at `eager` than at `off` on such a card.
+    # Kill switch UNSLOTH_DIFFUSION_FP16_CARD_AUTO_EAGER=0.
+    turing_int8_auto_eager: tuple[tuple[str, str], ...] = ()
     # Video: prequant DiT schemes AUTO seeds even where bf16 fits resident (else auto keeps resident bf16).
     auto_prequant_when_resident: frozenset[str] = frozenset()
     # Text-encoder int8 keep-bf16 schedule (skip_first, skip_last) decoder blocks; None = int8 falls back to fp8.

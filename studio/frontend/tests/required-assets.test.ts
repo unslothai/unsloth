@@ -7,11 +7,20 @@ import {
   imageCheckpointSelection,
   checkpointFirst,
   assetLabel,
+  isRequiredAssetJob,
   additionalAssetDownloads,
   selectDownloadEntries,
   downloadBytes,
   formatDownloadBytes,
 } from "../src/features/hub/download-manager/required-assets.ts";
+test("training and checkpoint downloads keep their labels alongside staged assets", () => {
+  assert.equal(isRequiredAssetJob({ variant: `@training-${"a".repeat(32)}` }), false);
+  assert.equal(isRequiredAssetJob({ variant: "@stage", checkpoint: true }), false);
+  assert.equal(isRequiredAssetJob({ variant: "@stage", checkpoint: false }), true);
+  assert.equal(isRequiredAssetJob({ variant: "@legacy", scopedFiles: ["main.gguf"] }), false);
+  assert.equal(isRequiredAssetJob({ variant: "@legacy", scopedFiles: ["vae/model.safetensors"] }), true);
+});
+
 const model = {
   repoId: "m",
   files: ["model.gguf"],
@@ -65,7 +74,23 @@ test("encoder configuration does not mislabel a decoder asset group", () => {
       bytes: 9.4e9,
       files: ["Qwen-Image-2.1-text_encoder-FP8.safetensors"],
     }),
-    "Text encoder",
+    "Text encoder (FP8)",
+  );
+});
+
+test("the encoder file determines precision, never the repository or a config file", () => {
+  const repoId = "unsloth/Qwen-Image-2.1-FP8";
+  const label = (...files: string[]) => assetLabel({ repoId, files, bytes: 100 });
+  const int8 = "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors";
+  assert.equal(label(int8, "text_encoder-FP8.json"), "Text encoder (INT8)");
+  assert.equal(label("text_encoder/model.safetensors"), "Text encoder");
+  assert.equal(label(int8, "text_encoder-FP8.safetensors"), "Text encoder");
+  assert.equal(label(int8, "vae/model.safetensors"), "Encoder & decoder");
+  assert.equal(label("FLUX.1-text_encoder_2-INT8-ConvRot.safetensors"), "Text encoder (INT8)");
+  assert.equal(label(int8, "clip.safetensors"), "Text encoder");
+  assert.equal(
+    assetLabel({ repoId, files: [int8, "Qwen-Image-2.1-INT8.safetensors"], bytes: 20e9 }, "Required files"),
+    "Required files",
   );
 });
 

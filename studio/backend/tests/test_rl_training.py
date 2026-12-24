@@ -258,6 +258,10 @@ def test_python_rewards_require_the_os_sandbox_unless_the_run_opts_out():
             },
             "weight other than 0",
         ),
+        (
+            {"objective": "dpo", "rl_method": "orpo"},
+            "either objective or rl_method",
+        ),
         ({"objective": "dpo", "rl_beta": 0}, "DPO needs a beta above 0"),
         ({"objective": "orpo", "rl_beta": 0}, "ORPO needs a beta above 0"),
     ],

@@ -10,6 +10,7 @@ GQA shapes, and the router engaging on a Gemma-4 style call.
 
 import importlib.util
 import os
+import sys
 
 import pytest
 import torch
@@ -32,9 +33,24 @@ def _load():
 
 
 LH = _load()
-_SM80 = has_real_cuda() and torch.version.hip is None and torch.cuda.get_device_capability()[0] >= 8
-_ROCM = has_real_cuda() and torch.version.hip is not None and LH._rocm_arch_allowed(0)
+_SM80 = (
+    has_real_cuda() and not LH._is_rocm_torch(torch) and torch.cuda.get_device_capability()[0] >= 8
+)
+_ROCM = has_real_cuda() and LH._is_rocm_torch(torch) and LH._rocm_arch_allowed(0)
 _ENGAGES = _SM80 or _ROCM
+# Direct kernel calls run on any ROCm GPU; only pre-Ampere NVIDIA (T4) runs out of shared memory.
+_KERNEL_RUNS = _SM80 or (has_real_cuda() and LH._is_rocm_torch(torch))
+
+
+@pytest.fixture(autouse = True)
+def _keep_packed_router_original():
+    # Restore _ORIG_SDPA (ALL_ATTENTION_FUNCTIONS misses it): a stale router breaks dynamo's by-name import.
+    packed = sys.modules.get("unsloth.utils.hf_packed_attention")
+    orig = getattr(packed, "_ORIG_SDPA", None)
+    saved = list(orig) if isinstance(orig, list) else None
+    yield
+    if saved is not None:
+        orig[:] = saved
 
 
 @pytest.fixture(autouse = True)
@@ -170,7 +186,9 @@ def _reference(q, k, v, allowed):
     return (scores.softmax(-1) @ v).transpose(1, 2)
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 @pytest.mark.parametrize("S", [17, 64, 131])
 @pytest.mark.parametrize("heads", [(4, 4), (8, 2), (8, 1)])
 @pytest.mark.parametrize("kind", ["causal", "packed", "right_pad"])
@@ -475,7 +493,9 @@ def test_self_check_oom_falls_back_to_sdpa(monkeypatch):
     assert LH._SELF_CHECK[key] is False
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 def test_autotune_of_a_new_shape_adds_no_flush_buffer():
     dtype = _cuda_dtype()
     # G = 3 is not used elsewhere in this file, so this call autotunes fwd and bwd from scratch.
@@ -792,7 +812,9 @@ def test_router_sends_a_wide_row_stride_query_to_sdpa():
     torch.cuda.empty_cache()
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 def test_backward_copies_a_wide_row_stride_grad():
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
     S = 5
@@ -921,7 +943,54 @@ def test_router_compiled_takes_a_block_verified_causal_mask(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+@pytest.mark.skipif(not _SM80, reason = "the router engages on CUDA sm80+ only")
+def test_compiled_right_padded_global_attention_matches_sdpa_gradients(monkeypatch):
+    dtype = _cuda_dtype()
+    device = torch.device("cuda", torch.cuda.current_device())
+    assert LH._self_check(device, dtype)
+
+    class Gemma4TextAttention(_Module):
+        head_dim, is_sliding = 512, False
+
+    module = Gemma4TextAttention()
+    layer = torch.nn.Module()
+    layer.self_attn = module
+    path = os.path.join(os.path.dirname(_PATH), "..", "models", "_block_compile.py")
+    spec = importlib.util.spec_from_file_location("_padded_global_block", path)
+    block = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(block)
+    monkeypatch.setitem(sys.modules, block._LH_MODULE, LH)
+    monkeypatch.setattr(LH, "_PATCHED", [True])
+
+    def unexpected_fallback(*args, **kwargs):
+        raise AssertionError("verified intervals should reach the tiled kernel")
+
+    router = LH._make_router(unexpected_fallback)
+    compiled = torch.compile(lambda q, k, v, mask: router(module, q, k, v, mask)[0], fullgraph = True)
+    length = 40
+    inputs = [
+        torch.randn(2, heads, length, 512, device = device, dtype = dtype).requires_grad_()
+        for heads in (4, 1, 1)
+    ]
+    for end in (31, 25):
+        mask = _causal(length).to(device).expand(2, 1, -1, -1).clone()
+        mask[1, :, :, end:] = False
+        setattr(mask, block._PLAIN_CAUSAL_ATTR, False)
+        hidden = inputs[0][:, 0]
+        prepared = block._global_interval_mask(layer, hidden, {"attention_mask": mask})
+        got = compiled(*inputs, prepared["attention_mask"])
+        refs = [value.detach().float().requires_grad_() for value in inputs]
+        want = _reference(*refs, mask)
+        grad = torch.randn_like(got)
+        actual = torch.autograd.grad(got, inputs, grad)
+        expected = torch.autograd.grad(want, refs, grad.float())
+        for result, reference in zip((got, *actual), (want, *expected)):
+            torch.testing.assert_close(result.float(), reference, rtol = 0.04, atol = 0.04)
+
+
+@pytest.mark.skipif(
+    not _KERNEL_RUNS, reason = "pre-Ampere NVIDIA lacks the shared memory for the head_dim 512 tiles"
+)
 @pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
 def test_dkdv_head_split_matches_unsplit(monkeypatch, heads):
     # One kv head over a short sequence left most SMs idle in the dK / dV pass; the split sums
@@ -1094,14 +1163,16 @@ def test_tile_classes_by_capability_and_shared_memory(monkeypatch):
     assert LH._tiles(torch.device("cuda", 0)) is None
 
 
-_TMA = (
+_TMA_ANY = (
     has_real_cuda()
     and LH.TensorDescriptor is not None
     and torch.cuda.get_device_capability()[0] >= 9
 )
+# ROCm gfx11/gfx12 pass major >= 9 with TensorDescriptor, but the TMA engagement counts are NVIDIA only.
+_TMA = _TMA_ANY and not LH._is_rocm_torch(torch)
 
 
-@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need NVIDIA sm90+ and Triton >= 3.4")
 @pytest.mark.parametrize("heads", [(16, 1), (8, 2)])
 @pytest.mark.parametrize("kind", ["causal", "packed"])
 @pytest.mark.parametrize("S", [131, 1100])
@@ -1134,7 +1205,7 @@ def test_tma_path_matches_reference_and_the_pointer_kernels(monkeypatch, heads, 
         torch.testing.assert_close(a, b, rtol = 2e-2, atol = 2e-2 * b.abs().max().item())
 
 
-@pytest.mark.skipif(not _TMA, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
+@pytest.mark.skipif(not _TMA_ANY, reason = "TMA descriptors need sm90+ and Triton >= 3.4")
 def test_tma_failure_falls_back_to_the_pointer_kernels(monkeypatch):
     index = torch.cuda.current_device()
     monkeypatch.setitem(LH._TILE_CLASS, index, "sm12x")

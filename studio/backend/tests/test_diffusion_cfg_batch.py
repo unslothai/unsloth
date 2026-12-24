@@ -815,11 +815,17 @@ def test_an_explicit_speed_off_request_keeps_one_branch_per_call(monkeypatch, of
 
 def test_both_backends_pass_the_requested_speed_mode():
     import inspect
+    import re
 
     from core.inference import diffusion, video
+
     for module in (diffusion, video):
         src = inspect.getsource(module)
-        calls = [c for c in src.split("install_cfg_batch(")[1:] if not c.startswith("pipe: Any")]
+        calls = [
+            c
+            for c in re.split(r"(?<!un)install_cfg_batch\(", src)[1:]
+            if not c.startswith("pipe: Any")
+        ]
         assert calls and all(
             "speed_mode = speed_mode" in c.split(")")[0] for c in calls
         ), module.__name__

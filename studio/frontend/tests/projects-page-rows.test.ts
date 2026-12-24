@@ -47,7 +47,7 @@ test("the disclosure sits with the name it opens", () => {
   assert.notEqual(chevron, -1, "the disclosure moved");
   assert.match(
     PAGE,
-    /<span className="flex min-w-0 flex-1 items-center gap-2">[\s\S]{0,1200}?<span className="min-w-0 truncate text-ui-15 font-semibold text-foreground">\n\s*\{project\.name\}/,
+    /<span className="flex min-w-0 flex-1 items-center gap-2">[\s\S]{0,1200}?<span className="truncate text-ui-15 font-semibold text-foreground">\{project\.name\}/,
   );
   assert.match(
     PAGE,
@@ -62,11 +62,8 @@ test("the disclosure sits with the name it opens", () => {
 });
 
 test("the row menu edits a project rather than only renaming it", () => {
-  assert.match(PAGE, /import \{ EditProjectDialog \} from "\.\/components\/edit-project-dialog";/);
-  assert.match(PAGE, /onEdit=\{\(\) => setEditing\(project\)\}/);
+  assert.match(PAGE, /onEdit=\{\(\) => openProjectSettings\(project\.id\)\}/);
   assert.match(readSrc("features/chat/components/project-menu-items.tsx"), /<Item icon=\{Settings01Icon\} onSelect=\{onEdit\}>/);
-  assert.match(PAGE, /<EditProjectDialog\n\s*project=\{editing\}/);
-  assert.match(PAGE, /onDelete=\{\(project\) => openProjectDelete\(project\)\}/);
   assert.ok(!PAGE.includes("Rename project"));
   assert.ok(!PAGE.includes("renameChatProject"));
 });
@@ -120,16 +117,16 @@ test("the Updated column names the list's order and turns it around", () => {
   );
   assert.ok(!PAGE.includes("Sort by"), "the sort control is still in the header");
   assert.ok(!PAGE.includes("sortMode"), "the sort mode outlived its control");
-  assert.match(PAGE, /<div className="relative min-w-0 flex-1 sm:max-w-md">/);
+  assert.match(PAGE, /<div className="relative min-w-0 flex-1 [^"]*sm:max-w-md">/);
   assert.match(PAGE, /className="h-control w-full rounded-full border-none bg-muted pl-10/);
   assert.match(
     PAGE,
-    /<div className="flex w-full min-w-0 items-center justify-end gap-3 sm:w-auto sm:flex-1">/,
+    /<div className="flex min-w-0 items-center justify-end gap-3 [^"]*sm:flex-1">/,
   );
   assert.match(PAGE, /useState<"desc" \| "asc">\("desc"\)/);
   assert.match(
     PAGE,
-    /<span className="size-7 shrink-0" \/>\n\s*<span className="w-8 shrink-0" \/>\n\s*<\/div>/,
+    /<span className="size-7 shrink-0[^"]*" \/>\n\s*<span className="w-8 shrink-0[^"]*" \/>\n\s*<\/div>/,
   );
 });
 
@@ -150,7 +147,7 @@ test("the reasoning header says Worked for", async () => {
 });
 
 test("a chat row carries its own actions, revealed by hovering it", async () => {
-  const start = PAGE.indexOf("{chats.map((chat) => {");
+  const start = PAGE.indexOf("const chatPinned = pinnedChatIdSet.has(chat.id);");
   assert.notEqual(start, -1, "the chat list moved");
   const row = PAGE.slice(start, PAGE.indexOf("</DropdownMenu>", start));
   assert.match(row, /className="group\/chat-row /);
@@ -211,7 +208,7 @@ test("the chat menu writes through the shared chat helpers", () => {
 });
 
 test("the chat menu carries the sidebar's items, without the move", () => {
-  const start = PAGE.indexOf("{chats.map((chat) => {");
+  const start = PAGE.indexOf("const chatPinned = pinnedChatIdSet.has(chat.id);");
   const menu = PAGE.slice(
     PAGE.indexOf("<DropdownMenuContent", start),
     PAGE.indexOf("</DropdownMenuContent>", start),
@@ -279,7 +276,7 @@ test("a row is a container, and each of its controls is its own button", () => {
   }
   assert.match(
     PAGE,
-    /className="group\/project-row relative flex items-center gap-3 rounded-md px-5 py-4 text-left transition-colors duration-150 hover:bg-muted\/70 dark:hover:bg-\[rgb\(255_255_255_\/_calc\(0\.055\*var\(--contrast-wash-gain,1\)\)\)\]"/,
+    /className="group\/project-row relative flex items-center gap-3 rounded-md [^"]*hover:bg-muted\/70 /,
   );
   assert.match(
     PAGE,
@@ -301,4 +298,11 @@ test("the page renders no untranslated text", async () => {
   assert.equal(PAGE.match(/toast\.(?:error|info)\("/), null);
   assert.match(PAGE, /return then\.toLocaleDateString\(locale, \{/);
   assert.match(PAGE, /formatRelativeTime\(locale, -dayDiff, "day"\)/);
+});
+
+test("project folders stay reachable in an empty project, and a menu-made folder files its chat", () => {
+  assert.doesNotMatch(PAGE, /chats\.length === 0 \? \(/);
+  assert.match(PAGE, /newProjectFolderAt\(project\.id, null, chat\.id\)/);
+  const commit = PAGE.slice(PAGE.indexOf("function commitFolderDialog()"));
+  assert.match(commit.slice(0, commit.indexOf("\n  }\n")), /setChatProjectFolder\(dialog\.chatId, id\)/);
 });

@@ -23,6 +23,10 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 
+def _just_urls(decoded) -> list:
+    return [url for url, _image in decoded]
+
+
 # inference.py imports unsloth and trl at module scope, which backend CI does not install.
 def _stub_if_missing(
     name,
@@ -549,6 +553,29 @@ def test_an_imported_claude_code_read_image_reaches_the_model():
     out = promote_history(history, vision = True)
 
     assert out[1]["content"] == '{"result":""}'
+    assert out[2]["content"][1]["type"] == "image_url"
+
+
+def test_an_imported_pi_read_image_reaches_the_model():
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "k1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "k1",
+            "name": "read",
+            "content": _envelope("Read image file [image/png]", _image()),
+        },
+    ]
+
+    out = promote_history(history, vision = True)
+
+    assert out[1]["content"] == "Read image file [image/png]"
     assert out[2]["content"][1]["type"] == "image_url"
 
 
@@ -1083,9 +1110,9 @@ def test_an_oversized_parallel_batch_keeps_its_newest_results():
         [{"data": _png(size = (4 + index, 4 + index)), "mimeType": "image/png"} for _ in range(4)]
         for index in range(3)
     ]
-    per_result = [set(mcp_images._decoded_urls(images, 4)) for images in results]
+    per_result = [set(_just_urls(mcp_images._decoded(images, 4))) for images in results]
 
-    urls = mcp_images._decoded_urls_per_result(results)
+    urls = _just_urls(mcp_images._decoded_per_result(results))
 
     assert len(urls) == mcp_images.MAX_TOTAL_MODEL_IMAGES
     kept = set(urls)
@@ -1175,7 +1202,7 @@ def test_a_live_result_of_unreadable_entries_bounds_its_decode_attempts():
     original = mcp_images._png_data_url
     mcp_images._png_data_url = _counting_url
     try:
-        urls = mcp_images._decoded_urls(junk)
+        urls = _just_urls(mcp_images._decoded(junk))
     finally:
         mcp_images._png_data_url = original
 
@@ -1199,7 +1226,7 @@ def test_the_allowance_still_looks_past_a_run_of_rejects():
     original = mcp_images._png_data_url
     mcp_images._png_data_url = _url
     try:
-        urls = mcp_images._decoded_urls(images)
+        urls = _just_urls(mcp_images._decoded(images))
     finally:
         mcp_images._png_data_url = original
 
@@ -1238,7 +1265,7 @@ def test_a_parallel_batch_shares_one_decode_attempt_budget():
         results = [
             [{"data": f"junk{r}-{i}", "mimeType": "image/png"} for i in range(8)] for r in range(25)
         ]
-        assert mcp_images._decoded_urls_per_result(results) == []
+        assert _just_urls(mcp_images._decoded_per_result(results)) == []
     finally:
         mcp_images._png_data_url = original
 
@@ -1260,7 +1287,7 @@ def test_the_shared_budget_still_reaches_a_good_result_behind_bad_ones():
             [{"data": f"good{i}", "mimeType": "image/png"} for i in range(4)],
             [{"data": f"bad{i}", "mimeType": "image/svg+xml"} for i in range(4)],
         ]
-        urls = mcp_images._decoded_urls_per_result(results)
+        urls = _just_urls(mcp_images._decoded_per_result(results))
     finally:
         mcp_images._png_data_url = original
 
@@ -2569,7 +2596,7 @@ def test_the_content_part_extractor_keeps_marker_text_and_hops_the_split(monkeyp
     assert tool["content"] == "what the tool said"
 
     src = inspect.getsource(inference_route)
-    for fn in ("generate_audio", "_mlx_count_chat_tokens", "chat_count_tokens"):
+    for fn in ("_generate_audio", "_mlx_count_chat_tokens", "chat_count_tokens"):
         body = inspect.getsource(getattr(inference_route, fn))
         assert "await _extract_content_parts_async(" in body, fn
         assert "= _extract_content_parts(" not in body, fn

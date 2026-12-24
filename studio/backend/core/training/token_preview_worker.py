@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -29,22 +30,50 @@ _EXAMPLE_CONVERSATION = [
 ]
 
 
+def _load_gguf_tokenizer(gguf_file: str, token = None):
+    """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
+    from transformers import AutoTokenizer
+    from unsloth._gguf_load import (
+        _packed_config_scope,
+        cache_original_tokenizer,
+        load_gguf_tokenizer_if_missing,
+    )
+
+    folder, name = os.path.split(gguf_file)
+    cache_original_tokenizer(gguf_file, token)
+    # The packed loader training uses builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
+    with _packed_config_scope() or contextlib.nullcontext():
+        tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
+    if tokenizer is None:
+        tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only = True)
+    return tokenizer
+
+
 def _load_tokenizer(config: dict):
     from transformers import AutoTokenizer
 
+    if config.get("gguf_file"):
+        return _load_gguf_tokenizer(config["gguf_file"], config.get("hf_token"))
     source = config.get("tokenizer_source") or config["model_name"]
     token = config.get("hf_token")
     try:
         return AutoTokenizer.from_pretrained(source, token = token, trust_remote_code = False)
     except Exception as root_error:
-        # Spark-TTS keeps its tokenizer under LLM/, as _spark_tts_tokenizer_kwargs reads it for training. No
-        # adapter base fallback: that repo comes from the adapter's own config, which the route never authorized.
+        # Spark-TTS keeps its tokenizer under LLM/. Skip the adapter base because the route never authorized it.
         try:
             return AutoTokenizer.from_pretrained(
                 source, token = token, trust_remote_code = False, subfolder = "LLM"
             )
         except Exception:
-            raise root_error from None
+            pass
+        if isinstance(root_error, ValueError) and "`trust_remote_code=True`" in str(root_error):
+            try:
+                return AutoTokenizer.from_pretrained(
+                    source, token = token, trust_remote_code = False, subfolder = "tokenizer-compat"
+                )
+            except Exception:
+                pass
+        raise root_error from None
 
 
 def _byte_level_decoder() -> dict:
@@ -112,7 +141,7 @@ def _mask(
     """Labels for each row via apply_completion_masking, the call the training worker makes."""
     from datasets import Dataset
     from unsloth.chat_templates import train_on_responses_only
-    from utils.datasets.completion_masking import apply_completion_masking
+    from utils.datasets.completion_masking import apply_completion_masking, resolved_markers
 
     markers: dict[str, Any] = {}
     notes: list[str] = []
@@ -123,11 +152,9 @@ def _mask(
         response_part = None,
         **_ignored,
     ):
-        inner = getattr(trainer.processing_class, "tokenizer", trainer.processing_class)
-        markers["instruction_part"] = instruction_part or getattr(
-            inner, "_unsloth_input_part", None
+        markers["instruction_part"], markers["response_part"] = resolved_markers(
+            trainer.processing_class, instruction_part, response_part
         )
-        markers["response_part"] = response_part or getattr(inner, "_unsloth_output_part", None)
         label_fn = train_on_responses_only(
             None,
             instruction_part = instruction_part,
@@ -400,7 +427,13 @@ def run_token_preview_process(*, cmd_queue: Any, resp_queue: Any, config: dict) 
         from utils.transformers_version import activate_transformers_for_subprocess
         from utils.transformers_backports import install as guard_transformers_parsing
 
-        activate_transformers_for_subprocess(config["model_name"], config.get("hf_token"))
+        if config.get("gguf_file"):
+            from utils.transformers_version import activate_transformers_for_gguf_training
+
+            # The GGUF sidecar training uses: the default transformers may not read this architecture.
+            activate_transformers_for_gguf_training(config["gguf_file"])
+        else:
+            activate_transformers_for_subprocess(config["model_name"], config.get("hf_token"))
         # The unsloth import below comes too late: the tokenizer load parses the repo's config.json.
         guard_transformers_parsing()
         tokenizer = _load_tokenizer(config)

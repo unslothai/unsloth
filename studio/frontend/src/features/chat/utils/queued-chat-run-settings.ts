@@ -4,6 +4,7 @@
 import type { RecommendedSamplingKey } from "../presets/preset-policy";
 import type { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import type { ThreadRecord } from "../types";
+import { useCreateImageStore } from "../stores/create-image-store.ts";
 
 const QUEUED_SETTING_KEYS = [
   "activeGgufVariant",
@@ -13,15 +14,17 @@ const QUEUED_SETTING_KEYS = [
   "reasoningStyle",
   "supportsReasoningOff",
   "reasoningEffortLevels",
+  "reasoningEffortDefault",
   "supportsPreserveThinking",
+  "codexFastMode",
   "reasoningEnabled",
   "reasoningEffort",
   "preserveThinking",
   "toolsEnabled",
   "codeToolsEnabled",
   "codeToolsDeclinedUnderFullAccess",
-  "imageToolsEnabled",
   "mcpEnabledForChat",
+  "mcpChatServerIds",
   "confirmToolCalls",
   "bypassPermissions",
   "permissionMode",
@@ -49,6 +52,10 @@ const QUEUED_SETTING_KEYS = [
   "maxToolCallsPerMessage",
   "toolCallTimeout",
   "autoCompactEnabled",
+  "autoCompactPercent",
+  "autoCompactPercentByModel",
+  "chatAutoCompactPercent",
+  "chatAutoCompactThreadId",
   // A queued send keeps the tab-close choice it was sent with, like every setting above.
   "keepRunningWhenTabClosed",
   // Which sampling values the user owned when queuing; a later preset pick cannot hand them to the load.
@@ -67,6 +74,8 @@ export type QueuedChatRunSettings = Pick<
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
   // When the turn was decided: a pick made after queueing outranks this turn's model.
   modelIntent?: number;
+  // Create image lives in its own store; a queued turn sent with it off stays off.
+  createImageEnabled?: boolean;
 };
 
 type PendingSettings = {
@@ -92,6 +101,7 @@ export function snapshotQueuedChatRunSettings(
   for (const key of QUEUED_SETTING_KEYS) {
     Object.assign(snapshot, { [key]: state[key] });
   }
+  snapshot.createImageEnabled = useCreateImageStore.getState().enabled;
   if (options?.chatOwnedSamplingKeys) {
     snapshot.chatOwnedSamplingKeys = [...options.chatOwnedSamplingKeys];
   }

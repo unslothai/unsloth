@@ -47,7 +47,7 @@ import { type NoteFormat, type NoteReadOnlyReason, encodeNote } from "../note-te
 import { canReveal, revealInFolder, useRevealLabel } from "../reveal";
 import { KindIcon } from "./library-cards";
 import { UnsavedChangesDialog } from "./library-dialogs";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 const PAGE_SCALES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -100,7 +100,8 @@ function bodyFor(item: LibraryItem): Body {
 
 function hasSource(item: LibraryItem, body: Body): boolean {
   if (body === "web" || body === "markdown") return true;
-  return body === "document" && sheetDelimiter(ownName(item), item.contentType) !== null;
+  if (body !== "document") return false;
+  return documentKind(ownName(item), item.contentType) === "notebook" || sheetDelimiter(ownName(item), item.contentType) !== null;
 }
 
 function viewFor(item: LibraryItem, showCode: boolean): Body {

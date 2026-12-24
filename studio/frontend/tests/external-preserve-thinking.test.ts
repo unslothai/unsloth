@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -28,12 +28,12 @@ assert.ok(replayExpression && payloadExpression);
 const evaluateWithModel = new Function("providerSupportsPreserveThinking", "externalProvider", "runtime", "isExternalRequest",
   "providerModelReplaysReasoning", "externalSelection",
   `return { replay: ${replayExpression}, fields: ${payloadExpression} };`) as
-  (supports: typeof providerSupportsPreserveThinking, provider: {providerType: string}, runtime: {preserveThinking: boolean}, external: boolean,
+  (supports: typeof providerSupportsPreserveThinking, provider: {providerType: string; baseUrl?: string}, runtime: {preserveThinking: boolean}, external: boolean,
     replays: typeof providerModelReplaysReasoning, selection: {modelId: string}) =>
     {replay: boolean; fields: {preserve_thinking?: boolean}};
 const evaluate = (
   supports: typeof providerSupportsPreserveThinking,
-  provider: {providerType: string},
+  provider: {providerType: string; baseUrl?: string},
   runtime: {preserveThinking: boolean},
   external: boolean,
   modelId = "m",
@@ -47,7 +47,11 @@ test("llama.cpp and vLLM send the selected value and replay reasoning only when 
     }
   }
   assert.match(source, /pruneOutboundHistory\(messages, replayReasoning\)/);
-  assert.match(source, /toOpenAIMessages\(\s*message,\s*replayReasoning,/);
+  // A character chat's messages are shaped first; reasoning replay is the same argument either way.
+  assert.match(
+    source,
+    /characterOutbound\(characterRun, renderedMessages\)\s*\.flatMap\(\(message\) => \{\s*const serialized = toOpenAIMessages\(\s*message,\s*replayReasoning,/,
+  );
 });
 
 test("switching providers never leaks a retained enabled preference", () => {
@@ -87,4 +91,13 @@ test("deepseek replays reasoning whatever the preserve toggle says", () => {
       {replay: true, fields: {}},
     );
   }
+});
+
+test("a custom connection replays reasoning only when it points at DeepSeek's API", () => {
+  const replays = (baseUrl: string) =>
+    evaluate(providerSupportsPreserveThinking, {providerType: "custom", baseUrl}, {preserveThinking: false}, true, "deepseek-flash").replay;
+  assert.equal(replays("https://api.deepseek.com"), true);
+  assert.equal(replays("https://api.deepseek.com/v1"), true);
+  assert.equal(replays("https://api.deepseek.com.example.com/v1"), false);
+  assert.equal(replays("https://gateway.example.com/v1"), false);
 });

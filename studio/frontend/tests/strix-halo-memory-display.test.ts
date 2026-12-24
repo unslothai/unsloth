@@ -135,7 +135,7 @@ test("the GGUF row names the llama.cpp build, not a second system backend", () =
   }
   assert.equal(
     en.settings.resources.gpu.llamaCppBuild.replace("{backend}", "VULKAN"),
-    "llama.cpp VULKAN build",
+    "Unsloth optimized llama.cpp VULKAN build",
   );
 });
 

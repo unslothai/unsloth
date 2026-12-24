@@ -56,6 +56,7 @@ import {
   useTrainingConfigStore,
 } from "@/features/training";
 import { type TranslationKey, useT } from "@/i18n";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 import type { GrpoPythonRewardIsolation } from "@/types/training";
@@ -557,7 +558,10 @@ export function RewardsSection(): ReactElement {
 
   const copyReward = async (name: string) => {
     try {
-      await navigator.clipboard.writeText(await exportReward(name));
+      if (!(await copyToClipboard(await exportReward(name)))) {
+        setActionError(t("linkMenu.copyFailed"));
+        return;
+      }
       setCopied(name);
       window.setTimeout(() => setCopied(null), 1500);
     } catch (err) {

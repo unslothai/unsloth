@@ -14,6 +14,8 @@ import {
   providerSavesInFlight,
   useExternalProvidersStore,
 } from "./stores/external-providers-store";
+import { refreshServedModelCatalog } from "./served-model-catalog";
+import { learnServedWindows } from "./served-windows";
 
 export function mergeReloadedModels(
   models: readonly string[],
@@ -61,6 +63,7 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
         baseUrl: provider.baseUrl || null,
         apiKey: provider.hasApiKey ? "" : getExternalProviderApiKey(provider.id),
       });
+      if (!stopped) learnServedWindows(provider, listed);
       const catalog = [...new Set(listed.map((m) => m.id.trim()).filter(Boolean))];
       const key = `${endpoint(provider)}|${catalog.join("\n")}`;
       // A server still starting can list nothing: keep the last good selection.
@@ -104,6 +107,7 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
         );
       }
       online.set(provider.id, key);
+      void refreshServedModelCatalog(current);
     } catch {
       online.delete(provider.id);
     } finally {

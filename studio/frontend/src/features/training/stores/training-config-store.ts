@@ -12,7 +12,9 @@ import {
   grpoWarmupCompletionFloor,
   LR_DEFAULT_DECISION_FULL,
   LR_DEFAULT_FULL,
+  LR_DEFAULT_GRPO,
   LR_DEFAULT_LORA,
+  LR_DEFAULT_PREFERENCE,
   RL_LEARNING_RATES,
 } from "@/config/training";
 import { usePlatformStore } from "@/config/env";
@@ -33,6 +35,8 @@ import type { BackendModelConfig, DecisionCheckpoint } from "../api/models-api";
 import { isBaseModelName } from "../lib/base-model-name";
 import { cacheReferenceMatchesSelection } from "../lib/cache-reference";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { grpoConfigFrom } from "../lib/grpo-config";
+import { preferenceConfigFrom } from "../lib/preference-config";
 import {
   createDatasetCacheUsabilityIdentity,
   datasetCacheUsabilityIdentitiesEqual,
@@ -65,7 +69,10 @@ import {
   type YamlRlSettings,
   parseRunConfigRlSettings,
 } from "../lib/yaml-config";
-import { isRawTextDatasetFormat } from "../lib/training-methods";
+import {
+  isRawTextDatasetFormat,
+  methodSetsObjective,
+} from "../lib/training-methods";
 import type {
   DatasetCacheReferenceOptions,
   TrainingConfigState,
@@ -187,8 +194,10 @@ function canReapplyModelDefaults(modelName: string): boolean {
 
 const DEFAULT_DECISION_CHECKPOINT = "laya-multilingual";
 
-/** The learning rate SFT starts from for this method and model. */
+/** The learning rate this method and model start from without an RL objective. */
 export function sftLearningRate(state: TrainingConfigState): number {
+  if (state.trainingMethod === "grpo") return LR_DEFAULT_GRPO;
+  if (state.trainingMethod === "preference") return LR_DEFAULT_PREFERENCE;
   return state.trainingMethod === "full"
     ? LR_DEFAULT_FULL
     : (state.trainingMethodProvenance.modelAdapterLearningRate ??
@@ -801,6 +810,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     quant: modelDetails.training_gguf_quant ?? null,
                   }
                 : null,
+              modelLoadRepos: {
+                model: modelName,
+                in4Bit: modelDetails.load_repo_4bit ?? null,
+                in16Bit: modelDetails.load_repo_16bit ?? null,
+              },
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);
@@ -1477,7 +1491,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           // An RL objective keeps its own learning rate; the method's rate is an SFT default.
           const effective = effectiveTrainingObjective(state);
           const rlObjective =
-            trainingMethod !== "cpt" &&
+            !methodSetsObjective(trainingMethod) &&
             effective !== "sft" &&
             !state.trainingMethodProvenance.learningRateManuallySet
               ? effective
@@ -1487,7 +1501,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             ...(patch.trainOnCompletions !== undefined
               ? { trainOnCompletionsDefaultPendingFor: null }
               : {}),
-            ...(trainingMethod === "cpt" ? { trainingObjective: "sft" } : {}),
+            ...(methodSetsObjective(trainingMethod)
+              ? { trainingObjective: "sft" }
+              : {}),
             ...(rlObjective
               ? { learningRate: RL_LEARNING_RATES[rlObjective] }
               : {}),
@@ -1782,6 +1798,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _loraParamEditGenerations.loraVariant += 1;
           setUserEdit({ loraVariant });
         },
+        setLoraPlusRatio: (loraPlusRatio) => setUserEdit({ loraPlusRatio }),
         setBatchSize: (batchSize) => setUserEdit({ batchSize }),
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),
@@ -1827,6 +1844,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ drafterLearningRate }),
         setDrafterDraftSteps: (drafterDraftSteps) =>
           setUserEdit({ drafterDraftSteps }),
+        setGrpo: (patch) =>
+          setUserEdit((state) => ({ grpo: { ...state.grpo, ...patch } })),
+        setPreference: (patch) =>
+          setUserEdit((state) => ({
+            preference: { ...state.preference, ...patch },
+          })),
         setDrafterCapability: (drafterCapability) =>
           set({ drafterCapability }),
         setPacking: (packing) => setUserEdit((state) => ({
@@ -1862,6 +1885,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   fullFinetuningPrecision: "default",
                 },
           ),
+        setQatDistill: (qatDistill) =>
+          setUserEdit({
+            qatDistill: Number.isFinite(qatDistill)
+              ? Math.min(1, Math.max(0, qatDistill))
+              : 0,
+          }),
         setFullFinetuningPrecision: (fullFinetuningPrecision) =>
           setUserEdit(
             fullFinetuningPrecision === "default"
@@ -1880,6 +1909,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               [String(gpuIndex)]: value,
             },
           })),
+        setOffloadExpertLoraLowerRank: (offloadExpertLoraLowerRank) =>
+          setUserEdit({ offloadExpertLoraLowerRank }),
         setPrefetchDepth: (prefetchDepth) => setUserEdit({ prefetchDepth }),
         setRandomSeed: (randomSeed) => setUserEdit({ randomSeed }),
         setEnableWandb: (enableWandb) => setUserEdit({ enableWandb }),
@@ -1906,7 +1937,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           const state = get();
           if (state.trainingObjective === trainingObjective) return;
           if (
-            (state.trainingMethod === "cpt" || !rlObjectiveSupported(state)) &&
+            (methodSetsObjective(state.trainingMethod) ||
+              !rlObjectiveSupported(state)) &&
             trainingObjective !== "sft"
           ) {
             return;
@@ -2024,7 +2056,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           } else if (
             trainingObjective !== "sft" &&
             selections.modelType !== "decision" &&
-            get().trainingMethod !== "cpt"
+            !methodSetsObjective(get().trainingMethod)
           ) {
             setUserEdit({
               ...rl,
@@ -2090,9 +2122,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             config.training ?? {},
             "early_stopping_patience",
           );
-          const importsDrafter = Object.hasOwn(
+          const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
+          const importsGrpo = Object.hasOwn(config.training ?? {}, "grpo");
+          const importsPreference = Object.hasOwn(
             config.training ?? {},
-            "drafter",
+            "preference",
           );
           setUserEdit((state) => {
             const importsCompletionsInCpt =
@@ -2118,6 +2152,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               ...(importsDrafter
                 ? drafterStateFrom(config.training?.drafter)
+                : {}),
+              ...(importsGrpo
+                ? { grpo: grpoConfigFrom(config.training?.grpo) }
+                : {}),
+              ...(importsPreference
+                ? {
+                    preference: preferenceConfigFrom(
+                      config.training?.preference,
+                      config.training?.preference_method,
+                    ),
+                  }
                 : {}),
               ...(patch.trainOnCompletions !== undefined
                 ? { trainOnCompletionsDefaultPendingFor: null }

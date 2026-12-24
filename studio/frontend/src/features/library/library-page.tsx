@@ -64,7 +64,8 @@ import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionContext } from "./components/card-selection";
 import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
-import { ConfirmDeleteDialog, NameDialog } from "./components/library-dialogs";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
+import { NameDialog } from "./components/library-dialogs";
 import { LibraryList } from "./components/library-list";
 import { LibraryPreview } from "./components/library-preview";
 import { LibraryHeader } from "./components/library-header";
@@ -139,6 +140,11 @@ const DELETE_NOTES: Record<string, TranslationKey> = {
   model: "library.dialog.deleteModel",
 };
 
+const CHAT_MEDIA_DELETE_NOTES: Record<string, TranslationKey> = {
+  image: "library.dialog.deleteChatImage",
+  video: "library.dialog.deleteChatVideo",
+};
+
 type NameDialogState =
   | { mode: "create"; parentId: string | null; thenMove?: LibraryTarget }
   | { mode: "rename"; target: LibraryTarget };
@@ -181,7 +187,7 @@ function SectionHeading({ children }: { children: ReactNode }) {
 
 function LoadingGrid() {
   return (
-    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5">
+    <div className="mt-6 grid grid-cols-2 gap-5 sm:grid-cols-3 lg:grid-cols-5 4xl:grid-cols-[repeat(auto-fill,minmax(calc(225px*var(--ui-space-scale,1)),1fr))]">
       {Array.from({ length: 10 }, (_, index) => (
         <Skeleton key={index} className="aspect-square rounded-2xl" />
       ))}
@@ -241,7 +247,7 @@ function LibraryView({
     useLibraryStore();
   const settings = useLibrarySettingsStore();
   const items = useMemo(
-    () => allItems.filter((item) => includedBySettings(item.id, settings)),
+    () => allItems.filter((item) => includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))),
     [allItems, settings],
   );
   const view = useLibraryViewStore((s) => s.view);
@@ -679,9 +685,12 @@ function LibraryView({
       };
     }
     const source = target.item.id.split(":", 1)[0]!;
+    const fromChat = target.item.threadId || target.item.projectId;
     return {
       title: t("library.dialog.deleteTitle", { name: target.item.name }),
-      description: t(DELETE_NOTES[source] ?? "library.dialog.deleteUpload"),
+      description: t(
+        (fromChat && CHAT_MEDIA_DELETE_NOTES[source]) || DELETE_NOTES[source] || "library.dialog.deleteUpload",
+      ),
     };
   };
 
@@ -758,7 +767,7 @@ function LibraryView({
   }
 
   const title = folderId ? (
-    <nav className="flex min-w-0 items-center gap-2 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")}>
+    <nav className="flex min-w-0 items-center gap-2 phone:gap-1 phone:pl-9 phone:text-ui-17 text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold tracking-[-0.028em]" aria-label={t("library.breadcrumb")} data-phone-title={currentFolder?.name}>
       <button
         type="button"
         onClick={() => go({ show: "folders" })}
@@ -785,7 +794,7 @@ function LibraryView({
     </nav>
   ) : (
     // truncate clips at the padding box, which the y overhangs; the margins give it back.
-    <h1 className="-my-[0.15em] min-w-0 truncate py-[0.15em] pr-[0.08em] text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold leading-[1.04] tracking-[-0.028em] text-foreground">
+    <h1 className="page-title -my-[0.15em] phone:my-0 phone:py-0 min-w-0 truncate py-[0.15em] pr-[0.08em] text-[calc(1.6875rem*var(--ui-font-scale,1))] font-semibold leading-[1.04] tracking-[-0.028em] text-foreground">
       {t("shell.navigation.library")}
     </h1>
   );
@@ -1054,7 +1063,7 @@ function LibraryView({
       <main
         ref={dropRef}
         {...dragHandlers}
-        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] px-6 pb-24 pt-8 font-heading sm:px-10"
+        className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10"
       >
         <input
           ref={fileInput}
@@ -1086,7 +1095,7 @@ function LibraryView({
           }
           tabs={folderId ? null : headerTabs}
         />
-        <div className="pl-3">{renderBody()}</div>
+        <div className="pl-3 max-md:pl-0">{renderBody()}</div>
 
         {dragging && (
           <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center bg-background/70 backdrop-blur-sm">
@@ -1215,7 +1224,7 @@ function LibraryView({
         onSubmit={submitName}
         onOpenChange={(open) => !open && setNameDialog(null)}
       />
-      <ConfirmDeleteDialog
+      <ConfirmDestructiveDialog
         open={pendingDelete !== null}
         title={deleteText?.title ?? ""}
         description={deleteText?.description ?? ""}

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 // The expander refetches companion sizes when the resolver changes identity: a stable forwarder hides that.
 const path = "../src/features/model-picker/components/model-selector/pickers.tsx";

@@ -465,3 +465,94 @@ def test_transformers_reads_the_torchao_stub_as_unavailable(on_windows_rocm, mon
         assert probe() is False
     finally:
         clear()
+
+
+_MSLK_XFORMERS_PROBE = """
+import importlib.util, json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+mode = sys.argv[3]
+if mode == "absent":
+    # Block any host mslk while still keeping tmp site's xformers discoverable.
+    real_find_spec = importlib.util.find_spec
+    def _find_spec(name, package = None):
+        if name == "mslk" or name.startswith("mslk."):
+            return None
+        return real_find_spec(name, package)
+    importlib.util.find_spec = _find_spec
+elif mode == "disabled":
+    sys.modules["mslk"] = None
+from core._torchao_stub import hide_xformers_built_for_another_torch
+hide_xformers_built_for_another_torch()
+out = {"visible": importlib.util.find_spec("xformers") is not None}
+try:
+    import xformers.ops
+    out["import"] = "ok"
+except Exception as exc:
+    out["import"] = type(exc).__name__
+import os
+from core.inference.diffusion_attention import _ensure_backend_package
+os.environ["UNSLOTH_DIFFUSION_ATTENTION_INSTALL"] = "auto"
+out["refusal"] = _ensure_backend_package("xformers") if not out["visible"] else None
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("mode", ["absent", "disabled", "present"])
+def test_xformers_requiring_mslk_is_hidden_when_mslk_is_unavailable(tmp_path, mode):
+    import json
+    import subprocess
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        version("torch")
+    except PackageNotFoundError:
+        pytest.skip(reason = "needs torch: the check reads the installed torch's version metadata")
+
+    site = _fake_xformers(tmp_path, "torch>=1\nRequires-Dist: mslk")
+    # PyPI mslk==0.0.0 placeholder has only dist-info and no mslk module; "present" adds one.
+    mslk_dist = site / "mslk-0.0.0.dist-info"
+    mslk_dist.mkdir()
+    (mslk_dist / "METADATA").write_text("Metadata-Version: 2.1\nName: mslk\nVersion: 0.0.0\n")
+    if mode == "present":
+        (site / "mslk").mkdir()
+        (site / "mslk" / "__init__.py").write_text("__version__ = '1.3.0'\n")
+
+    result = subprocess.run(
+        [sys.executable, "-c", _MSLK_XFORMERS_PROBE, str(site), str(_BACKEND), mode],
+        capture_output = True,
+        text = True,
+        timeout = 300,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout.strip().splitlines()[-1])
+    if mode in ("absent", "disabled"):
+        assert seen["visible"] is False
+        assert seen["import"] == "ModuleNotFoundError"
+        assert "unsloth install-kernels xformers" in seen["refusal"]
+    else:
+        assert seen["visible"] is True
+        assert seen["import"] == "ImportError"
+    # The hide is silent: a startup line would only replace xFormers' own warning.
+    assert "xformers" not in result.stderr.lower()
+
+
+def test_hiding_xformers_also_tells_a_diffusers_that_is_already_loaded(monkeypatch):
+    """It looks for xformers once, at its own import; a later lazy import of its attention code then failed with
+    "import of xformers halted"."""
+    import importlib.util
+
+    from utils import wheel_utils
+
+    loaded = types.ModuleType("diffusers.utils.import_utils")
+    loaded._xformers_available = True
+    monkeypatch.setitem(sys.modules, "diffusers.utils.import_utils", loaded)
+    monkeypatch.setattr(_torchao_stub, "_xformers_hidden_reason", None)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(
+        wheel_utils, "xformers_torch_requirement_unmet", lambda: ("0.0.1", "==1.0", "2.0")
+    )
+    monkeypatch.setitem(sys.modules, "xformers", None)
+    monkeypatch.delitem(sys.modules, "xformers")
+    hide_xformers_built_for_another_torch()
+    assert sys.modules["xformers"] is None
+    assert loaded._xformers_available is False

@@ -174,7 +174,7 @@ def test_no_row_is_dead_on_arrival(label, reqs):
 # Per source and by shape: "split" = ARM64 row with a different version, "dropped" = absent.
 # studio.txt and pyproject[studio] mirror each other, so a global check would hide a lost row.
 WOA_ROWS_BY_SOURCE = {
-    "extras.txt": {"av": "split", "scikit-learn": "split"},
+    "extras.txt": {"av": "split", "soxr": "dropped"},
     "no-torch-runtime.txt": {"pymupdf": "split", "hf-transfer": "dropped", "sqlite-vec": "dropped"},
     "constraints.txt": {
         "av": "split",

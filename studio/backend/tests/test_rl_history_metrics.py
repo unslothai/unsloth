@@ -33,12 +33,12 @@ def test_rl_metrics_round_trip_into_history(db):
             {
                 "step": 1,
                 "loss": 0.0,
-                "rl": {"reward": 0.5, "kl": 0.0, "rewards/exact_answer/mean": 1.0},
+                "rl_metrics": {"reward": 0.5, "kl": 0.0, "rewards/exact_answer/mean": 1.0},
             },
             {
                 "step": 2,
                 "loss": 0.1,
-                "rl": {"reward": float("nan"), "kl": math.inf, "reward_std": 0.3},
+                "rl_metrics": {"reward": float("nan"), "kl": math.inf, "reward_std": 0.3},
             },
             {"step": 3, "loss": 0.2},
         ],
@@ -51,7 +51,7 @@ def test_rl_metrics_round_trip_into_history(db):
 
 def test_a_later_upsert_without_rl_keeps_the_rl_values(db):
     _run()
-    studio_db.insert_metrics_batch("r1", [{"step": 1, "rl": {"reward": 2.0}}])
+    studio_db.insert_metrics_batch("r1", [{"step": 1, "rl_metrics": {"reward": 2.0}}])
     studio_db.insert_metrics_batch("r1", [{"step": 1, "loss": 0.4}])
     assert studio_db.get_run_metrics("r1")["rl_history"] == [{"step": 1, "reward": 2.0}]
 
@@ -140,7 +140,7 @@ def test_a_reward_that_scored_nothing_keeps_its_series(db):
     logs = {"reward": 0.0, "reward_std": 0.0, "rewards/r/mean": float("nan"), "kl": float("nan")}
     rl = rl_log_metrics(logs)
     assert rl == {"reward": 0.0, "reward_std": 0.0, "rewards/r/mean": None}
-    studio_db.insert_metrics_batch("r1", [{"step": 1, "rl": rl}])
+    studio_db.insert_metrics_batch("r1", [{"step": 1, "rl_metrics": rl}])
     assert studio_db.get_run_metrics("r1")["rl_history"] == [
         {"step": 1, "reward": 0.0, "reward_std": 0.0, "rewards/r/mean": None}
     ]

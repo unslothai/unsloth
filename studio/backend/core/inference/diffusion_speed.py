@@ -90,6 +90,26 @@ def fp16_accumulation_scope(value: bool) -> Iterator[None]:
             )
 
 
+def fp32_out_gemm_scope(dtype: Any) -> Any:
+    """Scope for an fp16-input GEMM with an fp32 output (``out_dtype = torch.float32``): cuBLAS refuses that
+    pair while ``allow_fp16_accumulation`` is on, so hold the flag off for the body; any other dtype is a no-op.
+    Entered whatever the flag reads now (another thread's scope may be the one holding it off), and never while
+    this thread compiles: reading the flag there is untraceable, so the check precedes the flag read. Inside a
+    compiled graph the scope does not protect the GEMM. Per-thread check: torch 2.13's flag is process-wide."""
+    try:
+        import torch
+
+        from .diffusion_compiling import is_compiling as _thread_compiling
+
+        if dtype != torch.float16 or _thread_compiling():
+            return nullcontext()
+        if not hasattr(torch.backends.cuda.matmul, "allow_fp16_accumulation"):
+            return nullcontext()
+    except Exception:  # noqa: BLE001 - no torch / no flag: nothing to hold
+        return nullcontext()
+    return fp16_accumulation_scope(False)
+
+
 _CUDNN_BENCH_LOCK = threading.RLock()
 _cudnn_bench_scopes: list = []
 _cudnn_bench_base: Optional[bool] = None
@@ -350,6 +370,10 @@ def torch_compile_runtime_available() -> bool:
     """Triton has no Windows wheel; TORCHDYNAMO_DISABLE is honored on every platform."""
     if os.environ.get("TORCHDYNAMO_DISABLE", "").strip() not in ("", "0"):
         return False
+    from .._triton_guard import triton_off_reason
+
+    if triton_off_reason() is not None:
+        return False
     if sys.platform != "win32":
         return True
     try:
@@ -460,6 +484,26 @@ def unset_speed_on_rocm(
     return effective_speed
 
 
+FP16_CARD_AUTO_EAGER_ENV = "UNSLOTH_DIFFUSION_FP16_CARD_AUTO_EAGER"
+
+
+def unset_speed_on_fp16_card(
+    speed_mode: Optional[str], effective_speed: str, *, deferred: bool, reason: Optional[str]
+) -> str:
+    """Unset `off` with no deferred compile becomes `eager` for the int8 loads measured to gain by it
+    (``reason``: ``diffusion_transformer_quant.turing_int8_auto_eager_reason``)."""
+    if speed_mode is not None or effective_speed != SPEED_OFF or deferred or reason is None:
+        return effective_speed
+    if (os.environ.get(FP16_CARD_AUTO_EAGER_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return effective_speed
+    return SPEED_EAGER
+
+
 def family_compiles_regionally(family: Any) -> bool:
     """False only for an EMPTY ``_repeated_blocks`` Studio cannot supply; unknown reads True."""
     if getattr(family, "denoiser_attr", "transformer") != "transformer":
@@ -553,6 +597,29 @@ def step_graph_bakes_eager_w8a8(pipe: Any) -> bool:
         return False
 
 
+def _pad_rocm_weights(
+    pipe: Any,
+    family: Any,
+    logger: Any,
+    *,
+    rearm: bool = False,
+) -> int:
+    try:
+        from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
+        return sum(
+            rocm_weight_pitch.install(
+                getattr(pipe, name, None),
+                logger,
+                family = family if isinstance(family, str) else getattr(family, "name", None),
+                rearm = rearm,
+            )
+            for name in ("transformer", "transformer_2", "unet")
+        )
+    except Exception as exc:  # noqa: BLE001 - contiguous weights stay
+        _warn(logger, "rocm weight pitch", exc)
+        return 0
+
+
 def apply_speed_optims(
     pipe: Any,
     target: Any,
@@ -560,6 +627,7 @@ def apply_speed_optims(
     is_gguf: bool,
     family: Any,
     speed_mode: str = SPEED_OFF,
+    deferred: bool = False,
     cache_active: bool = False,
     offload_active: bool = False,
     cuda_graph_default: bool = True,
@@ -593,12 +661,24 @@ def apply_speed_optims(
             install_vae_attn_chunks(getattr(pipe, "vae", None), target, logger)
         except Exception as exc:  # noqa: BLE001 - keep stock attention
             _warn(logger, "vae attention chunks", exc)
+    if getattr(target, "backend", None) == "mps":
+        # Bit-identical (same fp32 math, no activation-sized fp32 tensor), so before the `off` return too.
+        try:
+            from .diffusion_vae_rms_mps import install as install_vae_rms_mps
+            applied["vae_rms_mps"] = (
+                install_vae_rms_mps(getattr(pipe, "vae", None), target, logger) > 0
+            )
+        except Exception as exc:  # noqa: BLE001 - keep the stock norm
+            _warn(logger, "vae rms mps", exc)
     # Stability, not speed, so also before the `off` return.
     _enable_miopen_immediate(logger)
     if getattr(target, "backend", None) == "rocm":
+        # A deferred Auto load (`off` until image 3 compiles) keeps the shipped ROCm tables + Windows conv warm-up;
+        # an explicit `off` (or UNSLOTH_DIFFUSION_ROCM_AUTO_EAGER=0) still uninstalls both.
+        keep_rocm_tables = mode != SPEED_OFF or (deferred and rocm_auto_eager(target))
         try:
             from . import diffusion_rocm_tunableop as rocm_tunableop
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_tunableop.uninstall(pipe)
             else:
                 rocm_tunableop.install_for_pipe(pipe, getattr(target, "device", None), logger)
@@ -606,15 +686,19 @@ def apply_speed_optims(
             _warn(logger, "rocm tunableop", exc)
         try:
             from . import diffusion_rocm_miopen_db as rocm_miopen_db
-            if mode == SPEED_OFF:
+            if not keep_rocm_tables:
                 rocm_miopen_db.uninstall(pipe)
             else:
                 rocm_miopen_db.install_for_pipe(pipe, getattr(target, "device", None), logger)
+            # Windows: the first conv's MIOpen library load runs on a background thread during the load
+            rocm_miopen_db.start_conv_warmup(getattr(target, "device", None), logger)
         except Exception as exc:  # noqa: BLE001 - keep MIOpen's own solver pick
             _warn(logger, "rocm miopen db", exc)
     # TF32 (max) and cudnn.benchmark (any non-off CUDA load) are process-global; the caller restores them so a later
     # `off` load never inherits them.
     if mode == SPEED_OFF:
+        if getattr(target, "backend", None) == "rocm" and keep_rocm_tables:
+            applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
         # Bit-identical, so "off" keeps it: torchao's eager int8 Linear is ~3x a bf16 one on sm_120.
         if _install_eager_int8_gemm(
             pipe, logger, offload_active = offload_active, denoiser_offloaded = denoiser_offloaded
@@ -645,18 +729,7 @@ def apply_speed_optims(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only, MIOpen stays
             _warn(logger, "rocm triton conv3d", exc)
-        try:
-            from . import diffusion_rocm_weight_pitch as rocm_weight_pitch
-            applied["rocm_weight_pitch"] = sum(
-                rocm_weight_pitch.install(
-                    getattr(pipe, name, None),
-                    logger,
-                    family = family if isinstance(family, str) else getattr(family, "name", None),
-                )
-                for name in ("transformer", "transformer_2", "unet")
-            )
-        except Exception as exc:  # noqa: BLE001 - contiguous weights stay
-            _warn(logger, "rocm weight pitch", exc)
+        applied["rocm_weight_pitch"] = _pad_rocm_weights(pipe, family, logger)
     applied["vae_single_frame"] = _vae_single_frame(pipe, logger)
     # Lossless: a channels-last VAE speeds up its convs with no numeric change.
     applied["channels_last"] = _vae_channels_last(
@@ -692,6 +765,9 @@ def apply_speed_optims(
             # A U-Net fuses QKV before its whole-module compile; DiTs fuse on max only.
             if _denoiser_unet(pipe) is not None:
                 applied["fused_qkv"] = _fuse_qkv(pipe, logger)
+                if applied["fused_qkv"] and getattr(target, "backend", None) == "rocm":
+                    # A deferred load padded at picture 1; the fused projections are new, contiguous weights.
+                    _pad_rocm_weights(pipe, family, logger, rearm = True)
             applied["compiled"] = _compile_repeated_blocks(
                 pipe,
                 logger,
@@ -951,6 +1027,20 @@ def arm_graphs_after_placement(
                     "block's upload instead)"
                 )
             return applied
+        from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
+
+        if planned_graphs_off(pipe):
+            # placed from the graph-free peak: graph pools would sit above the reserve the placement kept
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "placed from the graph-free peak"
+            applied["cuda_graph"] = False
+            if logger is not None:
+                logger.info(
+                    "diffusion.cuda_graph: off for this load (placed from the graph-free peak)"
+                )
+            return applied
         handles, reason = cuda_graph.arm_after_placement(pipe, logger = logger)
         pipe._unsloth_cuda_graph_after_placement = False
         pipe._unsloth_cuda_graph_reason = reason
@@ -1132,11 +1222,17 @@ def _vae_input_nonfinite_skips_fp32() -> bool:
 
 
 def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> bool:
-    """fp16 channels_last(_3d) decode for fp32-pinned video VAEs (Wan) on NVIDIA sm75+; non-finite output reruns fp32.
-
-    fp16, not bf16: bf16 is 9 dB further from fp32. ``UNSLOTH_VIDEO_VAE_HALF=0`` keeps fp32."""
-    if not getattr(family, "vae_force_fp32", False) or getattr(target, "device", None) != "cuda":
+    """fp16 decode for Wan, and LTX-2.x without bf16, where fp32 would run. bf16 is 9 dB further from fp32."""
+    if getattr(target, "device", None) != "cuda":
         return False
+    ltx2 = not getattr(family, "vae_force_fp32", False)
+    if ltx2:
+        from .video_ltx2 import ltx2_decoder_wants_fp16, prepare_ltx2_fp16_decoder
+
+        # already fp16 fails the wants check; a dual-DiT's second expert must still pass
+        done = getattr(getattr(pipe, "vae", None), "_unsloth_half_decode", False) is True
+        if not done and not ltx2_decoder_wants_fp16(getattr(pipe, "vae", None), target):
+            return False
     if os.environ.get(VIDEO_VAE_HALF_ENV, "").strip().lower() in _VAE_FALSE_TOKENS:
         if logger is not None:
             logger.info("diffusion.speed: video VAE decode kept in fp32 (%s=0)", VIDEO_VAE_HALF_ENV)
@@ -1157,6 +1253,8 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
         import torch
 
         parts = [m for m in (getattr(vae, "post_quant_conv", None), decoder) if m is not None]
+        if ltx2:
+            prepare_ltx2_fp16_decoder(decoder)
         for part in parts:
             part.to(torch.float16)
             for module in part.modules():
@@ -1166,10 +1264,17 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                     weight.data = weight.data.contiguous(memory_format = fmt)
         fell_back: list = []
 
+        def in_fp32(z: Any, *args: Any, **kwargs: Any) -> Any:
+            for part in parts:
+                part.to(torch.float32)  # every call: an OOM mid-move leaves a part half-converted
+            return original(z.to(torch.float32), *args, **kwargs)
+
         @functools.wraps(original)
         def decode(z: Any, *args: Any, **kwargs: Any) -> Any:
-            if fell_back or not torch.is_tensor(z):
+            if not torch.is_tensor(z):
                 return original(z, *args, **kwargs)
+            if fell_back:
+                return in_fp32(z, *args, **kwargs)
             out = original(z.to(torch.float16), *args, **kwargs)
             sample = out[0] if isinstance(out, tuple) else getattr(out, "sample", out)
             if not torch.is_tensor(sample) or bool(torch.isfinite(sample).all()):
@@ -1185,13 +1290,18 @@ def _video_vae_half_decode(pipe: Any, target: Any, family: Any, logger: Any) -> 
                 logger.warning(
                     "diffusion.speed: fp16 VAE decode was not finite; decoding in fp32 from now on"
                 )
-            for part in parts:
-                part.to(torch.float32)
             fell_back.append(True)
-            return original(z, *args, **kwargs)
+            del out, sample
+            return in_fp32(z, *args, **kwargs)
 
         vae.decode = decode
         vae._unsloth_half_decode = True
+        if logger is not None:
+            logger.info(
+                "diffusion.speed: %s decodes in fp16 (%s=0 keeps fp32)",
+                type(vae).__name__,
+                VIDEO_VAE_HALF_ENV,
+            )
         return True
     except Exception as exc:  # noqa: BLE001 - optimisation only
         try:
@@ -1347,6 +1457,31 @@ def _dits_merge_streams(dits: list) -> bool:
     return False
 
 
+@contextmanager
+def _once_per_prompt_blocks_eager(transformer: Any, logger: Any, *, offloaded: bool) -> Any:
+    """Leaves ``_once_per_prompt_blocks`` uncompiled, unless offloaded: those run every step, so they compile there."""
+    once = set(getattr(transformer, "_once_per_prompt_blocks", None) or ())
+    names = list(getattr(transformer, "_repeated_blocks", None) or ())
+    kept = [name for name in names if name not in once]
+    if offloaded or not kept or len(kept) == len(names):
+        yield
+        return
+    own = "_repeated_blocks" in vars(transformer)
+    transformer._repeated_blocks = kept
+    try:
+        yield
+    finally:
+        if own:
+            transformer._repeated_blocks = names
+        else:
+            del transformer._repeated_blocks
+    if logger is not None:
+        logger.info(
+            "diffusion.speed: %s stays uncompiled (runs once per prompt)",
+            ", ".join(name for name in names if name in once),
+        )
+
+
 def _compile_repeated_blocks(
     pipe: Any,
     logger: Any,
@@ -1424,8 +1559,11 @@ def _compile_repeated_blocks(
     # A block whose attention runs inside sdpa_kernel would otherwise bypass AOTAutogradCache on every start.
     try:
         from . import diffusion_aot_cache
+
         diffusion_aot_cache.install(logger)
         diffusion_aot_cache.pin_autotune_key(logger)
+        # Local FX graph cache hits restore the same pickled paths, with or without a compile-cache bundle.
+        diffusion_aot_cache.relocate_pickled_autotune_paths(logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "sdpa aot cache", exc)
     if unet is not None:
@@ -1523,7 +1661,9 @@ def _compile_repeated_blocks(
             denoiser_offloaded = denoiser_offloaded,
         )
         try:
-            transformer.compile_repeated_blocks(**dit_kwargs)
+            offloaded = offload_active if denoiser_offloaded is None else denoiser_offloaded
+            with _once_per_prompt_blocks_eager(transformer, logger, offloaded = bool(offloaded)):
+                transformer.compile_repeated_blocks(**dit_kwargs)
             from .diffusion_tp2 import stages_uncompiled
 
             if stages_uncompiled(transformer):
@@ -1999,14 +2139,26 @@ def _fused_vae_planned(pipe: Any) -> bool:
         return False
 
 
+def _rocm_fused_vae_planned(pipe: Any) -> bool:
+    """The ROCm layout-preserving RMS norm pass will patch this VAE (its Triton launches stay out of a compile)."""
+    if os.environ.get(COMPILE_VAE_ENV, "").strip().lower() in _VAE_TRUE_TOKENS:
+        return False
+    try:
+        from . import diffusion_vae_fused  # noqa: PLC0415
+        return diffusion_vae_fused.rocm_will_install(getattr(pipe, "vae", None))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _vae_decode_compile_allowed(pipe: Any, speed_mode: str) -> bool:
     """U-Nets always; DiTs only in max mode or when the env forces it; never for a VAE with an attention head wider
-    than 256 on Windows ROCm, where compiled decode skips the routing that keeps it off the broken fused kernels."""
-    if _fused_vae_planned(pipe):
+    than 256 where ROCm computes it wrong: compiled decode skips the routing that keeps it off those fused kernels."""
+    if _fused_vae_planned(pipe) or _rocm_fused_vae_planned(pipe):
         return False
-    from .diffusion_vae_attn_chunked import vae_has_untrusted_head, windows_rocm
+    from .diffusion_vae_attn_chunked import rocm_wide_heads_untrusted, vae_has_untrusted_head
 
-    if windows_rocm() and vae_has_untrusted_head(getattr(pipe, "vae", None)):
+    vae = getattr(pipe, "vae", None)
+    if rocm_wide_heads_untrusted(getattr(vae, "device", None)) and vae_has_untrusted_head(vae):
         return False
     if _denoiser_unet(pipe) is not None:
         return True

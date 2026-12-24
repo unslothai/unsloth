@@ -6,6 +6,7 @@
 import asyncio
 import inspect
 import math
+import sys
 import threading
 import time
 import types
@@ -690,6 +691,65 @@ def test_a_macos_security_prompt_floating_over_an_app_is_found_under_a_click():
     assert mac.window_at(500, 500).app_id == "com.apple.Notes"
 
 
+def test_the_dock_and_menu_bar_ask_first_while_unsloth_is_in_front_on_macos(desktop):
+    from core.inference.computer_use.backends.macos import MacBackend
+
+    mac = object.__new__(MacBackend)
+    menubar = FrontWindow(app = "Window Server", pid = 1, bounds = (0, 0, 1280, 25))
+    dock = FrontWindow(app = "Dock", pid = 2, bounds = (300, 740, 680, 60))
+    unsloth = FrontWindow(app = "Unsloth", title = "Unsloth", pid = 7, bounds = (100, 25, 900, 700))
+    mac._windows = lambda: [(25, 1, menubar), (20, 2, dock), (0, 3, unsloth)]
+    mac._front_app = lambda: ("Unsloth", "ai.unsloth.studio", 7)
+    desktop.window_at = mac.window_at
+    desktop.front = FrontWindow(
+        app = "Unsloth", app_id = "ai.unsloth.studio", title = "Unsloth", pid = 7, bounds = unsloth.bounds
+    )
+    look()
+    dock_icon, apple_menu, on_desktop = at(400, 770), at(20, 12), at(1150, 400)
+    calls = [
+        {"action": "click", **dock_icon},
+        {"action": "click", **apple_menu},
+        {"action": "drag", **on_desktop, "to_x": dock_icon["x"], "to_y": dock_icon["y"]},
+        {"action": "scroll", **on_desktop, "direction": "down"},
+    ]
+    for call in calls:
+        assert policy.needs_confirmation(call, SESSION)
+        assert policy.UNIDENTIFIED in policy.call_asks(call, SESSION)["risks"]
+        assert "Unsloth has not been allowed" not in run(call)
+        assert run(call, approved = True).startswith("Done:")
+    desktop.pointer = (1150.0, 400.0)
+    assert policy.needs_confirmation({"action": "scroll", "direction": "down"}, SESSION)
+    assert run({"action": "scroll", "direction": "down"}, approved = True).startswith("Done:")
+    inside = run({"action": "click", **at(500, 400)}, approved = True)
+    assert inside.startswith("Error:") and "own window" in inside
+
+
+def test_the_dock_over_unsloths_window_asks_first_on_macos(desktop):
+    from core.inference.computer_use.backends.macos import MacBackend
+
+    mac = object.__new__(MacBackend)
+    dock = FrontWindow(app = "Dock", pid = 2, bounds = (0, 0, 1280, 800))
+    unsloth = FrontWindow(app = "Unsloth", title = "Unsloth", pid = 7, bounds = (100, 25, 900, 775))
+    mac._windows = lambda: [(20, 1, dock), (0, 3, unsloth)]
+    mac._front_app = lambda: ("Unsloth", "ai.unsloth.studio", 7)
+    mac._pid_at = lambda x, y: 2 if y >= 740 else 7
+    desktop.window_at = mac.window_at
+    desktop.front = FrontWindow(
+        app = "Unsloth",
+        app_id = "ai.unsloth.studio",
+        title = "Unsloth",
+        pid = 7,
+        bounds = unsloth.bounds,
+    )
+    look()
+    dock_icon = {"action": "click", **at(400, 770)}
+    assert policy.needs_confirmation(dock_icon, SESSION)
+    assert policy.UNIDENTIFIED in policy.call_asks(dock_icon, SESSION)["risks"]
+    assert run(dock_icon, approved = True).startswith("Done:")
+    inside = run({"action": "click", **at(500, 400)}, approved = True)
+    assert inside.startswith("Error:") and "own window" in inside
+
+
 def _stack_frame(windows):
     from PIL import Image
     display = Display(1, 0, 0, 1000, 1000, True)
@@ -1059,6 +1119,18 @@ def test_a_security_prompt_showing_from_behind_is_left_alone_too(desktop):
         refused = run(call, approved = True, full_access = True)
         assert refused.startswith("Error:") and "security prompt" in refused
     assert not [e for e in desktop.events if e[0] in ("click", "drag", "scroll")]
+
+
+def test_the_corner_ends_a_scheduled_run_s_computer_use_without_stopping_its_key(away):
+    with policy.unattended_computer_use(since = time.time()):
+        look(full_access = True)
+        away.pointer = (0.0, 0.0)
+        ended = run({"action": "click", **at(*BUTTON)}, full_access = True)
+        assert ended == f"Error: {policy.USER_IS_BACK}"
+        assert away.presses == 0
+    away.pointer = (640.0, 400.0)
+    with policy.unattended_computer_use(since = time.time()):
+        assert run({"action": "screenshot"}, full_access = True).startswith("Done:")
 
 
 def test_the_pointer_in_a_corner_stops_computer_use(desktop):
@@ -1778,6 +1850,9 @@ def test_the_tool_is_offered_only_by_name_to_a_seeing_model_in_the_ui(desktop, m
     assert "computer" not in _selected(None)
     assert "computer" not in _selected(["computer"], vision = False)
     assert "computer" not in _selected(["computer"], ui_events = False)
+    with policy.unattended_computer_use(since = time.time()):
+        assert "computer" in _selected(["computer"], ui_events = False)
+        assert "computer" not in _selected(["computer"], ui_events = False, vision = False)
     desktop.chosen["enabled"] = False
     assert "computer" not in _selected(["computer"])
     desktop.chosen["enabled"] = True
@@ -1882,3 +1957,77 @@ def test_the_permission_button_asks_the_backend_once(client, desktop, monkeypatc
     assert answer.status_code == 200 and asked == ["screen"]
     assert answer.json()["permissions"] == {"screen": False, "input": True}
     assert client.post("/api/computer-use/permissions/camera").status_code == 422
+
+
+@pytest.fixture
+def away(desktop, monkeypatch):
+    from core.inference.computer_use.backends import base
+
+    monkeypatch.setattr(base, "_OWN_INPUT_SLACK_S", 0.005)
+    desktop.user_input(seconds_ago = 600)
+    return desktop
+
+
+def test_user_input_inside_a_scheduled_run_stops_computer_use_for_the_rest_of_it(away):
+    with policy.unattended_computer_use(since = time.time()):
+        assert run({"action": "screenshot"}, full_access = True).startswith("Done:")
+        assert run({"action": "click", **at(*BUTTON)}, full_access = True).startswith("Done:")
+        assert away.presses == 1 and not policy.user_is_back(away)
+        time.sleep(0.02)
+        away.user_input()
+        events = list(away.events)
+        result = run({"action": "click", **at(*BUTTON)}, full_access = True)
+        assert result == f"Error: {policy.USER_IS_BACK}" and away.events == events
+    assert run({"action": "screenshot"}).startswith("Error: computer use needs the user's go-ahead")
+    look()
+    assert run({"action": "click", **at(*BUTTON)}).startswith("Done:")
+
+
+def test_user_input_mid_call_skips_the_pending_action(away, monkeypatch):
+    real_post = computer_use.tool._Run._post
+
+    def post_then_user(self, send, *args):
+        result = real_post(self, send, *args)
+        if len(away.events) == 2:
+            time.sleep(0.02)
+            away.user_input()
+        return result
+
+    monkeypatch.setattr(computer_use.tool._Run, "_post", post_then_user)
+    typed = {"action": "type", "text": "a" * (computer_use.tool._TYPE_CHUNK * 2)}
+    with policy.unattended_computer_use(since = time.time()):
+        look()
+        result = run({"actions": [{"action": "click", **at(*BUTTON)}, typed]}, full_access = True)
+    assert result.startswith("Error: The user is back at the computer, so the rest was not done.")
+    assert "Done before it: Click at" in result and 'part of Type "a' in result
+    assert away.presses == 1 and sum(1 for event in away.events if event[0] == "type") == 1
+
+
+def test_a_desktop_that_cannot_tell_when_it_was_used_is_refused_for_scheduled_tasks(desktop):
+    from core.inference.computer_use.backends.wayland import WaylandBackend
+
+    assert object.__new__(WaylandBackend).seconds_since_user_input() is None
+    assert policy.scheduled_unavailable_reason() == policy.NO_IDLE_TIME
+    desktop.user_input(seconds_ago = 600)
+    assert policy.scheduled_unavailable_reason() is None
+    desktop.chosen["enabled"] = False
+    assert policy.scheduled_unavailable_reason() == policy.SETTING_OFF
+    reasons = [policy.SETTING_OFF, policy.NO_IDLE_TIME, "Some other reason.", None]
+    assert [policy.scheduled_unavailable_code(reason) for reason in reasons] == [
+        "off",
+        "no_idle_time",
+        "other",
+        None,
+    ]
+
+
+@pytest.mark.skipif(
+    sys.platform not in ("darwin", "win32"), reason = "real macOS / Windows idle reader"
+)
+def test_the_real_desktop_reports_seconds_since_input():
+    if sys.platform == "darwin":
+        from core.inference.computer_use.backends.macos import MacBackend as Real
+    else:
+        from core.inference.computer_use.backends.windows import WindowsBackend as Real
+    idle = Real()._seconds_since_any_input()
+    assert isinstance(idle, float) and 0.0 <= idle < 10 * 365 * 86400

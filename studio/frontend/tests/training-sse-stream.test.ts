@@ -314,7 +314,7 @@ test("a reward that scored nothing keeps its key as null; other bad values drop"
       streamController.close();
     },
   });
-  const seen: (Record<string, number | null> | null | undefined)[] = [];
+  const seen: unknown[] = [];
   await consumeTrainingProgressStream({
     body,
     signal: new AbortController().signal,

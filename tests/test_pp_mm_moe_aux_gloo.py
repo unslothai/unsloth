@@ -296,6 +296,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
     finished = False
     try:
         torch.save(CASES[case](rank, world, tmp, **kwargs), os.path.join(tmp, f"result_{rank}.pt"))
+        dist.barrier()  # a refused case never talks: a rank that leaves first can cut off a joining peer
         finished = True
     finally:
         dist.destroy_process_group()

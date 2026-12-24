@@ -14,6 +14,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from . import diffusion_cond_blocks as cond_blocks
+from .stop_pacing import StopRequested
 
 logger = get_logger(__name__)
 
@@ -916,14 +917,20 @@ class _Flux3KleinPipelineMixin:
             transformer = getattr(self, "transformer", None)
             if not self.is_distilled:
                 cond_blocks.begin_render(transformer, guided = lambda: _guider_runs_both(mp))
+            else:
+                cond_blocks.seed_klein_prefetch(transformer, kwargs.get("image") is not None)
             token = _ROW_TEXT.set(rows) if rows is not None else None
             try:
                 _reset_guider_step(mp)
-                with self._step_hooks(
-                    mp,
-                    callback_on_step_end,
-                    num_inference_steps = int(num_inference_steps),
-                    first_call = first,
+                from .diffusion_multigpu import flux3_split_room
+                with (
+                    flux3_split_room(self, int(num_inference_steps), kwargs),
+                    self._step_hooks(
+                        mp,
+                        callback_on_step_end,
+                        num_inference_steps = int(num_inference_steps),
+                        first_call = first,
+                    ),
                 ):
                     return mp(**kwargs, output = "images")
             finally:
@@ -1130,6 +1137,8 @@ class _Flux3KleinPipelineMixin:
                             close = getattr(bar, "close", None)
                             if callable(close):
                                 close()
+                        except StopRequested:
+                            raise
                         except Exception:  # noqa: BLE001 -- a phase label must never fail a render
                             pass
 
@@ -1175,7 +1184,7 @@ def flux3_row_key(
                 "input_ids"
             ]
         )
-        return ("flux3 window", min(math.ceil(real / pad) * pad, int(max_sequence_length)))
+        return (_WINDOW_TAG, min(math.ceil(real / pad) * pad, int(max_sequence_length)))
     except Exception:  # noqa: BLE001 - unmeasurable: no key
         return None
 
@@ -1183,6 +1192,22 @@ def flux3_row_key(
 def batch_rows_disabled() -> bool:
     import os
     return (os.environ.get(BATCH_ROWS_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+# Concurrent requests on a two-card distilled Klein load share one prompts-list call, so their same-window rows run
+# one per card (the rows pairs); ``0`` renders each request alone.
+COALESCE_PAIRS_ENV = "UNSLOTH_DIFFUSION_FLUX3_COALESCE_PAIRS"
+_WINDOW_TAG = "flux3 window"
+
+
+def coalesce_pairs_disabled() -> bool:
+    import os
+    return (os.environ.get(COALESCE_PAIRS_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def is_window_key(prompt_key: Any) -> bool:
+    """A coalesce key from :func:`flux3_row_key`: its call must run as a plain prompts list (rows alone / pairs)."""
+    return isinstance(prompt_key, tuple) and len(prompt_key) == 2 and prompt_key[0] == _WINDOW_TAG
 
 
 # Per-row references render one by one until GPU-proven neighbour-independent; ``=1`` batches them (to measure).
@@ -1494,6 +1519,11 @@ def load_flux3_pipeline(
         raise RuntimeError("FLUX.3 needs a diffusers build with the FLUX.3 modular blocks.")
     import diffusers
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+    # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+    from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+    _guard_tokenizer_hub_probe()
 
     token = hf_token or None
     common: dict[str, Any] = {"local_files_only": local_files_only, "cache_dir": _live_cache_dir()}

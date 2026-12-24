@@ -2,7 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { isTextDiffusionModelId } from "@/features/hub/lib/model-capabilities";
-import type { TrainingObjective } from "@/types/training";
+import type { TrainingMethod, TrainingObjective } from "@/types/training";
+import { methodSetsObjective } from "./training-methods";
 
 export type RlObjective = Exclude<TrainingObjective, "sft">;
 
@@ -32,9 +33,12 @@ export function effectiveTrainingObjective(s: {
   isDatasetImage?: boolean | null;
   isDatasetAudio?: boolean;
   isVisionModel?: boolean;
+  trainingMethod?: TrainingMethod;
   trainingObjective: TrainingObjective;
 }): TrainingObjective {
-  if (!rlObjectiveSupported(s)) return "sft";
+  if (!rlObjectiveSupported(s) || methodSetsObjective(s.trainingMethod)) {
+    return "sft";
+  }
   // The backend refuses DPO/ORPO for vision-language models (no token_type_ids in TRL's batches).
   return s.isVisionModel && isPreferenceObjective(s.trainingObjective)
     ? "sft"

@@ -279,3 +279,137 @@ def test_an_identical_repeat_reuses_an_auto_tensor_server(auto):
     backend._auto_tensor_parallel = auto
     assert _target_state(backend, False) is auto
     assert _target_state(backend, True) is True
+
+
+from core.inference.tensor_fallback import (  # noqa: E402
+    TensorSplitRefused,
+    load_with_tensor_fallback,
+)
+
+
+def test_strict_mode_refuses_the_layer_retry_of_a_failed_auto_tensor_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(LlamaCppBackend, "_auto_tensor_split_failed", set())
+    monkeypatch.setattr(LlamaCppBackend, "_tensor_split_unsupported_archs", set())
+    backend, _cmd = _two_t4_launch(tmp_path, monkeypatch)
+    backend._kill_process()
+    monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+    marker = "ggml-backend.cpp:1100: GGML_ASSERT(*cur_backend_id != -1) failed"
+    with pytest.raises(TensorSplitRefused, match = "UNSLOTH_AUTO_TENSOR_SPLIT=0") as info:
+        _failing_tensor_load(backend, tmp_path / "model.gguf", marker = marker)
+    assert "UNSLOTH_TENSOR_SPLIT_FALLBACK=0" in str(info.value)
+
+
+def _requested_tensor_dropped(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        LlamaCppBackend, "_tensor_split_aborts", classmethod(lambda cls, *a, **k: True)
+    )
+    return _two_t4_launch(tmp_path, monkeypatch, tensor_parallel = True)
+
+
+def test_a_dropped_tensor_request_is_reported_to_the_user(tmp_path, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", raising = False)
+    backend, cmd = _requested_tensor_dropped(tmp_path, monkeypatch)
+    assert _split_mode(cmd) != "tensor"
+    assert "Tensor parallelism was requested but not used" in backend.last_load_warning
+    assert "aborted on a tensor split" in backend.last_load_warning
+
+
+def test_strict_mode_fails_a_dropped_tensor_request_before_launch(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+    with pytest.raises(TensorSplitRefused, match = "aborted on a tensor split"):
+        _requested_tensor_dropped(tmp_path, monkeypatch)
+
+
+def test_strict_mode_leaves_a_layer_load_alone(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+    monkeypatch.setenv("UNSLOTH_AUTO_TENSOR_SPLIT", "0")
+    for name in ("CUDA_VISIBLE_DEVICES", "LLAMA_ARG_SPLIT_MODE"):
+        monkeypatch.delenv(name, raising = False)
+    backend, gguf = _backend_non_vulkan(tmp_path, memory = _PAIR)
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_device_info", staticmethod(lambda *a, **k: None))
+    monkeypatch.setattr(_nvidia, "cuda_device_info_or_torch", lambda *a, **k: None)
+    cmd = _launch(backend, gguf, n_ctx = 4096)["cmd"]
+    assert _split_mode(cmd) != "tensor"
+    assert not (backend.last_load_warning or "").startswith("Tensor parallelism")
+
+
+def _route_fallback(monkeypatch, strict, first):
+    import asyncio
+
+    if strict:
+        monkeypatch.setenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", "0")
+    else:
+        monkeypatch.delenv("UNSLOTH_TENSOR_SPLIT_FALLBACK", raising = False)
+    calls, noted = [], []
+
+    async def attempt(tensor_parallel, extra_args):
+        calls.append(tensor_parallel)
+        if tensor_parallel and isinstance(first, Exception):
+            raise first
+        return first if tensor_parallel else True
+
+    coro = load_with_tensor_fallback(
+        attempt,
+        requested_tensor = True,
+        extra_args = None,
+        label = "m",
+        on_fallback = lambda: noted.append(1),
+    )
+    return asyncio.run(coro), calls, noted
+
+
+def test_route_layer_retry_is_reported():
+    with pytest.MonkeyPatch.context() as mp:
+        ok, calls, noted = _route_fallback(mp, strict = False, first = False)
+    assert ok is True and calls == [True, False] and noted == [1]
+
+
+@pytest.mark.parametrize("first", [False, RuntimeError("GGML_ASSERT")])
+def test_strict_mode_skips_the_route_layer_retry(first):
+    with pytest.MonkeyPatch.context() as mp:
+        with pytest.raises((TensorSplitRefused, RuntimeError)) as info:
+            _route_fallback(mp, strict = True, first = first)
+    if first is False:
+        assert isinstance(info.value, TensorSplitRefused)
+    else:
+        assert info.value is first
+
+
+def test_a_planner_refusal_is_never_retried_as_a_layer_split():
+    with pytest.MonkeyPatch.context() as mp:
+        with pytest.raises(TensorSplitRefused):
+            _route_fallback(mp, strict = False, first = TensorSplitRefused("x"))
+
+
+def test_every_tensor_request_drop_names_its_reason():
+    import ast
+    import inspect
+    import textwrap
+
+    fn = ast.parse(textwrap.dedent(inspect.getsource(LlamaCppBackend.load_model))).body[0]
+
+    def assigns(
+        body,
+        name,
+        value = None,
+    ):
+        return any(
+            isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == name for t in n.targets)
+            and (value is None or (isinstance(n.value, ast.Constant) and n.value.value is value))
+            for n in body
+        )
+
+    drops = [
+        node
+        for node in ast.walk(fn)
+        if isinstance(node, ast.If) and assigns(node.body, "tensor_parallel", False)
+    ]
+    unnamed = [
+        ast.unparse(node.test)
+        for node in drops
+        # Virtualised Metal rewrites the load before _tp_requested is read.
+        if ast.unparse(node.test) != "_paravirtual_cpu_forced"
+        and not assigns(node.body, "_tp_drop_reason")
+    ]
+    assert len(drops) >= 9 and unnamed == []

@@ -49,6 +49,7 @@ def _write_llama_gguf(
     types = None,
     scaled = (),
     norm_dtype = np.float32,
+    scale = 1.0,
 ):
     types = {**_TYPES, **(types or {})}
     gguf = pytest.importorskip("gguf")
@@ -80,7 +81,7 @@ def _write_llama_gguf(
         for leaf, (rows, cols) in _SHAPES.items():
             quantized(f"blk.{layer}.{leaf}.weight", rows, cols, types[leaf], 10 * layer + len(leaf))
             if leaf in scaled:
-                writer.add_tensor(f"blk.{layer}.{leaf}.scale", np.ones(1, dtype = np.float32))
+                writer.add_tensor(f"blk.{layer}.{leaf}.scale", np.full(1, scale, dtype = np.float32))
         for norm in ("attn_norm", "ffn_norm"):
             writer.add_tensor(
                 f"blk.{layer}.{norm}.weight",
@@ -121,6 +122,7 @@ def _needs_packed_loading():
 
 
 def test_layer_bytes_come_from_the_gguf_header(tmp_path):
+    _needs_packed_loading()
     _write_llama_gguf(tmp_path / "tiny.gguf")
     sizes = gp.gguf_layer_bytes(str(tmp_path / "tiny.gguf"))
     assert sizes == {i: _layer_bytes_by_hand() for i in range(_LAYERS)}
@@ -379,9 +381,15 @@ def _write_qwen3moe_gguf(path, up_types):
     writer.close()
 
 
-def test_mixed_type_merged_experts_size_as_dequantized(tmp_path):
-    # gate_exps + up_exps merge into gate_up_proj; differing quant types make the load dequantize both.
+@pytest.mark.parametrize("packs", [True, False], ids = ["packed", "old_zoo"])
+def test_mixed_type_merged_experts_size_as_held(tmp_path, monkeypatch, packs):
+    # gate_exps + up_exps merge into gate_up_proj: two types are padded to the wider rows, or dequantized without a
+    # packed expert class.
     _needs_packed_loading()
+    if not packs:
+        monkeypatch.setattr(gp, "gguf_expert_param_class", lambda: None)
+    elif gp.gguf_expert_param_class() is None:
+        pytest.skip("this unsloth_zoo cannot keep GGUF expert stacks packed")
     from transformers import AutoConfig
     from transformers.integrations.gguf.reader import GgufHeader
 
@@ -397,7 +405,8 @@ def test_mixed_type_merged_experts_size_as_dequantized(tmp_path):
     sized = gp.gguf_layer_bytes(path, config, torch.bfloat16)
     packed = sum(info.nbytes for info in merged)
     dense = sum(2 * int(np.prod(info.shape)) for info in merged)
-    assert sized[0] == raw[0] - packed + dense
+    padded = 2 * max(info.nbytes for info in merged)
+    assert sized[0] == raw[0] - packed + (padded if packs else dense)
     assert sized[1] == raw[1]
 
 
@@ -485,9 +494,10 @@ def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, dis
 
 
 def test_plan_kwargs_carry_the_host_budget(tmp_path, monkeypatch):
-    """Packed loads have no disk tier, so offload_layers = 'auto' sizes the swapped layers against host RAM at plan
+    """Packed loads without a disk tier (UNSLOTH_GGUF_OFFLOAD_DISK=0) size the swapped layers against host RAM at plan
     time: a count host RAM cannot hold is refused before any weight loads, not halfway through the load."""
     _needs_packed_loading()
+    monkeypatch.setenv("UNSLOTH_GGUF_OFFLOAD_DISK", "0")
     block_swap = pytest.importorskip("unsloth_zoo.block_swap")
     if not hasattr(block_swap, "host_offload_budget_bytes"):
         pytest.skip(

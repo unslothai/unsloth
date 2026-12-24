@@ -525,14 +525,71 @@ def _run_moe_autotuning(
 ) -> Tuple[Any, Any, Any]:
     """Run the actual auto-tuning for MoE kernels on `device` (default: current)."""
     if device is None:
-        return _run_moe_autotuning_on(
-            "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
-        )
+        with _cuda_stack_restored():
+            return _run_moe_autotuning_on(
+                "cuda", num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
+            )
     # Tune on the operands' card: the tensors and the benchmarks both belong there.
-    with torch.cuda.device(device):
+    with torch.cuda.device(device), _cuda_stack_restored():
         return _run_moe_autotuning_on(
             device, num_experts, hidden_dim, intermediate_dim, top_k, dtype, weight_dtype
         )
+
+
+# The driver does not shrink the stack limit on its own; a grown one stays reserved for resident threads until restored.
+_CU_LIMIT_STACK_SIZE = 0
+_CUDA_DRIVER = []
+
+
+def _cuda_driver():
+    if not _CUDA_DRIVER:
+        driver = None
+        if os.environ.get("UNSLOTH_MOE_RESTORE_CUDA_STACK", "1") != "0" and not is_rocm_torch(
+            torch
+        ):
+            try:
+                import ctypes
+                import sys
+
+                driver = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+                driver.cuCtxGetLimit, driver.cuCtxSetLimit  # noqa: B018 (both symbols must exist)
+            except Exception:
+                driver = None
+        _CUDA_DRIVER.append(driver)
+    return _CUDA_DRIVER[0]
+
+
+def _cuda_stack_limit(driver) -> Optional[int]:
+    import ctypes
+
+    size = ctypes.c_size_t()
+    try:
+        if driver.cuCtxGetLimit(ctypes.byref(size), _CU_LIMIT_STACK_SIZE) != 0:
+            return None
+    except Exception:
+        return None
+    return size.value
+
+
+class _cuda_stack_restored:
+    def __enter__(self):
+        self.driver = _cuda_driver()
+        self.limit = None if self.driver is None else _cuda_stack_limit(self.driver)
+        return self
+
+    def __exit__(self, *exc):
+        if self.limit is None or (_cuda_stack_limit(self.driver) or 0) <= self.limit:
+            return False
+        try:
+            if torch.cuda.is_current_stream_capturing():
+                return False
+            import ctypes
+
+            torch.cuda.synchronize()
+            self.driver.cuCtxSetLimit(_CU_LIMIT_STACK_SIZE, ctypes.c_size_t(self.limit))
+        except Exception:
+            pass
+        return False
 
 
 _TUNING_SEED = 0

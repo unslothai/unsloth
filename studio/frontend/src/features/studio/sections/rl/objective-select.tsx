@@ -6,6 +6,7 @@ import { Tabs } from "@/components/ui/tabs";
 import { usePlatformStore } from "@/config/env";
 import {
   effectiveTrainingObjective,
+  methodSetsObjective,
   rlObjectiveSupported,
   useTrainingConfigStore,
 } from "@/features/training";
@@ -28,13 +29,15 @@ export function ObjectiveSelect(): ReactElement {
   const isMac = usePlatformStore((s) => s.deviceType) === "mac";
   const modelLocked = !useTrainingConfigStore(rlObjectiveSupported);
   const preferenceLocked = useTrainingConfigStore((s) => s.isVisionModel);
-  // MLX has no RL trainer, and CPT is an objective of its own.
-  const rlLocked = isMac || trainingMethod === "cpt" || modelLocked;
+  // MLX has no RL trainer; CPT and the GRPO and preference methods are objectives of their own.
+  const rlLocked = isMac || methodSetsObjective(trainingMethod) || modelLocked;
   const lockedReason = isMac
     ? t("rl.objective.macLocked")
     : modelLocked
       ? t("rl.objective.modelLocked")
-      : t("rl.objective.cptLocked");
+      : trainingMethod === "cpt"
+        ? t("rl.objective.cptLocked")
+        : t("rl.objective.methodLocked");
   // A locked selector shows what the run will use, not a stored RL choice it ignores.
   const objective = rlLocked ? "sft" : selected;
   // A draft saved on another machine can carry an RL objective MLX can't train; make the run SFT too.

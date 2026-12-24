@@ -144,6 +144,15 @@ def test_plan_runs_a_call_that_cannot_fit_eagerly_from_the_start(G):
     assert _plan(G, model, 16, 2048, 2081)[0] == "eager" and G.EAGER_UNFIT == 2 and G.emptied == 1
 
 
+def test_plan_of_a_call_with_lifted_layers_needs_only_its_first_cache(G):
+    # The offloaded layers give their memory back when the cache grows, so 1024 new tokens need no more than 256.
+    model = _Model()
+    G._free_bytes = lambda device: int(1.05 * _need(G, 4, 98, 98 + 256))
+    assert _plan(G, model, 4, 98, 98 + 1024) == ("eager", None)
+    plan = G.plan_call(model, _ids(4, 98), torch.float16, 512, 98 + 1024, lifted = True)
+    assert plan[0] == "graph"
+
+
 def test_plan_keeps_buffers_when_there_is_room(G):
     model = _Model()
     model.keep(1, 2816)

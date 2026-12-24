@@ -20,17 +20,24 @@ import re
 import torch
 
 try:
+    from ..fake_tensors import cpp_is_fake, dispatch_modes_active as _dispatch_depth
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
 
-    _spec = _importlib_util.spec_from_file_location(
-        "_unsloth_rocm_build",
-        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rocm_build.py"),
-    )
-    _rocm_build = _importlib_util.module_from_spec(_spec)
-    _spec.loader.exec_module(_rocm_build)
-    is_rocm_torch = _rocm_build.is_rocm_torch
+    def _load_sibling(name):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        spec = _importlib_util.spec_from_file_location(
+            "_unsloth_" + name, os.path.join(root, name + ".py")
+        )
+        module = _importlib_util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    is_rocm_torch = _load_sibling("rocm_build").is_rocm_torch
+    _fake_tensors = _load_sibling("fake_tensors")
+    cpp_is_fake = _fake_tensors.cpp_is_fake
+    _dispatch_depth = _fake_tensors.dispatch_modes_active
 
 __all__ = [
     "skinny_linear",
@@ -497,7 +504,6 @@ _functorch_active = getattr(torch._C, "_are_functorch_transforms_active", lambda
 _forward_ad = torch.autograd.forward_ad
 _increment_version = torch.autograd.graph.increment_version
 _function_mode_on = getattr(torch._C, "_is_torch_function_mode_enabled", lambda: False)
-_dispatch_depth = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
 _jit_tracing = torch.jit.is_tracing
 
 
@@ -556,6 +562,7 @@ def skinny_decode_linear(X, W, A, B, scale, out):
         or _functorch_active()
         or _function_mode_on()
         or _dispatch_depth() != 0
+        or (cpp_is_fake is not None and cpp_is_fake(X))
         or _jit_tracing()
         or _autocast_changes(dtype)
     ):

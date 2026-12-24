@@ -20,6 +20,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, BinaryIO, Callable, Literal
 from loggers import get_logger
 
@@ -681,6 +682,20 @@ def _linux_userns_blocked_by_apparmor() -> bool:
     return probe.returncode != 0
 
 
+def runtime_prefixes(workdir: str | None = None) -> tuple[str, ...]:
+    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    base = getattr(sys, "_base_executable", "") or sys.executable
+    # uv venvs run through a cpython-3.13-* directory link that newer builds report as no prefix.
+    linked = os.path.dirname(os.path.dirname(base))
+    target = os.path.realpath(linked)
+    if target not in map(os.path.realpath, prefixes):
+        return prefixes
+    # Files a tool can write stay out by their path in the workdir, which the link would hide.
+    if workdir and Path(target).is_relative_to(os.path.realpath(workdir)):
+        return prefixes
+    return (*prefixes, linked)
+
+
 @functools.lru_cache(maxsize = 1)
 def editable_source_roots() -> tuple[str, ...]:
     """Editable code outside site-packages, from PEP 610 records shared by .pth and PEP 660 installs."""
@@ -734,12 +749,19 @@ def model_library_roots() -> tuple[str, ...]:
 
 
 def trusted_tool_folder_roots() -> tuple[str, ...]:
-    """Filtered as a model folder is, so the gate never silences a folder the jails would refuse to grant."""
+    """Filtered as a model folder is; skills are read and run only."""
+    folders: list[str] = []
     try:
         from utils.trusted_tool_folders_settings import trusted_tool_folders_for_caller
-        return grantable_trusted_roots(trusted_tool_folders_for_caller())
+        folders.extend(trusted_tool_folders_for_caller())
     except Exception:  # noqa: BLE001 - never fail a launch over a stored setting
-        return ()
+        pass
+    try:
+        from core.inference.skills import enabled_skill_folders
+        folders.extend(enabled_skill_folders())
+    except Exception:  # noqa: BLE001
+        pass
+    return grantable_trusted_roots(folders)
 
 
 _TRUSTED_FOLDER_SCAN_LIMIT = 5000
