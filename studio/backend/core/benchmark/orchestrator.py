@@ -11,7 +11,7 @@ import atexit
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 from typing import Any, Optional
 
 from loggers import get_logger
@@ -356,12 +356,13 @@ class BenchmarkOrchestrator:
                     self._last_op_status = "cancelled"
                     self._active = False
                 return {}
+            # Not result(timeout): a run that itself raised TimeoutError would look like a poll.
+            if not wait_futures([future], timeout = 0.5).done:
+                continue
             try:
-                result = future.result(timeout = 0.5)
+                result = future.result()
                 if not cancel_event.is_set():
                     break
-                continue
-            except FuturesTimeoutError:
                 continue
             except Exception as e:
                 error = str(e) or type(e).__name__

@@ -56,6 +56,7 @@ import {
 } from "../api/benchmark-api";
 import { GraphDialog } from "./benchmark-graph-dialog";
 import { deleteEach } from "../lib/delete-runs";
+import { getDefaultScore, runHeadline } from "../lib/run-headline";
 import { modelName } from "../lib/score-bars";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 
@@ -95,32 +96,6 @@ function formatStderr(m: BenchmarkRunMetric): string | null {
   const err = m.stderr != null ? Number.parseFloat(m.stderr) : Number.NaN;
   if (!Number.isFinite(err)) return null;
   return m.score >= 0 && m.score <= 1 ? (err * 100).toFixed(1) : String(Number(err.toPrecision(4)));
-}
-
-function getDefaultScore(run: BenchmarkRunSummary): number | null {
-  if (!run.default_metric) return null;
-  const m = run.metrics.find((x) => x.name === run.default_metric);
-  return m?.score ?? null;
-}
-
-// f1 / mc2 give partial credit per sample, so counting full-credit samples is not
-// accuracy: show the run's headline score under its own name instead.
-function runHeadline(
-  detail: BenchmarkRunDetail,
-  accuracyLabel: string,
-): { label: string; pct: number | null; detail?: string } {
-  if (detail.partial_credit) {
-    const score = getDefaultScore(detail);
-    return {
-      label: detail.default_metric,
-      pct: score == null ? null : score >= 0 && score <= 1 ? score * 100 : score,
-    };
-  }
-  return {
-    label: accuracyLabel,
-    pct: detail.total_count > 0 ? (detail.correct_count / detail.total_count) * 100 : null,
-    detail: `${detail.correct_count}/${detail.total_count}`,
-  };
 }
 
 function formatDate(iso: string): string {

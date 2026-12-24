@@ -1306,3 +1306,19 @@ def test_a_run_scores_and_names_the_kept_quant_it_was_asked_for(monkeypatch):
     with pytest.raises(benchmark_routes.HTTPException) as exc:
         call(model = f"{repo}:BF16")
     assert exc.value.status_code == 409
+
+
+def test_a_run_that_raises_a_timeout_error_ends_as_a_failure(monkeypatch):
+    # On Python 3.11+ it is the class a poll of the worker raises too.
+    def task(params):
+        raise TimeoutError("dataset server timed out")
+
+    backend = _orchestrator(monkeypatch, task)
+    stop = threading.Timer(5, backend.cancel)
+    stop.start()
+    try:
+        with pytest.raises(RuntimeError, match = "dataset server timed out"):
+            backend.run({"model": "stub", "tasks": ["x"]})
+    finally:
+        stop.cancel()
+    assert not backend.is_active() and backend._last_op_status == "error"
