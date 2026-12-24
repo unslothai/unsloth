@@ -3600,8 +3600,7 @@ def get_system_info(
         "checkpoint_quant_dequant_only": _checkpoint_quant_dequant_only(_quant_formats),
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
-        # Studio's own reads send probe_lora_precision=false outside the Train page, so chat never pays for the
-        # probe; on by default for API clients and older frontends, which wait for the verdict here.
+        # On by default: older frontends and API clients send no flag and wait for the verdict here.
         "lora_precision_support": _lora_precision_support(probe_lora_precision),
         "repair_recommendation": _repair_recommendation(),
     }
