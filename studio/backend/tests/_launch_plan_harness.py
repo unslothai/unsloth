@@ -1956,6 +1956,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
     avail = int(PROFILES[cell["profile"]].get("avail_mib", cell_avail_gb(cell) * 1024)) * MIB
+    # RAM the prompt cache of another loaded model still grows into.
+    other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
+    if other_cache:
+        L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
 
     if torch is not None:
         if vendor == "cuda":

@@ -17984,15 +17984,23 @@ _MOE_PIN_SIZED_CACHE_MIN_MIB = 1024
 
 
 def _moe_pin_sized_cache_on(
-    architecture: Optional[str], env: Optional[Mapping[str, str]] = None
+    architecture: Optional[str],
+    env: Optional[Mapping[str, str]] = None,
+    free_mib: Sequence[int] = (),
 ) -> bool:
-    """Inkling 2 on Linux unless asked for more: a long Gemma 4 chat keeps up to 3 GB of checkpoints beside the prompt
-    cache, not measured yet; Qwen4's mapped experts are page-locked already; on Windows no check compares pinned
-    experts with the commit limit."""
+    """Inkling 2, and Gemma 4 on a 10 GB card, on Linux unless asked for more: Gemma 4 on 8 and 12 GB is not fully
+    measured yet; Qwen4's mapped experts are page-locked already; on Windows no check compares pinned experts with
+    the commit limit."""
     switch = _moe_switch(_MOE_PIN_SIZED_CACHE_ENV, env = env)
     if switch != "auto":
         return switch == "on"
-    return architecture in _INKLING2_ARCHS and sys.platform != "win32"
+    if sys.platform == "win32":
+        return False
+    return architecture in _INKLING2_ARCHS or (
+        architecture in _GEMMA4_ARCHS
+        and len(free_mib) == 1
+        and _KV_LEND_FREE_MIB_10[0] < free_mib[0] <= _KV_LEND_FREE_MIB_10[1]
+    )
 
 
 # Small cards default to one slot once weights spill to RAM; extra slots cost RAM, not VRAM.
@@ -53635,7 +53643,9 @@ class LlamaCppBackend:
                             and not _named_prompt_cache
                             and _fit_load_mode_kwargs["model_size"]
                             and _moe_pin_sized_cache_on(
-                                getattr(self, "_architecture", None), _fit_env
+                                getattr(self, "_architecture", None),
+                                _fit_env,
+                                [free for _, free in _detected_gpus or ()],
                             )
                         )
                         if (
@@ -53667,6 +53677,12 @@ class LlamaCppBackend:
                                     # The table's whole discount is host_only_bytes; no lazy_read_bytes on top.
                                     + _moe_host_expert_bytes,
                                     "_avail_host_expert_extra": _moe_avail_expert_extra,
+                                    # Not the RAM another loaded model's prompt cache still grows into.
+                                    **(
+                                        {"avail_mib": self._host_ram_budget_mib()}
+                                        if _pin_sized_cache
+                                        else {}
+                                    ),
                                 },
                                 # The prompt cache gets _CACHE_RAM_LOWERED_SHARE of this; on 8 GB cards the mapped
                                 # experts would leave room for saved chats too.
