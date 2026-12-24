@@ -319,6 +319,7 @@ from .diffusion_memory import (
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
+    offload_after_failed_render,
     refine_memory_plan_for_components,
     stream_two_tower_plan,
     refine_plan_from_loaded_weights,
@@ -539,6 +540,11 @@ from .diffusion_te_prequant import (
 from .diffusion_te_preload import (
     bind_family as te_preload_bind_family,
     scoped_load as te_preload_scoped_load,
+)
+from .diffusion_te_vision import (
+    drop_pipeline_vision_tower,
+    family_drops_vision_tower,
+    vision_tower_skipped,
 )
 from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
@@ -14931,6 +14937,11 @@ class DiffusionBackend:
                                             host_bnb_load(
                                                 plan, _load_device(target), logger
                                             ) as bnb_host,
+                                            vision_tower_skipped(
+                                                family_drops_vision_tower(
+                                                    getattr(fam, "name", None)
+                                                )
+                                            ),
                                         ):
                                             pipe = pipeline_cls.from_pretrained(
                                                 _base_local_dir or fetch_base,
@@ -14942,6 +14953,7 @@ class DiffusionBackend:
                                                     pipeline_cls = pipeline_cls,
                                                 ),
                                             )
+                                        drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                                         bnb_host.settle(pipe, logger)
                                     finally:
                                         self._stop_load_prefetch()
@@ -15349,8 +15361,13 @@ class DiffusionBackend:
                                     pipe_kwargs["torch_dtype"] = small_host_torch_dtype_map(
                                         small_host, dtype
                                     )
-                                with _converted_shards_pread(
-                                    dtype, small_host, _load_device(target)
+                                with (
+                                    _converted_shards_pread(
+                                        dtype, small_host, _load_device(target)
+                                    ),
+                                    vision_tower_skipped(
+                                        family_drops_vision_tower(getattr(fam, "name", None))
+                                    ),
                                 ):
                                     pipe = pipeline_cls.from_pretrained(
                                         _base_local_dir or fetch_base,
@@ -15362,6 +15379,7 @@ class DiffusionBackend:
                                             pipeline_cls = pipeline_cls,
                                         ),
                                     )
+                                drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                                 if small_host is not None and small_host.engaged:
                                     plan = self._apply_small_host_route(
                                         pipe,
@@ -16347,7 +16365,8 @@ class DiffusionBackend:
                             "compiled; eager torchao quant is ~30x slower than GGUF here",
                             transformer_quant_engaged,
                         )
-                    # Before the cast and placement, so the unused head is never cast or moved.
+                    # Before the cast and placement, so the unused tower is never cast or moved.
+                    drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
                     from .diffusion_text_encoder_trim import trim_text_encoder
 
                     te_trim = trim_text_encoder(
@@ -18274,7 +18293,10 @@ class DiffusionBackend:
         )
         if supply_vae is not None:
             supply_vae(pipe_kwargs)
-        with _converted_shards_pread(dtype, None, _load_device(target, device)):
+        with (
+            _converted_shards_pread(dtype, None, _load_device(target, device)),
+            vision_tower_skipped(family_drops_vision_tower(getattr(fam, "name", None))),
+        ):
             pipe = pipeline_cls.from_pretrained(
                 base_local_dir or base,
                 **pipe_kwargs,
@@ -18285,6 +18307,7 @@ class DiffusionBackend:
                     pipeline_cls = pipeline_cls,
                 ),
             )
+        drop_pipeline_vision_tower(pipe, getattr(fam, "name", None))
         check_cancelled()
         pipe.to(device)
         return pipe
@@ -22507,6 +22530,11 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            # state.pipe owns the hooks: a workflow pipe's own cleanup (a stop's too) moves nothing
+                            if pipe is not state.pipe or not isinstance(exc, StopRequested):
+                                offload_after_failed_render(
+                                    state.pipe, state.offload_policy, logger
+                                )
                             oom = is_oom_error(exc)
                             graphs_held = oom and cuda_graph.holds_any_graph(state.cuda_graphs)
                             if oom:

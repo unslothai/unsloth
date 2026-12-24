@@ -7,7 +7,6 @@ spilled before the context walk: that plan has the drafter but cost context ther
 
 from __future__ import annotations
 
-import os
 import sys
 import threading
 from pathlib import Path
@@ -46,8 +45,6 @@ _BEFORE = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
-    if not hasattr(os, "fork"):
-        pytest.skip("the launch-plan harness forks")
     ids = {k: f"{k[0]}|{k[1]}|v24|g4|r64|free_{k[2]}" for k in _BEFORE}
     (got,) = H.plan_variants(
         tmp_path_factory.mktemp("spill_edge"),

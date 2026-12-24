@@ -29,6 +29,7 @@ from utils.process_lifetime import is_signalable_pid, pid_is_running
 from utils.log_redaction import REDACTED, redact_log_text
 
 from hub.utils import state_dir
+from hub.utils.disk_full import is_disk_full_text
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.state_dir import RepoType
 
@@ -63,12 +64,6 @@ from hub.utils.hf_cache_state import (
 _HTTP_MAX_FILE_BYTES_FALLBACK = 50 * 1000 * 1000 * 1000
 
 _HTTP_SIZE_CEILING_MARKER = "too large to be downloaded using the regular download method"
-
-_DISK_FULL_MARKERS = (
-    "[Errno 28]",
-    "No space left on device",
-    "There is not enough space on the disk",
-)
 
 _DISK_FULL_MESSAGE = (
     "Not enough disk space to finish this download: the disk filled up while it was "
@@ -117,7 +112,7 @@ def humanize_worker_error(text: str, *, largest_file_bytes: Optional[int] = None
     missing = modelscope_missing(text)
     if missing:
         return missing
-    if text and any(marker in text for marker in _DISK_FULL_MARKERS):
+    if is_disk_full_text(text):
         return _DISK_FULL_MESSAGE
     if not text or _HTTP_SIZE_CEILING_MARKER not in text:
         return text

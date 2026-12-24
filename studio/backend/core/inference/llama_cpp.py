@@ -711,6 +711,7 @@ from core.inference.turn_record import (
     request_text,
 )
 from core.inference.tool_loop_controller import (
+    POLL_TOOLS,
     TRUNCATED_TOOL_TURN_MESSAGE,
     RagSearchProgress,
     ToolLoopController,
@@ -72015,11 +72016,7 @@ class LlamaCppBackend:
                             execute_tool, "background_tasks"
                         ):
                             kwargs["background_tasks"] = True
-                        return execute_tool(
-                            _decision.tool_name,
-                            _decision.arguments,
-                            **kwargs,
-                        )
+                        return _decision.run(execute_tool, **kwargs)
 
                     # Without this the handler below re-raises and a bad argument kills the
                     # whole answer; the other two loops hand a raising tool's failure back.
@@ -72081,7 +72078,9 @@ class LlamaCppBackend:
 
                     # ── No-progress guard: the same answer, over and over ──
                     # No-progress guard keyed on the RESULT, so it never fires while results change.
-                    if isinstance(result, str):
+                    if isinstance(result, str) and not (
+                        decision.waited and decision.tool_name in POLL_TOOLS
+                    ):
                         # Arguments are in the key unless the result is the window's own truncation notice.
                         _result_key = (
                             decision.tool_name,
