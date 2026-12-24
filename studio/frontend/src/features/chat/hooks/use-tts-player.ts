@@ -88,8 +88,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const playHeadRef = useRef(0);
   const streamRef = useRef<Stream | null>(null);
   const asideCacheRef = useRef(new Map<string, AudioBuffer>());
-  // The voice the cached asides were made in: a new pick (model, saved voice or speaker)
-  // starts the cache over, so a filler never speaks in the voice the user moved away from.
+  // The voice the cached asides were made in: a new pick starts the cache over.
   const asideVoiceRef = useRef("");
   const asides = useCallback((): Map<string, AudioBuffer> => {
     const voice = currentVoiceKey();

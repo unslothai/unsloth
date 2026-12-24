@@ -222,9 +222,7 @@ export const VoiceEngine: FC = () => {
     attempt();
   }, []);
 
-  // A click on the composer while a fragment is held means the user is about to edit
-  // it: from then on it waits for their send. Pointerdown only, since programmatic
-  // focus and caret moves must not count, and one passive listener for the page.
+  // Clicking the composer claims a held fragment for editing. Pointerdown, since programmatic focus must not count.
   useEffect(() => {
     if (voiceMode !== "active") return;
     registerComposerTextReader(() => auiRef.current.composer().getState().text);
@@ -316,8 +314,7 @@ export const VoiceEngine: FC = () => {
     prevRunningAcrossMounts = false;
   }, [cancelReplySettle]);
   const lastFallbackAtRef = useRef(0);
-  // The filler model answered (say or quiet). A quiet vote is the answer, so the
-  // quiet fallback only bridges a turn the model never answered at all.
+  // A quiet vote is an answer too: the fallback only bridges a turn the filler model never answered.
   const fillerAnsweredRef = useRef(false);
   // So a thread blinking back to running with no new message cannot cut the reply and speak it again.
   const spokenReplyRef = useRef<{ id: string; text: string } | null>(null);

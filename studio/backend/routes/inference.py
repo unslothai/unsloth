@@ -31776,8 +31776,7 @@ async def vad_detect(
     return JSONResponse(content = result)
 
 
-# Voice mode's small text models, on ``router`` so ``/v1/voice/*`` mirrors them; ``log`` opts a call into
-# the voice decision log (the app sends it from its settings toggle, an API client has to ask).
+# On ``router`` so ``/v1/voice/*`` mirrors them; ``log`` opts a call into the voice decision log.
 class VoiceJudgeRequest(BaseModel):
     text: str
     log: bool = False

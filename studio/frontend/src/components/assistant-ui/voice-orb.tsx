@@ -546,8 +546,7 @@ const VoiceEndButton: FC = () => {
   );
 };
 
-// One line under the state caption naming the newest call, so the arcs never
-// need a legend. Empties when the loop stops.
+// Named under the state caption, so the arcs need no legend.
 type LatestDecision = {
   at: number;
   tag: string;
@@ -868,12 +867,8 @@ export const VoiceOrb: FC = () => {
         >
           {/* The state icon is debossed into the ball, so it grows and shrinks with the sphere. */}
           <div ref={ringRef} className="relative grid place-items-center" style={{ width: RING, height: RING }}>
-            {/* The stack under the ball: status, decision chip, approval card. Each keeps a fixed
-            gap to the one above; the arcs off or the chip hidden pull the rest up. */}
             <div className="pointer-events-none absolute top-1/2 left-1/2 size-0">
               <StackItem y={stack.status}>
-                {/* Live caption: names the current state so the color never needs a
-                legend. Studio heading font (Hellix / Space Grotesk) to match chrome. */}
                 <div className="flex h-5 items-center gap-2">
                   <AnimatePresence mode="wait">
                     {meta && (
@@ -910,8 +905,7 @@ export const VoiceOrb: FC = () => {
             <OrbSphere orbState={orbState} icon={meta?.icon ?? null} live={showOverlay} />
           </div>
 
-          {/* Holds the stack's default room in the column, so the ball sits where it always
-            has whatever is showing; the stack itself hangs from the ball's centre. */}
+          {/* Reserves the stack's room, so the ball never moves with what is showing. */}
           <div
             aria-hidden
             style={{

@@ -180,8 +180,7 @@ export function takeTypedDraft(box: string): string {
   voiceBoxText = text;
   return text.slice(0, text.length - own.length).trim();
 }
-// Bumped by clearHeldTurn (voice off, thread switch, stop, typed send): a transcript still
-// in STT or the turn judge when it runs belongs to the cleared turn and must not be held.
+// Bumped by clearHeldTurn: a transcript still in STT or the judge then belongs to the cleared turn.
 let heldEpoch = 0;
 
 let micMuted = false;
@@ -453,8 +452,7 @@ export function isComposerHeldForEdit(): boolean {
   return !heldEdit.autoSend();
 }
 
-// Thread switch or voice off: the box it named belongs to the chat being left, so a matching draft in
-// the next one is the user's. (Not in clearHeldTurn: a stop or typed send keeps this chat's box.)
+// Thread switch or voice off only: a stop or typed send (clearHeldTurn) keeps this chat's box.
 export function forgetVoiceBox(): void {
   voiceBoxText = "";
 }
@@ -794,8 +792,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       voiceTrace("session.noSpeech", { bargedIn });
       settleFinished(false);
       if (heldTurn) {
-        // The rest never came: the fragment was the whole turn after all (the
-        // submit cuts the reply it barged into, so no abort here).
+        // The rest never came, so the fragment is the turn; its submit cuts the reply, so no abort here.
         const text = heldTurn.text;
         heldTurn = null;
         reportLayaOutcome(heldJudgeId, "flushed", { text });
@@ -1275,9 +1272,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           ) {
             useChatRuntimeStore.getState().setVoiceHearing(false);
           }
-          // notSilent keeps the utterance alive (resets the silence-hang timer);
-          // speech is the stricter bar that actually counts toward transcription,
-          // so noise/clicks between the two thresholds never reach STT.
           const speechBar = Math.max(SPEECH_RMS_MIN, noiseFloor * SPEECH_OVER_FLOOR);
           speechBarSeen = speechBar;
           const notSilent = rms >= Math.max(SILENCE_RMS_MIN, noiseFloor * SILENCE_OVER_FLOOR);
