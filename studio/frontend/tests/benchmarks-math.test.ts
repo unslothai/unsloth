@@ -9,7 +9,7 @@ import {
   type BenchRun,
   type LoadPayload,
   type RunResult,
-  type SessionToolCall,
+  type SessionPart,
   type Variant,
   type VariantOutcome,
   aggregate,
@@ -19,7 +19,9 @@ import {
   chatFeaturesText,
   drafterNote,
   ngramIdleNote,
+  notePartText,
   noteToolEvent,
+  toolCallsOf,
   tied,
   vsBaselineText,
   completionTokens,
@@ -1183,11 +1185,11 @@ test("a sweep that holds chat's own --spec-type leaves it alone", () => {
 });
 
 test("a tool call announced before its arguments is replayed with the real ones", () => {
-  const tools: SessionToolCall[] = [];
+  const parts: SessionPart[] = [];
   const start = { type: "tool_start", tool_name: "python", tool_call_id: "call_0" };
-  noteToolEvent(tools, { ...start, arguments: {} });
-  noteToolEvent(tools, { ...start, arguments: { code: "print(1)" }, provenance: { source: "local" } });
-  noteToolEvent(tools, { type: "tool_end", tool_call_id: "call_0", result: "1" });
+  noteToolEvent(parts, { ...start, arguments: {} });
+  noteToolEvent(parts, { ...start, arguments: { code: "print(1)" }, provenance: { source: "local" } });
+  noteToolEvent(parts, { type: "tool_end", tool_call_id: "call_0", result: "1" });
   const first = {
     id: "call_0",
     name: "python",
@@ -1196,10 +1198,24 @@ test("a tool call announced before its arguments is replayed with the real ones"
     provenance: { source: "local" },
     result: "1",
   };
-  assert.deepEqual(tools, [first]);
+  assert.deepEqual(toolCallsOf(parts), [first]);
   // A later round can reuse the id; the finished call stays as it was.
-  noteToolEvent(tools, { ...start, arguments: { code: "print(2)" } });
-  noteToolEvent(tools, { type: "tool_end", tool_call_id: "call_0", result: "2" });
-  assert.deepEqual(tools[0], first);
-  assert.equal(tools[1].result, "2");
+  noteToolEvent(parts, { ...start, arguments: { code: "print(2)" } });
+  noteToolEvent(parts, { type: "tool_end", tool_call_id: "call_0", result: "2" });
+  assert.deepEqual(toolCallsOf(parts)[0], first);
+  assert.equal(toolCallsOf(parts)[1].result, "2");
+});
+
+test("a session reply keeps text on the side of the tool call it streamed on", () => {
+  const parts: SessionPart[] = [];
+  notePartText(parts, "text", "Let me ");
+  notePartText(parts, "text", "check.");
+  noteToolEvent(parts, { type: "tool_start", tool_name: "python", tool_call_id: "call_0" });
+  noteToolEvent(parts, { type: "tool_end", tool_call_id: "call_0", result: "1" });
+  notePartText(parts, "reasoning", "It is 1.");
+  notePartText(parts, "text", "The answer is 1.");
+  assert.deepEqual(
+    parts.map((p) => (p.type === "tool-call" ? p.call.name : p.text)),
+    ["Let me check.", "python", "It is 1.", "The answer is 1."],
+  );
 });

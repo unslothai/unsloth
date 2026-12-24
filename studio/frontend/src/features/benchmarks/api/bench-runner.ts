@@ -40,19 +40,21 @@ import {
   type BenchRun,
   type RunMeta,
   type RunResult,
-  type SessionToolCall,
+  type SessionPart,
   type VariantLoad,
   type VariantOutcome,
   generationStop,
   lanePromptIndex,
   looksOutOfMemory,
   looksOutOfVram,
+  notePartText,
   noteToolEvent,
   offloadDemand,
   canonicalSpec,
   completionTokens,
   repRate,
   spilled,
+  toolCallsOf,
   heldFromChat,
   pinFromServed,
   promptsFor,
@@ -196,10 +198,9 @@ interface Completion {
   /** The terminal usage chunk's completion_tokens; null when the server sent none. */
   usageTokens: number | null;
   timings: Record<string, unknown>;
-  text: string;
-  reasoning: string;
   toolCalls: ToolCall[];
-  serverTools: SessionToolCall[];
+  /** The reply's text, reasoning and server tool calls, in the order they streamed. */
+  parts: SessionPart[];
 }
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -317,10 +318,8 @@ async function streamOnce(
   // Only the server's counts are tokens: one SSE delta can carry several.
   let usageTokens: number | null = null;
   let timings: Record<string, unknown> = {};
-  let text = "";
-  let reasoning = "";
   const calls: ToolCall[] = [];
-  const serverTools: SessionToolCall[] = [];
+  const parts: SessionPart[] = [];
   // A stream cut before [DONE] or a finish_reason measured only a prefix.
   let finished = false;
   for (;;) {
@@ -352,11 +351,11 @@ async function streamOnce(
           throw new Error(
             "A tool call is waiting for approval because chat's tool permission is Ask. Set it to Auto or Full access, or turn the tools off, then run again",
           );
-        noteToolEvent(serverTools, chunk);
+        noteToolEvent(parts, chunk);
         continue;
       }
       if (chunk.type === "tool_end") {
-        noteToolEvent(serverTools, chunk);
+        noteToolEvent(parts, chunk);
         continue;
       }
       if (chunk.timings && typeof chunk.timings === "object")
@@ -375,9 +374,9 @@ async function streamOnce(
           delta.reasoning_content,
           delta.reasoning,
         ].find((x) => typeof x === "string" && x.length > 0);
-        if (typeof delta.content === "string") text += delta.content;
         const think = delta.reasoning_content ?? delta.reasoning;
-        if (typeof think === "string") reasoning += think;
+        if (typeof think === "string") notePartText(parts, "reasoning", think);
+        if (typeof delta.content === "string") notePartText(parts, "text", delta.content);
         const callDeltas = Array.isArray(delta.tool_calls)
           ? (delta.tool_calls as Record<string, unknown>[])
           : [];
@@ -402,10 +401,8 @@ async function streamOnce(
     endedAt: Math.round(performance.timeOrigin + performance.now()),
     usageTokens,
     timings,
-    text,
-    reasoning,
     toolCalls: calls.filter(Boolean),
-    serverTools,
+    parts,
   };
 }
 
@@ -700,9 +697,7 @@ export async function runBenchmark(
               streamOnce(modelId, null, config, sampling, s, events.leaseHolder, fields),
             );
             turns.push({ c, promptIndex: first % SESSION_THREADS.length, turn: t });
-            history.push(
-              assistantMessage(`bench-a${k}-${t}`, c.text, c.reasoning, c.serverTools),
-            );
+            history.push(assistantMessage(`bench-a${k}-${t}`, c.parts));
           }
           return turns;
         };
@@ -755,7 +750,7 @@ export async function runBenchmark(
               streams,
               stream: streams > 1 ? k : null,
               turn,
-              tools: c.serverTools.length ? c.serverTools.map((x) => x.name).join(",") : null,
+              tools: toolCallsOf(c.parts).map((x) => x.name).join(",") || null,
               cachedTokens: num(t.cache_n),
             };
             run.results.push(result);

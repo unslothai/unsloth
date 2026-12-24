@@ -803,3 +803,4 @@ export {
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "./utils/ask-user";
+export { parseAssistantContent } from "./utils/parse-assistant-content";
