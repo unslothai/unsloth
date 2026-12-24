@@ -643,7 +643,7 @@ def test_a_video_model_swaps_in_on_the_video_backend(world, video):
     assert video.render == {"prompt": "waves at dusk", "seconds": 5, "seed": 3}
     assert video.resident_model == "org/video-model"
     timeout, create_timeout = video.create_timeout
-    assert create_timeout == timeout and create_timeout > 60
+    assert timeout == create_timeout + tool._STOP_GRACE_S and create_timeout > 60
     text, files = result.split("\n__FILES__")
     assert text.startswith("Generated a video with org/video-model (5s, 832x480)")
     assert text.endswith("The chat model was unloaded for this video and loaded back.")
@@ -890,6 +890,7 @@ def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
         model,
         language,
         fast,
+        engine = None,
         request = None,
         **kwargs,
     ):
@@ -900,10 +901,8 @@ def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
     # Whisper is not a catalog row; it comes from the STT sidecars' list.
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["org/asr"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(
-        stt_registry, "resident", lambda: {"model": loaded.get("model")} if loaded else {}
-    )
-    monkeypatch.setattr(stt_registry, "unload", lambda **kw: unloaded.append(kw))
+    monkeypatch.setattr(tool, "_resident_stt", lambda engine: loaded.get("model"))
+    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
     import os
 
     os.makedirs(world.workdir, exist_ok = True)
@@ -1091,6 +1090,7 @@ def test_a_stop_reaches_a_non_media_model_call(world, monkeypatch):
         model,
         language,
         fast,
+        engine = None,
         request = None,
         **kwargs,
     ):
@@ -1104,7 +1104,7 @@ def test_a_stop_reaches_a_non_media_model_call(world, monkeypatch):
 
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["org/asr"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(stt_registry, "resident", lambda: {})
+    monkeypatch.setattr(tool, "_resident_stt", lambda engine: None)
     import os
 
     os.makedirs(world.workdir, exist_ok = True)
@@ -1190,6 +1190,7 @@ def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypa
         model,
         language,
         fast,
+        engine = None,
         request = None,
         **kwargs,
     ):
@@ -1198,8 +1199,8 @@ def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypa
 
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(stt_registry, "resident", lambda: dict(resident))
-    monkeypatch.setattr(stt_registry, "unload", lambda **kw: unloaded.append(kw))
+    monkeypatch.setattr(tool, "_resident_stt", lambda engine: resident.get("model"))
+    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
     import os
 
     os.makedirs(world.workdir, exist_ok = True)
@@ -1214,6 +1215,7 @@ def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypa
         model,
         language,
         fast,
+        engine = None,
         request = None,
         **kwargs,
     ):
@@ -1574,6 +1576,81 @@ def test_a_failed_put_back_after_speech_keeps_the_file_envelope_readable(world, 
     assert tool.ERR_RESTORE.format(detail = "it did not come back up") in text
 
 
+@pytest.mark.parametrize("owner", [DIFFUSION, VIDEO])
+def test_put_back_keeps_the_model_for_jobs_already_queued_on_it(monkeypatch, owner):
+    from core.inference import media_keepwarm
+    from routes import video as video_routes
+
+    _preflight_world(monkeypatch)
+    queued, calls = {"n": 1}, []
+    monkeypatch.setattr(video_routes, "queued_video_count", lambda: queued["n"])
+    monkeypatch.setattr(inference, "queued_image_count", lambda: queued["n"])
+
+    async def unload_media(owner, subject, load_token):
+        # No new job can be admitted between the check and the unload.
+        assert media_keepwarm._TRACKERS[owner].gate.locked()
+        calls.append("unload")
+
+    monkeypatch.setattr(tool, "_unload_media", unload_media)
+
+    async def scenario():
+        swap = tool._Swap()
+        swap.owner, swap.loaded_media = owner, True
+        put_back = asyncio.ensure_future(tool._put_back(swap, "alice"))
+        await asyncio.sleep(0.1)
+        assert calls == []
+        queued["n"] = 0
+        await put_back
+
+    asyncio.run(scenario())
+    assert calls == ["unload"]
+
+
+def test_a_job_that_outlasts_the_put_back_is_not_stopped(world, monkeypatch):
+    monkeypatch.setattr(tool, "_RESTORE_WAIT_S", 0.1)
+    monkeypatch.setattr(tool, "_LOAD_POLL_S", 0.01)
+    world.backend.generate_progress = lambda: {"active": True}
+    result = _call(world, {"model": "org/image-model", "prompt": "a fox"})
+    assert [c[0] for c in world.calls] == ["load", "generate"]
+    assert result.startswith("Generated a")
+    assert tool.ERR_RESTORE.format(detail = "another image job is still running") in result
+
+
+def test_a_native_stt_model_runs_and_unloads_on_its_own_engine(world, monkeypatch):
+    import os
+
+    from core.inference import stt_registry
+
+    used, unloaded, resident = [], [], {"transformers": "tiny"}
+
+    async def transcribe(
+        raw,
+        model,
+        language,
+        fast,
+        engine = None,
+        **kwargs,
+    ):
+        used.append(engine)
+        resident[engine] = model
+        return {"text": "ok"}
+
+    monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["qwen3-asr-0.6b"]))
+    monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
+    monkeypatch.setattr(
+        stt_registry, "sidecar_for", lambda e: SimpleNamespace(loaded_model = resident.get(e))
+    )
+    monkeypatch.setattr(
+        stt_registry, "unload", lambda engines, **kw: unloaded.append((engines, kw))
+    )
+    os.makedirs(world.workdir, exist_ok = True)
+    with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
+        f.write(b"1")
+    result = _call(world, {"model": "qwen3-asr-0.6b", "audio": "clip.wav"})
+    assert result.endswith("ok") and used == ["mtmd"]
+    assert unloaded == [(["mtmd"], {"expected_model": "qwen3-asr-0.6b"})]
+
+
 def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
     import os
 
@@ -1586,6 +1663,7 @@ def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
         model,
         language,
         fast,
+        engine = None,
         request = None,
         **kwargs,
     ):
@@ -1595,13 +1673,13 @@ def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
         events.append("end")
         return {"text": "ok"}
 
-    def unload(**kw):
+    def unload(engines, **kw):
         events.append("unload")
         resident.clear()
 
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(stt_registry, "resident", lambda: dict(resident))
+    monkeypatch.setattr(tool, "_resident_stt", lambda engine: resident.get("model"))
     monkeypatch.setattr(stt_registry, "unload", unload)
     os.makedirs(world.workdir, exist_ok = True)
     with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:

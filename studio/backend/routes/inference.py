@@ -62320,6 +62320,10 @@ def _get_image_queue():
     return _image_queue
 
 
+def queued_image_count() -> int:
+    return _image_queue.pending_count() if _image_queue is not None else 0
+
+
 def _image_queue_job(queue, job) -> ImageQueueJob:
     request = job.request
     return ImageQueueJob(

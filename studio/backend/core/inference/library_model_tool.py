@@ -70,6 +70,7 @@ _MAX_WAIT_S = 1800.0
 # After a stop, how long the swap may still take to put the chat model back.
 _RESTORE_WAIT_S = 300.0
 _LOAD_POLL_S = 1.0
+_STOP_GRACE_S = 60.0
 _POLL_S = 0.25
 _LIST_LIMIT = 40
 
@@ -241,17 +242,48 @@ def _switch_lock(owner: str):
     return switch_lock(owner)
 
 
-async def _setup_settled(owner: str, limit: float) -> None:
-    """Waits out a switch setup still in preflight, and any other render on the backend, before the put back."""
+async def _media_in_use(owner: str) -> bool:
+    """A render, accepted request or queued job on the backend. This call's own work has ended by the put back."""
+    from core.inference.gpu_arbiter import VIDEO
+    from core.inference.media_keepwarm import other_request_count
     from core.inference.media_switch_backends import backend_for
 
-    end = time.monotonic() + limit
-    lock = _switch_lock(owner)
-    while time.monotonic() < end:
-        progress = getattr(backend_for(owner), "generate_progress", None)
-        rendering = bool(progress and ((await asyncio.to_thread(progress)) or {}).get("active"))
-        if not lock.locked() and not rendering:
-            return
+    if other_request_count(owner, count_pending = False):
+        return True
+    if owner == VIDEO:
+        from routes.video import queued_video_count
+        queued = queued_video_count()
+    else:
+        from routes.inference import queued_image_count
+        queued = queued_image_count()
+    progress = getattr(backend_for(owner), "generate_progress", None)
+    return bool(queued or (progress and ((await asyncio.to_thread(progress)) or {}).get("active")))
+
+
+async def _release_media(swap: "_Swap", subject: str) -> bool:
+    """Unloads this call's media model once nothing uses it, with new requests held off meanwhile.
+    False when another job outlasts the wait: unloading, or loading the chat model, would stop it."""
+    from core.inference.media_keepwarm import admission_gate
+
+    end = time.monotonic() + _RESTORE_WAIT_S
+    while True:
+        late = time.monotonic() >= end
+        # A switch setup still in preflight holds its lock; the unload cancels one that never settles.
+        if late or not _switch_lock(swap.owner).locked():
+            async with admission_gate(swap.owner):
+                if not await _media_in_use(swap.owner):
+                    try:
+                        await _unload_media(swap.owner, subject, swap.load_token)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.warning(
+                            "use_library_model: %s model unload failed: %s",
+                            swap.kind,
+                            exc,
+                            exc_info = True,
+                        )
+                    return True
+        if late:
+            return False
         await asyncio.sleep(_LOAD_POLL_S)
 
 
@@ -585,10 +617,11 @@ async def _swap_and_render_as(
             if not satisfied_by(after, name, pick):
                 return ERR_NOT_SWITCHED.format(model = pick.model_id, kind = swap.kind)
         if swap.kind == "video":
-            from core.inference.generate_video_tool import STILL_RENDERING_MSG
+            from core.inference.generate_video_tool import STILL_RENDERING_MSG, STOPPED_MSG
 
             clip = await _render_video(arguments, prompt, name, abort, deadline, workdir)
-            if clip == STILL_RENDERING_MSG and swap.loaded_media:
+            late = clip == STOPPED_MSG and time.monotonic() >= deadline
+            if swap.loaded_media and (late or clip == STILL_RENDERING_MSG):
                 # Not on the Video page later: the put back unloads the model under it.
                 return ERR_CLIP_LATE
             return _Clip(clip)
@@ -655,21 +688,20 @@ async def _render_video(arguments, prompt, name, abort, deadline, workdir) -> st
         {"prompt": prompt, **fields},
         workdir = workdir,
         cancel_event = abort,
-        timeout = budget,
+        # Past the deadline, so the abort set there stops the clip before the put back.
+        timeout = budget + _STOP_GRACE_S,
         create_timeout = budget,
         resident_model = name,
     )
 
 
 async def _put_back(swap: _Swap, subject: str) -> str:
-    if swap.loaded_media:
-        await _setup_settled(swap.owner, _RESTORE_WAIT_S)
-        try:
-            await _unload_media(swap.owner, subject, swap.load_token)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "use_library_model: %s model unload failed: %s", swap.kind, exc, exc_info = True
-            )
+    from core.inference.llama_keepwarm import loaded_identity
+
+    if swap.loaded_media and not await _release_media(swap, subject):
+        if swap.chat_identity in (None, loaded_identity()):
+            return ""
+        return ERR_RESTORE.format(detail = f"another {swap.kind} job is still running")
     failure = await _restore_chat(swap, subject)
     return ERR_RESTORE.format(detail = failure) if failure else ""
 
@@ -1010,7 +1042,11 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
 
     from core.inference import stt_registry
     from core.scheduled_tasks.scheduler import _producer_request
-    from routes.inference import _transcribe_audio_result
+    from routes.inference import (
+        _resolve_serving_stt_engine,
+        _stt_engine_for_model,
+        _transcribe_audio_result,
+    )
 
     audio = str(arguments.get("audio") or "").strip()
     if not audio:
@@ -1020,30 +1056,36 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
     if not path.startswith(root + os.sep) or not os.path.isfile(path):
         return f"Error: no audio file named '{audio}' in this chat."
     raw = await asyncio.to_thread(lambda: open(path, "rb").read())
-    before = (await asyncio.to_thread(stt_registry.resident)).get("model")
+    engine = await asyncio.to_thread(_stt_engine_for_model, name)
+    serving = _resolve_serving_stt_engine(engine)
+    before = await asyncio.to_thread(_resident_stt, serving)
     request = _producer_request(
         None, "library-model-transcribe", _abort_event(), "UTC", loaded_only = False
     )
     try:
-        result = await _transcribe_audio_result(raw, name, None, False, request = request)
+        result = await _transcribe_audio_result(raw, name, None, False, engine, request = request)
     except HTTPException as exc:
         return "Error: " + _detail(exc)
     finally:
-        after = (await asyncio.to_thread(stt_registry.resident)).get("model")
+        after = await asyncio.to_thread(_resident_stt, serving)
         # Only the model this call named: another transcription may have loaded a different one since.
         if after and after != before and _same_stt(after, name):
-            await asyncio.to_thread(stt_registry.unload, expected_model = after)
+            await asyncio.to_thread(stt_registry.unload, [serving], expected_model = after)
     return f"{name} transcribed {audio}:\n{str(result.get('text') or '').strip()}"
 
 
+def _resident_stt(engine: str) -> Optional[str]:
+    from core.inference import stt_registry
+    return stt_registry.sidecar_for(engine).loaded_model
+
+
 def _same_stt(resident: str, name: str) -> bool:
-    """Whisper reports its short key ("tiny"); the listing names the repo."""
-    try:
-        from core.inference.stt_sidecar import STT_MODELS
-    except Exception:  # noqa: BLE001
-        STT_MODELS = {}
-    ids = {resident.lower(), str(STT_MODELS.get(resident, "")).lower()}
-    return name.strip().lower() in ids
+    """Whisper reports its short key ("tiny") and audio.cpp may a legacy one; the listing names neither."""
+    from core.inference.stt_audiocpp_sidecar import acm_row_id
+    from core.inference.stt_sidecar import STT_MODELS
+
+    ids = {resident, STT_MODELS.get(resident, ""), acm_row_id(resident)}
+    return name.strip().lower() in {i.lower() for i in ids if i}
 
 
 async def _full_listing() -> str:

@@ -170,6 +170,10 @@ class ImageGenerationQueue:
         for stale in finished[:-MAX_FINISHED_PER_ACCOUNT]:
             self._jobs.remove(stale)
 
+    def pending_count(self) -> int:
+        """Every account's running and waiting jobs."""
+        return sum(1 for job in self._jobs if job.status not in FINISHED)
+
     def _next(self) -> Optional[ImageJob]:
         return next((job for job in self._jobs if job.status == QUEUED), None)
 
