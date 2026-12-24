@@ -14,6 +14,7 @@ from core.inference.claude_agent import _THINK, _sdk, _text, image_url, workdir
 from core.inference.mcp_images import (
     DETACHED_IMAGE_TURN_TEXT,
     IMAGE_TURN_TEXT,
+    is_file_label,
     is_synthetic_image_turn,
 )
 
@@ -86,6 +87,8 @@ def _user_parts(message: dict[str, Any]) -> list[str]:
     for part in content if isinstance(content, list) else [{"type": "text", "text": content}]:
         if isinstance(part, dict) and part.get("type") == "text":
             text = part.get("text") if isinstance(part.get("text"), str) else ""
+            if is_file_label(part):
+                continue
             if text.startswith((IMAGE_TURN_TEXT, DETACHED_IMAGE_TURN_TEXT)):
                 break
             if text:

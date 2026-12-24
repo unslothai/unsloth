@@ -15,6 +15,7 @@ from unsloth.kernels import gguf_reference as ref
 from unsloth.models import gguf_packed as gp
 from unsloth.models import gguf_requant as rq
 from unsloth.models import gguf_stream_merge as sm
+from unsloth.models import lora_rounding
 
 # llama.cpp ggml_quantize_chunk sha256s (CPU build, no imatrix) for `_golden_input()`.
 _GGML_GOLDEN = {
@@ -159,6 +160,9 @@ def _blocks(type_name, rows, cols, seed):
         quants = pytest.importorskip("gguf.quants")
         t = getattr(quants.GGMLQuantizationType, type_name)
         return torch.from_numpy(np.ascontiguousarray(quants.quantize(weight.numpy(), t)))
+    if type_name.startswith("IQ"):  # no encoder here; zero blocks decode to zeros
+        block, size = ref.GGML_BLOCK[ref.GGML_TYPE_IDS[type_name]]
+        return torch.zeros((rows, cols // block * size), dtype = torch.uint8)
     return rq.quantize_rows(weight, ref.GGML_TYPE_IDS[type_name])
 
 
@@ -171,6 +175,7 @@ def _write_gguf(
     keep = None,
     shard = None,
     types = None,
+    experts = False,
 ):
     gguf = pytest.importorskip("gguf")
     types = types or _TYPES
@@ -209,6 +214,8 @@ def _write_gguf(
             blocks = rq.quantize_rows(torch.zeros(rows, cols), ref.GGML_TYPE_IDS[type_name])
         add_tensor(name, blocks.numpy(), raw_dtype = t)
 
+    if experts:  # an MoE name the loader ignores
+        quantized("blk.0.ffn_gate_exps.weight", _FFN, _HIDDEN, "Q4_K", 3)
     quantized("token_embd.weight", _VOCAB, _HIDDEN, "Q8_0", 1)
     quantized("output.weight", _VOCAB, _HIDDEN, "Q6_K", 2)
     add_tensor("output_norm.weight", (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32))
@@ -292,9 +299,20 @@ def _tensors(path):
     return reader, {t.name: t for t in reader.tensors}
 
 
-def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path):
+def _blocks_of(merged, base, delta, name):
+    """What the direct merge writes for a layer: nearest on request, else rounded so that the LoRA survives."""
+    if not lora_rounding.keep_lora_enabled() or lora_rounding.nearest_keeps_gguf(
+        gp._resident_packed(base), base.ggml_type, delta
+    ):
+        return rq.quantize_rows(merged, base.ggml_type)
+    return lora_rounding.merge_gguf_rows(gp._resident_packed(base), base.ggml_type, delta, name)
+
+
+@pytest.mark.parametrize("rounding", ["auto", "nearest"])
+def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path, monkeypatch, rounding):
     from transformers import AutoModelForCausalLM
 
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", rounding)
     model = _packed_lora(tmp_path)
     source = tmp_path / "tiny.gguf"
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
@@ -322,12 +340,15 @@ def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path):
         out.parent, gguf_file = out.name, dtype = torch.float32, attn_implementation = "eager"
     )
     weights = dense.state_dict()
+    names = {name: info["name"] for info, name, *_ in plan["targets"]}
     for name, layer in sm._lora_layers(model):
         base = layer.get_base_layer()
         expected = base.dequantize_weight(torch.float32) + sm._lora_delta(
             layer, list(layer.active_adapters), "cpu"
         )
-        blocks = rq.quantize_rows(expected, base.ggml_type)
+        blocks = _blocks_of(
+            expected, base, sm._lora_delta(layer, list(layer.active_adapters), "cpu"), names[name]
+        )
         requantized = ref.dequantize_gguf(
             blocks, base.ggml_type, tuple(expected.shape), torch.float32
         )
@@ -367,13 +388,77 @@ def test_legacy_q4_targets_merge_directly(tmp_path, method, type_name):
         expected = base.dequantize_weight(torch.float32) + sm._lora_delta(
             layer, list(layer.active_adapters), "cpu"
         )
-        blocks = rq.quantize_rows(expected, base.ggml_type)
+        blocks = _blocks_of(
+            expected, base, sm._lora_delta(layer, list(layer.active_adapters), "cpu"), name
+        )
         packed = gp._resident_packed(base)
         source = torch.from_numpy(np.ascontiguousarray(tensor.data)).reshape(packed.shape)
         order = sm._row_order(packed, source, packed.shape[0], plan["config"], name)
         blocks = blocks if order is None else blocks[order]
         assert np.array_equal(data.reshape(blocks.shape), blocks.numpy()), name
         assert not np.array_equal(data, np.asarray(tensor.data)), name
+
+
+@pytest.mark.parametrize("method", ["iq1_s", "iq2_xs", "iq3_xxs", "q2_0"])
+def test_low_bit_sources_merge_without_an_imatrix(tmp_path, method):
+    model = _packed_lora(tmp_path, file_type = sm._METHOD_FTYPE[method])
+    plan, reason = sm.plan_stream_merge(model, None, method.upper())
+    assert plan is not None, reason
+    assert plan["method"] == method and len(plan["targets"]) == len(_TARGETS) * _LAYERS
+    out = tmp_path / "merged.gguf"
+    sm.write_stream_merged_gguf(plan, out)
+    field = _tensors(out)[0].fields["general.file_type"]
+    assert int(field.parts[field.data[0]][0]) == sm._METHOD_FTYPE[method]
+    plan, reason = sm.plan_stream_merge(model, None, "q8_0")
+    assert plan is None and f'quantization_method = "{method}"' in reason
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_adapted_tensors_stay_in_16_bit_when_they_are_a_small_part(tmp_path, monkeypatch, split):
+    model = _packed_lora(tmp_path, split = split, experts = True)
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    out = tmp_path / "merged.gguf"
+    sm.write_stream_merged_gguf(plan, out)
+    _, merged = _tensors(out)
+    assert out.stat().st_size - plan["added_bytes"] < 1.1 * sum(
+        p.stat().st_size for p in tmp_path.glob("tiny*.gguf")
+    )
+    adapted = {info["name"]: layer for info, _, layer, _ in plan["targets"]}
+    original = {}
+    for path in sorted(tmp_path.glob("tiny*.gguf")):
+        original.update(_tensors(path)[1])
+    for name, tensor in merged.items():
+        if name not in adapted:
+            assert tensor.tensor_type == original[name].tensor_type
+            assert np.array_equal(np.asarray(tensor.data), np.asarray(original[name].data)), name
+            continue
+        layer = adapted[name]
+        want = layer.get_base_layer().dequantize_weight(torch.float32) + sm._lora_delta(
+            layer, list(layer.active_adapters), "cpu"
+        )
+        got = torch.from_numpy(np.array(tensor.data))
+        assert got.dtype == torch.float16
+        if not name.endswith(sm._ROTARY_TENSORS):
+            assert torch.equal(got, want.half()), name
+
+
+def test_dense_models_keep_their_own_types(tmp_path, monkeypatch):
+    """Holds even when the size limit would allow widening."""
+    model = _packed_lora(tmp_path)
+    monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    assert plan["added_bytes"] is None
+    assert all("out_type" not in info for info, *_ in plan["targets"])
+
+
+def test_lora_on_an_iq_tensor_takes_the_16bit_route(tmp_path):
+    types = dict(_TYPES, ffn_gate = "IQ4_XS")
+    model = _packed_lora(tmp_path, file_type = 24, types = types)
+    plan, reason = sm.plan_stream_merge(model, None, "iq1_s")
+    assert plan is None and "cannot be requantized" in reason
 
 
 def test_stream_merge_output_runs_the_merged_model(tmp_path):

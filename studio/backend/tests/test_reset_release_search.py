@@ -10,6 +10,7 @@ import pytest
 
 from core.inference.checkpoint import fit_checkpoint_context
 from core.inference.context_window import prompt_budget
+from core.inference.turn_record import TurnRecord
 
 WINDOW = 16384
 LINE = int(prompt_budget(WINDOW, None) * 0.75)
@@ -161,3 +162,20 @@ def test_a_system_row_inside_the_turn_is_counted_as_kept():
     fitted, report, _ = _fit(messages, count, force_reset = True)
     assert report["prompt_tokens_after"] == count(fitted) <= LINE
     assert count([*fitted, *_exchange(0, 1200)]) > LINE
+
+
+@pytest.mark.parametrize("spare", range(0, 2400, 300))
+def test_room_for_the_record_of_dropped_results_is_found_the_same_way(spare):
+    """The line drops once the first result of the turn goes, so a prompt just over it needs one more release."""
+    messages = _agent_turn([*([1200] * 40), 4000 + spare], EARLIER)
+    record = TurnRecord(lambda: messages)
+    fitted, report, counts = _fit(messages, force_reset = True, turn_record = record)
+
+    kept = [m for m in fitted if m.get("role") == "tool" and not record.owns(m)]
+    dropped = [m for m in messages if m.get("role") == "tool" and all(m is not k for k in kept)]
+    reserve = record.open(messages, None).reserve(kept, prompt_budget(WINDOW, None))
+    assert dropped and reserve > 0
+    bare = _tokens(record.originals(fitted))
+    assert bare <= LINE - reserve < bare + _tokens(_exchange(0, 1200))
+    assert report["prompt_tokens_after"] <= prompt_budget(WINDOW, None)
+    assert counts <= 14

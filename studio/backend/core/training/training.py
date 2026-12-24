@@ -240,16 +240,21 @@ def _regularization_overrides(training_args) -> dict:
     return {k: float(training_args[k]) for k in keys if training_args.get(k)}
 
 
+def tensorboard_run_dir(training_args) -> Path:
+    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
+    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
+    if folder in (root, root / "runs"):
+        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    return folder
+
+
 def _tensorboard_overrides(training_args) -> dict:
     """transformers 4 logs to `logging_dir`; 5 reads only the variable, and 5.15 rejects the field."""
     if not training_args.get("enable_tensorboard", False):
         return {}
     from transformers import TrainingArguments
 
-    root, folder = tensorboard_root(), resolve_tensorboard_dir(training_args.get("tensorboard_dir"))
-    # Every run shares the default folder (<root>/runs for managed accounts), so name one as transformers does.
-    if folder in (root, root / "runs"):
-        folder /= f"{datetime.now():%b%d_%H-%M-%S}_{socket.gethostname()}"
+    folder = tensorboard_run_dir(training_args)
     os.environ["TENSORBOARD_LOGGING_DIR"] = str(folder)
     return (
         {"logging_dir": str(folder)}

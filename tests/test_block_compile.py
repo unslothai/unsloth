@@ -13,6 +13,7 @@ import functools
 import importlib.util
 import os
 import sys
+import threading
 import types
 
 import pytest
@@ -1023,6 +1024,78 @@ def test_recompile_limit_fallback_is_counted_and_warned(monkeypatch, capsys):
     assert stats["recompile_limit"] >= 1 and stats["compiled"] == 1, stats
     out = capsys.readouterr().out
     assert out.count("Warning: LimitDecoderLayer block compile hit the Dynamo") == 1, out
+
+
+def test_recompile_limit_reached_mid_step_keeps_the_recompute_on_the_forward_graph(monkeypatch):
+    # Layers past the limit run eager, forward and recompute alike; a recompute on another graph raises CheckpointError.
+    # The backward runs in a thread of its own, as CUDA's does.
+    from torch.utils.checkpoint import checkpoint
+
+    monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT", "2")
+    M = _load()
+    real_compile, graphs = torch.compile, []
+
+    def backend(gm, inputs):
+        from torch._dynamo.backends.debugging import aot_eager_decomp_partition
+        graphs.append(gm)
+        return aot_eager_decomp_partition(gm, inputs)
+
+    def compile(fn, **kwargs):
+        kept = {k: v for k, v in kwargs.items() if k in ("isolate_recompiles", "recompile_limit")}
+        return real_compile(fn, backend = backend, **kept)
+
+    monkeypatch.setattr(torch, "compile", compile)
+    config = torch._dynamo.config
+    name = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, name, 2)
+
+    class LimitStepDecoderLayer(torch.nn.Module):
+        def __init__(self, power):
+            super().__init__()
+            self.power, self.up, self.down = power, torch.nn.Linear(8, 16), torch.nn.Linear(16, 8)
+
+        def forward(
+            self,
+            hidden_states,
+            attention_mask = None,
+        ):
+            up = self.up(hidden_states)
+            # A string: Dynamo makes an integer that differs by layer dynamic instead of compiling again.
+            return hidden_states + self.down(torch.tanh(up) * up.sigmoid() ** int(self.power))
+
+    original = LimitStepDecoderLayer.forward
+    torch._dynamo.reset()
+    M._wrap(LimitStepDecoderLayer, {})
+    layers = [LimitStepDecoderLayer(power).train() for power in "23452345"]
+    errors = []
+
+    def backward(loss):
+        try:
+            loss.backward()
+        except Exception as e:
+            errors.append(e)
+
+    try:
+        for length in (5, 7, 9):
+            x = torch.randn(2, length, 8, requires_grad = True)
+            h = x
+            for layer in layers:
+                layer.zero_grad()
+                h = checkpoint(layer, h, use_reentrant = False)
+            thread = threading.Thread(target = backward, args = (h.square().sum(),))
+            thread.start()
+            thread.join()
+            assert not errors
+            ref = x_ref = x.detach().requires_grad_()
+            for layer in layers:
+                ref = original(layer, ref)
+            grad = torch.autograd.grad(ref.square().sum(), [x_ref, layers[3].up.weight])
+            torch.testing.assert_close(x.grad, grad[0])
+            torch.testing.assert_close(layers[3].up.weight.grad, grad[1])
+    finally:
+        torch._dynamo.reset()
+    assert M.get_block_compile_stats()["LimitStepDecoderLayer"]["recompile_limit"] >= 1
+    assert len(graphs) == 2
 
 
 def test_recompile_limit_in_a_frame_inside_the_block_is_counted(capsys):
@@ -5098,3 +5171,211 @@ def test_gemma4_router_padded_mask_does_not_guard_on_the_window(monkeypatch):
         M._IN_BLOCK[0] = M._OFF
         torch._dynamo.reset()
     assert counter.frame_count == 1
+
+
+def _shared_kv_layers(attention_name):
+    """Gemma 4's shared K/V: `kind` own computes its K/V, store also keeps them for later layers, read uses them."""
+
+    class Attn(torch.nn.Module):
+        def __init__(self, kind):
+            super().__init__()
+            self.is_kv_shared_layer, self.store_full_length_kv = kind == "read", kind == "store"
+            self.q, self.k = torch.nn.Linear(8, 8), torch.nn.Linear(8, 8)
+
+        def forward(self, x, shared_kv_states):
+            if self.is_kv_shared_layer:
+                keys, values = shared_kv_states["sliding"]
+            else:
+                keys = self.k(x).view(x.shape[0], x.shape[1], 2, 4).transpose(1, 2)
+                values = keys * 2
+            if self.store_full_length_kv:
+                shared_kv_states["sliding"] = keys, values
+            out = keys.softmax(-1) @ (keys.transpose(-1, -2) @ values)
+            return self.q(x) * out.transpose(1, 2).flatten(2)
+
+    Attn.__name__ = Attn.__qualname__ = attention_name
+
+    class KvDecoderLayer(torch.nn.Module):
+        def __init__(self, kind):
+            super().__init__()
+            self.self_attn = Attn(kind)
+
+        def forward(
+            self,
+            hidden_states,
+            shared_kv_states = None,
+            **kwargs,
+        ):
+            return hidden_states + self.self_attn(hidden_states, shared_kv_states)
+
+    return KvDecoderLayer
+
+
+@pytest.mark.parametrize(
+    "attention_name, graphs",
+    [("Gemma4TextAttention", 2), ("Gemma4UnifiedTextAttention", 2), ("OtherAttention", 3)],
+)
+def test_shared_kv_layers_compile_once_for_every_length_and_role(
+    monkeypatch, attention_name, graphs
+):
+    """Gemma 4 E2B: layers reading shared K/V compiled again at the second length (the K/V sit in a UserDict, so
+    their length was not marked), and the two layers storing K/V compiled graphs of their own."""
+    from collections import UserDict
+    from torch._dynamo.testing import CompileCounter
+
+    M = _load()
+    counter = CompileCounter()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(fn, backend = counter, fullgraph = False, dynamic = None),
+    )
+    torch._dynamo.reset()
+    cls = _shared_kv_layers(attention_name)
+    kinds = ("own", "own", "store", "read", "read")
+    torch.manual_seed(0)
+    layers, stock = [cls(k) for k in kinds], [cls(k) for k in kinds]
+    for a, b in zip(stock, layers):
+        b.load_state_dict(a.state_dict())
+    M._wrap(cls, {})
+    # One group per graph, also for the recompile limit and for rare layer kinds.
+    assert len({M._guard_signature(layer) for layer in layers}) == graphs
+    # Old torch cannot trace a UserDict; the transformers versions that use one need a newer torch.
+    carrier = UserDict if M._ISOLATE_RECOMPILES else dict
+    for layer in stock:
+        layer.__dict__["_unsloth_block_mode"] = M._OFF
+
+    def step(stack, x):
+        shared, h = carrier(), x
+        for layer in stack:
+            h = layer.train()(h, shared_kv_states = shared)
+        h.sum().backward()
+        return h, shared
+
+    # Batch 3 and length 4 = the head width: a K/V's width must stay a fixed size.
+    for batch, length in ((2, 5), (2, 7), (3, 11), (2, 4), (2, 9)):
+        x = torch.randn(batch, length, 8)
+        want, want_shared = step(stock, x.clone().requires_grad_())
+        out, shared = step(layers, x.clone().requires_grad_())
+        torch.testing.assert_close(out, want)
+        assert list(shared) == ["sliding"]
+        torch.testing.assert_close(shared["sliding"], want_shared["sliding"])
+    frames = counter.frame_count
+    torch._dynamo.reset()
+    assert frames == graphs
+    # The role a layer reports outside its compiled call is its own.
+    assert [layer.self_attn.store_full_length_kv for layer in layers] == [
+        k == "store" for k in kinds
+    ]
+    for a, b in zip(stock, layers):
+        for pa, pb in zip(a.parameters(), b.parameters()):
+            torch.testing.assert_close(pa.grad, pb.grad)
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_kv_stored_for_no_layer_are_not_stored(monkeypatch, asked):
+    """Gemma 4 12B, 26B, 31B: the last layer of each type stores its K/V though no layer reads them."""
+    import types
+    from collections import UserDict
+    from torch._dynamo.testing import CompileCounter
+
+    M = _load()
+    counter = CompileCounter()
+    real_compile = torch.compile
+    monkeypatch.setattr(
+        torch,
+        "compile",
+        lambda fn, **kwargs: real_compile(fn, backend = counter, fullgraph = False, dynamic = None),
+    )
+    torch._dynamo.reset()
+    cls = _shared_kv_layers("Gemma4UnifiedTextAttention")
+    kinds = ("own", "own", "store")
+    torch.manual_seed(0)
+    layers, stock = [cls(k) for k in kinds], [cls(k) for k in kinds]
+    for a, b in zip(stock, layers):
+        b.load_state_dict(a.state_dict())
+        b.self_attn.config = types.SimpleNamespace(num_kv_shared_layers = 0)
+    M._wrap(cls, {})
+    for layer in stock:
+        layer.__dict__["_unsloth_block_mode"] = M._OFF
+    kwargs = {"return_shared_kv_states": True} if asked else {}
+    x = torch.randn(2, 5, 8)
+    results = []
+    for stack in (stock, layers):
+        shared = UserDict() if M._ISOLATE_RECOMPILES else {}
+        h = leaf = x.clone().requires_grad_()
+        for layer in stack:
+            h = layer.train()(h, shared_kv_states = shared, **kwargs)
+        h.sum().backward()
+        results.append((h, leaf.grad, shared))
+    frames = counter.frame_count
+    torch._dynamo.reset()
+    torch.testing.assert_close(results[1][:2], results[0][:2])
+    assert list(results[1][2]) == (["sliding"] if asked else [])
+    assert frames == (2 if asked else 1)
+    assert [layer.self_attn.store_full_length_kv for layer in layers] == [False, False, True]
+
+
+def test_a_failed_block_leaves_the_kv_role_alone(monkeypatch):
+    from collections import UserDict
+
+    M = _load()
+
+    def failing(fn, **kwargs):
+        def compiled(self, *args, **kwargs):
+            assert self.self_attn.store_full_length_kv is True
+            raise torch.OutOfMemoryError("no memory")
+
+        return compiled
+
+    monkeypatch.setattr(torch, "compile", failing)
+    cls = _shared_kv_layers("Gemma4TextAttention")
+    M._wrap(cls, {})
+    layer = cls("own").train()
+    with pytest.raises(torch.OutOfMemoryError):
+        layer(torch.randn(2, 5, 8, requires_grad = True), shared_kv_states = UserDict())
+    assert layer.self_attn.store_full_length_kv is False
+
+
+def test_recompile_limit_counts_the_module_mixes(monkeypatch):
+    """A dynamic 4-bit Gemma 4 E2B has 8 mixes of 4-bit / 16-bit parts and K/V roles; counted as 2 kinds, it hit the
+    limit in DPO and ran new shapes uncompiled."""
+    M = _load()
+
+    class QuantizedLinear(torch.nn.Linear):
+        pass
+
+    class MLP(torch.nn.Module):
+        def __init__(self, linear):
+            super().__init__()
+            self.down_proj = linear(8, 8)
+
+    class MixDecoderLayer(torch.nn.Module):
+        def __init__(self, linear, store):
+            super().__init__()
+            self.self_attn = torch.nn.Module()
+            self.self_attn.is_kv_shared_layer, self.self_attn.store_full_length_kv = False, store
+            self.mlp = MLP(linear)
+
+        def forward(self, hidden_states, **kwargs):
+            return hidden_states
+
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList(
+        MixDecoderLayer(linear, store)
+        for linear in (QuantizedLinear, torch.nn.Linear)
+        for store in (False, False, True)
+    )
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+    monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(M, "_torch_supported", lambda: True)
+    monkeypatch.setattr(torch, "compile", lambda fn, **kwargs: fn)
+    config = torch._dynamo.config
+    limit = "recompile_limit" if hasattr(config, "recompile_limit") else "cache_size_limit"
+    monkeypatch.setattr(config, limit, 8)
+    M.patch_block_compile(model)
+    assert M._CLASS_KINDS[MixDecoderLayer] == 4
+    if not M._ISOLATE_RECOMPILES:
+        assert getattr(config, limit) == 4 * 4
