@@ -760,8 +760,11 @@ def _fill(
     return picked, used
 
 
-def _call_lines(lines: list[_Line], listed: dict[int, str]) -> list[str]:
-    """A line for each call; pages read to the end one after the other share theirs."""
+def _call_lines(
+    lines: list[_Line], listed: dict[int, str], quotes: dict[int, list[str]]
+) -> list[str]:
+    """A line for each call, its quotes taken from ``quotes`` below it; pages read to the end one
+    after the other share theirs, and their quotes stay in ``quotes``."""
     out: list[str] = []
     order = sorted(listed)
     key = lambda place: (order[place] - place, bool(lines[order[place]].page))
@@ -773,7 +776,9 @@ def _call_lines(lines: list[_Line], listed: dict[int, str]) -> list[str]:
             )
             out.append(f"{calls[0] + 1}-{calls[-1] + 1}. web_search, all read to the end: {urls}")
         else:
-            out += [f"{index + 1}. {listed[index]}" for index in calls]
+            for index in calls:
+                out.append(f"{index + 1}. {listed[index]}")
+                out += quotes.pop(index, ())
     return out
 
 
@@ -844,7 +849,21 @@ def _render(
     hidden = set(range(len(lines))) - set(listed) - quoted
     if hidden:
         out.append(f"({len(hidden)} older calls are not listed.)")
-    out += _call_lines(lines, listed)
+    # A model that has to match "[7]" to line 7 can miss that the answer is there.
+    below: dict[int, list[str]] = {}
+    for unit in sorted((*units, *unusual), key = lambda unit: unit.order):
+        if unit.source in listed:
+            where = f" at character {unit.where}" if unit.where is not None else ""
+            text = _said_again(unit.text, listed[unit.source])
+            below.setdefault(unit.source, []).append(f"Quote{where}: {text}")
+    placed = set(below)
+    out += _call_lines(lines, listed, below)
+    placed -= set(below)
+    if placed:
+        out[0] = out[0].removesuffix("]") + " Quotes are exact.]"
+    units, unusual = (
+        [unit for unit in some if unit.source not in placed] for some in (units, unusual)
+    )
     named = set(listed)
     for title, quotes in ((_QUOTES, units), (_UNUSUAL, unusual)):
         if quotes:

@@ -272,8 +272,10 @@ def test_two_sources_that_disagree_are_both_quoted():
     record, prompts, _ = loop("What is the ferry fare?", [a, b, *reads(8)])
 
     text = left(record, prompts[-1])
-    assert "[1, character 0] Ferry fare: 88 euros" in text
-    assert "[2, character 0] Ferry fare: 94 euros" in text
+    # Each right below its call: a model need not match a number to find where it was said.
+    for index, site, fare in ((1, "a", 88), (2, "b", 94)):
+        below = text.partition(f"\n{index}. web_search https://{site}.example")[2].split("\n")[1]
+        assert below == f"Quote at character 0: Ferry fare: {fare} euros"
 
 
 @pytest.mark.parametrize("gap", ["\n\n", "\n"], ids = ["short blocks", "one long block"])
@@ -284,7 +286,7 @@ def test_a_heading_goes_with_the_passage_below_it_and_a_hashtag_does_not(gap):
     record, prompts, _ = loop("What is the ferry fare?", [page(100, 0, body), *reads(8)])
 
     text = left(record, prompts[-1]).partition("Other exact passages")[0]
-    assert "] ## Prices\nFerry fare: 88 euros" in text and "#Barbie" not in text
+    assert " ## Prices\nFerry fare: 88 euros" in text and "#Barbie" not in text
 
 
 def test_a_table_row_keeps_its_header():
@@ -793,7 +795,7 @@ def test_an_address_is_shortened_only_after_one_in_the_same_folder():
     pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
     exchanges = turn_record._exchanges([message for pair in pages for message in pair])
     lines, _ = turn_record._progress(exchanges, [])
-    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(len(urls))})
+    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(len(urls))}, {})
     assert line.endswith(": " + ", ".join([urls[0], "…/2", *urls[2:]]))
 
 
@@ -802,7 +804,7 @@ def test_long_addresses_on_a_shared_line_stay_whole():
     pages = [call(i, body = f"Entry {i} is short.", url = url) for i, url in enumerate(urls)]
     exchanges = turn_record._exchanges([message for pair in pages for message in pair])
     lines, _ = turn_record._progress(exchanges, [])
-    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(4)})
+    (line,) = turn_record._call_lines(lines, {i: lines[i].text for i in range(4)}, {})
     assert all(url in line for url in urls)
 
 
