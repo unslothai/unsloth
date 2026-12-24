@@ -67742,15 +67742,9 @@ class LlamaCppBackend:
                 )
                 live = [response]
                 if self._reopens_replies(context_overflow):
+                    asked = (thinking_budget_tokens, enable_thinking)
                     chunks = self._read_on(
-                        chunks,
-                        payload,
-                        live,
-                        cancel_event,
-                        thread_id,
-                        resumed_reasoning,
-                        thinking_budget_tokens,
-                        enable_thinking,
+                        chunks, payload, live, cancel_event, thread_id, asked, resumed_reasoning
                     )
                 if repair_marco:
                     chunks = repair_marco_reasoning_stream(
@@ -68108,19 +68102,10 @@ class LlamaCppBackend:
             return None
         return neutralize_control_markup_in_messages(fitted, None, self.markup_profile)
 
-    def _read_on(
-        self,
-        chunks,
-        payload,
-        live: list,
-        cancel_event,
-        thread_id,
-        begun: str,
-        thinking_budget_tokens,
-        enable_thinking,
-    ):
-        """The stream of ``payload``'s reply, gone on with where the window cuts it. ``live`` holds
-        the response being read, ``begun`` the thought the request itself goes on with."""
+    def _read_on(self, chunks, payload, live, cancel_event, thread_id, asked, begun):
+        """The stream of ``payload``'s reply, gone on with where the window cuts it. ``live`` holds the
+        response being read, ``asked`` the caller's budget for thoughts and whether it wants them,
+        ``begun`` the thought the request itself goes on with."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
         from core.inference.cut_thought import read_on
 
@@ -68172,8 +68157,7 @@ class LlamaCppBackend:
                     sent["messages"],
                     sent.get("tools"),
                     sent["max_tokens"],
-                    thinking_budget_tokens,
-                    enable_thinking,
+                    *asked,
                     sent.get("chat_template_kwargs"),
                     cancel_event = cancel_event,
                     goes_on = cuts < _MAX_LENGTH_CONTINUATIONS or cut_tokens < _CUT_REPLY_TOKENS,
@@ -68546,8 +68530,8 @@ class LlamaCppBackend:
         from core.inference.cut_thought import (
             ReplyRoom,
             half_the_room,
-            notes_alone,
             thought_tail,
+            with_newest_notes_alone,
         )
         from core.inference.edit_draft import EditDraft, SUBMIT_LINES
         from core.inference.tool_loop_controller import redact_studio_credentials
@@ -69028,27 +69012,6 @@ class LlamaCppBackend:
                     return rows[i:]
             return rows
 
-        def _shorten_notes(rows, tools, reasoning_kw):
-            """Once a call follows the notes, a full prompt drops the notes' last part first."""
-            at = max((i for i, row in enumerate(rows) if goes_on_from_notes(row)), default = 0) - 1
-            text = rows[at].get("content") if at >= 0 else None
-            short = notes_alone(text) if isinstance(text, str) else text
-            window = self._effective_context_length
-            if short == text or not window:
-                return
-            target = prompt_budget(
-                *local_fit_limits(window, _iteration_max_tokens, compaction_percent)
-            )
-            try:
-                if _fit_count_tokens(rows, tools, reasoning_kw) <= target * 3 // 4:
-                    return
-            except Exception:
-                logger.debug("notes of a cut thought: prompt count failed", exc_info = True)
-                return
-            _extend_live_branch(rows)
-            rows[at] = {**rows[at], "content": short}
-            _projected[id(rows[at])] = rows[at]
-
         def _evict_until_it_fits(
             candidate,
             tools,
@@ -69466,6 +69429,18 @@ class LlamaCppBackend:
                     # Join before the fit: it cuts oversized attachments in place.
                     if _fit_count_prefetch is not None:
                         _fit_count_prefetch.join()
+                    _short = with_newest_notes_alone(conversation)
+                    if _short is not conversation and _fit_count_tokens(
+                        conversation, safe_tools, _reasoning_kw
+                    ) > prompt_budget(
+                        *local_fit_limits(
+                            self._effective_context_length, _iteration_max_tokens, _fit_percent
+                        )
+                    ):
+                        logger.info(
+                            "Compaction: the last part of a cut thought goes, its notes stay"
+                        )
+                        conversation = _short
                     conversation, truncation = _fit_with_instruction_pins(
                         conversation,
                         continue_final_message = continue_final_message and not _open_reply,
@@ -70896,21 +70871,22 @@ class LlamaCppBackend:
                             _iter_finish_reason == "length"
                             and not content_accum.strip()
                             and reasoning_accum.strip()
+                            and (_goes_on or _length_continuations < _MAX_LENGTH_CONTINUATIONS)
                             and (
                                 _goes_on
-                                or _length_continuations < _MAX_LENGTH_CONTINUATIONS
-                                and _last_progress != _unfinished_thought_progress(reasoning_accum)
-                                and not (
-                                    _preflight_succeeded
-                                    and _iteration_can_reset
-                                    and not (tool_controller.history or _auto or _mcp_auto)
-                                    and _edit_draft is None
-                                    and record_cut_thought
-                                    and thread_id
-                                    and _loop_budget_left(0) is None
-                                    and _request_uses_checkpoint(context_policy)
-                                    and not _archive_is_degraded()
-                                )
+                                or _last_progress != _unfinished_thought_progress(reasoning_accum)
+                            )
+                            and not (
+                                not _goes_on
+                                and _preflight_succeeded
+                                and _iteration_can_reset
+                                and not (tool_controller.history or _auto or _mcp_auto)
+                                and _edit_draft is None
+                                and record_cut_thought
+                                and thread_id
+                                and _loop_budget_left(0) is None
+                                and _request_uses_checkpoint(context_policy)
+                                and not _archive_is_degraded()
                             )
                         ):
                             # The stream holds only the resumed thought's tail.
@@ -70984,7 +70960,7 @@ class LlamaCppBackend:
                                 conversation[:] = _cand_l
                                 _retry_pins = pins
                                 _thought_before_retries = _join_thoughts(
-                                    _thought_before_retries, _thought_l
+                                    _thought_before_retries, _resumed_reasoning + reasoning_accum
                                 )
                                 if _cap_left_l is not None:
                                     _continuation_max_tokens = _cap_left_l
@@ -71740,7 +71716,6 @@ class LlamaCppBackend:
                             continue_final_message = _merge_into_partial,
                         )
                         assistant_appended = True
-                        _shorten_notes(conversation, safe_tools, _reasoning_kw)
                     else:
                         _next_call = decision.as_assistant_tool_call()
                         assistant_msg.setdefault("tool_calls", []).append(_next_call)
@@ -71949,7 +71924,9 @@ class LlamaCppBackend:
                             from core.inference.context_window import truncate_oldest_messages
 
                             try:
-                                pending = [*conversation, probe]
+                                whole = [*conversation, probe]
+                                pending = with_newest_notes_alone(whole)
+                                notes_go = pending is not whole
                                 if shorten_call:
                                     pending = without_own_text(pending, decision.tool_call_id)
                                 if _next_fit_drops():
@@ -71967,7 +71944,7 @@ class LlamaCppBackend:
                                         )
                                         price = (
                                             _fit_count_tokens(kept, safe_tools, _reasoning_kw)
-                                            if dropped
+                                            if dropped or notes_go
                                             else None
                                         )
                                     _reset_price[shorten_call] = price
@@ -71999,7 +71976,7 @@ class LlamaCppBackend:
                         """Prompt tokens once the next fit drops more, as it does for a larger result, or None."""
                         if not _preflight_succeeded or not _next_fit_drops():
                             return None
-                        pending = [*conversation, probe]
+                        pending = with_newest_notes_alone([*conversation, probe])
                         if shorten_call or _compact_after_execution:
                             pending = without_own_text(pending, decision.tool_call_id)
                         try:
@@ -73494,15 +73471,9 @@ class LlamaCppBackend:
                     )
                     live = [response]
                     if _replies_go_on:
+                        asked = (thinking_budget_tokens, enable_thinking)
                         chunks = self._read_on(
-                            chunks,
-                            stream_payload,
-                            live,
-                            cancel_event,
-                            thread_id,
-                            "",
-                            thinking_budget_tokens,
-                            enable_thinking,
+                            chunks, stream_payload, live, cancel_event, thread_id, asked, ""
                         )
                     if self._repair_marco_reasoning(stream_payload):
                         chunks = repair_marco_reasoning_stream(chunks)

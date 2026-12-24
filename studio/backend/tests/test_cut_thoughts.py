@@ -339,6 +339,21 @@ def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, ask, windo
 
 
 @_SAVED
+def test_the_prompt_only_grows_until_it_is_over_the_line(monkeypatch, ask, thread):
+    monkeypatch.setattr(tools, "execute_tool", lambda _name, call, **_: f"{call['command']} " * 200)
+    streams = [*_cut("one", 460), *map(_call, range(7)), _ANSWER]
+    payloads, _, _ = ask("loop", streams, 8192, thread_id = thread)
+    rewritten = 0
+    for before, after in zip(payloads[2:], payloads[3:]):
+        assert before["tools"] == after["tools"] and before["messages"][0] == after["messages"][0]
+        if after["messages"][: len(before["messages"])] != before["messages"]:
+            rewritten += 1
+            whole = [*before["messages"], *after["messages"][-2:]]
+            assert _count(whole, None, after["tools"]) > 4096
+    assert 0 < rewritten < 4
+
+
+@_SAVED
 def test_a_later_cut_thought_goes_on_in_a_prompt_that_was_full(monkeypatch, ask, thread):
     result = "\n".join(f"line {n} of the listing" for n in range(60))
     monkeypatch.setattr(tools, "execute_tool", lambda *_a, **_k: result)
