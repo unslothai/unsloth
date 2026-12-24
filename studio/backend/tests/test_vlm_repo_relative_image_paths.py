@@ -121,6 +121,19 @@ def test_a_repeated_name_no_row_uses_does_not_matter(monkeypatch, tmp_path, conv
     assert fetched == ["train/b.png"]
 
 
+def test_the_ambiguity_check_keeps_the_columns_a_custom_transform_reads(monkeypatch, tmp_path):
+    _fake_hub(monkeypatch, tmp_path, _TWO_FOLDERS)
+    turns = [{"from": "human", "value": "<image>"}, {"from": "gpt", "value": "a caption"}]
+    ds = Dataset.from_dict({"stem": ["b"], "conversations": [turns], "image": ["b"]})
+    ds = ds.with_transform(
+        lambda batch: {**batch, "image": [f"{stem}.png" for stem in batch["stem"]]}
+    )
+
+    out = format_conversion.convert_sharegpt_with_images_to_vlm_format(ds, dataset_name = "org/ds")
+
+    assert _captions(out) == ["a caption"]
+
+
 @both_converters
 def test_an_exact_repo_path_wins_over_the_same_name_in_a_folder(monkeypatch, tmp_path, convert):
     fetched = _fake_hub(monkeypatch, tmp_path, ["a.png", *_TWO_FOLDERS])

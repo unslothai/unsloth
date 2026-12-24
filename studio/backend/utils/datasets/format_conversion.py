@@ -637,8 +637,10 @@ def _refuse_ambiguous_names(matches, dataset, column, dataset_name):
     ambiguous = {name: paths for name, paths in matches.items() if len(paths) > 1}
     if not ambiguous:
         return
-    # Only this column: a decoded image column beside it is slow to walk.
-    rows = dataset.select_columns([column]) if hasattr(dataset, "select_columns") else dataset
+    # Only this column: a decoded image column beside it is slow to walk. A custom transform may read the others.
+    rows = dataset
+    if hasattr(dataset, "select_columns") and dataset.format["type"] != "custom":
+        rows = dataset.select_columns([column])
     count, example = 0, None
     for row in rows:
         cell = row.get(column)
