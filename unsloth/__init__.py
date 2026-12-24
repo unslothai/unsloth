@@ -80,7 +80,8 @@ from .parallel_env import bind_local_cuda_device as _bind_local_cuda_device
 _bind_local_cuda_device()
 del _bind_local_cuda_device
 
-# Without a usable bitsandbytes, 4bit QLoRA runs on Unsloth's NF4 stand-in (unsloth/bnb_shim).
+# Without a usable bitsandbytes, and always on Windows (Intel GPUs apart), 4bit and 8bit LoRA run on Unsloth's
+# stand-in (unsloth/bnb_shim).
 # Before transformers / PEFT read bitsandbytes availability, after the device binding above (probing
 # an installed bitsandbytes initialises CUDA). UNSLOTH_BNB_SHIM=0 opts out.
 try:
