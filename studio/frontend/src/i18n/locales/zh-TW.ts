@@ -8271,6 +8271,8 @@ export const zhTW = {
     edit: "編輯",
     editResponse: "編輯回應",
     continueResponse: "繼續回應",
+    continueBlockedByTools: "不適用於使用過工具的回應",
+    continueBlockedBySources: "不適用於附有引用來源的回應",
     refresh: "重新整理",
     readAloud: "朗讀",
     stopReading: "停止朗讀",

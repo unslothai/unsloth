@@ -1443,7 +1443,7 @@ export function ChatsLibrary({
       {embedded ? (
         embedded.render(favoriteEntries())
       ) : (
-        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
+        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
           <LibraryHeader
             title={title}
             controls={

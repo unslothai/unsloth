@@ -92,9 +92,13 @@ if sys.platform == "win32":
     del _win_stream
 
     # Before torch and bitsandbytes load their DLLs.
-    from utils.subprocess_compat import turn_windows_loader_error_boxes_off
+    from utils.subprocess_compat import (
+        survive_refused_windows_libraries,
+        turn_windows_loader_error_boxes_off,
+    )
 
     turn_windows_loader_error_boxes_off()
+    survive_refused_windows_libraries()
 
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()

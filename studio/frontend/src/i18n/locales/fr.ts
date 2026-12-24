@@ -8361,6 +8361,8 @@ export const fr = {
     edit: "Modifier",
     editResponse: "Modifier la réponse",
     continueResponse: "Continuer la réponse",
+    continueBlockedByTools: "Non disponible pour les réponses qui ont utilisé des outils",
+    continueBlockedBySources: "Non disponible pour les réponses avec des sources citées",
     refresh: "Actualiser",
     readAloud: "Lire à voix haute",
     stopReading: "Arrêter la lecture",

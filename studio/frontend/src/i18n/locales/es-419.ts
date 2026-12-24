@@ -8756,6 +8756,8 @@ export const es419 = {
     edit: "Editar",
     editResponse: "Editar respuesta",
     continueResponse: "Continuar respuesta",
+    continueBlockedByTools: "No disponible para respuestas que usaron herramientas",
+    continueBlockedBySources: "No disponible para respuestas con fuentes citadas",
     refresh: "Actualizar",
     readAloud: "Leer en voz alta",
     stopReading: "Detener la lectura",

@@ -194,7 +194,7 @@ from unsloth.models._attn_mask_compat import (
 )
 from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
-from ..kernels.utils import has_mxfp4_base
+from ..kernels.utils import has_mxfp4_base, is_llm_int8_linear
 from ..kernels.rope_embedding import decode_rope_inplace
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
@@ -4043,16 +4043,16 @@ def _base_weight_dtype(proj):
 
 
 def _has_packed_base(*projs):
-    # GPTQ / AWQ bases hold packed qweight and no dense .weight, and a checkpoint saved in LLM.int8 holds its codes there,
-    # so PEFT's own forward runs instead of the fused kernels.
+    # GPTQ / AWQ bases hold packed qweight and no dense .weight, LLM.int8 bases int8 codes, so PEFT's own forward runs
+    # instead of the fused kernels.
     bases = [getattr(p, "base_layer", p) for p in projs]
     return any(
-        type(base).__name__ == "Linear8bitLt"
+        is_llm_int8_linear(base)
         or (
-            _base_weight_dtype(p) is None
+            _base_weight_dtype(base) is None
             and not getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
         )
-        for p, base in zip(projs, bases)
+        for base in bases
     )
 
 

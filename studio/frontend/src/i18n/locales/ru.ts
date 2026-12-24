@@ -8287,6 +8287,8 @@ export const ru = {
     edit: "Изменить",
     editResponse: "Изменить ответ",
     continueResponse: "Продолжить ответ",
+    continueBlockedByTools: "Недоступно для ответов, в которых использовались инструменты",
+    continueBlockedBySources: "Недоступно для ответов с цитируемыми источниками",
     refresh: "Обновить",
     readAloud: "Прочитать вслух",
     stopReading: "Остановить чтение",

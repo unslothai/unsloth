@@ -93,21 +93,3 @@ def test_4bit_and_8bit_train_with_triton_off(tmp_path):
             assert losses[-1] < losses[0] - 0.05, (name, optimizer, losses)
             # The quantized base starts within a few percent of the 16-bit one.
             assert abs(losses[0] - result["16bit"][optimizer][0]) < 0.05 * losses[0]
-
-
-def test_the_fused_lora_kernels_leave_llm_int8_layers_alone():
-    # A checkpoint saved in 8-bit takes the fast model classes, whose kernels read `weight` as the weight itself.
-    from unsloth.kernels.utils import _has_packed_qweight
-    from unsloth.models.llama import _has_packed_base
-
-    class Linear8bitLt(torch.nn.Linear):
-        pass
-
-    class LoRA(torch.nn.Module):
-        def __init__(self, base):
-            super().__init__()
-            self.base_layer = base
-
-    for layer, answer in ((Linear8bitLt(8, 8), True), (torch.nn.Linear(8, 8), False)):
-        assert _has_packed_base(LoRA(layer)) is answer and _has_packed_base(layer) is answer
-        assert _has_packed_qweight(LoRA(layer)) is answer

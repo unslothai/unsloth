@@ -8674,6 +8674,8 @@ export const cs = {
     edit: "Upravit",
     editResponse: "Upravit odpověď",
     continueResponse: "Pokračovat v odpovědi",
+    continueBlockedByTools: "Není k dispozici u odpovědí, které použily nástroje",
+    continueBlockedBySources: "Není k dispozici u odpovědí s citovanými zdroji",
     refresh: "Obnovit",
     readAloud: "Předčítat",
     stopReading: "Zastavit předčítání",

@@ -8500,6 +8500,8 @@ export const sv = {
     edit: "Redigera",
     editResponse: "Redigera svar",
     continueResponse: "Fortsätt svaret",
+    continueBlockedByTools: "Inte tillgängligt för svar som använde verktyg",
+    continueBlockedBySources: "Inte tillgängligt för svar med citerade källor",
     refresh: "Uppdatera",
     readAloud: "Läs upp",
     stopReading: "Sluta läsa upp",

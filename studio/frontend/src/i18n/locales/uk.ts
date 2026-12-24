@@ -8700,6 +8700,8 @@ export const uk = {
     edit: "Редагувати",
     editResponse: "Редагувати відповідь",
     continueResponse: "Продовжити відповідь",
+    continueBlockedByTools: "Недоступно для відповідей, у яких використовувалися інструменти",
+    continueBlockedBySources: "Недоступно для відповідей із цитованими джерелами",
     refresh: "Оновити",
     readAloud: "Прочитати вголос",
     stopReading: "Зупинити читання",

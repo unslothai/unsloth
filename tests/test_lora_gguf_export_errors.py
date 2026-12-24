@@ -4,6 +4,7 @@
 
 import ast
 import collections
+import json
 import os
 import pathlib
 import re
@@ -11,7 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -109,6 +110,7 @@ def _writer(
         scratch_dir,
         **kwargs: lora_dir,
         "collections": collections,
+        "json": json,
         "os": os,
         "re": re,
         "shutil": shutil,
@@ -133,6 +135,7 @@ def _writer(
         "_lora_gguf_split_kv_b_adapter",
         "_lora_gguf_adapter_name",
         "_lora_gguf_adapter_dir",
+        "_newer_lora_gguf_converter",
     }
     nodes = _load(names)
     _assert_save_helpers_resolve(nodes, namespace)
@@ -641,3 +644,67 @@ def test_only_models_whose_converter_splits_kv_b_proj_get_it_split():
     ):
         assert split(config(name)), name
     assert not split(config("minicpm3"))
+
+
+_CONVERTER_TOO_OLD = """
+import sys
+print("INFO:lora-to-gguf:Loading base model: base")
+print("ERROR:lora-to-gguf:Model BrandNewForCausalLM is not supported")
+sys.exit(1)
+"""
+
+
+def _old_install_and_new_model(
+    tmp_path,
+    monkeypatch,
+    newer,
+    config = None,
+):
+    zoo = ModuleType("unsloth_zoo.llama_cpp")
+    if newer is not None:
+        zoo._newer_converter_for = newer
+    monkeypatch.setitem(sys.modules, "unsloth_zoo", ModuleType("unsloth_zoo"))
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.llama_cpp", zoo)
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.json").write_text(
+        json.dumps(config or {"architectures": ["BrandNewForCausalLM"]}), encoding = "utf-8"
+    )
+    return _writer(tmp_path, _CONVERTER_TOO_OLD, base = str(base))
+
+
+_NESTED = {
+    "architectures": ["KnownWrapper"],
+    "text_config": {"architectures": ["BrandNewForCausalLM"]},
+}
+
+
+@pytest.mark.parametrize("config", [None, _NESTED], ids = ["top-level", "text_config"])
+def test_an_install_older_than_the_base_model_uses_the_newer_converter(
+    tmp_path, monkeypatch, config
+):
+    stage = tmp_path / "cache" / "b9999"
+    stage.mkdir(parents = True)
+    (stage / "convert_lora_to_gguf.py").write_text(_CONVERTER_FUTURE, encoding = "utf-8")
+    asked = []
+
+    def newer(architecture, converter_location):
+        asked.append((architecture, converter_location))
+        return str(stage / "unsloth_convert_hf_to_gguf.py"), {architecture}, set()
+
+    save = _old_install_and_new_model(tmp_path, monkeypatch, newer, config)
+    out = save(_Peft(), None, str(tmp_path / "out"))
+    assert os.path.getsize(out) > 0
+    installed = tmp_path / "llama.cpp"
+    assert asked == [("BrandNewForCausalLM", str(installed / "convert_hf_to_gguf.py"))]
+    assert os.listdir(installed) == ["convert_lora_to_gguf.py"]
+    assert (installed / "convert_lora_to_gguf.py").read_text(encoding = "utf-8") == _CONVERTER_TOO_OLD
+
+
+@pytest.mark.parametrize(
+    "newer", [None, lambda *a: None], ids = ["older-unsloth_zoo", "pinned-or-offline"]
+)
+def test_without_a_newer_converter_the_error_names_the_model(tmp_path, monkeypatch, newer):
+    save = _old_install_and_new_model(tmp_path, monkeypatch, newer)
+    with pytest.raises(RuntimeError, match = "Model BrandNewForCausalLM is not supported"):
+        save(_Peft(), None, str(tmp_path / "out"))
