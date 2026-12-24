@@ -403,10 +403,9 @@ def _unload_refusal() -> Optional[str]:
     from core.inference import gpu_arbiter, model_slots
     from core.inference.chat_media_swap import ERR_BUSY as ERR_CHAT_BUSY
     from routes.inference import get_llama_cpp_backend
-    from state import active_generations
     from utils.account_context import current_account_id
 
-    if active_generations.count() > 1:
+    if _other_chats():
         return ERR_CHAT_BUSY
     if model_slots.slots:
         return ERR_KEPT_MODELS
@@ -450,14 +449,13 @@ async def _leave_chat_seat(name: str) -> None:
     from core.inference import model_slots
     from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
     from core.scheduled_tasks.scheduler import _primary_serves
-    from state import active_generations
 
     end = time.monotonic() + _RESTORE_WAIT_S
     while time.monotonic() < end:
         async with model_load_gate(), inference_lifecycle_gate():
             if not model_slots.in_slot(None, lambda: _primary_serves(name)):
                 return
-            if active_generations.count(None, model_slots.all_generations()) <= 1:
+            if not _other_chats(model_slots.all_generations()):
                 await asyncio.to_thread(
                     _unload_primary_only if model_slots.slots else _evict_chat_model
                 )
@@ -479,12 +477,44 @@ def _abort_event() -> threading.Event:
     return _ABORT.get() or threading.Event()
 
 
+# The event the calling chat is registered under, None when it is registered under another one.
+_OWN_CHAT: contextvars.ContextVar = contextvars.ContextVar("library_model_own_chat", default = None)
+
+
+def _own_chat(cancel_event) -> Optional[threading.Event]:
+    from state import active_generations
+
+    if cancel_event is None:
+        return None
+    registered = active_generations.count(None) > active_generations.count(None, {cancel_event})
+    return cancel_event if registered else None
+
+
+def _other_chats(beside = frozenset()) -> int:
+    """Generations besides the calling chat's and ``beside``. A stopped chat is unregistered before
+    this call's cleanup ends, so its own is excluded by name where it is known."""
+    from state import active_generations
+
+    own = _OWN_CHAT.get()
+    if own is not None:
+        return active_generations.count(None, {*beside, own})
+    return max(0, active_generations.count(None, beside) - 1)
+
+
 async def _swap_and_render(
-    arguments: dict, prompt: str, swap: "_Swap", ticket, abort, deadline: float, workdir: str
+    arguments: dict,
+    prompt: str,
+    swap: "_Swap",
+    ticket,
+    abort,
+    deadline: float,
+    workdir: str,
+    own_chat: Optional[threading.Event] = None,
 ):
     from routes.inference import _AUDIO_RUN_CANCEL
 
     _ABORT.set(abort)
+    _OWN_CHAT.set(own_chat)
     # TTS and music read their stop from the audio run's event.
     _AUDIO_RUN_CANCEL.set(abort)
     from core.inference.gpu_arbiter import VIDEO
@@ -764,7 +794,17 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     swap = _Swap()
     future = asyncio.run_coroutine_threadsafe(
         arun_as(
-            account, _swap_and_render(arguments, prompt, swap, ticket, abort, deadline, workdir)
+            account,
+            _swap_and_render(
+                arguments,
+                prompt,
+                swap,
+                ticket,
+                abort,
+                deadline,
+                workdir,
+                _own_chat(cancel_event),
+            ),
         ),
         loop,
     )

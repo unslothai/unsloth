@@ -1367,7 +1367,7 @@ def test_a_swap_that_would_cut_a_chat_off_or_lose_a_kept_model_is_refused(
     monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
     monkeypatch.setattr(catalog, "resolve", lambda name: object())
     if why == "other chat":
-        monkeypatch.setattr(active_generations, "count", lambda: 2)
+        monkeypatch.setattr(active_generations, "count", lambda *a: 2)
     else:
         monkeypatch.setattr(model_slots, "slots", [object()])
     arguments = {
@@ -1996,3 +1996,60 @@ def test_a_native_music_model_is_not_run_as_speech(world, monkeypatch, lyrics):
         assert result == tool.ERR_NEEDS_LYRICS.format(model = model) and seen == []
     else:
         assert result == "Made a track" and seen == ["la la"]
+
+
+def test_a_stopped_callers_cleanup_waits_for_the_other_chat_on_the_temporary_llm(
+    world, llm, monkeypatch
+):
+    from state.active_generations import ActiveGeneration
+
+    own, other = threading.Event(), threading.Event()
+    caller, joined = ActiveGeneration(own), ActiveGeneration(other)
+    complete = tool._complete_llm
+
+    async def stopped_midway(name, prompt, subject):
+        result = await complete(name, prompt, subject)
+        joined.__enter__()
+        # The caller's stream closes on the stop, before this call has cleaned up.
+        own.set()
+        caller.__exit__()
+
+        def finish():
+            llm.calls.append("other done")
+            joined.__exit__()
+
+        threading.Timer(0.8, finish).start()
+        return result
+
+    monkeypatch.setattr(tool, "_complete_llm", stopped_midway)
+    caller.__enter__()
+    try:
+        _call(
+            world,
+            {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"},
+            cancel_event = own,
+        )
+    finally:
+        caller.__exit__()
+        joined.__exit__()
+    assert llm.calls == [("evict",), ("ask", "org/other-llm"), "other done", ("evict",)]
+    assert world.chat == CHAT
+
+
+def test_another_chat_is_seen_after_the_caller_unregisters():
+    from core.inference.chat_media_swap import ERR_BUSY
+    from state.active_generations import ActiveGeneration
+
+    own = threading.Event()
+
+    async def refusal(own_chat):
+        tool._OWN_CHAT.set(own_chat)
+        return tool._unload_refusal()
+
+    with ActiveGeneration(own):
+        own_chat = tool._own_chat(own)
+        assert own_chat is own
+    with ActiveGeneration(threading.Event()):
+        assert asyncio.run(refusal(own_chat)) == ERR_BUSY
+    # A caller registered under an event this call cannot see still counts as one.
+    assert tool._own_chat(threading.Event()) is None
