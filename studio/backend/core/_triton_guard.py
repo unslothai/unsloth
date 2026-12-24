@@ -32,6 +32,8 @@ _OFF_REASON: str | None = None
 
 # Memoised answers a load plan may have asked for before the check ran.
 _STALE_CACHE_NAMES = ("kernel", "triton", "toolchain", "torch_compile_runtime")
+# Libraries that also remember whether Triton is there. torchao asks torch, then imports it: no pipeline would load.
+_ALSO_ASKED = ("torch.utils._triton", "transformers.utils.import_utils")
 
 
 def triton_off_reason() -> str | None:
@@ -273,7 +275,7 @@ def _switch_off(reason: str) -> None:
     # Back at exit, or Triton's library prints leak notices.
     atexit.register(sys.modules.update, saved)
     for name, module in list(sys.modules.items()):
-        if module is None or not name.startswith("core."):
+        if module is None or not (name.startswith("core.") or name in _ALSO_ASKED):
             continue
         space = vars(module)
         if held is not None and space.get("triton") is held:
@@ -282,7 +284,9 @@ def _switch_off(reason: str) -> None:
             space["_HAVE_TRITON"] = False
         for key, value in list(space.items()):
             clear = getattr(value, "cache_clear", None)
-            if callable(clear) and any(part in key for part in _STALE_CACHE_NAMES):
+            if callable(clear) and (
+                name == "torch.utils._triton" or any(part in key for part in _STALE_CACHE_NAMES)
+            ):
                 clear()
     # torch 2.12+ runs some operators (torch.bmm) on Triton kernels of its own.
     try:

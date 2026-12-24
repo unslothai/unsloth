@@ -54,6 +54,7 @@ def _readable(row, models_dir):
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("chainplan")
     models_dir = root / "models"
     out = {}
@@ -181,6 +182,7 @@ sys.exit(H.main())
 
 
 def _picked_plans(tmp_path, profile):
+    H.needs_fork()
     models_dir = tmp_path / "models"
     H.materialize(str(models_dir))
     harness = str(_TESTS_DIR / "_launch_plan_harness.py")
