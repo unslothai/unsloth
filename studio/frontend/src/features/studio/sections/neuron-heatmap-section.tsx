@@ -26,17 +26,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import type { ActivationMetadata, ActivationRecord } from "@/features/training";
-import {
-  computeOverlaySets,
-  computeViewValues,
-  type OverlaySets,
-  type ViewMode,
-} from "./activation-stats";
-import { REPLAY_SPEEDS, type Replay } from "./use-replay";
-import { InterpretabilityInfoDialog } from "./diagnostics-panel";
+import type { ActivationRecord } from "@/features/training";
+import { computeOverlaySets, type OverlaySets } from "./activation-stats";
+import { REPLAY_SPEEDS, type Replay, useReplay } from "./use-replay";
 
-export type OverlayKey = "dead" | "constant" | "onset_dead";
+type OverlayKey = "dead" | "constant" | "onset_dead";
 
 const PALETTE_SIZE = 256;
 
@@ -143,9 +137,7 @@ type HeatmapLayout = {
   numChannels: number;
   layerKeys: string[];
   capturedChannels: number[];
-  globalMax: number;
   clampMax: number;
-  transposed: boolean;
 };
 
 const OVERLAY_DEFS: Array<[OverlayKey, string]> = [
@@ -154,18 +146,18 @@ const OVERLAY_DEFS: Array<[OverlayKey, string]> = [
   ["onset_dead", "rgba(147,51,234,0.65)"],
 ];
 
-type AxisLabels = { layer: string; neuron: string; channelAxis: string; layerAxis: string };
+type AxisLabels = { layer: string; channelAxis: string };
+type LayerValues = ActivationRecord["layers"];
 
 function drawHeatmap(
   canvas: HTMLCanvasElement,
-  values: Record<string, number[]>,
+  values: LayerValues,
   capturedChannels: number[],
   outlierColor: string,
   palette: Uint8ClampedArray,
   activeOverlays: Set<OverlayKey>,
   overlaySets: OverlaySets,
   axisLabels: AxisLabels,
-  transposed = false,
   scale = 1,
   pinnedChannels: ReadonlySet<number> = new Set(),
 ): HeatmapLayout | null {
@@ -187,8 +179,8 @@ function drawHeatmap(
   const bMargin = BOTTOM_MARGIN * s;
   const tMargin = TOP_MARGIN    * s;
 
-  const gridW = (transposed ? numChannels : numLayers)  * cSlot;
-  const gridH = (transposed ? numLayers  : numChannels) * cSlot;
+  const gridW = numChannels * cSlot;
+  const gridH = numLayers * cSlot;
 
   const newW = Math.round(lMargin + gridW);
   const newH = Math.round(tMargin + gridH + bMargin);
@@ -199,7 +191,7 @@ function drawHeatmap(
 
   const allVals: number[] = [];
   for (const key of layerKeys) {
-    for (const v of (values[key] ?? [])) if (Number.isFinite(v)) allVals.push(v);
+    for (const v of (values[key] ?? [])) if (v !== null) allVals.push(v);
   }
   allVals.sort((a, b) => a - b);
   const globalMax = allVals[allVals.length - 1] || 1;
@@ -212,9 +204,9 @@ function drawHeatmap(
     const layerVals = values[layerKeys[li]] ?? [];
     for (let ci = 0; ci < layerVals.length; ci++) {
       const v  = layerVals[ci];
-      const cx = lMargin + (transposed ? ci : li) * cSlot;
-      const cy = tMargin + (transposed ? li : ci) * cSlot;
-      ctx.fillStyle = !Number.isFinite(v)
+      const cx = lMargin + ci * cSlot;
+      const cy = tMargin + li * cSlot;
+      ctx.fillStyle = v === null
         ? MISSING_COLOR
         : v > clampMax ? outlierColor : paletteColor(v / clampMax, palette);
       ctx.beginPath();
@@ -241,8 +233,8 @@ function drawHeatmap(
         const ci = Number(id.slice(colonIdx + 1));
         const li = layerIndexMap.get(layerKey) ?? -1;
         if (li < 0 || ci >= numChannels) continue;
-        const cx = lMargin + (transposed ? ci : li) * cSlot;
-        const cy = tMargin + (transposed ? li : ci) * cSlot;
+        const cx = lMargin + ci * cSlot;
+        const cy = tMargin + li * cSlot;
         ctx.beginPath();
         ctx.roundRect(cx, cy, cSize, cSize, cRadius);
         ctx.fill();
@@ -250,7 +242,7 @@ function drawHeatmap(
     }
   }
 
-  if (transposed && pinnedChannels.size > 0) {
+  if (pinnedChannels.size > 0) {
     ctx.fillStyle = outlierColor;
     capturedChannels.forEach((ch, ci) => {
       if (!pinnedChannels.has(ch)) return;
@@ -267,21 +259,17 @@ function drawHeatmap(
   const LABEL_COLOR = "rgba(160,160,160,0.9)";
   const TITLE_COLOR = "rgba(120,120,120,0.75)";
 
-  const yCount  = transposed ? numLayers  : numChannels;
+  const yCount  = numLayers;
   const yStride = niceInterval(Math.max(1, Math.ceil(yCount / 10)));
   ctx.fillStyle     = LABEL_COLOR;
   ctx.font          = `${10 * s}px monospace`;
   ctx.textAlign     = "right";
   ctx.textBaseline  = "middle";
   for (let yi = 0; yi < yCount; yi += yStride) {
-    const label = transposed ? String(layerKeys[yi]) : String(capturedChannels[yi] ?? yi);
-    ctx.fillText(label, lMargin - 4 * s, tMargin + yi * cSlot + cSize / 2);
+    ctx.fillText(layerKeys[yi], lMargin - 4 * s, tMargin + yi * cSlot + cSize / 2);
   }
   if ((yCount - 1) % yStride !== 0) {
-    const label = transposed
-      ? String(layerKeys[yCount - 1])
-      : String(capturedChannels[yCount - 1] ?? yCount - 1);
-    ctx.fillText(label, lMargin - 4 * s, tMargin + (yCount - 1) * cSlot + cSize / 2);
+    ctx.fillText(layerKeys[yCount - 1], lMargin - 4 * s, tMargin + (yCount - 1) * cSlot + cSize / 2);
   }
 
   ctx.save();
@@ -291,44 +279,30 @@ function drawHeatmap(
   ctx.font         = `${11 * s}px sans-serif`;
   ctx.textAlign    = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(transposed ? axisLabels.layer : axisLabels.neuron, 0, 0);
+  ctx.fillText(axisLabels.layer, 0, 0);
   ctx.restore();
 
-  const xCount  = transposed ? numChannels : numLayers;
+  const xCount  = numChannels;
   const xStride = niceInterval(Math.max(1, Math.ceil(xCount / 12)));
   ctx.fillStyle     = LABEL_COLOR;
   ctx.font          = `${10 * s}px monospace`;
   ctx.textAlign     = "center";
   ctx.textBaseline  = "top";
   for (let xi = 0; xi < xCount; xi += xStride) {
-    const label = transposed ? String(capturedChannels[xi] ?? xi) : String(layerKeys[xi]);
-    ctx.fillText(label, lMargin + xi * cSlot + cSize / 2, tMargin + gridH + 3 * s);
+    ctx.fillText(String(capturedChannels[xi] ?? xi), lMargin + xi * cSlot + cSize / 2, tMargin + gridH + 3 * s);
   }
   if ((xCount - 1) % xStride !== 0) {
-    const label = transposed
-      ? String(capturedChannels[xCount - 1] ?? xCount - 1)
-      : String(layerKeys[xCount - 1]);
-    ctx.fillText(label, lMargin + (xCount - 1) * cSlot + cSize / 2, tMargin + gridH + 3 * s);
+    ctx.fillText(String(capturedChannels[xCount - 1] ?? xCount - 1), lMargin + (xCount - 1) * cSlot + cSize / 2, tMargin + gridH + 3 * s);
   }
 
   ctx.fillStyle    = TITLE_COLOR;
   ctx.font         = `${11 * s}px sans-serif`;
   ctx.textAlign    = "center";
   ctx.textBaseline = "bottom";
-  ctx.fillText(transposed ? axisLabels.channelAxis : axisLabels.layerAxis, lMargin + gridW / 2, canvas.height);
+  ctx.fillText(axisLabels.channelAxis, lMargin + gridW / 2, canvas.height);
 
-  return { cellSlot: cSlot, leftMargin: lMargin, topMargin: tMargin, numLayers, numChannels, layerKeys, capturedChannels, globalMax, clampMax, transposed };
+  return { cellSlot: cSlot, leftMargin: lMargin, topMargin: tMargin, numLayers, numChannels, layerKeys, capturedChannels, clampMax };
 }
-
-type SectionProps = {
-  isTraining: boolean;
-  records: ActivationRecord[];
-  metadata: ActivationMetadata | null;
-  loading: boolean;
-  record: ActivationRecord | null;
-  stepIndex: number;
-  replay: Replay;
-};
 
 type TooltipState = {
   clientX: number;
@@ -350,22 +324,6 @@ function KatexDisplay({ latex }: { latex: string }): ReactElement {
     />
   );
 }
-
-interface ViewModeConfig {
-  key: ViewMode;
-  label: TranslationKey;
-  latex: string;
-  description: TranslationKey;
-}
-
-const VIEW_MODES: ViewModeConfig[] = [
-  {
-    key: "activations",
-    label: "studio.interpretability.heatmap.activations",
-    latex: String.raw`\bar{a}_c \equiv \frac{1}{N}\sum_{n=1}^{N}|x_{n,c}| \;\equiv\; \texttt{mean\_abs}[c]`,
-    description: "studio.interpretability.heatmap.activationsDescription",
-  },
-];
 
 interface OverlayConfig {
   key: OverlayKey;
@@ -399,69 +357,48 @@ const OVERLAY_CONFIGS: OverlayConfig[] = [
   },
 ];
 
-interface ModePillProps {
-  label: string;
-  active: boolean;
-  disabled?: boolean;
-  disabledReason?: string;
-  onClick: () => void;
-  latex: string;
-  description: string;
-  indicatorColor?: string;
-  activeColor?: string;
-}
-
 function ModePill({
   label,
   active,
-  disabled,
-  disabledReason,
   onClick,
   latex,
   description,
-  indicatorColor,
-  activeColor,
-}: ModePillProps): ReactElement {
-  const activeBorderColor = activeColor ? `${activeColor.replace("rgb", "rgba").replace(")", ", 0.5)")}` : undefined;
-  const activeBgColor = activeColor ? `${activeColor.replace("rgb", "rgba").replace(")", ", 0.15)")}` : undefined;
+  color,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  latex: string;
+  description: string;
+  color: string;
+}): ReactElement {
+  const tint = (alpha: number) => color.replace("rgb", "rgba").replace(")", `, ${alpha})`);
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <button
           type="button"
-          disabled={disabled}
-          onClick={disabled ? undefined : onClick}
-          style={active && activeColor ? { borderColor: activeBorderColor, backgroundColor: activeBgColor, color: activeColor } : undefined}
+          aria-pressed={active}
+          onClick={onClick}
+          style={active ? { borderColor: tint(0.5), backgroundColor: tint(0.15), color } : undefined}
           className={cn(
-            "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-ui-10 font-medium transition-colors select-none",
-            active && !activeColor
-              ? "border-primary/60 bg-primary/15 text-primary"
-              : disabled
-                ? "border-border/30 text-muted-foreground/40 cursor-not-allowed"
-                : !active
-                  ? "border-border/50 text-muted-foreground hover:text-foreground hover:border-border cursor-pointer"
-                  : "cursor-pointer",
+            "inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-ui-10 font-medium transition-colors select-none",
+            !active && "border-border/50 text-muted-foreground hover:text-foreground hover:border-border",
           )}
         >
-          {indicatorColor && (
-            <span
-              className="inline-block h-1.5 w-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: active ? indicatorColor : "currentColor" }}
-            />
-          )}
+          <span
+            className="inline-block h-1.5 w-1.5 rounded-full shrink-0"
+            style={{ backgroundColor: active ? color : "currentColor" }}
+          />
           {label}
         </button>
       </TooltipTrigger>
       <TooltipContent side="bottom" className="max-w-[calc(300px*var(--ui-space-scale,1))] p-3">
-        {disabled && disabledReason ? (
-          <p className="text-xs text-muted-foreground">{disabledReason}</p>
-        ) : (
-          <div className="flex flex-col gap-1.5">
-            <KatexDisplay latex={latex} />
-            <p className="text-xs text-muted-foreground leading-relaxed">{description}</p>
-          </div>
-        )}
+        <div className="flex flex-col gap-1.5">
+          <KatexDisplay latex={latex} />
+          <p className="text-xs text-muted-foreground leading-relaxed">{description}</p>
+        </div>
       </TooltipContent>
     </Tooltip>
   );
@@ -476,7 +413,7 @@ function HeatmapCanvas({
   expanded = false,
   outlierBlend = false,
 }: {
-  values: Record<string, number[]> | null;
+  values: LayerValues;
   capturedChannels: number[];
   pinnedChannels: ReadonlySet<number>;
   activeOverlays: Set<OverlayKey>;
@@ -493,9 +430,7 @@ function HeatmapCanvas({
   const axisLabels = useMemo<AxisLabels>(
     () => ({
       layer: t("studio.interpretability.layer"),
-      neuron: t("studio.interpretability.heatmap.axisNeuron"),
       channelAxis: t("studio.interpretability.heatmap.axisChannel"),
-      layerAxis: t("studio.interpretability.heatmap.axisLayer"),
     }),
     [t],
   );
@@ -509,7 +444,7 @@ function HeatmapCanvas({
   useEffect(() => {
     function draw() {
       const canvas = canvasRef.current;
-      if (!canvas || !values) return;
+      if (!canvas) return;
 
       const cw = wrapperRef.current?.offsetWidth ?? 0;
       let physicalScale = 1;
@@ -529,29 +464,26 @@ function HeatmapCanvas({
 
       layoutRef.current = drawHeatmap(
         canvas, values, capturedChannels, outlierColor, palette,
-        activeOverlays, overlaySets, axisLabels, true, physicalScale, pinnedChannels,
+        activeOverlays, overlaySets, axisLabels, physicalScale, pinnedChannels,
       );
     }
     imperativeDrawRef.current = draw;
     draw();
   }, [values, capturedChannels, pinnedChannels, outlierColor, palette, activeOverlays, overlaySets, expanded, axisLabels]);
 
-  const hasValues = values !== null;
   useEffect(() => {
     const el = wrapperRef.current;
     if (!el) return;
-    imperativeDrawRef.current?.();
     const ro = new ResizeObserver(() => imperativeDrawRef.current?.());
     ro.observe(el);
     return () => ro.disconnect();
-    // The wrapper only exists while there are values, and expanding unmounts it.
-  }, [hasValues]);
+  }, []);
 
   const handleMouseMove = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       const canvas = e.currentTarget;
       const layout = layoutRef.current;
-      if (!layout || !values) return;
+      if (!layout) return;
 
       const rect   = canvas.getBoundingClientRect();
       const scaleX = canvas.width  / rect.width;
@@ -559,12 +491,8 @@ function HeatmapCanvas({
       const cx = (e.clientX - rect.left) * scaleX;
       const cy = (e.clientY - rect.top)  * scaleY - layout.topMargin;
 
-      const li = layout.transposed
-        ? Math.floor(cy / layout.cellSlot)
-        : Math.floor((cx - layout.leftMargin) / layout.cellSlot);
-      const ci = layout.transposed
-        ? Math.floor((cx - layout.leftMargin) / layout.cellSlot)
-        : Math.floor(cy / layout.cellSlot);
+      const li = Math.floor(cy / layout.cellSlot);
+      const ci = Math.floor((cx - layout.leftMargin) / layout.cellSlot);
 
       if (li < 0 || li >= layout.numLayers || ci < 0 || ci >= layout.numChannels) {
         setTooltip(null);
@@ -575,8 +503,7 @@ function HeatmapCanvas({
       const layerVals  = values[layerKey];
       if (!layerVals || ci >= layerVals.length) { setTooltip(null); return; }
 
-      const raw        = layerVals[ci];
-      const value      = Number.isFinite(raw) ? raw : null;
+      const value      = layerVals[ci];
       const isOutlier  = value !== null && value > layout.clampMax;
       const normalized = value === null ? 0 : isOutlier ? -1 : value / layout.clampMax;
       const channelIdx = layout.capturedChannels[ci] ?? ci;
@@ -590,14 +517,6 @@ function HeatmapCanvas({
   );
 
   const handleMouseLeave = useCallback(() => setTooltip(null), []);
-
-  if (!values) {
-    return (
-      <div className="flex h-[calc(120px*var(--ui-space-scale,1))] w-full items-center justify-center rounded border border-border/40 px-4 text-center">
-        <p className="text-xs text-muted-foreground">{t("studio.interpretability.noDataYet")}</p>
-      </div>
-    );
-  }
 
   return (
     <>
@@ -747,7 +666,7 @@ function ColorLegend({
   );
 }
 
-export function ReplayControls({
+function ReplayControls({
   replay,
   currentStep,
 }: {
@@ -815,46 +734,79 @@ export function ReplayControls({
 export function NeuronHeatmapSection({
   isTraining,
   records,
-  metadata,
-  loading,
-  record,
-  stepIndex,
-  replay,
-}: SectionProps): ReactElement {
+}: {
+  isTraining: boolean;
+  /** At least one. */
+  records: ActivationRecord[];
+}): ReactElement {
   const t = useT();
-  const numLayers   = metadata?.num_layers ?? (record ? Object.keys(record.layers).length : 0);
-  const numChannels = metadata?.captured_channels?.length ?? 0;
-  const capturedChannels = metadata?.captured_channels ?? [];
-  const pinnedChannels = useMemo(
-    () => new Set(metadata?.pinned_channels ?? []),
-    [metadata?.pinned_channels],
-  );
-  const coverageNote = metadata?.full_coverage
-    ? t("studio.interpretability.heatmap.coverageBadge", { channels: metadata.hidden_size })
-    : null;
+  const lastIndex = records.length - 1;
+  // null follows the newest snapshot, as a live run always does.
+  const [picked, setPicked] = useState<number | null>(null);
+  const stepIndex = isTraining || picked === null ? lastIndex : Math.min(picked, lastIndex);
+  // Inline and expanded controls drive this one player.
+  const replay = useReplay({
+    stepIndex,
+    totalSteps: records.length,
+    onStepChange: setPicked,
+    enabled: !isTraining,
+  });
+  const record = records[stepIndex];
+  const pinned = useMemo(() => new Set(record.pinned), [record]);
 
   const [expanded,     setExpanded]     = useState(false);
   const [outlierBlend, setOutlierBlend] = useState(false);
   const [activeOverlays, setActiveOverlays] = useState<Set<OverlayKey>>(new Set());
-  const [infoOpen,     setInfoOpen]     = useState(false);
 
-  const toggleOutlierBlend = useCallback(() => setOutlierBlend((v) => !v), []);
-  const toggleOverlay = useCallback((key: OverlayKey) => {
+  const toggleOverlay = (key: OverlayKey) => {
     setActiveOverlays((prev) => {
       const next = new Set(prev);
-      next.has(key) ? next.delete(key) : next.add(key);
+      if (!next.delete(key)) next.add(key);
       return next;
     });
-  }, []);
-
-  const computedValues = useMemo(
-    () => (record ? computeViewValues(records, stepIndex, "activations") : null),
-    [records, stepIndex, record],
-  );
-
+  };
   const overlaySets = useMemo(
     () => computeOverlaySets(records, stepIndex),
     [records, stepIndex],
+  );
+  const size = {
+    layers: Object.keys(record.layers).length,
+    channels: record.channels.length,
+  };
+
+  const body = (large: boolean) => (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {OVERLAY_CONFIGS.map((ov) => (
+          <ModePill
+            key={ov.key}
+            label={t(ov.label)}
+            active={activeOverlays.has(ov.key)}
+            onClick={() => toggleOverlay(ov.key)}
+            latex={ov.latex}
+            description={t(ov.description)}
+            color={ov.color}
+          />
+        ))}
+      </div>
+      <HeatmapCanvas
+        values={record.layers}
+        capturedChannels={record.channels}
+        pinnedChannels={pinned}
+        activeOverlays={activeOverlays}
+        overlaySets={overlaySets}
+        outlierBlend={outlierBlend}
+        expanded={large}
+      />
+      <ColorLegend
+        outlierBlend={outlierBlend}
+        onToggleBlend={() => setOutlierBlend((v) => !v)}
+        showPinned={pinned.size > 0}
+      />
+      {!isTraining && records.length > 1 && (
+        <ReplayControls replay={replay} currentStep={record.step} />
+      )}
+    </div>
   );
 
   return (
@@ -863,156 +815,44 @@ export function NeuronHeatmapSection({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <CardTitle className="text-sm ml-1">{t("studio.interpretability.heatmap.title")}</CardTitle>
-            {records.length > 0 && (
-              <span className="rounded border border-border/60 px-2 py-0.5 text-ui-10 leading-none text-muted-foreground whitespace-nowrap">
-                {t("studio.interpretability.heatmap.sizeShort", { layers: numLayers, channels: numChannels })}
-              </span>
-            )}
-            {records.length > 0 && coverageNote && (
-              <span className="rounded border border-border/60 px-2 py-0.5 text-ui-10 leading-none text-muted-foreground whitespace-nowrap">
-                {coverageNote}
-              </span>
-            )}
+            <span className="rounded border border-border/60 px-2 py-0.5 text-ui-10 leading-none text-muted-foreground whitespace-nowrap">
+              {t("studio.interpretability.heatmap.sizeShort", size)}
+            </span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="tabular-nums text-ui-10 text-muted-foreground flex items-center gap-1">
-              {loading && (
-                <svg className="animate-spin h-2.5 w-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                  <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83" strokeLinecap="round"/>
-                </svg>
-              )}
-              {record?.loss != null && <>{t("studio.interpretability.heatmap.loss", { value: record.loss.toFixed(3) })}</>}
-            </span>
-            {isTraining && records.length > 0 && (
-              <span className="flex items-center gap-1 text-ui-10 text-muted-foreground">
+            {isTraining && (
+              <span className="flex items-center gap-1 text-ui-10 tabular-nums text-muted-foreground">
                 <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
-                {t("studio.interpretability.heatmap.live")}
+                {t("studio.interpretability.step", { step: record.step })}
               </span>
             )}
-            <button
-              type="button"
-              onClick={() => setInfoOpen(true)}
-              className="rounded border border-border/60 px-1.5 py-0.5 text-ui-10 font-semibold text-muted-foreground/80 transition-colors hover:bg-muted/60 hover:text-foreground hover:border-border focus:text-foreground leading-none"
-              title={t("studio.interpretability.heatmap.howToRead")}
-              aria-label={t("studio.interpretability.openGuide")}
-            >
-              ?
-            </button>
             <button
               type="button"
               onClick={() => setExpanded(true)}
               className="rounded p-1 text-muted-foreground opacity-40 transition-opacity hover:opacity-100 hover:bg-muted/60 hover:text-foreground focus:opacity-100"
-              title={t("studio.interpretability.expandChart")}
+              title={t("studio.interpretability.heatmap.expandAria")}
               aria-label={t("studio.interpretability.heatmap.expandAria")}
             >
               <HugeiconsIcon icon={ArrowExpandDiagonal01Icon} className="size-3.5" />
             </button>
           </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 mt-2">
-          {VIEW_MODES.map((mode) => (
-            <ModePill
-              key={mode.key}
-              label={t(mode.label)}
-              active={mode.key === "activations"}
-              onClick={() => {}}
-              latex={mode.latex}
-              description={t(mode.description)}
-            />
-          ))}
-          <span className="mx-1 h-3.5 w-px rounded-full bg-border/60 shrink-0" />
-          {OVERLAY_CONFIGS.map((ov) => (
-            <ModePill
-              key={ov.key}
-              label={t(ov.label)}
-              active={activeOverlays.has(ov.key)}
-              onClick={() => toggleOverlay(ov.key)}
-              latex={ov.latex}
-              description={t(ov.description)}
-              indicatorColor={ov.color}
-              activeColor={ov.color}
-            />
-          ))}
-        </div>
       </CardHeader>
-
-      <CardContent className="flex flex-col gap-3">
-        <HeatmapCanvas
-          values={expanded ? null : computedValues}
-          capturedChannels={capturedChannels}
-          pinnedChannels={pinnedChannels}
-          activeOverlays={activeOverlays}
-          overlaySets={overlaySets}
-          outlierBlend={outlierBlend}
-        />
-
-        {record && <ColorLegend outlierBlend={outlierBlend} onToggleBlend={toggleOutlierBlend} showPinned={pinnedChannels.size > 0} />}
-
-        {!loading && records.length === 0 && (
-          <p className="text-center text-ui-11 text-muted-foreground">
-            {t("studio.interpretability.heatmap.emptyHint")}
-          </p>
-        )}
-      </CardContent>
+      <CardContent>{body(false)}</CardContent>
 
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent className="w-[90vw] max-w-none sm:max-w-none">
           <DialogHeader>
             <DialogTitle className="font-bold">
               {t("studio.interpretability.heatmap.title")}
-              {records.length > 0 && (
-                <span className="ml-2 text-sm font-normal text-muted-foreground">
-                  {t("studio.interpretability.heatmap.size", { layers: numLayers, channels: numChannels })}
-                  {coverageNote && ` · ${coverageNote}`}
-                </span>
-              )}
+              <span className="ml-2 text-sm font-normal text-muted-foreground">
+                {t("studio.interpretability.heatmap.size", size)}
+              </span>
             </DialogTitle>
           </DialogHeader>
-          <div className="flex flex-wrap items-center gap-1.5 mt-1">
-            {VIEW_MODES.map((mode) => (
-              <ModePill
-                key={mode.key}
-                label={t(mode.label)}
-                active={mode.key === "activations"}
-                onClick={() => {}}
-                latex={mode.latex}
-                description={t(mode.description)}
-              />
-            ))}
-            <span className="mx-1 h-3.5 w-px rounded-full bg-border/60 shrink-0" />
-            {OVERLAY_CONFIGS.map((ov) => (
-              <ModePill
-                key={ov.key}
-                label={t(ov.label)}
-                active={activeOverlays.has(ov.key)}
-                onClick={() => toggleOverlay(ov.key)}
-                latex={ov.latex}
-                description={t(ov.description)}
-                indicatorColor={ov.color}
-                activeColor={ov.color}
-              />
-            ))}
-          </div>
-          <div className="mt-2 w-full flex flex-col gap-3">
-            <HeatmapCanvas
-              values={computedValues}
-              capturedChannels={capturedChannels}
-              pinnedChannels={pinnedChannels}
-              activeOverlays={activeOverlays}
-              overlaySets={overlaySets}
-              expanded={true}
-              outlierBlend={outlierBlend}
-            />
-            {record && <ColorLegend outlierBlend={outlierBlend} onToggleBlend={toggleOutlierBlend} showPinned={pinnedChannels.size > 0} />}
-            {!isTraining && records.length > 1 && (
-              <ReplayControls replay={replay} currentStep={record?.step ?? 0} />
-            )}
-          </div>
+          {body(true)}
         </DialogContent>
       </Dialog>
-
-      <InterpretabilityInfoDialog open={infoOpen} onOpenChange={setInfoOpen} />
     </Card>
   );
 }

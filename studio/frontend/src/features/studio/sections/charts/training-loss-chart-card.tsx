@@ -71,11 +71,11 @@ export function TrainingLossChartCard({
   const showPoint = data.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
 
   return (
-    <Card data-tour="studio-training-loss" size="sm" className="h-full">
+    <Card data-tour="studio-training-loss" size="sm">
       <CardHeader>
         <CardTitle className="text-sm">{t("studio.charts.trainingLoss")}</CardTitle>
       </CardHeader>
-      <CardContent className="flex-1 min-h-0">
+      <CardContent>
         <ChartContainer config={lossConfig} className={CHART_CONTAINER_CLASS}>
           <LineChart
             data={data}

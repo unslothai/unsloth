@@ -269,6 +269,38 @@ def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch
     assert sw.log.count(("hold", 1)) == 2 * 2 and sw.log.count(("hold", 2)) == 2 * 2
 
 
+def test_only_the_steps_activation_capture_records_run_without_a_window(ga, tmp_path, monkeypatch):
+    mod, engine = ga
+    spec = importlib.util.spec_from_file_location(
+        "unsloth.activation_capture", os.path.join(_ROOT, "unsloth", "activation_capture.py")
+    )
+    capture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(capture)
+    runs = []
+    for mode in ("0", "1"):
+        seen = {}
+
+        def attach(model):
+            callbacks[:] = [capture.ActivationCaptureCallback(model, seen.__setitem__, 2)]
+
+        callbacks = []
+        engine.layer_major_stats(reset = True)
+        weights, _, _ = _train(
+            mod,
+            tmp_path,
+            monkeypatch,
+            mode,
+            steps = 5,
+            model_hook = attach,
+            trainer_kwargs = {"callbacks": callbacks},
+        )
+        runs.append((weights, seen, _windows(engine)))
+    (w0, s0, n0), (w1, s1, n1) = runs
+    assert s0 == s1 and list(s1) == [0, 2, 4]
+    assert (n0, n1) == (0, 2)
+    assert all(torch.equal(w0[k], w1[k]) for k in w0)
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
 @pytest.mark.parametrize("fp16", [False, True])
 def test_trainer_matches_standard_accumulation_bitwise_on_cuda(ga, tmp_path, monkeypatch, fp16):

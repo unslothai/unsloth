@@ -34,7 +34,6 @@ def _run_cli(monkeypatch, **overrides):
 
     class _HubDataset:
         mapped = False
-        column_names = ("instruction", "input", "output")
 
         def map(
             self,
@@ -116,7 +115,6 @@ def _run_cli(monkeypatch, **overrides):
         dtype = None,
         load_in_4bit = False,
         dataset = "unused",
-        dataset_split = "train",
         raw_text_file = None,
         chunk_size = 32,
         stride = 8,
@@ -148,7 +146,6 @@ def _run_cli(monkeypatch, **overrides):
         save_gguf = False,
         push_model = False,
         push_gguf = False,
-        capture_activations = False,
     )
     args.update(overrides)
     cli.run(argparse.Namespace(**args))

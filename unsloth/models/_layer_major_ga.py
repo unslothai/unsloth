@@ -693,6 +693,9 @@ def _untrusted_forward_hooks(model):
     for name, module in model.named_modules():
         for kind in ("_forward_pre_hooks", "_forward_hooks"):
             for hook in getattr(module, kind, {}).values():
+                if getattr(hook, "_unsloth_activation_capture", False):
+                    # Present only on captured steps. The engine would abort on it and stop windows for the run.
+                    return "neuron activation capture records this step"
                 if _hook_package(hook) not in _TRUSTED_HOOK_PACKAGES:
                     return f"a forward hook on {name or 'the model'} ({_hook_package(hook) or 'unknown'})"
     return None

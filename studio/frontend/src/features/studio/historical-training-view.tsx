@@ -10,19 +10,15 @@ import {
   getTrainingRun,
   onTrainingRunUpdated,
   parseBackendTrainingMethod,
-  useActivationData,
   parseRlHistory,
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
 import { translate, useT } from "@/i18n";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useCallback, useEffect, useState } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 import { ChartsSection } from "./sections/charts-section";
-import { NeuronHeatmapSection, ReplayControls } from "./sections/neuron-heatmap-section";
-import { useReplay } from "./sections/use-replay";
-import { NeuronHealthTrend } from "./sections/neuron-health-trend";
-import { DiagnosticsPanel } from "./sections/diagnostics-panel";
+import { InterpretabilitySection } from "./sections/interpretability-section";
 import { ProgressSection } from "./sections/progress-section";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
 import { PlayIcon } from "@/lib/play-icon";
@@ -106,7 +102,6 @@ function mapToViewData(
     parallel: normalizeRunParallel(detail.config?.parallel),
     modelName: run.display_name ?? run.model_name,
     projectName: run.project_name,
-    datasetName: run.dataset_name ?? null,
     trainingMethod: parseBackendTrainingMethod(
       detail.config?.training_type,
       detail.config?.load_in_4bit,
@@ -118,79 +113,6 @@ function mapToViewData(
     gradNormHistory,
     evalLossHistory,
   };
-}
-
-function InterpretabilitySection({ runId }: { runId: string }): ReactElement {
-  const t = useT();
-  const { metadata, records, loading } = useActivationData({ isTraining: false, jobId: runId });
-  const [stepIndex, setStepIndex] = useState(0);
-
-  useEffect(() => {
-    setStepIndex(Math.max(0, records.length - 1));
-  }, [records.length]);
-
-  const handleStepChange = useCallback(
-    (idx: number) => {
-      setStepIndex(Math.max(0, Math.min(idx, records.length - 1)));
-    },
-    [records.length],
-  );
-  const replay = useReplay({
-    stepIndex,
-    totalSteps: records.length,
-    onStepChange: handleStepChange,
-  });
-
-  const record = records[stepIndex] ?? null;
-
-  if (!loading && records.length === 0) {
-    const [hintBefore, hintAfter] = t("studio.interpretability.noRunDataHint").split("{setting}");
-    return (
-      <div className="flex flex-col items-center justify-center min-h-[calc(300px*var(--ui-space-scale,1))] gap-3 text-center text-muted-foreground">
-        <p className="text-sm">{t("studio.interpretability.noRunData")}</p>
-        <p className="text-xs max-w-sm">
-          {hintBefore}
-          <span className="font-medium text-foreground">{t("studio.params.activationCapture")}</span>
-          {hintAfter}
-        </p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-col gap-4">
-      <NeuronHeatmapSection
-        isTraining={false}
-        records={records}
-        metadata={metadata}
-        loading={loading}
-        record={record}
-        stepIndex={stepIndex}
-        replay={replay}
-      />
-
-      <div className="h-[calc(280px*var(--ui-space-scale,1))]">
-        <NeuronHealthTrend
-          records={records}
-          stepIndex={stepIndex}
-          onStepChange={handleStepChange}
-        />
-      </div>
-
-      {records.length > 1 && (
-        <ReplayControls replay={replay} currentStep={record?.step ?? 0} />
-      )}
-
-      {records.length > 0 && (
-        <DiagnosticsPanel
-          records={records}
-          stepIndex={stepIndex}
-          metadata={metadata}
-          onStepChange={handleStepChange}
-        />
-      )}
-    </div>
-  );
 }
 
 export function HistoricalTrainingView({
@@ -336,7 +258,11 @@ export function HistoricalTrainingView({
           />
         </TabsContent>
         <TabsContent value="interpretability">
-          <InterpretabilitySection runId={runId} />
+          <InterpretabilitySection
+            runId={runId}
+            isTraining={false}
+            enabled={configOverride?.enableActivationCapture === true}
+          />
         </TabsContent>
       </Tabs>
     </div>

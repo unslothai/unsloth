@@ -49,13 +49,13 @@ export function LearningRateChartCard({
   const showPoint = data.length <= 1 ? { r: 3, strokeWidth: 0 } : false;
 
   return (
-    <Card size="sm" className="h-full">
+    <Card size="sm">
       <CardHeader>
         <CardTitle className="text-sm">
           {t("studio.charts.learningRate")}
         </CardTitle>
       </CardHeader>
-      <CardContent className="flex-1 min-h-0">
+      <CardContent>
         <ChartContainer config={lrConfig} className={CHART_CONTAINER_CLASS}>
           <LineChart
             data={data}

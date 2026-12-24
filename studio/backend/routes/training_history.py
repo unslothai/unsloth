@@ -31,6 +31,7 @@ from models import (
 )
 from storage.studio_db import (
     delete_run,
+    get_activation_snapshots,
     get_run,
     get_run_metrics,
     list_other_run_output_dirs,
@@ -319,6 +320,16 @@ async def get_training_run_detail(
         ),
         via_api_key = via_api_key,
     )
+
+
+@router.get("/runs/{run_id}/activations")
+def get_training_run_activations(
+    run_id: str,
+    since_step: int = -1,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Neuron activation snapshots of a run, live or finished; empty when it captured none."""
+    return {"records": get_activation_snapshots(run_id, since_step)}
 
 
 @router.patch("/runs/{run_id}", response_model = TrainingRunSummary)

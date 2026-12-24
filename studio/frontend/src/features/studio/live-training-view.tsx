@@ -3,22 +3,18 @@
 
 import {
   getTrainingRun,
-  useActivationData,
   useTrainingConfigStore,
   useTrainingRuntimeStore,
 } from "@/features/training";
 import type { TrainingViewData } from "@/features/training";
-import { activationCaptureApplies } from "@/features/training/api/mappers";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
-import { type ReactElement, useCallback, useEffect, useState } from "react";
+import type { ReactElement } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartsSection } from "./sections/charts-section";
-import { NeuronHeatmapSection, ReplayControls } from "./sections/neuron-heatmap-section";
-import { useReplay } from "./sections/use-replay";
-import { NeuronHealthTrend } from "./sections/neuron-health-trend";
-import { DiagnosticsPanel } from "./sections/diagnostics-panel";
+import { InterpretabilitySection } from "./sections/interpretability-section";
 import { OffloadPanel } from "./sections/offload-panel";
 import { ProgressSection } from "./sections/progress-section";
 import {
@@ -26,72 +22,6 @@ import {
   mapRunConfigToOverride,
 } from "./sections/run-config-override";
 import { TrainingStartOverlay } from "./training-start-overlay";
-
-function InterpretabilitySection({
-  isTraining,
-  jobId,
-}: {
-  isTraining: boolean;
-  jobId: string | null;
-}): ReactElement {
-  const { metadata, records, loading } = useActivationData({ isTraining, jobId });
-  const [stepIndex, setStepIndex] = useState<number>(0);
-
-  useEffect(() => {
-    if (!isTraining) setStepIndex(Math.max(0, records.length - 1));
-  }, [records.length, isTraining]);
-
-  const handleStepChange = useCallback(
-    (idx: number) => {
-      setStepIndex(Math.max(0, Math.min(idx, records.length - 1)));
-    },
-    [records.length],
-  );
-  const replay = useReplay({
-    stepIndex,
-    totalSteps: records.length,
-    onStepChange: handleStepChange,
-    enabled: !isTraining,
-  });
-
-  const displayIndex = isTraining ? Math.max(0, records.length - 1) : stepIndex;
-  const record = records[displayIndex] ?? null;
-
-  return (
-    <div className="flex flex-col gap-4">
-      <NeuronHeatmapSection
-        isTraining={isTraining}
-        records={records}
-        metadata={metadata}
-        loading={loading}
-        record={record}
-        stepIndex={displayIndex}
-        replay={replay}
-      />
-
-      <div className="h-[calc(280px*var(--ui-space-scale,1))]">
-        <NeuronHealthTrend
-          records={records}
-          stepIndex={displayIndex}
-          onStepChange={handleStepChange}
-        />
-      </div>
-
-      {!isTraining && records.length > 1 && (
-        <ReplayControls replay={replay} currentStep={record?.step ?? 0} />
-      )}
-
-      {records.length > 0 && (
-        <DiagnosticsPanel
-          records={records}
-          stepIndex={displayIndex}
-          metadata={metadata}
-          onStepChange={handleStepChange}
-        />
-      )}
-    </div>
-  );
-}
 
 /** A lookup issued as the run starts can briefly miss the row. */
 const RUN_CONFIG_FETCH_RETRIES = 5;
@@ -135,7 +65,6 @@ export function LiveTrainingView(): ReactElement {
       isTrainingRunning: state.isTrainingRunning,
       startModelName: state.startModelName,
       startProjectName: state.startProjectName,
-      startDatasetName: state.startDatasetName,
       lossHistory: state.lossHistory,
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
@@ -151,9 +80,6 @@ export function LiveTrainingView(): ReactElement {
       selectedModel: state.selectedModel,
       projectName: state.projectName,
       trainingMethod: state.trainingMethod,
-      enableActivationCapture: state.enableActivationCapture,
-      isAudioModel: state.isAudioModel,
-      isEmbeddingModel: state.isEmbeddingModel,
       modelType: state.modelType,
     })),
   );
@@ -163,7 +89,6 @@ export function LiveTrainingView(): ReactElement {
   const [fetchedRunConfig, setFetchedRunConfig] = useState<{
     jobId: string;
     override: RunConfigOverride | undefined;
-    datasetName: string | null;
   } | null>(null);
   const [fetchAttempt, setFetchAttempt] = useState<{
     jobId: string;
@@ -185,7 +110,6 @@ export function LiveTrainingView(): ReactElement {
         setFetchedRunConfig({
           jobId,
           override: mapRunConfigToOverride(detail.config),
-          datasetName: detail.run.dataset_name ?? null,
         });
       })
       .catch(() => {
@@ -234,9 +158,6 @@ export function LiveTrainingView(): ReactElement {
     parallel: runtime.parallel,
     modelName: runtime.startModelName ?? config.selectedModel ?? "",
     projectName: activeProjectName,
-    datasetName:
-      (fetchedRunConfig?.jobId === runtime.jobId ? fetchedRunConfig?.datasetName : null) ??
-      runtime.startDatasetName,
     // The form may have been edited since start (e.g. LoRA -> Full).
     trainingMethod:
       runConfigOverride?.trainingMethod ?? config.trainingMethod ?? "",
@@ -262,15 +183,12 @@ export function LiveTrainingView(): ReactElement {
     (runtime.isStarting ||
       isPreparingPhase ||
       (isWaitingForFirstStep && runtime.currentStep <= 0));
-  const [captureHintBefore, captureHintAfter] = t(
-    "studio.interpretability.captureDisabledHint",
-  ).split("{setting}");
 
   return (
     <div className={cn("relative", showOverlay && "min-h-[72dvh]")}>
       <div
         className={cn(
-          "relative z-10 flex flex-col gap-4 transition-[filter]",
+          "relative z-10 flex flex-col gap-6 transition-[filter]",
           showOverlay && "blur",
         )}
       >
@@ -288,7 +206,6 @@ export function LiveTrainingView(): ReactElement {
             <TabsTrigger value="training">{t("studio.interpretability.tabTraining")}</TabsTrigger>
             <TabsTrigger value="interpretability">{t("studio.interpretability.tabInterpretability")}</TabsTrigger>
           </TabsList>
-
           <TabsContent value="training">
             <ChartsSection
               currentStep={viewData.currentStep}
@@ -302,24 +219,12 @@ export function LiveTrainingView(): ReactElement {
               rlHistory={runtime.rlHistory}
             />
           </TabsContent>
-
           <TabsContent value="interpretability">
-            {(runConfigOverride?.enableActivationCapture ??
-              (config.enableActivationCapture && activationCaptureApplies(config))) ? (
-              <InterpretabilitySection
-                isTraining={viewData.isTrainingRunning}
-                jobId={runtime.jobId}
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center min-h-[calc(300px*var(--ui-space-scale,1))] gap-3 text-center text-muted-foreground">
-                <p className="text-sm">{t("studio.interpretability.captureDisabled")}</p>
-                <p className="text-xs max-w-sm">
-                  {captureHintBefore}
-                  <span className="font-medium text-foreground">{t("studio.params.activationCapture")}</span>
-                  {captureHintAfter}
-                </p>
-              </div>
-            )}
+            <InterpretabilitySection
+              runId={runtime.jobId}
+              isTraining={viewData.isTrainingRunning}
+              enabled={runConfigOverride?.enableActivationCapture !== false}
+            />
           </TabsContent>
         </Tabs>
       </div>

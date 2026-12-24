@@ -44,13 +44,13 @@ export function EvalLossChartCard({
   } satisfies ChartConfig;
 
   return (
-    <Card data-tour="studio-eval-loss" size="sm" className="h-full">
+    <Card data-tour="studio-eval-loss" size="sm">
       <CardHeader>
         <CardTitle className={`text-sm${data.length > 0 ? "" : " text-muted-foreground"}`}>
           {t("studio.charts.evalLoss")}
         </CardTitle>
       </CardHeader>
-      <CardContent className="flex-1 min-h-0">
+      <CardContent>
         {data.length > 0 ? (
           <ChartContainer config={evalLossConfig} className={CHART_CONTAINER_CLASS}>
             <LineChart

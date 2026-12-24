@@ -3,8 +3,12 @@
 
 """The worker files activation records under the run, so its config has to carry the run id."""
 
+import queue
 from types import SimpleNamespace
 from unittest.mock import patch
+
+import pytest
+import torch
 
 from core.training.training import TrainingBackend
 
@@ -72,34 +76,47 @@ def test_a_multi_lora_batch_runs_without_capture():
     assert all(m["config"]["enable_activation_capture"] is False for m in seen["batch_members"])
 
 
-def test_only_the_main_rank_captures_activations():
+def _attach(
+    rank = 0,
+    is_audio = False,
+    model = None,
+    **config,
+):
     from core.training import worker
 
-    trainer = SimpleNamespace(is_audio = False, is_audio_vlm = False)
-    config = {"enable_activation_capture": True}
-    with patch("core.training.parallel_launch.rank", return_value = 0):
-        assert worker._activation_capture_on_this_rank(config, trainer)
-    with patch("core.training.parallel_launch.rank", return_value = 1):
-        assert not worker._activation_capture_on_this_rank(config, trainer)
-    with patch("core.training.parallel_launch.rank", return_value = 0):
-        assert not worker._activation_capture_on_this_rank({}, trainer)
-        assert not worker._activation_capture_on_this_rank(
-            config, SimpleNamespace(is_audio = True, is_audio_vlm = False)
-        )
+    if model is None:
+        model = torch.nn.Module()
+        model.layers = torch.nn.ModuleList([torch.nn.Linear(2, 2)])
+    trainer = SimpleNamespace(
+        is_audio = is_audio, is_audio_vlm = False, model = model, extra_hf_callbacks = []
+    )
+    events = queue.Queue()
+    config = {"enable_activation_capture": True, "job_id": "run-123", **config}
+    with patch("core.training.parallel_launch.rank", return_value = rank):
+        worker._attach_activation_capture(config, trainer, events)
+    return len(trainer.extra_hf_callbacks), [e["message"] for e in events.queue]
 
 
-def test_pipeline_parallel_runs_do_not_capture(monkeypatch):
-    from core.training import worker
+@pytest.mark.parametrize("spec", ["", "dp=2", "tp=2"])
+def test_the_main_rank_captures(monkeypatch, spec):
+    monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
+    assert _attach() == (1, [])
 
-    trainer = SimpleNamespace(is_audio = False, is_audio_vlm = False)
-    config = {"enable_activation_capture": True}
-    with patch("core.training.parallel_launch.rank", return_value = 0):
-        for spec, expected in (
-            ("pp=2", False),
-            ("dp=2,pp=2", False),
-            ("dp=2", True),
-            ("tp=2", True),
-            ("", True),
-        ):
-            monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
-            assert worker._activation_capture_on_this_rank(config, trainer) is expected, spec
+
+def test_other_ranks_and_runs_without_the_setting_stay_silent():
+    assert _attach(rank = 1) == (0, [])
+    assert _attach(rank = 1, is_audio = True) == (0, [])
+    assert _attach(enable_activation_capture = False) == (0, [])
+
+
+@pytest.mark.parametrize("spec", ["pp=2", "dp=2,pp=2"])
+def test_a_pipeline_parallel_run_is_told_it_records_nothing(monkeypatch, spec):
+    monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
+    attached, (message,) = _attach()
+    assert attached == 0 and "pipeline-parallel" in message
+
+
+def test_an_audio_model_or_one_without_decoder_layers_is_told_too():
+    for kwargs in ({"is_audio": True}, {"model": torch.nn.Linear(2, 2)}):
+        attached, (message,) = _attach(**kwargs)
+        assert attached == 0 and "Interpretability" in message
