@@ -451,6 +451,7 @@ import {
 import { LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
+import { controlnetFitNote } from "./lib/controlnet-note";
 import { HELD_BY_OTHER_ACCOUNT_NOTICE, heldByOtherAccount, ownDiffusionStatus } from "./lib/resident-owner";
 import {
   JSON_CAPTION_GUIDE_URL,
@@ -2659,6 +2660,7 @@ export function ImagesPage({
   // Refresh the ControlNet options when the loaded family changes, and clear a stale selection.
   const controlnetSupported = Boolean(status?.loaded && status?.supports_controlnet);
   const controlnetCapable = !external && controlnetSupported;
+  const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
   const controlnetEngaged =
     controlnetCapable && Boolean(controlnetId && controlImage) && workflow === "create" && controlStrength > 0;
@@ -7873,6 +7875,7 @@ export function ImagesPage({
                       ))}
                     </SelectContent>
                   </Select>
+                  {controlnetNote && <p className="text-xs text-muted-foreground">{controlnetNote}</p>}
                   {controlnetId && (
                     <>
                       <ImageDropzone value={controlImage} onChange={setControlImage} cropSubject="Control image" />
