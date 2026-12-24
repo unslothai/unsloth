@@ -71,7 +71,9 @@ def _rel(path: str):
     """The path inside the checkout, or None."""
     found = _paths.get(path, 0)
     if found == 0:
-        found = path[len(ROOT) :] if path.startswith(ROOT) else None
+        # A test that loads a module by path names it tests/../unsloth/x.py.
+        whole = path if path.startswith("<") else os.path.abspath(path)
+        found = whole[len(ROOT) :] if whole.startswith(ROOT) else None
         if found is not None and (found.startswith(_SKIP) or "__pycache__" in found):
             found = None
         _paths[path] = found

@@ -317,7 +317,7 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
     for folder in (root / "unsloth", root / "tests", site):
         folder.mkdir(parents = True)
     (root / "unsloth/__init__.py").write_text("def at_import(): pass\nat_import()\n", encoding = "utf-8")
-    (root / "unsloth/m.py").write_text("".join(f"def {name}(): pass\n" for name in ("one", "two", "three", "four")), encoding = "utf-8")
+    (root / "unsloth/m.py").write_text("".join(f"def {name}(): pass\n" for name in ("one", "two", "three", "four", "five")), encoding = "utf-8")
     (site / "sitecustomize.py").write_text(
         f"import sys; sys.path.insert(0, {str(ROOT / 'tests/_shared')!r})\n"
         # A run that records already has a recorder in every process: this one takes its place.
@@ -329,6 +329,10 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
         "import os, subprocess, sys\nfrom unsloth import m\n"
         "def test_child():\n    env = {k: os.environ[k] for k in ('PATH', 'PYTHONPATH')}\n"
         "    subprocess.run([sys.executable, '-c', 'from unsloth import m; m.two()'], env = env, check = True)\n"
+        "def test_by_path():\n    import importlib.util as u\n"
+        "    path = os.path.join(os.path.dirname(__file__), '..', 'unsloth', 'm.py')\n"
+        "    spec = u.spec_from_file_location('by_path', path); mod = u.module_from_spec(spec)\n"
+        "    spec.loader.exec_module(mod); mod.five()\n"
         "def test_pytest():\n    import pytest\n"
         "    subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'ran_record', '-p', 'no:cacheprovider', 'tests/inner.py'], check = True)\n"
         "def test_fork():\n    pid = os.fork()\n    if pid == 0:\n        m.three(); os._exit(0)\n    os.waitpid(pid, 0)\n",
@@ -345,8 +349,8 @@ def test_the_recorder_sees_children_with_any_environment(tmp_path):
     packed = ran.pack(str(out), "main", "")
     files = packed["files"]
     assert packed["errors"] == 0 and packed["collected"] == ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
-    assert files["tests/test_a.py"]["ran"] == ["unsloth/m.py:four", "unsloth/m.py:three", "unsloth/m.py:two"]
+    assert files["tests/test_a.py"]["ran"] == ["unsloth/m.py:five", "unsloth/m.py:four", "unsloth/m.py:three", "unsloth/m.py:two"]
     assert files["tests/test_b.py"]["ran"] == ["unsloth/m.py:one"]
     assert files["tests/test_b.py"]["reads"] == ["unsloth/m.py"]
-    assert [files[f"tests/test_{x}.py"]["done"] for x in "abc"] == [3, 1, 0]
+    assert [files[f"tests/test_{x}.py"]["done"] for x in "abc"] == [4, 1, 0]
     assert any("unsloth/__init__.py:at_import" in names for names in packed["imports"].values())
