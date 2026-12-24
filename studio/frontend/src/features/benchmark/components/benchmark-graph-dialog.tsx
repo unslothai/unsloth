@@ -254,7 +254,6 @@ export function GraphDialog({
 
         <div className="max-h-[calc(100vh-200px)] space-y-4 overflow-y-auto">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-[minmax(0,1fr)_calc(200px*var(--ui-space-scale,1))]">
-            {/* Reorderable runs list */}
             <div>
               <div className="mb-1.5 text-ui-11 font-medium tracking-nav text-muted-foreground">
                 {t("benchmark.graph.orderLabel")}

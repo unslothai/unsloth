@@ -24,7 +24,6 @@ def build_gguf_kwargs(
         # Registered by core.benchmark.gguf_client, imported in the worker.
         "model": "unsloth-studio-gguf",
         "model_args": {
-            # Server root, no /v1.
             "base_url": base_url,
             "model": identifier,
             "max_gen_toks": max_tokens if max_tokens is not None else 32768,
@@ -52,7 +51,6 @@ def resolve_model_details(
     max_tokens: Optional[int] = None,
     has_projector: bool = False,
 ) -> dict:
-    """lm_eval kwargs for a run against the model llama-server already holds."""
     identifier = checkpoint_path.strip()
     # 8888 only when the bound address is unknown (called outside a running server).
     base_url = (server_url or os.environ.get("UNSLOTH_STUDIO_URL", "http://127.0.0.1:8888")).rstrip(

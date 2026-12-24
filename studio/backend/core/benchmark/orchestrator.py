@@ -112,7 +112,6 @@ def _run_benchmark_task(params: dict) -> dict:
 
     import lm_eval as _lm_eval
 
-    # Registers the model name build_gguf_kwargs uses.
     from core.benchmark import gguf_client  # noqa: F401
 
     _install_tqdm_progress_patch()
@@ -157,14 +156,12 @@ class BenchmarkOrchestrator:
         # Lets a client whose /run dropped tell whether the outcome on /status is its run.
         self._last_op_status: Optional[str] = None
         self._op_seq: int = 0
-        # Account that started the current/last run (see account_jobs.job_is_foreign).
         self._result_account = None
 
         self._cancel_event = threading.Event()
 
         # One worker, so a stopped run still finishing can't compete with a new one.
         self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "benchmark")
-        # Stop can't interrupt lm_eval, so a stopped run's worker keeps the executor until it returns.
         self._worker: Optional[Any] = None
         # The outcome try_begin replaced, put back by release() when that run never starts.
         self._prior_outcome: Optional[tuple] = None

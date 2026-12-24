@@ -8,7 +8,6 @@ from typing import Optional
 
 
 # lm_eval mixes real metrics with bookkeeping keys in the per-task results dict.
-# These are not scores and must never surface in the metrics list.
 _NON_METRIC_KEYS = frozenset(
     {
         "alias",
@@ -174,7 +173,6 @@ def _sample_score(s: dict):
         val = s.get(candidate)
         if isinstance(val, (int, float)):
             return float(val)
-    # Fallback: any exact_match/acc-style key present on the sample.
     for key, val in s.items():
         if key.endswith("_stderr,none") or key.endswith("_stderr"):
             continue
@@ -204,7 +202,6 @@ def _headline_filter(data: dict, task_name: str) -> Optional[str]:
 
 
 def extract_samples(data: dict, task_name: str) -> list[dict]:
-    """Extract per-sample results from lm_eval output."""
     samples = []
     raw_samples = data.get("samples", {})
     task_samples = []

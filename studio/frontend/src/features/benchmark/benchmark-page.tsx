@@ -110,7 +110,6 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
 
   const debouncedTaskSearch = useDebouncedValue(taskSearch, 150);
 
-  // Pre-compute lowercased lookup and curated/non-curated split (stable across searches)
   const taskIndex = useMemo(() => {
     const curated = new Set([
       "mmlu", "mmlu_pro", "gpqa_main_cot_zeroshot", "hellaswag",
@@ -149,7 +148,6 @@ export function BenchmarkPage({ evals }: { evals: EvalsModel }) {
         contains.push(id);
       }
     }
-    // Also search curated tasks
     for (const id of taskIndex.curatedIds) {
       const lowerId = id.toLowerCase();
       const matchesAll = words.every((w) => lowerId.includes(w));

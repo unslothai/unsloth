@@ -55,7 +55,6 @@ export interface BenchmarkTasksResponse {
   tasks: BenchmarkTaskInfo[];
 }
 
-/** Fetch available benchmark tasks. */
 export async function fetchBenchmarkTasks(): Promise<BenchmarkTasksResponse> {
   const response = await authFetch("/api/benchmarks/evals/tasks");
   return parseJson<BenchmarkTasksResponse>(response);
@@ -315,7 +314,6 @@ export async function streamBenchmarkLogs(options: {
               const payload = JSON.parse(parsed.data) as { error?: string };
               if (payload.error) errorMessage = payload.error;
             } catch {
-              // fall through with default message
             }
             options.onEvent({
               event: "error",

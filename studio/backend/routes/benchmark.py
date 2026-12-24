@@ -504,7 +504,6 @@ async def run_benchmark(
             )
             api_key_raw = raw_key
             api_key_id = row["id"]
-            # StudioGGUFLM sends it as a bearer header on every request.
             lm_eval_kwargs["model_args"]["api_key"] = raw_key
             logger.info("Minted ephemeral API key for benchmark run")
 
@@ -714,7 +713,6 @@ async def stream_benchmark_logs(
 
     async def event_generator() -> AsyncGenerator[str, None]:
         nonlocal cursor
-        # Reconnect after 3 seconds if the connection drops.
         yield "retry: 3000\n\n"
 
         last_yield = time.monotonic()
@@ -754,7 +752,6 @@ async def stream_benchmark_logs(
                         )
                         last_yield = now
 
-                # Surface lm_eval tqdm progress as a dedicated SSE event.
                 progress = _live_progress(backend)
                 if (
                     progress is not None

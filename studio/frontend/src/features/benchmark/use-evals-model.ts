@@ -23,7 +23,6 @@ export interface EvalsModel {
   loadingModel: { id: string; displayName: string } | null;
   /** The checkpoint chat currently has resident, i.e. what "Loaded" means here. */
   residentModel: string | null;
-  /** Loaded GGUF quant of the resident model. */
   activeGgufVariant: string | null;
 
   pick: (value: string, meta: ModelSelectorChangeMeta) => void;

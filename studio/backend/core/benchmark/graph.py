@@ -14,7 +14,6 @@ import matplotlib.ticker as mticker
 import numpy as np
 
 
-# Themes for plt.style.context.
 _DARK_THEME: dict[str, Any] = {
     "figure.facecolor": "#181818",
     "axes.facecolor": "#212121",
@@ -82,14 +81,12 @@ _LIGHT_PALETTE = [
 
 
 def _get_palette(theme: str) -> list[str]:
-    """Return a color palette for built-in themes."""
     if theme in _LIGHT_THEMES:
         return _LIGHT_PALETTE
     return _DARK_PALETTE
 
 
 def _resolve_palette(theme: str, n: int) -> list[str]:
-    """Get n colors for the theme."""
     if theme in _DARK_THEMES or theme in _LIGHT_THEMES:
         palette = _get_palette(theme)
         return [palette[i % len(palette)] for i in range(n)]
@@ -108,7 +105,6 @@ def _base_name(model: str) -> str:
 
 
 def _make_label(run: dict[str, Any]) -> str:
-    """Create a short label from a run summary."""
     task = run.get("task", "???")
     short_model = _base_name(run.get("model", "???"))
     if len(short_model) > 20:
@@ -144,7 +140,6 @@ def _get_metric_score(metrics: list[dict], metric_name: str) -> float:
 
 
 def _resolve_accuracy(run: dict[str, Any]) -> float:
-    """Return the primary metric score for a run (0 to 100)."""
     default = run.get("default_metric", "")
     if default:
         for m in run.get("metrics", []):
@@ -170,19 +165,16 @@ def _get_score_for_metric(run: dict[str, Any], metric_name: str) -> float:
 
 
 def _resolve_theme_context(theme: str):
-    """Return a list of style sources for plt.style.context()."""
     if theme in _DARK_THEMES:
         return [_DARK_THEME]
     if theme in _LIGHT_THEMES:
         return [_LIGHT_THEME]
-    # A built-in matplotlib style or a custom one, passed through.
     return [theme]
 
 
 def _render_chart(
     fn, runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> bytes:
-    """Apply a theme and render a chart to PNG bytes."""
     ctx = _resolve_theme_context(theme)
     with plt.style.context(ctx):
         fig, result = fn(runs, metric_name, width, height, theme)
@@ -231,7 +223,6 @@ def _bar_chart_inner(
 def generate_bar_chart(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> bytes:
-    """Generate a bar chart comparing runs."""
     return _render_chart(_bar_chart_inner, runs, metric_name, width, height, theme)
 
 
@@ -274,12 +265,10 @@ def _line_chart_inner(
 def generate_line_chart(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> bytes:
-    """Generate a line chart comparing runs."""
     return _render_chart(_line_chart_inner, runs, metric_name, width, height, theme)
 
 
 def _short_model(model: str) -> str:
-    """Short model name for legend labels."""
     short = _base_name(model)
     return short if len(short) <= 25 else f"{short[:23]}…"
 
@@ -307,7 +296,6 @@ def _grouped_bar_chart_inner(
     """Grouped bar: tasks on x-axis, models as grouped bars within each task."""
     fig, ax = plt.subplots(figsize = (width, height))
 
-    # Build task → model → score mapping
     task_model: dict[str, dict[str, float]] = {}
     for r in runs:
         task = r.get("task", "???")
@@ -351,7 +339,6 @@ def _grouped_bar_chart_inner(
 def generate_grouped_bar_chart(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> bytes:
-    """Generate a grouped bar chart with all metrics per run."""
     return _render_chart(_grouped_bar_chart_inner, runs, metric_name, width, height, theme)
 
 
@@ -359,7 +346,6 @@ def _radar_chart_inner(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> tuple[Any, Any]:
     """Radar: tasks as axes, each model as its own ring."""
-    # Build task → model → score mapping
     task_model: dict[str, dict[str, float]] = {}
     for r in runs:
         task = r.get("task", "???")
@@ -403,7 +389,6 @@ def _radar_chart_inner(
 def generate_radar_chart(
     runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> bytes:
-    """Generate a radar/spider chart comparing runs across all metrics."""
     return _render_chart(_radar_chart_inner, runs, metric_name, width, height, theme)
 
 
