@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from core.inference import compaction_transcript, cut_calls, llama_cpp, tools
+from core.inference import compaction_transcript, cut_calls, llama_cpp, tools, turn_record
 from core.rag import conversation_archive
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -630,11 +630,15 @@ def test_a_call_the_server_cannot_go_on_with_leaves_its_text(monkeypatch, tmp_pa
     assert not (tmp_path / "page.html").exists() and events[-1]["finish_reason"] == "stop"
 
 
-@pytest.mark.parametrize("problem", ["key", "rejected", "turned down", "repeats"])
+@pytest.mark.parametrize("problem", ["key", "rejected", "turned down", "repeats", "hardly differs"])
 def test_the_note_is_left_when_it_does_not_go_on(monkeypatch, go, problem):
     message = "The model produced output that does not match the expected peg format"
     error = f"data: {json.dumps({'error': {'code': 500, 'message': message, 'type': 'server_error'}})}\n"
-    cut = {"key": '{"comm', "repeats": json.dumps({"command": "echo the same line\n" * 400})[:7000]}
+    line = "echo the same line, which is a long one, as nobody would ever write it into a file, again and again\n"
+    cut = {"key": '{"comm', "repeats": json.dumps({"command": line * 80})[:7000]}
+    cut["hardly differs"] = json.dumps({"command": "".join(line + f"# {n}\n" for n in range(80))})[
+        :7000
+    ]
     streams = [_reply("terminal", cut.get(problem, _RAW[:5000]), "length")]
     streams += [[error]] if problem == "rejected" else []
     if problem == "turned down":
@@ -769,6 +773,14 @@ def test_calls_before_the_cut_one_keep_their_arguments():
     assert [result["tool_call_id"] for result in turn.results] == ["a", "b"]
     assert all(_NOT_RUN in result["content"] for result in turn.results)
     assert "make te" in turn.results[1]["content"]
+
+
+def test_the_record_of_a_long_run_says_where_the_text_of_a_cut_call_is():
+    call = {"id": "a", "function": {"name": "terminal", "arguments": _RAW[:3000]}}
+    turn = cut_calls.cut_turn([call], save = lambda _text: ("out/7.txt", True), room_chars = 4000)
+    said = {"role": "assistant", "content": "", "tool_calls": turn.calls}
+    (exchange,) = turn_record._exchanges([said, *turn.results])
+    assert turn_record._status(exchange) == "did not run, its text so far is in out/7.txt"
 
 
 def test_the_saved_text_holds_no_keys(monkeypatch, tmp_path, go):
