@@ -155,12 +155,11 @@ def test_compiled_blocks_keep_their_input():
 
 def test_blocks_compiled_below_their_offload_hooks_keep_their_input():
     """A streamed load moves the compiled call into the hook and clears ``_compiled_call_impl``."""
-    pytest.importorskip("diffusers")
+    dit = _dit(torch.float32)  # First: skips where Diffusers is missing.
     from diffusers.hooks import HookRegistry, ModelHook
 
     from core.inference import video_ltx2_frame_rows as rows
 
-    dit = _dit(torch.float32)
     block = dit.transformer_blocks[0]
     registry = HookRegistry.check_if_exists_or_initialize(block)
     registry.register_hook(ModelHook(), "group_offloading")
