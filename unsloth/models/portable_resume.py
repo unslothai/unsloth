@@ -1830,7 +1830,8 @@ def _adapt_bnb_moment_precision(inner, saved):
     ):
         return saved
     if any(
-        len(g.get("betas", ())) != (3 if stacked else 2) or len(g["params"]) != len(live["params"])
+        len(g.get("betas") or ()) != (3 if stacked else 2)
+        or len(g["params"]) != len(live["params"])
         for g, live in zip(groups, inner.param_groups)
     ):
         return saved
@@ -1980,7 +1981,9 @@ def _prepare_packed_adam(trainer, inner, saved):
 def _adam_backend_switch(inner, state_dict):
     # Empty entries (an optimizer.state[p] lookup on a parameter that never stepped) carry no backend.
     state = {k: v for k, v in state_dict["state"].items() if not (isinstance(v, dict) and not v)}
-    if not state or any(len(g.get("betas", ())) != 2 for g in state_dict.get("param_groups") or []):
+    if not state or any(
+        len(g.get("betas") or ()) != 2 for g in state_dict.get("param_groups") or []
+    ):
         return False
     if _is_bnb(inner):
         return _is_bnb_adam(inner) and all(
