@@ -96,7 +96,9 @@ def bench(tmp_path, monkeypatch):
 
 
 def _wait(client, until = ("done", "error", "cancelled")):
-    for _ in range(200):
+    # Long: each test builds a new database, which is slow on a busy disk.
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
         job = client.get("/api/benchmarks/llama-bench/run").json()["job"]
         if job["status"] in until:
             return job
