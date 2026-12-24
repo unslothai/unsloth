@@ -5,12 +5,18 @@ from __future__ import annotations
 
 import json
 import os
-import struct
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
 
 from loggers import get_logger
+from utils.models.gguf_metadata import (
+    _INT_FORMATS,
+    iter_gguf_kv,
+    read_gguf_counts,
+    read_gguf_int,
+    read_gguf_string,
+)
 
 logger = get_logger(__name__)
 
@@ -25,9 +31,6 @@ _WANTED_KEYS = frozenset(
         f"{_STAMP_KEY}.repo",
     }
 )
-_GGUF_MAGIC = 0x46554747
-_STRING = 8
-_UINT_FORMATS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 10: "<Q", 11: "<q"}
 
 
 @dataclass(frozen = True)
@@ -40,41 +43,18 @@ class GgufLoraTarget:
 def read_gguf_lora_keys(path: Union[str, Path]) -> Dict[str, Union[str, int]]:
     found: Dict[str, Union[str, int]] = {}
     try:
-        from utils.models.gguf_metadata import _skip_gguf_value
         with open(path, "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return found
-            magic, _version, _tcount, kv_count = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC:
-                return found
-            for _ in range(kv_count):
-                klen_bytes = f.read(8)
-                if len(klen_bytes) < 8:
-                    break
-                klen = struct.unpack("<Q", klen_bytes)[0]
-                if klen > 1 << 20:
-                    break
-                key = f.read(klen).decode("utf-8", "replace")
-                vt_bytes = f.read(4)
-                if len(vt_bytes) < 4:
-                    break
-                vtype = struct.unpack("<I", vt_bytes)[0]
-                if key in _WANTED_KEYS and vtype == _STRING:
-                    slen = struct.unpack("<Q", f.read(8))[0]
-                    if slen > 1 << 16:
-                        break
-                    found[key] = f.read(slen).decode("utf-8", "replace")
+            _, kv_count = read_gguf_counts(f)
+            for key, vtype in iter_gguf_kv(f, kv_count):
+                if key in _WANTED_KEYS and vtype == 8:
+                    found[key] = read_gguf_string(f, 1 << 16).decode("utf-8", "replace")
                     if key == "general.type" and found[key].strip().lower() != "adapter":
                         break
-                elif key in _WANTED_KEYS and vtype in _UINT_FORMATS:
-                    fmt = _UINT_FORMATS[vtype]
-                    found[key] = struct.unpack(fmt, f.read(struct.calcsize(fmt)))[0]
-                elif not _skip_gguf_value(f, vtype):
-                    break
+                elif key in _WANTED_KEYS and vtype in _INT_FORMATS:
+                    found[key] = read_gguf_int(f, vtype)
                 if len(found) == len(_WANTED_KEYS):
                     break
-    except (OSError, struct.error, UnicodeDecodeError) as e:
+    except (OSError, ValueError) as e:
         logger.debug("Could not read LoRA GGUF keys of %s: %s", path, e)
     return found
 

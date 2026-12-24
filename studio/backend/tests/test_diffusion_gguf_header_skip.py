@@ -30,20 +30,6 @@ def _gguf(tokens: list[bytes], truncate: int = 0) -> bytes:
     return data[: len(data) - truncate] if truncate else data
 
 
-def _per_entry_skip(f, vtype: int) -> bool:
-    """The reader's skip before the buffered walk: one read per string."""
-    if vtype == 9:
-        atype, alen = struct.unpack("<IQ", f.read(12))
-        if atype == 8:
-            for _ in range(alen):
-                if not dc._gguf_skip(f, 8):
-                    return False
-            return True
-        f.seek(dc._GGUF_FIXED[atype] * alen, 1)
-        return True
-    return dc._gguf_skip(f, vtype)
-
-
 def _both(tmp_path, monkeypatch, data: bytes, name: str):
     path = tmp_path / name
     path.write_bytes(data)
@@ -55,10 +41,8 @@ def _both(tmp_path, monkeypatch, data: bytes, name: str):
     fast = dc._read_gguf_header(str(path))
     monkeypatch.undo()
     with monkeypatch.context() as m:
-        real_skip = dc._gguf_skip
-        m.setattr(
-            dc, "_gguf_skip", lambda f, vt: _per_entry_skip(f, vt) if vt == 9 else real_skip(f, vt)
-        )
+        # No entry walked ahead: every string is skipped with its own read.
+        m.setattr(gguf_metadata, "skip_gguf_strings", lambda f, n: 0)
         slow = dc._read_gguf_header(str(path))
     return fast, slow, walked
 

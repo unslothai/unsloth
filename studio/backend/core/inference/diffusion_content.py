@@ -48,8 +48,6 @@ def _video_family_names() -> frozenset[str]:
 _VIDEO_FAMILIES = _video_family_names()
 
 _MAX_SAFETENSORS_HEADER = 128 * 1024 * 1024
-_MAX_GGUF_TENSORS = 1 << 20
-_MAX_GGUF_KV = 1 << 20
 
 
 @dataclass(frozen = True)
@@ -95,84 +93,19 @@ def _read_safetensors_header(path: str) -> Optional[tuple[dict[str, list[int]], 
     return shapes, (meta if isinstance(meta, dict) else {})
 
 
-_GGUF_MAGIC = 0x46554747  # "GGUF" little-endian
-_GGUF_FIXED = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-
-
-def _gguf_read_str(f) -> Optional[bytes]:
-    b = f.read(8)
-    if len(b) < 8:
-        return None
-    (n,) = struct.unpack("<Q", b)
-    if n > 1 << 24:
-        return None
-    s = f.read(n)
-    return s if len(s) == n else None
-
-
-def _gguf_skip(f, vtype: int) -> bool:
-    if vtype == 8:
-        b = f.read(8)
-        if len(b) < 8:
-            return False
-        (n,) = struct.unpack("<Q", b)
-        if n > 1 << 30:
-            return False
-        f.seek(n, 1)
-        return True
-    if vtype == 9:
-        b = f.read(12)
-        if len(b) < 12:
-            return False
-        atype, alen = struct.unpack("<IQ", b)
-        if alen > 1 << 30:
-            return False
-        if atype == 8:
-            # One buffered walk; any rest (an entry over 1 MiB, a truncated file) goes per entry.
-            from utils.models.gguf_metadata import skip_gguf_strings
-            for _ in range(alen - skip_gguf_strings(f, alen)):
-                if not _gguf_skip(f, 8):
-                    return False
-            return True
-        size = _GGUF_FIXED.get(atype)
-        if size is None:
-            return False
-        f.seek(size * alen, 1)
-        return True
-    size = _GGUF_FIXED.get(vtype)
-    if size is None:
-        return False
-    f.seek(size, 1)
-    return True
-
-
 COMFY_GGUF_QUANT_PREFIX = "comfy.gguf.quant."
 
 
 def gguf_comfy_quant_declared(path: Optional[str]) -> bool:
     """True when a GGUF declares ComfyUI per-layer quant formats (int8 ConvRot: rotated weights + scales).
     stable-diffusion.cpp's GGUF reader ignores them and aborts on the scale shapes. Fail-open on unreadable files."""
+    from utils.models.gguf_metadata import iter_gguf_kv, read_gguf_counts
     try:
         with open(str(path), "rb") as f:
-            head = f.read(24)
-            if len(head) < 24:
-                return False
-            magic, version, _n_tensors, n_kv = struct.unpack("<IIQQ", head)
-            if magic != _GGUF_MAGIC or version < 2 or n_kv > _MAX_GGUF_KV:
-                return False
-            prefix = COMFY_GGUF_QUANT_PREFIX.encode()
-            for _ in range(n_kv):
-                key = _gguf_read_str(f)
-                vt = f.read(4)
-                if key is None or len(vt) < 4:
-                    return False
-                if key.startswith(prefix):
-                    return True
-                if not _gguf_skip(f, struct.unpack("<I", vt)[0]):
-                    return False
-    except (OSError, struct.error):
+            _, n_kv = read_gguf_counts(f)
+            return any(key.startswith(COMFY_GGUF_QUANT_PREFIX) for key, _ in iter_gguf_kv(f, n_kv))
+    except (OSError, ValueError):
         return False
-    return False
 
 
 def sd_cpp_gguf_refusal(path: Optional[str]) -> Optional[str]:
@@ -186,47 +119,28 @@ def sd_cpp_gguf_refusal(path: Optional[str]) -> Optional[str]:
 
 
 def _read_gguf_header(path: str) -> Optional[tuple[dict[str, list[int]], dict]]:
+    from utils.models.gguf_metadata import (
+        iter_gguf_kv,
+        iter_gguf_tensors,
+        read_gguf_counts,
+        read_gguf_string,
+    )
+
+    meta: dict[str, str] = {}
+    shapes: dict[str, tuple] = {}
     with open(path, "rb") as f:
-        head = f.read(24)
-        if len(head) < 24:
+        try:
+            n_tensors, n_kv = read_gguf_counts(f)
+            for key, vtype in iter_gguf_kv(f, n_kv):
+                if vtype == 8 and key == "general.architecture":
+                    meta[key] = read_gguf_string(f).decode("utf-8", "replace")
+        except ValueError:
             return None
-        magic, version, n_tensors, n_kv = struct.unpack("<IIQQ", head)
-        if (
-            magic != _GGUF_MAGIC
-            or version < 2
-            or n_tensors > _MAX_GGUF_TENSORS
-            or n_kv > _MAX_GGUF_KV
-        ):
-            return None
-        meta: dict[str, str] = {}
-        for _ in range(n_kv):
-            key = _gguf_read_str(f)
-            vt = f.read(4)
-            if key is None or len(vt) < 4:
-                return None
-            (vtype,) = struct.unpack("<I", vt)
-            if vtype == 8 and key == b"general.architecture":
-                value = _gguf_read_str(f)
-                if value is None:
-                    return None
-                meta["general.architecture"] = value.decode("utf-8", "replace")
-            elif not _gguf_skip(f, vtype):
-                return None
-        shapes: dict[str, tuple] = {}
-        for _ in range(n_tensors):
-            name = _gguf_read_str(f)
-            nd = f.read(4)
-            if name is None or len(nd) < 4:
-                break  # a truncated table still classifies on what was read
-            (n_dims,) = struct.unpack("<I", nd)
-            if n_dims > 8:
-                break
-            dims_raw = f.read(8 * n_dims + 12)
-            if len(dims_raw) < 8 * n_dims + 12:
-                break
-            shapes[name.decode("utf-8", "replace")] = struct.unpack(
-                f"<{n_dims}Q", dims_raw[: 8 * n_dims]
-            )
+        try:
+            for name, shape, _type in iter_gguf_tensors(f, n_tensors):
+                shapes[name.decode("utf-8", "replace")] = shape
+        except ValueError:
+            pass  # a truncated table still classifies on what was read
     dims = drop_padded_dims(shapes.values())
     return {name: list(reversed(shape)) for name, shape in zip(shapes, dims)}, meta
 

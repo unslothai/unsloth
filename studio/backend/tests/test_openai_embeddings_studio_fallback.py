@@ -1161,7 +1161,7 @@ def _gguf(tmp_path, entries):
 
 
 def test_gguf_context_length_is_read_from_the_header(tmp_path):
-    from core.rag import embed_llama_server
+    from utils.models.gguf_metadata import read_gguf_arch_uint
 
     path = _gguf(
         tmp_path,
@@ -1172,8 +1172,8 @@ def test_gguf_context_length_is_read_from_the_header(tmp_path):
             ("bert.context_length", 10, 512),
         ],
     )
-    assert embed_llama_server._gguf_context_length(path) == 512
-    assert embed_llama_server._gguf_context_length(str(tmp_path / "missing.gguf")) is None
+    assert read_gguf_arch_uint(path, "context_length") == 512
+    assert read_gguf_arch_uint(str(tmp_path / "missing.gguf"), "context_length") is None
 
 
 def test_llama_max_tokens_comes_from_the_gguf_minus_its_special_tokens(tmp_path, monkeypatch):

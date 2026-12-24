@@ -13,7 +13,6 @@ import io
 import json
 import os
 import re
-import struct
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -1356,7 +1355,6 @@ def split_variant_ref(identifier: str) -> tuple[str, Optional[str]]:
     return text, None
 
 
-_FIXED_SIZES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _WANTED_KEYS = (
     "general.architecture",
     "audiocpp.model_spec.family",
@@ -1384,77 +1382,22 @@ class AudioCppHeader:
 
 def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
     """Truncation-safe: a prefix that ends early returns what was read, with complete=False."""
+    from utils.models.gguf_metadata import iter_gguf_kv, read_gguf_counts, read_gguf_string
+
     try:
-        head = stream.read(24)
-        if len(head) < 24:
-            return None
-        magic, _version, _tensors, kv_count = struct.unpack("<IIQQ", head)
-        if magic != 0x46554747 or kv_count > 1 << 20:
-            return None
-        found: dict[str, str] = {}
-        for _ in range(kv_count):
-            raw = stream.read(8)
-            if len(raw) < 8:
-                return _header(found, complete = False)
-            (klen,) = struct.unpack("<Q", raw)
-            if klen > 1 << 16:
-                return _header(found, complete = False)
-            key_bytes = stream.read(klen)
-            type_bytes = stream.read(4)
-            if len(key_bytes) < klen or len(type_bytes) < 4:
-                return _header(found, complete = False)
-            key = key_bytes.decode("utf-8", "replace")
-            (vtype,) = struct.unpack("<I", type_bytes)
-            if key in _WANTED_KEYS and vtype == 8:
-                raw = stream.read(8)
-                if len(raw) < 8:
-                    return _header(found, complete = False)
-                (slen,) = struct.unpack("<Q", raw)
-                if slen > 1 << 26:
-                    return _header(found, complete = False)
-                value = stream.read(slen)
-                if len(value) < slen:
-                    return _header(found, complete = False)
-                found[key] = value.decode("utf-8", "replace")
-                if all(k in found for k in _WANTED_KEYS):
-                    break
-                continue
-            if not _skip_value(stream, vtype):
-                return _header(found, complete = False)
-        return _header(found, complete = True)
-    except (OSError, struct.error, ValueError):
+        _, kv_count = read_gguf_counts(stream)
+    except ValueError:
         return None
-
-
-def _skip_value(stream: BinaryIO, vtype: int) -> bool:
-    if vtype == 8:
-        raw = stream.read(8)
-        if len(raw) < 8:
-            return False
-        stream.seek(struct.unpack("<Q", raw)[0], 1)
-        return True
-    if vtype == 9:
-        raw = stream.read(12)
-        if len(raw) < 12:
-            return False
-        atype, alen = struct.unpack("<IQ", raw)
-        if atype == 8:
-            for _ in range(alen):
-                raw = stream.read(8)
-                if len(raw) < 8:
-                    return False
-                stream.seek(struct.unpack("<Q", raw)[0], 1)
-            return True
-        size = _FIXED_SIZES.get(atype)
-        if size is None:
-            return False
-        stream.seek(size * alen, 1)
-        return True
-    size = _FIXED_SIZES.get(vtype)
-    if size is None:
-        return False
-    stream.seek(size, 1)
-    return True
+    found: dict[str, str] = {}
+    try:
+        for key, vtype in iter_gguf_kv(stream, kv_count):
+            if key in _WANTED_KEYS and vtype == 8:
+                found[key] = read_gguf_string(stream, 1 << 26).decode("utf-8", "replace")
+                if len(found) == len(_WANTED_KEYS):
+                    break
+    except ValueError:
+        return _header(found, complete = False)
+    return _header(found, complete = True)
 
 
 def _header(found: dict[str, str], *, complete: bool) -> AudioCppHeader:

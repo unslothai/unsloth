@@ -14,7 +14,6 @@ import atexit
 import logging
 import os
 import socket
-import struct
 import subprocess
 import sys
 import threading
@@ -53,56 +52,11 @@ _TRANSPORT_ERRORS = (
 )
 
 
-_GGUF_SCALAR_WIDTHS = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
-
 # Matches llama.cpp's -ub default; a longer embedding prompt is refused with a 500.
 _UBATCH_SIZE = 512
 _TOKEN_COUNT_CACHE_SIZE = 4096
 _TOKENIZE_BATCH = 256
 _TOKENIZE_BATCH_CHARS = 262144
-
-
-def _skip_gguf_value(f, vtype: int) -> None:
-    if vtype == 8:
-        f.seek(struct.unpack("<Q", f.read(8))[0], 1)
-    elif vtype == 9:
-        elem_type, count = struct.unpack("<IQ", f.read(12))
-        if elem_type in _GGUF_SCALAR_WIDTHS:
-            f.seek(_GGUF_SCALAR_WIDTHS[elem_type] * count, 1)
-        else:
-            for _ in range(count):
-                _skip_gguf_value(f, elem_type)
-    else:
-        f.seek(_GGUF_SCALAR_WIDTHS[vtype], 1)
-
-
-def _gguf_arch_uint(path: str, field: str) -> tuple[str | None, int | None]:
-    try:
-        with open(path, "rb") as f:
-            if f.read(4) != b"GGUF":
-                return None, None
-            f.read(4)
-            _, kv_count = struct.unpack("<QQ", f.read(16))
-            arch = None
-            values: dict[str, int] = {}
-            for _ in range(kv_count):
-                key = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8")
-                vtype = struct.unpack("<I", f.read(4))[0]
-                if key == "general.architecture" and vtype == 8:
-                    arch = f.read(struct.unpack("<Q", f.read(8))[0]).decode("utf-8")
-                elif key.endswith(f".{field}") and vtype in (4, 10):
-                    values[key] = int.from_bytes(f.read(_GGUF_SCALAR_WIDTHS[vtype]), "little")
-                else:
-                    _skip_gguf_value(f, vtype)
-                if arch is not None and f"{arch}.{field}" in values:
-                    return arch, values[f"{arch}.{field}"]
-    except (OSError, struct.error, UnicodeDecodeError, KeyError, ValueError):
-        return None, None
-    return arch, None
-
-
-def _gguf_context_length(path: str) -> int | None:
-    return _gguf_arch_uint(path, "context_length")[1] or None
 
 
 _GGUF_POOLING = {1: "mean", 2: "cls", 3: "last"}
@@ -120,23 +74,14 @@ def _embed_host(host: str) -> str:
     return (v4 or ips or [host])[0]
 
 
-@lru_cache(maxsize = 32)
-def _gguf_pooling_at(path: str, mtime_ns: int, size: int) -> str:
-    arch, value = _gguf_arch_uint(path, "pooling_type")
-    if value in _GGUF_POOLING:
-        return _GGUF_POOLING[value]
+def _gguf_pooling(path: str) -> str:
+    from utils.models.gguf_metadata import read_gguf_arch_uint, read_gguf_architecture
+
+    value = read_gguf_arch_uint(path, "pooling_type")
     if value is None:
         # Older Nomic embedders omit pooling metadata: mean-pool that family; unknown archs keep legacy CLS.
-        return _GGUF_POOLING_DEFAULT.get((arch or "").lower(), "cls")
-    return "cls"
-
-
-def _gguf_pooling(path: str) -> str:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return "cls"
-    return _gguf_pooling_at(path, st.st_mtime_ns, st.st_size)
+        return _GGUF_POOLING_DEFAULT.get((read_gguf_architecture(path) or "").lower(), "cls")
+    return _GGUF_POOLING.get(value, "cls")
 
 
 def _resolve_entrypoint(binary: str) -> str:
@@ -1485,7 +1430,9 @@ class LlamaServerBackend:
         with self._operation(), self._serve_lock:
             self._ensure_ready(model_name)
             if self._max_tokens is None and self._model_path:
-                limit = _gguf_context_length(self._model_path)
+                from utils.models.gguf_metadata import read_gguf_arch_uint
+
+                limit = read_gguf_arch_uint(self._model_path, "context_length")
                 running = self._server_context()
                 if limit and running:
                     limit = min(limit, running)

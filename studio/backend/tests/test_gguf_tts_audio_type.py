@@ -105,7 +105,7 @@ def _snac_vocab():
 
 @pytest.fixture(autouse = True)
 def _clear_cache():
-    gguf_metadata._TTS_AUDIO_TYPE_CACHE.clear()
+    gguf_metadata._CACHE.clear()
 
 
 def test_atomic_replacement_invalidates_a_same_size_same_mtime_verdict(tmp_path):
