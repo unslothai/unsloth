@@ -3682,7 +3682,9 @@ def _batch_one_by_one(state: Any) -> bool:
         return False
     if state.vram_budget is not None or without_device_backend_flags(state.offload_flags):
         return False
-    # A Mac short of memory: the engine reads what it could not place again for every request.
+    # Short of memory, the engine reads what it dropped or could not place again for every request.
+    if getattr(state.server, "model_dropped", False):
+        return False
     on_device = getattr(state.server, "weights_on_device", None)
     return state.device == "cpu" or (state.device == "mps" and on_device is True)
 
@@ -6014,11 +6016,13 @@ class SdCppDiffusionBackend:
         try:
             lora_payload = _stage_loras(state.server)
             hires_payload = _stage_hires(state.server)
-            per_request = 1 if on_images is not None else _MAX_SERVER_BATCH
-            for offset in range(0, total, per_request):
+            offset = 0
+            while offset < total:
                 if cancel.is_set():
                     raise SdCppCancelled("sd-server generation was cancelled.")
-                count = min(per_request, total - offset)
+                # The first image may show that the engine drops the model for each decode: the rest is one request.
+                single = on_images is not None and not getattr(state.server, "model_dropped", False)
+                count = min(1 if single else _MAX_SERVER_BATCH, total - offset)
                 chunk_seed = (base_seed + offset) & ((1 << 63) - 1)
                 payload = build_img_gen_request(
                     prompt = prompt,
@@ -6133,7 +6137,8 @@ class SdCppDiffusionBackend:
                 seeds.extend(
                     (chunk_seed + i // max(1, per)) & ((1 << 63) - 1) for i in range(len(kept))
                 )
-                if on_images is not None and offset + count < total:
+                offset += count
+                if on_images is not None and offset < total:
                     on_images(images, seeds)
         finally:
             for stage in lora_stages:

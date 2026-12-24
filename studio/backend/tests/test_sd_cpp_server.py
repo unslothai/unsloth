@@ -357,6 +357,17 @@ def test_the_start_plan_says_whether_the_weights_stay_on_the_device(patched, pla
     assert s.weights_on_device is expected
 
 
+@pytest.mark.parametrize(("phase", "dropped"), [("VAE decoding", True), ("denoising", False)])
+def test_the_log_says_when_a_decode_dropped_the_model(patched, phase, dropped):
+    s = SdCppServer("/bin/sd-server")
+    line = (
+        f"[I] released 2517.14 MB of idle weights from RAM before {phase} (needs 3890.12 MB: 94.57 MB weights + "
+        "3283.55 MB compute; 3011.40 MB available; SD_TE_RELEASE=0 keeps them) --- model_manager.cpp:1926"
+    )
+    s._drain_stdout(_FakePopen(lines = [line], exit_code = 0))
+    assert s.model_dropped is dropped
+
+
 def test_stop_is_idempotent_and_terminates(patched):
     popen = _FakePopen()
     patched.setattr(srv.subprocess, "Popen", lambda *a, **k: popen)

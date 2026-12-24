@@ -372,19 +372,27 @@ class _Split:
                 # In order: picture 3 waits for picture 2 on the other card. The request itself saves the last one.
                 done = next((i for i, r in enumerate(self.results) if r is None), self.total - 1)
                 if self.finished is not None and done:
-                    ready = self.merged(done)
-                    self.finished.offer(ready["images"], lambda: ready)
+                    self._offer(self.results[:done])
             elif self.error is None:
                 self.error = error
         if error is not None:
             self.ticket.stop()
 
-    def merged(self, count: int) -> dict[str, Any]:
-        """The first ``count`` parts as one server returns them."""
-        parts = self.results[:count]
-        out = dict(parts[0])
-        out["images"] = [image for r in parts for image in r["images"]]
-        out["seeds"] = [s for r in parts for s in r["seeds"]]
+    def _offer(self, parts: list) -> None:
+        ready = self.merged(parts)
+        self.finished.offer(ready["images"], lambda: ready)
+
+    def offer_rest(self) -> None:
+        """After a Stop or an error: also the pictures that waited for an earlier one."""
+        if self.finished is not None and any(self.results):
+            self._offer(self.results)
+
+    def merged(self, parts: list) -> dict[str, Any]:
+        """``parts`` as one server returns them; None in place of the pictures of a missing one."""
+        out = dict(next(r for r in parts if r is not None))
+        gap = [None] * len(out["images"])
+        out["images"] = [image for r in parts for image in (r["images"] if r else gap)]
+        out["seeds"] = [s for r in parts for s in (r["seeds"] if r else gap)]
         out["seed"] = self.seed
         return out
 
@@ -566,11 +574,10 @@ class ReplicaPool:
             with self._cond:
                 self._splits.remove(split)
                 stopped = split.stop.is_set()
-        if split.error is not None:
-            raise split.error
-        if stopped or any(r is None for r in split.results):
-            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
-        return split.merged(total)
+        if split.error is not None or stopped or any(r is None for r in split.results):
+            split.offer_rest()
+            raise split.error or RuntimeError(DIFFUSION_CANCELLED_MSG)
+        return split.merged(split.results)
 
     def split_progress(self) -> Optional[tuple[int, int, float]]:
         """``_Split.progress`` of the caller's oldest split request; None without one (never another account's)."""

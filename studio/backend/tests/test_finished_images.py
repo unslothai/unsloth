@@ -327,7 +327,7 @@ def _collect(render):
     offers, engines = [], []
 
     def save(result, indices, _seconds):
-        assert len(result["images"]) == len(result["seeds"]) == indices.stop
+        assert len(result["images"]) == len(result["seeds"]) == indices[-1] + 1
         offers.append((list(indices), result["seeds"]))
         engines.append(result.get("engine"))
         return [{"id": str(i)} for i in indices]
@@ -538,6 +538,29 @@ def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothi
     finished.wait()
     assert not saved and len(result["images"]) == count
     assert [p["batch_count"] for p in server.payloads] == [count]
+
+
+@pytest.mark.parametrize(
+    ("dropped_before", "requests", "early"), [(False, [1, 3], [7]), (True, [4], [])]
+)
+def test_a_pc_short_of_memory_reads_the_model_again_once_and_not_per_image(
+    monkeypatch, dropped_before, requests, early
+):
+    backend, server = _native_backend(monkeypatch)
+    saved, render = [], server.img_gen
+    server.model_dropped = dropped_before
+
+    def img_gen(payload, **kwargs):
+        server.model_dropped = True
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    finished = fi.FinishedImages(_saver(saved), None)
+    result = _generate_native(backend, finished, batch_size = 4)
+    finished.wait()
+    assert [p["batch_count"] for p in server.payloads] == requests
+    assert result["seeds"] == [7, 8, 9, 10] and len(result["images"]) == 4
+    assert [seed for _, seed, _ in saved] == early
 
 
 def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):

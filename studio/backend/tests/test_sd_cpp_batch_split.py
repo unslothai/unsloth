@@ -172,7 +172,38 @@ def test_two_cards_hand_over_finished_pictures_in_seed_order(monkeypatch, tmp_pa
 
 def test_a_stop_on_two_cards_keeps_the_finished_pictures(monkeypatch, tmp_path):
     error, saved = _early(monkeypatch, tmp_path, fail = lambda b: b.cancel_generate())
-    assert error == bk.DIFFUSION_CANCELLED_MSG and saved == [(0, 7), (1, 8), (2, 9)]
+    assert error == bk.DIFFUSION_CANCELLED_MSG and saved == [(0, 7), (1, 8), (2, 9), (3, 10)]
+
+
+def test_a_failed_picture_does_not_lose_a_later_one_from_the_other_card(monkeypatch, tmp_path):
+    from core.inference import finished_images as fi
+
+    b, _rig = _warm(monkeypatch, tmp_path)
+    later, saved = threading.Event(), []
+
+    def run(**kwargs):
+        seed = kwargs["seed"]
+        if seed == 8:
+            assert later.wait(10)
+            raise RuntimeError("sd-server exited unexpectedly")
+        if seed == 10:
+            later.set()
+        return {"images": [f"img{seed}"], "seeds": [seed], "seed": seed}
+
+    for backend in (b, *b._replica_backends()):
+        monkeypatch.setattr(backend, "_generate_impl", run)
+
+    def save(result, indices, _seconds):
+        for i in indices:
+            assert result["images"][i] == f"img{result['seeds'][i]}"
+            saved.append((i, result["seeds"][i]))
+            yield {"id": str(i)}
+
+    finished = fi.FinishedImages(save, None)
+    with fi.collecting(finished), pytest.raises(RuntimeError, match = "exited unexpectedly"):
+        b.generate(**BATCH, batch_size = 4)
+    finished.wait()
+    assert saved == [(0, 7), (2, 9), (3, 10)]
 
 
 def test_a_cold_batch_starts_the_second_server_at_the_first_step(monkeypatch, tmp_path):
