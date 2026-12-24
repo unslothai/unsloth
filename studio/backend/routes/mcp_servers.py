@@ -1996,6 +1996,7 @@ async def call_mcp_ui_tool(
         MCP_TOOL_PREFIX,
         _mcp_arguments_reference_studio_credential,
         is_potentially_unsafe_tool_call,
+        mcp_catalog_name,
         mcp_tool_definition,
     )
     from state.tool_approvals import connection_token
@@ -2025,10 +2026,9 @@ async def call_mcp_ui_tool(
     arguments = payload.arguments or {}
     if _mcp_arguments_reference_studio_credential(arguments):
         raise HTTPException(status_code = 403, detail = _STUDIO_CREDENTIAL_BLOCKED)
-    full_name = f"{MCP_TOOL_PREFIX}{server_id}__{tool_name}"
     hook = await asyncio.to_thread(
         evaluate_tool_hooks,
-        full_name,
+        mcp_catalog_name(server, tool_name),
         arguments,
         session_id = payload.session_id,
         thread_id = payload.thread_id,
@@ -2038,7 +2038,8 @@ async def call_mcp_ui_tool(
     mode = payload.permission_mode
     # An unstated or unknown mode asks; "auto" asks only for what the model's call would be asked for.
     needs_approval = mode not in ("off", "full") and (
-        mode != "auto" or is_potentially_unsafe_tool_call(full_name, arguments)
+        mode != "auto"
+        or is_potentially_unsafe_tool_call(f"{MCP_TOOL_PREFIX}{server_id}__{tool_name}", arguments)
     )
     connection = connection_token(mcp_servers_db.approval_identity(server))
     approved = payload.approved and payload.connection in (None, connection)

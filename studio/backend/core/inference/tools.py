@@ -15685,6 +15685,13 @@ def _mcp_tool_names(server: dict, mcp_tools: list[dict]) -> dict[str, str]:
     return names
 
 
+def mcp_catalog_name(server: dict, tool_name: str) -> str:
+    """The name chat calls this tool by; an app-only tool has none, so its name is composed."""
+    names = _mcp_tool_names(server, get_cached_tools(server["id"]) or [])
+    composed = f"{_mcp_tool_prefix(server)}{tool_name}"
+    return next((name for name, raw_name in names.items() if raw_name == tool_name), composed)
+
+
 # Kept apart from the tool cache so an in-flight call still resolves after eviction.
 _MCP_TOOL_ALIASES: dict[str, str] = {}
 
