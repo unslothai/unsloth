@@ -276,20 +276,19 @@ _ANNOUNCED_ANSWER = re.compile(
     r"(?i)\b(?:let me|i['’]ll|i\s+will|i['’]m\s+going\s+to|i\s+am\s+going\s+to)\s+"
     r"(?:(?:now|then|just|simply|finally|also)\s+)*"
     r"(?:process\s+(?:\w+\s+){0,3}?(?:results?|outputs?|findings|information)\s+(?:and|to)\s+)?"
-    r"(?:compile(?!\s+(?:\w+\s+){0,3}?(?:code|program|project|sources?|binary|kernel|app|it)\b)"
-    r"|present|provide|report(?!\s+back\b)|state|say|summari[sz]e|recap|answer"
-    # "Give the server a restart" is work.
-    r"|give\s+(?:\w+\s+){0,4}?(?:them|answers?|results?|outputs?|totals?|lists?|codes?|values?|numbers?|names?|figures?"
-    r"|facts?|findings|details|summary|overview|breakdown|table|reply|response)(?!\s+(?:an?|another)\b)"
-    r"|write\s+(?:down|out|them)"
-    # Listing files is what `ls` does.
-    r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?|contents?|processes|what)\b))\b"
+    r"(?:present|provide|report(?!\s+back\b)|state|say|summari[sz]e|recap|answer"
+    # "Give the server a restart" and "compile the kernel" are work.
+    r"|(?:give|compile)\s+(?:\w+\s+){0,4}?(?:them|answers?|results?|outputs?|totals?|lists?|codes?|values?|numbers?|names?|figures?"
+    r"|facts?|findings|details|summary|overview|breakdown|table|report|reply|response)(?!\s+(?:an?|another)\b)"
+    r"|write\s+(?:down|out|them)\b(?![^.!?\n]*\b(?:to|into)\b)"
+    # Listing files is what `ls` does; the same for packages, containers, ...
+    r"|list(?![^.:!?\n]*\b(?:files|director(?:y|ies)|folders?|contents?|processes|what|running|installed|available|packages|containers|branches|services|ports)\b))\b"
     r"(?!(?:[^.!?\n]|[.!?](?=\S))*?(?:\b(?:after|before|once|when|until|then|so\s+far|access|bugs?|issues?|tickets?|progress|plan|approach|steps"
     r"|by\s+\w+ing|(?:let|allow)\s+me|i['’](?:ll|m)|i\s+(?:will|shall|am)|first(?=\W*(?:\n|[.!?]\s))"
     r"|and\s+(?:\w+ly\s+)?(?:"
     + _ACTION_VERB
     + r"|save|write|create|update|edit|fix|open|execute|test|continue|move|start))\b"
-    r"|\b(?:in|to|into)\s+(?:(?:the|a)\s+)?(?:\w+\s+)?(?:files?\b|[\w-]*/|[\w-]+\.\w)))"
+    r"|\b(?:in|to|into)\s+(?:(?:the|a)\s+)?(?:\w+\s+)?(?:(?:files?|disk|folder|workspace|database|repo(?:sitory)?|(?:spread)?sheet)\b|[\w-]*/|[\w-]+\.\w)))"
     r"(?!(?:.|\n)*(?:\b(?:remaining|pending|still|yet|to-?do|next\s+(?:steps?|up|commands?)|ha(?:ve|s)\s+to\s+be"
     r"|(?:i|we)\s+(?:(?:also|now|first|then)\s+)?(?:need|must|should|have\s+to|have\s+not|haven['’]t)"
     r"|(?:now|next|then),?\s+" + _ACTION_VERB + r")\b|:\s*\Z))"
