@@ -50,7 +50,6 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
-# FP8 / NVFP4 checkpoints with a KV cache scheme: no rounding of keys and values in training.
 from .import_fixes import fix_compressed_tensors_kv_cache_in_training
 
 fix_compressed_tensors_kv_cache_in_training()

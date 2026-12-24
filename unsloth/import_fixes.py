@@ -16043,8 +16043,7 @@ def fix_compressed_tensors_activation_quant_gradient():
 
 
 def _ct_kv_cache_hook_outside_training(hook):
-    """compressed-tensors' hook for a `kv_cache_scheme`, only for inference: it rounds the keys and values of a cache
-    to 8 bits, and hands the attention a cache to do so even in training, where there is none."""
+    """The hook swaps in a rounding cache in every mode, even in training without a cache."""
 
     @functools.wraps(hook)
     def _kv_cache_attention_hook(module, args, kwargs):
@@ -16057,9 +16056,8 @@ def _ct_kv_cache_hook_outside_training(hook):
 
 
 def fix_compressed_tensors_kv_cache_in_training():
-    """FP8 / NVFP4 checkpoints with a `kv_cache_scheme` (Qwen3.6, Qwen3.8) train without rounding keys and values.
-    Unsloth trains them without their other activation quantization too. Inference and the saved config keep the
-    scheme; UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the rounding in training."""
+    """Train FP8 / NVFP4 checkpoints with a `kv_cache_scheme` without rounding keys and values; inference still
+    rounds. UNSLOTH_COMPRESSED_TENSORS_KV_CACHE_QUANT=1 keeps the rounding in training."""
     if importlib.util.find_spec("compressed_tensors") is None:
         return
     try:
