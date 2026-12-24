@@ -701,7 +701,6 @@ print("searched", searches[0] > 5, "forked", forks > 5, "ended", not worker.is_a
 
 
 def test_starting_a_tool_during_a_document_search_does_not_freeze_the_backend():
-    """OpenBLAS stops its threads before a fork: a product in another thread and the fork then never end."""
     if not sys.platform.startswith("linux"):
         pytest.skip("needs a fork and a threaded OpenBLAS")
     pytest.importorskip("numpy")
@@ -842,7 +841,6 @@ print("forked", not fork.is_alive())
 
 @_forks
 def test_other_threads_log_and_submit_while_a_fork_waits():
-    """logging and ThreadPoolExecutor lock themselves for a fork; those hooks must run after our wait."""
     code = _WHILE_A_FORK_WAITS.format(backend = str(_BACKEND))
     run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, timeout = 90)
     assert "waiting True done at once ['log', 'submit']" in run.stdout, run.stdout + run.stderr
@@ -909,7 +907,6 @@ def test_a_fork_from_inside_a_product_waits_for_another_threads_product():
 
 
 def test_an_interrupted_step_leaves_the_count_right(monkeypatch):
-    """A count off by one would make every later start wait for the whole bound."""
     gate = pl._ForkGate()
 
     def interrupted(*_):
@@ -959,7 +956,6 @@ print("both", not start.is_alive())
 
 @_forks
 def test_os_fork_works_while_another_start_waits(tmp_path):
-    """filelock's fork hook makes os.fork raise in other threads; the sandbox check forks that way."""
     pytest.importorskip("filelock")
     code = _FORK_WHILE_A_START_WAITS.format(backend = str(_BACKEND), lock = str(tmp_path / "x.lock"))
     run = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True, timeout = 90)

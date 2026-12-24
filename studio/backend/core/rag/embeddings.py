@@ -577,9 +577,7 @@ def _route_linears_through_onednn(model) -> int:
 
 
 def _let_forks_wait(model) -> None:
-    """Starting a tool waits for the layer being computed, not for the batch: that can take seconds.
-    The whole forward counts as computing and lets a waiting fork in before each layer, so no
-    product, pooling included, runs while one starts."""
+    """A fork waits for a layer, not the batch: forward is one product; each layer lets waiting forks in."""
     forward = getattr(model, "forward", None)
     if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
         return
@@ -590,7 +588,6 @@ def _let_forks_wait(model) -> None:
             return forward(*args, **kwargs)
 
     model.forward = gated
-    # Every list: a model of text and pictures keeps the layers of each in its own.
     for module in model.modules() if hasattr(model, "modules") else ():
         if type(module).__name__ == "ModuleList":
             for layer in module:

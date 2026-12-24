@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-# Before the fork hooks below: hooks run in reverse order, so these two take their locks after our wait.
+# Imported before our fork hooks: hooks run in reverse order, so theirs run after our wait.
 import concurrent.futures.thread  # noqa: F401
 
 _PR_SET_PDEATHSIG = 1
@@ -396,8 +396,7 @@ _FORK_WAIT_SECONDS = 60.0
 
 
 class _ForkGate:
-    """OpenBLAS stops its worker threads before a fork. A product another thread is computing then never
-    ends, and neither does the fork, which holds the GIL: the whole process stands still."""
+    """A fork must not overlap another thread's product: OpenBLAS stops its threads, and both hang."""
 
     def __init__(self) -> None:
         self._changed = threading.Condition()
@@ -455,12 +454,10 @@ _fork_gate = _ForkGate()
 
 
 def forks_wait():
-    """Around a matrix product on the CPU: a fork in another thread starts after it."""
     return _fork_gate.computing()
 
 
 def let_waiting_forks_in() -> None:
-    """Between two products inside forks_wait(): a fork that waits goes now."""
     _fork_gate.let_waiting_in()
 
 
@@ -470,7 +467,6 @@ def _fresh_fork_gate() -> None:
 
 
 if hasattr(os, "register_at_fork"):
-    # Before ours for the same reason: while its hook holds, os.fork raises in every other thread.
     with contextlib.suppress(Exception):
         import filelock  # noqa: F401
     os.register_at_fork(
