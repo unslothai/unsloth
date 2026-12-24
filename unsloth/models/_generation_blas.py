@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Radeon: training may run its matmuls on hipBLASLt (unsloth_zoo.rocm_blas), generation is faster on rocBLAS."""
+"""Radeon: training may run its matmuls on hipBLASLt (unsloth_zoo.rocm_blas), a quantized model generates faster on rocBLAS."""
 
 import functools
 
