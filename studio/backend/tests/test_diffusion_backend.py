@@ -8297,6 +8297,55 @@ class _OomOncePipe(_CountingPipe):
         return super().__call__(prompt = prompt, **kwargs)
 
 
+class _OffloadedPipe(_CountingPipe):
+    """Whole-module offload as diffusers does it: a call ends by sending the last module back to RAM."""
+
+    on_card = False
+    error = None
+
+    def __call__(
+        self,
+        *,
+        prompt = None,
+        **kwargs,
+    ):
+        assert not self.on_card, "the last render's module is still on the card"
+        self.on_card = True
+        if self.error is not None:
+            raise self.error
+        out = super().__call__(prompt = prompt, **kwargs)
+        self.maybe_free_model_hooks()
+        return out
+
+    def maybe_free_model_hooks(self):
+        self.on_card = False
+
+
+@pytest.mark.parametrize(
+    "error", [_FakeOutOfMemoryError("CUDA out of memory"), RuntimeError("shape mismatch")]
+)
+def test_a_failed_image_leaves_nothing_on_the_card_for_the_next_one(fake_runtime, tmp_path, error):
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OffloadedPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+    object.__setattr__(backend._state, "offload_policy", "model")
+    pipe.error = error
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1)
+    assert not pipe.on_card
+    pipe.error = None
+    assert len(backend.generate(prompt = "p", seed = 1)["images"]) == 1
+
+
+def test_a_batch_that_runs_out_of_memory_offloads_before_the_smaller_one(fake_runtime, tmp_path):
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OffloadedPipe(max_images = 1)
+    object.__setattr__(backend._state, "pipe", pipe)
+    object.__setattr__(backend._state, "offload_policy", "model")
+    assert len(backend.generate(prompt = "p", seeds = [1, 2])["images"]) == 2
+    assert pipe.batch_attempts == [2, 1, 1]
+
+
 def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, tmp_path):
     """Graphs held: the reset gave their pools back, so the one image retries once, with the graphs bypassed (a
     recapture would take the freed pools back); the next render captures again."""

@@ -4425,6 +4425,20 @@ def _deferred_peak_now(dev: Any) -> int:
     return int(torch.cuda.max_memory_allocated(dev)) + int(peak_mapped_bytes(dev.index))
 
 
+def _offload_after_failed_render(state: Any, pipe: Any) -> None:
+    """Whole-module offload sends the last module back to RAM at the end of the pipeline call, which an exception skips:
+    the denoiser would stay on the card beside the next render's text encoder, and that render fails too."""
+    if getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_MODEL:
+        return
+    free = getattr(pipe, "maybe_free_model_hooks", None)
+    if not callable(free):
+        return
+    try:
+        free()
+    except Exception as exc:  # noqa: BLE001 - the render's own error is the one to report
+        logger.warning("diffusion.memory: offloading after a failed render failed (%s)", exc)
+
+
 def _cuda_device_of(state: Any) -> Any:
     import torch
 
@@ -22479,6 +22493,8 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            if not isinstance(exc, StopRequested):  # a stop has done it already
+                                _offload_after_failed_render(state, pipe)
                             oom = is_oom_error(exc)
                             graphs_held = oom and cuda_graph.holds_any_graph(state.cuda_graphs)
                             if oom:
