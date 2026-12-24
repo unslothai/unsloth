@@ -77,6 +77,11 @@ def test_three_machines_start_all_and_install_and_use_one():
     assert first["if"] == second["if"] == "always()"
     assert first["with"]["name"].startswith(sac.STARTS)
     assert second["with"]["name"].startswith(sac.USE)
+    # A failed upload would lose a detection, so it gets a second try.
+    again = _step(machines, "Hand the result of the real use over again")
+    assert again["with"] == second["with"] and second["continue-on-error"] is True
+    assert again["if"] == f"always() && steps.{second['id']}.outcome == 'failure'"
+    assert "continue-on-error" not in again
 
 
 def test_a_slow_build_still_leaves_time_for_the_check():

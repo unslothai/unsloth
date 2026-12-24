@@ -1925,14 +1925,27 @@ jobs:
         run: .github/scripts/Test-InstalledStudio.ps1 -Report report/use.json
 
       - name: Hand the result of the real use over
+        id: use_report
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
+        with: &use-report
           name: sac-use-${{ matrix.machine }}
           path: report/
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
+
+      # Seen on staging: no name lookups for some seconds, and the machine's result was lost.
+      - name: Give the network a moment
+        if: always() && steps.use_report.outcome == 'failure'
+        shell: pwsh
+        run: Start-Sleep 30
+
+      - name: Hand the result of the real use over again
+        if: always() && steps.use_report.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with: *use-report
 
   smart-app-control:
     name: Check Windows installers with Smart App Control
