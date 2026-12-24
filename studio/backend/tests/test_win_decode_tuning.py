@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows resident CUDA decode tuning: GGML_CUDA_KEEPALIVE for one discrete GPU, and the power throttling opt-out of the
-llama-server child (UNSLOTH_WIN_CUDA_KEEPALIVE / UNSLOTH_WIN_NO_POWER_THROTTLE)."""
 
 import ctypes
 import inspect
@@ -14,7 +12,7 @@ import pytest
 from core.inference import llama_cpp as L
 from utils import subprocess_compat as SC
 
-WIN = dict(platform = "win32", backend = "cuda", full_offload = True, n_gpus = 1)
+WIN = dict(platform = "win32", backend = "cuda", full_offload = True, n_gpus = 1, geforce = True)
 
 
 def keepalive(env, **over):
@@ -57,6 +55,72 @@ def test_keepalive_gates(over):
     assert keepalive({}, **over) is None
 
 
+@pytest.mark.parametrize("over", [dict(platform = "linux"), dict(full_offload = False), dict(n_gpus = 2)])
+@pytest.mark.parametrize("geforce", [True, False])
+def test_keepalive_opt_in_keeps_the_other_gates(over, geforce):
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "1"}, geforce = geforce, **over) is None
+
+
+def test_keepalive_default_skips_non_geforce_cards():
+    assert keepalive({}, geforce = False) is None
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: "auto"}, geforce = False) is None
+
+
+@pytest.mark.parametrize("value", ["1", "on", "ON", "true", "yes", " 1 "])
+def test_keepalive_explicit_opt_in_on_any_card(value):
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}, geforce = False) == "1"
+
+
+@pytest.mark.parametrize("value", ["0", "off"])
+def test_keepalive_kill_switch_on_any_card(value):
+    assert keepalive({L._WIN_CUDA_KEEPALIVE_ENV: value}, geforce = False) is None
+
+
+@pytest.mark.parametrize(
+    "name, geforce",
+    [
+        ("NVIDIA GeForce RTX 5090", True),
+        ("NVIDIA GeForce RTX 4090 Laptop GPU", True),
+        ("NVIDIA GeForce RTX 3060", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
+        ("NVIDIA RTX PRO 6000 Blackwell Max-Q Workstation Edition", False),
+        ("NVIDIA RTX 6000 Ada Generation", False),
+        ("NVIDIA RTX A6000", False),
+        ("Quadro RTX 8000", False),
+        ("NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU)", False),
+        ("NVIDIA L40S", False),
+    ],
+)
+def test_keepalive_card_class(name, geforce):
+    assert bool(L._WIN_CUDA_KEEPALIVE_GPU_RE.search(name.lower())) is geforce
+
+
+@pytest.mark.parametrize(
+    "name, geforce",
+    [
+        ("NVIDIA GeForce RTX 5090", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
+    ],
+)
+def test_keepalive_card_class_without_torch(monkeypatch, name, geforce):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    B = L.LlamaCppBackend
+    monkeypatch.setattr(B, "_cuda_device_info", staticmethod(lambda: [("", False, 32 << 30, name)]))
+    monkeypatch.setattr(B, "_resolve_visible_physical_ids", staticmethod(lambda: None))
+    assert (
+        B._all_selected_gpus_match(L._WIN_CUDA_KEEPALIVE_GPU_RE, [0], need_torch = False) is geforce
+    )
+    assert B._all_selected_gpus_match(L._WIN_CUDA_KEEPALIVE_GPU_RE, [0]) is False
+
+
+def test_keepalive_card_class_wired_to_selected_gpus():
+    src = inspect.getsource(L)
+    call = src.index("_win_keepalive = _win_cuda_keepalive_value(\n")
+    seg = src[call : call + 400]
+    assert "LlamaCppBackend._all_selected_gpus_match(" in seg
+    assert "_WIN_CUDA_KEEPALIVE_GPU_RE, gpu_indices, need_torch = False" in seg
+
+
 @pytest.mark.parametrize("user", ["0", "1", ""])
 def test_keepalive_user_value_wins(user):
     assert keepalive({L._GGML_CUDA_KEEPALIVE_ENV: user}) is None
@@ -74,13 +138,96 @@ def test_keepalive_wired_inside_windows_full_offload_block():
     head = src.rindex('if sys.platform == "win32" and full_offload_tuning_active:', 0, block)
     call = src.index("_win_cuda_keepalive_value(\n", block)
     assert head < block < call
-    seg = src[block : call + 600]
+    seg = src[block : call + 1400]
     assert "backend = self._mtp_draft_gpu_backend(binary)" in seg
     assert "env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive" in seg
     # still inside the same Windows block: nothing dedents back to the block's own level in between
     lines = src[head:call].splitlines()
     indent = len(lines[0]) - len(lines[0].lstrip())
     assert all(not ln.strip() or len(ln) - len(ln.lstrip()) > indent for ln in lines[1:])
+
+
+def _cuda_lib(
+    tmp_path,
+    *names,
+    lib = "ggml-cuda.dll",
+):
+    tmp_path.mkdir(parents = True, exist_ok = True)
+    (tmp_path / lib).write_bytes(b"x\0" + b"".join(n.encode() + b"\0" for n in names))
+    return tmp_path
+
+
+@pytest.fixture
+def pause_lib(tmp_path):
+    return _cuda_lib(tmp_path, "GGML_CUDA_KEEPALIVE", L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV)
+
+
+def pause(env, lib_dir):
+    return L._win_cuda_keepalive_prompt_pause_value(env, lib_dir = lib_dir)
+
+
+def test_keepalive_prompt_pause_default_on_with_a_pause_build(pause_lib):
+    assert L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT is True
+    assert pause({}, pause_lib) == "1"
+
+
+@pytest.mark.parametrize("lib", ["ggml-cuda.dll", "libggml-cuda.so", "libggml-cuda.so.0"])
+def test_keepalive_prompt_pause_library_names(tmp_path, lib):
+    assert pause({}, _cuda_lib(tmp_path, L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, lib = lib)) == "1"
+
+
+def test_keepalive_prompt_pause_needs_the_build_to_read_it(tmp_path):
+    assert pause({}, _cuda_lib(tmp_path / "old", "GGML_CUDA_KEEPALIVE")) is None
+    # the name inside a longer string (a log line) is not the getenv literal
+    assert (
+        pause({}, _cuda_lib(tmp_path / "log", "(GGML_CUDA_KEEPALIVE_PROMPT_PAUSE=0 disables)"))
+        is None
+    )
+    wrong = _cuda_lib(tmp_path / "wrong", L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV, lib = "llama.dll")
+    assert pause({}, wrong) is None
+    assert pause({}, None) is None
+    assert pause({}, tmp_path / "missing") is None
+
+
+@pytest.mark.parametrize("value", ["0", "off", "OFF", "false", "no", " 0 "])
+def test_keepalive_prompt_pause_kill_switch(pause_lib, value):
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: value}, pause_lib) is None
+
+
+@pytest.mark.parametrize("value", ["", "1", "on", "yes", "garbage"])
+def test_keepalive_prompt_pause_non_off_values_keep_default(pause_lib, value):
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: value}, pause_lib) == "1"
+
+
+@pytest.mark.parametrize("user", ["0", "1", ""])
+def test_keepalive_prompt_pause_user_value_wins(pause_lib, user):
+    assert pause({L._GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: user}, pause_lib) is None
+
+
+def test_keepalive_prompt_pause_default_off_switch(pause_lib, monkeypatch):
+    monkeypatch.setattr(L, "_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_DEFAULT", False)
+    assert pause({}, pause_lib) is None
+    assert pause({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: "1"}, pause_lib) == "1"
+
+
+def test_keepalive_prompt_pause_is_off_by_default_on_qwen4(pause_lib):
+    value = lambda env: L._win_cuda_keepalive_prompt_pause_value(env, lib_dir = pause_lib, qwen4 = True)
+    assert value({}) is None
+    assert value({L._WIN_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV: "1"}) == "1"
+
+
+def test_keepalive_prompt_pause_wired_only_with_our_keepalive():
+    src = inspect.getsource(L)
+    ours = src.index("env[_GGML_CUDA_KEEPALIVE_ENV] = _win_keepalive")
+    guard = src.rindex("if _win_keepalive is not None:", 0, ours)
+    call = src.index("_win_cuda_keepalive_prompt_pause_value(\n", ours)
+    put = src.index("env[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] = _win_ka_pause", call)
+    assert guard < ours < call < put
+    assert "lib_dir = _llama_lib_dir(binary) if binary else None" in src[call:put]
+    lines = src[guard:put].splitlines()
+    indent = len(lines[0]) - len(lines[0].lstrip())
+    assert all(not ln.strip() or len(ln) - len(ln.lstrip()) > indent for ln in lines[1:])
+    assert src.count("[_GGML_CUDA_KEEPALIVE_PROMPT_PAUSE_ENV] =") == 1
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "cygwin"])

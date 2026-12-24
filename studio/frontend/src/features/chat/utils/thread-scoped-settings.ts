@@ -83,6 +83,7 @@ export interface ThreadScopedSettings
   seed?: number | null;
   systemPrompt?: string;
   systemVariables?: string;
+  autoCompactPercent?: number | null;
 }
 
 export const THREAD_SCOPED_PARAM_KEYS = [
@@ -149,6 +150,8 @@ const THREAD_SCOPED_NUMBER_BOUNDS = {
     { min: number; max: number; integer: boolean }
   >
 >;
+
+const AUTO_COMPACT_PERCENT_BOUNDS = { min: 10, max: 100, integer: true } as const;
 
 // Not length-capped: truncating a prompt would silently change what the chat runs with.
 const THREAD_SCOPED_STRING_KEYS = [
@@ -217,6 +220,10 @@ export function withRunThreadScopedSettings<T extends { params: object }>(
     else next[key] = source[key];
   }
   for (const key of PERMISSION_MIRROR_KEYS) next[key] = source[key];
+  // Kept outside the snapshot keys, so the run carries the sending chat's own Auto-compact explicitly.
+  for (const key of ["chatAutoCompactPercent", "chatAutoCompactThreadId"]) {
+    if (key in source) next[key] = source[key];
+  }
   return next as T;
 }
 
@@ -253,6 +260,11 @@ export function sanitizeThreadScopedSettings(
     settings.mcpChatServerIds = boundedMcpServerIds(value.mcpChatServerIds);
   }
   if (value.seed === null) settings.seed = null;
+  if (value.autoCompactPercent === null) settings.autoCompactPercent = null;
+  else {
+    const percent = sanitizeBoundedNumber(value.autoCompactPercent, AUTO_COMPACT_PERCENT_BOUNDS);
+    if (percent !== undefined) settings.autoCompactPercent = percent;
+  }
   if (typeof value.fullAccess === "boolean") settings.fullAccess = value.fullAccess;
   const ragSource = sanitizeRagSource(value.ragSource);
   if (ragSource) settings.ragSource = ragSource;

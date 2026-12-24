@@ -7,6 +7,9 @@ and what each pass reports back."""
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -14,10 +17,11 @@ from pathlib import Path
 import pytest
 
 from core.rag import config, folder_sync, gitignore
-from storage import rag_db
+from storage import rag_db, studio_db
 
 requires_sqlite_vec = pytest.mark.skipif(
-    not rag_db.RAG_AVAILABLE, reason = "sqlite-vec is not installed"
+    not rag_db.RAG_AVAILABLE or not hasattr(sqlite3.Connection, "enable_load_extension"),
+    reason = "sqlite-vec cannot be loaded",
 )
 
 
@@ -325,6 +329,41 @@ def test_a_file_the_scan_now_skips_is_removed_from_the_index(
     assert job["deleted"] == 1
     assert _mapped(folder["id"]) - {"package.json"} == {"a-notes.md"}
     assert (source / "build" / "plan.txt").is_file()
+
+
+@requires_sqlite_vec
+@pytest.mark.skipif(sys.platform == "win32", reason = "WSL drive paths use forward slashes")
+@pytest.mark.parametrize(
+    "linked, kept, dropped",
+    [
+        ("c/Program Files/App/docs", {"top.md", "sub/deep.md"}, set()),
+        ("d", {"notes/a.md"}, {"Program Files/App/readme.md"}),
+    ],
+)
+def test_a_folder_linked_before_its_location_was_denied_still_syncs(
+    rag_home, stub_embeddings, monkeypatch, linked, kept, dropped
+):
+    # macOS denies /private/var, where pytest keeps tmp_path.
+    monkeypatch.setattr(studio_db.platform, "system", lambda: "Linux")
+    drives = rag_home / "drives"
+    source = drives / linked
+    for rel in kept | dropped:
+        _write(source, rel, f"words in {rel}")
+    folder = folder_sync.create_folder(
+        scope_type = "project", scope_id = "p1", path = str(source), name = "Docs"
+    )
+    assert _run(folder["id"])["status"] == "completed"
+    assert _mapped(folder["id"]) == kept | dropped
+
+    monkeypatch.setattr(studio_db._path_utils, "_IS_WSL", True)
+    monkeypatch.setattr(
+        studio_db._path_utils, "_WSL_AUTOMOUNT_ROOT", f"{os.path.realpath(drives)}/"
+    )
+    _write(source, "notes/new.md", "new words")
+    job = _run(folder["id"])
+    assert job["status"] == "completed", job["error"]
+    assert _mapped(folder["id"]) == kept | {"notes/new.md"}
+    assert all((source / rel).is_file() for rel in dropped)
 
 
 @requires_sqlite_vec

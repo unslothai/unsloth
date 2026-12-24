@@ -192,6 +192,23 @@ test("a scroll inside a dialog pauses it with the standing glass; typing in a fi
   ctl.stop();
 });
 
+test("closing a portal drops its cached scroll targets before another scroller moves", () => {
+  const { doc, ctl } = page();
+  const pane = new FakeElement();
+  const dialog = new FakeElement(["surface"]).append(pane);
+  doc.body.append(dialog);
+  doc.fire("scroll", pane);
+  assert.deepEqual(moving(dialog), [true]);
+  doc.body.children.pop();
+  dialog.parentElement = null;
+  observed[0].cb([{ addedNodes: [], removedNodes: [dialog] }]);
+  const reopened = new FakeElement(["surface"]).append(pane);
+  doc.body.append(reopened);
+  doc.fire("scroll", pane);
+  assert.deepEqual(moving(reopened), [true]);
+  ctl.stop();
+});
+
 test("keys and edits pause the standing glass and the surface they land in through the burst", () => {
   const { doc, ctl, sidebar, frame, composer, float } = page();
   const field = new FakeElement(["field"]);
@@ -447,4 +464,36 @@ test("the API monitor's script fade and the Settings pane's scrolling skip per-f
     rule.nodes.filter((n) => n.type === "decl").map((n) => `${(n as postcss.Declaration).prop}: ${(n as postcss.Declaration).value}`),
     ["will-change: scroll-position"],
   );
+});
+
+test("a sidebar painted from its still copy sits holds out: no flag, so its blurred copy is not rasterised again", () => {
+  for (const host of ["sidebar", "frame"] as const) {
+    const p = page();
+    p[host].setAttribute(motion.STATIC_GLASS_ATTR, "");
+    p.sidebar.writes = p.frame.writes = 0;
+    p.doc.fire("scroll", p.viewport);
+    p.doc.fire("keydown", p.viewport);
+    assert.deepEqual(moving(p.composer, p.sidebar, p.frame), [true, false, host === "sidebar"]);
+    tick(motion.SETTLE_MS + motion.SETTLING_MS);
+    assert.equal(p.sidebar.writes, 0);
+    p.ctl.stop();
+  }
+});
+
+test("losing the still copy mid-hold puts the sidebar on what is left of the hold, once", () => {
+  const { doc, ctl, sidebar, viewport } = page();
+  sidebar.setAttribute(motion.STATIC_GLASS_ATTR, "");
+  doc.fire("scroll", viewport);
+  tick(150);
+  sidebar.removeAttribute(motion.STATIC_GLASS_ATTR);
+  motion.resumeStandingGlass();
+  motion.resumeStandingGlass();
+  assert.ok(sidebar.hasAttribute(ATTR));
+  tick(motion.SETTLE_MS - 150);
+  assert.ok(!sidebar.hasAttribute(ATTR), "released with the rest");
+  tick(motion.SETTLE_MS);
+  motion.resumeStandingGlass();
+  assert.ok(!sidebar.hasAttribute(ATTR), "nothing left to resume");
+  ctl.stop();
+  motion.resumeStandingGlass();
 });

@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Ideogram 4 assembled per component for transformers 4.x; -fp8 DiTs need fp8 dequant and qkv
-split, gated on weight_scale (-nf4 keeps stock path); create_causal_mask kwarg patch self-
+split, gated on weight_scale (-nf4: diffusion_ideogram4_6); create_causal_mask kwarg patch self-
 disables where supported."""
 
 from __future__ import annotations
@@ -473,6 +473,64 @@ def ideogram4_repo_is_fp8(
     return False
 
 
+_VENDOR_NF4_KEY = ".attention.qkv.weight.quant_map"
+
+
+def _towers_and_encoder_share_host(plan: Any) -> bool:
+    """False when the text encoder stays on the card, or moves to the host only after both denoisers left it."""
+    if getattr(plan, "offload_policy", "none") != "group":
+        return True
+    if not getattr(plan, "stream_transformer", True):
+        return False
+    if getattr(plan, "stream_text_encoders", False):
+        return True
+    if getattr(plan, "requested_mode", None) != "balanced":
+        return False
+    # balanced is fit-checked after the load (refine_balanced_plan_for_components), which can offload the encoder too
+    estimates = getattr(plan, "estimates", None) or {}
+    floor, budget = estimates.get("group_floor_mib"), estimates.get("safe_device_budget_mib")
+    return floor is None or budget is None or floor > budget
+
+
+def vendor_nf4_host_refusal(
+    repo_id: str,
+    plan: Any,
+    *,
+    text_encoder_ready: bool,
+    host_total_mib: Optional[int],
+    host_available_mib: Optional[int],
+) -> Optional[str]:
+    """Why this host cannot hold Ideogram's -nf4 export while the plan offloads it, else None. Reads cached files only.
+
+    Both towers are read into host RAM, and most plans keep the text encoder there too (15 GiB): on a 12.7 GB host
+    the server was killed seconds after the load."""
+    from .diffusion_small_host import _refusal, host_ram_check_disabled, host_reserve_mib
+
+    if host_available_mib is None or host_ram_check_disabled():
+        return None
+    if getattr(plan, "offload_policy", "none") == "none":
+        return None
+    try:
+        import safetensors
+
+        paths = _transformer_shard_paths(repo_id, "transformer", None, local_files_only = True)
+        with safetensors.safe_open(paths[0], "pt") as handle:
+            if not any(key.endswith(_VENDOR_NF4_KEY) for key in handle.keys()):
+                return None
+        paths += _transformer_shard_paths(
+            repo_id, "unconditional_transformer", None, local_files_only = True
+        )
+        if not text_encoder_ready and _towers_and_encoder_share_host(plan):
+            paths += _text_encoder_shard_paths(repo_id, None, local_files_only = True)
+        need = sum(os.path.getsize(p) for p in paths) >> 20
+    except Exception:  # noqa: BLE001 - unreadable sizes: let the load decide
+        return None
+    reserve = host_reserve_mib(host_total_mib)
+    if need + reserve <= host_available_mib:
+        return None
+    return _refusal(need, reserve, host_available_mib, "offloading its 4-bit parts to system RAM")
+
+
 def _fp8_storage_env() -> Optional[bool]:
     value = (os.environ.get(FP8_STORAGE_ENV) or "").strip().lower()
     if value in ("1", "on", "true", "yes", "force"):
@@ -553,6 +611,19 @@ def ideogram4_host_plan(
     )
 
 
+def _round_position_table(model: Any, table: Any = None) -> Any:
+    """Hold Ideogram 4's rotary table as Ideogram's own loader does: rounded to bf16, whatever the compute dtype.
+
+    Image positions start at 65536, so the rounding turns the phases by up to 85 rad, and the checkpoint expects it.
+    With the table rounded to fp16 (a T4), images came out as garbled text or the refusal card."""
+    import torch
+
+    rotary = getattr(model, "rotary_emb", None)
+    if rotary is not None:
+        rotary.inv_freq = (rotary.inv_freq if table is None else table).to(torch.bfloat16)
+    return model
+
+
 def load_ideogram4_transformer(
     repo_id: str,
     subfolder: str,
@@ -563,7 +634,7 @@ def load_ideogram4_transformer(
     model_class: Any = None,
     local_files_only: bool = False,
 ):
-    """Vendor fp8 shards are dequantised and renamed; bnb -nf4 repos load via stock from_pretrained.
+    """Vendor fp8 shards are dequantised and renamed, vendor -nf4 ones split as stored; others use from_pretrained.
 
     ``model_class``: the DiT class to build (Ideogram 4.6's single DiT shares this fp8 layout); None is
     ``diffusers.Ideogram4Transformer2DModel``.
@@ -590,16 +661,31 @@ def load_ideogram4_transformer(
     )
 
     # Check every shard header so a dense-first multi-shard fp8 export still dequantizes.
-    is_fp8 = False
+    is_fp8 = vendor_nf4 = False
     for path in shard_paths:
         check_cancelled()
         with safetensors.safe_open(path, "pt") as handle:
-            if any(key.endswith("_scale") for key in handle.keys()):
-                is_fp8 = True
-                break
+            keys = list(handle.keys())
+        if any(key.endswith("_scale") for key in keys):
+            is_fp8 = True
+            break
+        vendor_nf4 = vendor_nf4 or any(k.endswith(_VENDOR_NF4_KEY) for k in keys)
     check_cancelled()
+    if not is_fp8 and vendor_nf4:
+        # Ideogram's own -nf4 export: from_pretrained reads its quantization_config but finds no split to_q/to_k/to_v.
+        from .diffusion_ideogram4_6 import _load_nf4_transformer
+        model = _load_nf4_transformer(
+            repo_id,
+            dtype,
+            token,
+            check_cancelled,
+            local_files_only = local_files_only,
+            subfolder = subfolder,
+            model_class = model_class,
+        )
+        return _round_position_table(model)
     if not is_fp8:
-        # Already the diffusers split layout (-nf4): let from_pretrained re-apply its quantization_config.
+        # Already the diffusers split layout (-nf4-diffusers): let from_pretrained re-apply its quantization_config.
         model_kwargs: dict[str, Any] = {
             "subfolder": subfolder,
             "torch_dtype": dtype,
@@ -669,7 +755,10 @@ def load_ideogram4_transformer(
         )
     check_cancelled()
     # Integer-view buffers: a module-wide cast leaves the stored codes and scales untouched.
+    table = model.rotary_emb.inv_freq
     model.to(dtype)
+    if model_class is diffusers.Ideogram4Transformer2DModel:
+        _round_position_table(model, table)  # Ideogram 4.6 restores its exact table instead
     if stored:
         setattr(model, FP8_STORED_ATTR, len(stored))
         logger.info(

@@ -11,7 +11,7 @@ import {
 import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useChatRuntimeStore } from "@/features/chat";
+import { ModelPickerSizeSection } from "../components/model-picker-size-controls";
 import { useSidebarPin } from "@/hooks/use-sidebar-pin";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
@@ -42,6 +42,7 @@ import {
 } from "../components/color-theme-select";
 import { GreetingSettingsRows } from "../components/greeting-controls";
 import { GpuRenderingSegmented } from "../components/gpu-rendering-segmented";
+import { NvidiaVideoMemoryRow } from "../components/nvidia-video-memory-row";
 import { SettingsRow } from "../components/settings-row";
 import { SidebarMenuCustomizer } from "../components/sidebar-menu-customizer";
 import { SidebarNavCustomizer } from "../components/sidebar-nav-customizer";
@@ -169,12 +170,6 @@ function GpuRenderingRow() {
 export function AppearanceTab() {
   const t = useT();
   const paletteName = usePaletteName();
-  const pickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.pickerMonochromeIcons,
-  );
-  const setPickerMonochromeIcons = useChatRuntimeStore(
-    (state) => state.setPickerMonochromeIcons,
-  );
   const { pinned, setPinned } = useSidebarPin();
   const sidebarNavSectionRef = useRef<HTMLDivElement | null>(null);
   const profileMenuSectionRef = useRef<HTMLDivElement | null>(null);
@@ -324,19 +319,9 @@ export function AppearanceTab() {
         <SettingsRow label={t("chatBackground.outline")}>
           <ComposerOutlineSliderRow />
         </SettingsRow>
-        <SettingsRow
-          label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-          description={t(
-            "settings.chat.modelSelection.pickerMonochromeIconsDescription",
-          )}
-        >
-          <Switch
-            aria-label={t("settings.chat.modelSelection.pickerMonochromeIcons")}
-            checked={pickerMonochromeIcons}
-            onCheckedChange={setPickerMonochromeIcons}
-          />
-        </SettingsRow>
       </SettingsSection>
+
+      <ModelPickerSizeSection />
 
       <SettingsSection title={t("settings.appearance.code.title")}>
         <SettingsRow
@@ -368,6 +353,7 @@ export function AppearanceTab() {
       {isTauri ? (
         <SettingsSection title={t("settings.appearance.gpuRendering.sectionTitle")}>
           <GpuRenderingRow />
+          <NvidiaVideoMemoryRow />
         </SettingsSection>
       ) : null}
 

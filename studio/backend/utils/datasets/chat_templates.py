@@ -173,6 +173,15 @@ def _set_chat_template(tokenizer, chat_template):
         inner.chat_template = chat_template
 
 
+def allow_null_thinking(tokenizer):
+    """OpenAI's gpt-oss template fails on the null `thinking` Arrow gives turns without reasoning."""
+    template = getattr(tokenizer, "chat_template", None)
+    if isinstance(template, str) and '"thinking" in message' in template:
+        _set_chat_template(
+            tokenizer, template.replace('"thinking" in message', "message.thinking is string")
+        )
+
+
 def _drop_none_values(value):
     # loaded dicts cannot distinguish nulls from keys added by another row, unlike JSON strings.
     if isinstance(value, dict):
@@ -893,10 +902,42 @@ def apply_chat_template_to_dataset(
         while error_column in existing_columns:
             error_column += "_"
 
+        batch_chat = False
+        if getattr(tokenizer, "is_fast", False):
+            from transformers import PreTrainedTokenizerBase
+
+            batch_chat = (
+                getattr(tokenizer.apply_chat_template, "__func__", None)
+                is PreTrainedTokenizerBase.apply_chat_template
+            )
+
         def _format_chatml(examples):
             convos = examples[chat_column]
             systems = system_cells(examples, len(convos))
             row_tools = examples.get("tools") or [None] * len(convos)
+            if batch_chat and not any(row_tools) and all(
+                isinstance(convo, list) and convo and all(
+                    isinstance(turn, dict) and len(turn) == 2
+                    and turn.get("role") in ("system", "user", "assistant")
+                    and isinstance(turn.get("content"), str)
+                    for turn in convo
+                )
+                for convo in convos
+            ):
+                try:
+                    texts = tokenizer.apply_chat_template(
+                        [_with_system_turn(c, s) for c, s in zip(convos, systems)],
+                        tokenize = False, add_generation_prompt = False,
+                    )
+                except Exception:
+                    pass
+                else:
+                    if remove_bos_prefix:
+                        texts = [text.removeprefix('<bos>') for text in texts]
+                    if add_eos_token:
+                        texts = [text + eos_token for text in texts]
+                    return {"text": texts, error_column: [""] * len(texts)}
+
             texts = []
             row_errors = []
 

@@ -39,6 +39,7 @@ h1 { font-size: 24pt; line-height: 1.16; margin: 15pt 0 19pt 0; color: #18191b; 
 .message.user .content, .message.system .content { white-space: pre-wrap; padding-left: 0.5pt; }
 .content { padding-top: 4pt; }
 .assistant .role { color: #212327; }
+.role .quant { font-weight: normal; color: #595c60; }
 .content h1 { font-size: 18pt; margin: 14pt 0 8pt 0; }
 .content h2 { font-size: 15pt; margin: 13pt 0 7pt 0; }
 .content h3, .content h4 { font-size: 12pt; margin: 12pt 0 6pt 0; }

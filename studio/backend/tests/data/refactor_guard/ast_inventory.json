@@ -1299,13 +1299,13 @@
       "NUDGE_TOOL_CALLS_STATUS": {
         "kind": "assign"
       },
-      "RAG_MAX_SEARCHES_PER_TURN": {
-        "kind": "assign"
-      },
-      "RAG_SEARCH_CAP_NUDGE": {
-        "kind": "assign"
-      },
       "RAG_SEARCH_TOOLS": {
+        "kind": "assign"
+      },
+      "RAG_STALE_SEARCH_LIMIT": {
+        "kind": "assign"
+      },
+      "RAG_STALE_SEARCH_NUDGE": {
         "kind": "assign"
       },
       "RENDER_HTML_REPEAT_NUDGE": {
@@ -1864,6 +1864,10 @@
           "_clean": {
             "decorators": [],
             "signature": "self, text: str, start: int"
+          },
+          "_unchanged_from_floor": {
+            "decorators": [],
+            "signature": "self, text: str, local"
           },
           "unchanged": {
             "decorators": [],
@@ -3130,7 +3134,7 @@
       "parse_tool_calls_from_text": {
         "decorators": [],
         "kind": "def",
-        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False"
+        "signature": "content: str, *, id_offset: int=0, allow_incomplete: bool=True, enabled_tool_names=None, with_spans: bool=False, client_calls: bool=False"
       },
       "strip_outside_think": {
         "decorators": [],

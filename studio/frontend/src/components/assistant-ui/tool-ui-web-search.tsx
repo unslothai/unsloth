@@ -3,6 +3,7 @@
 
 "use client";
 
+import { DisclosureSummary } from "@/components/context-summary";
 import { partsHaveNonEmptyText } from "@/components/assistant-ui/message-derived";
 import {
   type ToolCallMessagePartComponent,
@@ -169,6 +170,7 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
 
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       open={open}
       onOpenChange={setOpen}
       awaitingApproval={awaitingApproval}
@@ -307,9 +309,9 @@ const WebSearchToolUIImpl: ToolCallMessagePartComponent = ({
             {/* The exact call the model sent, so an empty or odd card can be audited. Inert text: untrusted. */}
             {argsText ? (
               <details data-slot="tool-web-search-args" className="text-xs">
-                <summary className="cursor-pointer select-none text-muted-foreground">
+                <DisclosureSummary className="w-fit select-none text-muted-foreground">
                   Arguments
-                </summary>
+                </DisclosureSummary>
                 <ScrollPane
                   className="mt-1 rounded-lg bg-muted/50 px-2 py-1"
                   scrollerClassName="max-h-40 overflow-auto whitespace-pre-wrap break-all text-foreground/85"

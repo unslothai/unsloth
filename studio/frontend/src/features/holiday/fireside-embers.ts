@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { surface2D } from "./canvas-2d.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
 
 /** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
@@ -168,19 +169,20 @@ export function createEmbers(
   canvas.setAttribute("aria-hidden", "true");
   canvas.style.cssText = "display:block;width:100%;height:100%";
   host.appendChild(canvas);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) {
+  const surface = surface2D(canvas);
+  if (!surface) {
     canvas.remove();
     return null;
   }
+  const { ctx, buffer } = surface;
   let w = 0;
   let h = 0;
   const resize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     w = host.clientWidth;
     h = host.clientHeight;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    buffer.width = Math.round(w * dpr);
+    buffer.height = Math.round(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resize();

@@ -102,6 +102,7 @@ test("an empty chat has nothing to title", () => {
 
 test("a refresh is as cheap as the automatic title, with its own prompt", async () => {
   const automatic = await buildTitleRequest(LOCAL, "User: hi");
+  assert.equal(automatic?.unsloth_background, true);
   const refresh = await buildTitleRefreshRequest(LOCAL, "User: hi");
   assert.equal(
     automatic?.messages?.[0]?.content,

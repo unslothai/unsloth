@@ -63,6 +63,7 @@ import {
   TrainIcon,
   TransportConflictDialog,
   DELETABLE_LOCAL_SOURCES,
+  type CachedCopyInfo,
   deleteCachedModel,
   deleteLocalModel,
   invalidateGgufVariantsCache,
@@ -75,7 +76,7 @@ import {
 } from "@/features/hub";
 import {
   type HfModelResult,
-  modelSearchQuery,
+  modelSearchTerms,
   modelSearchTermsFor,
   useHubModelSearch,
 } from "@/features/hub";
@@ -205,6 +206,7 @@ import {
   localAudioRowIsUndecodableGguf,
   macMlxSttRowIsRunnable,
   macTtsHubRowIsRunnable,
+  mlxSpeechRow,
   nativeAudioCheckpointIsLoadable,
   shouldDiscoverCommunityModels,
   shouldRecommendCommunityModels,
@@ -244,7 +246,7 @@ import {
   mediaGgufPickerStatus,
   type PickerFitStatus,
 } from "./media-picker-fit";
-import { AMBER, isOverBudget, VRAM_VERDICT } from "./fit-verdict";
+import { AMBER, fitVerdict, isOverBudget } from "./fit-verdict";
 import { ModelDeleteAction } from "./model-delete-action";
 import { ModelLoadSettingsAction } from "./model-load-settings-action";
 import { ModelRowMenu } from "./model-row-menu";
@@ -919,7 +921,9 @@ function VramBadge({
 }) {
   const t = useT();
   const unifiedLoadBudgetGb = useContext(UnifiedLoadBudget);
-  const fitVerdict = status ? VRAM_VERDICT[status] : null;
+  const statusVerdict = status
+    ? fitVerdict(status, unifiedLoadBudgetGb !== null)
+    : null;
   const verdict =
     status === "marginal" && unifiedLoadBudgetGb !== null
       ? {
@@ -927,11 +931,11 @@ function VramBadge({
           tone: AMBER,
           hint: t("picker.unifiedTightFitHint"),
         }
-      : fitVerdict
+      : statusVerdict
         ? {
-            label: t(fitVerdict.labelKey),
-            tone: fitVerdict.tone,
-            hint: t(fitVerdict.hintKey),
+            label: t(statusVerdict.labelKey),
+            tone: statusVerdict.tone,
+            hint: t(statusVerdict.hintKey),
           }
         : null;
   if (!verdict) return null;
@@ -1221,7 +1225,7 @@ function ConnectedGroupHeading({
               <button
                 type="button"
                 onClick={onConfigure}
-                aria-label={configureLabel ?? "Connection settings"}
+                aria-label={configureLabel ?? "Provider settings"}
                 className={cn(
                   HEADING_ACTION_CLASS,
                   "opacity-0 group-hover/heading:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
@@ -1235,7 +1239,7 @@ function ConnectedGroupHeading({
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" className="tooltip-compact">
-              {configureLabel ?? "Connection settings"}
+              {configureLabel ?? "Provider settings"}
             </TooltipContent>
           </Tooltip>
         ) : null}
@@ -1266,6 +1270,7 @@ export function ModelRow({
   vramStatus,
   vramEst,
   vramBudget,
+  offloadRamGb,
   gpuGb,
   tooltipText,
   hubUrl,
@@ -1294,6 +1299,8 @@ export function ModelRow({
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
   vramBudget?: CuratedBudget;
+  /** Free RAM a measured offload tier asks for; replaces the bf16 size in the tooltip. */
+  offloadRamGb?: number;
   gpuGb?: number;
   tooltipText?: ReactNode;
   /** Hugging Face address shown on hover for Hub rows. */
@@ -1333,7 +1340,7 @@ export function ModelRow({
           ? curatedBudgetText(vramEst, gpuGb, vramBudget)
           : `Needs ~${formatGiB(vramEst)} memory (GPU: ${formatGiB(gpuGb)})`
         : vramStatus === "offload"
-          ? `~${formatGiB(vramEst)} memory. Might be slower with RAM offloading.`
+          ? `${offloadRamGb ? `Needs ~${formatGiB(offloadRamGb)} of free RAM` : `~${formatGiB(vramEst)} memory`}. Might be slower with RAM offloading.`
           : vramStatus === "tight" || vramStatus === "marginal"
             ? `~${formatGiB(vramEst)} VRAM (tight fit on ${formatGiB(gpuGb)})`
             : `~${formatGiB(vramEst)} VRAM`
@@ -1922,13 +1929,15 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
             ),
             successMessage: `Deleted ${c.repo_id}`,
             disabled: deleteDisabled,
-            onConfirm: async () => {
+            onConfirm: async (together) => {
               const a = actions.get();
               await deleteCachedModel(
                 c.repo_id,
                 undefined,
                 a.hfToken || undefined,
                 c.cache_path || undefined,
+                false,
+                together,
               );
               // Repo-wide, so quant pins go too.
               actions.get().unpinRepo(c.repo_id);
@@ -1995,7 +2004,7 @@ function renderDeviceGgufExpander({
         onUpdate: (quant, expectedBytes) =>
           actions.get().updateGgufVariant(c.repo_id, quant, expectedBytes),
         updateDisabled,
-        onDelete: async (quant, cachePath) => {
+        onDelete: async (quant, cachePath, together) => {
           const a = actions.get();
           await deleteCachedModel(
             c.repo_id,
@@ -2003,6 +2012,8 @@ function renderDeviceGgufExpander({
             a.hfToken || undefined,
             cachePath ??
               (mediaPageForTask(c.task) ? c.cache_path || undefined : undefined),
+            false,
+            together,
           );
           actions.get().prunePinnedQuantValidation(c.repo_id, quant);
           actions.get().refreshCachedLists();
@@ -2187,7 +2198,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
               ),
               successMessage: `Deleted ${onDeviceRepoLabel(c.repo_id)} ${variant.quant}`,
               disabled: deleteDisabled,
-              onConfirm: async () => {
+              onConfirm: async (together) => {
                 const hfToken = actions.get().hfToken;
                 await deleteCachedModel(
                   c.repo_id,
@@ -2197,6 +2208,8 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
                     variant.cache_path ??
                     (mediaPageForTask(c.task) ? c.cache_path : undefined) ??
                     undefined,
+                  false,
+                  together,
                 );
                 if (isChatGgufTask(c.task)) {
                   await reconcileGgufPinsAfterDelete(c.repo_id, hfToken || undefined);
@@ -2315,13 +2328,15 @@ const DownloadedGgufDeviceRow = memo(function DownloadedGgufDeviceRow({
                 ),
                 successMessage: `Deleted ${onDeviceRepoLabel(c.repo_id)}`,
                 disabled: deleteDisabled,
-                onConfirm: async () => {
+                onConfirm: async (together) => {
                   const hfToken = actions.get().hfToken;
                   await deleteCachedModel(
                     c.repo_id,
                     undefined,
                     hfToken || undefined,
                     c.cache_path || undefined,
+                    false,
+                    together,
                   );
                   if (isChatGgufTask(c.task)) {
                     // Another remembered folder may still hold a pinned quant.
@@ -2775,7 +2790,11 @@ function GgufVariantExpander({
     renderUpdateDescription?: (quant: string) => ReactNode;
     getUpdateSuccessMessage?: (quant: string) => string;
     updateDisabled?: boolean;
-    onDelete?: (quant: string, cachePath?: string | null) => Promise<void> | void;
+    onDelete?: (
+      quant: string,
+      cachePath?: string | null,
+      together?: CachedCopyInfo[],
+    ) => Promise<void> | void;
     deleteTitle?: string;
     renderDeleteDescription?: (quant: string) => ReactNode;
     getDeleteSuccessMessage?: (quant: string) => string;
@@ -3015,6 +3034,7 @@ function GgufVariantExpander({
         cardGb,
         hostQuantLadder,
         repoId,
+        tablesStream: !diffusionLoad && unifiedLoadBudgetGb !== null,
       }),
     [
       variantGroups,
@@ -3025,6 +3045,8 @@ function GgufVariantExpander({
       cardGb,
       hostQuantLadder,
       repoId,
+      diffusionLoad,
+      unifiedLoadBudgetGb,
     ],
   );
   // Keyed by presentation group while footprints bucket by dependency_key, so ask via the variant.
@@ -3467,8 +3489,8 @@ function GgufVariantExpander({
                           getDeleteVariantSuccessMessage?.(v.quant) ??
                           `Deleted ${repoId} ${v.quant}`,
                         disabled: deleteDisabled,
-                        onConfirm: async () => {
-                          await onDeleteVariant(v.quant, v.cache_ref ?? v.cache_path);
+                        onConfirm: async (together) => {
+                          await onDeleteVariant(v.quant, v.cache_ref ?? v.cache_path, together);
                           if (isChatGgufTask(pipelineTag)) {
                             await reconcileGgufPinsAfterDelete(repoId, hfToken);
                           } else if (pinnedKeys.includes(pinKey(repoId, v.quant))) {
@@ -3605,9 +3627,15 @@ function passesTaskGate(
   filter: HfTaskFilter,
   catalog?: CatalogGroup[],
   activeCatalogArtifactIds?: ReadonlySet<string>,
-  localModel?: { opaque?: boolean },
+  localModel?: CachedModelRepo | LocalModelInfo,
+  servesMlx = false,
 ): boolean {
   if (filter) {
+    if (
+      localModel &&
+      taskMatchesFilter("text-to-speech", filter) &&
+      mlxSpeechRow(localModel, servesMlx)
+    ) return true;
     const exactArtifact =
       repoId && catalog ? artifactForRepoId(repoId, catalog) : null;
     return (
@@ -3726,7 +3754,7 @@ const FORMAT_FILTER_OPTIONS: HubOption<FormatFilter>[] = (
 type ConnectedSortKey = "provider" | "name" | "recent";
 
 const CONNECTED_SORT_OPTIONS: HubOption<ConnectedSortKey>[] = [
-  { value: "provider", label: "Connection" },
+  { value: "provider", label: "Provider" },
   { value: "name", label: "Name" },
   { value: "recent", label: "Recent" },
 ];
@@ -4051,6 +4079,7 @@ export function HubModelPicker({
     const haystack = (m: (typeof loadedModels)[number]) =>
       compactSearchHaystack(m.id);
     const terms = modelSearchTermsFor(debouncedQuery, loadedModels, haystack);
+    if (!terms.length) return loadedModels;
     return loadedModels.filter((m) =>
       compactHaystackHasTerms(haystack(m), terms),
     );
@@ -5020,6 +5049,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         est: number;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     /** Returns the verdict, not a boolean, so `marginal`/`partial` still badge. */
@@ -5137,6 +5167,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           est: curatedFit.sizeGb ? Math.round(curatedFit.sizeGb) : 0,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -5354,10 +5385,12 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               c,
+              servesMlx,
             ) &&
             // Gate on a curated artifact, not a group-key match (base siblings fail the trust gate); unsloth
             // repos must be full pipelines, since from_pretrained fails on single-file repos.
             (!task ||
+              mlxSpeechRow(c, servesMlx) ||
               (isUnslothRepoId(c.repo_id) && !c.single_file) ||
               ((c.task === "automatic-speech-recognition" ||
                 c.task === "text-to-speech") &&
@@ -5405,6 +5438,7 @@ export function HubModelPicker({
         loadTimes,
       ),
     [
+      servesMlx,
       cachedModels,
       downloadedSort,
       loadTimes,
@@ -5439,7 +5473,7 @@ export function HubModelPicker({
     [debouncedQuery, lmStudioModels, localDirModels, customFolderModels],
   );
   const matchesLocalQuery = (m: LocalModelInfo) =>
-    compactHaystackHasTerms(localModelHaystack(m), localTerms);
+    !localTerms.length || compactHaystackHasTerms(localModelHaystack(m), localTerms);
   const sortedLmStudio = useMemo(
     () =>
       sortLocalModels(
@@ -5464,6 +5498,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5481,6 +5516,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       lmStudioModels,
       downloadedSort,
       formatFilter,
@@ -5516,6 +5552,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             (!chatOnly ||
               Boolean(task) ||
@@ -5572,6 +5609,7 @@ export function HubModelPicker({
               catalog,
               activeCatalogArtifactIds,
               m,
+              servesMlx,
             ) &&
             localModelMatchesFormat(m, formatFilter) &&
             matchesLocalQuery(m) &&
@@ -5588,6 +5626,7 @@ export function HubModelPicker({
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
+      servesMlx,
       customFolderModels,
       customSort,
       formatFilter,
@@ -5713,8 +5752,7 @@ export function HubModelPicker({
       .filter((m) =>
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
-      .filter((m) => compactHaystackHasTerms(haystack(m), terms))
-      .slice()
+      .filter((m) => !terms.length || compactHaystackHasTerms(haystack(m), terms))
       .sort((a, b) => {
         const aTime = a.updatedAt ?? -1;
         const bTime = b.updatedAt ?? -1;
@@ -5736,7 +5774,7 @@ export function HubModelPicker({
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
-        compactHaystackHasTerms(repoIdHaystack(c), terms),
+        (!terms.length || compactHaystackHasTerms(repoIdHaystack(c), terms)),
     );
   }, [sortedCachedGguf, showHfSection, debouncedQuery, formatFilter]);
   const visibleCachedModels = useMemo(() => {
@@ -5754,7 +5792,9 @@ export function HubModelPicker({
       repoIdHaystack,
     );
     return sortedCachedModels.filter(
-      (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
+      (c) =>
+        matches(c) &&
+        (!terms.length || compactHaystackHasTerms(repoIdHaystack(c), terms)),
     );
   }, [sortedCachedModels, showHfSection, debouncedQuery, formatFilter]);
 
@@ -5774,15 +5814,16 @@ export function HubModelPicker({
     );
     const matchesQuery = (
       model: (typeof additionalOnDeviceModels)[number],
-      query: string,
+      query: readonly string[],
     ) =>
+      !query.length ||
       pickerSearchMatches(
         model.id,
         [model.id],
         `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
         query,
       );
-    const query = modelSearchQuery(debouncedQuery, (typed) =>
+    const query = modelSearchTerms(debouncedQuery, (typed) =>
       additionalOnDeviceModels.some((model) => matchesQuery(model, typed)),
     );
     const seen = new Set<string>();
@@ -6099,7 +6140,7 @@ export function HubModelPicker({
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        compactHaystackHasTerms(haystack(entry), terms),
+        (!terms.length || compactHaystackHasTerms(haystack(entry), terms)),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6275,7 +6316,8 @@ export function HubModelPicker({
       ...moreRows.map((r) => r.id),
     ]);
     // What the row shows, plus the vendor id a mirror row answers to.
-    const matchesQuery = (id: string, query: string) =>
+    const matchesQuery = (id: string, query: readonly string[]) =>
+      !query.length ||
       pickerSearchMatches(
         id,
         aliasesOf(id),
@@ -6283,7 +6325,7 @@ export function HubModelPicker({
           (catalog ? curatedRow(id).name : null),
         query,
       );
-    const query = modelSearchQuery(debouncedQuery, (typed) =>
+    const query = modelSearchTerms(debouncedQuery, (typed) =>
       ids.some((id) => matchesQuery(id, typed)),
     );
     return (
@@ -6445,7 +6487,7 @@ export function HubModelPicker({
       compactSearchHaystack(model.name, model.providerName, model.id);
     const terms = modelSearchTermsFor(debouncedQuery, externalModels, haystack);
     return externalModels.filter((model) => {
-      if (!compactHaystackHasTerms(haystack(model), terms)) {
+      if (terms.length && !compactHaystackHasTerms(haystack(model), terms)) {
         return false;
       }
       if (connectedModality === "all") return true;
@@ -6786,6 +6828,7 @@ export function HubModelPicker({
         status: PickerFitStatus | null;
         detail: string | null;
         budget?: CuratedBudget;
+        ramGb?: number;
       }
     >();
     const pipelineBudget = artifactBudget(loadScopedGpu(gpu, Boolean(task)));
@@ -6801,6 +6844,7 @@ export function HubModelPicker({
           status: curatedFit.status,
           detail: params ? formatCompact(params) : null,
           budget: curatedBudget(curatedFit),
+          ramGb: "ramGb" in curatedFit ? curatedFit.ramGb : undefined,
         });
         continue;
       }
@@ -7371,12 +7415,14 @@ export function HubModelPicker({
             systemRamGb={expanderRamGb || undefined}
             budgetKnown={expanderBudgetGpu.budgetKnown}
             variantActions={{
-              onDelete: async (variantQuant, cachePath) => {
+              onDelete: async (variantQuant, cachePath, together) => {
                 await deleteCachedModel(
                   entry.id,
                   variantQuant,
                   hfToken || undefined,
                   cachePath ?? undefined,
+                  false,
+                  together,
                 );
                 prunePinnedQuantValidation(entry.id, variantQuant);
                 refreshCachedLists();
@@ -7621,12 +7667,14 @@ export function HubModelPicker({
               ),
               successMessage: `Deleted ${entry.repoId} ${entry.quant}`,
               disabled: deleteDisabled,
-              onConfirm: async () => {
+              onConfirm: async (together) => {
                 await deleteCachedModel(
                   entry.repoId,
                   entry.quant,
                   hfToken || undefined,
                   pinnedCopyPath ?? undefined,
+                  false,
+                  together,
                 );
                 refreshCachedLists();
                 if (isChatGgufTask(diffusionTaskById.get(entry.repoId.toLowerCase()))) {
@@ -8122,7 +8170,7 @@ export function HubModelPicker({
               connectedMatches.length === 0 ? (
                 <div className="px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
                   {externalModels.length === 0
-                    ? "No models from your connections. Set up in Settings then Connections."
+                    ? "No models from your providers. Set up in Settings then Model providers."
                     : "No models match your search."}
                 </div>
               ) : (
@@ -8161,6 +8209,7 @@ export function HubModelPicker({
                             icon={
                               <ApiProviderLogo
                                 providerType={group.providerType}
+                                providerId={group.providerId}
                                 className="size-3.5"
                                 title={group.providerName}
                               />
@@ -8175,7 +8224,7 @@ export function HubModelPicker({
                                 ? () => onConfigureConnection(group.providerId)
                                 : undefined
                             }
-                            configureLabel={`${group.providerName} connection settings`}
+                            configureLabel={`${group.providerName} provider settings`}
                           />
                         ) : null}
                         {collapsed
@@ -8835,6 +8884,7 @@ export function HubModelPicker({
                                 vramStatus={info?.status ?? null}
                                 vramEst={info?.est}
                                 vramBudget={info?.budget}
+                                offloadRamGb={info?.ramGb}
                                 gpuGb={isG ? expanderGpuGb : expanderSystemGpuGb}
                                 onArrowDownIntoChildren={
                                   expandedGguf === id
@@ -8867,12 +8917,14 @@ export function HubModelPicker({
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{
-                                  onDelete: async (quant, cachePath) => {
+                                  onDelete: async (quant, cachePath, together) => {
                                     await deleteCachedModel(
                                       id,
                                       quant,
                                       hfToken || undefined,
                                       cachePath ?? undefined,
+                                      false,
+                                      together,
                                     );
                                     prunePinnedQuantValidation(id, quant);
                                     refreshCachedLists();
@@ -8963,6 +9015,9 @@ export function HubModelPicker({
                               vramBudget={
                                 isKnownGgufRepo(id) ? undefined : vram?.budget
                               }
+                              offloadRamGb={
+                                isKnownGgufRepo(id) ? undefined : vram?.ramGb
+                              }
                               gpuGb={
                                 isKnownGgufRepo(id)
                                   ? expanderGpuGb
@@ -9003,12 +9058,14 @@ export function HubModelPicker({
                               systemRamGb={expanderRamGb || undefined}
                               budgetKnown={expanderBudgetGpu.budgetKnown}
                               variantActions={{
-                                onDelete: async (quant, cachePath) => {
+                                onDelete: async (quant, cachePath, together) => {
                                   await deleteCachedModel(
                                     id,
                                     quant,
                                     hfToken || undefined,
                                     cachePath ?? undefined,
+                                    false,
+                                    together,
                                   );
                                   prunePinnedQuantValidation(id, quant);
                                   refreshCachedLists();
@@ -9146,12 +9203,14 @@ export function HubModelPicker({
                                 systemRamGb={expanderRamGb || undefined}
                                 budgetKnown={expanderBudgetGpu.budgetKnown}
                                 variantActions={{
-                                  onDelete: async (quant, cachePath) => {
+                                  onDelete: async (quant, cachePath, together) => {
                                     await deleteCachedModel(
                                       id,
                                       quant,
                                       hfToken || undefined,
                                       cachePath ?? undefined,
+                                      false,
+                                      together,
                                     );
                                     prunePinnedQuantValidation(id, quant);
                                     refreshCachedLists();
@@ -9244,6 +9303,7 @@ export function HubModelPicker({
           onOpenChange={(next) => {
             if (!next) setInfoModel(null);
           }}
+          providerId={infoModel.model.providerId}
           modelId={infoModel.providerModelId}
           displayName={infoModel.model.name}
           providerName={infoModel.model.providerName}

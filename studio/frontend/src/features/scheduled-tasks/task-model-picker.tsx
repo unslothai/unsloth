@@ -10,7 +10,8 @@ import {
   buildExternalModelId,
   chatLocalModelOptions,
   isDecisionConnection,
-  providerModelDisplayName,
+  connectionModelLabel,
+  useClaudeAgentModelNames,
   useChatRuntimeStore,
   useExternalProvidersStore,
   useModelDisplayNamesVersion,
@@ -91,6 +92,7 @@ export function TaskModelPicker({
 }): ReactElement {
   const t = useT();
   const modelNamesVersion = useModelDisplayNamesVersion();
+  const claudeAgentNames = useClaudeAgentModelNames((state) => state.names);
   const [open, setOpen] = useState(false);
   const modelsFromStore = useChatRuntimeStore((s) => s.models);
   const lorasFromStore = useChatRuntimeStore((s) => s.loras);
@@ -128,13 +130,13 @@ export function TaskModelPicker({
         .flatMap((provider) =>
           provider.models.map((model) => ({
             id: buildExternalModelId(provider.id, model),
-            name: providerModelDisplayName(provider.providerType, model),
+            name: connectionModelLabel(provider.providerType, model, claudeAgentNames),
             providerId: provider.id,
             providerName: provider.name,
             providerType: provider.providerType,
           })),
         ),
-    [connectionsEnabled, providers, modelNamesVersion],
+    [connectionsEnabled, providers, modelNamesVersion, claudeAgentNames],
   );
   const externalConnections = useMemo<ExternalConnectionRef[]>(
     () =>

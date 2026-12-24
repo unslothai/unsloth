@@ -60,6 +60,9 @@ AUTO_DITS = frozenset(
 )
 # Quantized-only under Auto; measured vs INT8-ConvRot, so a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
+# Float32 on an fp16-only card: Auto stays with float16 attention. T4, two cards, 24 prompts, LPIPS to float32: float16
+# 0.101, INT8 0.116, and INT8 saves only 3 of 43 s.
+FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
 # Auto skips two-expert pipelines: Wan 2.2 A14B drifts to another clip; 5B keeps its race.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
 
@@ -97,14 +100,23 @@ AUTO_CUDA_ONLY = frozenset(
 # 15% faster per warm image (15.6 -> 13.2 s, LPIPS 0.002 against flash), first image no slower. Z-Image-Turbo stays off
 # there (11% faster but LPIPS 0.025 mean, 0.057 max). UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN=0 keeps Klein
 # on flash on these two cards.
+# gfx1151, MOSS-Image on its hosted int8 file, against torch SDPA: 15 to 18% faster on Linux, 2.7% on Windows.
+# gfx1151 Linux, Krea-2-Turbo, against torch SDPA: 10% faster.
 _ROCM_CONSUMER_ARCHS = frozenset({"gfx1100", "gfx1200"})
 _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
 ROCM_AUTO_DITS: dict = {
     ("gfx1100", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1200", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
-    ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
-    ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
+    ("gfx1151", "linux"): frozenset(
+        {
+            "Krea2Transformer2DModel",
+            "MOSSImageTransformer",
+            "QwenImage21Transformer2DModel",
+            "WanTransformer3DModel",
+        }
+    ),
+    ("gfx1151", "win32"): frozenset({"MOSSImageTransformer", "QwenImage21Transformer2DModel"}),
     ("gfx1201", "linux"): frozenset(
         {
             "Flux3Transformer2DModel",
@@ -113,6 +125,11 @@ ROCM_AUTO_DITS: dict = {
             "ZImageTransformer2DModel",
         }
     ),
+}
+# (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
+FIRST_START_ATTENTION: dict = {
+    "Flux3Transformer2DModel": (24, 128),
+    "QwenImage21Transformer2DModel": (32, 128),
 }
 # processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
@@ -807,6 +824,49 @@ def rocm_auto_dits(index: int) -> frozenset:
         return frozenset()
 
 
+def _native_int8(dit: Any) -> bool:
+    from .diffusion_native_quant import NATIVE_INT8, is_native_linear
+    return any(is_native_linear(m) and m.scheme == NATIVE_INT8 for m in dit.modules())
+
+
+def _auto_skip_reason(
+    dit: Any, pipe: Any, auto_dits: Any, rocm: bool, half: bool, speed_unset_only: bool
+) -> Optional[str]:
+    from .diffusion_native_quant import is_native_quantised
+
+    name = type(dit).__name__
+    if name not in auto_dits:
+        return "no measurement switched it on for this model, card and OS"
+    if half and name in FP16_CARD_NATIVE_DITS:
+        return "float16 attention is closer to float32 on this card"
+    if speed_unset_only and name not in SPEED_UNSET_DITS and not half:
+        return "Speed is unset and this load gives it no speed profile"
+    if (
+        name in AUTO_QUANTIZED_ONLY
+        and not quantized_weights(dit)
+        # Studio's own Linear class is no nn.Linear; on ROCm it also holds fp8, which was not measured
+        and not (half and is_native_quantised(dit))
+        and not (rocm and _native_int8(dit))
+    ):
+        return "it was measured on INT8 weights only and these are not"
+    if name in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe):
+        return "a second expert denoises too"
+    return None
+
+
+def _log_skips(skipped: dict, logger: Any) -> None:
+    if logger is None:
+        return
+    known = AUTO_DITS.union(*ROCM_AUTO_DITS.values())
+    for name, reason in skipped.items():
+        if name in known:
+            logger.info(
+                "diffusion.int8_attention: Auto keeps the standard attention for %s (%s)",
+                name,
+                reason,
+            )
+
+
 def _target_device(target: Any) -> str:
     return str(getattr(target, "torch_device", None) or getattr(target, "device", "") or "")
 
@@ -823,16 +883,21 @@ def _install(
     import torch
 
     from . import diffusion_int8_attention as I8
+    from .diffusion_fp16_attention import wanted as fp16_attention_wanted
 
     remove(pipe)
     setting = I8.mode(policy)
     if setting == "off" or not enabled():
         return 0
     forced = setting == "force" or I8.requested(requested)
-    if not forced and not speed_active:
-        return 0
     device = _target_device(target)
     if not device.startswith("cuda") or not torch.cuda.is_available():
+        return 0
+    if not forced and not speed_active:
+        _log_skips(
+            {type(d).__name__: "Speed is off, or starts at a later picture" for d in _dits(pipe)},
+            logger,
+        )
         return 0
     dev = torch.device(device)
     index = I8._device_index(dev)
@@ -841,8 +906,6 @@ def _install(
     auto_dits = AUTO_DITS
     if rocm and not forced:
         auto_dits = rocm_auto_dits(index)
-        if not auto_dits:
-            return 0
     dtype = getattr(target, "dtype", None)
     if str(dtype) not in ("torch.float16", "torch.bfloat16"):
         dtype = (
@@ -851,13 +914,17 @@ def _install(
     candidates = []
     cuda_only = set()
     family: dict = {}
+    skipped: dict = {}
     for dit in _dits(pipe):
-        if not forced and (
-            type(dit).__name__ not in auto_dits
-            or (speed_unset_only and type(dit).__name__ not in SPEED_UNSET_DITS)
-            or (type(dit).__name__ in AUTO_QUANTIZED_ONLY and not quantized_weights(dit))
-            or (type(dit).__name__ in AUTO_SINGLE_EXPERT_ONLY and two_expert_pipeline(pipe))
-        ):
+        # a float32 denoiser on an fp16-only card reaches the kernel through diffusion_fp16_attention alone
+        half = fp16_attention_wanted(dit, dev)
+        reason = (
+            None
+            if forced
+            else _auto_skip_reason(dit, pipe, auto_dits, rocm, half, speed_unset_only)
+        )
+        if reason is not None:
+            skipped[type(dit).__name__] = reason
             continue
         native = set() if forced else native_block_modules(dit)
         mods = [
@@ -881,6 +948,7 @@ def _install(
         family.update((id(m), type(dit).__name__) for m in mods)
         if not forced and not rocm and type(dit).__name__ in AUTO_CUDA_ONLY:
             cuda_only.update(id(m) for m in mods)
+    _log_skips(skipped, logger)
     if not candidates or install_dispatch_route() == 0:
         return 0
     I8.int8_attention_op()

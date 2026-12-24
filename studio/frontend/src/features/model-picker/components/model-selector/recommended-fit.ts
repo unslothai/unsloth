@@ -132,9 +132,9 @@ export function pickerSearchMatches(
   id: string,
   aliases: readonly string[],
   label: string | null | undefined,
-  query: string,
+  query: string | readonly string[],
 ): boolean {
-  const terms = compactSearchTerms(query);
+  const terms = typeof query === "string" ? compactSearchTerms(query) : query;
   if (terms.length === 0) {
     return true;
   }

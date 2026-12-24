@@ -161,7 +161,8 @@ class El {
   }
 }
 
-const observers: { cb: () => void; target: El }[] = [];
+type Rec = { target: El; attributeName: string | null };
+const observers: { cb: (records: Rec[]) => void; target: El }[] = [];
 const listeners = new Map<string, Set<(e: { target: unknown }) => void>>();
 let now = 0;
 let intervals: { fn: () => void; ms: number; next: number }[] = [];
@@ -227,8 +228,8 @@ function world() {
       return { ...values, getPropertyValue: (p: string) => values[p] ?? "" };
     },
     MutationObserver: class {
-      cb: () => void;
-      constructor(cb: () => void) {
+      cb: (records: Rec[]) => void;
+      constructor(cb: (records: Rec[]) => void) {
         this.cb = cb;
       }
       observe(target: El) {
@@ -263,8 +264,9 @@ const advance = (ms: number) => {
   }
   now = end;
 };
-const mutate = (target: El) => {
-  for (const o of observers.filter((o) => o.target === target)) o.cb();
+const mutate = (target: El, ...attributeNames: string[]) => {
+  const names = attributeNames.length ? attributeNames : [null];
+  for (const o of observers.filter((o) => o.target === target)) o.cb(names.map((attributeName) => ({ target, attributeName })));
 };
 const fire = (type: string, target: El) => {
   for (const fn of listeners.get(type) ?? []) fn({ target });
@@ -287,6 +289,32 @@ function desktopFrame(w: ReturnType<typeof world>) {
     "mask-size": "280px 100%, 1500px 34px",
   };
 }
+
+test("hidden Glass stops polling and checks display scale immediately on return", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  assert.ok(engaged(w));
+  for (let i = 0; i < 50; i++) {
+    Object.assign(document, { hidden: true });
+    fire("visibilitychange", w.html);
+    assert.equal(intervals.length, 0);
+    dpr = 2;
+    advance(1000);
+    assert.ok(engaged(w));
+    Object.assign(document, { hidden: false });
+    fire("visibilitychange", w.html);
+    fire("visibilitychange", w.html);
+    assert.equal(intervals.length, 1);
+    assert.ok(!engaged(w));
+    dpr = 1;
+    advance(1000);
+    assert.ok(engaged(w));
+  }
+  stop();
+  assert.equal(listeners.get("visibilitychange")?.size, 0);
+  assert.equal(intervals.length, 0);
+});
 
 test("the copy replaces the live blur only once the layout has held still, under the sidebar, and stop() undoes it", () => {
   const w = world();
@@ -330,6 +358,26 @@ test("any change behind the sidebar hands it back to the live blur at once, and 
   stop();
 });
 
+test("scaled windows skip sidebar queries and resume after zoom returns to 1x", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  assert.ok(engaged(w));
+  dpr = 2;
+  const query = document.querySelector;
+  try {
+    document.querySelector = () => assert.fail("unnecessary sidebar search at 2x");
+    advance(1000);
+    assert.ok(!engaged(w));
+  } finally {
+    document.querySelector = query;
+  }
+  dpr = 1;
+  advance(1000);
+  assert.ok(engaged(w));
+  stop();
+});
+
 test("the live blur stays wherever the copy cannot match it", () => {
   const cases: [string, (w: ReturnType<typeof world>) => void][] = [
     ["a scaled or zoomed window", () => (dpr = 1.25)],
@@ -344,11 +392,6 @@ test("the live blur stays wherever the copy cannot match it", () => {
       desktopFrame(w);
       w.container.computed["--studio-chat-settings-docked-width"] = "320px";
     }],
-    ["a liquid lens drawing the Desktop frame", (w) => {
-      desktopFrame(w);
-      w.container.attrs.set("data-glass-lens-host", "");
-    }],
-    ["a liquid lens drawing the sidebar", (w) => w.host.attrs.set("data-glass-lens-host", "")],
   ];
   for (const [name, setup] of cases) {
     const w = world();
@@ -359,6 +402,36 @@ test("the live blur stays wherever the copy cannot match it", () => {
     assert.deepEqual(w.container.children, [w.host], name);
     stop();
   }
+});
+
+for (const frame of [false, true]) {
+  test(`a liquid lens on the ${frame ? "Desktop frame" : "sidebar"} keeps its glass while the still copy stands in for the blur`, () => {
+    const w = world();
+    if (frame) desktopFrame(w);
+    const el = frame ? w.container : w.host;
+    const glassOf = () => glass.glassLayer(el as unknown as HTMLElement);
+    el.attrs.set("data-glass-lens-host", "");
+    const style = frame ? el.pseudo["::before"] : el.computed;
+    style.backgroundColor = "rgb(1, 2, 3)";
+    const live = glassOf();
+    assert.equal(live?.filter, "blur(14px) saturate(1.9)");
+    const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+    advance(1000);
+    assert.ok(el.hasAttribute(glass.STATIC_GLASS_ATTR), "a spinner over a live blur blurs the whole sidebar again on every step");
+    style.backdropFilter = "none";
+    assert.deepEqual([glassOf()?.filter, glassOf()?.style.backgroundColor], [live?.filter, "rgb(1, 2, 3)"]);
+    advance(5000);
+    assert.ok(el.hasAttribute(glass.STATIC_GLASS_ATTR), "and nothing about the lens drops the copy again");
+    stop();
+    assert.equal(glassOf(), null, "a surface without glass has none");
+  });
+}
+
+test("the lens takes its surface's glass through the still copy and follows it on and off", () => {
+  const lens = readSrc("features/chat-background/lens.tsx");
+  assert.match(lens, /const glass = glassLayer\(source\);/);
+  assert.match(lens, /const blur = glass \? glass\.filter : "";/);
+  assert.match(lens, /motion\.observe\(host, \{[^}]*attributeFilter: \[[^\]]*STATIC_GLASS_ATTR/);
 });
 
 test("a wallpaper pseudo-element the page turns off stays off in every copy, and turning it back on rebuilds them", () => {
@@ -407,4 +480,38 @@ test("the frame's ::before drops only its blur while the copy is mounted", () =>
   assert.ok(rule, "missing the static-glass frame rule");
   assert.match(rule[1], /backdrop-filter: none !important;/);
   assert.doesNotMatch(rule[1], /background|content|z-index|mask/);
+});
+
+test("the copy is built while glass-motion.ts holds the live blur off, from the blur last seen", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  w.host.attrs.set("data-glass-moving", "");
+  w.host.computed.backdropFilter = "none";
+  advance(glass.STABLE_MS + 400);
+  assert.ok(engaged(w));
+  assert.equal(w.container.children[0].children[0].style.filter, "blur(14px) saturate(1.9)");
+  mutate(w.html);
+  assert.ok(!engaged(w));
+  advance(2000);
+  assert.ok(!engaged(w), "a theme or strength change may have changed the blur: wait to see it live");
+  w.host.attrs.delete("data-glass-moving");
+  advance(2000);
+  assert.ok(!engaged(w), "a sidebar with no blur of its own gets no copy");
+  w.host.computed.backdropFilter = "blur(20px)";
+  advance(2000);
+  assert.equal(w.container.children[0].children[0].style.filter, "blur(20px)");
+  stop();
+});
+
+test("a modal opening or closing marks the wallpaper without changing its look, so the copy stays", () => {
+  const w = world();
+  const stop = glass.startStaticGlass(w.wallpaper as unknown as HTMLElement);
+  advance(1000);
+  const layer = w.container.children[0];
+  mutate(w.wallpaper, "data-aria-hidden", "data-modal-lock-region");
+  assert.ok(engaged(w));
+  assert.equal(w.container.children[0], layer);
+  mutate(w.wallpaper, "data-aria-hidden", "style");
+  assert.ok(!engaged(w), "any other change still drops it");
+  stop();
 });

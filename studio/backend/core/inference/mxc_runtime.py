@@ -596,10 +596,8 @@ def choose_pin(
         # Studio keeps the software sandbox here (mxc_probe); the pin only names what setup would fetch.
         return LEGACY_PIN, f"{where} is older than build {MIN_WINDOWS_BUILD}"
     if demoted & _BASE_CONTAINER_VERSIONS:
-        return LEGACY_PIN, (
-            f"MXC {', '.join(sorted(demoted & _BASE_CONTAINER_VERSIONS, reverse = True))} "
-            f"failed its probe on {where}"
-        )
+        # The installer records every pin that shares the requirement, though only one was probed.
+        return LEGACY_PIN, f"the built-in container failed its probe on {where}"
     if api_present is not None:
         builtin = api_present
         source = (

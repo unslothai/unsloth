@@ -163,7 +163,7 @@ def test_the_fit_recovery_rungs_stand_down_for_this_refusal():
         others = [t for t in terms if t != "_startup_crashed"]
         if all(t.startswith("self._is_") for t in others):
             continue  # a crash classifier, not a retry
-        if others == ["_grow_plain"]:
+        if others in (["_grow_plain"], ["_grow_plain or _lend_now"]):
             # #23953 plan revert, not a --fit rung: the stock plan it lands on meets the gated rungs below.
             plan_reverts.append(node.lineno)
             continue

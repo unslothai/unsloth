@@ -289,7 +289,7 @@ def test_a_switch_names_the_backend_and_keeps_the_installed_release(monkeypatch,
     assert seen["cmd"][seen["cmd"].index("--llama-backend") + 1] == "vulkan"
     assert seen["cmd"][seen["cmd"].index("--published-release-tag") + 1] == "b9596-mix-abc"
     assert seen["env"]["UNSLOTH_LLAMA_CPP_BACKEND"] == "vulkan"
-    assert job["message"] == "llama.cpp is now running on vulkan."
+    assert job["message"] == "Unsloth optimized llama.cpp is now running on vulkan."
 
 
 @pytest.mark.parametrize(
@@ -319,7 +319,10 @@ def test_a_backend_with_no_build_here_is_reported_by_name(monkeypatch, tmp_path)
     job = _await_job()
 
     assert job["state"] == "error"
-    assert "Could not install a rocm llama.cpp build on this machine" in job["error"]
+    assert (
+        "Could not install the rocm Unsloth optimized llama.cpp build on this machine"
+        in job["error"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -357,7 +360,10 @@ def test_update_failure_names_the_environment_pinned_backend(
     job = _await_job()
 
     assert job["state"] == "error"
-    assert f"Could not install a {expected} llama.cpp build on this machine" in job["error"]
+    assert (
+        f"Could not install the {expected} Unsloth optimized llama.cpp build on this machine"
+        in job["error"]
+    )
 
 
 def test_an_automatic_update_does_not_blame_a_backend_nobody_requested(monkeypatch, tmp_path):
@@ -386,7 +392,7 @@ def test_an_automatic_update_does_not_blame_a_backend_nobody_requested(monkeypat
     job = _await_job()
 
     assert job["state"] == "error"
-    assert "Could not install a llama.cpp build on this machine" in job["error"]
+    assert "Could not install the Unsloth optimized llama.cpp build on this machine" in job["error"]
     assert "requested" not in job["error"]
 
 
@@ -595,8 +601,12 @@ def test_a_switch_and_an_update_cannot_run_at_once(monkeypatch, tmp_path):
         update = upd.start_update()
         assert switch["reason"] == "already_running"
         assert update["reason"] == "already_running"
-        assert switch["message"] == "Another llama.cpp install is already running."
-        assert update["message"] == "Another llama.cpp install is already running."
+        assert (
+            switch["message"] == "Another Unsloth optimized llama.cpp install is already running."
+        )
+        assert (
+            update["message"] == "Another Unsloth optimized llama.cpp install is already running."
+        )
     finally:
         upd._reset_job_for_tests()
 

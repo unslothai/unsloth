@@ -3,44 +3,99 @@
 
 import { useSyncExternalStore } from "react";
 import { savedSystemLanguages } from "../i18n/system-languages.ts";
+import { browserTimeZone } from "./time-format.ts";
 
-// Display only: telemetry, thresholds and chart scales stay in Celsius.
 export const TEMPERATURE_UNIT_STORAGE_KEY = "unsloth_temperature_unit";
 
 export type TemperatureUnit = "C" | "F";
 
 const listeners = new Set<() => void>();
 
+// IANA zone.tab (US) plus legacy names returned by some runtimes.
+const usZones = new Set([
+  "America/Adak",
+  "America/Anchorage",
+  "America/Atka",
+  "America/Boise",
+  "America/Chicago",
+  "America/Denver",
+  "America/Detroit",
+  "America/Fort_Wayne",
+  "America/Indiana/Indianapolis",
+  "America/Indiana/Knox",
+  "America/Indiana/Marengo",
+  "America/Indiana/Petersburg",
+  "America/Indiana/Tell_City",
+  "America/Indiana/Vevay",
+  "America/Indiana/Vincennes",
+  "America/Indiana/Winamac",
+  "America/Indianapolis",
+  "America/Juneau",
+  "America/Kentucky/Louisville",
+  "America/Kentucky/Monticello",
+  "America/Knox_IN",
+  "America/Los_Angeles",
+  "America/Louisville",
+  "America/Menominee",
+  "America/Metlakatla",
+  "America/New_York",
+  "America/Nome",
+  "America/North_Dakota/Beulah",
+  "America/North_Dakota/Center",
+  "America/North_Dakota/New_Salem",
+  "America/Phoenix",
+  "America/Shiprock",
+  "America/Sitka",
+  "America/Yakutat",
+  "Pacific/Honolulu",
+  "US/Alaska",
+  "US/Aleutian",
+  "US/Arizona",
+  "US/Central",
+  "US/East-Indiana",
+  "US/Eastern",
+  "US/Hawaii",
+  "US/Indiana-Starke",
+  "US/Michigan",
+  "US/Mountain",
+  "US/Pacific",
+]);
+
 function localeRegion(): string | undefined {
   const tags = [
     ...(savedSystemLanguages() ?? []),
     ...(globalThis.navigator?.languages ?? []),
-    Intl.DateTimeFormat().resolvedOptions().locale,
   ];
   for (const tag of tags) {
     try {
       const region = new Intl.Locale(tag).region;
-      if (region) return region;
+      if (region) {
+        return region;
+      }
     } catch {
-      // malformed tag
+      // Ignore malformed language tags.
     }
   }
-  return undefined;
+  try {
+    const locale = Intl.DateTimeFormat().resolvedOptions().locale;
+    return new Intl.Locale(locale).region;
+  } catch {
+    return undefined;
+  }
 }
 
-let cachedDefault: { key: string; unit: TemperatureUnit } | undefined;
+let cachedDefault: TemperatureUnit | undefined;
 
-/** Offline guess from the OS / browser locale region; no network lookup. */
 export function defaultTemperatureUnit(): TemperatureUnit {
-  // Read on every render, so only a languages change re-derives it.
-  const key = JSON.stringify([
-    savedSystemLanguages(),
-    globalThis.navigator?.languages,
-  ]);
-  if (cachedDefault?.key !== key) {
-    cachedDefault = { key, unit: localeRegion() === "US" ? "F" : "C" };
+  if (!cachedDefault) {
+    const zone = browserTimeZone();
+    const isUS =
+      zone.includes("/") && !zone.startsWith("Etc/")
+        ? usZones.has(zone)
+        : localeRegion() === "US";
+    cachedDefault = isUS ? "F" : "C";
   }
-  return cachedDefault.unit;
+  return cachedDefault;
 }
 
 export function getTemperatureUnit(): TemperatureUnit {
@@ -48,14 +103,13 @@ export function getTemperatureUnit(): TemperatureUnit {
   try {
     stored = localStorage.getItem(TEMPERATURE_UNIT_STORAGE_KEY);
   } catch {
-    // storage unavailable
+    return defaultTemperatureUnit();
   }
   return stored === "F" || stored === "C" ? stored : defaultTemperatureUnit();
 }
 
 export function setTemperatureUnit(unit: TemperatureUnit): void {
   try {
-    // Stored either way: a US user who picks C must not fall back to the F default.
     localStorage.setItem(TEMPERATURE_UNIT_STORAGE_KEY, unit);
   } catch {
     // storage unavailable

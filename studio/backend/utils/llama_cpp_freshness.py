@@ -187,7 +187,7 @@ def check_prebuilt_freshness(
 
 def format_stale_warning(info: dict) -> str:
     """Human-readable one-liner for stale prebuilt info."""
-    return _flow.format_stale_warning(info, component = "llama.cpp")
+    return _flow.format_stale_warning(info, component = "Unsloth optimized llama.cpp")
 
 
 def reset_caches(*, drop_disk: bool = False) -> None:

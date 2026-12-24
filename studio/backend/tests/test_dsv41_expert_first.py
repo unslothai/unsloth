@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""r75 expert-first: Auto drops DSpark for DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB CUDA card."""
+"""r75 expert-first: Auto drops DSpark for DeepSeek-V4.1-Flash-1214 UD-IQ1_S spilled on one 32 GB or 24 GB CUDA card."""
 
 from __future__ import annotations
 
@@ -60,6 +60,87 @@ def test_kill_switch(value, monkeypatch):
     assert not lc._dsv41_expert_first_ok(env = None, **GOOD)
 
 
+SWITCH_24G = "UNSLOTH_DSV41_EXPERT_FIRST_24G"
+# RTX 4090 host: probe 12.9% resident without DSpark vs 5.5% with it.
+GOOD_24G = dict(gpu_total_mib = [24564], host_ram_mib = 251 * 1024, expert_shares = (0.129, 0.055))
+
+
+def test_24g_card_on_by_default(monkeypatch):
+    monkeypatch.delenv(SWITCH_24G, raising = False)
+    assert _ok(**GOOD_24G)
+    assert _ok(env = {SWITCH_24G: "1"}, **GOOD_24G)
+    assert _ok(**dict(GOOD_24G, gpu_total_mib = [24576]))
+    assert _ok(**dict(GOOD_24G, gpu_total_mib = [23 * 1024]))
+
+
+@pytest.mark.parametrize("value", ["0", "off", "false", "no"])
+def test_24g_kill_switch_keeps_the_32g_rule(value, monkeypatch):
+    assert not _ok(env = {SWITCH_24G: value}, **GOOD_24G)
+    monkeypatch.setenv(SWITCH_24G, value)
+    assert not lc._dsv41_expert_first_ok(env = None, **dict(GOOD, **GOOD_24G))
+    assert _ok(env = {SWITCH_24G: value})
+    assert lc._dsv41_expert_first_ok(env = None, **GOOD)
+
+
+def test_24g_card_follows_the_master_switch():
+    assert not _ok(env = {SWITCH: "0"}, **GOOD_24G)
+
+
+@pytest.mark.parametrize(
+    "ctx, free, total, avail, env, want",
+    [
+        (131072, 23700, 24564, 241 * 1024, {}, True),
+        (163840, 24109, 24564, 241 * 1024, {}, True),
+        (189440, 24124, 24576, 251 * 1024, {}, True),
+        (189440, 23552, 23552, 230 * 1024, {}, True),
+        (189696, 24124, 24576, 251 * 1024, {}, False),  # past 4090 Auto fit ceiling (189440)
+        (130816, 24109, 24564, 241 * 1024, {}, False),
+        (131072, 22000, 24564, 241 * 1024, {}, False),  # occupied 24 GB card (< 23 GiB free)
+        (131072, 23034, 23034, 241 * 1024, {}, False),  # L4 22.5 GiB
+        (131072, 24109, 24564, 229 * 1024, {}, False),  # < 230 GiB available RAM
+        (131072, 30000, 32607, 241 * 1024, {}, False),  # occupied 32 GB card stays < 31 GiB rule
+        (161024, 32111, 32607, 241 * 1024, {}, False),  # 32 GB f16 Auto ceiling (160768) unchanged
+        (131072, 24109, 24564, 241 * 1024, {SWITCH_24G: "0"}, False),
+        (131072, 32111, 32607, 241 * 1024, {SWITCH_24G: "0"}, True),  # 32 GB unaffected
+        (131072, 24109, None, 241 * 1024, {}, False),  # unknown card total stays off
+        (131072, 24109, 0, 241 * 1024, {}, False),
+        (
+            131072,
+            24109,
+            24564,
+            241 * 1024,
+            {"UNSLOTH_DSV41_EXPERT_FIRST": "0"},
+            True,
+        ),  # master switch: caller
+    ],
+)
+def test_24g_fixed_context_window_and_switches(ctx, free, total, avail, env, want):
+    assert (
+        lc._dsv41_fixed_expert_first_ok(
+            requested_ctx = ctx,
+            effective_ctx = ctx,
+            gpu_free_mib = free,
+            gpu_total_mib = total,
+            host_available_mib = avail,
+            env = env,
+        )
+        is want
+    )
+
+
+@pytest.mark.parametrize(
+    "shares, want",
+    [
+        ((0.129, 0.055), True),
+        ((0.10, 0.05), False),  # < 6 points back
+        ((0.30, 0.16), False),  # the drafter already leaves >= 15% resident
+        (None, False),
+    ],
+)
+def test_24g_probe_threshold(shares, want):
+    assert _ok(**dict(GOOD_24G, expert_shares = shares)) is want
+
+
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
 def test_linux_only(platform, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", platform)
@@ -89,7 +170,8 @@ def test_other_models(kw):
 @pytest.mark.parametrize(
     "kw",
     [
-        dict(gpu_total_mib = [24564]),  # 4090
+        dict(gpu_total_mib = [23034]),  # L4 (22.5 GiB): not measured
+        dict(gpu_total_mib = [16303]),  # 5070 Ti
         dict(gpu_total_mib = [49140]),  # 6000 Ada
         dict(gpu_total_mib = [97887]),  # RTX PRO 6000
         dict(gpu_total_mib = [32607, 32607]),

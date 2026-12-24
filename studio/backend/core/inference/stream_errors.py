@@ -107,6 +107,18 @@ def stream_error_from_chunk(chunk: Any) -> Optional[LlamaStreamError]:
     )
 
 
+def is_generation_limit(chunk: dict, error: LlamaStreamError) -> bool:
+    detail = chunk.get("error")
+    return not error.kv_starvation and (
+        error.context_oversize
+        or isinstance(detail, dict)
+        and (
+            detail.get("code") == "context_length_exceeded"
+            or detail.get("type") == "exceed_context_size_error"
+        )
+    )
+
+
 def stopping_word_from_chunk(chunk: Any) -> Optional[str]:
     verbose = chunk.get("__verbose") if isinstance(chunk, dict) else None
     return (verbose.get("stopping_word") or None) if isinstance(verbose, dict) else None

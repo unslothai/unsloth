@@ -7,6 +7,7 @@ import asyncio
 import functools
 import hashlib
 import re
+import sys
 import threading
 import time
 from contextvars import ContextVar
@@ -133,7 +134,7 @@ from utils import (
     systemone_settings,
     tool_result_limit,
 )
-from utils import video_cpu_settings
+from utils import claude_agent_settings, video_cpu_settings
 from utils.download_speed_limit import (
     DownloadSpeedLimitUnavailableError,
     get_download_speed_limit_mbps,
@@ -922,7 +923,8 @@ class HelperPrecacheResponse(BaseModel):
 
 
 class DeveloperModePayload(BaseModel):
-    video_cpu: StrictBool
+    video_cpu: Optional[StrictBool] = None
+    claude_agent: Optional[StrictBool] = None
 
 
 class DeveloperModeResponse(BaseModel):
@@ -937,6 +939,10 @@ class DeveloperModeResponse(BaseModel):
     video_cpu_applicable: bool
     host_ram_bytes: Optional[int] = None
     min_ram_bytes: int = video_cpu_settings.VIDEO_CPU_MIN_RAM_GB * 1024**3
+    claude_agent: bool = False
+    claude_agent_setting: bool = False
+    default_claude_agent: bool = claude_agent_settings.DEFAULT_CLAUDE_AGENT_ENABLED
+    claude_agent_env_override: Optional[bool] = None
 
 
 class DownloadTransportPayload(BaseModel):
@@ -1061,6 +1067,7 @@ class VramBudgetResponse(BaseModel):
     max_fraction: float = VRAM_FRACTION_MAX
     # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
+    moe_reserve_mib: Optional[int] = None
 
 
 class HuggingFaceCachePayload(BaseModel):
@@ -1412,6 +1419,9 @@ def _developer_mode_response() -> DeveloperModeResponse:
         video_cpu_env_override = video_cpu_settings.video_cpu_env_override(),
         video_cpu_applicable = applicable,
         host_ram_bytes = video_cpu_settings.host_ram_bytes(),
+        claude_agent = claude_agent_settings.claude_agent_setting_enabled(),
+        claude_agent_setting = claude_agent_settings.get_claude_agent_setting(),
+        claude_agent_env_override = claude_agent_settings.claude_agent_env_override(),
     )
 
 
@@ -1546,12 +1556,27 @@ def _vram_budget_reload_required(fraction: float) -> bool:
         return False
 
 
+def _vram_budget_moe_reserve_mib() -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference import llama_cpp as lc
+
+        if not lc.LlamaCppBackend._sysmem_fallback_risk():
+            return None
+        mib = lc._windows_sysmem_fit_margin_mib(lc._WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB)
+        return int(mib) if mib > lc._LLAMA_FIT_TARGET_DEFAULT_MIB else None
+    except Exception:
+        return None
+
+
 def _vram_budget_response() -> VramBudgetResponse:
     fraction, is_stored = get_vram_budget_state()
     return VramBudgetResponse(
         fraction = fraction,
         is_stored = is_stored,
         reload_required = _vram_budget_reload_required(fraction),
+        moe_reserve_mib = _vram_budget_moe_reserve_mib(),
     )
 
 
@@ -1882,8 +1907,21 @@ def get_developer_mode(
 def update_developer_mode(
     payload: DeveloperModePayload, current_subject: str = Depends(get_current_subject)
 ) -> DeveloperModeResponse:
+    if payload.video_cpu is None and payload.claude_agent is None:
+        raise HTTPException(status_code = 400, detail = "No Developer mode setting to change.")
     try:
-        enabled = video_cpu_settings.set_video_cpu_setting(payload.video_cpu)
+        if payload.video_cpu is not None:
+            enabled = video_cpu_settings.set_video_cpu_setting(payload.video_cpu)
+            logger.info(
+                "settings.developer_mode_updated subject=%s video_cpu=%s", current_subject, enabled
+            )
+        if payload.claude_agent is not None:
+            enabled = claude_agent_settings.set_claude_agent_setting(payload.claude_agent)
+            logger.info(
+                "settings.developer_mode_updated subject=%s claude_agent=%s",
+                current_subject,
+                enabled,
+            )
     except ValueError as exc:
         raise log_and_http_error(
             exc,
@@ -1892,7 +1930,6 @@ def update_developer_mode(
             event = "settings.update_developer_mode_failed",
             log = logger,
         ) from exc
-    logger.info("settings.developer_mode_updated subject=%s video_cpu=%s", current_subject, enabled)
     return _developer_mode_response()
 
 
@@ -2794,6 +2831,51 @@ def update_openai_auto_switch(
         media_idle_unload_active = get_media_auto_unload_idle_seconds() > 0,
         media_auto_switch_model = media_auto_switch,
     )
+
+
+class ConnectionModelAccess(BaseModel):
+    key_id: StrictInt = Field(gt = 0)
+    model: StrictStr = Field(min_length = 1, max_length = 128)
+    enabled: StrictBool
+
+
+@_owner_settings_router.get("/connection-models")
+def get_connection_models(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    from auth import storage
+    from core.inference.connection_api import available_models
+
+    require_ui_session(via_api_key)
+    return {
+        "keys": storage.connection_api_keys(current_subject),
+        "models": available_models(),
+    }
+
+
+@_owner_settings_router.patch("/connection-models")
+def change_connection_model_access(
+    payload: ConnectionModelAccess,
+    credential: tuple = Depends(get_current_credential),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    from auth import storage
+    from core.inference.connection_api import available_models
+
+    require_ui_session(via_api_key)
+    # A removed or disabled model must still be revocable.
+    if payload.enabled and payload.model not in available_models():
+        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Model providers.")
+    try:
+        updated = storage.set_connection_model_access(
+            *credential, payload.key_id, payload.model, payload.enabled
+        )
+    except storage.CredentialRotated:
+        raise HTTPException(status_code = 401, detail = "Invalid or expired token") from None
+    if not updated:
+        raise HTTPException(status_code = 404, detail = "API key unavailable.")
+    return get_connection_models(credential[0], via_api_key)
 
 
 class ModelAliasEntry(BaseModel):
@@ -5341,7 +5423,7 @@ class PersonalizationProfile(BaseModel):
     displayName: str = Field("", max_length = 200)
     nickname: str = Field("", max_length = 200)
     avatarDataUrl: Optional[str] = Field(None, max_length = MAX_AVATAR_DATA_URL_BYTES)
-    avatarShape: Literal["circle", "rounded"] = "circle"
+    avatarShape: Literal["circle", "rounded", "none"] = "circle"
     showGreetingSloth: bool = True
     greetingStyle: Literal["text", "image"] = "text"
     greetingIcon: Literal["sloth", "custom", "none"] = "sloth"
@@ -5784,7 +5866,9 @@ class ChatPrefsPayload(BaseModel):
     newChatComposerPosition: Optional[int] = Field(None, ge = 0, le = 100)
     showTurnNavigation: Optional[bool] = None
     richTextPaste: Optional[bool] = None
+    temporaryChatByDefault: Optional[bool] = None
     generationStatsUpdates: Optional[Literal["settled", "realtime"]] = None
+    followUpQuestions: Optional[bool] = None
 
 
 _PlusMenuId = Annotated[str, Field(max_length = 64)]

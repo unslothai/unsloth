@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Memoised marker scans of llama.cpp / sd.cpp binaries: answers kept per file version, never bytes; unreadable files fail closed."""
+"""Memoised marker scans and probe outputs of llama.cpp / sd.cpp / audio.cpp binaries: answers kept per file version, never bytes; unreadable files fail closed."""
 
 from __future__ import annotations
 
+import fnmatch
 import mmap
 import os
 import re
 import stat
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Hashable, Iterable, Optional, Union
@@ -20,6 +22,8 @@ _MAX_FILES = 512
 _MAX_KEYS_PER_FILE = 4096
 _MAX_DIRS = 512
 _MAX_FAMILY_KEYS = 1024
+_MAX_FAMILIES = 1024
+_RACY_NS = 2_000_000_000
 
 _lock = threading.Lock()
 _scan_lock = threading.Lock()
@@ -28,6 +32,9 @@ _failed: "OrderedDict[tuple, None]" = OrderedDict()
 _globs: "OrderedDict[tuple, tuple]" = OrderedDict()
 _families: dict[Hashable, dict] = {}
 maps = 0
+probes = 0
+# Full-file maps per realpath (diagnostic: a load should map each library at most once).
+map_counts: dict[str, int] = {}
 
 
 def file_identity(path: Union[str, os.PathLike]) -> Optional[tuple]:
@@ -168,8 +175,16 @@ def _fail_value(kind: str):
 
 
 def register(family: Hashable, *queries: Query) -> None:
+    """Queries answered by the same read as any query on ``family``; a family that is a tuple of
+    file-name globs also joins every scan of a file those globs name, whoever asks."""
     with _lock:
         _remember(family, [(_key(q, _kind_of(q)), _kind_of(q), q) for q in queries])
+
+
+def register_groups(family: Hashable, *patterns: "re.Pattern[bytes]") -> None:
+    """``register`` for ``search_groups`` patterns."""
+    with _lock:
+        _remember(family, [(_key(p, "groups"), "groups", p) for p in patterns])
 
 
 def _kind_of(query: Query) -> str:
@@ -179,10 +194,32 @@ def _kind_of(query: Query) -> str:
 def _remember(family: Hashable, items) -> None:
     if family is None:
         return
+    if family not in _families and len(_families) >= _MAX_FAMILIES:
+        oldest = next((f for f in _families if isinstance(f, tuple) and f[:1] == ("path",)), None)
+        if oldest is None:
+            return
+        del _families[oldest]
     known = _families.setdefault(family, {})
     for key, kind, query in items:
         if key not in known and len(known) < _MAX_FAMILY_KEYS:
             known[key] = (kind, query)
+
+
+def _families_for(path, real: str, family: Hashable) -> list:
+    """The caller's family, this path's own history, and every glob family naming the file."""
+    names = {os.path.basename(os.fspath(path)), os.path.basename(real)}
+    out = [f for f in (family, ("path", real)) if f is not None and f in _families]
+    for fam in _families:
+        if (
+            fam not in out
+            and isinstance(fam, tuple)
+            and fam
+            and fam[:1] != ("path",)
+            and all(isinstance(g, str) for g in fam)
+            and any(fnmatch.fnmatchcase(n, g) for n in names for g in fam)
+        ):
+            out.append(fam)
+    return out
 
 
 def _lookup(ident: tuple, keys) -> Optional[list]:
@@ -205,26 +242,39 @@ def _query_many(
     items,
     family: Hashable = None,
 ) -> list:
+    return _query_status(path, items, family)[0]
+
+
+def _query_status(
+    path,
+    items,
+    family: Hashable = None,
+) -> tuple[list, bool]:
+    """(answers, readable); an unreadable file answers every query with its fail value."""
     ident = file_identity(path)
     if ident is None:
-        return [_fail_value(kind) for _key_, kind, _q in items]
+        return [_fail_value(kind) for _key_, kind, _q in items], False
     keys = [key for key, _kind, _q in items]
     with _lock:
         _remember(family, items)
+        # Every query ever asked of this path joins its next scan, so an updated binary is read once.
+        _remember(("path", ident[0]), items)
         hit = _lookup(ident, keys)
+        readable = ident not in _failed
     if hit is not None:
-        return hit
+        return hit, readable
     global maps
     with _scan_lock:
         with _lock:
             hit = _lookup(ident, keys)
             if hit is not None:
-                return hit
+                return hit, ident not in _failed
             done = _results.get(ident, {})
             todo = {key: (kind, q) for key, kind, q in items if key not in done}
-            for key, value in _families.get(family, {}).items() if family is not None else ():
-                if key not in done:
-                    todo.setdefault(key, value)
+            for fam in _families_for(path, ident[0], family):
+                for key, value in _families[fam].items():
+                    if key not in done:
+                        todo.setdefault(key, value)
         found: dict = {}
         failed = False
         try:
@@ -233,6 +283,9 @@ def _query_many(
                 mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data,
             ):
                 maps += 1
+                if len(map_counts) >= _MAX_FILES and ident[0] not in map_counts:
+                    map_counts.clear()
+                map_counts[ident[0]] = map_counts.get(ident[0], 0) + 1
                 st = os.fstat(f.fileno())
                 if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != (
                     ident[1],
@@ -254,10 +307,8 @@ def _query_many(
             failed = True
         with _lock:
             if failed:
-                _failed[ident] = None
-                while len(_failed) > _MAX_FILES:
-                    _failed.popitem(last = False)
-                return [_fail_value(kind) for _key_, kind, _q in items]
+                # Never kept: a transient read error or a repaired file answers on the next ask.
+                return [_fail_value(kind) for _key_, kind, _q in items], False
             entry = _results.setdefault(ident, {})
             entry.update(found)
             while len(entry) > _MAX_KEYS_PER_FILE:
@@ -265,7 +316,7 @@ def _query_many(
             _results.move_to_end(ident)
             while len(_results) > _MAX_FILES:
                 _results.popitem(last = False)
-            return [entry.get(key, found.get(key, _fail_value(key[0]))) for key in keys]
+            return [entry.get(key, found.get(key, _fail_value(key[0]))) for key in keys], True
 
 
 def contains(
@@ -289,6 +340,20 @@ def contains_each(
     return [bool(v) for v in _query_many(path, items, family)] if items else []
 
 
+def contains_each_or_none(
+    path,
+    queries: Iterable[Query],
+    family: Hashable = None,
+) -> Optional[list[bool]]:
+    """``contains_each``, but None when the file is missing or unreadable, for callers that pass an unreadable file."""
+    items = []
+    for q in queries:
+        kind = _kind_of(q)
+        items.append((_key(q, kind), kind, q))
+    values, readable = _query_status(path, items, family)
+    return [bool(v) for v in values] if readable else None
+
+
 def search_groups(path, pattern: "re.Pattern[bytes]") -> Optional[tuple]:
     return _query_many(path, [(_key(pattern, "groups"), "groups", pattern)])[0]
 
@@ -296,7 +361,14 @@ def search_groups(path, pattern: "re.Pattern[bytes]") -> Optional[tuple]:
 _derived: "OrderedDict[tuple, object]" = OrderedDict()
 
 
-def derived(path, name: Hashable, compute):
+def derived(
+    path,
+    name: Hashable,
+    compute,
+    *,
+    keep = None,
+):
+    """``compute(path)`` once per file version; a value ``keep`` rejects is returned but not kept."""
     try:
         st = os.stat(path)
     except (OSError, ValueError, TypeError):
@@ -315,10 +387,71 @@ def derived(path, name: Hashable, compute):
             _derived.move_to_end(key)
             return _derived[key]
     value = compute(path)
+    if keep is not None and not keep(value):
+        return value
     with _lock:
         _derived[key] = value
         while len(_derived) > _MAX_FILES:
             _derived.popitem(last = False)
+    return value
+
+
+_probes: "OrderedDict[tuple, tuple]" = OrderedDict()
+
+
+def env_key(env, names: Optional[Iterable[str]] = None) -> tuple:
+    """Hashable view of the env a probe runs under: the named variables, or the whole mapping."""
+    if env is None:
+        return ()
+    if names is None:
+        return tuple(sorted((str(k), str(v)) for k, v in env.items()))
+    return tuple((name, env.get(name)) for name in names)
+
+
+def probe(
+    path,
+    name: Hashable,
+    compute,
+    *,
+    extra: Hashable = (),
+    ttl: Optional[float] = None,
+    keep = None,
+):
+    """``compute()`` (spawning ``path`` to read its output) once per (name, binary version, extra).
+
+    Keyed on the realpath's device, inode, size, mtime_ns and ctime_ns, so an update or replace re-probes;
+    ``extra`` carries the env the answer depends on, ``ttl`` bounds answers that can drift without the
+    binary changing, and ``keep(value)`` false leaves a value uncached (a failed probe retries). A bare
+    name resolved through PATH is never cached, and an answer is dropped if the binary changed under it."""
+    global probes
+    if not os.path.dirname(os.fspath(path)):
+        probes += 1
+        return compute()
+    ident = file_identity(path)
+    if ident is None:
+        probes += 1
+        return compute()
+    key = (name, ident, extra)
+    now = time.monotonic()
+    with _lock:
+        cached = _probes.get(key)
+        if cached is not None and (ttl is None or now - cached[1] <= ttl):
+            _probes.move_to_end(key)
+            return cached[0]
+    probes += 1
+    value = compute()
+    if (keep is None or keep(value)) and file_identity(path) == ident:
+        with _lock:
+            for stale in [
+                k
+                for k in _probes
+                if k[0] == name and k[1][0] == ident[0] and k != key and k[2] == extra
+            ]:
+                del _probes[stale]
+            _probes[key] = (value, time.monotonic())
+            _probes.move_to_end(key)
+            while len(_probes) > _MAX_FILES:
+                _probes.popitem(last = False)
     return value
 
 
@@ -337,7 +470,9 @@ def glob_dir(directory: Union[str, os.PathLike], pattern: str) -> list[Path]:
                 _globs.move_to_end(key)
                 return list(cached[1])
     listed = sorted(directory.glob(pattern))
-    if stamp is not None:
+    # A directory changed within the timestamp tick can change again under the same stamp (racy-git):
+    # list it again until its mtime is old enough to be trusted.
+    if stamp is not None and time.time_ns() - stamp[2] > _RACY_NS:
         with _lock:
             _globs[key] = (stamp, tuple(listed))
             while len(_globs) > _MAX_DIRS:
@@ -351,3 +486,4 @@ def clear() -> None:
         _failed.clear()
         _globs.clear()
         _derived.clear()
+        _probes.clear()

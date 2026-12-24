@@ -129,6 +129,7 @@ _VALUE_FLAGS = {
     "--requirements-from-script",
     "--uploaded-prior-to",
     "--output-format",
+    "--tls-ca-store",
 }
 _REQ_FILE_FLAGS = {"-r", "--requirement", "--requirements"}
 _CONSTRAINT_FILE_FLAGS = {"-c", "--constraint", "--constraints"}

@@ -448,6 +448,8 @@ def test_route_sse_stream_releases_a_held_tag_at_a_turn_boundary(
     monkeypatch, backend_kind, boundary
 ):
     first, second = "Checking `[ARGS]", "Done with `<tool_call>"
+    # API clients get no tool card, so a tool round is marked by a blank line in the text.
+    between = "\n\n" if boundary == "tool_start" else ""
     if boundary == "status":
         reset = [{"type": "status", "text": ""}]
     else:
@@ -462,7 +464,7 @@ def test_route_sse_stream_releases_a_held_tag_at_a_turn_boundary(
         ]
     events = _turn_events(first) + reset + _turn_events(second)
     visible = _route_sse_visible(monkeypatch, backend_kind, events)
-    assert visible == _route(first) + _route(second)
+    assert visible == _route(first) + between + _route(second)
 
 
 def _messages_stream_text(events):

@@ -658,8 +658,8 @@ async def load_model(
         Optional[int],
         Field(
             description = (
-                "Seconds to wait for the load, 0 to 240 (unset: 240). "
-                "Raise the client's tool timeout above 240 s, or pass 50 under Codex's 60 s default. "
+                "Seconds to wait for the load, 0 to 240 (unset: 50). "
+                "Above 50, raise the client's tool timeout first: several end a call at 60 s. "
                 "The load keeps running in Unsloth Studio either way."
             )
         ),
@@ -672,12 +672,12 @@ async def load_model(
     ``model`` is an id from list_models or a Hugging Face repo id; ``variant`` picks a GGUF quantization such as Q4_K_M.
     ``max_seq_length`` 0 lets Unsloth Studio choose the context, and ``load_in_4bit`` picks 4-bit weights (both llm only); an llm setting left unset comes from the model's saved load settings in Unsloth Studio, else its default.
     ``hf_token`` is for gated repos.
-    The call waits up to ``wait_s`` seconds (at most 240); set the client's tool timeout above that, or pass wait_s=50 under Codex's 60 s default.
-    A load that is still running then returns ``loaded`` false, ``status`` "loading" and a ``job_id``: it keeps running in Unsloth Studio, and get_job(kind="load", id=job_id, wait_s=…) follows it to the same result.
+    The call waits up to ``wait_s`` seconds.
+    A load that is still running then returns ``loaded`` false, ``status`` "loading" and a ``job_id``: it keeps running in Unsloth Studio, and get_job(kind="load", id=job_id, wait_s=…) follows it to the same result<<cancel:  and cancel(kind="load", id=job_id) stops it>>.
     Calling load_model again with the same arguments while that load runs follows it instead of starting another, and so does a call without ``variant`` or other load options for a chat model Unsloth Studio is already loading.
     Loading may unload other models to make room, for example a chat model to fit an image model; ``evicted`` lists them and ``evicted_slots`` gives each one's kind."""
     caller = current_caller()
-    deadline = loading.deadline_after(wait_s)
+    deadline = loading.deadline_after(wait_s, caller)
     catalog = _catalog_lookup(caller, model or "")
     if model and not (checkpoint or export):
         try:
@@ -808,9 +808,9 @@ async def unload_model(kind: UnloadKind = "llm", model: Optional[str] = None) ->
     """Unload a model to free memory.
     Without ``model`` the active one of that kind is unloaded; image and video have one slot each, so ``model`` is ignored there.
     For "image", "video" and "stt", a load_model of that kind still running is stopped too (a speech-to-text load past its download is unloaded once it finishes, after this call if it takes longer than 240 s; an image or video load is ended by its load id, even one whose request has not reached Unsloth Studio yet, and never a newer load of the slot).
-    kind "all" unloads every chat, speech, image, video and speech-to-text model in one call, stopping image, video and speech-to-text loads as those kinds do, and lists them under ``unloaded``.
+    kind "all" unloads every chat, speech, image, video and speech-to-text model in one call, stopping the loads you started that are still running, and lists them under ``unloaded``.
     The embedding model is managed by Unsloth Studio and is not unloaded here.
-    ``unloaded`` is false when nothing matching was loaded."""
+    ``unloaded`` is false when nothing matching was loaded or loading."""
     caller = current_caller()
     if caller.profile.load_kinds is not None:
         _no_loads(caller, model)

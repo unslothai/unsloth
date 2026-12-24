@@ -212,6 +212,7 @@ class _FakeServer:
         native_speed = None,
         threads = None,
         extra_args = None,
+        metal_vae_conv_direct = False,
         env = None,
     ):
         self.env = env
@@ -1815,6 +1816,53 @@ def test_server_generate_uses_one_request_for_whole_batch(monkeypatch):
     assert servers[0].payloads[0]["batch_count"] == 3
     assert out["seed"] == 7 and out["seeds"] == [7, 8, 9]
     assert b._gen is None
+
+
+def test_server_batch_progress_counts_every_image_in_one_bar(monkeypatch):
+    # sd-server samples a batch serially and prints 1..steps for each image (#24588).
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers)
+    server = servers[0]
+    real = server.img_gen
+    seen: list = []
+
+    def img_gen(
+        payload,
+        *,
+        on_step = None,
+        **kw,
+    ):
+        steps = payload["sample_params"]["sample_steps"]
+        for _ in range(payload["batch_count"]):
+            for k in range(1, steps + 1):
+                on_step(f"|====| {k}/{steps} - 1.0s/it")
+                p = b.generate_progress()
+                seen.append((p["step"], p["total_steps"]))
+        return real(payload, on_step = on_step, **kw)
+
+    server.img_gen = img_gen
+    b.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 7, batch_size = 3)
+    assert seen == [(k, 12) for k in range(1, 13)]
+
+
+def test_batch_gen_keeps_a_single_render_unchanged():
+    assert bk._batch_gen((8,), 1) == bk._SdGen(total_steps = 8)
+    hires2 = bk._batch_gen((20, 14), 2)
+    assert hires2.total_steps == 68 and hires2.passes == (20, 14, 20, 14)
+    b = SdCppDiffusionBackend()
+    b._gen = hires2
+    for _ in range(2):
+        for n in (20, 14):
+            for k in range(1, n + 1):
+                b._on_log(f"|=| {k}/{n} - 1.0s/it")
+    assert b._gen.step == 68
+    one_step = bk._batch_gen((1,), 3)
+    assert one_step == bk._SdGen(total_steps = 1)
+    b._gen = one_step
+    for _ in range(3):
+        b._on_log("|=| 1/1 - 1.0s/it")
+        assert b.generate_progress()["fraction"] == 1.0
 
 
 _GGML_ABORT = (
@@ -4105,3 +4153,41 @@ def test_cpu_torch_cuda_offload_reads_a_sole_card_from_nvidia_smi(
     b = SdCppDiffusionBackend()
     _run_server_load(monkeypatch, b, [], device = "cpu", asset_paths = paths)
     assert ("--offload-to-cpu" in b._state.offload_flags) is offloads
+
+
+def test_stopped_ticket_leaves_native_wait_before_the_holder_finishes(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    monkeypatch.setenv("UNSLOTH_IMAGE_INTERRUPTIBLE_LOCK", "1")
+    backend = SdCppDiffusionBackend()
+    servers = []
+    _run_server_load(monkeypatch, backend, servers)
+    bound = threading.Event()
+
+    class WaitingTicket(GenerationTicket):
+        def bind(self, event):
+            super().bind(event)
+            bound.set()
+
+    ticket = WaitingTicket()
+
+    def waiting_request():
+        with generation_ticket(ticket):
+            backend.generate(prompt = "stopped", steps = 8, seed = 123)
+
+    with ThreadPoolExecutor(max_workers = 1) as workers, backend._generate_lock:
+        backend._gen = holder = bk._batch_gen((8,), 3)
+        waiting = workers.submit(waiting_request)
+        assert bound.wait(5)
+        assert ticket.stop()
+        with pytest.raises(RuntimeError) as exc:
+            waiting.result(timeout = 3)
+        assert str(exc.value) == DIFFUSION_CANCELLED_MSG
+        assert backend._generate_lock.locked()
+        assert not servers[0].payloads
+        assert backend._gen is holder and holder.total_steps == 24
+    assert backend.generate(prompt = "retry", steps = 8, seed = 123)["seeds"] == [123]
+    assert len(servers[0].payloads) == 1

@@ -4,6 +4,7 @@
 "use client";
 
 import { AppPortalGate } from "@/components/app-readiness";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 
 import { Dialog as DialogPrimitive } from "radix-ui";
 import type * as React from "react";
@@ -74,7 +75,9 @@ function DialogOverlay({
         className,
       )}
       {...props}
-    />
+    >
+      {position === "fixed" ? <ModalDragStrip /> : null}
+    </DialogPrimitive.Overlay>
   );
 }
 
@@ -134,8 +137,8 @@ function DialogContent({
           )}
           onInteractOutside={(event) => {
             onInteractOutside?.(event);
-            // Toasts, corner cards and floating monitors render outside every dialog; using one must not dismiss it.
-            if ((event.target as Element | null)?.closest?.("[data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
+            // The titlebar, toasts, corner cards and floating monitors render outside every dialog; using one must not dismiss it.
+            if ((event.target as Element | null)?.closest?.("[data-window-chrome], [data-sonner-toaster], [data-overlay-rail], [data-floating-panel]")) {
               event.preventDefault();
             }
           }}

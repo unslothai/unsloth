@@ -263,8 +263,8 @@ def test_installs_after_the_eager_tier_compile_safe_patches(rocm, monkeypatch):
 
     monkeypatch.setattr(e, "is_rocm_torch", lambda _torch: rocm)
     monkeypatch.delenv("UNSLOTH_DIFFUSION_EAGER_PATCHES", raising = False)
-    stock_forward = qmod.RMSNorm.forward
     ep.uninstall_patches()
+    stock_forward = qmod.RMSNorm.forward
     try:
         assert ep.install_compile_safe_patches() > 0
         patched = qmod.RMSNorm.forward

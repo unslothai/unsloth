@@ -88,10 +88,11 @@ test("the window is only ever set to what a planner returned", () => {
   assert.match(GLUE, /const followed = followCount\(win, previousCount, count\);\s*if \(followed !== win\) setWin\(followed\);/);
   const step = section(GLUE, "const step = useCallback(", "stepRef.current = step;");
   assert.match(step, /next = planFill\(current, total, chunk, heightOf\);/);
-  assert.match(step, /next = planSlide\(\{/);
+  assert.match(step, /const slide = \(letGo: boolean\) =>\s*holdTailTurn\(\s*planSlide\(\{/);
+  assert.match(step, /next = slide\(true\);/);
   assert.match(step, /const next = holdTailTurn\(\s*planEngage\(/);
   // A window at the tail holds the last prompt too, from the first open on.
-  assert.match(step, /next = holdTailTurn\(next, total, lookup\.tailTurn\);/);
+  assert.match(step, /trim: letGo,\s*\}\),\s*total,\s*lookup\.tailTurn,\s*\);/);
   assert.match(GLUE, /return holdTailTurn\(opened, metas\.length, tailTurn\);/);
   assert.match(step, /if \(sameWindow\(next, current\)\)/);
   const reveal = section(GLUE, "const reveal = useCallback(", "[aui, readMetas, viewportRef],");
@@ -108,7 +109,7 @@ test("a run keeps the window, and the reply being written keeps its row", () => 
   );
   // The streaming row's effects run the stream; scrolling away must not unmount it.
   assert.match(GLUE, /const tail = aui\.thread\(\)\.getState\(\)\.isRunning === true \? total - 1 : null;/);
-  assert.match(GLUE, /if \(dialog \|\| index === tail \|\| isPinned\(child, selection\)\) pins\.push\(index\);/);
+  assert.match(GLUE, /if \(index === tail \|\| \(dialog \?\?= document\.querySelector\(OPEN_DIALOG\) !== null\) \|\| isPinned\(child, selection\)\) \{\s*pins\.push\(index\);/);
 });
 
 test("rows the reader is working in are not unmounted", () => {
@@ -118,10 +119,8 @@ test("rows the reader is working in are not unmounted", () => {
   assert.match(pinned, /if \(!media\.paused\) return true;/);
   assert.match(GLUE, /const PINNED_CONTENT = "textarea, \[contenteditable=true\], iframe";/);
   assert.match(pinned, /if \(selection\?\.some\(\(range\) => range\.intersectsNode\(row\)\)\) return true;/);
-  // A selection reaching into the thread, or a held pointer, holds every mounted row.
-  assert.match(GLUE, /trim: \(trim =\s*heldSelection\(viewport\) === null &&\s*!inputPointerHeld\(\) &&\s*document\.querySelector\(OPEN_DIALOG\) === null\),/);
-  // A dialog a row opened is portaled out of it; while one is open every mounted row stays.
-  assert.match(GLUE, /const dialog = document\.querySelector\(OPEN_DIALOG\) !== null;/);
+  // A selection reaching into the thread, a held pointer or an open dialog holds every mounted row.
+  assert.match(GLUE, /if \(next != null && \(next\.start > current\.start \|\| next\.end < current\.end \|\| current\.pins\?\.length\)\) \{\s*trim =\s*heldSelection\(viewport\) === null &&\s*!inputPointerHeld\(\) &&\s*document\.querySelector\(OPEN_DIALOG\) === null;\s*if \(!trim\) next = slide\(false\);/);
   assert.match(
     section(GLUE, "function heldSelection(", "\n}\n"),
     // Every range, not the first: Firefox's Ctrl-drag selects several messages apart.

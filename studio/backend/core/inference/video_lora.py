@@ -876,6 +876,8 @@ def bake_into_module_(
     ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers)."""
     import torch
 
+    from .lora_rounding import round_merged
+
     # 16-bit factors as stored (the merge casts per layer): an fp32 copy of a multi-GB distilled LoRA would
     # double its host footprint.
     deltas = read_deltas(files, family = family, as_stored = True)
@@ -908,11 +910,11 @@ def bake_into_module_(
                 if fresh and param.device.type == "cpu":
                     # Writing into the checkpoint mmap makes every page copy-on-write anonymous memory (OOM on 53 GB hosts).
                     merged = torch.empty_like(param.data)
-                    merged.copy_(w.to(param.dtype))
+                    merged.copy_(round_merged(w, param.data, param.dtype, m))
                     param.data = merged
                     del merged
                 else:
-                    param.data.copy_(w.to(param.dtype))
+                    param.data.copy_(round_merged(w, param.data, param.dtype, m))
                 del w
             if part:
                 # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.

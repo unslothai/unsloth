@@ -60,6 +60,7 @@ export type CreateImagePick = {
   name: string;
   kind: "gguf" | "single_file" | "pipeline";
   filename?: string;
+  displayRepoId?: string;
   quant?: string;
   replacingImage?: boolean;
 };

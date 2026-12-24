@@ -247,9 +247,12 @@ def reload(page) -> None:
 
 def open_on_device(page) -> None:
     tab = page.get_by_role("tab", name = "On Device").first
+    trigger = page.locator('[data-tour="chat-model-selector"]').first
     # A dependency-optimizing reload can close the picker between the two clicks: reopen once.
     for attempt in range(2):
-        page.locator('[data-tour="chat-model-selector"]').first.click()
+        # The trigger toggles: on a slow runner a second click closes a picker that did open.
+        if trigger.get_attribute("aria-expanded") != "true":
+            trigger.click()
         try:
             # The tabs are icons; their names live in aria-label.
             tab.wait_for(timeout = 15_000)

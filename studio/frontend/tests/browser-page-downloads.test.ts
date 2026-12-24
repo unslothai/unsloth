@@ -244,3 +244,9 @@ test("FileSaver.js's blank popup, pointed at the file, saves it", async () => {
   (late.open() as { location: string }).location = "https://b.example/next";
   assert.deepEqual(late.posted, [{ type: "navigate", url: "https://b.example/next", newTab: false, background: false }]);
 });
+
+test("a saved page blocks scripts, and the documents it embeds with theirs", () => {
+  const downloads = readFileSync(new URL("../src/features/browser/downloads.ts", import.meta.url), "utf8");
+  const policy = /policy\.content = "([^"]*)"/.exec(downloads)?.[1].split("; ");
+  assert.deepEqual(policy, ["script-src 'none'", "frame-src 'none'", "object-src 'none'"]);
+});

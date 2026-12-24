@@ -1431,7 +1431,9 @@ def _build_model(
 
     import torch
     from transformers import AutoConfig, AutoModel
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
+    _keep_torch_bmm_working()
     if not encoder_dir or not os.path.exists(encoder_dir):
         return original(cfg, encoder_dir = encoder_dir)
     config = AutoConfig.from_pretrained(encoder_dir)

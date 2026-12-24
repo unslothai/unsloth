@@ -289,8 +289,8 @@ def test_a_failed_backup_allocation_keeps_the_adapter_layers(monkeypatch):
     assert not qm.merged(pipe)
 
 
-@pytest.mark.parametrize("kind", ["int8", "fp8"])
-def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind):
+@pytest.mark.parametrize("kind, bias", [("int8", False), ("int8", True), ("fp8", False)])
+def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind, bias):
     # diffusers' own loader on the torchao weights a quantised single file rebuilds (peft 0.19 raised a TypeError here)
     pytest.importorskip("peft")
     pytest.importorskip("diffusers")
@@ -308,8 +308,13 @@ def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind):
     x = torch.randn(3, 64, dtype = torch.bfloat16)
     torch.manual_seed(2)
     a, b = torch.randn(2, 64) * 0.1, torch.randn(32, 2) * 0.1
+    c = torch.randn(32) * 0.1 if bias else torch.zeros(32)
     net.load_lora_adapter(
-        {"transformer.proj.q.lora_A.weight": a, "transformer.proj.q.lora_B.weight": b},
+        {
+            "transformer.proj.q.lora_A.weight": a,
+            "transformer.proj.q.lora_B.weight": b,
+            **({"transformer.proj.q.lora_B.bias": c} if bias else {}),
+        },
         adapter_name = "l",
         prefix = "transformer",
     )
@@ -320,5 +325,18 @@ def test_a_peft_lora_injects_and_runs_on_a_quantized_single_file_weight(kind):
     with torch.no_grad():
         got = layer(x).float()
         base_out = layer.get_base_layer()(x).float()
-    want = base_out + (x.float() @ a.T.bfloat16().float() @ b.T.bfloat16().float())
+    want = base_out + (x.float() @ a.T.bfloat16().float() @ b.T.bfloat16().float()) + c
     assert (got - want).norm() / want.norm() < 0.02
+
+
+@pytest.mark.parametrize("kind", ["int8", "fp8"])
+def test_group_offload_can_move_a_quantized_files_weight_under_an_adapter(kind):
+    """Block streaming moves a torchao weight with torch.utils.swap_tensors, which refuses a weight that has a weakref."""
+    net = _Net(kind)
+    pipe = _Pipe(net)
+    pipe._lora_loadable_modules = ("transformer",)
+    weight = net.proj["q"].weight
+    lf._remember_requires_grad(pipe)  # load_adapter's first step
+    torch.utils.swap_tensors(
+        weight, torch.nn.Parameter(weight.detach().clone(), requires_grad = False)
+    )

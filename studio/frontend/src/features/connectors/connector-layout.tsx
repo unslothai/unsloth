@@ -8,6 +8,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { ApiProviderLogo } from "@/features/chat";
+import {
+  CUSTOM_ICON_SHAPE_CLASS,
+  appIconKey,
+  useProviderIcon,
+  useProviderIconShape,
+} from "@/features/chat/stores/provider-icons-store";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { cn } from "@/lib/utils";
 import { openExternalLink } from "@/lib/open-link";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -15,7 +22,7 @@ import { Alert02Icon, ArrowUpRight01Icon, Cancel01Icon, Copy01Icon, Search01Icon
 import { HugeiconsIcon } from "@hugeicons/react";
 import { toast } from "sonner";
 import { serverHost } from "./connector-model";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 
 export function SetupStep({ n, title, children, link }: {
   n: number;
@@ -181,7 +188,7 @@ export function FieldRow({ id, label, description, stacked, children }: {
 
 export function CopyField({ id, value, label }: { id: string; value: string; label?: string }) {
   const t = useT();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   return (
     <div className="relative">
       <Input
@@ -196,11 +203,7 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
       <button
         type="button"
         onClick={async () => {
-          try {
-            await navigator.clipboard.writeText(value);
-            setCopied(true);
-            window.setTimeout(() => setCopied(false), 1500);
-          } catch {
+          if (!(await copy(value))) {
             document.getElementById(id)?.focus();
             toast.error(t("linkMenu.copyFailed"));
           }
@@ -254,20 +257,52 @@ function connectorLogoSrc(connectorId: string | null | undefined): string | unde
   return SVG_LOGO_IDS.has(connectorId) ? `${base}connector-logos/${connectorId}.svg?v=${LOGO_VERSION}` : undefined;
 }
 
-export function AppIcon({ connectorId, name }: { connectorId?: string | null; name: string }) {
+export function AppIcon({ connectorId, name, serverId }: {
+  connectorId?: string | null;
+  name: string;
+  serverId?: string | null;
+}) {
+  const custom = useCustomAppIcon(serverId);
+  if (custom) {
+    return <img src={custom.src} alt="" title={name} draggable={false} className={cn("size-10 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape])} />;
+  }
+  return <AppIconFrame><ConnectorLogo connectorId={connectorId} name={name} className="size-6" /></AppIconFrame>;
+}
+
+export function AppIconFrame({ children }: { children: ReactNode }) {
   return (
     <span className="flex size-10 shrink-0 items-center justify-center rounded-[10px] border border-border/70 bg-background dark:border-white/10 dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))]">
-      <ConnectorLogo connectorId={connectorId} name={name} className="size-6" />
+      {children}
     </span>
   );
 }
 
-export function ConnectorLogo({ connectorId, name, className }: {
+function useCustomAppIcon(serverId: string | null | undefined) {
+  const key = serverId ? appIconKey(serverId) : null;
+  const src = useProviderIcon(key);
+  const shape = useProviderIconShape(key);
+  return src ? { src, shape } : null;
+}
+
+export function ConnectorLogo({ connectorId, name, className, serverId }: {
   connectorId?: string | null;
   name: string;
   className?: string;
+  serverId?: string | null;
 }) {
+  const custom = useCustomAppIcon(serverId);
   const src = connectorLogoSrc(connectorId);
+  if (custom) {
+    return (
+      <img
+        src={custom.src}
+        alt=""
+        title={name}
+        draggable={false}
+        className={cn("size-5 shrink-0", CUSTOM_ICON_SHAPE_CLASS[custom.shape], className)}
+      />
+    );
+  }
   if (!src) {
     return (
       <ApiProviderLogo

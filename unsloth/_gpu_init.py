@@ -110,6 +110,11 @@ check_transformers_dependency_versions()
 check_triton_py_ssize_t_clean()
 # Before triton's driver first compiles and caches cuda_utils (#2760).
 fix_triton_module_cache_python_key()
+# Before unsloth_zoo and every kernel module ask whether Triton is there.
+from ._triton_off import switch_off as _triton_switch_off
+
+_TRITON_OFF = _triton_switch_off()
+del _triton_switch_off
 check_fbgemm_gpu_version()
 torchvision_compatibility_check()
 # Before `import unsloth_zoo`: its patches import torchaudio via transformers, and a broken
@@ -235,6 +240,8 @@ _TORCH_CUDA_INDEXES = {
     (2, 13): ((13, 2), (13, 0), (12, 6)),
     (2, 14): ((13, 2), (13, 0), (12, 6)),
     (2, 15): ((13, 4), (13, 2)),
+    # Not cu135: it has no torchaudio for torch 2.16, so the command would fail.
+    (2, 16): ((13, 4), (13, 2)),
 }
 
 
@@ -508,6 +515,7 @@ from .import_fixes import (
     fix_transformers5_remote_code_legacy_defaults,
     fix_transformers_config_only_remote_code,
     fix_transformers_remote_rope_scaling_none,
+    fix_torch_jit_script_removed,
     fix_transformers_is_torch_fx_available,
     fix_transformers5_remote_code_model_api,
     fix_xformers_performance_issue,
@@ -525,7 +533,7 @@ from .import_fixes import (
     fix_cudnn_sdpa_backward_grad_layout,
     fix_cudnn_sdpa_known_bad_shapes,
     fix_rocm_windows_fused_sdpa,
-    fix_rocm_windows_wide_head_sdpa,
+    fix_rocm_wide_head_sdpa,
     fix_triton_compiled_kernel_missing_attrs,
     fix_dynamo_config_thread_visibility,
     fix_inductor_reduction_readback_race,
@@ -558,6 +566,7 @@ from .import_fixes import (
     patch_peft_lora_only_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
+    fix_transformers_torchao_buffer_init,
     patch_accelerate_recursively_apply,
 )
 
@@ -603,6 +612,7 @@ fix_transformers_config_only_remote_code()
 fix_transformers_longcat_lsa_config()
 # Remote code written for 4.x reads plain RoPE as rope_scaling None and imports is_torch_fx_available.
 fix_transformers_remote_rope_scaling_none()
+fix_torch_jit_script_removed()
 fix_transformers_is_torch_fx_available()
 # Probe-gated and lazy: only wraps get_class_in_module.
 fix_transformers5_image_processing_reexports()
@@ -629,9 +639,12 @@ fix_cudnn_sdpa_backward_grad_layout()
 fix_cudnn_sdpa_known_bad_shapes()
 # Windows ROCm only, probe-gated: fused attention fails on every call there (gfx1151, torch 2.11).
 fix_rocm_windows_fused_sdpa()
-# Windows ROCm only: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers) there.
-fix_rocm_windows_wide_head_sdpa()
+# Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256 (Gemma 4 global layers).
+fix_rocm_wide_head_sdpa()
 fix_triton_compiled_kernel_missing_attrs()
+from .torch_native_fallback import fix_torch_native_triton_fallback
+
+fix_torch_native_triton_fallback()
 # Must run before unsloth_zoo's patch_torch_compile and the gpt-oss patches raise the dynamo
 # recompile limits, so those settings reach the autograd worker threads on torch >= 2.12.
 fix_dynamo_config_thread_visibility()
@@ -673,6 +686,7 @@ patch_peft_lora_only_bias()
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
 fix_peft_torchao_missing_tensor_subclass()
+fix_transformers_torchao_buffer_init()
 # After the PEFT import shims above: on an import failure the guard would silently not install.
 patch_peft_bin_load_old_torch()
 patch_accelerate_recursively_apply()
@@ -692,6 +706,7 @@ del fix_transformers_quantizer_unquantized_converters
 del fix_transformers_validate_rope_ignore_keys
 del fix_transformers_longcat_lsa_config
 del fix_transformers_remote_rope_scaling_none
+del fix_torch_jit_script_removed
 del fix_transformers_is_torch_fx_available
 del fix_transformers5_remote_code_model_api
 del fix_xformers_performance_issue
@@ -710,7 +725,7 @@ del fix_cudnn_sdpa_d256_masked_backward
 del fix_cudnn_sdpa_backward_grad_layout
 del fix_cudnn_sdpa_known_bad_shapes
 del fix_rocm_windows_fused_sdpa
-del fix_rocm_windows_wide_head_sdpa
+del fix_rocm_wide_head_sdpa
 del fix_triton_compiled_kernel_missing_attrs
 del fix_dynamo_config_thread_visibility
 del fix_inductor_reduction_readback_race
@@ -739,6 +754,7 @@ del patch_peft_shared_active_adapter
 del patch_peft_lora_only_bias
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
+del fix_transformers_torchao_buffer_init
 del patch_accelerate_recursively_apply
 
 # Torch 2.4 has including_emulation
@@ -826,7 +842,7 @@ else:
     TRITON_IMPORT_ERROR = None
     _TRITON_MISSING = False
 
-if TRITON_IMPORT_ERROR is not None:
+if TRITON_IMPORT_ERROR is not None and not _TRITON_OFF:  # _triton_off has said why
     if DEVICE_TYPE in ("cuda", "hip") and torch.cuda.is_available():
         # A real accelerator with no Triton: the fused kernels are gone, so say so loudly.
         warnings.warn(
@@ -996,6 +1012,11 @@ def _define_kernels_against_triton_stub():
             return self.fn(*args, **kwargs)
 
         def __getitem__(self, grid):
+            if _TRITON_OFF:
+                raise RuntimeError(
+                    f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` has no PyTorch version, and "
+                    "Triton cannot build its C helper here. The warning at `import unsloth` says what to install."
+                )
             package = "triton-windows" if sys.platform == "win32" else "triton"
             raise RuntimeError(
                 f"Unsloth: the Triton kernel `{getattr(self.fn, '__name__', self.fn)}` cannot run because "

@@ -173,11 +173,18 @@ def test_merge_adapter_then_merged_export_adds_the_expert_delta_once(
     saved = {}
     for file in out.glob("*.safetensors"):
         saved.update(load_file(str(file)))
+    parts = {
+        leaf: torch.stack(
+            [saved[f"{_EXPERTS}.{e}.{leaf}.weight"].float() for e in range(_C["experts"])]
+        )
+        for leaf in ("gate_proj", "up_proj", "down_proj")
+    }
+    stacks = {
+        "gate_up_proj": torch.cat([parts["gate_proj"], parts["up_proj"]], dim = 1),
+        "down_proj": parts["down_proj"],
+    }
     for n in ("gate_up_proj", "down_proj"):
-        key = f"{_EXPERTS}.{n}"
-        if key not in saved:
-            pytest.fail(f"{key} not in export: {sorted(k for k in saved if 'experts' in k)[:8]}")
-        got = saved[key].float()
+        got = stacks[n]
         err = (got - want[n]).abs().max().item()
         delta = (want[n] - bases[n]).abs().max().item()
         print(f"{n}: max|export - (base + delta)| = {err:.6f}, max|delta| = {delta:.6f}")

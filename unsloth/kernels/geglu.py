@@ -54,6 +54,8 @@ def _exact_forward_kernel(
 
 
 def geglu_exact_forward_kernel(gate, up):
+    if gate.is_cpu:
+        return torch.nn.functional.gelu(gate.float()).to(up.dtype) * up
     gate = gate.contiguous()
     up = up.contiguous()
     n_elements = gate.numel()
@@ -189,6 +191,8 @@ def _approx_forward_kernel(
 
 
 def geglu_approx_forward_kernel(gate, up):
+    if gate.is_cpu:
+        return torch.nn.functional.gelu(gate.float(), approximate = "tanh").to(up.dtype) * up
     gate = gate.contiguous()
     up = up.contiguous()
     n_elements = gate.numel()

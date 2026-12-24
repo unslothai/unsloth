@@ -7,6 +7,7 @@ import { dropVramBudgetRetry, loadVramBudgetSettings, settleVramBudgetSave, setV
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { parseLoadJson } from "@/lib/multi-model-refusal";
+import { PADDED_REPLY_HEADER, readPaddedReply } from "@/lib/padded-reply";
 import { withAllowOversizedLoad } from "@/lib/unified-memory-load-refusal";
 import {
   isMemoryEstimateRefusal,
@@ -41,6 +42,7 @@ export interface DiffusionStatus {
   load_id?: string | null;
   resident_load_id?: string | null;
   chat_swap_available?: boolean;
+  chat_swap_model?: string | null;
   loaded: boolean;
   /** Per transformer scheme, why the loaded family or card refuses it (null = nothing known); absent on older backends. */
   precision_options?: Record<string, string | null> | null;
@@ -129,6 +131,8 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   // Provenance per Advanced control; set only with a loaded model, absent on older backends.
   resolved?: Record<string, DiffusionResolvedControl> | null;
+  // A damaged model file the load refused, for a warning toast; absent on older backends.
+  load_notice?: string | null;
   // Default steps / guidance the backend renders the loaded model with (file header before base repo).
   generation_defaults?: { steps?: number; guidance?: number } | null;
   // Prompt upsampler (FLUX.3), default-on flag; absent on older backend: no Enhance toggle.
@@ -180,6 +184,8 @@ export interface DiffusionGenerateProgress {
   preview_seq?: number;
   // "connection" while the run is on a saved image connection: the Stop target for a resumed run.
   target?: "connection" | null;
+  // Gallery ids of the images the running batch has finished, oldest first. Absent on an older backend.
+  finished?: string[];
 }
 
 export interface DiffusionLoadProgress {
@@ -475,6 +481,21 @@ export async function getDiffusionStatus(
   return parseJson(await authFetch(`/api/inference/images/status${query}`, { signal }));
 }
 
+export interface ChatImageModel {
+  name: string;
+  repo_id: string | null;
+  model_path: string;
+  model_kind: "gguf" | "single_file" | "pipeline";
+  gguf_filename: string | null;
+  quant: string | null;
+  loaded: boolean;
+}
+
+export async function listChatImageModels(): Promise<ChatImageModel[]> {
+  const response = await authFetch("/api/inference/images/chat-models");
+  return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
+}
+
 export interface DiffusionInferenceInfo {
   family: string;
   transformer_bf16_gb: number;
@@ -608,6 +629,29 @@ export class GenerateResponseLostError extends Error {
 // 524 is Cloudflare's ~100s cap, which a slow run routinely exceeds.
 const RESPONSE_LOST_STATUSES = new Set([408, 502, 503, 504, 522, 524]);
 
+/**
+ * Between two runs the server keeps queued jobs waiting for the next one. Tells it when none follows: the page is closed
+ * or reloaded, or the returned function is called with `complete` false. Best effort: the wait also lapses by itself.
+ */
+export function endSequenceWithPage(id: string): (complete: boolean) => void {
+  const end = () => {
+    void authFetch(
+      "/api/inference/images/generate/end-sequence",
+      { method: "POST", headers: { "X-Unsloth-Run-Sequence": id }, keepalive: true },
+      { retryNetworkErrors: false },
+    ).catch(() => undefined);
+  };
+  // A page kept in the back/forward cache may come back and go on.
+  const onPageHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) end();
+  };
+  window.addEventListener("pagehide", onPageHide);
+  return (complete) => {
+    window.removeEventListener("pagehide", onPageHide);
+    if (!complete) end();
+  };
+}
+
 /** A run past the proxy window throws GenerateResponseLostError; settle it, do not retry. */
 /** `sequence`: while `more` runs follow, the server holds the next job until the next request. */
 export async function generateDiffusionImage(
@@ -617,12 +661,13 @@ export async function generateDiffusionImage(
   let response: Response;
   try {
     // No network retry: a re-sent POST re-runs the whole generation; a dropped reply surfaces below as lost.
-    response = await authFetch(
+    const reply = await authFetch(
       "/api/inference/images/generate",
       {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...PADDED_REPLY_HEADER,
           ...(sequence && { "X-Unsloth-Run-Sequence": sequence.id }),
           ...(sequence?.more && { "X-Unsloth-More-Runs": "1" }),
         },
@@ -630,6 +675,7 @@ export async function generateDiffusionImage(
       },
       { retryNetworkErrors: false },
     );
+    response = await readPaddedReply(reply);
   } catch (err) {
     throw new GenerateResponseLostError(
       err instanceof Error ? err.message : "Lost connection during image generation",

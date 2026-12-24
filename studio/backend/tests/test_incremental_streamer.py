@@ -90,6 +90,17 @@ class _Incremental(_Recording, IncrementalTextIteratorStreamer):
     pass
 
 
+class _DecodeOnce:
+    def __init__(self, source):
+        self._source, self._texts = source, {}
+
+    def decode(self, ids, **kwargs):
+        key = (tuple(ids) if isinstance(ids, list) else ids, *sorted(kwargs.items()))
+        if key not in self._texts:
+            self._texts[key] = self._source.decode(ids, **kwargs)
+        return self._texts[key]
+
+
 def _drive(cls, source, ids, *, skip_prompt, sizes, generations, **decode_kwargs):
     streamer = cls(source, skip_prompt = skip_prompt, **decode_kwargs)
     for _ in range(generations):
@@ -129,11 +140,12 @@ def test_chunks_equal_upstream(tokenizer, mode):
             )
             kwargs = {"skip_special_tokens": False}
         sizes = [1 if rng.random() < 0.9 else rng.randint(2, 5) for _ in ids]
+        whole = _DecodeOnce(make())
         for skip_prompt in (True, False):
             options = dict(skip_prompt = skip_prompt, sizes = sizes, generations = 2, **kwargs)
-            expected = _drive(_Reference, make(), ids, **options).chunks
+            expected = _drive(_Reference, whole, ids, **options).chunks
             if _UPSTREAM_HAS_524_PUT:
-                assert _drive(_Upstream, make(), ids, **options).chunks == expected, name
+                assert _drive(_Upstream, whole, ids, **options).chunks == expected, name
             streamer = _drive(_Incremental, make(), ids, **options)
             assert streamer.chunks == expected, (name, skip_prompt)
             if name.endswith("-one-line") and len(ids) > 2 * incremental_streamer._MIN_LINE_IDS:
