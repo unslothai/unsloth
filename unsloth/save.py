@@ -114,6 +114,7 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
+from .models.nemochonk import raise_if_merging_nemochonk
 from .ollama_template_mappers import (
     OLLAMA_TEMPLATES,
     MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
@@ -1891,6 +1892,7 @@ def unsloth_save_model(
 
     raise_if_merging_mistral_format_view(model, save_method)
     raise_if_merging_inkling2(model, save_method)
+    raise_if_merging_nemochonk(model, save_method)
     if save_method == "merged_16bit" and is_inkling2_config(getattr(model, "config", None)):
         if not _inkling2_writer_saves(model):
             return unsloth_generic_save(
@@ -5816,6 +5818,7 @@ def unsloth_save_pretrained_gguf(
     """
     raise_if_merging_mistral_format_view(self, "gguf")  # the converter would read Mistral names
     raise_if_merging_inkling2(self, "gguf")
+    raise_if_merging_nemochonk(self, "lora" if str(save_method).lower() == "lora" else "gguf")
     _assert_export_target_is_not_base_with_lora_layers(self)
 
     if tokenizer is None:
@@ -6800,6 +6803,7 @@ def unsloth_push_to_hub_gguf(
     """
     raise_if_merging_mistral_format_view(self, "gguf")  # the converter would read Mistral names
     raise_if_merging_inkling2(self, "gguf")
+    raise_if_merging_nemochonk(self, "lora" if str(save_method).lower() == "lora" else "gguf")
     _assert_export_target_is_not_base_with_lora_layers(self)
     if tokenizer is None:
         raise ValueError("Unsloth: Saving to GGUF must have a tokenizer.")
@@ -9314,6 +9318,7 @@ def unsloth_generic_save(
     else:
         raise_if_merging_mistral_format_view(model, save_method)
         raise_if_merging_inkling2(model, save_method)
+        raise_if_merging_nemochonk(model, save_method)
         # merged_4bit merges into the live model (no conversion), so every replica must run it.
         in_place = save_method == "merged_4bit"
         if not in_place and _defer_to_main_process(is_main_process, model):

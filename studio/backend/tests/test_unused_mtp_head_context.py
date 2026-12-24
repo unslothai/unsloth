@@ -21,6 +21,8 @@ import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 from core.inference import auto_one_card  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("unused_mtp_head_context")
+
 HEAD, PLAIN = "qwen36_35b_a3b_mtp_q4kxl", "qwen36_35b_a3b_q4kxl"
 OFF = {"UNSLOTH_UNUSED_MTP_HEAD": "0"}
 EDGE = {

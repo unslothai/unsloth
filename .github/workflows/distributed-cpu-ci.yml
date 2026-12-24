@@ -568,6 +568,7 @@ jobs:
         run: python3 .github/scripts/distributed_ci_plan.py merge ran distributed-ran.json.gz
 
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        if: github.ref == 'refs/heads/main'
         with:
           path: distributed-ran.json.gz
           key: distributed-ran-${{ github.run_id }}-${{ github.run_attempt }}
