@@ -873,7 +873,7 @@ def test_pipeline_host_mib_counts_only_host_resident_weights():
 
 
 def test_reclaimable_host_ram_widens_the_pin_budget(monkeypatch):
-    monkeypatch.setattr(mem, "_pin_budget_mib", lambda: 4_000)
+    monkeypatch.setattr(mem, "_pin_budget_mib", lambda reclaimable_mib = 0: 4_000 + reclaimable_mib)
     plan = types.SimpleNamespace(
         estimates = {"model_dense_mib": 20_000, "companion_dense_mib": 8_000}
     )

@@ -117,6 +117,9 @@ def floor_tile_cannot_fit(vae: Any, z: Any) -> bool:
     if need is None:
         return False
     free = _device_free_bytes(getattr(z, "device", None))
+    if free is not None and need > free and _device_type(z) == "mps":
+        from .video_vae_untiled import flushed_mps_free_bytes
+        free = flushed_mps_free_bytes(z.device)
     return free is not None and need > free
 
 
@@ -165,11 +168,17 @@ def _mps_untiled_fits(vae: Any, z: Any) -> bool:
     itemsize = max(2, int(z.element_size()))
     output = batch * 3 * ((frames - 1) * 4 + 1) * height * ratio * width * ratio * 4
     need = int(coef * itemsize / 4 * batch * height * width + output)
+    from .diffusion_gguf_dense_cache import release_kept
+
+    want = need * _mps_margin() + _MPS_MARGIN_BYTES
     try:
-        free = _mps_free_bytes()
+        # A GGUF DiT's kept dense weights must not turn an untiled decode into a tiled one (different pixels).
+        return want <= _mps_free_bytes() or (
+            release_kept("the untiled video decode needs the memory") > 0
+            and want <= _mps_free_bytes()
+        )
     except Exception:  # noqa: BLE001 - unreadable: keep the tiles
         return False
-    return need * _mps_margin() + _MPS_MARGIN_BYTES <= free
 
 
 def tiled_decode(vae: Any, z: Any) -> Any:

@@ -368,7 +368,10 @@ def _attach_cpu_lora_gguf(model):
                 token = kwargs.get("token"),
             )
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
-        return export(save_directory, tokenizer, quantization_method = quantization_method, **kwargs)
+        with _gguf_packed_module().gguf_source_tokenizer_for_export(self):
+            return export(
+                save_directory, tokenizer, quantization_method = quantization_method, **kwargs
+            )
 
     save_pretrained_gguf._unsloth_cpu_lora_gguf = True
     model.save_pretrained_gguf = types.MethodType(save_pretrained_gguf, model)
@@ -574,6 +577,30 @@ def _cpu_requested_float32(args, kwargs):
     return dtype is torch.float32
 
 
+def _register_cpu_glm5_next(name, adapter_base, where):
+    from transformers import PretrainedConfig
+
+    where = {k: v for k, v in where.items() if v is not None}
+    try:
+        from unsloth_zoo.cpu.loader import _adapter_base_model
+        from unsloth_zoo.vision_utils import _is_network_share
+
+        name = os.fspath(name)
+        if adapter_base is None and os.path.isdir(name):
+            adapter_base = _adapter_base_model(name, None, None, subfolder = where.get("subfolder"))
+        if adapter_base is not None:
+            name = adapter_base[0]
+            where.pop("subfolder", None)
+            where["revision"] = adapter_base[1]
+            if _is_network_share(str(name)):
+                return
+        config, _ = PretrainedConfig.get_config_dict(name, **where)
+    except Exception:
+        return  # the load itself reports it
+    if config.get("model_type") == "glm5_next_text":
+        _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -626,7 +653,19 @@ def _cpu_from_pretrained(
             kwargs["rope_scaling"] = _load_by_file(
                 "_rope_scaling", "models", "_rope_scaling.py"
             )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
-    with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
+    if not kwargs.get("gguf_file"):
+        _register_cpu_glm5_next(
+            kwargs.get("model_name", args[0] if args else None), adapter_base, where
+        )
+    tokenizer_hub = contextlib.nullcontext()
+    if kwargs.get("gguf_file"):
+        tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
+            kwargs.get("model_name", args[0] if args else None),
+            kwargs.get("token"),
+            kwargs.get("local_files_only"),
+            kwargs.get("cache_dir"),
+        )
+    with packed_load or contextlib.nullcontext(), tokenizer_overrides, tokenizer_hub, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
@@ -635,7 +674,11 @@ def _cpu_from_pretrained(
         _check_cpu_gguf_packed(model)
     _restore_cpu_gguf_rope(model, args, kwargs, where)
     if kwargs.get("gguf_file"):
-        _gguf_packed_module()._remember_gguf_load(model, kwargs["gguf_file"], where["subfolder"])
+        loaded = kwargs.get("model_name", args[0] if args else None)
+        name = adapter_base[0] if adapter_base is not None else loaded
+        _gguf_packed_module()._remember_gguf_load(
+            model, kwargs["gguf_file"], where["subfolder"], name, where, tokenizer, loaded
+        )
     if fast_pissa:
         lora_init.record_fast_pissa(model)
     # As the GPU loaders: transformers v5 can replace a byte-level pre-tokenizer, dropping every space and newline.
@@ -1571,6 +1614,22 @@ def _cpu_router_collate(collator, examples):
     return batch
 
 
+def _cpu_pack_short_convs(args, kwargs):
+    # Before unsloth_zoo's probe: stock LFM2 torch convs mix packed examples and would turn packing off.
+    model = kwargs.get("model", args[0] if args else None)
+    config = kwargs.get("args", args[1] if len(args) > 1 else None)
+    if not (getattr(config, "packing", False) or getattr(config, "padding_free", False)):
+        return
+    if not isinstance(model, torch.nn.Module) or not any(
+        "ShortConv" in type(m).__name__ for m in model.modules()
+    ):
+        return
+    from .utils.packing import _iter_stateful_mixers, patch_hybrid_linear_attention_varlen
+
+    if all(kind == "short_conv" for _, kind in _iter_stateful_mixers(model)):
+        patch_hybrid_linear_attention_varlen(model)
+
+
 def _install_cpu_context_parallel():
     # context_parallel loads the GPU model stack, so load it lazily on the first trainer requesting CP;
     # that trainer gets CP or an error before __init__, never silent plain DDP.
@@ -1695,6 +1754,8 @@ def _install_cpu_context_parallel():
         if init is None:
             # context_parallel_size = 1 / None opts out, but stock TRL still rejects the keyword.
             init = cp_fields_into_config if any(key in kwargs for key in cp_keys) else original_init
+        if not requested:
+            _cpu_pack_short_convs(args, kwargs)
         init(self, *args, **kwargs)
         manager = getattr(self, "_context_parallel_manager", None)
         ulysses = manager is not None and manager.backend == "ulysses"

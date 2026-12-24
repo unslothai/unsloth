@@ -18,6 +18,8 @@ import core.inference.llama_cpp as llama_mod
 import inspect
 import sys
 
+from ._sparse_file import extend_sparse
+
 
 class _SmtHost:
     @staticmethod
@@ -52,7 +54,7 @@ def sparse_adapter(tmp_path_factory):
     """Truncate a sparse 3 GiB file rather than write it: only st_size is read, and zeros spike RSS."""
     path = tmp_path_factory.mktemp("adapters") / "adapter.gguf"
     with open(path, "wb") as handle:
-        handle.truncate(3 * GIB)
+        extend_sparse(handle, 3 * GIB)
     return path
 
 

@@ -1181,6 +1181,9 @@ export const he = {
   picker: {
     unifiedTightFit: "התאמה צפופה",
     unifiedTightFitHint: "ייתכן שייטען עם הקשר קצר יותר או ירוץ לאט יותר במחשב הזה.",
+    unifiedTooLarge: "גדול מדי למחשב הזה",
+    unifiedTooLargeHint:
+      "דורש יותר זיכרון ממה שיש במחשב הזה. חלק ממנו ייקרא מה-SSD, ולכן התשובות יהיו איטיות. בחרו גרסה קטנה יותר.",
     residentToRun: "להרצה",
     residentToRunHint: "זיכרון GPU שבדיקת הטעינה דורשת בזמן הריצה",
     onDevice: "במכשיר",
@@ -9129,6 +9132,7 @@ export const he = {
       codexFastHint: "מצב מהיר מנצל חלק גדול יותר ממכסת המינוי שלך",
       fastMode: "מצב מהיר",
       effort: "מאמץ",
+      inklingTools: "כשהכלים מופעלים, Inkling 2 עשוי עדיין לחשוב לזמן קצר.",
     },
     toasts: {
       notAudioModel: "{model} אינו מודל אודיו ש-Unsloth יכול להריץ כרגע. דף האודיו מציג את המשפחות הנתמכות.",

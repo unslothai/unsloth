@@ -1191,6 +1191,9 @@ export const zhTW = {
     unifiedTightFit: "勉強可容納",
     unifiedTightFitHint:
       "在這台電腦上可能會以較短的上下文載入，或執行速度較慢。",
+    unifiedTooLarge: "對這台電腦來說太大",
+    unifiedTooLargeHint:
+      "所需記憶體超過這台電腦的記憶體。一部分需要從 SSD 讀取，因此回覆會很慢。請選擇較小的版本。",
     residentToRun: "執行所需",
     residentToRunHint: "載入檢查要求的執行時 GPU 記憶體",
     onDevice: "裝置上",
@@ -9069,6 +9072,7 @@ export const zhTW = {
       codexFastHint: "快速模式會消耗更多訂閱額度",
       fastMode: "快速模式",
       effort: "推理強度",
+      inklingTools: "開啟工具時，Inkling 2 可能仍會短暫思考。",
     },
     toasts: {
       notAudioModel: "{model} 不是 Unsloth 目前能執行的音訊模型。「音訊」頁面列出了支援的模型系列。",

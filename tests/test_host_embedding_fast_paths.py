@@ -111,3 +111,112 @@ def test_graph_decode_with_a_host_embedding_is_bitwise_eager(name, load_in_4bit,
         seq, logits = generate(enabled)
         assert replays() - before == expected, G.stats(model)
         assert torch.equal(on_card[0], seq) and torch.equal(on_card[1], logits)
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
+@pytest.mark.parametrize(
+    "name",
+    [
+        "trl-internal-testing/tiny-LlamaForCausalLM-3.2",
+        "trl-internal-testing/tiny-Qwen3ForCausalLM",
+    ],
+)
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+def test_graph_decode_with_lifted_layers_is_bitwise_streamed(name, load_in_4bit, monkeypatch):
+    """offload_layers: a generate with every layer on the card gives the logits of one that streams them."""
+    from unsloth import FastLanguageModel
+    from unsloth.models._decode_promote import demote_for_training
+    from unsloth_zoo.block_swap import find_decoder_layers
+
+    model, tok = FastLanguageModel.from_pretrained(
+        name, max_seq_length = 512, load_in_4bit = load_in_4bit, offload_layers = 1
+    )
+    FastLanguageModel.for_inference(model)
+    swap = find_decoder_layers(model)._unsloth_block_swap
+    tok.padding_side = "left"
+    tok.pad_token = tok.pad_token or tok.eos_token
+    prompts = ["Once upon a time there was", "def f(x):", "1, 2, 3,"]
+    enc = tok(prompts, return_tensors = "pt", padding = True).to("cuda")
+
+    def generate(promote):
+        monkeypatch.setenv("UNSLOTH_DECODE_PROMOTE", promote)
+        before = G.stats(model).get("replays", 0)
+        out = model.generate(
+            **enc, max_new_tokens = 40, min_new_tokens = 40, do_sample = False, use_cache = True,
+            pad_token_id = tok.pad_token_id, output_logits = True, return_dict_in_generate = True,
+        )  # fmt: skip
+        replays = G.stats(model).get("replays", 0) - before
+        return swap.lifted, replays, out.sequences.cpu(), torch.stack(out.logits).cpu()
+
+    streamed = generate("0")
+    assert streamed[:2] == (False, 0)
+    for _ in range(2):  # a training step in between moves the weights: the step is recorded again
+        lifted = generate("1")
+        assert lifted[:2] == (True, 40 - 2)
+        assert torch.equal(streamed[2], lifted[2]) and torch.equal(streamed[3], lifted[3])
+        demote_for_training(model)
+        assert not swap.lifted
+    again = generate("0")
+    assert again[:2] == (False, 0) and torch.equal(streamed[3], again[3])
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA only")
+@pytest.mark.parametrize("load_in_4bit", [False, True])
+def test_lifted_layers_given_back_while_decoding_change_no_token(load_in_4bit, monkeypatch):
+    """The KV cache grows and does not fit beside the lifted layers: they stream for the rest of the generate."""
+    from unsloth import FastLanguageModel
+    from unsloth.models import _decode_promote as P
+    from unsloth_zoo.block_swap import find_decoder_layers
+
+    model, tok = FastLanguageModel.from_pretrained(
+        "trl-internal-testing/tiny-Qwen3ForCausalLM", max_seq_length = 2048,
+        load_in_4bit = load_in_4bit, offload_layers = 1,
+    )  # fmt: skip
+    FastLanguageModel.for_inference(model)
+    swap = find_decoder_layers(model)._unsloth_block_swap
+    tok.padding_side = "left"
+    tok.pad_token = tok.pad_token or tok.eos_token
+    enc = tok(["Once upon a time", "1, 2, 3,"], return_tensors = "pt", padding = True).to("cuda")
+    grown, usable = [], P._usable_bytes
+    resize = G.resize_decode_buffers
+
+    def grow(attn, *args, **kwargs):
+        grown.append(swap.lifted)
+        if fail and len(grown) == 2:
+            raise torch.OutOfMemoryError("CUDA out of memory")
+        return resize(attn, *args, **kwargs)
+
+    monkeypatch.setattr(G, "resize_decode_buffers", grow)
+
+    def generate(promote, room = None):
+        monkeypatch.setenv("UNSLOTH_DECODE_PROMOTE", promote)
+        grown.clear()
+        lifted = []
+
+        def usable_bytes(model, device):
+            # No room once the layers are on the card, so the growth past 768 rows takes their memory for good.
+            lifted.append(swap.lifted)
+            return usable(model, device) if room is None or not any(lifted) else room
+
+        monkeypatch.setattr(P, "_usable_bytes", usable_bytes)
+        before = G.stats(model).get("replays", 0)
+        out = model.generate(
+            **enc, max_new_tokens = 900, min_new_tokens = 900, do_sample = False, use_cache = True,
+            pad_token_id = tok.pad_token_id, output_logits = True, return_dict_in_generate = True,
+        )  # fmt: skip
+        replays = G.stats(model).get("replays", 0) - before
+        return replays, swap.lifted, out.sequences.cpu(), torch.stack(out.logits).cpu()
+
+    fail, redos = False, G.EAGER_REDOS
+    streamed = generate("0")
+    assert streamed[:2] == (0, False)
+    layers = len(find_decoder_layers(model))
+    # Room for the larger cache, none, and an out-of-memory error at the second layer that grows.
+    for room, fail in ((None, False), (0, False), (None, True)):
+        result = generate("1", room)
+        stays = room is None and not fail
+        assert result[1] is stays and len(grown) == layers + fail
+        assert (850 if stays else 700) < result[0] < (900 if stays else 770)
+        assert torch.equal(streamed[2], result[2]) and torch.equal(streamed[3], result[3])
+        P.demote_for_training(model)
+    assert G.EAGER_REDOS == redos
