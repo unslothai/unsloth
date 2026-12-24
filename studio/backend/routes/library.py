@@ -180,9 +180,11 @@ def get_favorites(
     those the source still has: a gallery or chat can delete one without the Library."""
     return {
         "ids": [
-            _for_caller(item_id, via_api_key)
+            _for_caller(version, via_api_key)
             for item_id, entry in library_db.list_entries().items()
             if entry["favorite"] and _still_there(item_id, entry["fingerprint"])
+            # The chat asks by the version of the question it shows.
+            for version in library.attachment_versions(item_id) or [item_id]
         ]
     }
 
@@ -229,6 +231,7 @@ async def delete_item(
     body: ItemDelete, current_subject: str = Depends(get_current_subject)
 ) -> dict:
     try:
+        versions = await run_in_threadpool(library.attachment_versions, body.id)
         deleted = await run_in_threadpool(library.delete_item, body.id, body.fingerprint)
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc))
@@ -248,7 +251,7 @@ async def delete_item(
         raise _file_error(exc, "library.delete_failed", "Could not delete the file.") from exc
     if not deleted:
         raise HTTPException(status_code = 404, detail = "Item not found")
-    return {"ok": True}
+    return {"ok": True, "versions": versions}
 
 
 def _file_error(exc: OSError, event: str, detail: str) -> HTTPException:

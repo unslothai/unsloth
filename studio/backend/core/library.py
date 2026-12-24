@@ -433,7 +433,24 @@ def _attachment_items() -> list[dict]:
                 (attachment.get("sizeBytes") or 0) if first else 0
             )
             counted.add(sha256)
-    return items
+    return _merge_attachment_versions(items)
+
+
+def _merge_attachment_versions(items: list[dict]) -> list[dict]:
+    """One item per file and chat; newest first in, so the kept id is the oldest and outlives a rewording."""
+    merged: dict[tuple, dict] = {}
+    for item in items:
+        message_id, attachment_id = _attachment_ref(item["id"].partition(":")[2])
+        chat = item["pairId"] or item["threadId"] or message_id
+        key = (chat, attachment_id, item["fileName"], item["sizeBytes"])
+        newer = merged.get(key)
+        if newer:
+            item["_copies"] = [*newer.pop("_copies", ()), (newer["id"], None)]
+            item["storageBytes"] = sum(
+                version.get("storageBytes", version["sizeBytes"]) or 0 for version in (item, newer)
+            )
+        merged[key] = item
+    return list(merged.values())
 
 
 _NAME_BREAK_RE = re.compile(f"[{UNSAFE_NAME_CHARS}\\s]+")
@@ -1439,10 +1456,23 @@ def list_items() -> list[dict]:
     return items
 
 
+def attachment_versions(item_id: str) -> list[str]:
+    from storage.studio_db import chat_attachment_versions
+
+    kind, _, ref = item_id.partition(":")
+    if kind != "attachment":
+        return []
+    message_id, attachment_id = _attachment_ref(ref)
+    return [
+        _attachment_id(held_by, attachment_id)
+        for held_by in chat_attachment_versions(message_id, attachment_id)
+    ]
+
+
 def overlay_ids(item_id: str) -> list[str]:
     kind, _, ref = item_id.partition(":")
     if kind not in _CHAT_COPY_NAMES:
-        return [item_id]
+        return attachment_versions(item_id) or [item_id]
     return [
         item_id,
         *(copy_id for copy in _chat_copies(kind, ref, cached = True) for copy_id in copy.ids),
@@ -2437,6 +2467,7 @@ def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
 
 def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     kind, _, ref = item_id.partition(":")
+    versions: list[str] = []
     deleted = False
     try:
         copies = _chat_copies(kind, ref) if kind in _CHAT_COPY_NAMES else []
@@ -2449,9 +2480,12 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
             if path is not None:
                 deleted = _delete_upload(ref, path)
     elif kind == "attachment":
-        from storage.studio_db import delete_chat_attachment
+        from storage.studio_db import delete_chat_attachment_versions
+
         message_id, attachment_id = _attachment_ref(ref)
-        deleted = delete_chat_attachment(message_id, attachment_id)
+        messages = delete_chat_attachment_versions(message_id, attachment_id)
+        versions = [_attachment_id(held_by, attachment_id) for held_by in messages]
+        deleted = bool(versions)
     elif kind == "video":
         from core.inference import video_gallery
         from routes.video import _forget_openai_job, _forget_terminal_video
@@ -2476,7 +2510,8 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     invalidate_listing()
     if not deleted and kind in _GALLERIES and item_exists(item_id):
         raise DeleteIncomplete("Could not delete the file. Close any app using it and try again.")
-    library_db.delete_entry(item_id)
+    for version in {item_id, *versions}:
+        library_db.delete_entry(version)
     if deleted and copies:
         try:
             _delete_chat_copies(copies)

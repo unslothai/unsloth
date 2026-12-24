@@ -6649,96 +6649,153 @@ def _record_chat_attachment_tombstone(
     )
 
 
+def _attachment_content(attachments_json: Optional[str], attachment_id: str) -> Any:
+    attachments = _json_loads(attachments_json, None)
+    for attachment in attachments if isinstance(attachments, list) else []:
+        if isinstance(attachment, dict) and str(attachment.get("id") or "") == attachment_id:
+            return attachment.get("content")
+    return None
+
+
+def _chat_attachment_versions(
+    conn: sqlite3.Connection, message_id: str, attachment_id: str
+) -> list[str]:
+    content = {
+        row["id"]: _attachment_content(row["attachments_json"], attachment_id)
+        for row in conn.execute(
+            """
+            WITH held AS (
+                SELECT m.id, m.attachments_json, COALESCE(NULLIF(t.pair_id, ''), m.thread_id) AS chat
+                FROM chat_attachment_inventory i
+                JOIN chat_messages m ON m.id = i.message_id
+                LEFT JOIN chat_threads t ON t.id = m.thread_id
+                WHERE i.attachment_id = ?
+            )
+            SELECT id, attachments_json FROM held WHERE chat = (SELECT chat FROM held WHERE id = ?)
+            """,
+            (attachment_id, message_id),
+        )
+    }
+    # Chats from early 2026 have a file's name as its id, which another file can share.
+    return [held_by for held_by in content if content[held_by] == content[message_id]]
+
+
+def chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
+    """Messages of one chat with the same file: a reworded question, and both sides of a Compare."""
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        return _chat_attachment_versions(conn, message_id, attachment_id)
+    finally:
+        conn.close()
+
+
 def delete_chat_attachment(message_id: str, attachment_id: str) -> bool:
     """Leaves a tombstone while the thread exists, so a recreated message cannot restore the upload;
     an id colliding with a content-blob id deletes both as one managed item"""
+    return bool(_delete_chat_attachment(message_id, attachment_id, versions = False))
+
+
+def delete_chat_attachment_versions(message_id: str, attachment_id: str) -> list[str]:
+    return _delete_chat_attachment(message_id, attachment_id, versions = True)
+
+
+def _delete_chat_attachment(message_id: str, attachment_id: str, *, versions: bool) -> list[str]:
     conn = get_connection()
     try:
         conn.execute("BEGIN IMMEDIATE")
         _ensure_chat_attachment_inventory_current(conn)
-        row = conn.execute(
-            """
-            SELECT thread_id, attachments_json, content_json, metadata_json
-            FROM chat_messages WHERE id = ?
-            """,
-            (message_id,),
-        ).fetchone()
-        if row is None:
-            conn.rollback()
-            return False
-        protected_message_ids = _server_managed_message_ids(
-            conn, str(row["thread_id"])
-        ) - _terminal_generation_message_ids(conn, str(row["thread_id"]))
-        if str(message_id) in protected_message_ids:
-            conn.rollback()
-            raise ChatMessageProtectedError(
-                "Research prompts and responses are server-managed and cannot be edited"
-            )
-
-        attachments = _json_loads(row["attachments_json"], None)
-        updated_attachments_json = row["attachments_json"]
-        deleted_attachment = False
-        if isinstance(attachments, list):
-            remaining_attachments = [
-                attachment
-                for attachment in attachments
-                if not (
-                    isinstance(attachment, dict)
-                    and str(attachment.get("id") or "") == attachment_id
-                )
-            ]
-            deleted_attachment = len(remaining_attachments) != len(attachments)
-            if deleted_attachment:
-                updated_attachments_json = json.dumps(remaining_attachments)
-
-        content = _json_loads(row["content_json"], None)
-        updated_content_json = row["content_json"]
-        deleted_content = False
-        if attachment_id.startswith(_CONTENT_PART_ID_PREFIX) and isinstance(content, list):
-            remaining_content = [
-                part
-                for part in content
-                if not (isinstance(part, dict) and _content_part_id(part) == attachment_id)
-            ]
-            deleted_content = len(remaining_content) != len(content)
-            if deleted_content:
-                updated_content_json = json.dumps(remaining_content)
-
-        if not deleted_attachment and not deleted_content:
-            conn.rollback()
-            return False
-        metadata = _json_loads(row["metadata_json"], {})
-        if not isinstance(metadata, dict):
-            metadata = {}
-        metadata["revision"] = _chat_message_revision(metadata) + 1
-        conn.execute(
-            """
-            UPDATE chat_messages
-            SET attachments_json = ?, content_json = ?, metadata_json = ?
-            WHERE id = ?
-            """,
-            (updated_attachments_json, updated_content_json, json.dumps(metadata), message_id),
+        message_ids = (
+            _chat_attachment_versions(conn, message_id, attachment_id) if versions else [message_id]
         )
-        _record_chat_attachment_tombstone(
-            conn,
-            row["thread_id"],
-            message_id,
-            attachment_id,
-        )
-        _replace_chat_attachment_inventory(
-            conn,
-            message_id,
-            updated_attachments_json,
-            updated_content_json,
-        )
-        _mark_chat_attachment_inventory_clean(conn)
+        removed = [
+            held_by
+            for held_by in message_ids
+            if _remove_chat_attachment(conn, held_by, attachment_id)
+        ]
         conn.commit()
-        return True
+        return removed
     except Exception:
         conn.rollback()
         raise
     finally:
         conn.close()
+
+
+def _remove_chat_attachment(conn: sqlite3.Connection, message_id: str, attachment_id: str) -> bool:
+    row = conn.execute(
+        """
+        SELECT thread_id, attachments_json, content_json, metadata_json
+        FROM chat_messages WHERE id = ?
+        """,
+        (message_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    protected_message_ids = _server_managed_message_ids(
+        conn, str(row["thread_id"])
+    ) - _terminal_generation_message_ids(conn, str(row["thread_id"]))
+    if str(message_id) in protected_message_ids:
+        raise ChatMessageProtectedError(
+            "Research prompts and responses are server-managed and cannot be edited"
+        )
+
+    attachments = _json_loads(row["attachments_json"], None)
+    updated_attachments_json = row["attachments_json"]
+    deleted_attachment = False
+    if isinstance(attachments, list):
+        remaining_attachments = [
+            attachment
+            for attachment in attachments
+            if not (
+                isinstance(attachment, dict) and str(attachment.get("id") or "") == attachment_id
+            )
+        ]
+        deleted_attachment = len(remaining_attachments) != len(attachments)
+        if deleted_attachment:
+            updated_attachments_json = json.dumps(remaining_attachments)
+
+    content = _json_loads(row["content_json"], None)
+    updated_content_json = row["content_json"]
+    deleted_content = False
+    if attachment_id.startswith(_CONTENT_PART_ID_PREFIX) and isinstance(content, list):
+        remaining_content = [
+            part
+            for part in content
+            if not (isinstance(part, dict) and _content_part_id(part) == attachment_id)
+        ]
+        deleted_content = len(remaining_content) != len(content)
+        if deleted_content:
+            updated_content_json = json.dumps(remaining_content)
+
+    if not deleted_attachment and not deleted_content:
+        return False
+    metadata = _json_loads(row["metadata_json"], {})
+    if not isinstance(metadata, dict):
+        metadata = {}
+    metadata["revision"] = _chat_message_revision(metadata) + 1
+    conn.execute(
+        """
+        UPDATE chat_messages
+        SET attachments_json = ?, content_json = ?, metadata_json = ?
+        WHERE id = ?
+        """,
+        (updated_attachments_json, updated_content_json, json.dumps(metadata), message_id),
+    )
+    _record_chat_attachment_tombstone(
+        conn,
+        row["thread_id"],
+        message_id,
+        attachment_id,
+    )
+    _replace_chat_attachment_inventory(
+        conn,
+        message_id,
+        updated_attachments_json,
+        updated_content_json,
+    )
+    _mark_chat_attachment_inventory_clean(conn)
+    return True
 
 
 def count_chat_messages_for_threads(thread_ids: list[str]) -> dict[str, int]:

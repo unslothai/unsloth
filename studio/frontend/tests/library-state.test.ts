@@ -350,7 +350,10 @@ test("a sandbox file is deleted as the file it was listed as", async () => {
       items: [{ ...item("sandbox:t:a.png"), fingerprint }],
       folders: [],
     }),
-    deleteLibraryItem: async (...args: unknown[]) => void deleted.push(args),
+    deleteLibraryItem: async (...args: unknown[]) => {
+      deleted.push(args);
+      return [];
+    },
   });
   await store.getState().refresh();
   const shown = store.getState().items[0] as Item & { fingerprint: string };
@@ -374,19 +377,23 @@ test("deleting a fine-tune also drops its model picker pin", async () => {
   assert.deepEqual(unpinned, [path]);
 });
 
-test("deleting a chat attachment tells an open chat to drop it", async () => {
+test("deleting a chat attachment tells an open chat to drop every version of it", async () => {
   const emitted: unknown[] = [];
   const store = loadStore(
     {
       getLibrary: async () => ({ items: [item("attachment:m%3A1:content-part-x")], folders: [] }),
-      deleteLibraryItem: async () => {},
+      deleteLibraryItem: async (id: string) =>
+        id === "upload:a" ? [] : [id, "attachment:m%3A2:content-part-x"],
     },
     emitted,
   );
   await store.getState().refresh();
   await store.getState().removeItem("attachment:m%3A1:content-part-x");
   await store.getState().removeItem("upload:a");
-  assert.deepEqual(emitted, [{ messageId: "m:1", attachmentId: "content-part-x" }]);
+  assert.deepEqual(emitted, [
+    { messageId: "m:1", attachmentId: "content-part-x" },
+    { messageId: "m:2", attachmentId: "content-part-x" },
+  ]);
 });
 
 test("a chat attachment is not deleted when an open chat could not drop it afterwards", async () => {
@@ -402,6 +409,7 @@ test("a chat attachment is not deleted when an open chat could not drop it after
       }),
       deleteLibraryItem: async (id: string) => {
         deleted.push(id);
+        return id === "upload:a" ? [] : [id];
       },
     },
     emitted,

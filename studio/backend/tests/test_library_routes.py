@@ -315,7 +315,9 @@ def test_chat_attachments_holding_bytes_are_known_by_their_type_in_any_case(clie
     assert (words["contentType"], words["textOnly"]) == ("text/plain", True)
     assert items["attachment:m%3A1:voice"]["textOnly"] is False
     deleted = []
-    monkeypatch.setattr(studio_db, "delete_chat_attachment", lambda *ids: deleted.append(ids) or 1)
+    monkeypatch.setattr(
+        studio_db, "delete_chat_attachment_versions", lambda *ids: deleted.append(ids) or [ids[0]]
+    )
     assert _delete(client, "attachment:m%3A1:voice") == 200
     assert deleted == [("m:1", "voice")]
 
@@ -326,7 +328,7 @@ def test_deleting_a_chat_attachment_from_the_library_sweeps_its_original(client,
 
     sweeps = []
     monkeypatch.setattr(chat_originals, "sweep", lambda force = False: sweeps.append(force))
-    monkeypatch.setattr(studio_db, "delete_chat_attachment", lambda *ids: True)
+    monkeypatch.setattr(studio_db, "delete_chat_attachment_versions", lambda *ids: [ids[0]])
     assert _delete(client, "attachment:m:doc") == 200
     assert sweeps == [False]
 
@@ -1047,6 +1049,138 @@ def test_deleting_a_chat_video_in_the_library_deletes_the_chat_copy(client, monk
 
 def _overlay(item):
     return item["favorite"], item["folderId"], item["name"]
+
+
+def _attached(name, text, attachment_id) -> dict:
+    content = [{"type": "text", "text": text}]
+    return {"id": attachment_id, "type": "document", "name": name, "content": content}
+
+
+def _ask(
+    thread,
+    message,
+    *attachments,
+    pair = None,
+):
+    from storage import studio_db
+
+    studio_db.upsert_chat_thread(
+        {"id": thread, "title": "T", "modelType": "base", "pairId": pair, "createdAt": 1}
+    )
+    _ask.at += 1
+    studio_db.upsert_chat_message(
+        {
+            "id": message,
+            "threadId": thread,
+            "role": "user",
+            "content": [{"type": "text", "text": message}],
+            "attachments": list(attachments),
+            "createdAt": _ask.at,
+        }
+    )
+
+
+_ask.at = 0
+
+
+def _held(thread) -> list:
+    from storage import studio_db
+    return [
+        (message["id"], attachment["content"][0]["text"])
+        for message in studio_db.list_chat_messages(thread)
+        for attachment in message.get("attachments") or []
+    ]
+
+
+@pytest.mark.parametrize("deleted", ["q1", "q2"])
+def test_deleting_a_chat_file_takes_it_from_every_version_of_the_question(
+    client, monkeypatch, deleted
+):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease, other = _attached("lease.txt", "940 euros", "a"), _attached("lease.txt", "1100", "b")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", lease, other)
+    _ask("fork", "f1", lease)
+    assert set(_items(client)[0]) == {"attachment:q1:a", "attachment:q2:b", "attachment:f1:a"}
+    response = _post(client, "items/delete", id = f"attachment:{deleted}:a")
+    assert set(response.json()["versions"]) == {"attachment:q1:a", "attachment:q2:a"}
+    assert _held("chat") == [("q2", "1100")]
+    assert _held("fork") == [("f1", "940 euros")]
+    assert set(_items(client)[0]) == {"attachment:q2:b", "attachment:f1:a"}
+    assert _delete(client, f"attachment:{deleted}:a") == 404
+
+
+def test_deleting_a_compare_chats_file_takes_it_from_both_sides(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    for side in ("left", "right"):
+        _ask(side, f"{side}1", lease, pair = "pair")
+    assert list(_items(client)[0]) == ["attachment:left1:a"]
+    assert _delete(client, "attachment:left1:a") == 200
+    assert _held("left") == _held("right") == []
+
+
+def test_two_files_of_a_chat_that_share_an_id_are_deleted_one_by_one(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    _ask("chat", "q1", _attached("lease.txt", "940 euros", "lease.txt"))
+    _ask("chat", "q2", _attached("lease.txt", "1100 euros", "lease.txt"))
+    _ask("chat", "q3", _attached("lease.txt", "980 euros", "lease.txt"))
+    assert set(_items(client)[0]) == {"attachment:q1:lease.txt", "attachment:q2:lease.txt"}
+    assert _delete(client, "attachment:q1:lease.txt") == 200
+    assert _held("chat") == [("q2", "1100 euros"), ("q3", "980 euros")]
+    assert set(_items(client)[0]) == {"attachment:q2:lease.txt", "attachment:q3:lease.txt"}
+
+
+def test_a_file_still_in_use_in_one_version_stays_in_all(client, monkeypatch):
+    from storage import studio_db
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", lease)
+    _patch(client, id = "attachment:q1:a", favorite = True)
+    monkeypatch.setattr(studio_db, "_server_managed_message_ids", lambda *_: {"q2"})
+    assert _delete(client, "attachment:q1:a") == 409
+    assert _held("chat") == [("q1", "940 euros"), ("q2", "940 euros")]
+    assert _items(client)[0]["attachment:q1:a"]["favorite"] is True
+
+
+@pytest.mark.parametrize("starred", ["q1", "q2"])
+def test_what_was_set_on_either_version_of_a_chat_file_stays(client, monkeypatch, starred):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", lease)
+    folder = _folder(client, "Home", None)
+    library_db.update_entry(
+        f"attachment:{starred}:a", name = "Flat.txt", favorite = True, folder_id = folder, move = True
+    )
+    assert _overlay(_items(client)[0]["attachment:q1:a"]) == (True, folder, "Flat.txt")
+    _ask("chat", "q3", lease)
+    assert _overlay(_items(client)[0]["attachment:q1:a"]) == (True, folder, "Flat.txt")
+    assert set(_favorites(client)) == {f"attachment:{message}:a" for message in ("q1", "q2", "q3")}
+    _patch(client, id = "attachment:q1:a", favorite = False, folderId = None)
+    assert _overlay(_items(client)[0]["attachment:q1:a"]) == (False, None, "Flat.txt")
+    assert _favorites(client) == []
+    assert _delete(client, "attachment:q1:a") == 200
+    assert library_db.list_entries() == {}
+
+
+def test_every_version_counts_toward_what_a_chat_file_takes_on_disk(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.txt", "940 euros", "a")
+    kept = {**lease, "id": "b", "original": {"sha256": "1" * 64, "sizeBytes": 1000}}
+    for message in ("q1", "q2", "q3"):
+        _ask("chat", message, lease, kept)
+    from core import chat_originals
+
+    originals = chat_originals.originals_dir()
+    originals.mkdir(parents = True, exist_ok = True)
+    (originals / ("1" * 64)).write_bytes(b"x")
+    items = _items(client)[0]
+    size = len("940 euros")
+    assert items["attachment:q1:a"]["storageBytes"] == 3 * size
+    assert items["attachment:q1:b"]["storageBytes"] == 1000 + 3 * size
 
 
 @pytest.mark.parametrize("gallery_name", [None, "Gallery cat.png"])

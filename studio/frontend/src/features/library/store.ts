@@ -191,6 +191,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
         (state) => ({ items: state.items.filter((item) => item.id !== id) }),
         async () => {
           const epoch = getAuthSessionEpoch();
+          let versions: string[];
           try {
             if (model) {
               await deleteFineTunedModel({
@@ -204,18 +205,18 @@ export const useLibraryStore = create<LibraryState>((set, get) => {
             if (id.startsWith("attachment:")) {
               await prepareChatAttachmentDeletion(id.split(":").slice(2).join(":"));
             }
-            await deleteLibraryItem(id, fingerprint);
+            versions = await deleteLibraryItem(id, fingerprint);
           } finally {
             star.settle();
           }
           // Another account's chats can hold an attachment of this id.
           if (getAuthSessionEpoch() !== epoch) return;
-          const [kind, messageId, ...rest] = id.split(":");
-          const gallery = GALLERIES[kind];
+          const gallery = GALLERIES[id.split(":", 1)[0]!];
           if (gallery) notifyGalleryChanged(gallery);
-          if (kind === "attachment" && messageId && rest.length > 0) {
+          for (const version of versions) {
+            const [, messageId, ...rest] = version.split(":");
             emitChatAttachmentDeleted({
-              messageId: decodeURIComponent(messageId),
+              messageId: decodeURIComponent(messageId!),
               attachmentId: rest.join(":"),
             });
           }

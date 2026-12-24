@@ -196,10 +196,11 @@ export async function moveLibraryLocation(
   return { locations: body.locations, leftBehind: body.leftBehind ?? null };
 }
 
-export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<void> {
-  await ensureOk(
+export async function deleteLibraryItem(id: string, fingerprint?: string): Promise<string[]> {
+  const response = await ensureOk(
     await sendWrite("/api/library/items/delete", jsonInit("POST", { id, fingerprint })),
   );
+  return ((await response.json()) as { versions: string[] }).versions;
 }
 
 export interface LibraryUploadBatch {
