@@ -15555,6 +15555,27 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
+def _rows_alone_after_oom(trainer, marks):
+    """DPO, ORPO, CPO, KTO: "rows" when the batch that did not fit ran with its rows together (varlen_pack.py). Batches of
+    that size run one row at a time from now on. None (nothing changed) otherwise."""
+    import sys
+
+    varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+    last = None if varlen_pack is None else trainer.__dict__.pop(varlen_pack.TOGETHER, None)
+    if (
+        last is None
+        or varlen_pack.rows_alone_mode() == "off"
+        or marks is None
+        or _step_runs_once(trainer)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    # A batch a little shorter would fail too, and every failure costs a step.
+    alone_from = trainer.__dict__.get(varlen_pack.ALONE_FROM, last[0])
+    trainer.__dict__[varlen_pack.ALONE_FROM] = min(alone_from, last[0] * 9 // 10)
+    return "rows"
+
+
 def _oom_retry_covers(trainer):
     plan = _AutoCheckpointSkip
     if _step_runs_once(trainer):
@@ -15563,6 +15584,33 @@ def _oom_retry_covers(trainer):
     # UNSLOTH_TOKEN_BUDGET cuts a batch into chunks that accumulate too.
     chunks = "_unsloth_token_budget_splits" in getattr(trainer, "__dict__", {})
     return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
+
+
+def _before_oom_retry(trainer, state, freed):
+    import gc
+
+    gc.collect()
+    torch.cuda.empty_cache()
+    _restore_step_state(trainer, state)
+    if freed == "rows":
+        note = (
+            "Out of memory with all answers of the batch in one forward. Retrying this step one answer at a time, as "
+            "for every batch of this size from now on: same loss and gradients, less memory. "
+            "UNSLOTH_PREFERENCE_ROWS_ALONE = 1 always does this, 0 never."
+        )
+    elif freed == "cached":
+        note = (
+            "Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step without "
+            "them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
+        )
+    else:
+        note = (
+            "Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this step "
+            "with every layer recomputed, "
+            + ("then keeping fewer. " if freed == "less" else "and training on that way. ")
+            + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
+        )
+    print("Unsloth: " + note)
 
 
 def _retry_step_on_oom(training_step):
@@ -15589,28 +15637,24 @@ def _retry_step_on_oom(training_step):
         else:
             marks = None if planner is None else planner.grad_marks()
         state = _step_state(self)
+        # varlen_pack.py: once gradients are held, a step that fails halfway cannot be run again.
+        self.__dict__["_unsloth_step_adds_to_grads"] = marks != {}
         try:
             return training_step(self, *args, **kwargs)
         except torch.cuda.OutOfMemoryError:
-            freed = _give_back_after_oom(self, planner, marks)
+            freed = _give_back_after_oom(self, planner, marks) or _rows_alone_after_oom(self, marks)
             if freed is None:
                 raise
         # Outside the handler: the traceback, and with it the aborted graph, is gone.
-        del marks
-        import gc
-
-        gc.collect()
-        torch.cuda.empty_cache()
-        _restore_step_state(self, state)
-        print(
-            "Unsloth: Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this "
-            "step with every layer recomputed, "
-            + ("then keeping fewer. " if freed == "less" else "and training on that way. ")
-            + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
-            if freed != "cached"
-            else "Unsloth: Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step "
-            "without them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
-        )
+        _before_oom_retry(self, state, freed)
+        if freed != "rows":
+            try:
+                return training_step(self, *args, **kwargs)
+            except torch.cuda.OutOfMemoryError:
+                freed = _rows_alone_after_oom(self, marks)
+                if freed is None:
+                    raise
+            _before_oom_retry(self, state, freed)
         return training_step(self, *args, **kwargs)
 
     return _unsloth_training_step_retrying_oom

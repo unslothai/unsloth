@@ -553,10 +553,12 @@ class _HookState:
         pair_share = True,
         varlen = False,
         rows_alone = False,
+        trainer = None,
     ):
         self.causal_lm = causal_lm
         self.rows_alone = rows_alone
         self.rows_layouts = {}
+        self.trainer = trainer
         self.count_padding = count_padding
         self.pair_share = pair_share
         self.varlen = varlen
@@ -722,10 +724,19 @@ def _rows_alone_pre(module, state, kwargs):
         return None
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
+    # One decision per loss: the policy and the reference pass take the same path.
     if key not in state.rows_layouts:
-        state.rows_layouts[key] = _varlen_pack.build_rows_layout(
-            input_ids, attention_mask, _varlen_pack.rows_alone_min_tokens()
-        )
+        layout = _varlen_pack.build_rows_layout(input_ids, attention_mask)
+        packs = state.varlen and not getattr(module, _varlen_pack._UNSAFE, False)
+        lm = state.causal_lm
+        if layout is not None and not _varlen_pack.rows_alone_wanted(
+            layout,
+            packs,
+            state.trainer,
+            lambda tokens: _varlen_pack.together_fits(lm, tokens, _decoder_device(lm)),
+        ):
+            layout = None
+        state.rows_layouts[key] = layout
     layout = state.rows_layouts[key]
     if layout is None:
         return None
@@ -949,7 +960,7 @@ def preference_prefix_share(
     if (
         not pair_share
         and not _varlen_pack.varlen_packing_on()
-        and not _varlen_pack.rows_alone_min_tokens()
+        and _varlen_pack.rows_alone_mode() == "off"
     ) or _cp_active():
         yield
         return
@@ -1007,7 +1018,9 @@ def preference_prefix_share(
                 if varlen:
                     setattr(backbone, _varlen_pack._VERIFIED, True)
             setattr(
-                backbone, _STATE, _HookState(causal_lm, count_padding, shared, varlen, rows_alone)
+                backbone,
+                _STATE,
+                _HookState(causal_lm, count_padding, shared, varlen, rows_alone, trainer),
             )
             handles.append(
                 (

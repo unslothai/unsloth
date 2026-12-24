@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass
 from typing import Optional
@@ -162,24 +163,69 @@ def packed_kwargs(kwargs, layout):
     return new_kwargs
 
 
-# Rows run alone: one unpadded forward per row, so a layer's backward holds one row's activations, not the pair's.
+# Rows run alone: one unpadded forward per row, so a layer's backward holds one row's activations, not the batch's.
 ALONE_COUNT = 0
-
-
-def rows_alone_min_tokens() -> int:
-    """0 is off; else the shortest row that runs alone (UNSLOTH_PREFERENCE_ROWS_ALONE)."""
-    value = os.environ.get("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto").strip().lower()
-    if value in ("0", "false", "no", "off"):
-        return 0
-    try:
-        return max(int(value), 1)
-    except ValueError:
-        return _ROWS_ALONE_MIN_TOKENS
-
-
-_ROWS_ALONE_MIN_TOKENS = 1024
+# A padded forward costs less than one forward per row while it wastes fewer tokens than this per extra forward.
+_ROWS_ALONE_PAD_TOKENS = 512
 # [rows, L] tensors beside input_ids that are cut with it.
 PER_ROW_KWARGS = ("token_type_ids", "mm_token_type_ids")
+# On the trainer, in tokens: a batch this long ran out of memory with its rows together; (tokens, with gradients) of the
+# last batch that ran so; the longest one that worked with gradients.
+ALONE_FROM = "_unsloth_rows_alone_from"
+TOGETHER, LONGEST_TOGETHER = "_unsloth_rows_together", "_unsloth_rows_longest_together"
+
+
+def rows_alone_mode() -> str:
+    """UNSLOTH_PREFERENCE_ROWS_ALONE: "auto" where it is faster than padding, or after the rows together ran out of
+    memory; "1" always, "0" never."""
+    value = os.environ.get("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return "off"
+    return "on" if value in ("1", "true", "yes", "on") else "auto"
+
+
+def together_fits(causal_lm, tokens, device) -> bool:
+    try:
+        from unsloth_zoo.block_swap import training_step_bytes
+        from ._utils import usable_cuda_bytes
+
+        need = training_step_bytes(causal_lm.config, tokens, device = device)
+        return need <= usable_cuda_bytes(device)
+    except Exception:
+        return True
+
+
+def rows_alone_wanted(
+    layout,
+    packs,
+    trainer = None,
+    fits = lambda tokens: True,
+) -> bool:
+    """`packs`: the alternative is one packed forward, else the padded batch."""
+    mode = rows_alone_mode()
+    if mode != "auto":
+        return mode == "on"
+    if not packs and layout.padded - layout.real >= _ROWS_ALONE_PAD_TOKENS * (len(layout.ids) - 1):
+        return True
+    held = getattr(trainer, "__dict__", {})
+    tokens = layout.real if packs else layout.padded
+    if tokens >= held.get(ALONE_FROM, math.inf):
+        return True
+    last, grads = held.pop(TOGETHER, (0, False))  # it worked: a failure takes the note away
+    if grads:
+        held[LONGEST_TOGETHER] = max(last, held.get(LONGEST_TOGETHER, 0))
+    grads = torch.is_grad_enabled()
+    # Out of memory in the first micro-batch of a step is retried with the rows alone (_retry_step_on_oom). A later
+    # one cannot be: a batch longer than all that worked runs alone unless it fits by the estimate and nothing failed.
+    alone = (
+        grads
+        and held.get("_unsloth_step_adds_to_grads", False)
+        and tokens > held.get(LONGEST_TOGETHER, 0)
+        and (ALONE_FROM in held or not fits(tokens))
+    )
+    if not alone and trainer is not None:
+        held[TOGETHER] = (tokens, grads)
+    return alone
 
 
 @dataclass
@@ -188,12 +234,14 @@ class RowsLayout:
     ranks: list  # [L] per row: the column of the unpadded row each padded column reads
     spans: list  # (start, stop) of each row's real tokens
     kept: tuple  # the caller's tensors, so no id is reused
+    real: int  # tokens without padding
+    padded: int
 
 
-def build_rows_layout(input_ids, attention_mask, min_tokens):
+def build_rows_layout(input_ids, attention_mask):
     if input_ids.dim() != 2 or attention_mask.shape != input_ids.shape or input_ids.shape[0] < 2:
         return None
-    if input_ids.is_floating_point() or input_ids.dtype == torch.bool or min_tokens < 1:
+    if input_ids.is_floating_point() or input_ids.dtype == torch.bool:
         return None
     keep = attention_mask.to(torch.bool)
     n = keep.sum(dim = 1)
@@ -203,13 +251,15 @@ def build_rows_layout(input_ids, attention_mask, min_tokens):
     host = torch.cat([n.to(torch.long), first.to(torch.long), contiguous.to(torch.long).view(1)])
     *host, contiguous = host.tolist()
     counts, starts = host[: len(host) // 2], host[len(host) // 2 :]
-    if not contiguous or min(counts) < min_tokens:
+    if not contiguous or min(counts) < 1:
         return None
     return RowsLayout(
         ids = [input_ids[r : r + 1, s : s + c] for r, (s, c) in enumerate(zip(starts, counts))],
         ranks = [(ar - s).clamp(0, c - 1) for s, c in zip(starts, counts)],
         spans = [(s, s + c) for s, c in zip(starts, counts)],
         kept = (input_ids, attention_mask),
+        real = sum(counts),
+        padded = input_ids.numel(),
     )
 
 
@@ -233,7 +283,7 @@ def gather_rows(hidden, layout):
 
 def rows_alone_eligible(causal_lm, device) -> bool:
     """Every row's hidden states depend on that row only, and a shorter row reads the same positions."""
-    if not rows_alone_min_tokens() or device is None or device.type != "cuda":
+    if rows_alone_mode() == "off" or device is None or device.type != "cuda":
         return False
     cached = getattr(causal_lm, "_unsloth_rows_alone_eligible", None)
     if cached is None:

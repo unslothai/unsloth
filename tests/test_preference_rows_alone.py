@@ -68,7 +68,7 @@ def _on_a_card(monkeypatch):
     monkeypatch.setattr(dps, "_decoder_device", lambda model: types.SimpleNamespace(type = "cuda"))
     monkeypatch.setenv("UNSLOTH_DPO_PREFIX_SHARE", "0")
     monkeypatch.setenv("UNSLOTH_VARLEN_PACKING", "0")
-    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "4")
+    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "1")
     torch.manual_seed(0)
 
 
@@ -116,15 +116,95 @@ def test_rows_alone_equal_the_padded_batch(build, left):
         torch.testing.assert_close(got_grads[name], grad, rtol = 1e-8, atol = 1e-9)
 
 
-def test_short_rows_and_gaps_keep_the_old_path(monkeypatch):
+def test_auto_runs_rows_alone_only_where_padding_costs_more(monkeypatch):
     model = _llama()
     ids, mask = packed._batch(LENGTHS, WIDTH)
-    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "6")
-    assert _run(model, ids, mask, True)[2] == [(4, WIDTH)]
+    together = [(4, WIDTH)]
     monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "0")
-    assert _run(model, ids, mask, True)[2] == [(4, WIDTH)]
-    mask[0, 3] = 0
-    assert vp.build_rows_layout(ids, mask, 1) is None
+    assert _run(model, ids, mask, True)[2] == together
+    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto")
+    assert _run(model, ids, mask, True)[2] == together
+    # 17 of 56 tokens are padding: 5 per extra forward.
+    monkeypatch.setattr(vp, "_ROWS_ALONE_PAD_TOKENS", 5)
+    assert len(_run(model, ids, mask, True)[2]) == 4
+    layout = vp.build_rows_layout(ids, mask)
+    assert vp.rows_alone_wanted(layout, False) and not vp.rows_alone_wanted(layout, True)
+    mask[0, 3] = 0  # a gap inside a row
+    assert vp.build_rows_layout(ids, mask) is None
+
+
+@pytest.mark.parametrize("micro_batches", [1, 3])
+def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
+    monkeypatch, capsys, micro_batches
+):
+    import sys
+
+    import test_gc_skip_auto as skip
+
+    ns, _ = skip._load()
+    monkeypatch.setitem(sys.modules, "unsloth.models.varlen_pack", vp)
+    monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto")
+    model = _llama().double()
+    ids, mask = packed._batch(LENGTHS, WIDTH)
+    small = packed._batch([3, 2, 3, 3], 3)
+    room = [4 * WIDTH - 1]
+
+    def out_of_memory(module, grad_in, grad_out):
+        if grad_out[0].shape[:2].numel() > room[0]:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    class DPOTrainer:
+        def __init__(self):
+            self.model = model
+            self.state = types.SimpleNamespace(global_step = 0)
+            self.args = types.SimpleNamespace(optim = "adamw_torch")
+            self.shapes = []
+
+        def training_step(self, ids, mask):
+            hook = model.model.layers[0].register_forward_pre_hook(
+                lambda m, args, kw: self.shapes.append(tuple(args[0].shape[:2])), with_kwargs = True
+            )
+            try:
+                with dps.preference_prefix_share(self, model):
+                    hidden = model.model(input_ids = ids, attention_mask = mask)[0]
+                logits = model.lm_head(hidden).log_softmax(-1)
+                (logits[:, :, 7] * mask).sum().backward()
+            finally:
+                hook.remove()
+
+    monkeypatch.setattr(vp, "together_fits", lambda lm, tokens, device: tokens <= room[0])
+    step = ns["_retry_step_on_oom"](DPOTrainer.training_step)
+    batches = [small] * (micro_batches - 1) + [(ids, mask)]
+
+    def grads(run, trainer):
+        model.zero_grad(set_to_none = True)
+        for batch in batches:
+            run(trainer, *batch)
+        return {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
+
+    want = grads(DPOTrainer.training_step, DPOTrainer())
+    # The first layer fails: gradients of the later layer and the head were already added.
+    handle = model.model.layers[0].register_full_backward_hook(out_of_memory)
+    trainer = DPOTrainer()
+    try:
+        got = grads(step, trainer)
+        alone = [(1, n) for n in LENGTHS]
+        first = micro_batches == 1  # only then has nothing been added to earlier gradients
+        assert trainer.shapes == [(4, 3)] * (micro_batches - 1) + [(4, WIDTH)] * first + alone
+        assert capsys.readouterr().out.count("one answer at a time") == first
+        trainer.shapes.clear()
+        trainer.state.global_step = 1
+        grads(step, trainer)
+        # The long batch is alone at once, the small ones still run together.
+        assert trainer.shapes == [(4, 3)] * (micro_batches - 1) + alone
+        assert not capsys.readouterr().out
+        monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "0")
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            grads(step, DPOTrainer())
+    finally:
+        handle.remove()
+    for name, grad in want.items():
+        torch.testing.assert_close(got[name], grad, rtol = 1e-9, atol = 1e-10)
 
 
 def test_the_length_dependent_rope_keeps_the_padded_batch():
