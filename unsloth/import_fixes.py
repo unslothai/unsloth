@@ -1996,9 +1996,6 @@ def _object_arguments(conversations):
 
 @functools.lru_cache(maxsize = 64)
 def _template_misreads_string_arguments(chat_template, render):
-    """OpenAI and most datasets store tool call arguments as a JSON string. A template that expects an object drops them
-    without a word (Qwen 3.5, GLM), encodes them twice (Llama 3) or stops (Qwen 3.8, Muse Glimmer). Render one call both
-    ways to see: True only when the object comes out right and the string does not."""
     import json
 
     arguments = {"city": "Paris", "days": 2}

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Render JSON-string tool arguments like dicts in every template that expects an object (#18847, #24286)."""
 
 import ast
 import copy
@@ -163,16 +162,12 @@ _CALLS = (
 _END = ">{% endfor %}{% endfor %}"
 _PAIRS = "{% for k, v in c.arguments|items %} {{ k }}={{ v }}{% endfor %}"
 MISREADS = {
-    # Qwen 3.5, GLM 4.5 to 5.3, MiniMax M2: a call without arguments, and no error.
     "drops": _CALLS + "{% if c.arguments is mapping %}" + _PAIRS + "{% endif %}" + _END,
-    # Qwen 3.8, Muse Glimmer, DeepSeek V4.1.
     "raises": _CALLS
     + "{% if c.arguments is string %}{{ raise_exception('not an object') }}{% endif %}"
     + _PAIRS
     + _END,
-    # Qwen 3.6, Nemotron 3: "Can only get item pairs from a mapping."
     "iterates": _CALLS + _PAIRS + _END,
-    # Mistral, Llama 4, gpt-oss: a quoted string where an object belongs.
     "encodes twice": _CALLS + " {{ c.arguments | tojson }}" + _END,
 }
 
@@ -209,9 +204,7 @@ def test_conversation_objects_render(fixed):
 @pytest.mark.parametrize(
     "template",
     [
-        # Handles both itself: the string keeps its own spacing.
         _CALLS + " {{ c.arguments if c.arguments is string else c.arguments | tojson }}" + _END,
-        # DeepSeek R1 and V3: expects a string.
         _CALLS + "{{ ' ' + c.arguments }}" + _END,
     ],
 )
