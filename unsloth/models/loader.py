@@ -3255,7 +3255,6 @@ class FastModel(FastBaseModel):
                 model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
             )
             if resolved_name != model_name:
-                # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
                 model_name, revision, use_exact_model_name = resolved_name, None, True
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
@@ -4028,7 +4027,7 @@ class FastModel(FastBaseModel):
             ):
                 _set_partial_compile_disable()
         elif "nemochonk," in model_types_all:
-            _set_partial_compile_disable()  # Not measured with torch.compile yet
+            _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"  # Sesame fails

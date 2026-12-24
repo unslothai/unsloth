@@ -11,8 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Chat template of the released tokenizer (v15), as our GGUF files carry it."""
-
 CHAT_TEMPLATE = r"""{#- Mirrors mistral_common (tokenizer v15) InstructTokenizerV15 + InstructRequestNormalizerV15 -#}
 {%- macro content(message, state, strip=false) -%}
     {%- set state.sep = '\n\n' if state.text else '' -%}

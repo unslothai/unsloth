@@ -11,9 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Native NemoChonk: hybrid of Householder gated delta attention and sparse single-key/value-head attention, latent
-mixture of experts, three residual streams. Text only; the vision tower and the MTP head are not built."""
-
 import os
 
 import torch
@@ -41,7 +38,6 @@ __all__ = [
     "NEMOCHONK_STATS",
 ]
 
-# Which path ran (tests); not touched while compiling.
 NEMOCHONK_STATS = {
     "delta_kernel": 0,
     "delta_torch": 0,
@@ -62,7 +58,6 @@ def _count(key):
 
 
 def _acc(x):
-    """Accumulation dtype: float32, float64 stays (the gradient tests run in it)."""
     return torch.float64 if x.dtype == torch.float64 else torch.float32
 
 
@@ -100,8 +95,6 @@ class NemoChonkLayerNorm(nn.Module):
 
 
 class NemoChonkStreamRead(nn.Module):
-    """streams [b, t, s, d] -> sum_s sigmoid(read_logit_s) * stream_s."""
-
     def __init__(self, streams):
         super().__init__()
         self.read_logit = nn.Parameter(torch.zeros(streams))
@@ -116,8 +109,6 @@ class NemoChonkStreamRead(nn.Module):
 
 
 class NemoChonkStreamConnection(NemoChonkStreamRead):
-    """One sublayer's read, and its write: stream_s * (1 - max_forget * sigmoid(-retention_s)) + 2 sigmoid(write_s) * u."""
-
     def __init__(self, streams, max_forget):
         super().__init__(streams)
         self.write_logit = nn.Parameter(torch.zeros(streams))
@@ -133,10 +124,9 @@ class NemoChonkStreamConnection(NemoChonkStreamRead):
 
 
 def clamped_relu2(x, scale):
-    """relu(scale * tanh(x / scale)) ** 2, with the reference's rounding of the clamp to the input dtype."""
     clamped = (scale * torch.tanh(x.to(_acc(x)) / scale)).to(x.dtype)
     rows = F.relu(clamped)
-    # Not square(): that is pow, which autocast runs in float32, and float32 rows keep the experts off the fused kernels.
+    # Not square(): pow runs in float32 under autocast, and float32 rows keep the experts off the fused kernels.
     return rows * rows
 
 
@@ -152,8 +142,6 @@ class NemoChonkMLP(nn.Module):
 
 
 class NemoChonkCache:
-    """Generation state per layer: (conv window, delta state) or (keys, values, indexer keys)."""
-
     is_compileable = False
 
     def __init__(self, num_layers):
@@ -175,20 +163,17 @@ class NemoChonkCache:
         ]
 
 
-# Newer transformers calls the outputs' cache field `cache`.
 _CACHE_NAME = (
     "cache" if "cache" in BaseModelOutputWithPast.__dataclass_fields__ else "past_key_values"
 )
 
 
 def _own_cache(past_key_values, kwargs):
-    """The cache under either name (transformers renamed `past_key_values` to `cache`), None if it is another class's."""
     cache = pop_cache_kwarg(kwargs, past_key_values)
     return cache if isinstance(cache, NemoChonkCache) else None
 
 
 def _delta_backend(q):
-    """The Triton gated delta kernel on cards with bf16 tensor cores, else unsloth_zoo's torch version."""
     if q.device.type == "cuda" and os.environ.get("UNSLOTH_NEMOCHONK_DELTA_KERNEL", "1") != "0":
         if q.dtype == torch.bfloat16 and torch.cuda.get_device_capability(q.device)[0] >= 8:
             try:
@@ -217,9 +202,7 @@ def delta_product(
     state = None,
     output_state = False,
 ):
-    """Gated delta rule with r Householder updates per token: q [b, t, h, dk], k [b, t, h, r, dk], v [b, t, h, r, dv],
-    log_decay [b, t, h], beta [b, t, h, r]. A token is r steps of the plain rule: the state decays on the first, is read
-    after the last."""
+    """Gated delta rule with r Householder updates per token: the state decays on a token's first step and is read after its last."""
     b, t, h, r, dk = k.shape
     k = _l2_normalize(k).transpose(2, 3).reshape(b, t * r, h, dk)
     v = v.transpose(2, 3).reshape(b, t * r, h, v.shape[-1])
@@ -251,7 +234,6 @@ class NemoChonkLinearAttention(nn.Module):
         self.o_proj = nn.Linear(h * self.dv, d, bias = False)
         self.decay_proj = nn.Linear(d, h, bias = False)
         self.beta_proj = nn.Linear(d, h * r, bias = False)
-        # depthwise causal convolution over the q, k and v channels
         self.qkv_conv = nn.Parameter(
             torch.zeros(h * self.dk + h * r * (self.dk + self.dv), self.kernel)
         )
@@ -267,7 +249,7 @@ class NemoChonkLinearAttention(nn.Module):
     ):
         b, t, _ = x.shape
         if attention_mask is not None:
-            # a zero row changes neither the convolution window nor the state
+            # zeroed padding rows add no input to the conv window or the state
             x = x * attention_mask[:, -t:, None].to(x.dtype)
         h, r = self.heads, self.updates
         qkv = torch.cat([self.q_proj(x), self.k_proj(x), self.v_proj(x)], dim = -1).transpose(1, 2)
@@ -300,7 +282,7 @@ class NemoChonkLinearAttention(nn.Module):
 
 
 class NemoChonkIndexer(nn.Module):
-    """Picks the key positions a query attends to. Frozen: top-k has no gradient."""
+    """Picks the keys each query attends to. Top-k has no gradient, so callers run it under no_grad."""
 
     def __init__(self, config):
         super().__init__()
@@ -321,7 +303,6 @@ class NemoChonkIndexer(nn.Module):
         keys,
         key_mask = None,
     ):
-        """[b, t, k] key positions of the last t queries (-1 = unused)."""
         b, t, _ = x.shape
         n = keys.shape[1]
         q = self.q_b_proj(self.q_input_norm(x)).view(b, t, self.heads, self.dim)
@@ -338,8 +319,6 @@ class NemoChonkIndexer(nn.Module):
 
 
 class NemoChonkSparseAttention(nn.Module):
-    """Many query heads, one key / value head, no position encoding; past index_topk keys only the indexer's picks."""
-
     def __init__(self, config, layer_idx):
         super().__init__()
         self.layer_idx = layer_idx
@@ -393,13 +372,12 @@ class NemoChonkSparseAttention(nn.Module):
     def _dense(self, q, k, v, key_mask):
         b, t, h, d = q.shape
         n = k.shape[1]
-        # One key / value head: the heads' queries are h * t rows of one attention head, no expanded key copies.
         mask = None
         if key_mask is not None or n != t or t > 1:
             mask = torch.ones(t, n, dtype = torch.bool, device = q.device).tril(n - t)
             if key_mask is not None:
                 mask = mask & key_mask[:, None, None, :]
-                # A padding query sees itself: a row without any key would be NaN.
+                # A padding query sees itself, so no row is all masked (NaN).
                 own = torch.eye(t, n, dtype = torch.bool, device = q.device).roll(n - t, 1)
                 mask = mask | own
         out = F.scaled_dot_product_attention(
@@ -422,7 +400,6 @@ class NemoChonkTopKRouter(nn.Module):
         )
 
     def forward(self, x):
-        """(logits, weights, indices), fp32 routing."""
         logits = (
             F.linear(x, self.weight) if x.dtype == torch.float64 else fp32_linear(x, self.weight)
         )
@@ -434,8 +411,7 @@ class NemoChonkTopKRouter(nn.Module):
 
 
 class NemoChonkExperts(nn.Module):
-    """Routed experts in the latent space as stacks: gate_up_proj [E, I, H], down_proj [E, H, I]; MXFP4 stays packed.
-    There is no gate: the first stack has the name unsloth_zoo's expert LoRA looks for."""
+    """Routed experts as stacks. No gate: gate_up_proj keeps the name unsloth_zoo's expert LoRA looks for."""
 
     def __init__(self, config, layer_idx):
         super().__init__()
@@ -478,7 +454,7 @@ class NemoChonkExperts(nn.Module):
             )
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
-            # PEFT sizes an expert LoRA by this instead of the packed [E, out, in / 32, 16] bytes.
+            # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
         return self
@@ -490,7 +466,7 @@ class NemoChonkExperts(nn.Module):
             _count("experts_mxfp4")
             out = mxfp4_grouped_linear(rows, param, counts)
         elif rows.is_cuda and rows.dtype != torch.float64:
-            # Not torch._grouped_mm itself: torch 2.8 raises on cards other than sm90, older ones do not have it.
+            # Not torch._grouped_mm: torch 2.8 raises on non-sm90 cards, and older torch lacks it.
             from unsloth_zoo.temporary_patches.moe_utils import native_moe_grouped_mm
             _count("experts_grouped")
             out = native_moe_grouped_mm(rows, param.to(rows.dtype).transpose(1, 2), offsets)
@@ -529,7 +505,6 @@ def _packed_state_dict_hook(module, state_dict, prefix, local_metadata):
 
 
 def _expert_lora(module, name, rows, offsets):
-    """The LoRA unsloth_zoo stashed for this stack: its own grouped matmul, never folded into the weight."""
     from unsloth_zoo.temporary_patches.moe_utils import _apply_lora_grouped_mm, take_moe_lora_stash
 
     lora = take_moe_lora_stash(module, name)
@@ -540,8 +515,6 @@ def _expert_lora(module, name, rows, offsets):
 
 
 class NemoChonkMoE(nn.Module):
-    """Shared expert on the MLP's read, router and latent experts on the shortcut read (streams before the mixer)."""
-
     def __init__(self, config, layer_idx):
         super().__init__()
         d, latent = config.hidden_size, config.moe_latent_size
@@ -652,26 +625,20 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
                 module.finalize_packed()
         source = target.config.__dict__.pop("unsloth_source", None)
         if source:
-            # Adapters name the release as their base, not this machine's converted copy. Popped: a merged save is not
-            # the release any more.
             target.name_or_path = target.config._name_or_path = source
         return model
 
     def unsloth_refuse_merged_gguf(self):
-        """Read by the CPU route's save_pretrained_gguf before it merges."""
         from . import raise_if_merging_nemochonk
         raise_if_merging_nemochonk(self, "gguf")
 
     def unsloth_frozen_experts_note(self, r):
-        """Having this method keeps the routed experts out of the usual LoRA names (get_peft_model on the GPU and the
-        CPU route); the line it returns is printed there: how to train them, and what that costs at rank `r`."""
         stacks = [
             getattr(param, "_original_shape", param.shape)
             for name, param in self.named_parameters()
             if name.endswith((".experts.gate_up_proj", ".experts.down_proj"))
         ]
         count = sum(int(r) * experts * (rows + columns) for experts, rows, columns in stacks)
-        # float32 weight and gradient, and two moments: float32 in AdamW, 1 byte each in adamw_8bit
         return (
             f"Unsloth: The {sum(shape[0] for shape in stacks) // 2:,} routed experts stay frozen. To train them too, pass "
             'target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"] to get_peft_model: at rank '
@@ -685,8 +652,6 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         attention = True,
         mlp = True,
     ):
-        """get_peft_model's usual LoRA names -> this model's Linears; never the indexer (top-k has no gradient). The MLP
-        names are qualified, so they reach the dense and shared MLPs and not the expert stacks."""
         if isinstance(target_modules, str) and target_modules != "all-linear":
             return target_modules
         if target_modules is None:
@@ -700,7 +665,7 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
         for name in wanted:
             is_mlp = str(name).endswith(("up_proj", "down_proj", "gate_proj"))
             if name == "gate_proj" or not (mlp if is_mlp else attention):
-                continue  # there is no gate_proj: the MLPs have no gate
+                continue
             bare = name in ("up_proj", "down_proj")
             qualified = (f"mlp.{name}", f"mlp.shared_experts.{name}") if bare else (name,)
             out.extend(n for n in qualified if n not in out)
@@ -732,7 +697,6 @@ class NemoChonkPreTrainedModel(PreTrainedModel):
             nn.init.zeros_(module.e_score_correction_bias)
         elif isinstance(module, NemoChonkExperts):
             for param in module.parameters(recurse = False):
-                # Not the MXFP4 bytes, and not a merged stack that is already loaded.
                 if param.is_floating_point() and not getattr(param, "_is_hf_initialized", False):
                     nn.init.normal_(param, mean = 0.0, std = std)
 
@@ -776,7 +740,7 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
         cache = _own_cache(past_key_values, kwargs) if use_cache else None
         if cache is None and position_ids is not None and t > 1:
             packed = position_ids if position_ids.dim() == 2 else position_ids.view(1, -1)
-            # Position 0 right after a real token starts another packed document: each one runs on its own row.
+            # A 0 after a real token starts another packed document: each runs on its own row.
             restarts = packed[:, 1:] == 0
             if attention_mask is not None and attention_mask.dim() == 2:
                 restarts = restarts & (attention_mask[:, 1:] != 0) & (attention_mask[:, :-1] != 0)
@@ -788,7 +752,6 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
             cache = NemoChonkCache(len(self.layers))
         if attention_mask is not None and attention_mask.dim() != 2:
             raise ValueError("Unsloth: NemoChonk takes a 2-D attention mask.")
-        # Causal layers ignore trailing padding, so only a mask with zeros before a real token matters.
         if attention_mask is not None and bool((attention_mask != 0).all()):
             attention_mask = None
         streams = inputs_embeds.unsqueeze(2).expand(-1, -1, self.config.num_residual_streams, -1)
@@ -909,7 +872,7 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             else:
                 hidden = hidden[:, logits_to_keep]
         if labels is None and os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES", "0") == "1":
-            logits = hidden  # GRPO applies the head itself, a few tokens at a time
+            logits = hidden
         else:
             logits = self.lm_head(hidden)
         loss = None
@@ -930,7 +893,7 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         past_key_values = None,
         attention_mask = None,
         inputs_embeds = None,
-        cache = None,  # generate() accepts only the names it finds in this signature
+        cache = None,  # generate() only passes names found in this signature
         **kwargs,
     ):
         cache = _own_cache(cache if past_key_values is None else past_key_values, kwargs)

@@ -11,8 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Native NemoChonk (transformers has no class for it), registered with the Auto classes on demand."""
-
 import os
 
 __all__ = [
@@ -38,14 +36,13 @@ def register_nemochonk():
     ):
         try:
             register(*args)
-        except ValueError:  # already registered
+        except ValueError:
             pass
     return NemoChonkConfig, NemoChonkForCausalLM
 
 
 def raise_if_merging_nemochonk(model, save_method):
-    """Refuse the merged saves that do not exist yet before anything is written: the generic merge matches LoRA to the
-    released files by tensor name, finds none, and would copy 58 GB without the training."""
+    """Refuse merged saves up front: the generic merge finds no LoRA target in the released files and would save the untrained model."""
     if getattr(getattr(model, "config", None), "model_type", None) not in NEMOCHONK_MODEL_TYPES:
         return
     if str(save_method).strip().lower() == "lora":
@@ -64,8 +61,6 @@ def resolve_nemochonk(
     local_files_only = None,
     tokenizer = False,
 ):
-    """`model_name`, or for a released (params.json) NemoChonk checkpoint the folder of its converted copy; with
-    `tokenizer` the folder of its tokenizer only."""
     name = str(model_name)
     if os.path.isdir(name):
         if not os.path.isfile(os.path.join(name, "params.json")):

@@ -11,8 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""tekken.json (Mistral's tokenizer file) -> tokenizer.json, on every transformers version."""
-
 import base64
 import json
 import os
@@ -45,7 +43,6 @@ def write_tokenizer(
     with open(tekken_file, encoding = "utf-8") as f:
         data = json.load(f)
     specials, ranks = _tekken_vocab(data)
-    # GPT-2's printable stand-in of every byte.
     printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
     letters = {b: chr(b) for b in printable}
     letters.update(

@@ -16445,7 +16445,6 @@ def fix_transformers_deepseek_v41_native():
 
 
 def fix_transformers_nemochonk_native():
-    """Register the native NemoChonk class when a nemochonk config is read; transformers has none."""
     try:
         from transformers import AutoConfig, AutoTokenizer
     except Exception:

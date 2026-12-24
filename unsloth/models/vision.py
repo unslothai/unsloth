@@ -7166,7 +7166,7 @@ class FastBaseModel:
                 ]
                 _frozen_experts_note = getattr(model, "unsloth_frozen_experts_note", None)
                 if callable(_frozen_experts_note) and _remapped_moe_targets:
-                    # Models whose expert stacks are too many for a default LoRA: only target_parameters trains them.
+                    # Too many expert stacks for a default LoRA: only target_parameters trains them.
                     _remapped_moe_targets = []
                     if target_parameters is None and type(r) is int:
                         print(_frozen_experts_note(r))

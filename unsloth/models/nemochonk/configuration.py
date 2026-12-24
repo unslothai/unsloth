@@ -11,8 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""NemoChonk (Mistral format hybrid of gated delta product and sparse attention) configuration."""
-
 import re
 
 from transformers import PretrainedConfig
@@ -29,7 +27,6 @@ def pattern_blocks(pattern):
 
 
 def sublayer_blocks(pattern):
-    """Block index of every sublayer index the released tensor names use."""
     return [i for i, block in enumerate(pattern_blocks(pattern)) for _ in block]
 
 
@@ -127,8 +124,6 @@ class NemoChonkConfig(PretrainedConfig):
 
 
 def config_from_params(params, **overrides):
-    """params.json of the released (Mistral format) checkpoint -> NemoChonkConfig. Refuses what the model code does
-    not implement instead of training a different network."""
     moe, gdp, dsa = params["moe"], params["gdp"], params["dsa"]
     residual = params["residual"]["wide_residual"]
     decay = gdp.get("decay") or {

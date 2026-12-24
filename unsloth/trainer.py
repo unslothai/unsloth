@@ -2335,7 +2335,6 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 if isinstance(model, str) and model_config is not None
                 else model
             )
-            # A model that moves every packed document to its own row needs no varlen kernels.
             is_hybrid = _is_hybrid_linear_attention_model(
                 hybrid_target
             ) and not splits_rows_per_document(model, model_types)

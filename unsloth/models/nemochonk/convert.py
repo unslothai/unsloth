@@ -11,9 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Released NemoChonk checkpoint (params.json + consolidated*.safetensors) -> this package's layout. The routed
-experts keep their MXFP4 bytes (stacked per layer), everything else keeps BF16; tensors that ship an FP8 scale are
-rounded to that FP8 grid, which is what the released model runs with."""
+"""Released checkpoint -> this package's layout: routed experts keep MXFP4 bytes; FP8-scaled tensors are rounded to the grid the released model runs."""
 
 import hashlib
 import json
@@ -76,7 +74,6 @@ _TOP = {
     "output.weight": "lm_head.weight",
     "wide_residual_readout.read_logit": "model.streams_read.read_logit",
 }
-# Not part of the text model.
 _SKIPPED = (
     "mtp_",
     "vision_encoder.",
@@ -88,7 +85,6 @@ _EXPERT = re.compile(r"^layers\.(\d+)\.experts\.(\d+)\.w([12])\.weight(_scale)?$
 
 
 def released_name(name, blocks):
-    """Our name of a released non-expert tensor, None for one the text model has no use for."""
     if name in _TOP:
         return _TOP[name]
     if name.startswith(_SKIPPED):
@@ -103,7 +99,6 @@ def released_name(name, blocks):
 
 
 def round_to_fp8_grid(weight, scale):
-    """BF16 weight -> the values its FP8 E4M3 copy with block scales [m, n] holds (exact in BF16)."""
     m, n = scale.shape
     block = scale.float().view(m, 1, n, 1)
     x = weight.float().view(m, weight.shape[0] // m, n, weight.shape[1] // n) / block
@@ -148,7 +143,6 @@ def convert_checkpoint(
     shard_bytes = 5 * 10**9,
     source = None,
 ):
-    """Write the converted checkpoint to the empty folder `output`, one shard in memory at a time."""
     from safetensors.torch import save_file
 
     path, output = str(path), str(output)
@@ -234,7 +228,6 @@ def convert_checkpoint(
 
 
 def _released_folder(name, files, **hub):
-    """Folder of a released checkpoint (its hub snapshot has at least `files`), None if `name` is not one."""
     if os.path.isdir(str(name)):
         return str(name) if is_released_dir(name) else None
     from huggingface_hub import hf_hub_download, snapshot_download
@@ -278,8 +271,6 @@ def _write_once(output, marker, write):
 
 
 def ensure_tokenizer(name, **hub):
-    """`name` unchanged unless it is a released checkpoint: then a folder with its tokenizer. Needs only tekken.json,
-    not the weights."""
     path = _released_folder(name, ["tekken.json"], **hub)
     tekken = os.path.join(path or "", "tekken.json")
     if path is None or not os.path.isfile(tekken):
@@ -297,8 +288,7 @@ def ensure_tokenizer(name, **hub):
 
 
 def dense_expert_stacks(name, **hub):
-    """Expert stacks a checkpoint holds as plain tensors: a merged expert LoRA is no longer MXFP4, while stacks without
-    one stay packed. Read from the tensor names, so it holds whatever wrote the save."""
+    """Stacks saved as plain tensors (a merged expert LoRA unpacks them), read from tensor names so it holds whatever wrote the save."""
     from safetensors import safe_open
     from transformers.utils import cached_file
 
@@ -323,7 +313,6 @@ def dense_expert_stacks(name, **hub):
 
 
 def ensure_converted(name, **hub):
-    """`name` unchanged unless it is a released checkpoint: then its converted copy, written once and reused."""
     path = _released_folder(name, ["*.json", "consolidated*.safetensors", "*.jinja"], **hub)
     if path is None:
         return name

@@ -14,8 +14,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Native NemoChonk against an independent float64 implementation, on a small random checkpoint."""
-
 import json
 import os
 import sys
@@ -65,7 +63,6 @@ def test_logits_match_the_reference(checkpoint, dtype, tolerance):
     with torch.no_grad():
         full = model(ids, use_cache = False).logits[0].double()
         assert (full - expected).abs().max() < tolerance
-        # prefill, then one token at a time
         out = model(ids[:, :15], use_cache = True)
         parts, cache = [out.logits], out.past_key_values
         for t in range(15, TOKENS):
@@ -90,7 +87,6 @@ def test_left_padding_and_packed_rows_match_plain_rows(checkpoint):
 
 
 def test_mixed_padding_in_one_batch(checkpoint):
-    """One row padded on the left, one on the right, one packed row of three documents: as if each ran alone."""
     released, converted, ids, expected = checkpoint
     other = ids.flip(1)[:, :31]
     alone = reference.run(released, other[0].tolist())
@@ -111,7 +107,6 @@ def test_mixed_padding_in_one_batch(checkpoint):
 
 
 def test_router_reads_the_streams_from_before_the_attention_write(checkpoint, monkeypatch):
-    """The reference comparison must notice a router (and experts) fed after the attention write."""
     from unsloth.models.nemochonk import modeling
 
     _, converted, ids, expected = checkpoint
@@ -211,8 +206,6 @@ def test_config_refuses_what_the_model_does_not_implement():
 
 @pytest.mark.parametrize("route", ["cpu", "gpu"])
 def test_routed_experts_train_only_when_named(checkpoint, monkeypatch, capsys, route):
-    """The usual LoRA names, or none, leave the routed experts frozen and print what they cost; target_parameters
-    trains them, at that cost."""
     import unsloth.models.vision as vision
     from unsloth_zoo.cpu import loader as cpu_loader
 
@@ -278,7 +271,6 @@ def test_a_merged_expert_stack_reloads_next_to_packed_ones(checkpoint, tmp_path)
 
 @pytest.mark.parametrize("method", ["merged_16bit", "gguf"])
 def test_merged_saves_are_refused_before_anything_is_written(checkpoint, tmp_path, method):
-    """The generic merge finds no LoRA target in the released files and would save the untrained model."""
     import unsloth.save as save
 
     from peft import LoraConfig, get_peft_model
@@ -306,7 +298,6 @@ def test_cpu_merged_16bit_keeps_the_router_bias_in_fp32(checkpoint, tmp_path):
     (file,) = (tmp_path / "merged").glob("*.safetensors")
     kinds = {k: v.dtype for k, v in load_file(file).items()}
     assert {v for k, v in kinds.items() if "e_score_correction_bias" in k} == {torch.float32}
-    # float16 on a CPU without bf16
     assert kinds["model.layers.0.self_attn.o_proj.weight"] in (torch.bfloat16, torch.float16)
 
 
@@ -357,7 +348,6 @@ def test_the_activation_keeps_its_dtype_under_autocast():
 
 
 def test_generate_stops_at_the_end_token(checkpoint):
-    """params.json names no end token; without one generate writes </s> and goes on to max_new_tokens."""
     model = load(checkpoint[1])
     generation = model.generation_config
     assert (generation.bos_token_id, generation.eos_token_id, generation.pad_token_id) == (1, 2, 11)
@@ -374,7 +364,6 @@ def test_generate_stops_at_the_end_token(checkpoint):
 
 
 def test_sft_packing_stays_on(checkpoint, monkeypatch):
-    """The trainer's hybrid gate is for models that mix packed documents; this one gives each its own row."""
     from types import SimpleNamespace
 
     import unsloth.trainer as trainer
@@ -400,7 +389,6 @@ def test_sft_packing_stays_on(checkpoint, monkeypatch):
 
 
 def test_scoring_gets_the_head_input_for_packed_rows_too(checkpoint, monkeypatch):
-    """GRPO asks for hidden states in place of logits, so it never holds a 262,144 wide row per token."""
     model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
     positions = torch.cat([torch.arange(12), torch.arange(8)]).unsqueeze(0)
     for kwargs in ({}, {"position_ids": positions}, {"logits_to_keep": 5}):
@@ -435,7 +423,6 @@ def test_packed_rows_do_not_mix_in_eval_mode(checkpoint):
 
 @pytest.mark.parametrize("masked", [False, True])
 def test_a_one_token_document_is_split_off(checkpoint, masked):
-    """Its positions are 0, 0, 1, 2, ...: there is no drop to 0 to see."""
     model, ids, expected = load(checkpoint[1]), checkpoint[2], checkpoint[3]
     packed = torch.cat([ids[:, :1], ids], 1)
     positions = torch.cat([torch.zeros(1, dtype = torch.long), torch.arange(TOKENS)])[None]
@@ -494,7 +481,6 @@ def test_only_the_converted_copy_is_named_after_the_release(checkpoint, tmp_path
 
 
 def test_the_release_name_loads_its_tokenizer(checkpoint, tmp_path, monkeypatch):
-    """An adapter saved without a tokenizer names the release, which has only tekken.json."""
     import base64
     import shutil
 
@@ -520,7 +506,7 @@ def test_the_release_name_loads_its_tokenizer(checkpoint, tmp_path, monkeypatch)
     monkeypatch.setenv("UNSLOTH_NEMOCHONK_CACHE", str(tmp_path / "cache"))
     tokenizer = AutoTokenizer.from_pretrained(str(released))
     (folder,) = (tmp_path / "cache").iterdir()
-    assert not list(folder.glob("*.safetensors"))  # the weights are not needed for it
+    assert not list(folder.glob("*.safetensors"))
     ids = tokenizer("hello é").input_ids
     assert ids == [1, 20 + 259, 20 + 32, 20 + 0xC3, 20 + 0xA9]
     assert tokenizer.decode(ids[1:]) == "hello é"

@@ -677,7 +677,6 @@ def _cpu_from_pretrained(
         hub_names = ("token", "revision", "cache_dir", "local_files_only")
         resolved_name = resolve_nemochonk(requested_name, *map(kwargs.get, hub_names))
         if resolved_name != requested_name:
-            # The converted copy is a local folder without a hub revision.
             args, kwargs = args[1:], {**kwargs, "model_name": resolved_name, "revision": None}
     packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
     where = {

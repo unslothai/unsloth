@@ -14,8 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""A small random NemoChonk checkpoint in the released layout, and a second implementation of the model in float64
-that reads it one token at a time and shares no code with unsloth/models/nemochonk."""
+"""Random NemoChonk checkpoint in the released layout, and a float64 per-token reference sharing no code with unsloth/models/nemochonk."""
 
 import json
 import math
