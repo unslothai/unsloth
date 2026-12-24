@@ -362,6 +362,9 @@ def read_on(chunks, reopen: Callable):
         if more is None:
             for line, event in ending:
                 if earlier and event:
+                    if last := event.get("usage"):
+                        # Only the last part is in the window, whatever the whole reply came to.
+                        last["context_tokens"] = (last.get("prompt_tokens") or 0) + spent
                     for counts in (event.get("usage") or {}, event.get("timings") or {}):
                         for key in earlier.keys() & counts:
                             counts[key] = (counts[key] or 0) + earlier[key]

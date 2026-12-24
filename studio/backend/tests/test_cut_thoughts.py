@@ -196,6 +196,9 @@ def test_it_goes_on_through_many_cuts_in_a_small_window(ask, path):
     assert not any("thinking_budget_tokens" in payload for payload in payloads)
     assert events[-1]["finish_reason"] == "stop" and "reasoning_checkpoint" not in events[-1]
     assert text.endswith("Finished.")
+    # The meter in the chat shows what the window holds, not all that was written.
+    usage = events[-1]["usage"]
+    assert usage["context_tokens"] == usage["prompt_tokens"] + 5 < usage["completion_tokens"]
     if path != "loop":
         whole = "\n\n".join(_thought(f"p{n}") for n in range(12))
         assert text == f"<think>{whole}</think>Finished."
