@@ -9,6 +9,7 @@ import {
   curatedTotalParamsFor,
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { paramsFromId } from "../src/features/model-picker/components/model-selector/recommended-fit.ts";
+import { checkVramFit, estimateLoadingVram } from "../src/lib/vram.ts";
 import { readSrc } from "./helpers/kit.ts";
 import ts from "./helpers/typescript.mjs";
 
@@ -183,7 +184,9 @@ function rowData(over: Record<string, unknown>) {
     budgetFraction: 1,
     loadFreesResident: false,
     task: "text-to-speech",
+    audioTaskPicker: true,
     diffusionLoad: false,
+    ...over,
   });
 }
 
@@ -200,6 +203,20 @@ test("a community search result has its size and its device verdict", () => {
     status: "exceeds",
     est: 30,
   });
+});
+
+test("an audio checkpoint is judged at 16-bit, any other at 4-bit", () => {
+  const id = "someone/orpheus-tts";
+  const row = (audioTaskPicker: boolean) =>
+    rowData({
+      communityQuerySearch: { results: [{ id, totalParams: 3.8e9 }] },
+      audioTaskPicker,
+      estimateLoadingVram,
+      checkpointFit: (est: number, gpu: { memoryTotalGb: number }) =>
+        checkVramFit(est, gpu.memoryTotalGb),
+    }).get(id);
+  assert.deepEqual([row(true).est, row(true).status], [9, "exceeds"]);
+  assert.deepEqual([row(false).est, row(false).status], [4.8, "fits"]);
 });
 
 test("a curated row takes its parameter count from whichever listing has it", () => {

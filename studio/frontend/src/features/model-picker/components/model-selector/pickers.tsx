@@ -5217,7 +5217,10 @@ export function HubModelPicker({
         });
         continue;
       }
-      const est = totalParams ? estimateLoadingVram(totalParams, "qlora") : 0;
+      // Audio checkpoints load in 16-bit: the Audio page sends load_in_4bit false.
+      const est = totalParams
+        ? estimateLoadingVram(totalParams, audioTaskPicker ? "full" : "qlora")
+        : 0;
       map.set(r.id, { meta, status: checkpointFit(est, gpu, !task), est });
     }
     return map;
@@ -5234,6 +5237,7 @@ export function HubModelPicker({
     listedRowById,
     rowTotalParams,
     catalogFit,
+    audioTaskPicker,
     task,
     isKnownGgufRepo,
     gpu,
