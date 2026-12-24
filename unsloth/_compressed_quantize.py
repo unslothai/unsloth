@@ -240,6 +240,7 @@ def _keep_lora(model, path):
     """Round the merged weights of a base that already sat on the export's grid so that the LoRA in `path` survives.
     Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are."""
     import torch
+    from compressed_tensors.utils import update_offload_parameter
     from safetensors import safe_open
 
     rounding = _lora_rounding()
@@ -258,7 +259,8 @@ def _keep_lora(model, path):
                 weight.data, lambda start, stop: B[start:stop] @ A, scale, values, name
             )
             if rounded is not None:
-                weight.data.copy_(rounded)
+                # An offloaded layer hands out a copy of its weight: writing into that would be lost.
+                update_offload_parameter(module, "weight", rounded)
                 done += 1
     return done
 

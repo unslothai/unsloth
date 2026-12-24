@@ -208,6 +208,22 @@ def fp8_values():
     return values[values.isfinite()].unique()
 
 
+def _checkpoint_key(name, keys):
+    """The key of module `name`'s weight: Gemma 3 and Qwen2.5-VL files keep older prefixes than the live modules."""
+    if f"{name}.weight" in keys:
+        return f"{name}.weight"
+    parts = name.split(".")
+    for i in range(1, len(parts) - 1):
+        tail = "." + ".".join(parts[i:]) + ".weight"
+        found = [key for key in keys if key.endswith(tail)]
+        if found:
+            # A vision tower can share the tail; its prefix has less in common with `name`.
+            shared = [len(set(parts[:i]) & set(key.split("."))) for key in found]
+            best = max(shared)
+            return found[shared.index(best)] if shared.count(best) == 1 else None
+    return None
+
+
 @torch.no_grad()
 def keep_lora_in_torchao(model, checkpoint, factors):
     """Round torchao's FP8 / INT8 Linear weights of `model` again where the base was already on their grid, so that the
@@ -228,7 +244,10 @@ def keep_lora_in_torchao(model, checkpoint, factors):
         for name, module in model.named_modules():
             weight = module._parameters.get("weight") if name in names else None
             codes, scale = getattr(weight, "qdata", None), getattr(weight, "scale", None)
-            if codes is None or scale is None or codes.is_meta or f"{name}.weight" not in files:
+            if codes is None or scale is None or codes.is_meta:
+                continue
+            key = _checkpoint_key(name, files)
+            if key is None:
                 continue
             zero = getattr(weight, "zero_point", None)
             if zero is not None and zero.any():
@@ -239,8 +258,8 @@ def keep_lora_in_torchao(model, checkpoint, factors):
                 values = torch.arange(-128, 128).float()
             else:
                 continue
-            with safe_open(os.path.join(checkpoint, files[f"{name}.weight"]), "pt") as file:
-                merged = file.get_tensor(f"{name}.weight")
+            with safe_open(os.path.join(checkpoint, files[key]), "pt") as file:
+                merged = file.get_tensor(key)
             if merged.shape != codes.shape or scale.shape != (codes.shape[0], 1):
                 continue
             merged = merged.to(codes.device).float()

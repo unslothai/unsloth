@@ -92,8 +92,26 @@ def test_torchao_export(tmp_path, kind, on_grid):
     assert 0.9 < _share(new, base, delta) < 1.1
 
 
+def test_checkpoint_keys_with_older_prefixes():
+    key = rounding._checkpoint_key
+    layer = "layers.0.self_attn.q_proj"
+    gemma3 = [
+        f"language_model.model.{layer}.weight",
+        f"vision_tower.vision_model.encoder.{layer}.weight",
+    ]
+    assert key(f"model.language_model.{layer}", gemma3) == gemma3[0]
+    assert key(f"model.vision_tower.vision_model.encoder.{layer}", gemma3) == gemma3[1]
+    assert (
+        key(f"model.language_model.{layer}", [f"model.{layer}.weight"]) == f"model.{layer}.weight"
+    )
+    assert key(f"model.{layer}", [f"model.{layer}.weight", gemma3[0]]) == f"model.{layer}.weight"
+    assert key(f"model.{layer}", [f"a.{layer}.weight", f"b.{layer}.weight"]) is None
+    assert key("lm_head", ["other.lm_head.weight"]) is None
+
+
+@pytest.mark.parametrize("offloaded", [False, True])
 @pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "MXFP4", "NVFP4"])
-def test_compressed_tensors_export(tmp_path, scheme):
+def test_compressed_tensors_export(tmp_path, scheme, offloaded):
     pytest.importorskip("compressed_tensors")
     from compressed_tensors.quantization import QuantizationScheme, preset_name_to_scheme
     from compressed_tensors.quantization.lifecycle.forward import fake_quantize
@@ -124,20 +142,25 @@ def test_compressed_tensors_export(tmp_path, scheme):
     model.proj = nn.Linear(base.shape[1], base.shape[0], bias = False, dtype = torch.bfloat16)
     model.proj.weight.data = (base + delta).to(torch.bfloat16)
     scale, extra = quantizer(model.proj.weight.data.float())
-    model.proj.weight_scale = scale
+    model.proj.weight_scale = nn.Parameter(scale, requires_grad = False)
     if extra:
-        model.proj.weight_global_scale = extra["global_scale"]
+        model.proj.weight_global_scale = nn.Parameter(extra["global_scale"], requires_grad = False)
     model.proj.quantization_scheme = QuantizationScheme(targets = ["Linear"], weights = args)
+    if offloaded:
+        offload = pytest.importorskip("compressed_tensors.offload")
+        offload.offload_module(model.proj, "cpu", "disk", offload_dir = str(tmp_path))
 
     today = fake(model.proj.weight.data.float(), scale, extra)
     assert child._keep_lora(model, str(tmp_path / "lora.safetensors")) == 1
     new = fake(model.proj.weight.data.float(), scale, extra)
     assert _share(today, base, delta) < 0.5
     assert 0.85 < _share(new, base, delta) < 1.1
+    if offloaded:
+        return
     # Weights that were never in this format keep round to nearest.
     model.proj.weight.data = (_weight() + delta).to(torch.bfloat16)
     before = model.proj.weight.data.clone()
-    model.proj.weight_scale = quantizer(before.float())[0]
+    model.proj.weight_scale.data = quantizer(before.float())[0]
     assert child._keep_lora(model, str(tmp_path / "lora.safetensors")) == 0
     assert torch.equal(model.proj.weight.data, before)
 

@@ -11226,8 +11226,15 @@ def _unsloth_save_torchao(
         # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
         _finite_float8_zero_scales(quantized_model)
         if lora_factors is not None:
-            from .models.lora_rounding import keep_lora_in_torchao
-            kept = keep_lora_in_torchao(quantized_model, staging, lora_factors)
+            try:
+                from .models.lora_rounding import keep_lora_in_torchao
+                kept = keep_lora_in_torchao(quantized_model, staging, lora_factors)
+            except Exception as error:
+                kept = 0
+                logger.warning_once(
+                    f"Unsloth: could not round for the LoRA ({error!r}); a small LoRA can be rounded away when the "
+                    "model was trained on weights of this same format."
+                )
             if kept:
                 print(
                     f"Unsloth: {kept} layers already were in this format before training; rounded them so that the "
