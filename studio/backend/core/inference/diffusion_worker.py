@@ -439,10 +439,12 @@ class DiffusionWorkerClient:
                             "-m",
                             "core.inference.diffusion_worker",
                             self.target,
+                            os.getcwd(),
                         ],
                         stdin = subprocess.PIPE,
                         stdout = subprocess.PIPE,
                         stderr = subprocess.PIPE,
+                        # Where ``-m`` looks for modules first. ``main`` then moves to the server's directory.
                         cwd = _BACKEND_PATH,
                         env = self._child_env(),
                         **windows_hidden_subprocess_kwargs(),
@@ -1309,7 +1311,10 @@ def main(argv: list[str]) -> None:
     os.close(devnull)
     sys.stdout = sys.stderr
     _bootstrap()
-    target = _load_target(argv[0] if argv else _DEFAULT_TARGET)
+    target, directory = argv
+    # A relative model path means the same file as in the server.
+    os.chdir(directory)
+    target = _load_target(target)
     try:
         serve(target, stdin, stdout)
     finally:

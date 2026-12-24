@@ -185,6 +185,9 @@ _FAKE = textwrap.dedent(
                 on_load_ready("family-of-" + repo_id)
             return {"loaded": False}
 
+        def resolved(self, path):
+            return os.path.realpath(path)
+
         def running(self):
             return self._active_generate_account
 
@@ -481,6 +484,19 @@ def test_the_worker_uses_the_servers_network_setup(fake_dir, monkeypatch):
         proxy.shutdown()
     assert tls.startswith("truststore")
     assert connect == "utils.happy_eyeballs"
+
+
+def test_a_relative_path_names_the_same_file_in_the_worker(fake_dir, tmp_path, monkeypatch):
+    # A folder that would hide the backend's modules, if the worker imported from here.
+    (tmp_path / "work" / "core").mkdir(parents = True)
+    (tmp_path / "work" / "core" / "__init__.py").write_text("raise ImportError('wrong core')")
+    (tmp_path / "work" / "model.safetensors").write_text("weights")
+    monkeypatch.chdir(tmp_path / "work")
+    proxy = _proxy(fake_dir)
+    try:
+        assert proxy.resolved("model.safetensors") == str(Path("model.safetensors").resolve())
+    finally:
+        proxy.shutdown()
 
 
 def test_cancel_generate_reaches_the_worker(backend):
