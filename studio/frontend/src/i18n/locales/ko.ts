@@ -7742,7 +7742,8 @@ export const ko = {
     import: {
       title: "채팅 가져오기",
       body: "이 컴퓨터에서 찾았습니다. 원본은 그대로 유지됩니다.",
-      done: "가져왔습니다. 채팅은 사이드바에 있습니다.",
+      doneTitle: "가져왔습니다",
+      doneBody: "채팅은 사이드바에 있습니다",
       failed: "{sources}에서 가져오지 못했습니다. 설정에서 다시 시도할 수 있습니다.",
     },
     profile: {

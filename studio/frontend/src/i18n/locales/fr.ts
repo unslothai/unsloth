@@ -7869,9 +7869,10 @@ export const fr = {
       body: "Exécutez et entraînez des modèles ouverts, directement sur votre ordinateur.",
     },
     import: {
-      title: "Récupérez vos discussions",
+      title: "Vos discussions",
       body: "Trouvées sur cet ordinateur. Les originaux restent en place.",
-      done: "Importées. Vos discussions sont dans la barre latérale.",
+      doneTitle: "Importées",
+      doneBody: "Vos discussions sont dans la barre latérale",
       failed:
         "Échec de l’import depuis {sources}. Vous pouvez réessayer dans les paramètres.",
     },

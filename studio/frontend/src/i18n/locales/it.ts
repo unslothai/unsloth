@@ -7851,7 +7851,8 @@ export const it = {
     import: {
       title: "Porta con te le tue chat",
       body: "Trovate su questo computer. Gli originali restano dove sono.",
-      done: "Importate. Le tue chat sono nella barra laterale.",
+      doneTitle: "Importate",
+      doneBody: "Le tue chat sono nella barra laterale",
       failed:
         "Impossibile importare da {sources}. Puoi riprovare nelle Impostazioni.",
     },

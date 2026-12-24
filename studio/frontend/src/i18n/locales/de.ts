@@ -7859,7 +7859,8 @@ export const de = {
     import: {
       title: "Bring deine Chats mit",
       body: "Auf diesem Computer gefunden. Die Originale bleiben, wo sie sind.",
-      done: "Importiert. Deine Chats sind in der Seitenleiste.",
+      doneTitle: "Importiert",
+      doneBody: "Deine Chats sind in der Seitenleiste",
       failed:
         "Import aus {sources} fehlgeschlagen. Du kannst es in den Einstellungen erneut versuchen.",
     },

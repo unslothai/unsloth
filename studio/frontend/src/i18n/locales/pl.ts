@@ -8234,7 +8234,8 @@ export const pl = {
     import: {
       title: "Przenieś swoje czaty",
       body: "Znalezione na tym komputerze. Oryginały zostają na swoim miejscu.",
-      done: "Zaimportowano. Czaty są na pasku bocznym.",
+      doneTitle: "Zaimportowano",
+      doneBody: "Czaty są na pasku bocznym",
       failed:
         "Nie udało się zaimportować z {sources}. Możesz spróbować ponownie w Ustawieniach.",
     },

@@ -8275,7 +8275,8 @@ export const es419 = {
       title: "Trae tus chats",
       body:
         "Encontrados en esta computadora. Los originales se quedan donde están.",
-      done: "Importados. Tus chats están en la barra lateral.",
+      doneTitle: "Importados",
+      doneBody: "Tus chats están en la barra lateral",
       failed:
         "No se pudo importar desde {sources}. Puedes intentarlo de nuevo en Configuración.",
     },

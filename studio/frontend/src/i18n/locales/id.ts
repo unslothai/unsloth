@@ -8181,7 +8181,8 @@ export const id = {
     import: {
       title: "Bawa chat Anda",
       body: "Ditemukan di komputer ini. Aslinya tetap di tempatnya.",
-      done: "Berhasil diimpor. Chat Anda ada di sidebar.",
+      doneTitle: "Berhasil diimpor",
+      doneBody: "Chat Anda ada di sidebar",
       failed:
         "Tidak dapat mengimpor dari {sources}. Anda dapat mencoba lagi di Pengaturan.",
     },

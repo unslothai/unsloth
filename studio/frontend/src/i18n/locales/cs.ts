@@ -8200,7 +8200,8 @@ export const cs = {
     import: {
       title: "Přeneste si své chaty",
       body: "Nalezeno v tomto počítači. Originály zůstanou na svém místě.",
-      done: "Importováno. Chaty najdete v postranním panelu.",
+      doneTitle: "Importováno",
+      doneBody: "Chaty najdete v postranním panelu",
       failed:
         "Import z {sources} se nezdařil. Zkusit to znovu můžete v Nastavení.",
     },

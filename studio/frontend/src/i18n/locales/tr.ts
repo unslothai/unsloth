@@ -8176,7 +8176,8 @@ export const tr = {
     import: {
       title: "Sohbetlerinizi getirin",
       body: "Bu bilgisayarda bulundu. Asılları yerinde kalır.",
-      done: "İçe aktarıldı. Sohbetleriniz kenar çubuğunda.",
+      doneTitle: "İçe aktarıldı",
+      doneBody: "Sohbetleriniz kenar çubuğunda",
       failed:
         "{sources} içe aktarılamadı. Ayarlar'dan yeniden deneyebilirsiniz.",
     },

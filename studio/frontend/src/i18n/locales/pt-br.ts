@@ -7811,7 +7811,8 @@ export const ptBR = {
     import: {
       title: "Traga seus chats",
       body: "Encontrados neste computador. Os originais ficam onde estão.",
-      done: "Importados. Seus chats estão na barra lateral.",
+      doneTitle: "Importados",
+      doneBody: "Seus chats estão na barra lateral",
       failed:
         "Não foi possível importar de {sources}. Você pode tentar novamente nas Configurações.",
     },

@@ -7825,7 +7825,8 @@ export const zhTW = {
     import: {
       title: "帶上你的對話",
       body: "在這部電腦上找到。原始對話會留在原處。",
-      done: "已匯入。你的對話在側邊欄中。",
+      doneTitle: "已匯入",
+      doneBody: "你的對話在側邊欄中",
       failed: "無法從 {sources} 匯入。你可以在設定中再試一次。",
     },
     profile: {

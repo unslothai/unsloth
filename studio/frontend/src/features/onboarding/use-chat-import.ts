@@ -104,7 +104,10 @@ export function useChatImport(onStart: () => void): ChatImport {
       setProblem(message);
       setPhase("done");
     } else if (message) toast.error(message);
-    else toast.success(t("onboarding.import.done"));
+    else
+      toast.success(t("onboarding.import.doneTitle"), {
+        description: t("onboarding.import.doneBody"),
+      });
   };
 
   return { apps, left, phase, problem, toggle, start: () => void start() };

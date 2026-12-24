@@ -7560,7 +7560,8 @@ export const en = {
     import: {
       title: "Bring your chats",
       body: "Found on this computer. The originals stay where they are.",
-      done: "Imported. Your chats are in the sidebar.",
+      doneTitle: "Imported",
+      doneBody: "Your chats are in the sidebar",
       failed: "Could not import from {sources}. You can try again in Settings.",
     },
     profile: {

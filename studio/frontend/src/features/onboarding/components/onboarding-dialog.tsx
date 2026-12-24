@@ -279,7 +279,7 @@ export function OnboardingDialog({ pages }: { pages: OnboardingPageId[] }) {
         </div>
         <div className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-6 py-12 [mask-image:linear-gradient(to_bottom,transparent,black_calc(2.5rem*var(--ui-space-scale,1)),black_calc(100%-2.5rem*var(--ui-space-scale,1)),transparent)] sm:px-14">
           {/* One grid cell for every step: the card keeps the tallest step's height. */}
-          <div className="mx-auto my-auto grid w-full max-w-[calc(33rem*var(--ui-space-scale,1))]">
+          <div className="mx-auto my-auto grid w-full grid-cols-1 max-w-[calc(33rem*var(--ui-space-scale,1))]">
           <AnimatePresence
             mode="wait"
             initial={false}

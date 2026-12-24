@@ -8019,7 +8019,8 @@ export const sv = {
     import: {
       title: "Ta med dina chattar",
       body: "Hittades på den här datorn. Originalen ligger kvar.",
-      done: "Importerat. Dina chattar finns i sidofältet.",
+      doneTitle: "Importerat",
+      doneBody: "Dina chattar finns i sidofältet",
       failed:
         "Det gick inte att importera från {sources}. Du kan försöka igen i Inställningar.",
     },

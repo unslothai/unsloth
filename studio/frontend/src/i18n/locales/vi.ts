@@ -8174,9 +8174,10 @@ export const vi = {
       body: "Chạy và huấn luyện mô hình mở ngay trên máy tính của bạn.",
     },
     import: {
-      title: "Mang theo các cuộc trò chuyện",
+      title: "Mang theo trò chuyện",
       body: "Tìm thấy trên máy tính này. Bản gốc vẫn ở nguyên chỗ cũ.",
-      done: "Đã nhập. Các cuộc trò chuyện nằm ở thanh bên.",
+      doneTitle: "Đã nhập",
+      doneBody: "Các cuộc trò chuyện nằm ở thanh bên",
       failed: "Không thể nhập từ {sources}. Bạn có thể thử lại trong Cài đặt.",
     },
     profile: {

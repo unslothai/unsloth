@@ -7651,7 +7651,8 @@ export const zhCN = {
     import: {
       title: "带上你的对话",
       body: "在此电脑上找到。原始对话会保留在原处。",
-      done: "已导入。你的对话在侧边栏中。",
+      doneTitle: "已导入",
+      doneBody: "你的对话在侧边栏中",
       failed: "无法从 {sources} 导入。你可以在设置中重试。",
     },
     profile: {

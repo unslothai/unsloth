@@ -8238,7 +8238,8 @@ export const nl = {
     import: {
       title: "Neem je chats mee",
       body: "Gevonden op deze computer. De originelen blijven waar ze zijn.",
-      done: "Geïmporteerd. Je chats staan in de zijbalk.",
+      doneTitle: "Geïmporteerd",
+      doneBody: "Je chats staan in de zijbalk",
       failed:
         "Importeren uit {sources} is mislukt. Je kunt het opnieuw proberen in Instellingen.",
     },
