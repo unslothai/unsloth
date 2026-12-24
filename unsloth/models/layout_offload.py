@@ -21,7 +21,17 @@ import os
 
 import torch
 
-__all__ = ["asked", "forget", "fsdp2_config", "install", "installed", "layout_cuts", "note", "take"]
+__all__ = [
+    "asked",
+    "forget",
+    "fsdp2_config",
+    "install",
+    "installed",
+    "layout_cuts",
+    "note",
+    "refuse_swapped",
+    "take",
+]
 
 _ASKED = "_unsloth_offload_layers_asked"  # on the model until installed: (count or "auto", prefetch depth)
 # On the model once this module installed the swap: shard_model and the Trainer checks accept that swap.
@@ -68,11 +78,6 @@ def take(kwargs):
     return (count, depth) if count else None
 
 
-def _levels(model):
-    from ._utils import _wrapper_chain
-    return list(_wrapper_chain(model))
-
-
 def note(model, request):
     if request is not None and isinstance(model, torch.nn.Module):
         model.__dict__[_ASKED] = request
@@ -82,11 +87,11 @@ def asked(model):
     """The noted request that no swap serves yet."""
     if not isinstance(model, torch.nn.Module):
         return None
-    return next((m.__dict__[_ASKED] for m in _levels(model) if m.__dict__.get(_ASKED)), None)
+    return next((m.__dict__[_ASKED] for m in model.modules() if m.__dict__.get(_ASKED)), None)
 
 
 def forget(model):
-    for m in _levels(model) if isinstance(model, torch.nn.Module) else ():
+    for m in model.modules() if isinstance(model, torch.nn.Module) else ():
         m.__dict__.pop(_ASKED, None)
 
 
@@ -170,7 +175,19 @@ def _report(model, swapper):
     return swapper
 
 
+def refuse_swapped(model, what):
+    """Before `what` cuts a model whose layers a call that did not know of it already swapped. An "auto" plan counts
+    even where it swapped nothing, so every rank refuses alike."""
+    from ..parallel_capabilities import _block_swap
+    if _block_swap(model) and not installed(model) and asked(model) is None:
+        raise NotImplementedError(
+            f"Unsloth: {what} cannot cut a model whose layers offload_layers (block swap) already moved to host RAM: "
+            "a swapped layer is an empty placeholder. Set UNSLOTH_PARALLEL before from_pretrained, which then swaps "
+            "after the cut, or load with offload_layers = 0."
+        )
+
+
 def installed(model):
     return isinstance(model, torch.nn.Module) and any(
-        m.__dict__.get(INSTALLED) for m in _levels(model)
+        m.__dict__.get(INSTALLED) for m in model.modules()
     )

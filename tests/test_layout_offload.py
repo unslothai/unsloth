@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""offload_layers under a layout that cuts the model: the request waits for the cut. CPU; the runs against one card
+are in test_layout_offload_nccl.py."""
+
+import types
+
+import pytest
+import torch
+
+from unsloth import parallel_capabilities as caps
+from unsloth.models import layout_offload
+
+
+class Layer(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.up = torch.nn.Linear(4, 4, bias = False)
+
+
+class Model(torch.nn.Module):
+    def __init__(self, layers = 8):
+        super().__init__()
+        self.model = torch.nn.Module()
+        self.model.layers = torch.nn.ModuleList(Layer() for _ in range(layers))
+        self.gradient_checkpointing = True
+
+
+@pytest.fixture
+def launch(monkeypatch):
+    """launch(name): the environment looks like that layout's; a card is present."""
+    for key in (
+        "UNSLOTH_FSDP2",
+        "UNSLOTH_TP_SIZE",
+        "UNSLOTH_PP_SIZE",
+        "UNSLOTH_CP_SIZE",
+        "UNSLOTH_EP_SIZE",
+    ):
+        monkeypatch.delenv(key, raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(layout_offload, "layout_cuts", lambda: None)
+    return lambda name: monkeypatch.setattr(layout_offload, "layout_cuts", lambda: name)
+
+
+def test_take_only_where_the_layout_cuts(launch):
+    kwargs = {"offload_layers": 3}
+    assert layout_offload.take(kwargs) is None and kwargs == {
+        "offload_layers": 3
+    }  # data parallel: swaps at load
+    launch("tp")
+    assert layout_offload.take(kwargs) == (3, 2) and kwargs == {}
+    assert layout_offload.take({"block_swap_layers": 2, "prefetch_depth": "auto"}) == (2, "auto")
+    assert layout_offload.take({"offload_layers": "auto"}) == ("auto", 2)
+    for off in (0, None, False):
+        assert layout_offload.take({"offload_layers": off}) is None
+    with pytest.raises(ValueError, match = "layer count"):
+        layout_offload.take({"offload_layers": -1})
+
+
+def test_cpu_keeps_the_loaders_own_message(launch, monkeypatch):
+    launch("tp")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    kwargs = {"offload_layers": 3}
+    assert layout_offload.take(kwargs) is None and kwargs == {"offload_layers": 3}
+
+
+def _installs(monkeypatch):
+    from unsloth.models import _utils
+
+    calls = []
+
+    def attach(model, indices, depth):
+        calls.append((indices, depth))
+        return types.SimpleNamespace(indices = indices, host_bytes = lambda: 0)
+
+    monkeypatch.setattr(_utils, "_check_block_swap", lambda model: None)
+    monkeypatch.setattr(_utils, "_attach_block_swap", attach)
+    return calls
+
+
+def test_a_pipeline_stage_swaps_the_layers_it_owns(launch, monkeypatch):
+    from unsloth_zoo.block_swap import swap_indices
+
+    calls = _installs(monkeypatch)
+    every = swap_indices(8, 4, "spread")
+    seen = []
+    for owned in (range(0, 4), range(4, 8)):
+        model = Model()
+        for i, layer in enumerate(model.model.layers):
+            layer._unsloth_pipeline_stand_in = i not in owned
+        layout_offload.note(model, (4, 2))
+        assert caps._block_swap(model) and not caps._swapped_first(model)
+        layout_offload.install(model)
+        assert layout_offload.asked(model) is None and layout_offload.installed(model)
+        seen += calls.pop()[0]
+    assert sorted(seen) == sorted(every)  # together: the layers one process swaps
+
+
+def test_install_needs_checkpointing(launch, monkeypatch):
+    calls = _installs(monkeypatch)
+    model = Model()
+    model.gradient_checkpointing = False
+    layout_offload.note(model, (2, 2))
+    with pytest.raises(ValueError, match = "use_gradient_checkpointing"):
+        layout_offload.install(model)
+    assert not calls and layout_offload.install(Model()) is None  # nothing asked, nothing done
+
+
+def test_fsdp2_takes_the_count_as_its_own_cpu_offload():
+    from unsloth.models.fsdp2_native import FSDP2Config
+
+    model = Model()
+    assert layout_offload.fsdp2_config(model, FSDP2Config()) == FSDP2Config()
+    for count in (3, "auto"):
+        layout_offload.note(model, (count, 2))
+        config = layout_offload.fsdp2_config(model, FSDP2Config())
+        assert config.cpu_offload is True and config.cpu_offload_units == count
+        assert layout_offload.asked(model) is None
+    layout_offload.note(model, (3, 2))  # UNSLOTH_FSDP2_CPU_OFFLOAD_UNITS=5 wins
+    explicit = FSDP2Config(cpu_offload = True, cpu_offload_units = 5)
+    assert layout_offload.fsdp2_config(model, explicit) == explicit
+
+
+def test_layers_swapped_before_the_layout_are_refused():
+    model = Model()
+    model._unsloth_block_swap = types.SimpleNamespace(indices = [1])
+    assert caps._swapped_first(model)
+    for axis in (dict(tp = 2), dict(pp = 2), dict(ep = 2), dict(dp = 2, fsdp2 = True)):
+        with pytest.raises(NotImplementedError, match = "UNSLOTH_PARALLEL before from_pretrained"):
+            caps.check(caps.Query(block_swap = True, swapped_first = True, **axis), cells = False)
+    caps.check(caps.Query(block_swap = True, swapped_first = True, dp = 2), cells = False)
+    model._unsloth_offload_layers_layout = True
+    assert caps._block_swap(model) and not caps._swapped_first(model)
+
+
+def test_expert_shards_follow_a_swapped_stack():
+    """tensor parallel caches a local view of each frozen expert stack: it must read the slot the swap fetched into."""
+    import tempfile
+
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import Shard, distribute_tensor
+
+    from unsloth.models import tp_native
+
+    with tempfile.NamedTemporaryFile() as store:
+        dist.init_process_group("gloo", init_method = f"file://{store.name}", rank = 0, world_size = 1)
+        try:
+            mesh = init_device_mesh("cpu", (1,))
+            leaf = torch.nn.Module()
+            leaf.stack = torch.nn.Parameter(
+                distribute_tensor(torch.ones(2, 3, 3), mesh, [Shard(0)]), requires_grad = False
+            )
+            shard = types.SimpleNamespace(swaps = [(leaf, "stack")], frozen = {})
+            for value in (1.0, 2.0, 3.0):
+                leaf.stack._local_tensor.data = torch.full((2, 3, 3), value)
+                with tp_native._expert_locals(shard):
+                    assert torch.equal(leaf.stack.data, torch.full((2, 3, 3), value))
+        finally:
+            dist.destroy_process_group()

@@ -169,8 +169,9 @@ def ep_refuse_composition(model):
             "Unsloth: expert parallel cannot be applied to a tensor parallel model (apply_tensor_parallel): "
             "ep with tensor parallel is not supported."
         )
-    if _block_swapped(model):
-        raise NotImplementedError(_EP_BLOCK_SWAP_REFUSAL)
+    from .layout_offload import refuse_swapped
+
+    refuse_swapped(model, "expert parallel")
     if any(
         getattr(m, "vllm_engine", None) is not None
         and getattr(m.vllm_engine, "_unsloth_expert_parallel", None) is None
@@ -181,19 +182,6 @@ def ep_refuse_composition(model):
             "True): each rank would hold only its own experts' LoRA, and the vLLM LoRA sync would send one "
             "rank's slice. Load with fast_inference = False."
         )
-
-
-_EP_BLOCK_SWAP_REFUSAL = (
-    "Unsloth: expert parallel cuts the experts of a model whose layers offload_layers already swapped: a swapped "
-    "layer is an empty placeholder and cannot be cut. Set UNSLOTH_EP_SIZE (or ep in UNSLOTH_PARALLEL) before "
-    "from_pretrained, so that the experts are cut first and each rank swaps its own."
-)
-
-
-def _block_swapped(model):
-    """Block swap installed (or an "auto" plan made, even one that swapped nothing here: every rank must agree)."""
-    from ..parallel_capabilities import _block_swap
-    return _block_swap(model)
 
 
 _PER_EXPERT_LISTS = "per-expert Linear lists"

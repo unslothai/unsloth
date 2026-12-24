@@ -5636,6 +5636,9 @@ def apply_tensor_parallel(
             "Unsloth: apply_tensor_parallel cannot shard an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with tensor parallel is not supported."
         )
+    from .layout_offload import refuse_swapped
+
+    refuse_swapped(model, "tensor parallel")
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
