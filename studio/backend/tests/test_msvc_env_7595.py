@@ -511,7 +511,11 @@ def _gate(monkeypatch, *, triton_importable, headers_ok):
         )
     # Live, this would read the test host's own torch and answer for the wrong machine.
     monkeypatch.setattr(_msvc_env, "_torch_is_rocm_build", lambda: False)
-    monkeypatch.setattr(_msvc_env, "crt_headers_reachable", lambda: headers_ok)
+    monkeypatch.setattr(
+        _msvc_env,
+        "crt_headers_reachable",
+        headers_ok if callable(headers_ok) else lambda: headers_ok,
+    )
     records = []
     logger = logging.getLogger("test_gate_7595")
     monkeypatch.setattr(logger, "warning", lambda msg, *a: records.append(("warning", msg % a)))
@@ -565,18 +569,43 @@ def test_gate_keeps_the_refusal_of_the_process_that_started_the_worker(monkeypat
 
 
 def test_gate_does_not_call_a_refused_triton_missing(monkeypatch):
-    """Nor does it pass the refusal on: `import unsloth` still waits for Windows to allow the file."""
-    monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
+    monkeypatch.setenv("UNSLOTH_TRITON_REFUSED", "")
     refused = ImportError(
         "DLL load failed while importing libtriton: An Application Control policy has blocked this file."
     )
     records = _gate(monkeypatch, triton_importable = refused, headers_ok = True)
-    assert os.environ["TORCHDYNAMO_DISABLE"] == "1" and "UNSLOTH_TRITON_REFUSED" not in os.environ
+    assert os.environ["TORCHDYNAMO_DISABLE"] == "1" and os.environ["UNSLOTH_TRITON_REFUSED"] == "1"
+    assert (
+        sys.modules["triton"] is None
+    )  # `import unsloth` comes next and does not ask Windows again
     assert (
         len(records) == 1
         and "Smart App Control" in records[0][1]
         and "pip install" not in records[0][1]
     )
+
+
+def test_gate_asks_once_when_the_helper_tinycc_built_is_refused(monkeypatch):
+    asked = []
+
+    class Driver:
+        @property
+        def active(self):
+            asked.append(1)
+            raise ImportError(
+                "Windows Smart App Control blocked hip_utils.pyd (or a library it loads)."
+            )
+
+    def reachable():
+        return _msvc_env._triton_driver_builds() or _msvc_env._triton_driver_builds()
+
+    monkeypatch.setenv("UNSLOTH_TRITON_REFUSED", "")
+    monkeypatch.setitem(sys.modules, "triton.runtime", types.SimpleNamespace(driver = Driver()))
+    monkeypatch.setattr(_msvc_env, "_clear_compiler_cache", lambda: None)
+    records = _gate(monkeypatch, triton_importable = True, headers_ok = reachable)
+    assert len(asked) == 1 and os.environ["UNSLOTH_TRITON_REFUSED"] == "1"
+    assert sys.modules["triton"] is None and len(records) == 1
+    assert "Smart App Control" in records[0][1] and "Build Tools" not in records[0][1]
 
 
 def test_gate_leaves_a_triton_too_old_for_smart_app_control_alone(monkeypatch):

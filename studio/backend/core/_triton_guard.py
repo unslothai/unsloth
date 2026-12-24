@@ -60,6 +60,14 @@ def is_refusal(exc: BaseException | None) -> bool:
     return False
 
 
+def note_refusal(exc: BaseException) -> bool:
+    """True for a refusal, which this process and the ones it starts then remember."""
+    if not is_refusal(exc):
+        return False
+    os.environ[REFUSED_ENV] = "1"
+    return True
+
+
 def _off_already() -> str | None:
     if refused_before():
         return "Windows Smart App Control refused it earlier in this session"
@@ -151,7 +159,7 @@ def _compiler_error() -> str | None:
 
 def _explain(exc: BaseException) -> tuple[str, str]:
     """(what is missing, how to fix it)."""
-    if is_refusal(exc):
+    if refused_before() or is_refusal(exc):
         return (
             "Windows Smart App Control blocked one of its files",
             "Wait a while (Windows may allow the file later)",
@@ -280,9 +288,8 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             try:
                 import triton  # noqa: PLC0415
             except Exception as exc:  # noqa: BLE001
-                if not is_refusal(exc):
+                if not note_refusal(exc):
                     raise
-                os.environ[REFUSED_ENV] = "1"
                 _give_up(exc, log)
                 _CHECKED = True
                 return False
@@ -305,10 +312,7 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
         except Exception as exc:  # noqa: BLE001
             if _is_out_of_memory(exc):
                 raise
-            refused = is_refusal(exc)
-            if refused:
-                os.environ[REFUSED_ENV] = "1"
-            if refused or not _repaired_on_windows():
+            if note_refusal(exc) or not _repaired_on_windows():
                 _give_up(exc, log)
         _CHECKED = True
         return _OFF_REASON is None
@@ -328,4 +332,5 @@ def _repaired_on_windows() -> bool:
     except Exception as exc:  # noqa: BLE001
         if _is_out_of_memory(exc):
             raise
+        note_refusal(exc)
         return False

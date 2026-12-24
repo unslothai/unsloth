@@ -186,13 +186,18 @@ def _clear_compiler_cache() -> None:
 
 def _triton_driver_builds() -> bool:
     """Creating the active driver compiles its C helper (`hip_utils.c` on AMD) with the selected compiler."""
+    from ._triton_guard import note_refusal, refused_before  # noqa: PLC0415
+
+    if refused_before():
+        return False
     try:
         _clear_compiler_cache()
         from triton.runtime import driver  # noqa: PLC0415
 
         driver.active.get_current_target()
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        note_refusal(exc)
         logger.debug("Triton's driver did not build with the bundled TinyCC", exc_info = True)
         return False
 
@@ -330,10 +335,18 @@ def _torch_is_rocm_build() -> bool:
         return False
 
 
+def _leave_refused_triton_out(log: logging.Logger) -> None:
+    sys.modules["triton"] = None  # type: ignore[assignment] # `import unsloth` does not ask again
+    log.warning(
+        "Windows Smart App Control blocked Triton — torch.compile disabled. Nothing to install: "
+        "Windows may allow the file later, restart Studio to try again."
+    )
+
+
 def gate_torch_compile_on_windows(log: logging.Logger) -> None:
     if sys.platform != "win32":
         return
-    from ._triton_guard import is_refusal, refused_before, _too_old_for_smart_app_control  # noqa: PLC0415
+    from ._triton_guard import note_refusal, refused_before, _too_old_for_smart_app_control  # noqa: PLC0415
 
     off = _too_old_for_smart_app_control()
     if off is None and refused_before():
@@ -358,12 +371,8 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
         import triton  # noqa: F401, PLC0415
     except ImportError as exc:
         os.environ["TORCHDYNAMO_DISABLE"] = "1"
-        if is_refusal(exc):
-            # Not passed on yet: `import unsloth` tries again for a while, and Windows may allow the file by then.
-            log.warning(
-                "Windows Smart App Control blocked Triton — torch.compile disabled. Nothing to install: "
-                "Windows may allow the file later."
-            )
+        if note_refusal(exc):
+            _leave_refused_triton_out(log)
             return
         log.warning(
             "Triton not found on Windows — torch.compile disabled. "
@@ -389,6 +398,9 @@ def gate_torch_compile_on_windows(log: logging.Logger) -> None:
         return
 
     os.environ["TORCHDYNAMO_DISABLE"] = "1"
+    if refused_before():
+        _leave_refused_triton_out(log)
+        return
     # This only turns off the compiles we own; Unsloth's @triton.jit kernels still need the toolchain.
     log.warning(
         "Triton is installed but its C toolchain has no CRT headers, so its "
