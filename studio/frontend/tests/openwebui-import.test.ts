@@ -1207,6 +1207,14 @@ test("the numbers in a web answer link to the sources Open WebUI shows for them"
   );
 });
 
+test("source numbers inside formulas and link addresses are left alone", () => {
+  const sources = [webSource("https://a.example/1")];
+  const kept = "$a[1]$, \\(b[1]\\), $$\nc[1]\n$$ and [API](https://docs.example/?v[1]=a_(b)) cost $5 ";
+  assert.deepEqual(answerWith({ content: `${kept}[1] or $6.`, sources }), [
+    { type: "text", text: `${kept}[[1]](<https://a.example/1>) or $6.` },
+  ]);
+});
+
 test("a reference link the answer defines keeps its own address", () => {
   const sources = [webSource("https://a.example/1", "https://b.example/2")];
   const content = "See [docs][1] and [2].\n\n[1]: https://own.example/";
