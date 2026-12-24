@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Densify FP8 bases for merge (PEFT's add raises on float8), and round a final 16-bit merge (merge_and_unload) as
-merged_16bit does, so that it keeps a light LoRA. UNSLOTH_MERGE_ROUNDING = nearest keeps PEFT's rounding."""
+"""Densify FP8 bases for merge (PEFT's add raises on float8); round final 16-bit merges as merged_16bit does."""
 
 import contextvars
 import functools
@@ -28,7 +27,7 @@ def _fp8():
 def _fp8_classes():
     try:
         fp8 = _fp8()
-    except ImportError:  # no Triton (CPU backend): no FP8 layers either
+    except ImportError:
         return ()
     return tuple(c for c in (fp8.FP8Linear, fp8.FbgemmFp8Linear) if c is not None)
 
@@ -115,7 +114,6 @@ def _is_plain_lora(layer, adapters):
 
 
 def _peft_rounding_keeps_lora(layer, weight, adapters):
-    """From some rows, before the merge: PEFT's own 16-bit merge is cheaper, and exact enough for most LoRAs."""
     from .gguf_stream_merge import _float32_math, _lora_delta
     from .lora_rounding import nearest_keeps_16bit, sample_rows
 

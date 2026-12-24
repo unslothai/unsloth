@@ -312,7 +312,6 @@ def _import_without_triton(module, stub_models = False):
 
 
 def _patch_cpu_lora_merge():
-    """merge_and_unload rounds as on a GPU, so that a small LoRA is kept. The patch is loaded by the first merge."""
     try:
         from peft.tuners.tuners_utils import BaseTuner
     except Exception:

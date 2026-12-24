@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""merge_and_unload of 16-bit weights keeps a LoRA smaller than half a 16-bit step."""
-
 import json
 import os
 import subprocess
@@ -100,7 +98,7 @@ print("PROBE " + json.dumps(float((change * delta).sum() / delta.square().sum())
 
 
 def test_the_cpu_backend_keeps_a_light_lora():
-    """In a subprocess, as importing unsloth._cpu_init installs the CPU backend for the whole process."""
+    """Runs in a subprocess: importing unsloth._cpu_init installs the CPU backend process-wide."""
     root = Path(__file__).resolve().parents[1]
     env = dict(
         os.environ,

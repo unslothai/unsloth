@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Round base + LoRA to 16 bit without losing a light LoRA.
-
-A LoRA from a low learning rate or a short run moves many weights by less than half a 16-bit step, so round to nearest
-gives the base back. There each weight goes one step up or down by chance, in proportion to the part of a step that is
-left over: every weight is right on average. The chance comes from the position of the weight and the name of the tensor:
-the same input gives the same weights on every device."""
+"""Stochastic 16-bit rounding keeps a light LoRA; chance is a device-independent hash of tensor name and position."""
 
 import functools
 import math
@@ -27,7 +22,6 @@ KEEP_LORA_ENV = "UNSLOTH_MERGE_ROUNDING"
 
 
 def keep_lora_enabled():
-    """Off under UNSLOTH_MERGE_ROUNDING = nearest, the switch of the 16-bit and MLX merges."""
     return os.environ.get(KEEP_LORA_ENV, "auto").strip().lower() not in (
         "nearest",
         "round_to_nearest",
@@ -36,7 +30,7 @@ def keep_lora_enabled():
     )
 
 
-# As the 16-bit merge: round to nearest where that keeps this much of a tensor's LoRA, as it adds less error.
+# unsloth_zoo's 16-bit merge rule: nearest unless it keeps less than this share of the LoRA.
 _NEAREST_KEEPS = 0.98
 
 
@@ -56,8 +50,6 @@ def _pool(size, device):
 
 
 def _chance(key, first_row, rows, cols, device):
-    """float32 in [0, 1) for `rows` rows of the tensor `key`. Each row is a piece of one fixed random list, from a place
-    given by the tensor's name and the row, which costs a copy instead of a random number per weight."""
     pool = _pool(_POOL * max(1, -(-2 * cols // _POOL)), str(device))
     index = torch.arange(first_row, first_row + rows, device = device)
     index = _hash32(_hash32(index & 0xFFFFFFFF) ^ zlib.crc32(str(key).encode("utf-8")))
@@ -65,18 +57,15 @@ def _chance(key, first_row, rows, cols, device):
 
 
 _SAMPLE_ROWS = 256
-# Values rounded per step, so that the temporaries stay in a CPU's caches.
 _CHUNK_ELEMENTS = 1 << 20
 
 
 def sample_rows(weight):
-    """Some rows of a 2-D weight in float32, for `round_16bit`."""
     return weight[:: max(1, weight.shape[0] // _SAMPLE_ROWS)].float()
 
 
 def nearest_keeps_16bit(before, want, dtype):
-    """Whether round to nearest keeps the LoRA that turns the rows `before` into `want`. A row that did not change (a
-    token never seen) says that the sample may miss the rows with the LoRA."""
+    """False if any sampled row is unchanged (a token never seen): the sample may then miss the LoRA's rows."""
     change = want - before
     kept = ((want.to(dtype).float() - before) * change).sum()
     return bool(change.ne(0).any(1).all() and kept >= _NEAREST_KEEPS * change.square().sum())
@@ -90,8 +79,6 @@ def _ldexp(x, exponent):
 
 @torch.no_grad()
 def round_16bit(merged, before, dtype, key):
-    """float32 base + LoRA in bfloat16 or float16, by the rule of unsloth_zoo's 16-bit merge: to nearest, unless that
-    keeps less than 98% of the LoRA. `before`: `sample_rows` of the base."""
     if nearest_keeps_16bit(before, sample_rows(merged), dtype):
         return merged.to(dtype)
     out = torch.empty(merged.shape, dtype = dtype, device = merged.device)
@@ -99,7 +86,7 @@ def round_16bit(merged, before, dtype, key):
     step = max(1, _CHUNK_ELEMENTS // merged.shape[1])
     for start in range(0, merged.shape[0], step):
         part = merged[start : start + step]
-        # The value in steps of `dtype`; a value it holds exactly is a whole number and stays.
+        # In steps of `dtype`: an exactly held value is a whole number of steps, so it stays.
         exponent = torch.frexp(part).exponent.sub_(bits).clamp_(min = lowest)
         steps = _ldexp(part.abs(), -exponent)
         steps.add_(
