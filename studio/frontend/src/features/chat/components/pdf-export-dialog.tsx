@@ -18,6 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { type TranslationKey, useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePdfExportDialogStore } from "../stores/pdf-export-dialog-store";
@@ -29,18 +30,18 @@ import {
   visiblePdfRows,
 } from "../utils/pdf-export-options";
 
-const SCOPE_LABELS: Record<PdfMessageScope, string> = {
-  all: "All messages",
-  questions: "Only my messages",
-  answers: "Only the replies",
-  custom: "Choose messages",
+const SCOPE_LABELS: Record<PdfMessageScope, TranslationKey> = {
+  all: "pdfExport.scopeAll",
+  questions: "pdfExport.scopeQuestions",
+  answers: "pdfExport.scopeAnswers",
+  custom: "pdfExport.scopeCustom",
 };
 
-const ROLE_LABELS: Record<string, string> = {
-  user: "You",
-  assistant: "Reply",
-  system: "Instructions",
-  tool: "Tool",
+const ROLE_LABELS: Record<string, TranslationKey> = {
+  user: "pdfExport.roleUser",
+  assistant: "pdfExport.roleAssistant",
+  system: "pdfExport.roleSystem",
+  tool: "pdfExport.roleTool",
 };
 
 function OptionRow({
@@ -79,6 +80,8 @@ function OptionRow({
 
 /** Options for one chat's PDF; the last choice is remembered, except which messages were picked. */
 export function PdfExportDialog() {
+  const t = useT();
+  const title = usePdfExportDialogStore((s) => s.title);
   const open = usePdfExportDialogStore((s) => s.open);
   const requestId = usePdfExportDialogStore((s) => s.requestId);
   const saved = usePdfExportDialogStore((s) => s.prefs);
@@ -118,35 +121,37 @@ export function PdfExportDialog() {
     >
       <DialogContent className="gap-5 p-7 sm:max-w-[calc(520px*var(--ui-space-scale,1))]">
         <DialogHeader>
-          <DialogTitle>Export PDF</DialogTitle>
-          <DialogDescription>Choose what goes into the PDF.</DialogDescription>
+          <DialogTitle>{t("pdfExport.title")}</DialogTitle>
+          <DialogDescription className="line-clamp-3 break-words">
+            {t("pdfExport.description", { title })}
+          </DialogDescription>
         </DialogHeader>
         <div className="divide-y divide-border/60 rounded-xl bg-muted/50 py-1">
           <OptionRow
             checked={prefs.branding}
             onChange={(on) => set("branding", on)}
-            title="Unsloth logo"
-            detail="The wordmark at the top of the first page and Unsloth as the file's creator."
+            title={t("pdfExport.logo")}
+            detail={t("pdfExport.logoDetail")}
           />
           <OptionRow
             checked={prefs.modelName}
             disabled={!hasModel}
             onChange={(on) => set("modelName", on)}
-            title="Model name"
-            detail={hasModel ? "In the header, or above each reply when the chat switched models." : "This chat doesn't name a model."}
+            title={t("pdfExport.model")}
+            detail={t(hasModel ? "pdfExport.modelDetail" : "pdfExport.noModel")}
           />
           <OptionRow
             checked={prefs.thinking}
             disabled={!hasThinking}
             onChange={(on) => set("thinking", on)}
-            title="Thinking"
-            detail={hasThinking ? "The model's reasoning before each reply." : "This chat has no thinking to include."}
+            title={t("pdfExport.thinking")}
+            detail={t(hasThinking ? "pdfExport.thinkingDetail" : "pdfExport.noThinking")}
           />
         </div>
         <div className="flex min-w-0 flex-col gap-2">
           <div className="flex items-center justify-between gap-3">
             <label htmlFor={scopeId} className="text-ui-13 font-medium">
-              Messages
+              {t("pdfExport.messages")}
             </label>
             <Select value={prefs.scope} onValueChange={(value) => set("scope", value as PdfMessageScope)}>
               <SelectTrigger id={scopeId} className="w-48">
@@ -155,7 +160,7 @@ export function PdfExportDialog() {
               <SelectContent>
                 {(Object.keys(SCOPE_LABELS) as PdfMessageScope[]).map((scope) => (
                   <SelectItem key={scope} value={scope}>
-                    {SCOPE_LABELS[scope]}
+                    {t(SCOPE_LABELS[scope])}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -165,14 +170,14 @@ export function PdfExportDialog() {
             <>
               <div className="flex items-center justify-between text-ui-12 text-muted-foreground">
                 <span>
-                  {shownPicks.length} of {rows.length} picked. Shift-click to pick a range.
+                  {t("pdfExport.picked", { picked: shownPicks.length, total: rows.length })}
                 </span>
                 <span className="flex gap-3">
                   <button type="button" className="hover:text-foreground" onClick={() => setPicked(allRows.map((row) => row.index))}>
-                    All
+                    {t("pdfExport.all")}
                   </button>
                   <button type="button" className="hover:text-foreground" onClick={() => setPicked([])}>
-                    None
+                    {t("pdfExport.none")}
                   </button>
                 </span>
               </div>
@@ -198,10 +203,10 @@ export function PdfExportDialog() {
                       />
                       <span className="min-w-0 flex-1">
                         <span className="block text-ui-11 font-medium text-muted-foreground">
-                          {ROLE_LABELS[row.role] ?? row.role}
+                          {ROLE_LABELS[row.role] ? t(ROLE_LABELS[row.role]) : row.role}
                         </span>
                         <span className={cn("block truncate text-ui-13", row.thinkingOnly && "italic text-muted-foreground")}>
-                          {row.preview || "(picture)"}
+                          {row.preview || t("pdfExport.picture")}
                         </span>
                       </span>
                     </label>
@@ -213,13 +218,15 @@ export function PdfExportDialog() {
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => resolve(null)}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button
             disabled={kept.length === 0}
             onClick={() => resolve({ ...prefs, picked: prefs.scope === "custom" ? shownPicks : undefined })}
           >
-            Export {kept.length === rows.length ? "PDF" : `${kept.length} of ${rows.length}`}
+            {kept.length === rows.length
+              ? t("pdfExport.title")
+              : t("pdfExport.exportSome", { kept: kept.length, total: rows.length })}
           </Button>
         </DialogFooter>
       </DialogContent>

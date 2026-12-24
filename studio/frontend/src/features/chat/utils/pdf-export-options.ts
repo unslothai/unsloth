@@ -101,7 +101,8 @@ export function togglePickedRange(
     if (checked) next.add(item);
     else next.delete(item);
   }
-  return order.filter((item) => next.has(item));
+  // Not filtered by `order`: picks hidden by the thinking toggle must survive.
+  return [...next].sort((a, b) => a - b);
 }
 
 export function pdfMessagePreview(text: string, max = 90): string {

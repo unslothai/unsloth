@@ -23,6 +23,12 @@ import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
 import { replyModel } from "../src/features/chat/model-switch.ts";
+import {
+  DEFAULT_PDF_EXPORT_PREFS,
+  pdfMessageKept,
+  pdfMessagePreview,
+  withoutModelNames,
+} from "../src/features/chat/utils/pdf-export-options.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const DIALOG = readSrc("features/chat/prompt-storage/prompt-storage-dialog.tsx");
@@ -126,6 +132,12 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     createConversationMarkdownBuilder,
     createConversationMarkdownExporter,
     stripSearchImageTokens,
+    pdfMessageKept,
+    pdfMessagePreview,
+    withoutModelNames,
+    usePdfExportDialogStore: {
+      getState: () => ({ request: async () => DEFAULT_PDF_EXPORT_PREFS }),
+    },
     ...sandboxFiles,
     ...conversationHtml,
     FileReader,

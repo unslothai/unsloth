@@ -48,6 +48,8 @@ test("shift-click picks or clears the whole range between two rows", () => {
   assert.deepEqual(togglePickedRange([], order, 3, null, true), [3]);
   assert.deepEqual(togglePickedRange([3], order, 7, 3, true), [3, 5, 7]);
   assert.deepEqual(togglePickedRange(order, order, 0, 5, false), [7]);
+  // 4 is a thinking-only reply, hidden while Thinking is off.
+  assert.deepEqual(togglePickedRange([0, 4, 7], order, 0, null, false), [4, 7]);
 });
 
 test("hiding the model drops the header model and every reply's name", () => {

@@ -350,10 +350,10 @@ function exportTs(): string {
   return new Date().toISOString().slice(0, 19).replace(/:/g, "-");
 }
 
-async function conversationBasename(threadId: string): Promise<string> {
+async function conversationBasename(threadId: string, modelName = true): Promise<string> {
   // Best effort: the content is already loaded, so a failed name lookup must not fail the export.
   const thread = await getStoredChatThread(threadId).catch(() => undefined);
-  return conversationExportBasename(thread, new Date());
+  return conversationExportBasename(modelName ? thread : { title: thread?.title }, new Date());
 }
 
 // attachment content is separate from message content and must be flattened for export
@@ -649,6 +649,13 @@ async function loadConversationForHtml(
   return conversationHtml(messages, format, title, thread);
 }
 
+function storedReplyModel(msg: MessageRecord) {
+  // Stored records hold what the live message keeps under metadata.custom.
+  return msg.role === "assistant"
+    ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
+    : undefined;
+}
+
 async function conversationHtml(
   messages: MessageRecord[],
   format: "html" | "pdf",
@@ -667,11 +674,7 @@ async function conversationHtml(
           content: takeDataImages(attachment?.content, images),
         })),
       };
-      // Stored records hold what the live message keeps under metadata.custom.
-      const model =
-        msg.role === "assistant"
-          ? replyModel({ ...msg, metadata: { custom: msg.metadata } })
-          : undefined;
+      const model = storedReplyModel(msg);
       return {
         role: String(msg.role ?? ""),
         content: stripSearchImageTokens(
@@ -687,9 +690,10 @@ async function conversationHtml(
       };
     }));
   // The chat's model is only its latest; once replies name their own, it would mislabel earlier ones.
-  const repliesNamed = converted.some(
-    (msg) => msg.model && (msg.content.trim() || msg.images.length > 0),
-  );
+  // A named reply left out by the message filter counts too: the turns kept were still its chat.
+  const repliesNamed =
+    converted.some((msg) => msg.model && (msg.content.trim() || msg.images.length > 0)) ||
+    messages.some((msg) => !chosen.includes(msg) && storedReplyModel(msg)?.name);
   return {
     title: title ?? (thread?.title?.trim() || "Conversation"),
     model:
@@ -809,13 +813,24 @@ function thinkingText(content: unknown): string {
     .trim();
 }
 
-function withoutThinking(msg: MessageRecord): MessageRecord {
-  if (!Array.isArray(msg.content)) return msg;
-  const content = msg.content.filter((part) => {
-    const type = (part as { type?: unknown } | null)?.type;
-    return type !== "reasoning" && type !== "thinking";
-  });
-  return { ...msg, content } as MessageRecord;
+function pickerPreview(msg: MessageRecord): string {
+  const preview = (text: string) => pdfMessagePreview(stripSearchImageTokens(text));
+  if (msg.role === "user" || msg.role === "system") return preview(messageToText(msg));
+  const content = Array.isArray(msg.content)
+    ? msg.content.filter((part) => (part as { type?: unknown } | null)?.type !== "tool-call")
+    : msg.content;
+  return (
+    preview(messageToMarkdown({ ...msg, content }, "pdf")) || preview(messageToMarkdown(msg, "pdf"))
+  );
+}
+
+/** Compare halves share one title, so name each after its model. */
+async function pdfDialogTitle(thread: ThreadRecord | undefined): Promise<string> {
+  const title = thread?.title?.trim() || "Conversation";
+  if (!thread?.pairId) return title;
+  const halves = await listStoredChatThreads({ pairId: thread.pairId }).catch(() => []);
+  const plans = planChatItemSources({ id: thread.pairId, title, type: "pair" }, halves);
+  return plans.find((plan) => plan.id === thread.id)?.title ?? title;
 }
 
 function hasImageParts(msg: MessageRecord): boolean {
@@ -837,7 +852,7 @@ export async function exportConversationPdf(
   const thread = await getStoredChatThread(threadId).catch(() => undefined);
   const rows = messages.flatMap((msg, index) => {
     const role = String(msg.role ?? "");
-    const preview = pdfMessagePreview(stripSearchImageTokens(messageToText(withoutThinking(msg))));
+    const preview = pickerPreview(msg);
     // Same test the renderer uses to drop a message, so the picker lists only what would print.
     const prints =
       preview ||
@@ -850,11 +865,9 @@ export async function exportConversationPdf(
   if (rows.length === 0) { toast.info("No exportable content."); return; }
   const hasModel =
     Boolean(conversationModelLabel(thread?.modelId)) ||
-    messages.some(
-      (msg) => msg.role === "assistant" && replyModel({ ...msg, metadata: { custom: msg.metadata } })?.name,
-    );
+    messages.some((msg) => storedReplyModel(msg)?.name);
   const options = await usePdfExportDialogStore.getState().request({
-    title: thread?.title?.trim() || "Conversation",
+    title: await pdfDialogTitle(thread),
     rows,
     hasThinking: messages.some((msg) => msg.role === "assistant" && thinkingText(msg.content)),
     hasModel,
@@ -878,7 +891,7 @@ async function exportConversationPdfWithOptions(
   if (!body) { toast.info("No exportable content."); return; }
   await downloadBlob(
     await pdfBytes(conversation.title, body, conversation.model, options.branding),
-    `${await conversationBasename(threadId)}.pdf`,
+    `${await conversationBasename(threadId, options.modelName)}.pdf`,
     CONVERSATION_PDF_MIME_TYPE,
   );
 }
