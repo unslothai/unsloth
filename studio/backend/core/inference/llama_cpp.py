@@ -17837,13 +17837,10 @@ def _moe_pin_sized_cache_on(
 _SMALL_CARD_SINGLE_SLOT_MIB = 12 * 1024
 # Below this a prompt cache cannot hold a useful saved state; 0 turns it off instead.
 _CACHE_RAM_MIN_USEFUL_MIB = 256
-# With pinned experts and an expert cache every routed expert stays in RAM, also those with a copy on the card: the
-# prompt cache is sized beside all of them. "0" counts them on the card only.
+# Pinned experts all stay in RAM: the prompt cache is sized beside all of them; "0" counts only those on the card.
 _MOE_PINNED_CACHE_RAM_ENV = "UNSLOTH_MOE_PINNED_CACHE_RAM"
-# RAM of such a launch beside experts, projector, checkpoints and prompt cache: measured 2.5 GB with Gemma 4 and 2.1 to
-# 2.6 GB with Inkling 2 (RTX 3060, Tesla T4). At _LLAMA_SERVER_HOST_MIB a chat of many short turns left 0.5 GB free.
+# Measured with pinned experts (RTX 3060, T4): at _LLAMA_SERVER_HOST_MIB a chat of many short turns left 0.5 GB free.
 _MOE_PINNED_SERVER_MIB = {"gemma4": 2304, "inkling2": 2304, "inkling2_loop": 2304}
-# The cap never goes below this: such a prompt cache still holds a chat.
 _MOE_PINNED_CACHE_RAM_FLOOR_MIB = 1024
 # Share of room beside the load a lowered --cache-ram may take; the cache fills to its cap (keeps
 # earlier prompts), the other half absorbs what the fit does not price (desktop, browser, WDDM
@@ -31326,8 +31323,7 @@ class LlamaCppBackend:
     def _pinned_moe_cache_ram_mib(
         self, fit_kwargs: Mapping[str, Any], planned_mib: Optional[int], card_expert_bytes: int
     ) -> Optional[int]:
-        """``planned_mib`` (None: llama.cpp's default) lowered to the RAM beside pinned experts that all stay in host
-        memory; ``card_expert_bytes``: those the fit counts on the card only."""
+        """Lower ``planned_mib`` (None: llama.cpp's default) to what still fits beside pinned experts."""
         planned = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else int(planned_mib)
         if planned <= _MOE_PINNED_CACHE_RAM_FLOOR_MIB or not fit_kwargs.get("model_size"):
             return planned_mib
@@ -54152,7 +54148,7 @@ class LlamaCppBackend:
                             and _moe_cache_candidate
                             and _moe_cache_ram_ok
                             and not _moe_cache_on_mmap
-                            # HIP keeps its own margins (_WIN_MOE_PIN_FREE_MIB, _ROCM_MOE_PIN_LOAD_MARGIN_MIB).
+                            # HIP keeps its own load margin (_ROCM_MOE_PIN_LOAD_MARGIN_MIB).
                             and not _moe_on_rocm
                             and _moe_pin_avail_experts_on(_fit_env)
                             and _moe_switch(_MOE_PINNED_CACHE_RAM_ENV, env = _fit_env) != "off"

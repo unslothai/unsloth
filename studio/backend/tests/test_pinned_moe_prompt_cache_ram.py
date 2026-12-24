@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The prompt cache beside pinned experts counts every routed expert in RAM and llama-server's measured RAM
-(UNSLOTH_MOE_PINNED_CACHE_RAM=0 sizes it without them)."""
-
 from __future__ import annotations
 
 import sys
@@ -25,8 +22,8 @@ SWITCH = "UNSLOTH_MOE_PINNED_CACHE_RAM"
 GEMMA = "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail26"
 SMALLER = [GEMMA, "cuda-win|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail26"]
 SAME = [
-    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail18",  # memory-mapped experts
-    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",  # RAM for the default
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|avail18",
+    "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|auto",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r64|named26",
     "rocm-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|avail26",
 ]
@@ -54,7 +51,6 @@ def test_only_the_prompt_cache_shrinks(plans, cell):
     old, new = (p[cell][2] for p in plans)
     assert H.flag(new, "--load-mode") == "none" and H.flag(new, "--moe-cache-mib") == "auto"
     before, after = (int(H.flag(argv, "--cache-ram")) for argv in (old, new))
-    # The server's own RAM beyond the 1 GB the fit counts, for sure.
     assert (
         1024 <= after <= before - (lc._MOE_PINNED_SERVER_MIB["gemma4"] - lc._LLAMA_SERVER_HOST_MIB)
     )
@@ -88,10 +84,10 @@ def _backend(
 @pytest.mark.parametrize(
     "avail, planned, want",
     [
-        (20000, None, None),  # room for the default
+        (20000, None, None),
         (12304, None, 4000),
         (12304, 3000, 3000),
-        (8000, None, 1024),  # never below what still holds a chat
+        (8000, None, 1024),
         (8000, 700, 700),
         (8000, 0, 0),
     ],
