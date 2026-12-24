@@ -552,6 +552,29 @@ def test_an_imported_claude_code_read_image_reaches_the_model():
     assert out[2]["content"][1]["type"] == "image_url"
 
 
+def test_an_imported_pi_read_image_reaches_the_model():
+    history = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+                {"id": "k1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "k1",
+            "name": "read",
+            "content": _envelope("Read image file [image/png]", _image()),
+        },
+    ]
+
+    out = promote_history(history, vision = True)
+
+    assert out[1]["content"] == "Read image file [image/png]"
+    assert out[2]["content"][1]["type"] == "image_url"
+
+
 def test_an_unnamed_tool_result_keeps_working():
     """Older turns carry no name; an absent name is no evidence against a genuine envelope."""
     history = [{"role": "tool", "content": _envelope("[1 image returned]", _image())}]
@@ -2569,7 +2592,7 @@ def test_the_content_part_extractor_keeps_marker_text_and_hops_the_split(monkeyp
     assert tool["content"] == "what the tool said"
 
     src = inspect.getsource(inference_route)
-    for fn in ("generate_audio", "_mlx_count_chat_tokens", "chat_count_tokens"):
+    for fn in ("_generate_audio", "_mlx_count_chat_tokens", "chat_count_tokens"):
         body = inspect.getsource(getattr(inference_route, fn))
         assert "await _extract_content_parts_async(" in body, fn
         assert "= _extract_content_parts(" not in body, fn

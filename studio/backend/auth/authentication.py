@@ -24,6 +24,7 @@ from .storage import (
     load_jwt_secret,
     save_refresh_token,
     API_KEY_ACCESS_INFERENCE,
+    CLAUDE_DESKTOP_API_KEY_PURPOSE,
     STUDIO_CHAT_TOOLS_KEY_NAME,
     validate_api_key_account,
     validate_api_key_with_credential,
@@ -492,7 +493,9 @@ async def _get_current_credential(
         if record.get("key_access") == API_KEY_ACCESS_INFERENCE:
             # Server-side tools (python, terminal, skill and memory writes) act on this host, as for keyless access.
             from state.tool_policy import force_disable_tools_for_request
-            force_disable_tools_for_request()
+            force_disable_tools_for_request(
+                keep_web_search = record.get("key_purpose") == CLAUDE_DESKTOP_API_KEY_PURPOSE
+            )
         generation = credential_generation(secret)
         # A second lookup by username would bind whoever owns that name after a delete and re-create.
         bind_account(
@@ -510,6 +513,7 @@ async def _get_current_credential(
                 ui_chat = bool(record.get("key_internal"))
                 and record.get("key_name") == STUDIO_CHAT_TOOLS_KEY_NAME,
                 key_id = record.get("key_id"),
+                model_switch = bool(record.get("key_model_switch")),
             )
         )
         return record["username"], generation

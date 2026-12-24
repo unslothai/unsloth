@@ -209,6 +209,42 @@ def test_vision_switched_off_loads_no_projector_anywhere(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "vision_off,capabilities,drafter,expected",
+    [
+        (True, (False, True), False, []),
+        (True, (True, True), True, []),
+        (True, (True, False), False, ["smaller mmproj"]),
+        (False, (False, True), False, ["smaller mmproj"]),
+        (False, (False, True), True, ["smaller mmproj", "mmproj Q8_0"]),
+    ],
+)
+def test_hub_projector_prefetch(tmp_path, monkeypatch, vision_off, capabilities, drafter, expected):
+    monkeypatch.setenv("UNSLOTH_MMPROJ_SMALL_SIBLING", "1")
+    monkeypatch.setenv("UNSLOTH_MMPROJ_DRAFTER_FLOOR", "q8")
+    monkeypatch.setattr(_meta, "mmproj_capabilities", lambda _path: capabilities)
+    backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
+    backend._download_gguf = lambda **kw: str(gguf)
+    backend._mmproj_vram_tight = lambda *args, **kw: True
+    downloads = []
+    backend._download_companion_gguf = lambda **kw: downloads.append(kw["label"])
+
+    cmd = _launch(
+        backend,
+        gguf,
+        hf_repo = "org/vision-GGUF",
+        hf_variant = "Q4_K_M",
+        mmproj_path = str(tmp_path / "mmproj-F16.gguf"),
+        disable_vision = vision_off,
+        speculative_type = "mtp" if drafter else "off",
+        mtp_draft_path = str(tmp_path / "mtp.gguf") if drafter else None,
+    )["cmd"]
+
+    assert downloads == expected
+    assert ("--mmproj" in cmd) == bool(expected)
+    assert ("--no-mmproj-auto" in cmd) == (not expected)
+
+
+@pytest.mark.parametrize(
     "memory,label",
     [
         ([], "apple_unified"),

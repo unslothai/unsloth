@@ -14,14 +14,18 @@ export function CharactersPage() {
   useAppShellReadySignal();
 
   return (
-    <main className="mx-auto w-full max-w-6xl 4xl:max-w-7xl px-6 pb-16 pt-8 font-heading max-sm:px-4 sm:px-10">
+    <main className="mx-auto w-full max-w-6xl 3xl:page-wide page-top px-6 pb-16 font-heading max-sm:px-4 sm:px-10">
       <Tabs
         value={tab}
         onValueChange={(value) =>
-          void navigate({ to: "/characters", search: value === "personas" ? { view: "personas" } : {}, replace: true })
+          void navigate({
+            to: "/characters",
+            search: value === "personas" ? { view: "personas" } : {},
+            replace: true,
+          })
         }
       >
-        {tab === "characters" ? <CharactersLibrary /> : <PersonasList />}
+        {tab === "personas" ? <PersonasList /> : <CharactersLibrary kind="character" />}
       </Tabs>
     </main>
   );

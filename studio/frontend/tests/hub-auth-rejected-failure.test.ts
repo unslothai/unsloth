@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import { enText } from "./helpers/en-text.ts";
 
 // A Hub that answers 401 is reachable and refusing the saved token.
 register("./store-stub-resolver.mjs", import.meta.url);
@@ -119,7 +120,11 @@ test("the discovery feed names a refused token instead of an unreachable Hub", a
     states.indexOf("\nfunction UseModelScopeButton"),
   );
   const branch = describe.slice(describe.indexOf('case "auth-rejected":'));
-  assert.match(branch, /rejected your token/);
+  assert.match(branch, /"composerModelPicker\.hubFailure\.tokenRejected"/);
+  assert.match(
+    enText("composerModelPicker.hubFailure.tokenRejected", { hub: "X" }),
+    /rejected your token/,
+  );
   assert.match(branch, /offlineLike: false/);
   assert.match(branch, /tokenRejected: true/);
   assert.equal(states.match(/hubAuthFailure\(\{ message \}\)/g)?.length, 2);

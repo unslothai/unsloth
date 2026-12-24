@@ -11,6 +11,7 @@ import {
   onTrainingRunUpdated,
   parseBackendTrainingMethod,
   useActivationData,
+  parseRlHistory,
   useTrainingActions,
 } from "@/features/training";
 import { normalizeRunParallel } from "@/features/training/lib/parallel-plan";
@@ -23,7 +24,7 @@ import { NeuronHealthTrend } from "./sections/neuron-health-trend";
 import { DiagnosticsPanel } from "./sections/diagnostics-panel";
 import { ProgressSection } from "./sections/progress-section";
 import { mapRunConfigToOverride } from "./sections/run-config-override";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 type StudioT = ReturnType<typeof useT>;
 
@@ -108,6 +109,7 @@ function mapToViewData(
     trainingMethod: parseBackendTrainingMethod(
       detail.config?.training_type,
       detail.config?.load_in_4bit,
+      detail.config?.rl_method,
     ),
     isDecision: detail.config?.is_decision === true,
     lossHistory,
@@ -288,6 +290,7 @@ export function HistoricalTrainingView({
   }
 
   const viewData = mapToViewData(detail, t);
+  const rlHistory = parseRlHistory(detail.metrics.rl_history);
   const configOverride = mapRunConfigToOverride(detail.config);
 
   return (
@@ -336,6 +339,7 @@ export function HistoricalTrainingView({
             lrHistory={viewData.lrHistory}
             gradNormHistory={viewData.gradNormHistory}
             evalLossHistory={viewData.evalLossHistory}
+            rlHistory={rlHistory}
           />
         </TabsContent>
         <TabsContent value="interpretability">

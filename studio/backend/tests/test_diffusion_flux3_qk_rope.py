@@ -393,14 +393,12 @@ def test_eps_add_uses_add_rn_only_where_libdevice_has_it(monkeypatch, ptx):
 
 
 def test_kernel_compiles_for_rdna_without_fma(monkeypatch):
-    triton = pytest.importorskip("triton")
     try:
-        from triton.backends.compiler import GPUTarget
-        from triton.compiler import ASTSource
-    except Exception:  # noqa: BLE001
-        pytest.skip("this Triton has no cross-compile API")
-    if "amd" not in getattr(triton.backends, "backends", {}):
-        pytest.skip("this Triton ships no AMD backend")
+        from ._hip_cross_compile import hip_compile
+    except ImportError:
+        from _hip_cross_compile import hip_compile
+
+    pytest.importorskip("triton")
     monkeypatch.setattr(qr, "exact_rounding_ptx", lambda: False)
     before = dict(vars(qr))
     try:
@@ -427,16 +425,7 @@ def test_kernel_compiles_for_rdna_without_fma(monkeypatch):
             "RN": "constexpr",
         }
         const = {"D": 128, "ROWS": 16, "G": 1, "TREE": True, "RN": False}
-        try:
-            compiled = triton.compile(
-                ASTSource(kernel, sig, const),
-                target = GPUTarget("hip", "gfx1151", 32),
-                options = {"num_warps": 4, "enable_fp_fusion": False},
-            )
-        except Exception as exc:  # noqa: BLE001
-            if "AttributeError" in type(exc).__name__ or "has no attribute" in str(exc):
-                raise
-            pytest.skip(f"no HIP toolchain here: {type(exc).__name__}")
+        compiled = hip_compile(kernel, sig, const)
     finally:
         for name in set(vars(qr)) - set(before):
             delattr(qr, name)

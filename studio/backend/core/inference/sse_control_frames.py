@@ -25,6 +25,7 @@ _CONTROL_TYPES = frozenset(
         "reasoning_summary",
         "context_usage",
         "generation_progress",
+        "admission_status",
     }
 )
 
@@ -36,6 +37,7 @@ _CONTROL_KEYS = (
     "_reasoningDurationMs",
     "_contextUsage",
     "_generationProgress",
+    "_admissionStatus",
     "_mcp_provenance",
     "quote_cut",
 )
@@ -204,6 +206,45 @@ def _payload_offers_tool_call(payload: dict[str, Any] | None) -> bool:
     return False
 
 
+def _first_delta(payload: dict[str, Any] | None) -> dict[str, Any]:
+    try:
+        delta = payload["choices"][0]["delta"]
+    except (KeyError, IndexError, TypeError):
+        return {}
+    return delta if isinstance(delta, dict) else {}
+
+
+class ToolRoundTextBreak:
+    """A blank line between the text of two tool rounds, for clients that get no tool cards."""
+
+    def __init__(self, enabled: bool = True) -> None:
+        self._enabled = enabled
+        self._shown = self._due = False
+        self._gap = self._held = ""
+
+    def round_ended(self) -> None:
+        self._due = self._enabled and self._shown
+
+    def before(self, text: str) -> str:
+        if not self._enabled:
+            return text
+        text, self._held = self._held + text, ""
+        body = text.lstrip()
+        if not body:
+            if self._due:
+                # The break goes before this whitespace: it may be the next line's indentation.
+                self._held = text
+                return ""
+            self._gap += text
+            return text
+        if self._due:
+            gap = self._gap + text[: len(text) - len(body)]
+            text = "\n" * (2 - gap.count("\n")) + text
+        self._shown, self._due = True, False
+        self._gap = body[len(body.rstrip()) :]
+        return text
+
+
 class ServerToolCallStripper:
     """``strip_server_executed_tool_call`` plus turn state; one instance per request.
 
@@ -220,15 +261,28 @@ class ServerToolCallStripper:
         self._pending_call = False
         self._owes_finish = False
         self._last_envelope: dict[str, Any] | None = None
+        self._text_break = ToolRoundTextBreak()
+        self._turn_called = False
 
     def arm(self) -> None:
         """Withholds the turn-ending reason for a text-healed tool call; the loop must call this before releasing the chunk that closes that turn."""
+        self._note_call()
         self._pending_call = True
         self._owes_finish = True
 
     def end_turn(self) -> None:
         """Clears the withheld flag so next turn's finish reasons are kept; the debt stays."""
+        self._close_round()
         self._pending_call = False
+
+    def _note_call(self) -> None:
+        self._turn_called = True
+        self._text_break.round_ended()
+
+    def _close_round(self) -> None:
+        if self._turn_called:
+            self._text_break.round_ended()
+        self._turn_called = False
 
     def strip(self, line: str) -> str | None:
         payload = _sse_payload(line)
@@ -244,7 +298,26 @@ class ServerToolCallStripper:
         if out_ends_turn:
             self._owes_finish = False
         self._remember_payload_envelope(payload)
+        if out is not None:
+            out = self._separate_text(out, payload)
+        # Not the strip's key test: a provider may send an empty tool_calls beside ordinary text.
+        if _first_delta(payload).get("tool_calls"):
+            self._note_call()
+        if ends_turn:
+            self._close_round()
         return out
+
+    def _separate_text(self, line: str, payload: dict[str, Any] | None) -> str:
+        """The strip never edits text, so the undecoded ``line`` is rewritten only where a break is due."""
+        content = _first_delta(payload).get("content")
+        if not isinstance(content, str):
+            return line
+        text = self._text_break.before(content)
+        if text == content:
+            return line
+        payload = _sse_payload(line)
+        payload["choices"][0]["delta"]["content"] = text
+        return "data: " + json.dumps(payload, separators = (",", ":"))
 
     def _remember_payload_envelope(self, payload: dict[str, Any] | None) -> None:
         """Keep the last chunk's identity, so a minted finish matches the stream."""

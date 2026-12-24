@@ -178,55 +178,149 @@ def test_legacy_merged_save_after_conversion_is_bitwise_the_unconverted_save(cpu
         assert torch.equal(plain[name], converted[name]), name
 
 
-def test_generic_merge_reads_the_master_beside_its_quant_state(cpu_dequant, tmp_path, monkeypatch):
+def _two_converted_layers(monkeypatch):
+    """Two converted 4-bit bases with their masters "in host RAM"; a copy stands in for the GPU copy on CPU."""
+    from unsloth.models import float8_training as f8t
+
+    monkeypatch.setattr(
+        f8t, "_master_needs_move", lambda host, state: state.offloaded, raising = False
+    )
+    monkeypatch.setattr(f8t, "_master_to_device", lambda host, state: host.clone(), raising = False)
+    model, first = _qlora_proj(seed = 1)
+    _, second = _qlora_proj(seed = 2)
+    model.base_model.model.add_module("other", second)
+    states = []
+    for proj in (first, second):
+        states.append(_attach_cpu_state(proj.base_layer))
+    from unsloth.models.float8_training import _fp8_lora_owner
+
+    _fp8_lora_owner(model).__dict__["_unsloth_fp8_lora_bases"] = (
+        first.base_layer,
+        second.base_layer,
+    )
+    return model, (first.base_layer, second.base_layer), states
+
+
+def test_generic_merge_brings_one_master_at_a_time_to_the_gpu(cpu_dequant, tmp_path, monkeypatch):
+    """save_pretrained_merged / push_to_hub_merged / GGUF onto the live 4-bit base (unsloth_zoo's dequant merge
+    base): zoo decodes one layer at a time, and only that layer's master is on the GPU while it does."""
     import unsloth_zoo.saving_utils as zoo_saving
 
     from unsloth import save
 
     monkeypatch.setenv("UNSLOTH_QLORA_MERGE_BASE", "dequant")
-    model, proj = _qlora_proj()
-    state = _attach_cpu_state(proj.base_layer, model)
+    model, bases, states = _two_converted_layers(monkeypatch)
+    hosts = [base.weight.data for base in bases]
     seen = []
 
+    def reader(module):
+        seen.append(
+            tuple(base.weight.data_ptr() != host.data_ptr() for base, host in zip(bases, hosts))
+        )
+        return "decoded"
+
+    monkeypatch.setattr(zoo_saving, "dequantize_module_weight", reader)
+
     def merge(*args, **kwargs):
-        seen.append((state.offloaded, proj.base_layer.__dict__.get("_unsloth_fp8_lora") is state))
+        seen.append(
+            tuple(base.weight.data_ptr() != host.data_ptr() for base, host in zip(bases, hosts))
+        )
+        for base in bases:
+            assert zoo_saving.dequantize_module_weight(base) == "decoded"
         raise RuntimeError("stop after the merge call")
 
     monkeypatch.setattr(zoo_saving, "merge_and_overwrite_lora", merge)
-    restored = []
-    monkeypatch.setattr(
-        type(state),
-        "restore",
-        lambda self, module: restored.append(module) or setattr(self, "offloaded", False) or True,
-    )
-    monkeypatch.setattr(
-        type(state), "offload", lambda self, module: setattr(self, "offloaded", True) or True
-    )
     with pytest.raises(RuntimeError, match = "stop after the merge call"):
         save.unsloth_generic_save(
             model, None, str(tmp_path / "out"), save_method = "merged_16bit", push_to_hub = False
         )
-    assert seen == [(False, True)]
-    assert restored == [proj.base_layer]
-    assert state.offloaded is True
+    # (is each layer's master on the GPU): none outside a read, only the layer being read inside one.
+    assert seen == [(False, False), (True, False), (False, True)]
+    # Back in host RAM in the same host tensors, still attached, and zoo's reader is its own again.
+    for base, host, state in zip(bases, hosts, states):
+        assert (
+            base.weight.data_ptr() == host.data_ptr()
+            and base.__dict__["_unsloth_fp8_lora"] is state
+        )
+        assert state._key == state._weight_key(base.weight)
+    assert zoo_saving.dequantize_module_weight is reader
 
 
-def test_masters_resident_round_trip(cpu_dequant, monkeypatch):
-    from unsloth.kernels import fp8_lora
+def test_masters_resident_without_a_zoo_reader_round_trip(cpu_dequant, monkeypatch):
+    import unsloth_zoo.saving_utils as zoo_saving
+
     from unsloth.models.float8_training import int8_nf4_masters_resident
 
-    monkeypatch.setattr(fp8_lora, "_OFFLOAD_CPU_WEIGHTS", True)
-
-    model, proj = _qlora_proj()
-    state = _attach_cpu_state(proj.base_layer, model)
-    weight = proj.base_layer.weight
-    packed = weight.data.clone()
+    monkeypatch.delattr(zoo_saving, "dequantize_module_weight", raising = False)
+    model, bases, states = _two_converted_layers(monkeypatch)
+    hosts = [base.weight.data for base in bases]
     with int8_nf4_masters_resident(model):
-        assert state.offloaded is False and weight.device == state.device
-        assert torch.equal(weight.data, packed)
-    assert state.offloaded is True and torch.equal(weight.data, packed)
-    W, W_quant, *_ = kutils.get_lora_parameters_bias(proj)
-    assert W is state.proxy and W_quant is state
+        assert all(base.weight.data_ptr() != host.data_ptr() for base, host in zip(bases, hosts))
+    assert all(base.weight.data_ptr() == host.data_ptr() for base, host in zip(bases, hosts))
+    W, W_quant, *_ = kutils.get_lora_parameters_bias(model.base_model.model.proj)
+    assert W is states[0].proxy and W_quant is states[0]
+
+
+def test_cleanup_puts_every_master_back_and_keeps_the_exports_error(cpu_dequant, monkeypatch):
+    import unsloth_zoo.saving_utils as zoo_saving
+
+    from unsloth.models.float8_training import int8_nf4_masters_resident
+
+    monkeypatch.delattr(zoo_saving, "dequantize_module_weight", raising = False)
+    model, bases, states = _two_converted_layers(monkeypatch)
+    hosts = [base.weight.data for base in bases]
+    # The last layer's cleanup fails first (cleanup runs in reverse).
+    broken = states[1]
+
+    def key(weight):
+        raise MemoryError("host allocation failed")
+
+    broken.__dict__["_weight_key"] = key
+    with pytest.raises(RuntimeError, match = "export failed") as raised:
+        with int8_nf4_masters_resident(model):
+            raise RuntimeError("export failed")
+    assert [b.weight.data_ptr() for b in bases] == [h.data_ptr() for h in hosts]
+    notes = getattr(raised.value, "__notes__", [])
+    assert not hasattr(raised.value, "add_note") or any(
+        "host allocation failed" in n for n in notes
+    )
+    # Without an export error the cleanup error surfaces.
+    with pytest.raises(MemoryError):
+        with int8_nf4_masters_resident(model):
+            pass
+    assert bases[0].weight.data_ptr() == hosts[0].data_ptr()
+
+
+def test_a_merge_and_unload_inside_keeps_its_merged_weight(cpu_dequant, monkeypatch):
+    import unsloth_zoo.saving_utils as zoo_saving
+
+    from unsloth.models.float8_training import int8_nf4_masters_resident
+
+    monkeypatch.delattr(zoo_saving, "dequantize_module_weight", raising = False)
+    model, bases, states = _two_converted_layers(monkeypatch)
+    hosts = [base.weight.data for base in bases]
+    with int8_nf4_masters_resident(model):
+        bases[0].__dict__.pop("_unsloth_fp8_lora")  # what merge_and_unload's detach leaves
+        merged = bases[0].weight.data_ptr()
+    assert bases[0].weight.data_ptr() == merged != hosts[0].data_ptr()
+    assert bases[1].weight.data_ptr() == hosts[1].data_ptr()
+
+
+def test_master_read_never_detaches_the_int8_state(cpu_dequant, monkeypatch):
+    """A forward running beside a legacy merge still finds the state (it calls state.refresh)."""
+    _, proj = _qlora_proj()
+    state = _attach_cpu_state(proj.base_layer)
+    packed_base = kutils._packed_base
+    seen = []
+
+    def watch(base_layer):
+        seen.append(base_layer.__dict__.get("_unsloth_fp8_lora") is state)
+        return packed_base(base_layer)
+
+    monkeypatch.setattr(kutils, "_packed_base", watch)
+    W, W_quant, *_ = kutils.get_lora_master_parameters_bias(proj)
+    assert seen and all(seen)
+    assert W is proj.base_layer.weight and W_quant is proj.base_layer.weight.quant_state
 
 
 def test_generic_merge_from_the_16bit_checkpoint_leaves_masters_in_host_ram(
@@ -254,19 +348,20 @@ def test_generic_merge_from_the_16bit_checkpoint_leaves_masters_in_host_ram(
     assert seen == [True]
 
 
-def test_masters_resident_skips_a_state_detached_inside(cpu_dequant, monkeypatch):
-    from unsloth.kernels import fp8_lora
-    from unsloth.models.float8_training import int8_nf4_masters_resident
+def test_overlapping_exports_keep_the_lazy_reader_until_the_last_one_ends(monkeypatch):
+    import unsloth_zoo.saving_utils as zoo_saving
+    from unsloth.models import float8_training as f8t
 
-    monkeypatch.setattr(fp8_lora, "_OFFLOAD_CPU_WEIGHTS", True)
+    def reader(module, *args, **kwargs):
+        return "decoded"
 
-    model, proj = _qlora_proj()
-    state = _attach_cpu_state(proj.base_layer, model)
-    offloads = []
-    monkeypatch.setattr(
-        type(state), "offload", lambda self, module: offloads.append(module) or True
-    )
-    with int8_nf4_masters_resident(model):
-        assert state.offloaded is False
-        proj.base_layer.__dict__.pop("_unsloth_fp8_lora")
-    assert offloads == []
+    monkeypatch.setattr(zoo_saving, "dequantize_module_weight", reader)
+    first = f8t.int8_nf4_masters_resident(None)
+    second = f8t.int8_nf4_masters_resident(None)
+    first.__enter__()
+    second.__enter__()
+    first.__exit__(None, None, None)
+    # The second export is still decoding: its layers must still go through the wrapper.
+    assert getattr(zoo_saving.dequantize_module_weight, "_unsloth_lazy_master", False)
+    second.__exit__(None, None, None)
+    assert zoo_saving.dequantize_module_weight is reader

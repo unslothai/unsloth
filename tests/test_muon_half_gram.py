@@ -280,9 +280,9 @@ def _kernel_module():
         spec.loader.exec_module(module)
     except RuntimeError as exc:
         sys.modules.pop(name, None)
-        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined; any other
-        # import failure is a real error.
-        if has_real_cuda() or "active drivers" not in str(exc):
+        # Some Triton releases (3.2) query the active GPU driver when the autotuned kernels are defined. Only the
+        # zero-driver case skips: "2 active drivers" and any other import failure are real errors.
+        if has_real_cuda() or not str(exc).startswith("0 active drivers"):
             raise
         pytest.skip(f"the Triton kernel module needs a GPU driver to import here: {exc!r}")
     return module
@@ -658,10 +658,92 @@ def test_nccl_collective_runs_on_the_replicas_own_gpu(monkeypatch):
     assert M._collective_device(None, []) == torch.device("cuda", 0)
 
 
+@pytest.mark.parametrize("backend", ["xccl", "xpu:xccl,cpu:gloo"])
+def test_xccl_collective_runs_on_the_replicas_own_xpu(monkeypatch, backend):
+    import torch.distributed as dist
+    from types import SimpleNamespace
+
+    M = _load()
+    monkeypatch.setattr(dist, "get_backend", lambda pg = None: backend)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(
+        torch,
+        "xpu",
+        SimpleNamespace(
+            is_available = lambda: True,
+            current_device = lambda: 0,
+            get_device_properties = lambda d: SimpleNamespace(has_fp64 = d.index != 2),
+        ),
+        raising = False,
+    )
+    cpu, xpu1 = (
+        SimpleNamespace(device = torch.device("cpu")),
+        SimpleNamespace(device = torch.device("xpu", 1)),
+    )
+    assert M._collective_device(None, [cpu, xpu1]) == torch.device("xpu", 1)
+    assert M._collective_device(None, []) == torch.device("xpu", 0)
+    monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
+    assert M._collective_device(None, [xpu1]) == (
+        None if backend == "xccl" else torch.device("cpu")
+    )
+
+
+def test_fp64_less_xpu_rank_joins_the_exchange_and_every_rank_steps_locally(monkeypatch):
+    # Vote no inside the all_gather: an early return would leave the other ranks waiting in it.
+    import torch.distributed as dist
+    from types import SimpleNamespace
+
+    M = _load()
+    monkeypatch.setattr(
+        torch,
+        "xpu",
+        SimpleNamespace(get_device_properties = lambda d: SimpleNamespace(has_fp64 = d.index == 0)),
+        raising = False,
+    )
+    monkeypatch.setattr(dist, "is_available", lambda: True)
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(dist, "get_world_size", lambda pg = None: 2)
+    monkeypatch.setattr(M, "_compiling", lambda: False)
+    tensor = torch.tensor
+    monkeypatch.setattr(torch, "tensor", lambda data, **kw: tensor(data, **{**kw, "device": "cpu"}))
+    p = torch.zeros(4, 4)
+
+    def step(rank, all_gather):
+        device = torch.device("xpu", rank)
+        monkeypatch.setattr(M, "_collective_device", lambda pg, params: device)
+        monkeypatch.setattr(M, "_all_gather", all_gather)
+        opt = SimpleNamespace(
+            distributed_ns = True,
+            batched = True,
+            _optimizer_step_pre_hooks = {},
+            _optimizer_step_post_hooks = {},
+            _ns_replicated = {},
+            _ns_process_group = lambda: object(),
+        )
+        chunk = ([(p, p, p)], 1, 4, 4, device, torch.float32, torch.bfloat16)
+        return M.UnslothMuon._ns_group(opt, [p], [chunk])
+
+    class Sent(Exception):
+        pass
+
+    rows = []
+    for rank in (0, 1):
+        with pytest.raises(Sent):
+            step(rank, lambda t, pg: rows.append(t.tolist()) or (_ for _ in ()).throw(Sent()))
+    assert [row[2] for row in rows] == [1, 0]
+    gathered = []
+    results = [
+        step(rank, lambda t, pg: gathered.append(1) or torch.tensor(rows[0] + rows[1]))
+        for rank in (0, 1)
+    ]
+    assert results == [None, None] and gathered == [1, 1]
+
+
 @pytest.mark.parametrize(
     "error, skips",
     [
         (RuntimeError("0 active drivers ([]). There should only be one."), True),
+        (RuntimeError("2 active drivers ([a, b]). There should only be one."), False),
         (NameError("name 'tl' is not defined"), False),
         (RuntimeError("something else"), False),
     ],
@@ -684,5 +766,9 @@ def test_kernel_loader_skips_only_the_driverless_import(monkeypatch, error, skip
         with pytest.raises(pytest.skip.Exception):
             _kernel_module()
     else:
-        with pytest.raises(type(error)):
-            _kernel_module()
+        try:
+            with pytest.raises(type(error)):
+                _kernel_module()
+        except pytest.skip.Exception:
+            # A skip would hide a real import error (pytest reports it as skipped, not failed).
+            pytest.fail(f"the loader skipped a real import error: {error!r}")

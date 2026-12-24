@@ -147,6 +147,7 @@ export function LiveTrainingView(): ReactElement {
       lrHistory: state.lrHistory,
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
+      rlHistory: state.rlHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -302,6 +303,7 @@ export function LiveTrainingView(): ReactElement {
               lrHistory={viewData.lrHistory}
               gradNormHistory={viewData.gradNormHistory}
               evalLossHistory={viewData.evalLossHistory}
+              rlHistory={runtime.rlHistory}
             />
           </TabsContent>
 

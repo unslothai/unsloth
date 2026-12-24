@@ -54,6 +54,7 @@ EXPECTED = {
 }
 # Measured and deliberately left on the bf16 encoder by default: a small encoder (about 5B or less) stays bf16 unless
 # ComfyUI's template quantizes it (FLUX.1's T5, Z-Image, Lumina-2, klein), and HiDream / Ideogram 4 missed the bar.
+# Ideogram 4.6 is not measured yet (its official recipe runs the bf16 Qwen3-VL-8B), so it keeps bf16 until it is.
 KEEP_BF16 = (
     "flux.1",
     "z-image",
@@ -61,6 +62,7 @@ KEEP_BF16 = (
     "flux.2-klein",
     "hidream-i1",
     "ideogram-4",
+    "ideogram-4.6",
     "sdxl",
     "chroma",
     "anima",
@@ -1382,7 +1384,7 @@ def test_begin_load_and_the_gated_route_pass_local_files_only_to_the_preflight()
     gated = inspect.getsource(R.load_diffusion_model_gated)
     calls = gated.split("backend.assert_precision_available,")[1:]
     assert calls and all(
-        "local_files_only = not user_initiated" in c.split("\n            )", 1)[0] for c in calls
+        "local_files_only = not allow_network" in c.split("\n            )", 1)[0] for c in calls
     )
 
 

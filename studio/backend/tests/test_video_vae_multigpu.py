@@ -77,6 +77,33 @@ def test_split_tiles_match_the_stock_tiled_decode_bitwise(patch_size):
     assert torch.equal(out, ref) and torch.equal(built, ref)
 
 
+@pytest.mark.parametrize("patch_size", [None, 2])
+@torch.no_grad()
+def test_split_canvas_avoids_output_joins(monkeypatch, patch_size):
+    import sys
+
+    vae = _vae(patch_size)
+    z = _latents(vae)
+    ref = vae.tiled_decode(z, return_dict = False)[0]
+    joins = []
+    cat = torch.cat
+
+    def spy(tensors, *args, **kwargs):
+        if sys._getframe(1).f_code is vm.split_tiled_decode.__code__:
+            joins.append(kwargs.get("dim"))
+        return cat(tensors, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "cat", spy)
+    monkeypatch.delenv("UNSLOTH_WAN_SPLIT_CANVAS", raising = False)
+    for _ in range(2):
+        got = vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = _copy(vae))
+        assert torch.equal(got, ref) and got.stride() == ref.stride()
+    assert not joins
+    monkeypatch.setenv("UNSLOTH_WAN_SPLIT_CANVAS", "0")
+    assert torch.equal(vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = _copy(vae)), ref)
+    assert joins
+
+
 def _copy(vae):
     import copy
     return copy.deepcopy(vae)
@@ -875,3 +902,102 @@ def test_stats_record_the_stock_split_plan(monkeypatch):
     assert render() == "split" and split_calls == [_STOCK_WIDE]
     st = vm.stats(pipe)
     assert st["plan"] == "split" and st["tiles"] == _STOCK_WIDE and st["last"] == "split"
+
+
+@pytest.mark.parametrize("free_mib", [5185, 11692], ids = ["partner-sized-tiles", "stock-tiles"])
+def test_a_stop_in_the_split_is_not_retried_on_one_card(monkeypatch, free_mib):
+    from core.inference.stop_pacing import StopRequested
+
+    vae, pipe, _render, stock_calls, split_calls = _installed_wan_behind_a_real_load(monkeypatch)
+    monkeypatch.setattr(vm, "_partner_free_mib", lambda t, p: free_mib)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda d = None: (free_mib << 20, max(12288, free_mib) << 20)
+    )
+    z = types.SimpleNamespace(device = torch.device("cuda", 0), shape = (1, 48, 13, 44, 80))
+
+    def stopped(model, latents, partner):
+        split_calls.append(tuple(getattr(model, a) for a in vm._TILE_ATTRS))
+        raise StopRequested("stopped")
+
+    monkeypatch.setattr(vm, "split_tiled_decode", stopped)
+    with pytest.raises(StopRequested):
+        vae.tiled_decode(z, return_dict = False)
+    assert len(split_calls) == 1 and stock_calls == []
+    st = vm.stats(pipe)
+    assert st["one_card"] == 0 and st["resized_failures"] == 0
+    assert tuple(getattr(vae, a) for a in vm._TILE_ATTRS) == _STOCK_WIDE
+
+
+def test_a_partner_failure_under_a_stop_scope_is_still_an_ordinary_failure():
+    from core.inference.stop_pacing import StopRequested
+
+    vae = _vae()
+    z = _latents(vae)
+    pipe = types.SimpleNamespace(vae = vae)
+    ref = vae.tiled_decode(z, return_dict = False)[0]
+    assert vm.install(pipe, 1)
+    replica = _copy(vae)
+    good = replica.decoder.forward
+    replica.decoder.forward = lambda *a, **k: (_ for _ in ()).throw(
+        RuntimeError("the partner broke")
+    )
+    with torch.no_grad(), vm.stop_scope(vae, lambda: None):
+        with pytest.raises(RuntimeError, match = "the partner broke") as error:
+            vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = replica)
+        assert not isinstance(error.value, StopRequested)
+        replica.decoder.forward = good
+        out = vm.split_tiled_decode(vae, z, torch.device("cpu"), replica = replica)
+    assert torch.equal(out, ref)
+    assert not replica.decoder._forward_pre_hooks
+
+
+def test_a_nested_stop_scope_gives_the_outer_check_back():
+    vae = _vae()
+    assert vm.install(types.SimpleNamespace(vae = vae), 1)
+    state = getattr(vae, vm._ATTR)
+    outer, inner = object(), object()
+    with vm.stop_scope(vae, outer):
+        with pytest.raises(ValueError), vm.stop_scope(vae, inner):
+            assert state["check_cancel"] is inner
+            raise ValueError
+        assert state["check_cancel"] is outer
+    assert state["check_cancel"] is None
+
+
+def test_a_stop_frees_the_copy_and_both_frame_caches_at_once(monkeypatch):
+    # The request's error still holds the Stop when the partner card is given back.
+    import gc
+    import threading
+    import weakref
+
+    from core.inference import diffusion_multigpu as dm
+    from core.inference.stop_pacing import StopRequested, stop_before_calls
+
+    vae = _vae()
+    z = _latents(vae)
+    assert vm.install(types.SimpleNamespace(vae = vae), 1)
+    copies, decoders, caches, calls = [], [], {}, []
+
+    def fake_build(src, device):
+        copies.append(_copy(src))
+        decoders.append(weakref.ref(copies[0].decoder))
+        return copies[0]
+
+    def check():
+        card = threading.current_thread().name == "unsloth-vae-split"
+        calls.append(card)
+        if calls.count(card) > 4:
+            maps = (copies[0] if card else vae)._feat_map
+            caches[card] = [weakref.ref(t) for t in maps if torch.is_tensor(t)]
+            raise StopRequested("stopped")
+
+    monkeypatch.setattr(dm, "build_replica", fake_build)
+    with torch.no_grad(), stop_before_calls([vae.decoder], check), vm.stop_scope(vae, check):
+        with pytest.raises(StopRequested) as info:
+            vm.split_tiled_decode(vae, z, torch.device("cpu"))
+    copies.clear()
+    gc.collect()
+    assert info.tb is not None
+    assert caches[True] and caches[False]
+    assert not [t for refs in caches.values() for t in refs if t() is not None]
+    assert decoders[0]() is None

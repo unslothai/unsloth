@@ -99,6 +99,7 @@ def test_packed_flash_reads_no_device_scalar_per_layer(group, lengths, total, cu
     assert mode.reads == [], mode.reads
     assert len(seen) == layers
     for cu_q, cu_k, max_q, max_k in seen:
-        assert cu_q is cu_k and cu_q.dtype == torch.int32 and cu_q.tolist() == cu
+        assert cu_q is not cu_k and cu_q.dtype == cu_k.dtype == torch.int32
+        assert cu_q.tolist() == cu_k.tolist() == cu
         assert max_q == max_k == longest and type(max_q) is int
     torch.testing.assert_close(out, q.transpose(1, 2).reshape(1, total, 4, 8), rtol = 0, atol = 0)

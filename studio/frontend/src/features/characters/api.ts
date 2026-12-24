@@ -2,12 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
+import type { MessageRecord } from "@/features/chat/types";
+import type { ThreadScopedSettings } from "@/features/chat/utils/thread-scoped-settings";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type {
   Character,
   CharacterChatSummary,
   CharacterDraft,
   ChatScene,
+  AssistantTemplate,
   Persona,
   SceneSettings,
 } from "./types";
@@ -62,7 +65,7 @@ export async function createCharacter(draft: Partial<CharacterDraft> & { name: s
 }
 
 export type CharacterPatch = Partial<CharacterDraft> & {
-  clear?: ("depthPrompt" | "characterBook")[];
+  clear?: ("depthPrompt" | "characterBook" | "voice" | "assistant" | "model")[];
 };
 
 export async function updateCharacter(id: string, patch: CharacterPatch): Promise<Character> {
@@ -86,6 +89,21 @@ export async function duplicateCharacter(id: string): Promise<Character> {
   );
 }
 
+export async function listAssistantTemplates(): Promise<AssistantTemplate[]> {
+  const result = await json<{ templates: AssistantTemplate[] }>(
+    await authFetch(`${CHARACTERS_API}/assistant-templates`),
+    "Could not load assistant templates",
+  );
+  return result.templates;
+}
+
+export async function addAssistantTemplate(id: string): Promise<Character> {
+  return json(
+    await authFetch(`${CHARACTERS_API}/assistant-templates/${encodeURIComponent(id)}`, { method: "POST" }),
+    "Could not add the assistant",
+  );
+}
+
 export interface ImportResult {
   character: Character;
   format: "png" | "json" | "charx";
@@ -101,6 +119,20 @@ export async function importCharacterFile(file: Blob, filename: string): Promise
       headers: { "Content-Type": "application/octet-stream" },
     }),
     "Could not import the card",
+  );
+}
+
+export async function replaceCharacterFromFile(
+  id: string,
+  file: Blob,
+  filename: string,
+): Promise<{ character: Character; warnings: string[] }> {
+  return json(
+    await authFetch(
+      `${CHARACTERS_API}/${encodeURIComponent(id)}/replace?filename=${encodeURIComponent(filename.slice(0, 255))}`,
+      { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } },
+    ),
+    "Could not replace the character",
   );
 }
 
@@ -208,17 +240,33 @@ interface CreatedCharacterChat {
   scene: ChatScene;
 }
 
-export async function createCharacterChat(input: {
+interface CharacterChatInput {
   characterIds: string[];
   personaId?: string | null;
   userName?: string;
   projectId?: string | null;
   settings?: SceneSettings;
+  reasoningLevels?: string[];
   /** Per character, [firstMes, ...alternateGreetings, ...groupOnlyGreetings in a group] with macros resolved. */
   greetings?: Record<string, string[]>;
-}): Promise<CreatedCharacterChat> {
+}
+
+export async function createCharacterChat(input: CharacterChatInput): Promise<CreatedCharacterChat> {
   return json(
     await authFetch(`${CHARACTERS_API}/chats`, { method: "POST", ...body(input) }),
+    "Could not start the chat",
+  );
+}
+
+export interface TemporaryCharacterChat extends CreatedCharacterChat {
+  chatSettings: ThreadScopedSettings;
+  messages: MessageRecord[];
+}
+
+/** A character chat's opening without storing it. */
+export async function createTemporaryCharacterChat(input: CharacterChatInput): Promise<TemporaryCharacterChat> {
+  return json(
+    await authFetch(`${CHARACTERS_API}/chats`, { method: "POST", ...body({ ...input, temporary: true }) }),
     "Could not start the chat",
   );
 }

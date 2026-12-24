@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import math
 import os
-import statistics
 import sys
 import threading
 import time
@@ -56,6 +55,7 @@ _SOURCES = (
     "diffusion_vae_winograd.py",
     "diffusion_vae_winograd_kernels.py",
     "diffusion_vae_fused.py",
+    "diffusion_race_timing.py",
 )
 # F(4x4, 3x3): L1 norm of each row of G (filter transform) and of B^T (input transform).
 _G_L1 = (0.25, 0.5, 0.5, 7.0 / 24.0, 7.0 / 24.0, 1.0)
@@ -532,6 +532,77 @@ def maybe_conv(
     return out
 
 
+# Set on the 3x3x3 convs of an LTX-2.x decoder that runs fp16 on a card with fp16-only tensor cores (T4, RTX 20).
+_LTX2_ATTR = "_unsloth_wino_ltx2"
+
+
+def mark_ltx2(decoder: Any) -> int:
+    """Route this decoder's 3x3x3 convs through :func:`ltx2_conv`; returns how many. No race: on a T4 the 1280x704x121
+    decode takes 8.0 s against 15.0 s on cuDNN."""
+    torch = _torch()
+    done = 0
+    for module in decoder.modules():
+        if isinstance(module, torch.nn.Conv3d) and tuple(module.kernel_size) == (3, 3, 3):
+            setattr(module, _LTX2_ATTR, True)
+            done += 1
+    return done
+
+
+def ltx2_conv(conv: Any, x: Any, bias: Any, padding: Any, bounded: bool) -> Any:
+    """The Winograd conv of ``x`` (its time halo already in it) for a marked conv, else None and the caller runs cuDNN.
+    ``bounded``: ``x`` is ``silu(rms_norm(...))``, never above sqrt(C); other inputs are measured. Kernels that are not
+    warm at a load's first decode stay out of that load: the same seed keeps its pixels. Never raises."""
+    load = getattr(conv, _LOAD_ATTR, None)
+    if (
+        not getattr(conv, _LTX2_ATTR, False)
+        or load is None
+        or mode() == "off"
+        or _STATE["failed"] is not None
+    ):
+        return None
+    torch = _torch()
+    weight = conv.weight
+    pad = tuple(padding)
+    if (
+        pad not in ((0, 1, 1), (0, 0, 0))
+        or x.dtype != torch.float16
+        or tuple(conv.stride) != (1, 1, 1)
+        or tuple(conv.dilation) != (1, 1, 1)
+        or conv.groups != 1
+        or torch.is_grad_enabled()
+        or _compiling_or_capturing(torch)
+        or not eligible(x, weight)
+    ):
+        COUNTS["fallback_shape"] += 1
+        return None
+    key = (_index(x.device), "float16")
+    if key not in _latched(conv, load, None, key)[1]:
+        COUNTS["fallback_cold"] += 1
+        return None
+    try:
+        if bounded:
+            scale = _scale_for(conv, weight, float(x.shape[1]) ** 0.5)
+        else:
+            low, high = torch.aminmax(x)
+            top = float(torch.maximum(-low, high))
+            if not 0 < top * 100.0 <= _U_MAX:  # also NaN: the stock conv shows it
+                COUNTS["fallback_shape"] += 1
+                return None
+            scale = weight_scale(weight, top)
+        out = conv3d(x, weight, scale, bias)
+        if pad == (0, 0, 0):  # the space halo is in x too
+            out = out[..., 1:-1, 1:-1].contiguous(memory_format = torch.channels_last_3d)
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            COUNTS["fallback_memory"] += 1
+            return None
+        COUNTS["fallback_error"] += 1
+        _STATE["failed"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return None
+    COUNTS["routed"] += 1
+    return out
+
+
 def resblock_convs(vae: Any) -> list:
     """[(conv, norm)] of every decoder residual block's two causal 3x3x3 convs, in module order."""
     from . import diffusion_vae_fused as fused
@@ -578,7 +649,6 @@ def stage_shapes(vae: Any, width: int, height: int, frames_per_call: int) -> dic
 # Decode sizes raced per conv class (width, height): the smaller sets how far down the verdict reaches.
 RACE_SIZES = ((832, 480), (1280, 704))
 _MARGIN = 0.03
-_ROUNDS, _REPS, _WARMUPS = 4, 2, 2
 # fp64-referenced error vs cuDNN's on the same input: Winograd may be at most this many times worse (bf16 measured
 # ~2x: the fp16 transform rounding), or under the absolute floor (fp16 inputs make cuDNN itself very exact).
 _ERR_RATIO = 4.0
@@ -702,6 +772,8 @@ def race_one(
     ):  # as a Wan render holds it (family cudnn scope): time the serving algorithm
         ms = _time_arms(torch, F, x, weight, scale, pad, device, abort)
     del x
+    if not getattr(ms, "steady", True):  # another load on the card: raced again after a later load
+        return {"skip": "timings disagree"}
     rec["ms"] = {nm: round(v, 4) for nm, v in ms.items()}
     rec["winograd"] = bool(ms["winograd"] < ms["cudnn"] * (1.0 - _MARGIN))
     return rec
@@ -716,27 +788,17 @@ def _time_arms(
     def wino() -> Any:
         return conv3d(x, weight, scale)
 
-    arms = {"cudnn": cudnn, "winograd": wino}
-    stream = torch.cuda.current_stream(device)
-    for _ in range(_WARMUPS):
-        for fn in arms.values():
-            fn()
-    stream.synchronize()
-    got: dict = {nm: [] for nm in arms}
-    names = list(arms)
-    for r in range(_ROUNDS):
-        for nm in names if r % 2 == 0 else names[::-1]:
-            if abort is not None and abort():
-                raise RaceAborted
-            e0 = torch.cuda.Event(enable_timing = True)
-            e1 = torch.cuda.Event(enable_timing = True)
-            e0.record(stream)
-            for _ in range(_REPS):
-                arms[nm]()
-            e1.record(stream)
-            e1.synchronize()
-            got[nm].append(e0.elapsed_time(e1) / _REPS)
-    return {nm: statistics.median(v) for nm, v in got.items()}
+    def check() -> None:
+        if abort is not None and abort():
+            raise RaceAborted
+
+    from .diffusion_race_timing import time_arms
+
+    return time_arms(
+        {"cudnn": cudnn, "winograd": wino},
+        stream = torch.cuda.current_stream(device),
+        check = check,
+    )
 
 
 def _verdict_min_hw(results: dict) -> Optional[int]:
@@ -896,6 +958,28 @@ def _any_winograd(verdicts: dict) -> bool:
     return any(won(v) for v in verdicts.values())
 
 
+def _bind_ltx2(vae: Any, pipe: Any, out: dict, logger: Any, start: bool) -> bool:
+    """A decoder :func:`mark_ltx2` marked needs no race. Its kernels are built or loaded now, beside the text encode: a
+    build (9 s on a T4 host) inside the first decode would make a new installation's first clip slower. False: not one."""
+    parts = getattr(getattr(vae, "decoder", None), "modules", tuple)
+    convs = [m for m in parts() if getattr(m, _LTX2_ATTR, False)]
+    if not convs:
+        return False
+    if disabled() or kernels() is None:
+        out["skip"] = "off or no Triton"
+        return True
+    device, dtype = _race_device(vae, pipe)
+    if device is None or dtype != _torch().float16:
+        out["skip"] = "VAE not fp16 on a CUDA card"
+        return True
+    _new_load(convs)
+    if (_index(device), _dtype_name(dtype)) not in _WARM:
+        card = f"cuda:{_index(device)}"
+        job = queue_idle(device, dtype, card, {}, {}, [], logger, start, fast = True)
+        out["queued"] = job is not None
+    return True
+
+
 def bind_at_load(
     pipe_or_vae: Any,
     logger: Any = None,
@@ -909,6 +993,8 @@ def bind_at_load(
     pipe = pipe_or_vae if vae is not pipe_or_vae else None
     out: dict = {"shapes": {}}
     try:
+        if _bind_ltx2(vae, pipe, out, logger, start):
+            return out
         planned = _plan_race(vae, out, pipe) if pipe is not None else _plan_race(vae, out)
         if planned is None:
             for conv, _ in resblock_convs(vae) if vae is not None else ():
@@ -1097,7 +1183,7 @@ class _IdleJob:
         logger,
         fast = False,
     ) -> None:
-        self.fast = bool(fast)  # warm now (cached kernels), no idle wait
+        self.fast = bool(fast)  # warm now, no idle wait
         self.device = device
         self.dtype = dtype
         self.card = card
@@ -1152,8 +1238,8 @@ def _wait_idle(job: _IdleJob) -> bool:
 def _empty_cache_outside_capture() -> None:
     """``empty_cache`` is process-wide: skipped while a CUDA graph records anywhere (the next spell frees it)."""
     try:
-        from .diffusion_cuda_graph import run_if_capture_idle
-        run_if_capture_idle(_torch().cuda.empty_cache)
+        from .diffusion_cuda_graph import empty_cache_synced, run_if_capture_idle
+        run_if_capture_idle(empty_cache_synced)
     except Exception:  # noqa: BLE001 - memory hand-back is best effort
         pass
 
@@ -1221,6 +1307,10 @@ def run_idle_job(job: _IdleJob) -> None:
                         raise RaceAborted
                     with torch.no_grad(), _device_scope(job.device):
                         rec = race_one(conv, norm, shape, job.device, job.dtype, abort)
+                        if "winograd" in rec and not job.cancelled:
+                            # publishing reads the norms' device tensors (act_bound): keep it inside the hold
+                            job.records[skey] = rec
+                            _apply(job.plan, job.records, job.device, job.dtype)
             except RaceAborted:
                 job.aborts += 1
                 continue
@@ -1237,10 +1327,8 @@ def run_idle_job(job: _IdleJob) -> None:
                 return
             if "winograd" in rec:
                 _STATS["races"] += 1
-                job.records[skey] = rec
                 if _store().put(job.card, skey, rec):
                     _STATS["stored"] += 1
-                _apply(job.plan, job.records, job.device, job.dtype)
             else:
                 _STATS["skipped"] += 1
             job.done[skey] = rec

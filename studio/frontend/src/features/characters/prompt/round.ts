@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Turn-taking in a character chat, free of app state so it can be tested on its own.
-
+import { awaitsUserAnswer } from "../../chat/utils/ask-user.ts";
+import { replayTextWithoutClips } from "../../chat/utils/audio-player-tag.ts";
 import { lastSpeakerId, roleplayMetaOf, roundPlanOf, type MessageLike } from "../meta.ts";
-import type { Character, ChatScene } from "../types";
+import type { Character, ChatScene, ReplyOrder } from "../types";
 import { planReplies } from "./speakers.ts";
 
 export type RoundMessage = MessageLike & {
@@ -19,6 +19,7 @@ export function endedEarly(message: RoundMessage): boolean {
   if (message.role !== "assistant") return false;
   const type = message.status?.type;
   if (type === "incomplete" || type === "requires-action") return true;
+  if (awaitsUserAnswer(message)) return true;
   const metadata = message.metadata as { custom?: Record<string, unknown> } | undefined;
   return Boolean(metadata?.custom?.incomplete);
 }
@@ -26,10 +27,12 @@ export function endedEarly(message: RoundMessage): boolean {
 export function textOf(message: { content: unknown }): string {
   const content = message.content as string | readonly { type: string; text?: string }[];
   if (typeof content === "string") return content;
-  return content
-    .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
-    .filter(Boolean)
-    .join("\n\n");
+  return replayTextWithoutClips(
+    content
+      .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+      .filter(Boolean)
+      .join("\n\n"),
+  );
 }
 
 export function castOf(scene: ChatScene, characters: Record<string, Character>): Character[] {
@@ -45,6 +48,7 @@ export function resolveSpeaker(input: {
   cast: Character[];
   messages: readonly RoundMessage[];
   requested?: string | null;
+  defaults?: { replyOrder?: ReplyOrder; allowSelfReplies?: boolean };
 }): { speakerId: string; plan?: string[] } | null {
   const { scene, cast, messages } = input;
   if (cast.length === 0) return null;
@@ -58,10 +62,10 @@ export function resolveSpeaker(input: {
   const muted = new Set(scene.cast.filter((m) => m.muted).map((m) => m.characterId));
   const plan = planReplies({
     cast: cast.map((c) => ({ id: c.id, name: c.name, talkativeness: c.talkativeness, muted: muted.has(c.id) })),
-    order: scene.settings.replyOrder ?? "natural",
+    order: scene.settings.replyOrder ?? input.defaults?.replyOrder ?? "natural",
     userText: last ? textOf(last) : "",
     lastSpeakerId: lastSpeakerId(messages),
-    allowSelfReplies: scene.settings.allowSelfReplies,
+    allowSelfReplies: scene.settings.allowSelfReplies ?? input.defaults?.allowSelfReplies,
     seed: last?.id ?? "",
   });
   const speakerId = plan[0] ?? cast.find((c) => !muted.has(c.id))?.id ?? cast[0].id;

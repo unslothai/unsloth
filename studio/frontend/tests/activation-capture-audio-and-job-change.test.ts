@@ -88,3 +88,17 @@ test("embedding and decision runs start with capture off", () => {
   store.setState({ isEmbeddingModel: false, modelType: "text" } as never);
   assert.equal(buildTrainingStartPayload(store.getState(), null).enable_activation_capture, true);
 });
+
+test("GRPO and preference runs start with capture off", () => {
+  store.setState({ enableActivationCapture: true });
+  for (const trainingMethod of ["grpo", "preference"] as const) {
+    store.setState({ trainingMethod });
+    assert.equal(
+      buildTrainingStartPayload(store.getState(), null).enable_activation_capture,
+      false,
+      trainingMethod,
+    );
+  }
+  store.setState({ trainingMethod: "qlora" });
+  assert.equal(buildTrainingStartPayload(store.getState(), null).enable_activation_capture, true);
+});

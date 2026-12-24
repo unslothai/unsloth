@@ -50,6 +50,8 @@ NATIVE_INT8_OUT_BUFFER_ENV = "UNSLOTH_NATIVE_INT8_OUT_BUFFER"
 NATIVE_FP8_FORMATS = ("float8_e4m3fn", "float8_e5m2")
 # ``0`` quantises host-resident linears on the host again instead of one at a time on the card.
 NATIVE_QUANT_ON_DEVICE_ENV = "UNSLOTH_NATIVE_QUANT_ON_DEVICE"
+# Unstaged ROCm uploads read a shared view: a copy from the private mapping makes its pages anonymous (+24 GiB).
+NATIVE_QUANT_SHARED_SOURCE_ENV = "UNSLOTH_NATIVE_QUANT_SHARED_SOURCE"
 _HOST_QUANT_DEVICE: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_native_host_quant_device", default = None
 )
@@ -621,6 +623,7 @@ def native_linear_class():
     from torch.nn import functional as F
 
     from . import diffusion_int8_cutlass as cut16
+    from . import diffusion_native_rotq_sm75 as rotq75
     from . import diffusion_native_w8a8_cuda as cuda_rotq
     from . import diffusion_native_w8a8_rdna as rdna
 
@@ -959,10 +962,10 @@ def native_linear_class():
                 and cuda_rotq.gemm_shape_ok(self.in_features, self.out_features)
             )
 
-        def _forward_cuda_eager(self, x: Any) -> Any:
-            x2 = x.reshape(-1, self.in_features)
-            index = x.device.index
-            xq, xs = cuda_rotq._launch(x2, self.rot_group)
+        def _forward_cuda_eager_from_q(
+            self, x2: Any, xq: Any, xs: Any, lead: Any, out_dtype: Any
+        ) -> Any:
+            index = x2.device.index
             ws = self.weight_scale.view(torch.float32)
             gemm_on = self._eager_gemm_on(index)
             cuda_rotq.eager_note(index, gemm_on)
@@ -973,12 +976,12 @@ def native_linear_class():
                 # cuBLAS keeps an int32 + fp32 [rows, N] pair per call: the eager row budget caps them.
                 chunk = _INT_MM_CHUNK_ELEMS // max(self.in_features, self.out_features)
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
-                    out = self._int_mm_from_q(xq, xs, x.dtype).to(x.dtype)
+                    out = self._int_mm_from_q(xq, xs, out_dtype).to(out_dtype)
                 else:
                     n = -(-rows // chunk)
                     out = _rows_into_output(
                         zip(torch.tensor_split(xq, n), torch.tensor_split(xs, n)),
-                        lambda q, s: self._int_mm_from_q(q, s, x.dtype),
+                        lambda q, s: self._int_mm_from_q(q, s, out_dtype),
                         rows,
                         self.out_features,
                         x2,
@@ -986,7 +989,12 @@ def native_linear_class():
                         12 * -(-rows // n) * self.out_features
                         + 4 * (self.out_features + -(-rows // n)),
                     )
-            return out.reshape(*x.shape[:-1], self.out_features)
+            return out.reshape(*lead, self.out_features)
+
+        def _forward_cuda_eager(self, x: Any) -> Any:
+            x2 = x.reshape(-1, self.in_features)
+            xq, xs = cuda_rotq._launch(x2, self.rot_group)
+            return self._forward_cuda_eager_from_q(x2, xq, xs, x.shape[:-1], x.dtype)
 
         def _forward_rdna(self, x: Any) -> Any:
             # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
@@ -1076,9 +1084,41 @@ def native_linear_class():
                 start = stop
             return out
 
+        def _forward_rotq75(self, x2: Any, rows: int, bias: Any) -> Any:
+            """sm75 fp32, rotated: one-pass codes + CUTLASS GEMM; None keeps the compiled ``_w8a8_rows``."""
+            if x2.dtype != torch.float32 or not self.rot_group:
+                return None
+            if _autocast_on(x2):
+                return None
+            ws = self.weight_scale.view(torch.float32)
+
+            def run(part: Any) -> Any:
+                return rotq75.linear_fp32(self, part, self.rot_group, self.weight_q, ws, bias)
+
+            chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(self.in_features, self.out_features)
+            if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
+                out = run(x2)
+            else:
+                out = None
+                start = 0
+                for part in torch.tensor_split(x2, -(-rows // chunk)):
+                    got = run(part)
+                    if got is None:
+                        return None
+                    if out is None:
+                        out = got.new_empty(rows, self.out_features)
+                    stop = start + part.shape[0]
+                    out[start:stop].copy_(got)
+                    del got
+                    start = stop
+            if out is not None:
+                _FUSED_STATE["calls"] = _FUSED_STATE.get("calls", 0) + 1
+            return out
+
         def _cutlass16_rows(self, codes: Any, x2: Any, rot_h: Any, _cut: Any) -> Any:
             try:
-                xq, xs = codes(x2, rot_h)
+                fused = rotq75.codes(x2, self.rot_group) if rot_h is not None else None
+                xq, xs = codes(x2, rot_h) if fused is None else fused
             except torch.cuda.OutOfMemoryError:
                 raise
             except Exception:  # noqa: BLE001 - a compile failure keeps the compiled ``_w8a8_rows``
@@ -1130,6 +1170,9 @@ def native_linear_class():
             if out is not None:
                 return out.reshape(*x.shape[:-1], self.out_features)
             bias = self.bias.detach() if self.bias is not None else None
+            out = self._forward_rotq75(x2, rows, bias)
+            if out is not None:
+                return out.reshape(*x.shape[:-1], self.out_features)
             chunk = _INT_MM_FUSED_CHUNK_ELEMS // max(in_f, self.out_features)
             try:
                 if rows <= chunk or chunk < 2 * _INT_MM_MIN_ROWS:
@@ -1363,6 +1406,7 @@ class _HostLinearMover:
         self.up_bytes = 0
         self.started = time.perf_counter()
         self.failed: Optional[str] = None
+        self._sources: Any = None
 
     def _staging(self, slot: str, nbytes: int) -> Any:
         import torch
@@ -1387,12 +1431,29 @@ class _HostLinearMover:
         nbytes = tensor.numel() * tensor.element_size()
         buf = self._staging("up", nbytes) if tensor.is_contiguous() else None
         if buf is None:
-            return tensor.to(self.device)
+            shared = self._shared_source(tensor)
+            return (shared if shared is not None else tensor).to(self.device)
         host = buf[:nbytes].view(tensor.dtype).view(tensor.shape)
         host.copy_(tensor)
         out = torch.empty(tensor.shape, dtype = tensor.dtype, device = self.device)
         out.copy_(host, non_blocking = True)
         return out
+
+    def _shared_source(self, tensor: Any) -> Any:
+        if os.environ.get(NATIVE_QUANT_SHARED_SOURCE_ENV, "").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return None
+        if self._sources is None:
+            try:
+                from .rocm_shared_mapping import SharedCopySources
+                self._sources = SharedCopySources()
+            except Exception:  # noqa: BLE001
+                self._sources = False
+        return self._sources.view(tensor) if self._sources else None
 
     def _to_host(self, tensor: Any) -> Any:
         import torch
@@ -1442,14 +1503,21 @@ class _HostLinearMover:
 
     def close(self, logger: Any = None) -> None:
         self._pinned.clear()
+        shared = self._sources.views if self._sources else 0
+        shared_bytes = self._sources.bytes if self._sources else 0
+        if self._sources:
+            self._sources.close()
         if logger is None or not (self.layers or self.failed):
             return
         logger.info(
-            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s",
+            "diffusion.transformer_quant: built %d host linear(s) on %s one at a time (%.1f GB in %.1f s)%s%s",
             self.layers,
             self.device,
             self.up_bytes / 1e9,
             time.perf_counter() - self.started,
+            f"; {shared} uploads ({shared_bytes / 1e9:.1f} GB) read a shared read-only mapping of the checkpoint"
+            if shared
+            else "",
             f"; the rest on the host ({self.failed})" if self.failed else "",
         )
 

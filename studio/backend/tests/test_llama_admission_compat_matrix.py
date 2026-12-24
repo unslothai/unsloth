@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,42 @@ from core.inference.llama_admission import (
     LlamaAdmissionConfig,
     LlamaAdmissionQueue,
 )
+
+
+def test_bounded_title_priority_and_cancellation(monkeypatch):
+    from routes import inference
+    async def run():
+        queue = LlamaAdmissionQueue("title")
+        monkeypatch.setattr(inference, "get_llama_admission_queue", lambda _: queue)
+        backend = SimpleNamespace(context_length = 100, effective_parallel_slots = 2)
+
+        def reserve(tokens, background = False):
+            payload = inference.ChatCompletionRequest(
+                messages = [{"role": "user", "content": "hi"}], unsloth_background = background
+            )
+            assert "unsloth_background" not in payload.model_dump()
+            return inference._openai_llama_admission_reserve(
+                request = None, llama_backend = backend, payload = payload, tokens = tokens
+            )[0]
+
+        held = reserve(80).lease_nowait()
+        title = reserve(90, True)
+        chats = [reserve(20) for _ in range(4)]
+        for chat in chats[:3]:
+            lease = await chat.wait(0.2)
+            assert lease is not None
+            assert queue.snapshot().committed == 100
+            lease.release()
+        assert queue.snapshot().queued == 2
+        held.release()
+        lease = await title.wait(0.2)
+        assert lease is not None
+        assert queue.snapshot().committed == 90
+        chats[-1].cancel()
+        lease.release()
+        assert queue.snapshot().queued == queue.snapshot().active == queue.snapshot().committed == 0
+
+    asyncio.run(run())
 
 
 def _tokens(payload, *, budget, capacity, tool_loop):
@@ -230,7 +267,7 @@ class TestOldCallers:
             inspect.signature(LlamaCppBackend.generate_chat_completion_with_tools).parameters
         )
         assert names.index("sandbox_level") == names.index("instruction_anchor_ids") + 1
-        assert names[-7:] == [
+        assert names[-8:] == [
             "compact_context",
             "website_policy",
             "live_permissions",
@@ -238,6 +275,7 @@ class TestOldCallers:
             "mcp_match_exchange",
             "record_cut_thought",
             "client_tool_names",
+            "recovering_thought",
         ]
         assert names.index("promote_reasoning_only") == names.index("permission_mode") + 1
 

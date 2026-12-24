@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { ResearchHandoffSettings } from "../types/research";
 import type { CharacterReplyMeta } from "@/features/characters";
 // eslint-disable-next-line no-restricted-imports -- Avoid the auth barrel's React login page.
 import { authFetch } from "@/features/auth/api";
+import { isTauri } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { watchStreamSilence } from "@/lib/stream-silence";
 import type {
@@ -27,7 +29,9 @@ export interface ChatGenerationRun {
   userMessageId: string;
   assistantMessageId: string;
   requestHash: string;
-  requestPayload: OpenAIChatCompletionsRequest;
+  requestPayload: OpenAIChatCompletionsRequest & {
+    research_handoff?: ResearchHandoffSettings;
+  };
   status: ChatGenerationStatus;
   cancelRequested: boolean;
   lastEventSeq: number;
@@ -41,6 +45,7 @@ export interface ChatGenerationRun {
 }
 
 export interface CreateChatGenerationRunInput {
+  researchSettings?: ResearchHandoffSettings;
   runId: string;
   threadId: string;
   userMessageId: string;
@@ -81,6 +86,9 @@ export function normalizeChatGenerationChunkPayload(
     }
     // Persisted control frames arrive as plain chunks (the decoder drops the SSE event field); re-tag
     // them as chat-api.ts does or a resumed run loses tool activity.
+    if (frameType === "admission_status") {
+      return { _admissionStatus: payload } as unknown as OpenAIChatChunk;
+    }
     if (frameType === "tool_status") {
       return {
         _toolStatus: (payload as { content?: unknown }).content ?? "",
@@ -128,8 +136,11 @@ export class ChatGenerationStalledError extends Error {
 export class ChatGenerationApiError extends Error {
   readonly status: number;
 
-  constructor(message: string, status: number) {
+  readonly unsupportedResearchSettings: boolean;
+
+  constructor(message: string, status: number, unsupportedResearchSettings = false) {
     super(message);
+    this.unsupportedResearchSettings = unsupportedResearchSettings;
     this.name = "ChatGenerationApiError";
     this.status = status;
   }
@@ -150,6 +161,7 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 ): boolean {
   return (
     isToolEnabledChatGenerationAdmissionError(error) ||
+    (error instanceof ChatGenerationApiError && error.unsupportedResearchSettings) ||
     (error instanceof ChatGenerationApiError &&
       error.status === 400 &&
       error.message === "Credentials cannot be persisted") ||
@@ -177,10 +189,17 @@ export function isLegacyFallbackChatGenerationAdmissionError(
 async function json<T>(response: Response): Promise<T> {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
+    // Older run schemas reject the researchSettings envelope; only that 422 falls back.
+    const issue = Array.isArray(body?.detail) && body.detail.length === 1 ? body.detail[0] : null;
     throw new ChatGenerationApiError(
       formatApiErrorBody(body) ??
         `Chat generation request failed (${response.status})`,
       response.status,
+      response.status === 422 &&
+        issue?.type === "extra_forbidden" &&
+        issue.loc?.length === 2 &&
+        issue.loc[0] === "body" &&
+        issue.loc[1] === "researchSettings",
     );
   }
   return body as T;
@@ -276,6 +295,7 @@ export async function supportsChatGenerationRuns(
       const response = await authFetch(
         `/api/inference/chat-runs/active?${query.toString()}`,
         { signal },
+        { retryNetworkErrors: isTauri },
       );
       if (response.status === 404 || response.status === 405) return false;
       await json<{ runs: ChatGenerationRun[] }>(response);
@@ -329,13 +349,19 @@ export async function toolApprovalIsPending(
 export async function createChatGenerationRun(
   input: CreateChatGenerationRunInput,
 ): Promise<ChatGenerationRun> {
+  const { provider_id, provider_type, external_model } = input.requestPayload;
   let failures = 0;
   while (true) {
     try {
       return await json<ChatGenerationRun>(
         await authFetch("/api/inference/chat-runs", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(!provider_id && !provider_type && !external_model
+              ? { "X-Unsloth-Chat-Model": "1" }
+              : {}),
+          },
           body: JSON.stringify(input),
         }),
       );
@@ -529,7 +555,9 @@ export async function* followChatGenerationRun(
     }
     if (!run || signal.aborted) return;
     let currentRun = run;
-    let cursor = replayFrom ?? run.lastEventSeq;
+    let cursor = replayFrom !== undefined && run.requestPayload?.research_handoff
+      ? 0
+      : replayFrom ?? run.lastEventSeq;
     yield { run, source: "snapshot" };
     if (isTerminalChatGenerationRun(run) && replayFrom === undefined) {
       settled = true;
