@@ -171,17 +171,17 @@ jobs:
         include:
           - python: '3.13'
             scope: full
-            shard: a-f
+            shard: a-g
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!a-f]*.py
+              --ignore-glob=tests/test_[!a-g]*.py
               --ignore-glob=tests/test_diffusion*.py
           - python: '3.13'
             scope: full
             shard: diffusion
-            # Everything but test_diffusion*: one letter at a time, so test_diffusers* stays in a-f.
+            # Everything but test_diffusion*: one letter at a time, so test_diffusers* stays in a-g.
             selection: >-
               tests/
               --ignore-glob=tests/*/*
@@ -197,26 +197,26 @@ jobs:
               --ignore-glob=tests/test_diffusio[!n]*.py
           - python: '3.13'
             scope: full
-            shard: g-l
+            shard: h-l+r
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!g-l]*.py
+              --ignore-glob=tests/test_[!h-lr]*.py
           - python: '3.13'
             scope: full
-            shard: m-r
+            shard: m+o-q
             selection: >-
               tests/
               --ignore-glob=tests/*/*
               --ignore-glob=tests/*_test.py
-              --ignore-glob=tests/test_[!m-r]*.py
+              --ignore-glob=tests/test_[!mo-q]*.py
           - python: '3.13'
             scope: full
             shard: rest
             selection: >-
               tests/
-              --ignore-glob=tests/test_[a-r]*.py
+              --ignore-glob=tests/test_[a-mo-r]*.py
           - python: '3.11'
             scope: floor-spot-check
             shard: floor
@@ -408,7 +408,7 @@ jobs:
           fi
 
       - name: Backend tests that cannot share a worker
-        if: matrix.scope == 'full' && matrix.shard == 'a-f' && !steps.plan.outputs.narrow
+        if: matrix.scope == 'full' && matrix.shard == 'a-g' && !steps.plan.outputs.narrow
         working-directory: studio/backend
         # Relative timing tests run serially in one process.
         run: |
