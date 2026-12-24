@@ -213,7 +213,7 @@ def _write_gguf(
             blocks = rq.quantize_rows(torch.zeros(rows, cols), ref.GGML_TYPE_IDS[type_name])
         add_tensor(name, blocks.numpy(), raw_dtype = t)
 
-    if experts:  # as a mixture of experts names them; the loader ignores it
+    if experts:  # an MoE name the loader ignores
         quantized("blk.0.ffn_gate_exps.weight", _FFN, _HIDDEN, "Q4_K", 3)
     quantized("token_embd.weight", _VOCAB, _HIDDEN, "Q8_0", 1)
     quantized("output.weight", _VOCAB, _HIDDEN, "Q6_K", 2)
@@ -384,7 +384,6 @@ def test_legacy_q4_targets_merge_directly(tmp_path, method, type_name):
 
 @pytest.mark.parametrize("method", ["iq1_s", "iq2_xs", "iq3_xxs", "q2_0"])
 def test_low_bit_sources_merge_without_an_imatrix(tmp_path, method):
-    """A low-bit file quantizes its experts and tables to IQ types and the adapted Linears to Q5_K .. Q8_0."""
     model = _packed_lora(tmp_path, file_type = sm._METHOD_FTYPE[method])
     plan, reason = sm.plan_stream_merge(model, None, method.upper())
     assert plan is not None, reason
@@ -399,7 +398,6 @@ def test_low_bit_sources_merge_without_an_imatrix(tmp_path, method):
 
 @pytest.mark.parametrize("split", [False, True])
 def test_adapted_tensors_stay_in_16_bit_when_they_are_a_small_part(tmp_path, monkeypatch, split):
-    """Quantizing base + LoRA to the base's own type rounds a small LoRA away; 16 bit keeps it."""
     model = _packed_lora(tmp_path, split = split, experts = True)
     monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
@@ -430,7 +428,7 @@ def test_adapted_tensors_stay_in_16_bit_when_they_are_a_small_part(tmp_path, mon
 
 
 def test_dense_models_keep_their_own_types(tmp_path, monkeypatch):
-    """Also for a LoRA on a few layers, whose tensors would pass the size limit."""
+    """Holds even when the size limit would allow widening."""
     model = _packed_lora(tmp_path)
     monkeypatch.setattr(sm, "_WIDE_TARGETS_SHARE", 1e9)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")

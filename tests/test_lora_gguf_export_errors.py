@@ -522,7 +522,7 @@ def test_requantizing_a_packed_merge_tells_the_user_the_lora_may_be_rounded_away
         assert method in note(model, [method, "q8_0"])
     for method in ("q8_0", "q6_k", "bf16", "f16", "fast_quantized", "not_quantized"):
         assert note(model, [method]) is None, method
-    # Written in the base's own types, Q6_K and Q8_0 lose it too, so neither is recommended there.
+    # In the base's types, Q6_K and Q8_0 lose a LoRA too, so neither is recommended there.
     for method in ("q8_0", "q6_k", "q4_k_m"):
         text = note(model, [method], same_types = True)
         assert method in text and "--lora" in text and 'quantization_method = "bf16"' in text

@@ -5428,8 +5428,7 @@ def _gguf_param_names(header, config):
 
 
 def _gguf_row_order(header, config, name, rows):
-    """order[r]: the file row of GGUF tensor `name` that the conversion mapping puts at model row r, or None (rows kept,
-    or not a plain reorder)."""
+    """order[r]: the file row of GGUF tensor `name` at model row r; None if rows are kept or not a plain reorder."""
     import copy
 
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module

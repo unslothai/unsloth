@@ -1166,8 +1166,7 @@ def test_adapter_reloads_from_its_folder_alone(fixture, tmp_path):
 
 @pytest.mark.parametrize("wide", [False, True])
 def test_lora_merges_into_a_copy_of_the_gguf(fixture, tmp_path, monkeypatch, wide):
-    """The merged GGUF of a packed load: only adapted tensors change, also `ssm_out`, whose columns are permuted. `wide`:
-    they are kept in 16 bit, as in a file where they are a small part."""
+    """Only adapted tensors change, `ssm_out` included (its columns are permuted); `wide` keeps them in 16 bit."""
     tmp, paths, config, model, state, tensors, kv = fixture
     import peft
 

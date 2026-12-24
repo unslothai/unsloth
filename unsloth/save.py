@@ -6436,9 +6436,9 @@ def _packed_gguf_requant_note(
     quantization_methods,
     same_types = False,
 ):
-    """A warning for a merged export of a packed-GGUF LoRA: the base already sits on the quantization grid, so
-    requantizing rounds an update under half a step back to the base weight. `same_types`: written in the very types of
-    the base, where Q6_K and Q8_0 lose it too (after a short training Q6_K kept 1% of a LoRA, Q8_0 60%)."""
+    """A warning for a merged packed-GGUF LoRA: the base sits on the quantization grid, so requantizing rounds an update
+    under half a step back to it. `same_types`: the base's own types, where Q6_K and Q8_0 lose it too (short training:
+    Q6_K kept 1% of a LoRA, Q8_0 60%)."""
     coarse = [
         m
         for m in quantization_methods

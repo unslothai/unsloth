@@ -50,8 +50,7 @@ _METHOD_FTYPE = {
     "q5_k": 17,
     "q6_k": 18,
     "bf16": 32,
-    # Low-bit files: the merge copies their IQ / Q2 tensors (experts, tables) and requantizes only adapted ones, so
-    # it needs no imatrix.
+    # Low-bit files: IQ / Q2 tensors are copied and only adapted ones requantized, so no imatrix is needed.
     "iq2_xxs": 19,
     "iq2_xs": 20,
     "q2_k_s": 21,
@@ -900,7 +899,7 @@ def plan_stream_merge(
         if [int(d) for d in info["ne"]] != [base_layer.in_features, base_layer.out_features]:
             return None, f"{info['name']} shape differs from {name}"
         if not info["name"].endswith(_ROTARY_TENSORS):
-            # Linear attention's qkv rows. The write compares the loaded blocks with the file in this order.
+            # Linear attention's qkv rows: the write compares loaded blocks with the file in this order.
             order = _gguf_row_order(header, base.config, info["name"], base_layer.out_features)
             if order is not None:
                 info = dict(info, model_rows = torch.argsort(order))
@@ -1032,14 +1031,8 @@ def _add_lora_delta(
     tile_rows = None,
     columns = None,
 ):
-    """`weight += _lora_delta(...)` for `rows` (its columns in the order `columns`, if given), one adapter at a time and
-    in float64 blocks of at most an eighth of this tile. LoRA A is cut by columns when its float64 copy would be large
-    next to the tile (a high rank beside a short tile). Each factor moves once per tile in its stored dtype and is cast
-    per block, and only one adapter's factors are on the device at a time, so the buffers stay under the float32 path's
-    whole-tile delta and its scaled copy, whatever the shape, rank or number of adapters. An adapter whose float64
-    blocks would still exceed the tile (or 4 MiB, if larger), such as rank 2048 beside a 128-row tile, uses the float32
-    delta instead, so its rows can round differently across tile sizes. `tile_rows` (the tensor's full tile) makes that
-    choice once per tensor, so a short last tile cannot switch precision."""
+    """`weight += _lora_delta(...)` for `rows` in float64 blocks; an adapter whose blocks outgrow the tile uses float32,
+    which can round differently across tile sizes; `tile_rows` (the full tile) sets the precision per tensor."""
     n, cols = weight.shape
     budget = max((tile_rows or n) * cols, _FLOAT64_DELTA_FLOOR)
     # Several adapters sum their float32 terms first, so `weight` sees one addition, as with `_lora_delta`.
@@ -1263,7 +1256,7 @@ def _write_merged_tensor(
         raise StreamMergeFallback(
             f"{info['name']}: the loaded blocks are not the source tensor's shape"
         )
-    # Linear attention's out_proj: the file stores its input columns in another order than the model.
+    # Linear attention's out_proj: the file stores its input columns in another order.
     columns = base_layer.input_permutation
     columns = None if columns is None else columns.to(device)
     out_type = _out_type(info)
@@ -1317,11 +1310,9 @@ def _out_type(info):
 
 
 def _widen_targets(layout, targets):
-    """(layout, targets, added bytes) with the adapted tensors in F16, or None for a dense model or too much growth.
-
-    The base weights lie on the grid of their quant type, so quantizing base + LoRA to that type again rounds a small
-    LoRA away. A mixture of experts adapts only a small part of its bytes (its attention), so there 16 bit costs
-    little."""
+    """(layout, targets, added bytes) with adapted tensors in F16, or None for a dense model or too much growth.
+    Base weights lie on their quant type's grid, so requantizing base + LoRA rounds a small LoRA away. A mixture of
+    experts adapts only a small part of its bytes (its attention), so 16 bit costs little there."""
     if not any("_exps." in info["name"] for info in layout["tensors"]):
         return None
     adapted = {info["name"] for info, *_ in targets if info["type"] not in (0, 1, 30)}
