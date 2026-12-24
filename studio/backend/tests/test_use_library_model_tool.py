@@ -701,6 +701,12 @@ def test_put_back_waits_for_another_render_on_the_backend(monkeypatch):
     assert calls == ["unload", "restore"]
 
 
+def _note_load(started = True):
+    """What the switch's own check does when a request loads its model."""
+    if started and tool._LOADS.get() is not None:
+        tool._LOADS.get().append("load")
+
+
 @pytest.fixture
 def llm(world, monkeypatch):
     """org/other-llm is a downloaded chat model; records loads, evictions and unloads."""
@@ -726,6 +732,7 @@ def llm(world, monkeypatch):
             state.calls.append(("refused", name))
             return "Keep multiple models loaded is set to Always", True
         state.calls.append(("ask", name))
+        _note_load(name not in state.loaded)
         state.loaded.add(name)
         return f"echo: {prompt}", False
 
@@ -861,6 +868,7 @@ def test_a_tts_model_speaks_beside_the_chat_model_and_keeps_the_file_envelope_la
 
     async def speak(name, text, subject, workdir):
         spoken.append((name, text))
+        _note_load()
         return (
             'Spoke the text with org/tts and saved it as a.wav.\n__FILES__:[{"name": "a.wav", "size": 1}]',
             False,
@@ -2139,3 +2147,54 @@ def test_a_retired_flux3_copy_is_matched_as_the_base_the_switch_loads(world, mon
     downloaded[base] = media_model_index.MediaModelPick(base, base, None, "pipeline")
     _call(world, {"model": copy, "prompt": "a fox"})
     assert seen == [(copy, base), (copy, base)]
+
+
+def test_a_model_another_request_loaded_first_stays_after_a_beside_run(world, llm, monkeypatch):
+    complete = tool._complete_llm
+
+    async def loaded_meanwhile(name, prompt, subject):
+        # Between this call's check and its own request.
+        llm.loaded.add(name)
+        return await complete(name, prompt, subject)
+
+    monkeypatch.setattr(tool, "_complete_llm", loaded_meanwhile)
+    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"})
+    assert "echo: hi" in result
+    assert llm.calls == [("ask", "org/other-llm")]
+    assert llm.loaded == {"org/other-llm"}
+
+
+def test_an_llm_swap_is_refused_while_a_media_job_runs(world, llm, monkeypatch):
+    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
+
+    monkeypatch.setattr(tool, "_any_media_job", lambda: True)
+    args = {"model": "org/other-llm", "prompt": "hi"}
+    assert _call(world, {**args, "unload_chat_model": "true"}) == ERR_MEDIA_BUSY
+    assert llm.calls == [] and world.chat == CHAT
+    # Beside the chat model nothing is evicted, so the job does not matter.
+    assert "echo: hi" in _call(world, {**args, "unload_chat_model": "false"})
+
+
+@pytest.mark.parametrize("mode, busy", [("off", True), ("off", False), ("always", True)])
+def test_a_switch_request_checks_for_media_jobs_right_before_it_loads(monkeypatch, mode, busy):
+    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
+    from utils.multi_model_settings import multi_model_mode_for_request
+
+    monkeypatch.setattr(tool, "_any_media_job", lambda: busy)
+
+    async def scenario():
+        loads = []
+        tool._LOADS.set(loads)
+        with multi_model_mode_for_request(mode):
+            request = tool._switch_request("library-model-ask")
+            try:
+                inference._check_switch_precondition(request)
+            except HTTPException as exc:
+                return loads, "Error: " + exc.detail
+        return loads, None
+
+    loads, refusal = asyncio.run(scenario())
+    if mode == "off" and busy:
+        assert loads == [] and refusal == ERR_MEDIA_BUSY
+    else:
+        assert loads == ["library-model-ask"] and refusal is None

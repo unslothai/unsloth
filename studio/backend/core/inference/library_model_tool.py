@@ -452,6 +452,7 @@ def _unload_refusal() -> Optional[str]:
 
 async def _take_chat_seat(swap: _Swap) -> Optional[str]:
     """Unloads the chat model, or says why not. Checked under the gates that keep a new chat from starting."""
+    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
     from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
 
     abort = _abort_event()
@@ -459,6 +460,8 @@ async def _take_chat_seat(swap: _Swap) -> Optional[str]:
         async with model_load_gate(abort), inference_lifecycle_gate(abort):
             _remember_chat(swap)
             refusal = _unload_refusal()
+            if refusal is None and await asyncio.to_thread(_any_media_job):
+                refusal = ERR_MEDIA_BUSY
             if refusal is None and swap.chat_identity is None:
                 # A model in the chat seat also replaces an NPU chat; media and decision models do not.
                 if _npu_chat() or await _non_gguf_chat():
@@ -993,21 +996,44 @@ async def _unload_llm(name: str, subject: str) -> None:
         logger.warning("use_library_model: %s was left loaded: %s", name, _detail(exc))
 
 
+# Gets an entry when this call's own request starts a load, rather than using a model already there.
+_LOADS: contextvars.ContextVar = contextvars.ContextVar("library_model_loads", default = None)
+
+
+def _switch_request(label: str):
+    """An in-process request that may load its model. The load is refused while an image or video job
+    runs, unless it evicts nothing."""
+    from fastapi import HTTPException
+
+    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
+    from core.scheduled_tasks.scheduler import _producer_request
+    from routes.inference import allow_model_switch_for_request, require_for_model_switch
+    from utils.multi_model_settings import get_multi_model_mode
+
+    request = _producer_request(None, label, _abort_event(), "UTC", loaded_only = False)
+    allow_model_switch_for_request(request.scope)
+    loads = _LOADS.get()
+
+    def admit() -> None:
+        if get_multi_model_mode() != "always" and _any_media_job():
+            raise HTTPException(status_code = 409, detail = ERR_MEDIA_BUSY.removeprefix("Error: "))
+        if loads is not None:
+            loads.append(label)
+
+    require_for_model_switch(request.scope, admit)
+    return request
+
+
 async def _complete_llm(name: str, prompt: str, subject: str) -> tuple[str, bool]:
     """(text, refused): one completion on ``name``, loaded by the chat switch as scheduled tasks do."""
     from fastapi import HTTPException
 
     from core.inference.gpu_arbiter import MULTI_MODEL_REFUSAL_MARKERS
     from core.inference.llama_keepwarm import end_in_process_request
-    from core.scheduled_tasks.scheduler import _producer_request
     from models.inference import ChatCompletionRequest
-    from routes.inference import (
-        allow_model_switch_for_request,
-        produce_openai_chat_completions,
-    )
+    from routes.inference import produce_openai_chat_completions
 
-    request = _producer_request(None, "library-model-ask", _abort_event(), "UTC", loaded_only = False)
-    allow_model_switch_for_request(request.scope)
+    request = _switch_request("library-model-ask")
     payload = ChatCompletionRequest.model_validate(
         {"model": name, "messages": [{"role": "user", "content": prompt}], "stream": False}
     )
@@ -1062,11 +1088,16 @@ async def _on_chat_seat(arguments: dict, name: str, swap: "_Swap", run) -> str:
     if _model_is_loaded(name):
         return (await _own_task(run()))[0]
     if mode in ("always", "fit"):
+        loads: list = []
+        token = _LOADS.set(loads)
         try:
             with multi_model_mode_for_request("always"):
                 text, refused = await _own_task(run())
         finally:
-            await _unload_llm(name, subject)
+            _LOADS.reset(token)
+            # Another request can have loaded it first; that one stays.
+            if loads:
+                await _unload_llm(name, subject)
         if not refused:
             if text.startswith("Error"):
                 return text
@@ -1131,18 +1162,10 @@ async def _speak_tts(
     from core.inference.gpu_arbiter import MULTI_MODEL_REFUSAL_MARKERS
     from core.inference.llama_keepwarm import end_in_process_request
     from core.inference.orchestrator import AUDIO_GENERATION_MAX_TOKENS
-    from core.scheduled_tasks.scheduler import _producer_request
     from models.inference import ChatCompletionRequest
-    from routes.inference import (
-        _generate_tts_wav,
-        _persist_tts_clip,
-        allow_model_switch_for_request,
-    )
+    from routes.inference import _generate_tts_wav, _persist_tts_clip
 
-    request = _producer_request(
-        None, "library-model-speak", _abort_event(), "UTC", loaded_only = False
-    )
-    allow_model_switch_for_request(request.scope)
+    request = _switch_request("library-model-speak")
     budget, seconds, description = AUDIO_GENERATION_MAX_TOKENS, None, None
     if song is not None:
         text, description = str(song["lyrics"]), text
@@ -1330,17 +1353,10 @@ async def _compose_music(
     from core.inference import audio_gallery
     from core.inference.gpu_arbiter import MULTI_MODEL_REFUSAL_MARKERS
     from core.inference.llama_keepwarm import end_in_process_request
-    from core.scheduled_tasks.scheduler import _producer_request
     from models.inference import AudioRunRequest
-    from routes.inference import (
-        _run_music_workflow,
-        allow_model_switch_for_request,
-    )
+    from routes.inference import _run_music_workflow
 
-    request = _producer_request(
-        None, "library-model-music", _abort_event(), "UTC", loaded_only = False
-    )
-    allow_model_switch_for_request(request.scope)
+    request = _switch_request("library-model-music")
     lyrics = str(arguments.get("lyrics") or "")
     mode = await asyncio.to_thread(_music_mode, name)
     fields = {"workflow": "music", "model": name, "text": prompt, "mode": mode}
