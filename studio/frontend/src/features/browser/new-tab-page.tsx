@@ -413,7 +413,7 @@ export function NewTabPage({ tabId, web = false }: { tabId: string; web?: boolea
 
   return (
     <div className="size-full overflow-auto">
-      <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-10", web ? "pt-10" : "pt-[clamp(2rem,22vh,12rem)]", "in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4")}>
+      <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-10 px-6 pb-10", web ? "pt-10" : "pt-8", "in-data-browser-floating:gap-5 in-data-browser-floating:px-4 in-data-browser-floating:pb-5 in-data-browser-floating:pt-4")}>
         {underAddressBar ? null : (
           <div className="flex flex-col gap-8 in-data-browser-floating:gap-4">
             {Search ? <Search tabId={tabId} /> : null}
