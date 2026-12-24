@@ -5846,9 +5846,8 @@ def _plan_again_for_moe_edge(load: Callable):
 
 
 class _UnusedHeadPlan(Exception):
-    """Plan again: a plan with the whole model on the card kept memory for an MTP head inside the model file that will not
-    draft, and llama.cpp leaves such a head unloaded. The next pass plans without the head; ``today`` stays unless that
-    plan is on the card too and keeps all it has."""
+    """Plan again without an embedded MTP head that will not draft: llama.cpp leaves it unloaded. ``today`` stays unless
+    the new plan is on the card too and keeps all it has."""
 
     def __init__(
         self,
@@ -17237,8 +17236,8 @@ _MOE_CACHE_ALL_FOLLOW_MAIN_RAM_ENV = "UNSLOTH_MOE_CACHE_ALL_FOLLOW_MAIN_RAM"
 _MOE_CACHE_ALL_MAX_RESIDENT_SHARE = 0.80
 # A cache holding about one token's routed experts reloads most of them every token.
 _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
-# An MTP head inside the file that Auto does not draft with stays unloaded; 0 keeps its memory in the plan as before.
-# Only plans with the whole model on the card: beside experts in RAM the expert cache already uses that memory.
+# 0 keeps an unused embedded MTP head's memory in the plan. Only for plans with the whole model on the card: beside
+# experts in RAM the expert cache already uses that memory.
 _UNUSED_MTP_HEAD_ENV = "UNSLOTH_UNUSED_MTP_HEAD"
 # Smaller caches lost prefill (Qwen3.6-35B-A3B, 2.9 GB cache: 0.89-0.93x).
 _MOE_CACHE_ALL_MIN_MIB = 3072

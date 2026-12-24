@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Where the edge rule (UNSLOTH_MOE_EDGE_CTX) moves experts to RAM, a launch keeps the context, the chat slots and the
-n-gram drafter of the plan without the rule. Qwen3.6-35B-A3B-MTP-GGUF once started there without a drafter."""
+"""Moving experts to RAM (UNSLOTH_MOE_EDGE_CTX) keeps the context, slots and n-gram drafter of the plan without it."""
 
 from __future__ import annotations
 
@@ -26,7 +25,11 @@ CELLS = [
 ]
 
 
-def _flag(argv, name, default = ""):
+def _flag(
+    argv,
+    name,
+    default = "",
+):
     return argv[argv.index(name) + 1] if name in argv else default
 
 

@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An MTP head that Auto does not draft with stays unloaded. A plan with the whole model on the card must not keep memory
-for it, and no launch may lose context, slots or 16-bit K/V for that. Launches with experts in RAM stay as they are.
-
-Qwen3.6-35B-A3B-MTP-GGUF UD-Q4_K_XL on a 24 GB card planned 77,824 tokens, the same model without the head 119,296."""
+"""A plan with the whole model on the card keeps no memory for an MTP head Auto does not draft with, and no launch loses
+context, slots or 16-bit K/V for that. Launches with experts in RAM stay as they are."""
 
 from __future__ import annotations
 
