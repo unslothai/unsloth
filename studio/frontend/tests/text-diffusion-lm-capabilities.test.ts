@@ -33,3 +33,12 @@ test("image and video diffusion models keep the image/video badge", () => {
   // A text-diffusion family name does not hide a real image-generation tag.
   assert.ok(keys(["diffusers", "llada"], "text-to-image", "x/llada-image").includes("diffusion"));
 });
+
+test("a local folder has null tags and must not crash the Model hub", () => {
+  for (const id of ["/models/release", "/models/LLaDA-8B-Instruct"]) {
+    assert.deepEqual(
+      detectCapabilities(null as never, undefined, id),
+      detectCapabilities([], undefined, id),
+    );
+  }
+});
