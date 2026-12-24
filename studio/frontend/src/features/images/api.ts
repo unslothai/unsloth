@@ -345,6 +345,8 @@ export interface DiffusionControlNetInfo {
   families: string[];
   control_types: string[];
   is_union: boolean;
+  size_bytes?: number | null;
+  downloaded?: boolean;
 }
 
 export interface DiffusionLoraInfo {

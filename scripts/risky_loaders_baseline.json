@@ -733,6 +733,14 @@
     {
       "file": "unsloth/_compressed_quantize.py",
       "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "73148fd1a3ba2e5d",
+      "count": 1,
+      "reason": "Iterates a fixed tuple of three compressed_tensors module paths written out just above, to replace their FP4 packing."
+    },
+    {
+      "file": "unsloth/_compressed_quantize.py",
+      "rule": "dynamic-import",
       "sink": "spec_from_file_location",
       "digest": "f899abbca58d16e7",
       "count": 1,
@@ -769,6 +777,14 @@
       "digest": "8c9ff15e7eed9db1",
       "count": 1,
       "reason": "Loads unsloth's own hf cache helper from the installed package directory; the path is derived from __file__."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "b38d794b22f88040",
+      "count": 1,
+      "reason": "Imports pyarrow._s3fs or pyarrow._gcsfs, two constant names of the installed pyarrow, when one of their classes is first used."
     },
     {
       "file": "unsloth/_windows_refused_libraries.py",
