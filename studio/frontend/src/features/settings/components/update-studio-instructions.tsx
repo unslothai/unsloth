@@ -33,7 +33,9 @@ const inContainerShell = (path: string) =>
 
 // exec, not docker cp after a stop: a --rm container is gone once stopped, and cp skips a tmpfs.
 function dockerCopyCommand(image: string, read: string, volume: string): string {
-  return `docker exec <container> sh -c "supervisorctl stop studio >&2; ${read}" | docker run --rm -i -v ${volume}:/data --entrypoint tar ${image} -xk -C /data`;
+  // A used volume is refused, not merged: a -wal file landing beside its databases replaces their rows.
+  const write = `if ls -A /data | grep -q .; then echo Nothing copied: volume ${volume} already has data. Use another volume name here and in docker run. >&2; exit 1; fi; tar -x -C /data`;
+  return `docker exec <container> sh -c "supervisorctl stop studio >&2; ${read}" | docker run --rm -i -v ${volume}:/data --entrypoint sh ${image} -c "${write}"`;
 }
 
 function dockerCopyDataCommands(docker: DockerInstall, home: string): string[] {

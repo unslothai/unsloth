@@ -2,6 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import * as motion from "motion/react";
 import * as React from "react";
@@ -88,6 +98,9 @@ test("the ROCm image, which has no updater, offers a pull of its own tag", () =>
   assert.deepEqual(shown, ["docker pull unsloth/unsloth-rocm:gfx906-studio"]);
 });
 
+const intoVolume = (volume: string) =>
+  `| docker run --rm -i -v ${volume}:/data --entrypoint sh unsloth/unsloth -c "if ls -A /data | grep -q .; then echo Nothing copied: volume ${volume} already has data. Use another volume name here and in docker run. >&2; exit 1; fi; tar -x -C /data"`;
+
 test("data that goes with the container gets a warning and a copy command, not the promise", () => {
   const texts = en.settings.about.update;
   const docker = { image: "unsloth/unsloth", updater: true };
@@ -104,7 +117,7 @@ test("data that goes with the container gets a warning and a copy command, not t
   assert.ok(!lost.includes(texts.dockerPullThenRecreate));
   assert.deepEqual(commands(props), [
     "docker exec <container> unsloth-studio-update",
-    'docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /data/studio ." | docker run --rm -i -v unsloth-studio:/data --entrypoint tar unsloth/unsloth -xk -C /data',
+    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /data/studio ." ${intoVolume("unsloth-studio")}`,
     "docker pull unsloth/unsloth",
     "-v unsloth-studio:/data/studio",
   ]);
@@ -118,15 +131,46 @@ test("projects and skills an older image kept outside the data folder are copied
     ephemeralProjects: ["/root/Documents/Unsloth Studio", "/srv/mine"],
     ephemeralSkills: "/root/.agents/skills",
   };
-  const into = (volume: string) =>
-    `| docker run --rm -i -v ${volume}:/data --entrypoint tar unsloth/unsloth -xk -C /data`;
   assert.deepEqual(commands({ installSource: "docker", docker }), [
-    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /opt/unsloth-studio . -C /root/.agents skills" ${into("unsloth-studio")}`,
-    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C '/root/Documents/Unsloth Studio' ." ${into("unsloth-projects")}`,
-    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /srv/mine ." ${into("unsloth-projects-2")}`,
+    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /opt/unsloth-studio . -C /root/.agents skills" ${intoVolume("unsloth-studio")}`,
+    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C '/root/Documents/Unsloth Studio' ." ${intoVolume("unsloth-projects")}`,
+    `docker exec <container> sh -c "supervisorctl stop studio >&2; tar -c -C /srv/mine ." ${intoVolume("unsloth-projects-2")}`,
     "docker pull unsloth/unsloth",
     '-v unsloth-studio:/opt/unsloth-studio -v "unsloth-projects:/root/Documents/Unsloth Studio" -v unsloth-projects-2:/srv/mine',
   ]);
+});
+
+test("the copy fills a new volume and leaves a used one untouched", { skip: process.platform === "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "docker-copy-"));
+  try {
+    const [bin, home, volume] = ["bin", "home", "volume"].map((name) => join(root, name));
+    for (const folder of [bin, home, volume]) mkdirSync(folder);
+    writeFileSync(join(home, "studio.db-wal"), "new");
+    writeFileSync(join(bin, "supervisorctl"), "#!/bin/sh\n", { mode: 0o755 });
+    // `docker exec NAME cmd...` and `docker run --rm -i -v V:/data --entrypoint sh IMAGE -c SCRIPT`, on the host.
+    const docker = `#!/bin/sh\nif [ "$1" = exec ]; then shift 2; exec "$@"; fi\nexec sh -c "$(printf %s "\${10}" | sed "s#/data#${volume}#g")"\n`;
+    writeFileSync(join(bin, "docker"), docker, { mode: 0o755 });
+    const shown = commands({
+      installSource: "docker",
+      docker: { image: "unsloth/unsloth", updater: false, ephemeralHome: home },
+    });
+    const copy = () =>
+      spawnSync("sh", ["-c", shown[0].replace("<container>", "box")], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+    assert.equal(copy().status, 0);
+    assert.deepEqual(readdirSync(volume), ["studio.db-wal"]);
+
+    rmSync(join(volume, "studio.db-wal"));
+    writeFileSync(join(volume, "studio.db"), "old");
+    const refused = copy();
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /volume unsloth-studio already has data/);
+    assert.deepEqual(readdirSync(volume), ["studio.db"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("a data folder with a space in its name stays one argument", () => {
