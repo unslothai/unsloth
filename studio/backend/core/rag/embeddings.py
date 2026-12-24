@@ -577,7 +577,6 @@ def _route_linears_through_onednn(model) -> int:
 
 
 def _let_forks_wait(model) -> None:
-    """A fork waits for a layer, not the batch: forward is one product; each layer lets waiting forks in."""
     forward = getattr(model, "forward", None)
     if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
         return

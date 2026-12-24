@@ -465,7 +465,7 @@ def _fresh_fork_gate() -> None:
 
 
 if hasattr(os, "register_at_fork"):
-    # Hooks run in reverse order: imported first, theirs run after our wait. filelock's makes os.fork raise elsewhere.
+    # Before hooks run in reverse order: import these first so theirs run after our wait; filelock's makes os.fork raise otherwise.
     for _name in ("concurrent.futures.thread", "filelock"):
         with contextlib.suppress(Exception):
             importlib.import_module(_name)
