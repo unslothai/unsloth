@@ -255,6 +255,29 @@ def test_rank_blocks_hold_the_summed_rank_or_step_through_it(rank, block):
     assert rl._rank_block(rank) == block
 
 
+@pytest.mark.parametrize("fault", [None, "scale", "adapter column", "one row", "nan"])
+def test_the_check_takes_bf16_roundings_and_refuses_a_wrong_kernel(card, monkeypatch, fault):
+    """The launches as bf16 math with one rounding each, as the kernels do it: a check that refuses those turns the
+    whole path off on every card."""
+    good_down, good_mm = rl._launch_down, rl._launch_mm
+
+    def down(x2, a, s, h, m, r, k):
+        good_down(x2, a, torch.ones_like(s) if fault == "scale" else s, h, m, r, k)
+
+    def mm(tile, xq, xs, wq, ws, bias, h, up, out):
+        up = up.roll(1, dims = 1) if fault == "adapter column" else up
+        good_mm(tile, xq, xs, wq, ws, bias, h, up, out)
+        if fault == "one row":
+            out[-1] = out[-2]
+        elif fault == "nan":
+            out[0, 0] = float("nan")
+
+    monkeypatch.setattr(rl, "_launch_down", down)
+    monkeypatch.setattr(rl, "_launch_mm", mm)
+    why = rl._check(torch.device("cpu"))
+    assert (why is None) == (fault is None), why
+
+
 _INTERP = textwrap.dedent(
     """
     import contextlib, os, sys

@@ -422,8 +422,16 @@ def _build(device: Any) -> None:
             list(pool.map(one, jobs))
 
 
+def _far(got: Any, want: Any) -> bool:
+    """Whether ``got`` is further from the fp32 ``want`` than bf16 roundings put it. Judged against the whole output: an
+    element near zero is a difference of large terms, so its own relative error says nothing."""
+    d = got.float() - want
+    norm, top = d.norm() / want.norm(), d.abs().max() / want.abs().max()
+    return not (float(norm) < 5e-3 and float(top) < 1e-2)  # NaN is far
+
+
 def _check(device: Any) -> Optional[str]:
-    """None when the kernels give today's sum on ``device`` (within a rounding), else why not."""
+    """None when the kernels give the exact sum on ``device`` within bf16's roundings, else why not."""
     import torch
 
     ops = _ops()
@@ -433,13 +441,13 @@ def _check(device: Any) -> Optional[str]:
         h = ops.down(x, downs, scales)
         a, s = torch.cat(downs).float(), torch.stack(scales).repeat_interleave(ranks[0])
         want = (x.float() @ a.t()) * s
-        if not torch.allclose(h.float(), want, rtol = 2e-2, atol = 2e-2):
+        if _far(h, want):
             return f"x @ A differs (K {k}, {rows} rows)"
         for i, up in enumerate(ups):
             got = ops.mm(xq, xs, wq, ws, None, h, i * ranks[0], [up], x.dtype)
             cols = want[:, i * ranks[0] : (i + 1) * ranks[0]]
             ref = rdna.reference_mm(xq, xs, wq, ws, None, torch.float32) + cols @ up.float().t()
-            if not torch.allclose(got.float(), ref, rtol = 2e-2, atol = 5e-2):
+            if _far(got, ref):
                 return f"sum differs (K {k}, {rows} rows)"
         if _STATE["broken"]:
             why, _STATE["broken"] = _STATE["broken"], None
