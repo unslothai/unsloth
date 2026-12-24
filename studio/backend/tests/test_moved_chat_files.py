@@ -748,6 +748,21 @@ def test_an_attachment_another_chat_edited_is_not_replaced(app, when):
     assert "rent,1\n" in (app.folder("project-p1") / path).read_text()
 
 
+def test_another_chats_edit_of_a_brought_attachment_does_not_replace_the_private_copy(app):
+    app.project("p1")
+    for chat in ("c1", "c2"):
+        app.chat(chat)
+    path = app.attach("c1")[1]
+    app.edit("c1", path, "rent,950", old = "rent,900")
+    app.move("c1", "p1")
+    app.move("c2", "p1")
+    app.attach("c2")
+    app.edit("c2", path, "rent,1", old = "rent,950")
+    renamed = app.move("c1", None)["movedFiles"]["renamed"]
+    assert renamed == {path: path.replace("costs.csv", "costs (2).csv")}
+    assert "rent,950" in (app.folder("c1") / path).read_text()
+
+
 @pytest.mark.parametrize("size", [1, 50])
 def test_a_place_another_chat_took_over_is_not_carried_along(app, size):
     app.project("p1")

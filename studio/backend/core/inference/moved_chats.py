@@ -441,7 +441,11 @@ def _chat_files(
         # The next turn puts an untouched attachment there from its original.
         if not tools._is_attachment_copy(root, *os.path.split(path)):
             if project_id and brought.get(rel, ("", None))[1] is not None:
-                ours = bool(brought[rel][0])
+                ours = bool(brought[rel][0]) and (
+                    rel not in attached
+                    or tools._file_digest(path) == brought[rel][0]
+                    or not project_shares_attachment(project_id, thread_id, attached[rel])
+                )
             elif not project_id or rel in owned:
                 ours = True
             else:
