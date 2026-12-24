@@ -10,6 +10,7 @@ import ast
 import json
 import re
 from contextlib import ExitStack, contextmanager
+from itertools import takewhile
 from typing import Callable, Iterator, NamedTuple, Optional
 
 _HEAD_CHARS = 240
@@ -37,6 +38,11 @@ _HEREDOC = re.compile(r"(?!.* = )\S.*<<-?\s*['\"\\]?[A-Za-z_]")
 _FLOW = re.compile(
     r"(?:async |\}\s*)?"
     r"(?:for|if|elif|else|while|until|with|try|except|catch|finally|switch|case|match|select)\b"
+)
+# Written once more, the block of such a line may be worded differently; any other has to be the same.
+_DEFINES = re.compile(
+    r"(?:(?:export|default|declare|public|abstract|async|pub) )*"
+    r"(?:def|class|function|func|fn|const|let|var|struct|interface|enum|trait|impl)\b"
 )
 # Where a line starts in the text of a JSON string: behind a break, or with the string.
 _LINE_START = re.compile(r'(?<!\\)(?:\\\\)*(?:\\n|")')
@@ -318,8 +324,8 @@ def written(raw: str) -> str:
 
 
 def _before_a_new_start(text: str) -> Optional[str]:
-    """Up to where a text began once more: three lines in a row that open a block and stood there
-    before. Two files a command writes may open alike, so each has lines of its own."""
+    """Up to where a text began once more: three blocks in a row that stood there before. Two files a
+    command writes may open alike, so each has blocks of its own."""
     lines = text.splitlines(keepends = True)
     seen: set[str] = set()
     files: dict[str, set[str]] = {}
@@ -333,18 +339,22 @@ def _before_a_new_start(text: str) -> Optional[str]:
         if len(line.strip()) >= 8 and not line[0].isspace() and not _FLOW.match(line):
             inside = next((after for after in lines[position + 1 :] if after.strip()), "")
         if inside[:1].isspace():
-            if line not in seen:
+            block = line
+            if not _DEFINES.match(line):
+                body = takewhile(lambda after: after[0].isspace(), lines[position + 1 :])
+                block = (line + "".join(body)).rstrip()
+            if block not in seen:
                 again = []
-            elif line not in again:
+            elif block not in again:
                 began = began if again else at
-                again.append(line)
+                again.append(block)
             if len(again) == _LINES_AGAIN:
                 # What a file opens with, as its imports, is written again with the rest.
                 once = text[:began].rstrip().split("\n")
                 while once[-1] in opening:
                     once.pop()
                 return "\n".join(once).rstrip()
-            seen.add(line)
+            seen.add(block)
         elif not seen:
             opening.add(line.rstrip("\n"))
         at += len(line)

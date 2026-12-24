@@ -590,6 +590,14 @@ def test_a_call_that_goes_round_in_a_circle_keeps_one_round(tmp_path, go):
             "code": "with open(a) as f:\n    f.read()\nfor row in f:\n    pass\nif rows:\n    pass\n"
             * 20
         },
+        # Parts with the same headings and another text in each.
+        {
+            "code": "".join(
+                f"## Dish {n}\n\nIngredients:\n  - {n} eggs\n\nPreparation:\n  1. bake {n} minutes\n\n"
+                f"Nutrition:\n  - {n}0 kcal\n\n"
+                for n in range(1, 15)
+            )
+        },
         {"code": "a sentence of a long text\n" * 90},
         {"code": ""},
         {"path": "a", "edits": [{"old_string": _module("first"), "new_string": _module("second")}]},
