@@ -78,6 +78,7 @@ export function LiveTrainingView(): ReactElement {
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
       rlMetricHistory: state.rlMetricHistory,
+      rlHistory: state.rlHistory,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -218,6 +219,7 @@ export function LiveTrainingView(): ReactElement {
           lrHistory={viewData.lrHistory}
           gradNormHistory={viewData.gradNormHistory}
           evalLossHistory={viewData.evalLossHistory}
+          rlHistory={runtime.rlHistory}
         />
         {runtime.rlMetricHistory.length > 0 ? (
           <Suspense fallback={null}>

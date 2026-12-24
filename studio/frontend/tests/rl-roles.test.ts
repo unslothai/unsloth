@@ -40,6 +40,23 @@ test("vision-language models run SFT instead of DPO or ORPO, and keep GRPO", () 
   );
 });
 
+test("the GRPO and Preference methods take no objective", () => {
+  for (const [trainingMethod, expected] of [
+    ["grpo", "sft"],
+    ["preference", "sft"],
+    ["qlora", "grpo"],
+  ]) {
+    assert.equal(
+      effectiveTrainingObjective({
+        modelType: "text",
+        trainingMethod,
+        trainingObjective: "grpo",
+      }),
+      expected,
+    );
+  }
+});
+
 test("GSM8K columns auto-map for GRPO", () => {
   assert.deepEqual(resolveRlMapping("grpo", ["question", "answer"], {}), {
     question: "prompt",

@@ -33,6 +33,8 @@ import type { BackendModelConfig, DecisionCheckpoint } from "../api/models-api";
 import { isBaseModelName } from "../lib/base-model-name";
 import { cacheReferenceMatchesSelection } from "../lib/cache-reference";
 import { drafterStateFrom } from "../lib/drafter-config";
+import { grpoConfigFrom } from "../lib/grpo-config";
+import { preferenceConfigFrom } from "../lib/preference-config";
 import {
   createDatasetCacheUsabilityIdentity,
   datasetCacheUsabilityIdentitiesEqual,
@@ -58,6 +60,7 @@ import {
 } from "../lib/model-type-capabilities";
 import {
   effectiveTrainingObjective,
+  isRlTrainingMethod,
   rlObjectiveSupported,
 } from "../lib/rl-roles";
 import { runConfigDraftSelections } from "../lib/run-config-draft";
@@ -801,6 +804,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     quant: modelDetails.training_gguf_quant ?? null,
                   }
                 : null,
+              modelLoadRepos: {
+                model: modelName,
+                in4Bit: modelDetails.load_repo_4bit ?? null,
+                in16Bit: modelDetails.load_repo_16bit ?? null,
+              },
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);
@@ -1478,6 +1486,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           const effective = effectiveTrainingObjective(state);
           const rlObjective =
             trainingMethod !== "cpt" &&
+            !isRlTrainingMethod(trainingMethod) &&
             effective !== "sft" &&
             !state.trainingMethodProvenance.learningRateManuallySet
               ? effective
@@ -1487,7 +1496,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             ...(patch.trainOnCompletions !== undefined
               ? { trainOnCompletionsDefaultPendingFor: null }
               : {}),
-            ...(trainingMethod === "cpt" ? { trainingObjective: "sft" } : {}),
+            ...(trainingMethod === "cpt" || isRlTrainingMethod(trainingMethod)
+              ? { trainingObjective: "sft" }
+              : {}),
             ...(rlObjective
               ? { learningRate: RL_LEARNING_RATES[rlObjective] }
               : {}),
@@ -1782,6 +1793,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _loraParamEditGenerations.loraVariant += 1;
           setUserEdit({ loraVariant });
         },
+        setLoraPlusRatio: (loraPlusRatio) => setUserEdit({ loraPlusRatio }),
         setBatchSize: (batchSize) => setUserEdit({ batchSize }),
         setGradientAccumulation: (gradientAccumulation) =>
           setUserEdit({ gradientAccumulation }),
@@ -1827,6 +1839,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ drafterLearningRate }),
         setDrafterDraftSteps: (drafterDraftSteps) =>
           setUserEdit({ drafterDraftSteps }),
+        setGrpo: (patch) =>
+          setUserEdit((state) => ({ grpo: { ...state.grpo, ...patch } })),
+        setPreference: (patch) =>
+          setUserEdit((state) => ({
+            preference: { ...state.preference, ...patch },
+          })),
         setDrafterCapability: (drafterCapability) =>
           set({ drafterCapability }),
         setPacking: (packing) => setUserEdit((state) => ({
@@ -1862,6 +1880,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   fullFinetuningPrecision: "default",
                 },
           ),
+        setQatDistill: (qatDistill) =>
+          setUserEdit({
+            qatDistill: Number.isFinite(qatDistill)
+              ? Math.min(1, Math.max(0, qatDistill))
+              : 0,
+          }),
         setFullFinetuningPrecision: (fullFinetuningPrecision) =>
           setUserEdit(
             fullFinetuningPrecision === "default"
@@ -1880,6 +1904,8 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               [String(gpuIndex)]: value,
             },
           })),
+        setOffloadExpertLoraLowerRank: (offloadExpertLoraLowerRank) =>
+          setUserEdit({ offloadExpertLoraLowerRank }),
         setPrefetchDepth: (prefetchDepth) => setUserEdit({ prefetchDepth }),
         setRandomSeed: (randomSeed) => setUserEdit({ randomSeed }),
         setEnableWandb: (enableWandb) => setUserEdit({ enableWandb }),
@@ -1906,7 +1932,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           const state = get();
           if (state.trainingObjective === trainingObjective) return;
           if (
-            (state.trainingMethod === "cpt" || !rlObjectiveSupported(state)) &&
+            (state.trainingMethod === "cpt" ||
+              isRlTrainingMethod(state.trainingMethod) ||
+              !rlObjectiveSupported(state)) &&
             trainingObjective !== "sft"
           ) {
             return;
@@ -2090,9 +2118,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             config.training ?? {},
             "early_stopping_patience",
           );
-          const importsDrafter = Object.hasOwn(
+          const importsDrafter = Object.hasOwn(config.training ?? {}, "drafter");
+          const importsGrpo = Object.hasOwn(config.training ?? {}, "grpo");
+          const importsPreference = Object.hasOwn(
             config.training ?? {},
-            "drafter",
+            "preference",
           );
           setUserEdit((state) => {
             const importsCompletionsInCpt =
@@ -2118,6 +2148,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               ...(importsDrafter
                 ? drafterStateFrom(config.training?.drafter)
+                : {}),
+              ...(importsGrpo
+                ? { grpo: grpoConfigFrom(config.training?.grpo) }
+                : {}),
+              ...(importsPreference
+                ? {
+                    preference: preferenceConfigFrom(
+                      config.training?.preference,
+                      config.training?.preference_method,
+                    ),
+                  }
                 : {}),
               ...(patch.trainOnCompletions !== undefined
                 ? { trainOnCompletionsDefaultPendingFor: null }
@@ -2200,10 +2241,12 @@ export function loadYamlTrainingConfig(
     trainingObjective !== "sft" &&
     useTrainingConfigStore.getState().trainingObjective !== trainingObjective;
   if (dropped) {
-    // The file's learning rate is the RL one, far too low for SFT.
-    useTrainingConfigStore.setState({
-      learningRate: sftLearningRate(useTrainingConfigStore.getState()),
-    });
+    // The file's learning rate is the RL one, far too low for SFT; the RL methods keep it.
+    if (!isRlTrainingMethod(store.trainingMethod)) {
+      useTrainingConfigStore.setState({
+        learningRate: sftLearningRate(useTrainingConfigStore.getState()),
+      });
+    }
     return isMac ? "loadedAsSft" : "objectiveDropped";
   }
   if (!isMac && Object.keys(rl).length > 0) {

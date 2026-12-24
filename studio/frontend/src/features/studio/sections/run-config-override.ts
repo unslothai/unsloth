@@ -31,6 +31,7 @@ export function mapRunConfigToOverride(
     trainingMethod: parseBackendTrainingMethod(
       config.training_type,
       config.load_in_4bit,
+      config.rl_method,
     ),
     isDecision: config.is_decision === true,
     objective:
@@ -51,6 +52,8 @@ export function mapRunConfigToOverride(
         ? "loftq"
         : config.use_dora
           ? "dora"
-          : "lora",
+          : config.use_pissa
+            ? "pissa"
+            : "lora",
   };
 }

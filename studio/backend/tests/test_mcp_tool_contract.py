@@ -36,6 +36,8 @@ from .mcp_harness import (
 from .test_mcp_tools_audio import TRANSCRIPT
 from .test_mcp_tools_text import CHAT, URGENT
 
+from ._sparse_file import extend_sparse
+
 EXPORT = {"checkpoint": "qwen-lora", "format": "gguf"}
 ONE = {"state": "x", "questions": URGENT}
 
@@ -50,7 +52,7 @@ def _big_png(tmp_path):
 def _huge_wav(tmp_path):
     huge = tmp_path / "huge.wav"
     with huge.open("wb") as handle:
-        handle.truncate(200 * 1024 * 1024 + 1)
+        extend_sparse(handle, 200 * 1024 * 1024 + 1)
     return {"workflow": "clone", "text": "Hi", "reference": {"path": str(huge)}}
 
 
@@ -171,7 +173,7 @@ ROUTE_ERRORS = [
     (
         "chat",
         {"prompt": "hi"},
-        {CHAT: _no_model("No model loaded. Call POST /inference/load first.", 400, "llm")},
+        {CHAT: _no_model("No model loaded. Call POST /models/load first.", 400, "llm")},
         ("starts", "[not_loaded kind=llm] No model loaded. (HTTP 400) "),
         ("ends", "Load a chat model with load_model first; list_models shows the downloaded ones."),
     ),

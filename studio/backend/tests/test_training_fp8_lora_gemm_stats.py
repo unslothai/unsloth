@@ -76,8 +76,10 @@ def _core(stats):
 
 
 def _needs_trainer():
-    pytest.importorskip("unsloth")
-    pytest.importorskip("trl")
+    # A submodule, with ImportError: other files stub `unsloth` as a plain module, and an install without
+    # unsloth_zoo raises ImportError (not ModuleNotFoundError) from the package init.
+    pytest.importorskip("unsloth.models.loader", exc_type = ImportError)
+    pytest.importorskip("trl", exc_type = ImportError)
 
 
 def _trainer(precision, model = None):

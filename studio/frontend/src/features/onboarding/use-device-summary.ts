@@ -3,11 +3,13 @@
 
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { authFetch } from "@/features/auth";
+import { useInferenceGpuInfo } from "@/hooks/use-gpu-info";
 import {
   refreshHardwareInfo,
   useHardwareInfo,
 } from "@/hooks/use-hardware-info";
 import { useEffect, useState } from "react";
+import { onboardingAccelerator } from "./lib/accelerator";
 import { videoAvailable } from "./lib/pages";
 
 export type DeviceSummary =
@@ -44,6 +46,7 @@ const DETECT_TIMEOUT_MS = 60_000;
 // Reactive, not a snapshot: on a first run the verdict is still a guess when the dialog mounts.
 export function useDeviceSummary(): DeviceSummary {
   const hardware = useHardwareInfo();
+  const inference = useInferenceGpuInfo();
   const unknown = usePlatformStore((s) => s.capabilitiesUnknown());
   const appleSilicon = usePlatformStore((s) => s.appleSilicon);
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
@@ -81,13 +84,9 @@ export function useDeviceSummary(): DeviceSummary {
 
   if (failed) return { status: "error" };
   if (unknown || !hardware.loaded) return { status: "checking" };
-  const primary = hardware.gpus[0];
   return {
     status: "ready",
-    gpuName: hardware.gpuName ?? primary?.name ?? null,
-    gpuCount: hardware.gpus.length,
-    vramGb: hardware.vramTotalGb ?? primary?.vramTotalGb ?? null,
-    unifiedMemory: appleSilicon || primary?.unifiedMemory === true,
+    ...onboardingAccelerator(hardware, inference, appleSilicon),
     appleSilicon,
     ramGb,
     train: !trainUnavailable,

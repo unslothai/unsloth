@@ -24,6 +24,14 @@ from models.training import TrainingStartRequest
 BASE = {"model_name": "unsloth/Qwen3-4B-Base", "training_type": "LoRA/QLoRA", "format_type": "auto"}
 
 
+@pytest.mark.parametrize("rl_method", ["grpo", "dpo", "orpo", "kto"])
+def test_an_objective_and_an_rl_method_are_refused_together(rl_method):
+    settings = {"grpo": {"rewards": [{"type": "xml_format"}]}} if rl_method == "grpo" else {}
+    assert TrainingStartRequest(**BASE, rl_method = rl_method, **settings).objective == "sft"
+    with pytest.raises(ValidationError, match = "set only one of them"):
+        TrainingStartRequest(**BASE, rl_method = rl_method, objective = "dpo", **settings)
+
+
 def test_grpo_rows_keep_answer_out_of_the_prompt():
     ds = Dataset.from_list([{"question": "2+2?", "answer": "4", "junk": 1}])
     out, roles = format_rl_dataset(ds, "grpo")

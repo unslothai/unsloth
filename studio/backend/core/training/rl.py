@@ -1003,6 +1003,8 @@ def _config_kwargs(config_cls, config_args: dict) -> dict:
     if ratio and "warmup_ratio" not in allowed and not config_args.get("warmup_steps"):
         # Transformers 5 folds warmup_ratio into warmup_steps: a float below 1 is a ratio.
         config_args = {**config_args, "warmup_steps": float(ratio)}
+    # Unsloth's configs take the LoRA+ ratio as an init argument, not as a dataclass field.
+    allowed.add("loraplus_lr_ratio")
     return {k: v for k, v in config_args.items() if k in allowed}
 
 

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RlMetricPoint, TrlMetrics } from "./runtime";
+
 export interface TrainingRunSummary {
   id: string;
   status: "running" | "completed" | "stopped" | "error";
@@ -41,10 +43,10 @@ export interface TrainingRunMetrics {
   grad_norm_step_history: number[];
   eval_loss_history: number[];
   eval_step_history: number[];
-  /** DPO/ORPO/GRPO only; absent from older backends. */
-  rl_history?: ({ step: number } & Record<string, number | null>)[];
   final_epoch: number | null;
   final_num_tokens: number | null;
+  /** RL runs only; absent from older backends. An `objective` run's points keep TRL's log keys. */
+  rl_history?: (RlMetricPoint | ({ step: number } & TrlMetrics))[];
 }
 
 export interface TrainingRunDetailResponse {

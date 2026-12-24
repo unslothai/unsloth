@@ -270,9 +270,9 @@ def test_load_refusal_by_family_and_path(monkeypatch):
     for fam in (ltx2, wan):
         assert video_lora.load_refusal(fam, "pipeline", None) is None
         assert video_lora.load_refusal(fam, "pipeline", "int8") is None
-        assert "GGUF" in video_lora.load_refusal(fam, "gguf", None)
         assert "single-file" in video_lora.load_refusal(fam, "single_file", None)
         assert video_lora.dense_transformer_quant(fam, None, [("x", 1.0)]) is None
+    assert "GGUF" in video_lora.load_refusal(wan, "gguf", None)  # LTX-2.x: test_video_gguf_lora
     # MiniMax-H3 keeps LoRAs as an unmerged side branch: the hosted quantized denoiser stays a valid pick.
     assert video_lora.load_refusal(h3, "pipeline", None) is None
     assert video_lora.load_refusal(h3, "pipeline", "none") is None
@@ -410,7 +410,8 @@ def test_a_cache_only_load_resolves_hub_adapters_without_the_network(monkeypatch
         [("someone/wan-lora", 1.0)], family = "wan2.2-ti2v-5b", hf_token = None, local_files_only = True
     )
     assert out == (("wan-lora", str(snapshot / "my_lora.safetensors"), 1.0, None),)
-    assert snapshots == [("someone/wan-lora", True)]
+    # Both cache roots may be listed, always offline.
+    assert snapshots and set(snapshots) == {("someone/wan-lora", True)}
     assert downloads == [("someone/wan-lora", "my_lora.safetensors", True)]
 
 

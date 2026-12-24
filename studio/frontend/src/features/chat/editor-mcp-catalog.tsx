@@ -38,6 +38,7 @@ export const EDITOR_MCP: Record<EditorMcpId, EditorCopy> = {
     ],
     portHint: "Match the HTTP port in MCP for Unity.",
     sandboxWarning: true,
+    more: true,
   },
   unreal: {
     name: "Unreal Engine",

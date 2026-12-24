@@ -6,6 +6,7 @@ import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
+import { terminalJobStatus } from "../types/rag";
 import type {
   DocumentUploadResult,
   FolderSyncJob,
@@ -85,22 +86,25 @@ async function ragUpload(
 }
 
 /** Not gated on sqlite-vec. Scanned pages past `maxChars` are not OCR'd. `boxes` asks for the
- *  text blocks of an image Tesseract read. */
+ *  text blocks of an image Tesseract read, `pageNumbers` for a heading over each PDF page. */
 export async function extractDocumentText(
   file: File,
   beforeRetry?: () => void,
   maxChars?: number,
   boxes?: boolean,
+  pageNumbers?: boolean,
 ): Promise<{
   text: string;
   truncated: boolean;
   warning?: string;
+  unread_pages?: number[];
   blocks?: unknown[];
 }> {
   const form = new FormData();
   form.append("file", file);
   if (maxChars !== undefined) form.append("max_chars", String(maxChars));
   if (boxes) form.append("boxes", "true");
+  if (pageNumbers) form.append("page_numbers", "true");
   const response = await authFetch(
     `${RAG_BASE}/extract-text`,
     { method: "POST", body: form },
@@ -112,6 +116,7 @@ export async function extractDocumentText(
     text: string;
     truncated: boolean;
     warning?: string;
+    unread_pages?: number[];
     blocks?: unknown[];
   };
 }
@@ -579,7 +584,7 @@ export function watchProjectFolderJob(projectId: string, jobId: string): void {
         try {
           const job = await getFolderSyncJob(jobId);
           consecutiveFailures = 0;
-          if (job.status === "completed" || job.status === "failed") {
+          if (terminalJobStatus(job.status)) {
             break;
           }
         } catch (error) {

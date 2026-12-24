@@ -41,7 +41,12 @@ function clamp(value: number, [lo, hi]: readonly [number, number]): number {
 }
 
 export function isDrafterStrategy(value: unknown): value is DrafterStrategy {
-  return value === "auto" || value === "mtp" || value === "eagle3";
+  return (
+    value === "auto" ||
+    value === "mtp" ||
+    value === "eagle3" ||
+    value === "dspark"
+  );
 }
 
 export function isDrafterDataSource(
@@ -133,6 +138,8 @@ export function drafterEligible(
     config.modelType !== "embeddings" &&
     !config.isEmbeddingModel &&
     config.trainingMethod !== "cpt" &&
+    config.trainingMethod !== "grpo" &&
+    config.trainingMethod !== "preference" &&
     // A vision / audio model on a text dataset trains the text path, which the drafter supports.
     !(config.isVisionModel && config.isDatasetImage === true) &&
     !(config.isAudioModel && config.isDatasetAudio)

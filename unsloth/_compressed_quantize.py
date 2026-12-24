@@ -173,6 +173,31 @@ def _build_calibration_dataset(tokenizer, kind, value, num_samples, max_seq_leng
     return ds.map(_tokenize, remove_columns = ds.column_names)
 
 
+def _use_the_cpu_without_a_card():
+    """llm-compressor asks compressed-tensors for the memory of every device. Without an accelerator some versions find no
+    device at all, and the others read the RAM in a way Windows does not have. True if the CPU was filled in."""
+    import torch
+
+    try:
+        from compressed_tensors.offload import dispatch
+        dispatch.get_device_memory
+    except (ImportError, AttributeError):
+        return False
+    accelerator = getattr(torch, "accelerator", None)
+    if torch.cuda.is_available() or (accelerator is not None and accelerator.is_available()):
+        return False
+    try:
+        if dispatch.get_device_memory():
+            return False
+    except Exception:
+        pass
+    import psutil
+
+    memory = psutil.virtual_memory().total
+    dispatch.get_device_memory = lambda: {torch.device("cpu"): memory}
+    return True
+
+
 def _from_pretrained(auto_model, model_path, trust_remote_code):
     import torch
 
@@ -195,6 +220,84 @@ def _from_pretrained(auto_model, model_path, trust_remote_code):
         )
 
 
+def _lora_rounding():
+    # By file: importing the unsloth package would patch the transformers this process quantizes with.
+    import importlib.util
+
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "lora_rounding.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_lora_rounding", source)
+    rounding = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rounding)
+    return rounding
+
+
+def _grid(module, rounding):
+    """(scale per weight, grid) of a module's quantized weight, or None for a format not known here."""
+    import torch
+    from compressed_tensors.quantization.lifecycle.forward import dequantize
+
+    args = module.quantization_scheme.weights
+    kind, bits = str(getattr(args.type, "value", args.type)), int(args.num_bits)
+    if not args.symmetric:
+        return None
+    if kind == "float" and bits == 8:
+        grid = rounding.FP8_GRID
+    elif kind == "float" and bits == 4:
+        grid = rounding.FP4_GRID
+    elif kind == "int":
+        grid = rounding.int_grid(bits)
+    else:
+        return None
+    weight = module.weight
+    if (
+        module.weight_scale.shape == (len(weight), 1)
+        and getattr(module, "weight_global_scale", None) is None
+    ):
+        return module.weight_scale.float(), grid  # one scale per row
+    # What a code of 1 decodes to is the scale, whatever the layout of the scales.
+    scale = dequantize(
+        torch.ones_like(weight, dtype = torch.float32),
+        module.weight_scale.float(),
+        None,
+        args = args,
+        global_scale = getattr(module, "weight_global_scale", None),
+    )
+    return scale, grid
+
+
+def _keep_lora(model, path):
+    """Round the merged weights of a base that already sat on the export's grid so that the LoRA in `path` survives.
+    Returns how many layers were rounded here; the quantizer then finds them on its grid and writes them as they are."""
+    import torch
+    from compressed_tensors.utils import update_offload_parameter
+    from safetensors import safe_open
+
+    rounding = _lora_rounding()
+    done = 0
+    with safe_open(path, "pt") as factors, torch.no_grad():
+        names = {key[: -len(".lora_A")] for key in factors.keys() if key.endswith(".lora_A")}
+        for name, module in model.named_modules():
+            if name not in names or getattr(module, "weight_scale", None) is None:
+                continue
+            weight, grid = module.weight, _grid(module, rounding)
+            A, B = (factors.get_tensor(f"{name}.lora_{x}").to(weight.device) for x in "AB")
+            if grid is None or tuple(weight.shape) != (B.shape[0], A.shape[1]):
+                continue
+            scale, grid = grid
+            rounded = rounding.round_merged_on_grid(
+                weight.data, lambda start, stop: B[start:stop] @ A, scale, grid, name
+            )
+            if rounded is not None:
+                if type(module._parameters) is dict and not hasattr(module, "_hf_hook"):
+                    # Not a copy into the old weight, whose pages are those of the checkpoint file.
+                    weight.data = rounded
+                else:
+                    # An offloaded layer hands out a copy of its weight: writing into that would be lost.
+                    update_offload_parameter(module, "weight", rounded)
+                done += 1
+    return done
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required = True, help = "merged 16bit HF checkpoint dir")
@@ -208,6 +311,7 @@ def main():
     ap.add_argument("--is-vlm", action = "store_true")
     ap.add_argument("--trust-remote-code", action = "store_true")
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
+    ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
     args = ap.parse_args()
 
@@ -232,6 +336,7 @@ def main():
     else:
         auto_model, auto_proc = AutoModelForCausalLM, AutoTokenizer
 
+    _use_the_cpu_without_a_card()
     model = _from_pretrained(auto_model, args.model, args.trust_remote_code)
     model.eval()
     # A tokenizer may be absent if the caller saved it separately; only calibration needs one.
@@ -308,7 +413,24 @@ def main():
                 **moe_kwargs,
             )
     else:
-        oneshot(model = model, recipe = _make_recipe())
+        # Without a processor, oneshot loads the tokenizer a second time.
+        oneshot(model = model, recipe = _make_recipe(), processor = tokenizer)
+
+    if args.lora:
+        try:
+            kept = _keep_lora(model, args.lora)
+        except Exception as e:
+            kept = 0
+            print(
+                f"Unsloth: could not round for the LoRA ({type(e).__name__}: {e}); a small LoRA can be rounded away "
+                "when the model was trained on weights of this same format.",
+                flush = True,
+            )
+        if kept:
+            print(
+                f"Unsloth: {kept} layers already were in this format before training; rounded them so that the LoRA is kept.",
+                flush = True,
+            )
 
     os.makedirs(args.out, exist_ok = True)
     save_kwargs = {"variant": args.variant} if args.variant else {}

@@ -142,6 +142,12 @@ def run_without_native_path_secret(
         for key, value in environment.items():
             os.environ[key] = value
 
+    try:
+        from utils.subprocess_compat import survive_refused_windows_libraries
+        survive_refused_windows_libraries()
+    except Exception:
+        pass
+
     # Before transformers is imported: a late sentencepiece sentinel breaks tokenizer loads.
     try:
         from utils.sentencepiece_guard import disable_sentencepiece_on_windows
@@ -279,8 +285,8 @@ def _native_path_log_spellings(path: str) -> tuple[str, ...]:
 
 
 def redact_native_paths(value: str) -> str:
-    with _REDACTION_LOCK:
-        paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
+    # No lock: a finalizer that logs may need it on this thread. sorted() copies in one step; writers only append/trim.
+    paths = sorted(_NATIVE_PATH_REDACTIONS, key = len, reverse = True)
     redacted = value
     for path in paths:
         for variant in _native_path_log_spellings(path):

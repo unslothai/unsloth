@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import types
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -637,11 +638,14 @@ def _smi_rows(hw: Any) -> Optional[dict]:
     return memo[key]
 
 
-def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
+def smi_free_total_mib(
+    ordinal: int, *, unreserved: bool = False
+) -> tuple[Optional[int], Optional[int]]:
     """(free, total) MiB of torch ordinal ``ordinal`` from nvidia-smi, so a card can be sized without a CUDA context
     on it. (None, None) wherever ``resolve_auto_cuda_ordinal`` would not trust the rows (ROCm, a CUDA order other
     than nvidia-smi's, a mask naming no card, an integrated or MIG card, missing telemetry). An R570+ MIG instance
-    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Never raises."""
+    ordinal is sized from that instance's own slice row, or (None, None) when it was not read. Total minus used counts
+    what the driver reserves as free (413 MiB on an RTX 5090); ``unreserved`` reads memory.free instead. Never raises."""
     try:
         from utils.hardware import hardware as hw
 
@@ -667,6 +671,9 @@ def smi_free_total_mib(ordinal: int) -> tuple[Optional[int], Optional[int]]:
             total, used = device.get("vram_total_gb"), device.get("vram_used_gb")
             if total is None or used is None:
                 return None, None
+            if unreserved:
+                free = device.get("vram_free_bytes")
+                return None if free is None else int(free) >> 20, int(float(total) * 1024)
             return int(max(float(total) - float(used), 0.0) * 1024), int(float(total) * 1024)
     except Exception:  # noqa: BLE001 -- an unreadable card is simply not used
         pass
@@ -1063,13 +1070,29 @@ def _xpu_target(torch: Any) -> DiffusionDeviceTarget:
     )
 
 
+_MPS_BF16_LOCK = threading.Lock()
+# (torch module, answer): keyed on the module so a stand-in torch gets its own probe.
+_mps_bf16_probe: Optional[tuple[Any, bool]] = None
+
+
 def _mps_supports_bfloat16(torch: Any) -> bool:
-    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess."""
-    try:
-        x = torch.ones(2, dtype = torch.bfloat16, device = "mps")
-        return bool(torch.isfinite((x + x).float()).all().item())
-    except Exception:
-        return False
+    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess. Run once per process
+    under a lock: status polls resolve the target from several threads, and concurrent MPS ops crash the process
+    (pytorch/pytorch#197805)."""
+    global _mps_bf16_probe
+    cached = _mps_bf16_probe
+    if cached is not None and cached[0] is torch:
+        return cached[1]
+    with _MPS_BF16_LOCK:
+        cached = _mps_bf16_probe
+        if cached is None or cached[0] is not torch:
+            try:
+                x = torch.ones(2, dtype = torch.bfloat16, device = "mps")
+                ok = bool(torch.isfinite((x + x).float()).all().item())
+            except Exception:
+                ok = False
+            cached = _mps_bf16_probe = (torch, ok)
+        return cached[1]
 
 
 MPS_HIGH_WATERMARK_ENV = "PYTORCH_MPS_HIGH_WATERMARK_RATIO"

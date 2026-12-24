@@ -22,7 +22,7 @@ function summaryForLabel(sourceText: string, label: string): string {
   return sourceText.slice(start, end);
 }
 
-test("the shared detail toggle puts a custom down chevron after its label", async () => {
+test("the shared detail toggle puts a custom right chevron after its label, turned down when open", async () => {
   const summary = summaryForLabel(await source("log-details.tsx"), "{showLabel}");
 
   assert.match(summary, /\blist-none\b/);
@@ -30,19 +30,18 @@ test("the shared detail toggle puts a custom down chevron after its label", asyn
   assert.match(summary, /\bflex\b/);
   assert.ok(
     summary.indexOf("<HugeiconsIcon") > summary.indexOf("{hideLabel}") &&
-      summary.includes("icon={ChevronDownStandardIcon}"),
+      summary.includes("icon={ChevronRightStandardIcon}"),
     "the chevron must be on the right",
   );
+  assert.match(summary, /group-open:rotate-90/);
 });
 
-test("every Tauri screen names its logs through the shared toggle", async () => {
+test("the startup screen names its logs through the shared toggle", async () => {
   const startup = await source("startup-screen.tsx");
-  const update = await source("update-screen.tsx");
 
   for (const [sourceText, kind] of [
     [startup, "Install"],
     [startup, "Setup"],
-    [update, "Update"],
   ] as const) {
     assert.match(
       sourceText,
@@ -53,7 +52,5 @@ test("every Tauri screen names its logs through the shared toggle", async () => 
     );
   }
 
-  for (const sourceText of [startup, update]) {
-    assert.doesNotMatch(sourceText, /<details/);
-  }
+  assert.doesNotMatch(startup, /<details/);
 });

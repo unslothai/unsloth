@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isTextDiffusionModelId } from "@/features/hub/lib/model-capabilities";
+import { isTextDiffusionLm } from "@/features/hub/lib/model-capabilities";
 import type { TrainingObjective } from "@/types/training";
 
 export type RlObjective = Exclude<TrainingObjective, "sft">;
+
+/** The GRPO and Preference methods are a separate RL path (`rl_method`) that takes no objective. */
+export function isRlTrainingMethod(method: string | undefined): boolean {
+  return method === "grpo" || method === "preference";
+}
 
 /** RL needs a text dataset and a text or vision-language model; the backend refuses the rest. */
 export function rlObjectiveSupported(s: {
@@ -21,7 +26,7 @@ export function rlObjectiveSupported(s: {
     s.modelType !== "decision" &&
     s.modelType !== "embeddings" &&
     s.modelType !== "audio" &&
-    !isTextDiffusionModelId(s.selectedModel)
+    !(s.selectedModel && isTextDiffusionLm(s.selectedModel))
   );
 }
 
@@ -32,9 +37,12 @@ export function effectiveTrainingObjective(s: {
   isDatasetImage?: boolean | null;
   isDatasetAudio?: boolean;
   isVisionModel?: boolean;
+  trainingMethod?: string;
   trainingObjective: TrainingObjective;
 }): TrainingObjective {
-  if (!rlObjectiveSupported(s)) return "sft";
+  if (isRlTrainingMethod(s.trainingMethod) || !rlObjectiveSupported(s)) {
+    return "sft";
+  }
   // The backend refuses DPO/ORPO for vision-language models (no token_type_ids in TRL's batches).
   return s.isVisionModel && isPreferenceObjective(s.trainingObjective)
     ? "sft"

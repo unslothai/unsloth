@@ -877,6 +877,14 @@ def test_batching_race_keeps_serial_on_a_drooping_card(tau, monkeypatch):
 # per-arch on / off list lives in one of these; a new one, or a card added to / dropped from one, fails until it is
 # listed here with its measurement.
 CAPABILITY_TABLES = {
+    "diffusion_convrot_hosted.py:_DEFAULT_CAPABILITIES": (
+        [(12, 1)],
+        "Krea-2-Turbo hosted INT8, 12 prompts, 1024 px, LPIPS to bf16 and s per picture, as published / rotated: RTX Spark 0.188 / 0.074 and 20.8 / 9.5 s; RTX 3090 stays off with 0.162 / 0.099, 6.23 / 6.44 s and 8 s more load; RTX 40 and 50 not measured",
+    ),
+    "diffusion_int8_cutlass.py:_SETTLED": (
+        [(8, 6)],
+        "one CUTLASS tile per row range instead of three races, every candidate timed back to back per weight shape, output step included: RTX 3060 170 W, 3070 240 W, 3090 320 W, tile 5 best or within 2% from 4096 rows; MiniMax-H3-Image 2048x2048 on the 3090 9.31 s vs 9.60 s raced",
+    ),
     "video_batch.py:WAN_AUTO_CAPABILITIES": (
         [(8, 0)],
         "Wan 2.2 TI2V-5B Low VRAM batched on Auto: A100 1.54x by 2, 1.71x by 4, byte-identical to solo; L4 1.01-1.04x and batched clips drift from solo, so serial (#20249)",
@@ -933,6 +941,14 @@ CAPABILITY_TABLES = {
         [(8, 0), (8, 9), (10, 0), (12, 0)],
         "determinism: Qwen-Image B200 26 dB apart; 6/6 bitwise with the filter",
     ),
+    "diffusion_flux3_step_kernels.py:ARCH": (
+        [(8, 9)],
+        "FLUX.3 klein INT8 1024^2, 16 steps on an RTX 4090: 1.949 -> 1.793 s with wheel 1.0.2; off with older wheels",
+    ),
+    "diffusion_fp8_triton_gemm.py:_ACC16_CAPS": (
+        [(12, 0)],
+        "fp8 GEMM with fp16 sums, RTX 5090 under Windows at 1024x1024: FLUX.3 klein 1.93 -> 1.53 s, Qwen-Image-2.1 7.70 -> 5.94 s; RTX Spark (12, 1) 1% slower, so it keeps the fp32 sums (#25504)",
+    ),
     "diffusion_fp8_unit_scale.py:_ADA_CAPS": (
         [(8, 9)],
         "fp8 unit-scale path is the Ada fp8 GEMM route",
@@ -969,6 +985,16 @@ CAPABILITY_TABLES = {
         [(12, 0)],
         "host-TMA tile for M >= _SHAPE_MIN_M on RTX PRO 6000",
     ),
+    "diffusion_int8_gemm.py:CUDA_NATIVE_SHARED_ROTQ_CAPS": (
+        [(8, 9)],
+        "one shared ConvRot rotation + int8 act quant across Q/K/V (+ MLP in) on eager native W8A8: L4 3.1% faster "
+        "per FLUX.3 Klein step, RTX 5090 2.6% slower so sm120 stays per-Linear (#23442)",
+    ),
+    "diffusion_int8_gemm.py:ROTQ_WITHOUT_GEMM_ARCHS": (
+        [(8, 6)],
+        "H3-Image keeps rotq_h16 after a lost Triton GEMM check: RTX 3060 3.78 -> 2.65 s/step, RTX 3090 1.79 -> 1.25, "
+        "pixels identical to the passing-verdict route (#22620); sm87 / sm90 / sm121 unmeasured",
+    ),
     "diffusion_nvfp4_install.py:FLASHINFER_JIT_CACHE_ARCH": (
         [(10, 0), (10, 3), (12, 0)],
         "packaging: which flashinfer jit-cache provider holds each arch's NVFP4 kernels",
@@ -994,12 +1020,12 @@ CAPABILITY_TABLES = {
         "strip decode within A/A noise of the fused one or faster on T4 and L4 (A100 3% slower)",
     ),
     "diffusion_vae_strips.py:CARRY_CAPS": (
-        [(7, 5), (8, 0), (8, 9), (12, 0)],
-        "carried-bias strips 3.5-7.4% faster than fused on T4, A100, L4, RTX PRO 6000 (FLUX.1 / SDXL / FLUX.2 at 1024 and 2048 px)",
+        [(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)],
+        "carried-bias strips 3.5-7.4% faster than fused on T4, A100, L4, RTX PRO 6000 (sm120) and GB10 (sm121) (FLUX.1 / SDXL / FLUX.2 at 1024 and 2048 px)",
     ),
     "diffusion_vae_strips.py:_FOLD_CAPS": (
-        [(7, 5), (8, 0), (8, 9), (12, 0)],
-        "the same strip sweep: folded upsample",
+        [(7, 5), (8, 0), (8, 9), (12, 0), (12, 1)],
+        "the same strip sweep: folded upsample (sm120 + Blackwell GB10 sm121)",
     ),
     "video_minimax_h3_attn.py:H3_FLASH_FASTER_ARCHS": (
         [(8, 0), (8, 9)],

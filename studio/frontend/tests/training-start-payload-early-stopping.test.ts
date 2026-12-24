@@ -54,7 +54,7 @@ test("a fractional, negative or huge field becomes a whole number the backend ac
   assert.equal(sent(50000), 1000);
 });
 
-test("decision and embedding models never send it", () => {
+test("decision models never send it", () => {
   assert.equal(
     payloadFor({
       modelType: "decision",
@@ -63,10 +63,21 @@ test("decision and embedding models never send it", () => {
     }).early_stopping_patience,
     0,
   );
+});
+
+test("embedding models send it while evaluation is on", () => {
   assert.equal(
     payloadFor({
       modelType: "embeddings",
       evalSteps: 0.1,
+      earlyStoppingPatience: 3,
+    }).early_stopping_patience,
+    3,
+  );
+  assert.equal(
+    payloadFor({
+      modelType: "embeddings",
+      evalSteps: 0,
       earlyStoppingPatience: 3,
     }).early_stopping_patience,
     0,

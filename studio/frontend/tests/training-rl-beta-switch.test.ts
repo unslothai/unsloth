@@ -34,3 +34,16 @@ test("a positive beta carries over between objectives", () => {
   store.getState().setTrainingObjective("dpo");
   assert.equal(store.getState().rlBeta, 0.2);
 });
+
+for (const method of ["grpo", "preference"] as const) {
+  test(`the ${method} method clears the objective and refuses a new one`, () => {
+    const store = useTrainingConfigStore;
+    store.getState().reset();
+    store.getState().setTrainingObjective("orpo");
+    store.getState().setTrainingMethod(method);
+    assert.equal(store.getState().trainingObjective, "sft");
+    assert.equal(store.getState().learningRate, 5e-6);
+    store.getState().setTrainingObjective("grpo");
+    assert.equal(store.getState().trainingObjective, "sft");
+  });
+}

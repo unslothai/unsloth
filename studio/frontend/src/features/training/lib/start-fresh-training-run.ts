@@ -36,7 +36,10 @@ import {
   trainingDatasetCacheRejections,
 } from "./dataset-cache-rejection";
 import { checkDecisionDatasetColumns } from "./decision-dataset";
-import { shouldUseVisionDatasetCheck } from "./fresh-dataset-check";
+import {
+  readsOwnColumns,
+  shouldUseVisionDatasetCheck,
+} from "./fresh-dataset-check";
 import { isMissingLocalDatasetCacheError } from "./local-cache-errors";
 import {
   effectiveTrainingObjective,
@@ -760,6 +763,7 @@ function needsManualMapping(
   isAudio: boolean,
 ): boolean {
   return (
+    !readsOwnColumns(config.trainingMethod) &&
     !isRawTextDatasetFormat(config.datasetFormat) &&
     (check.requires_manual_mapping ||
       check.detected_format === "custom_heuristic") &&

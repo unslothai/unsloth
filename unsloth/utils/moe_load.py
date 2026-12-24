@@ -197,7 +197,17 @@ class MoERoutingLoad:
         if logits is None:
             return
         mask = kwargs.get("attention_mask")
-        self.count(logits, mask if torch.is_tensor(mask) and mask.dim() == 2 else None)
+        if not (torch.is_tensor(mask) and mask.dim() == 2):
+            mask = None
+            try:
+                from ..models.moe_router_aux import packed_real_prefix
+            except ImportError:
+                pass
+            else:
+                logits = list(
+                    packed_real_prefix(logits)
+                )  # what the loss counted: no packed filler tail
+        self.count(logits, mask)
 
     @torch.no_grad()
     def count(

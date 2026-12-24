@@ -200,7 +200,7 @@ def test_the_download_plan_route_checks_before_staging(guardrail):
 
     source = inspect.getsource(video_routes.video_download_plan)
     check = source.index("refuse_without_guardrail_access,\n")
-    assert check < source.index("backend.download_plan,")
+    assert check < source.index("backend.download_plan")
 
 
 def test_turned_on_the_checker_covers_edge_too(guardrail):

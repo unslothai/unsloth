@@ -357,15 +357,17 @@ def _fp8_to_nf4_armed(explicit_4bit, config):
     try:
         from .models.fp8_to_nf4 import (
             _PACKED_EXPERT_DTYPES,
+            _checkpoint_expert_dtype,
             fp8_block_quantization_config,
             fp8_to_nf4_unavailable_reason,
         )
         from .models.mistral_format import mistral_format_conversions_active
 
-        quant = fp8_block_quantization_config(config())
+        resolved = config()
+        quant = fp8_block_quantization_config(resolved)
         if quant is None or mistral_format_conversions_active():
             return False
-        if str(quant.get("expert_dtype") or "").lower() in _PACKED_EXPERT_DTYPES:
+        if _checkpoint_expert_dtype(resolved, quant) in _PACKED_EXPERT_DTYPES:
             return False
         return fp8_to_nf4_unavailable_reason() is None
     except Exception as exc:
@@ -1034,8 +1036,9 @@ def _describe(
 
 
 _DTYPE_BYTES = {
-    "F64": 8, "I64": 8, "U64": 8, "F32": 4, "I32": 4, "U32": 4, "F16": 2, "BF16": 2, "I16": 2, "U16": 2,
-    "F8_E4M3": 1, "F8_E5M2": 1, "I8": 1, "U8": 1, "BOOL": 1,
+    "F64": 8, "I64": 8, "U64": 8, "C64": 8, "F32": 4, "I32": 4, "U32": 4, "F16": 2, "BF16": 2, "I16": 2, "U16": 2,
+    "F8_E4M3": 1, "F8_E5M2": 1, "F8_E4M3FNUZ": 1, "F8_E5M2FNUZ": 1, "F8_E8M0": 1, "I8": 1, "U8": 1, "BOOL": 1,
+    "F6_E2M3": 0.75, "F6_E3M2": 0.75, "F4": 0.5,
 }  # fmt: skip
 _PACKED = ("U8", "I8")
 
@@ -1340,14 +1343,29 @@ def _loader_precision():
 
 def _config(name, call, revision):
     from transformers import AutoConfig
-    return AutoConfig.from_pretrained(
+
+    from .models.modelopt_fp8 import attach_hf_quant_config
+
+    hub_kwargs = {
+        "local_files_only": call.get("local_files_only", False),
+        "cache_dir": call.get("cache_dir", None),
+    }
+    config = AutoConfig.from_pretrained(
         name,
         token = call.get("token"),
         revision = revision,
         trust_remote_code = bool(call.get("trust_remote_code")),
-        local_files_only = call.get("local_files_only", False),
-        cache_dir = call.get("cache_dir", None),
+        **hub_kwargs,
     )
+    # Mirrors the loader: ModelOpt checkpoints may declare their format only in hf_quant_config.json.
+    attach_hf_quant_config(
+        config,
+        token = call.get("token"),
+        model_name = name,
+        revision = revision,
+        hub_kwargs = hub_kwargs,
+    )
+    return config
 
 
 def _model_types(name, call, revision):
@@ -2000,7 +2018,55 @@ def _trainer_state_bytes(training_args, optimizer = None):
     )
 
 
-def _check_load_offload_credit(training_args, optimizer = None):
+def _adamw_4bit_embedding_bytes(
+    training_args,
+    model,
+    optim,
+    optimizer = None,
+):
+    """{element count: state bytes per element} of the embeddings adamw_4bit_unsloth keeps at 8 / 32 bits."""
+    if optim != "adamw_4bit_unsloth" or optimizer is not None:
+        return {}
+    from .optimizers.state_size import _adamw_4bit_options
+
+    _, numels, bits = _adamw_4bit_options(training_args, model, None)
+    per = {8: 2 + 8 / 256, 32: 8.0}.get(bits)
+    return {n: per for n in numels} if per else {}
+
+
+def _adamw_4bit_row_bytes(
+    training_args,
+    model,
+    optim,
+    optimizer = None,
+):
+    """{id: state bytes per element} of the PEFT token rows / input embedding LoRA factors adamw_4bit_unsloth keeps at 8 / 32 bits."""
+    if optim != "adamw_4bit_unsloth" or optimizer is not None or model is None:
+        return {}
+    from .optimizers.state_size import (
+        _4BIT_BLOCK,
+        _adamw_4bit_options,
+        _adamw_4bit_token_rows,
+        _parsed_optim_args,
+        _sibling,
+    )
+
+    min_numel, _, bits = _adamw_4bit_options(training_args, model, None)
+    per = {8: 2 + 8 / 256, 32: 8.0}.get(bits)
+    settings = _parsed_optim_args(_sibling("adamw_4bit"), training_args)
+    rows = _adamw_4bit_token_rows(model, settings, False, bits) if per else ()
+    return {
+        id(p): per
+        for p in model.parameters()
+        if id(p) in rows and p.numel() >= min_numel and p.numel() % _4BIT_BLOCK == 0
+    }
+
+
+def _check_load_offload_credit(
+    training_args,
+    optimizer = None,
+    model = None,
+):
     """A DDP / EP load sized with the offload credit assumed AdamW moments stepped in chunks: re-charge them for the
     Trainer's optimizer (its own state size; full when not chunked) and refuse what no longer fits."""
     credit = _STATE.get("offload_credit")
@@ -2008,7 +2074,19 @@ def _check_load_offload_credit(training_args, optimizer = None):
         return
     optim = _trainer_optim(training_args, optimizer)
     per = _trainer_state_bytes(training_args, optimizer)
-    actual = _offloaded_state_bytes(credit["trainable"] * per, optim, credit["largest"] * per)
+    moments, largest = credit["trainable"] * per, credit["largest"] * per
+    if model is not None:
+        emb = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
+        rows = _adamw_4bit_row_bytes(training_args, model, optim, optimizer)
+        for p in {
+            id(p): p
+            for p in model.parameters()
+            if p.requires_grad and (p.numel() in emb or id(p) in rows)
+        }.values():
+            p_per = rows.get(id(p)) or emb[p.numel()]
+            moments += p.numel() * (p_per - per)
+            largest = max(largest, p.numel() * p_per)
+    actual = _offloaded_state_bytes(moments, optim, largest)
     if actual - credit["charged"] <= credit["headroom"]:
         return
     raise ValueError(
@@ -2026,7 +2104,7 @@ def resolve_for_trainer(
 ):
     """Trainer.__init__ under UNSLOTH_PARALLEL=auto when no Unsloth load decided: size the built model.
     `optimizer`: the Trainer's `optimizers[0]` or `optimizer_cls_and_kwargs[0]`, which `optim` does not describe."""
-    _check_load_offload_credit(training_args, optimizer)
+    _check_load_offload_credit(training_args, optimizer, model)
     if _STATE["choice"] is not None or not auto_requested() or model is None:
         return _STATE["choice"]
 
@@ -2042,6 +2120,8 @@ def resolve_for_trainer(
         bucket_copy = not full or _full_finetune_bucket_copy()
         optim = _trainer_optim(training_args, optimizer)
         per_param = _trainer_state_bytes(training_args, optimizer)
+        per_embedding = _adamw_4bit_embedding_bytes(training_args, model, optim, optimizer)
+        per_row = _adamw_4bit_row_bytes(training_args, model, optim, optimizer)
         moments = largest = 0
         for p in list(model.parameters()) + list(model.buffers()):
             if id(p) in seen:
@@ -2052,6 +2132,7 @@ def resolve_for_trainer(
                 on_cuda += p.numel() * p.element_size()
             if getattr(p, "requires_grad", False):
                 # Per parameter: mixed trainable dtypes each keep their own gradient and bucket width.
+                per = per_row.get(id(p)) or per_embedding.get(p.numel(), per_param)
                 trainable += (
                     training_state_bytes(
                         p.numel(),
@@ -2059,10 +2140,10 @@ def resolve_for_trainer(
                         "sgd",  # gradient + bucket only; the moments are per_param
                         bucket_copy = bucket_copy,
                     )
-                    + p.numel() * per_param
+                    + p.numel() * per
                 )
-                moments += p.numel() * per_param
-                largest = max(largest, p.numel() * per_param)
+                moments += p.numel() * per
+                largest = max(largest, p.numel() * per)
         state = _state_with_offload(trainable, moments, optim, largest)
         # Already resident: on CPU it is out of the available RAM _budget reads (CUDA counts reserved).
         held = weights

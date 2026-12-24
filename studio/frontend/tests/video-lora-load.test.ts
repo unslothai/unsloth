@@ -90,7 +90,9 @@ test("the picker needs a reload exactly when it differs from what the resident b
 
 test("only a full pipeline load offers LoRAs; an older backend reads as none baked", () => {
   assert.equal(videoLoraCapable(status({})), true);
-  assert.equal(videoLoraCapable(status({ model_kind: "gguf" })), false);
+  // A GGUF takes them where the backend has no refusal (LTX-2.x); an older one always sends its reason.
+  assert.equal(videoLoraCapable(status({ model_kind: "gguf" })), true);
+  assert.equal(videoLoraCapable(status({ model_kind: "gguf", lora_refusal: "baked at load" })), false);
   assert.equal(videoLoraCapable(status({ model_kind: "single_file" })), false);
   assert.equal(videoLoraCapable(status({ loaded: false })), false);
   // A two-expert family refuses LoRAs at load, so the picker stays hidden.
@@ -106,7 +108,7 @@ test("a trained adapter deploys under its catalog stem", () => {
   assert.equal(trainedLoraId("plain"), "plain");
 });
 
-test("the video load and Reapply carry the selection; GGUF and single-file loads never do", () => {
+test("the video load and Reapply carry the selection; single-file loads never do", () => {
   const api = readSrc("features/video/api.ts");
   assert.match(api, /export interface VideoLoadRequest \{[\s\S]*?\n  loras\?: LoraSpecInput\[\];\n\}/);
   assert.match(api, /baked_loras\?: string\[\];\n  baked_lora_specs\?: LoraSpecInput\[\];/);
@@ -116,18 +118,18 @@ test("the video load and Reapply carry the selection; GGUF and single-file loads
   const load = page.slice(page.indexOf("const startRequest = loadVideoModel({"));
   assert.match(
     load.slice(0, 1500),
-    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),/,
+    /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),/,
   );
   // The hub pick's download plan sees the same selection, so a LoRA load never stages a hosted quantized denoiser.
   const plan = page.slice(page.indexOf("const plan = await getVideoDownloadPlan({\n          model_path: opts.displayRepoId ?? repoId,"));
   assert.match(
     plan.slice(0, 1400),
-    /\.\.\.\(opts\.kind === "pipeline" && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),\n        \}\);/,
+    /\.\.\.\(videoLoraKind\(opts\.kind\) && videoLoraSpecs\(opts\.loras\) \? \{ loras: videoLoraSpecs\(opts\.loras\) \} : \{\}\),\n        \}\);/,
   );
   const reapply = page.slice(page.indexOf("const handleReapply = useCallback("));
   assert.match(
     reapply.slice(0, 900),
-    /loras: l\.kind === "pipeline" \? videoLoraSpecs\(loraSelection\) : undefined,[\s\S]*?\}, \[handleLoad, loraSelection\]\);/,
+    /loras: videoLoraKind\(l\.kind\) \? videoLoraSpecs\(loraSelection\) : undefined,[\s\S]*?\}, \[handleLoad, loraSelection\]\);/,
   );
 });
 

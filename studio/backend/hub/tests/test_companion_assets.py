@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -605,7 +606,10 @@ def test_a_vae_only_prequant_fetch_is_not_a_dependent(monkeypatch):
     assert impact["blocked_by"] == [gguf]
 
 
-def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypatch):
+@pytest.mark.parametrize(
+    "denoiser", ["Qwen-Image-2.1-FP8.safetensors", "Qwen-Image-2.1-INT8-ConvRot.safetensors"]
+)
+def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypatch, denoiser):
     """The base stays out of Free up space, yet its own delete is not refused by the hosted repo."""
     prequant = "unsloth/Qwen-Image-2.1-FP8"
     base = "Qwen/Qwen-Image-2.1"
@@ -614,7 +618,7 @@ def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypat
         _repo(
             prequant,
             [
-                ("Qwen-Image-2.1-FP8.safetensors", 7_120_000_000),
+                (denoiser, 7_120_000_000),
                 ("vae/qwen_image_2.1_vae_bf16.safetensors", 680_000_000),
             ],
         ),
@@ -627,6 +631,128 @@ def test_a_speed_loaded_base_and_its_hosted_checkpoint_are_one_install(monkeypat
     impact = asyncio.run(companion_cleanup.delete_impact_response(base))
     assert impact["blocked_by"] == []
     assert [row["repo_id"] for row in impact["freeable_companions"]] == [prequant]
+
+
+def test_an_unknown_weight_in_a_hosted_repo_still_pins_the_base(monkeypatch):
+    prequant = "unsloth/Qwen-Image-2.1-FP8"
+    base = "Qwen/Qwen-Image-2.1"
+    _install(
+        monkeypatch,
+        _repo(prequant, [("my-own.safetensors", 7_120_000_000)]),
+        _base_repo(base),
+    )
+    assert companion_cleanup.companion_dependents(base, ignore_repo_ids = [base]) == [prequant]
+
+
+def test_repos_that_need_each_other_are_deletable_together(monkeypatch):
+    """Neither can go first alone, so the preview lists the other and the guard accepts the pair."""
+    prequant = "unsloth/Qwen-Image-2.1-FP8"
+    base = "unsloth/Qwen-Image-2.1"
+    _install(
+        monkeypatch,
+        _repo(
+            prequant,
+            [
+                ("my-own.safetensors", 7_120_000_000),
+                ("Qwen-Image-2.1-text_encoder-FP8.safetensors", 9_400_000_000),
+            ],
+        ),
+        _repo(
+            base,
+            [
+                ("model_index.json", 460),
+                ("transformer/diffusion_pytorch_model.safetensors", 14_000_000_000),
+            ],
+        ),
+    )
+    for target, other in ((base, prequant), (prequant, base)):
+        impact = asyncio.run(companion_cleanup.delete_impact_response(target))
+        assert impact["blocked_by"] == [other]
+        assert [row["repo_id"] for row in impact["delete_with"]] == [other]
+        assert deletion._companion_share_blocks_delete(other) is not None
+        assert deletion._companion_share_blocks_delete(other, [target]) is None
+
+
+def test_delete_with_lists_only_installed_copies(monkeypatch):
+    """A copy in another cache that holds only shared files blocks nothing, so it is kept."""
+    shared_only = _repo(GGUF_REPO, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
+    _install(
+        monkeypatch,
+        _gguf_repo(("Q2_K", Q2_K_BYTES), ("Q4_K_M", Q4_K_M_BYTES)),
+        shared_only,
+        _base_repo(),
+    )
+    impact = asyncio.run(companion_cleanup.delete_impact_response(BASE_REPO))
+    assert impact["delete_with"] == [
+        {
+            "repo_id": GGUF_REPO,
+            "size_bytes": Q2_K_BYTES + Q4_K_M_BYTES,
+            "cache_path": f"/cache/models--{GGUF_REPO.replace('/', '--')}",
+        }
+    ]
+    impact = asyncio.run(companion_cleanup.delete_impact_response(GGUF_REPO))
+    assert impact["blocked_by"] == [] and impact["delete_with"] == []
+
+
+@pytest.mark.parametrize("other_id", [BASE_REPO, "unsloth/FLUX.2-klein-4B"])
+def test_a_duplicate_base_copy_never_offers_to_delete_its_models(monkeypatch, other_id):
+    other = _repo(other_id, [("vae/diffusion_pytorch_model.safetensors", 5)], cache = "/old")
+    _install(monkeypatch, _gguf_repo(("Q4_K_M", Q4_K_M_BYTES)), _base_repo(), other)
+    impact = asyncio.run(companion_cleanup.delete_impact_response(BASE_REPO))
+    assert impact["blocked_by"] == [GGUF_REPO]
+    assert impact["delete_with"] == []
+
+
+def test_a_base_stored_as_its_artifact_mirror_does_not_block_itself(monkeypatch):
+    mirror = "unsloth/Z-Image-GGUF"
+    _install(
+        monkeypatch,
+        _repo(
+            mirror,
+            [
+                ("model_index.json", 460),
+                ("transformer/diffusion_pytorch_model.safetensors", 12_000_000_000),
+                ("vae/diffusion_pytorch_model.safetensors", 900_000),
+            ],
+        ),
+    )
+    assert cache_inventory.artifact_mirror_delete_id("Tongyi-MAI/Z-Image", None) == mirror
+    impact = asyncio.run(companion_cleanup.delete_impact_response("Tongyi-MAI/Z-Image"))
+    assert impact["blocked_by"] == [] and impact["delete_with"] == []
+
+
+def test_the_hosted_table_names_every_denoiser_the_loader_requests(monkeypatch):
+    """A name the table misses reads as a user's checkpoint. Switches off: a cached file outlives its switch."""
+    from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
+
+    monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", "1")
+    monkeypatch.delenv("UNSLOTH_PREQUANT_SAFETENSORS_TWINS", raising = False)
+    requested = set()
+    for convrot in (None, "1", "0"):
+        if convrot is None:
+            monkeypatch.delenv("UNSLOTH_DIFFUSION_INT8_CONVROT", raising = False)
+        else:
+            monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CONVROT", convrot)
+        for _registry, fam in companion_assets._family_tables():
+            bases = [None, fam.base_repo, *(getattr(fam, "named_variant_bases", ()) or ())]
+            bases += [row[0] for row in getattr(fam, "prequant_variant_repos", ()) or ()]
+            rows = getattr(fam, "prequant_filenames", ()) or ()
+            tasks = [None, *(row[1] for row in rows if len(row) == 3)]
+            for scheme in ("int8", "fp8", "nvfp4", "mxfp8"):
+                for base in bases:
+                    for task in tasks:
+                        source = resolve_prequant_source(fam, scheme, base_repo = base, task = task)
+                        if source is None or source.kind != "repo":
+                            continue
+                        for name in candidate_filenames_of(source):
+                            requested.add((scheme, source.location.lower(), name.lower()))
+
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_INT8_CONVROT", "0")
+    monkeypatch.setenv("UNSLOTH_PREQUANT_SAFETENSORS_TWINS", "0")
+    table = companion_assets._hosted_component_table()
+    listed = {row for row in requested if row[1] in table}
+    assert {scheme for scheme, _repo_id, _name in listed} >= {"int8", "fp8", "nvfp4"}
+    assert sorted(row for row in listed if row[2] not in table[row[1]]) == []
 
 
 def test_a_pre_cast_encoder_fetch_is_not_a_dependent(monkeypatch):
@@ -1494,41 +1620,636 @@ def test_nothing_an_install_reads_is_offered_across_two_roots(monkeypatch, shape
 
 
 RETIRED_COPY = "unsloth/flux-3-image-klein"
-RETIRED_COPY_MIRROR = "unsloth/flux-3-image-klein-FP8"
 
 
-def _retired_copy_install():
-    return [
-        _repo(
-            RETIRED_COPY,
-            [
-                ("model.safetensors", 7_000_000),
-                ("transformer/diffusion_pytorch_model.safetensors", 7_000_000),
-            ],
+def _hf_snapshot(
+    cache,
+    repo_id,
+    files,
+    revision = "main",
+):
+    repo = cache / f"models--{repo_id.replace('/', '--')}"
+    (repo / "refs").mkdir(parents = True, exist_ok = True)
+    (repo / "refs" / "main").write_text(revision)
+    snapshot = repo / "snapshots" / revision
+    for i, (name, contents) in enumerate(files.items()):
+        path = snapshot / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        blob = repo / "blobs" / f"{revision}-{i}"
+        blob.parent.mkdir(exist_ok = True)
+        blob.write_text(contents)
+        path.symlink_to(blob)
+    return snapshot
+
+
+def _flux3_snapshot(
+    cache,
+    repo_id,
+    revision = "main",
+    *,
+    missing = (),
+    extra = "",
+):
+    files = dict.fromkeys(
+        (
+            ".gitattributes",
+            "LICENSE.md",
+            "NOTICE.md",
+            "README.md",
+            "ae.safetensors",
+            "model.safetensors",
+            "launch-gallery.jpg",
+            "teaser.jpg",
+            "text_encoder/LICENSE",
+            "text_encoder/README.md",
+            "text_encoder/merges.txt",
+            "vae/diffusion_pytorch_model.safetensors",
         ),
-        _repo(
-            RETIRED_COPY_MIRROR,
-            [("flux-3-image-klein-FP8.safetensors", 4_000_000)],
+        "weights",
+    )
+    if repo_id == RETIRED_COPY:
+        files.update(
+            dict.fromkeys(
+                ("assets/1_figurine.png", "assets/2_coffee.png", "assets/balloons.png"), "image"
+            )
+        )
+    files.update(
+        dict.fromkeys(
+            (
+                "config.json",
+                "manifest.json",
+                "text_encoder/chat_template.json",
+                "text_encoder/config.json",
+                "text_encoder/generation_config.json",
+                "text_encoder/preprocessor_config.json",
+                "text_encoder/tokenizer.json",
+                "text_encoder/tokenizer_config.json",
+                "text_encoder/video_preprocessor_config.json",
+                "text_encoder/vocab.json",
+                "transformer/config.json",
+                "vae/config.json",
+            ),
+            "{}",
+        )
+    )
+    pipeline = "Flux3ModularPipeline" if "-base" in repo_id else "Flux3DistilledModularPipeline"
+    files["modular_model_index.json"] = json.dumps({"_class_name": pipeline})
+    for folder, stem in (("text_encoder", "model"), ("transformer", "diffusion_pytorch_model")):
+        shards = [f"{stem}-{i:05d}-of-00002.safetensors" for i in (1, 2)]
+        files[f"{folder}/{stem}.safetensors.index.json"] = json.dumps(
+            {"weight_map": {f"tensor{i}": name for i, name in enumerate(shards)}}
+        )
+        files.update(dict.fromkeys((f"{folder}/{name}" for name in shards), "weights"))
+    for variant in ("fp8r", "nvfp4"):
+        prefix = f"variants/{variant}"
+        for name in ("config.json", "hf_quant_config.json", "manifest.json"):
+            files[f"{prefix}/{name}"] = "{}"
+        files[f"{prefix}/model.safetensors"] = "weights"
+    if extra:
+        files[extra] = "weights"
+    files = {
+        name: data
+        for name, data in files.items()
+        if not any(name == part or name.startswith(f"{part}/") for part in missing)
+    }
+    return _hf_snapshot(cache, repo_id, files, revision)
+
+
+PREQUANT_REPO = "unsloth/Qwen-Image-2.1-FP8"
+QWEN_BASE = "unsloth/Qwen-Image-2.1"
+
+
+@pytest.fixture
+def pair_cache(monkeypatch, tmp_path):
+    """Two repos on disk that each need the other: the page's old deadlock."""
+    from hub.utils import hf_cache_state, inventory_scan
+    from utils import hf_cache_settings
+
+    cache = tmp_path / "active"
+    paths = hf_cache_settings.HuggingFaceCachePaths(tmp_path, cache, tmp_path / "xet", "studio")
+    monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: paths)
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda *_: [cache])
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *_: [cache])
+    monkeypatch.setattr(
+        cache_inventory, "all_hf_cache_scans", inventory_scan._compute_all_hf_cache_scans
+    )
+    _hf_snapshot(
+        cache,
+        PREQUANT_REPO,
+        {"my-own.safetensors": "own", "Qwen-Image-2.1-text_encoder-FP8.safetensors": "te"},
+    )
+    _hf_snapshot(
+        cache,
+        QWEN_BASE,
+        {"model_index.json": "{}", "transformer/diffusion_pytorch_model.safetensors": "dit"},
+    )
+    return cache
+
+
+def _cached(cache) -> set[str]:
+    return {path.name for path in cache.glob("models--*")}
+
+
+def _group_delete(
+    repo_id,
+    delete_with = None,
+    **kwargs,
+):
+    if delete_with is None:
+        impact = asyncio.run(companion_cleanup.delete_impact_response(repo_id))
+        delete_with = [(row["repo_id"], row["cache_path"]) for row in impact["delete_with"]]
+    return asyncio.run(
+        deletion.delete_cached_model_response(repo_id, delete_with = delete_with, **kwargs)
+    )
+
+
+@pytest.mark.parametrize("target", [PREQUANT_REPO, QWEN_BASE])
+def test_a_confirmed_pair_is_deleted_by_one_request(pair_cache, target):
+    before = _cached(pair_cache)
+    with pytest.raises(HTTPException, match = "Delete those models first"):
+        _group_delete(target, [])
+    assert _cached(pair_cache) == before
+    assert _group_delete(target)["repo_id"] == target
+    assert _cached(pair_cache) == set()
+    assert not deletion.downloads.registry._deleting
+
+
+@pytest.mark.parametrize("named", ["unrelated", "other copy"])
+def test_a_client_cannot_lift_the_guard_with_names_the_server_did_not_list(pair_cache, named):
+    _hf_snapshot(pair_cache, "someone/chat", {"model.safetensors": "x"})
+    before = _cached(pair_cache)
+    copy = (
+        ("someone/chat", str(pair_cache / "models--someone--chat"))
+        if named == "unrelated"
+        else (PREQUANT_REPO, "/elsewhere/models--unsloth--Qwen-Image-2.1-FP8")
+    )
+    with pytest.raises(HTTPException) as excinfo:
+        _group_delete(QWEN_BASE, [copy])
+    assert excinfo.value.status_code == 409
+    assert _cached(pair_cache) == before
+
+
+def test_an_unrelated_name_beside_the_listed_one_is_left_alone(pair_cache):
+    _hf_snapshot(pair_cache, "someone/chat", {"model.safetensors": "x"})
+    _group_delete(
+        QWEN_BASE,
+        [
+            (PREQUANT_REPO, str(pair_cache / f"models--{PREQUANT_REPO.replace('/', '--')}")),
+            ("someone/chat", str(pair_cache / "models--someone--chat")),
+        ],
+    )
+    assert _cached(pair_cache) == {"models--someone--chat"}
+
+
+@pytest.mark.parametrize("target", [PREQUANT_REPO, QWEN_BASE])
+@pytest.mark.parametrize("busy", ["loaded", "downloading", "read-only"])
+def test_a_group_with_a_busy_member_deletes_nothing(monkeypatch, pair_cache, busy, target):
+    before = _cached(pair_cache)
+    if busy == "loaded":
+        monkeypatch.setattr(
+            deletion, "_llama_cpp_blocks_delete", lambda repo_id, _variant: repo_id == QWEN_BASE
+        )
+    elif busy == "downloading":
+        registry = deletion.downloads.registry
+        begin = registry.begin_delete
+        monkeypatch.setattr(
+            registry,
+            "begin_delete",
+            lambda key, variant = None: key != QWEN_BASE and begin(key, variant),
+        )
+    else:
+        access = deletion.os.access
+        monkeypatch.setattr(
+            deletion.os,
+            "access",
+            lambda path, mode: not str(path).endswith("Qwen-Image-2.1") and access(path, mode),
+        )
+    with pytest.raises(HTTPException) as excinfo:
+        _group_delete(target)
+    assert excinfo.value.status_code in (400, 409)
+    assert _cached(pair_cache) == before
+    assert not deletion.downloads.registry._deleting
+
+
+def test_the_whole_group_stays_reserved_until_the_last_delete(monkeypatch, pair_cache):
+    registry = deletion.downloads.registry
+    delete, held = deletion._delete_cached_model_blocking, []
+
+    def spy(repo_id, *args, **kwargs):
+        held.append((repo_id, set(registry._deleting)))
+        assert not registry.claim_repository_owner(PREQUANT_REPO, object())[0]
+        return delete(repo_id, *args, **kwargs)
+
+    monkeypatch.setattr(deletion, "_delete_cached_model_blocking", spy)
+    _group_delete(QWEN_BASE)
+    both = {PREQUANT_REPO.lower(), QWEN_BASE.lower()}
+    assert held == [(PREQUANT_REPO, both), (QWEN_BASE, both)]
+
+
+@pytest.mark.parametrize("event", ["failure", "load", "download"])
+def test_a_base_survives_whatever_happens_between_two_deletes(monkeypatch, pair_cache, event):
+    """The dependents go first, so a group that stops midway never strands an installed model."""
+    delete = deletion._delete_cached_model_blocking
+    after = []
+
+    def interrupted(repo_id, *args, **kwargs):
+        if event == "failure":
+            raise HTTPException(status_code = 500, detail = "disk error")
+        result = delete(repo_id, *args, **kwargs)
+        after.append(repo_id)
+        if event == "download" and len(after) == 1:
+            _hf_snapshot(
+                pair_cache, "unsloth/Qwen-Image-2.1-GGUF", {"qwen-image-2.1-Q4_K_M.gguf": "g"}
+            )
+        return result
+
+    monkeypatch.setattr(deletion, "_delete_cached_model_blocking", interrupted)
+    if event == "load":
+        monkeypatch.setattr(
+            deletion,
+            "_llama_cpp_blocks_delete",
+            lambda repo_id, _v: bool(after) and repo_id == QWEN_BASE,
+        )
+    with pytest.raises(HTTPException):
+        _group_delete(QWEN_BASE)
+    assert "models--unsloth--Qwen-Image-2.1" in _cached(pair_cache)
+    assert not deletion.downloads.registry._deleting
+
+
+def test_a_base_stored_as_its_artifact_mirror_goes_with_its_dependent(pair_cache):
+    """The page names the upstream id; the files sit in the mirror's folder, which is the same copy."""
+    before = _cached(pair_cache)
+    _hf_snapshot(
+        pair_cache,
+        "unsloth/Z-Image-GGUF",
+        {
+            "model_index.json": "{}",
+            "transformer/diffusion_pytorch_model.safetensors": "dit",
+            "vae/diffusion_pytorch_model.safetensors": "vae",
+        },
+    )
+    _hf_snapshot(pair_cache, "someone/Z-Image-GGUF", {"z-image-Q4_K_M.gguf": "g"})
+    impact = asyncio.run(companion_cleanup.delete_impact_response("Tongyi-MAI/Z-Image"))
+    assert impact["blocked_by"] == ["someone/Z-Image-GGUF"]
+    assert [row["repo_id"] for row in impact["delete_with"]] == ["someone/Z-Image-GGUF"]
+    _group_delete("Tongyi-MAI/Z-Image")
+    assert _cached(pair_cache) == before
+
+
+def test_a_dependent_loaded_under_its_upstream_id_refuses_the_group(monkeypatch, pair_cache):
+    """A pipeline reports the id it was picked by, not the mirror its files are stored under."""
+    before = _cached(pair_cache)
+    monkeypatch.setattr(
+        deletion,
+        "_diffusion_blocks_delete",
+        lambda repo_id: "Unload the model before deleting"
+        if repo_id == "Qwen/Qwen-Image-2.1"
+        else None,
+    )
+    with pytest.raises(HTTPException, match = "Unload the model"):
+        _group_delete(PREQUANT_REPO)
+    assert _cached(pair_cache) == before
+
+
+@pytest.mark.parametrize("flux3_cache", ["with_mirror"], indirect = True)
+def test_a_leftover_copy_that_still_needs_the_target_is_listed_too(flux3_cache):
+    """Otherwise the group removes the full copy and is then refused on the target."""
+    target = f"{RETIRED_COPY}-FP8"
+    _flux3_snapshot(flux3_cache, RETIRED_COPY, missing = ("vae",))
+    _hf_snapshot(flux3_cache.parent / "earlier", RETIRED_COPY, {"modular_model_index.json": "{}"})
+    impact = asyncio.run(companion_cleanup.delete_impact_response(target))
+    assert impact["blocked_by"] == [RETIRED_COPY]
+    assert len(impact["delete_with"]) == 2
+    _group_delete(target)
+    assert not _cached(flux3_cache) and not _cached(flux3_cache.parent / "earlier")
+
+
+def test_a_dependent_that_appears_before_the_reservation_refuses_the_group(monkeypatch, pair_cache):
+    registry, begin = deletion.downloads.registry, deletion.downloads.registry.begin_delete
+
+    def install_then_reserve(key, variant = None):
+        if len(_cached(pair_cache)) == 2:
+            _hf_snapshot(
+                pair_cache, "unsloth/Qwen-Image-2.1-GGUF", {"qwen-image-2.1-Q4_K_M.gguf": "g"}
+            )
+        return begin(key, variant)
+
+    monkeypatch.setattr(registry, "begin_delete", install_then_reserve)
+    with pytest.raises(HTTPException) as excinfo:
+        _group_delete(QWEN_BASE)
+    assert excinfo.value.status_code == 409
+    assert len(_cached(pair_cache)) == 3
+
+
+@pytest.fixture
+def flux3_cache(monkeypatch, tmp_path, request):
+    from hub.utils import hf_cache_state, inventory_scan
+    from utils import hf_cache_settings
+
+    cache = tmp_path / "active"
+    if getattr(request, "param", "with_mirror") == "with_mirror":
+        _hf_snapshot(
+            cache, f"{RETIRED_COPY}-FP8", {"flux-3-image-klein-FP8.safetensors": "weights"}
+        )
+    paths = hf_cache_settings.HuggingFaceCachePaths(tmp_path, cache, tmp_path / "xet", "studio")
+    monkeypatch.setattr(hf_cache_settings, "get_hf_cache_paths", lambda: paths)
+
+    def roots(scan_errors = None):
+        return [root for root in (cache, tmp_path / "earlier") if root.is_dir()]
+
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", roots)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", roots)
+    monkeypatch.setattr(
+        cache_inventory, "all_hf_cache_scans", inventory_scan._compute_all_hf_cache_scans
+    )
+    return cache
+
+
+def _complete_cached_load(monkeypatch, request):
+    from core.inference import diffusion
+
+    backend = diffusion.DiffusionBackend()
+    backend._loading = diffusion._LoadingState(request.model_path, request.base_repo)
+    monkeypatch.setattr("utils.torch_warmup.gate_torch_stack_import", lambda *_: None)
+    monkeypatch.setattr(
+        backend, "_target_for_ordinal", lambda *_: SimpleNamespace(device = "mps", backend = "mps")
+    )
+    assembled = {}
+    monkeypatch.setattr(backend, "load_pipeline", lambda **kwargs: assembled.update(kwargs))
+    backend._run_load(
+        repo_id = request.model_path,
+        gguf_filename = request.gguf_filename,
+        model_kind = request.model_kind,
+        base_repo = request.base_repo,
+        local_files_only = True,
+        transformer_quant = request.transformer_quant,
+        text_encoder_quant = request.text_encoder_quant,
+        _load_token = backend._load_token,
+    )
+    assert backend._loading is None, backend._loading.error
+    return assembled
+
+
+@pytest.mark.parametrize("suffix", ["", "-base"])
+@pytest.mark.parametrize("by_id", [True, False], ids = ["id", "snapshot"])
+@pytest.mark.parametrize("single", [False, True], ids = ["pipeline", "root"])
+def test_a_complete_retired_full_copy_does_not_pin_its_mirror(
+    monkeypatch, flux3_cache, suffix, by_id, single
+):
+    from models.inference import DiffusionLoadRequest
+
+    copy = RETIRED_COPY + suffix
+    snapshot = _flux3_snapshot(flux3_cache, copy)
+    mirror = f"{copy}-FP8"
+    if suffix:
+        _hf_snapshot(flux3_cache, mirror, {"flux-3-image-klein-base-FP8.safetensors": "weights"})
+        _flux3_snapshot(flux3_cache.parent / "earlier", copy)
+    source = copy if by_id else str(snapshot)
+    request = DiffusionLoadRequest(
+        model_path = source,
+        model_kind = "single_file" if single else "pipeline",
+        gguf_filename = "model.safetensors" if single else None,
+    )
+    assembled = _complete_cached_load(monkeypatch, request)
+    assert (assembled["base_repo"], assembled["_fetch_base"]) == (source, source)
+    assert assembled["gguf_filename"] is None
+    assert copy not in companion_assets.read_companion_links()
+    encoder_dependents = companion_cleanup.companion_dependents("unsloth/Qwen3-VL-4B-Instruct-GGUF")
+    assert copy not in encoder_dependents and mirror in encoder_dependents
+
+    mirror_dir = flux3_cache / f"models--{mirror.replace('/', '--')}"
+    result = deletion._delete_cached_model_blocking(mirror, None, None, str(mirror_dir))
+    assert result["status"] == "deleted"
+    assert not mirror_dir.exists()
+    assert (snapshot / "vae/diffusion_pytorch_model.safetensors").is_file()
+
+
+@pytest.mark.parametrize("flux3_cache", ["without_mirror"], indirect = True)
+@pytest.mark.parametrize(
+    "suffix,samples",
+    [
+        (
+            "",
+            ("fp8_fox_1024_s0.png", "fp8_tea_tin.png", "int8_fox_1024_s0.png", "int8_tea_tin.png"),
         ),
-    ]
+        (
+            "-base",
+            (
+                "fp8_eval_steampunk_watch.png",
+                "fp8_eval_text_rendering.png",
+                "int8_eval_steampunk_watch.png",
+                "int8_eval_text_rendering.png",
+            ),
+        ),
+    ],
+    ids = ["distilled", "base"],
+)
+def test_a_complete_retired_copy_allows_deleting_the_whole_download(flux3_cache, suffix, samples):
+    copy = RETIRED_COPY + suffix
+    snapshot = _flux3_snapshot(flux3_cache, copy)
+    mirror = f"{copy}-FP8"
+    stem = copy.split("/")[-1]
+    files = {
+        path.relative_to(snapshot).as_posix(): path.read_text()
+        for folder in ("text_encoder", "transformer", "vae")
+        for path in (snapshot / folder).iterdir()
+    }
+    files.update(
+        dict.fromkeys((".gitattributes", "LICENSE.md", "NOTICE.md", "README.md"), "metadata")
+    )
+    files.update(dict.fromkeys((f"samples/{name}" for name in samples), "image"))
+    files.update(
+        dict.fromkeys(
+            (
+                f"{stem}-{kind}.safetensors"
+                for kind in (
+                    "FP8",
+                    "INT8",
+                    "INT8-ConvRot",
+                    "text_encoder-FP8",
+                    "text_encoder-INT8-ConvRot",
+                )
+            ),
+            "weights",
+        )
+    )
+    files["modular_model_index.json"] = (snapshot / "modular_model_index.json").read_text()
+    assert len(files) == 34
+    downloaded = _hf_snapshot(flux3_cache, mirror, files)
+    result = deletion._delete_cached_model_blocking(mirror, None, None, str(downloaded.parents[1]))
+    assert result["status"] == "deleted"
+    assert not downloaded.exists()
+    from core.inference.diffusion_families import retired_copy_loads_from_disk
+
+    assert retired_copy_loads_from_disk(copy) and retired_copy_loads_from_disk(str(snapshot))
 
 
-def test_a_complete_retired_full_copy_does_not_pin_its_mirror(monkeypatch):
-    """The retired copy loads from its own files, so deleting the -FP8 repo is not refused on its account."""
-    from core.inference import diffusion_families
+@pytest.mark.parametrize("suffix", ["", "-base"])
+def test_an_explicit_mirror_load_of_the_retired_root_keeps_it_pinned(
+    monkeypatch, flux3_cache, suffix
+):
+    from models.inference import DiffusionLoadRequest
+    from numpy import zeros
+    from safetensors.numpy import save_file
 
-    monkeypatch.setattr(diffusion_families, "retired_copy_loads_from_disk", lambda *_a, **_k: True)
-    scans = _install(monkeypatch, *_retired_copy_install())
-    required = companion_assets.required_companion_bases(scans)
-    assert RETIRED_COPY not in required.get(RETIRED_COPY_MIRROR.lower(), set())
-    assert companion_cleanup.companion_dependents(RETIRED_COPY_MIRROR) == []
+    copy = RETIRED_COPY + suffix
+    mirror = f"{copy}-FP8"
+    snapshot = _flux3_snapshot(flux3_cache, copy)
+    mirror_snapshot = _flux3_snapshot(flux3_cache, mirror, "companion")
+    time_key = "time_in.in_layer.weight" if suffix else "ref_time_in.in_layer.weight"
+    save_file(
+        {"emb_in.image.weight": zeros(1, dtype = "float32"), time_key: zeros(1, dtype = "float32")},
+        str((snapshot / "model.safetensors").resolve()),
+    )
+    assert companion_cleanup.companion_dependents(mirror) == []
+    request = DiffusionLoadRequest(
+        model_path = copy,
+        model_kind = "single_file",
+        gguf_filename = "model.safetensors",
+        base_repo = mirror,
+    )
+    assembled = _complete_cached_load(monkeypatch, request)
+    assert assembled["gguf_filename"] == "model.safetensors"
+    assert (assembled["base_repo"], assembled["_fetch_base"]) == (mirror, mirror)
+    assert companion_assets.read_companion_links()[copy] == [mirror]
+    with pytest.raises(HTTPException, match = copy) as exc:
+        deletion._delete_cached_model_blocking(mirror, None, None, str(mirror_snapshot.parents[1]))
+    assert exc.value.status_code == 400 and mirror_snapshot.is_dir()
 
 
-def test_an_incomplete_retired_full_copy_still_pins_its_mirror(monkeypatch):
-    """Missing components re-fetch from the mirror, so the mirror stays protected."""
-    from core.inference import diffusion_families
+def test_a_complete_retired_copy_keeps_its_shared_blob_after_mirror_delete(flux3_cache):
+    shared = pytest.importorskip("huggingface_hub.utils._shared_blobs")
+    snapshot = _flux3_snapshot(flux3_cache, RETIRED_COPY)
+    vae = snapshot / "vae/diffusion_pytorch_model.safetensors"
+    mirror = f"{RETIRED_COPY}-FP8"
+    mirror_dir = flux3_cache / f"models--{mirror.replace('/', '--')}"
+    for blob in (vae.resolve(), mirror_dir / "blobs/main-0"):
+        assert shared.publish_blob_to_shared_store(
+            blob_path = str(blob), xet_hash = "a" * 64, cache_dir = flux3_cache, expected_size = 7
+        )
+    result = deletion._delete_cached_model_blocking(mirror, None, None, str(mirror_dir))
+    assert result["status"] == "deleted"
+    assert vae.read_text() == "weights"
 
-    monkeypatch.setattr(diffusion_families, "retired_copy_loads_from_disk", lambda *_a, **_k: False)
-    scans = _install(monkeypatch, *_retired_copy_install())
-    required = companion_assets.required_companion_bases(scans)
-    assert RETIRED_COPY in required.get(RETIRED_COPY_MIRROR.lower(), set())
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        ("vae",),
+        ("text_encoder/model-00002-of-00002.safetensors",),
+        ("transformer/diffusion_pytorch_model-00002-of-00002.safetensors",),
+    ],
+)
+def test_an_incomplete_retired_full_copy_still_pins_its_mirror(flux3_cache, missing):
+    _flux3_snapshot(flux3_cache, RETIRED_COPY, "older")
+    _flux3_snapshot(flux3_cache, RETIRED_COPY, missing = missing)
+    mirror = f"{RETIRED_COPY}-FP8"
+    mirror_dir = flux3_cache / f"models--{mirror.replace('/', '--')}"
+    with pytest.raises(HTTPException, match = RETIRED_COPY) as exc:
+        deletion._delete_cached_model_blocking(mirror, None, None, str(mirror_dir))
+    assert exc.value.status_code == 400 and mirror_dir.is_dir()
+
+
+def test_only_a_retired_pipeline_manifest_pins_without_a_denoiser(flux3_cache):
+    mirror = f"{RETIRED_COPY}-FP8"
+    config = {"text_encoder/config.json": "{}"}
+    manifest = {"modular_model_index.json": '{"_class_name":"Flux3ModularPipeline"}'}
+    _hf_snapshot(flux3_cache, RETIRED_COPY, config)
+    _hf_snapshot(flux3_cache, "other/flux-3-image-klein", manifest)
+    assert companion_cleanup.companion_dependents(mirror) == []
+    _hf_snapshot(flux3_cache, RETIRED_COPY, manifest, "after")
+    assert companion_cleanup.companion_dependents(mirror) == [RETIRED_COPY]
+
+
+@pytest.mark.parametrize("earlier_cache", [False, True])
+def test_a_complete_main_does_not_hide_an_incomplete_retired_snapshot(flux3_cache, earlier_cache):
+    old_cache = flux3_cache.parent / "earlier" if earlier_cache else flux3_cache
+    _flux3_snapshot(old_cache, RETIRED_COPY, "older", missing = ("vae",))
+    _flux3_snapshot(flux3_cache, RETIRED_COPY)
+    assert companion_cleanup.companion_dependents(f"{RETIRED_COPY}-FP8") == [RETIRED_COPY]
+
+
+@pytest.mark.parametrize(
+    "extra", ["other.safetensors", "split_files/other.safetensors", "split_files/other.gguf"]
+)
+def test_a_single_file_in_a_complete_retired_copy_still_pins_its_mirror(flux3_cache, extra):
+    from core.inference import diffusion
+    from models.inference import DiffusionLoadRequest
+
+    _flux3_snapshot(flux3_cache, RETIRED_COPY, extra = extra)
+    mirror = f"{RETIRED_COPY}-FP8"
+    assert companion_cleanup.companion_dependents(mirror) == [RETIRED_COPY]
+    upstream = "black-forest-labs/flux-3-image-klein"
+    request = DiffusionLoadRequest(model_path = RETIRED_COPY, gguf_filename = extra, base_repo = upstream)
+    assert (request.model_path, request.gguf_filename) == (RETIRED_COPY, extra)
+    family = diffusion.detect_family_for_pick(request.model_path, request.gguf_filename)
+    base = diffusion._resolve_base_repo(
+        request.model_path, request.base_repo, family, None, request.gguf_filename
+    )
+    assert diffusion.prefer_ungated_mirror(base) == mirror
+
+
+def test_a_separate_vae_does_not_make_a_retired_pipeline_depend_on_its_mirror(flux3_cache):
+    from numpy import zeros
+    from safetensors.numpy import save_file
+
+    snapshot = _flux3_snapshot(flux3_cache, RETIRED_COPY, extra = "extra-vae.safetensors")
+    save_file(
+        {"encoder.conv_in.weight": zeros(1), "decoder.conv_out.weight": zeros(1)},
+        str((snapshot / "extra-vae.safetensors").resolve()),
+    )
+    assert companion_cleanup.companion_dependents(f"{RETIRED_COPY}-FP8") == []
+
+
+def test_non_pick_entries_leave_the_retired_copy_self_contained(flux3_cache):
+    snapshot = _flux3_snapshot(flux3_cache, RETIRED_COPY)
+    scans = cache_inventory.all_hf_cache_scans()
+    (snapshot / "._x.safetensors").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
+    (snapshot / "missing.safetensors").symlink_to(snapshot / "missing")
+    (snapshot.parent / "not-a-snapshot").touch()
+    assert companion_cleanup.companion_dependents(f"{RETIRED_COPY}-FP8", scans) == []
+
+
+def test_a_complete_retired_copy_keeps_recorded_links_and_other_dependents(flux3_cache):
+    from core.inference import diffusion
+
+    snapshot = _flux3_snapshot(flux3_cache, RETIRED_COPY)
+    base = "someone/custom-base"
+    family = diffusion.detect_family_for_pick(RETIRED_COPY)
+    base_path = str(_hf_snapshot(flux3_cache, base, {"model_index.json": "{}"}))
+    assert diffusion._resolve_base_repo(str(snapshot), base_path, family, None) == base_path
+    assert companion_cleanup.companion_dependents(base) == [RETIRED_COPY]
+    other = f"{RETIRED_COPY}-GGUF"
+    _hf_snapshot(flux3_cache, other, {"flux-3-image-klein-Q4_K_M.gguf": "weights"})
+    assert companion_cleanup.companion_dependents(f"{RETIRED_COPY}-FP8") == [other]
+
+
+def test_a_retired_snapshot_with_a_missing_blob_or_bad_main_pins_its_mirror(
+    monkeypatch, flux3_cache
+):
+    from huggingface_hub import try_to_load_from_cache
+
+    snapshot = _flux3_snapshot(flux3_cache, RETIRED_COPY)
+    mirror = f"{RETIRED_COPY}-FP8"
+    scans = cache_inventory.all_hf_cache_scans()
+    iterdir = Path.iterdir
+
+    def reject_snapshots(path):
+        if path == snapshot.parent:
+            raise PermissionError(path)
+        return iterdir(path)
+
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(Path, "iterdir", reject_snapshots)
+        assert companion_cleanup.companion_dependents(mirror, scans) == [RETIRED_COPY]
+    ref = snapshot.parents[1] / "refs" / "main"
+    ref.write_text("main\n")
+    assert (
+        try_to_load_from_cache(RETIRED_COPY, "modular_model_index.json", cache_dir = flux3_cache)
+        is None
+    )
+    assert companion_cleanup.companion_dependents(mirror) == [RETIRED_COPY]
+    ref.write_text("main")
+    shard = snapshot / "text_encoder/model-00002-of-00002.safetensors"
+    shard.resolve().unlink()
+    assert companion_cleanup.companion_dependents(mirror) == [RETIRED_COPY]

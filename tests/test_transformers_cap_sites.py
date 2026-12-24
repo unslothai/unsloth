@@ -20,7 +20,7 @@ PYPROJECT = REPO / "pyproject.toml"
 WORKFLOWS = REPO / ".github" / "workflows"
 
 # Newest transformers tested; moving it means re-running the sweep first.
-TESTED_CEILING = Version("5.18.0")
+TESTED_CEILING = Version("5.27.1")
 
 # Not 4.51.3: peft 0.18.0 needs GradientCheckpointingLayer (4.52.0+); 4.52.0-4.52.3 rejected.
 TESTED_FLOOR = Version("4.52.4")
@@ -391,6 +391,54 @@ def test_the_checker_rejects_the_window_that_shipped_the_defect() -> None:
         assert rejected not in shipped
 
 
+# transformers 5.25.0+ needs huggingface-hub>=2.4.0; every datasets below 5.1.0 that trl 1.x accepts caps it <2.0.
+HUB_2_TRANSFORMERS = Version("5.25.0")
+DATASETS_ADMITTING_HUB_2 = ("5.1.0", "5.2.0")
+
+
+def _pyproject_datasets_windows() -> set[str]:
+    project = _toml().get("project") or {}
+    raws = list(project.get("dependencies") or [])
+    for extra in (project.get("optional-dependencies") or {}).values():
+        raws.extend(extra)
+    windows = set()
+    for raw in raws:
+        try:
+            req = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        # Exact pins (Studio's own env) pair with Studio's exact transformers pin, not this window.
+        if req.name.lower() == "datasets" and any(s.operator != "==" for s in req.specifier):
+            windows.add(str(req.specifier))
+    return windows
+
+
+def _ceiling_is_reachable(ceiling: Version, datasets_window: SpecifierSet) -> bool:
+    if ceiling < HUB_2_TRANSFORMERS:
+        return True
+    return any(v in datasets_window for v in DATASETS_ADMITTING_HUB_2)
+
+
+def test_the_declared_datasets_window_can_supply_the_declared_ceiling() -> None:
+    """pip does not error on an unreachable ceiling: it backtracks to an older transformers."""
+    windows = _pyproject_datasets_windows()
+    assert windows, "pyproject.toml declares no datasets window"
+    ceiling = _ceiling(_declared_window())
+    stranded = [w for w in sorted(windows) if not _ceiling_is_reachable(ceiling, SpecifierSet(w))]
+    assert not stranded, (
+        f"transformers {ceiling} needs huggingface-hub>=2.4.0, which only datasets "
+        f"{', '.join(DATASETS_ADMITTING_HUB_2)} allow, but pyproject's datasets window "
+        f"{stranded} admits none of them, so pip silently installs an older transformers."
+    )
+
+
+def test_the_reachability_check_can_fail() -> None:
+    """NEGATIVE CONTROL: the datasets window that stranded 5.27.1, and the one that reaches it."""
+    assert not _ceiling_is_reachable(Version("5.27.1"), SpecifierSet(">=3.4.1,!=4.4.*,<5.0.0"))
+    assert _ceiling_is_reachable(Version("5.27.1"), SpecifierSet(">=3.4.1,!=4.4.*,<=5.2.0"))
+    assert _ceiling_is_reachable(Version("5.24.1"), SpecifierSet(">=3.4.1,!=4.4.*,<5.0.0"))
+
+
 def test_this_file_is_triggered_by_everything_it_scans() -> None:
     """A gate its own workflow's `paths:` filter cannot start is not a gate: the sweeps read every
     `.github/workflows/*.yml`, so moving a cap in one of them has to trigger this workflow.
@@ -527,8 +575,8 @@ def test_the_declared_ceiling_stays_in_the_matrix_after_a_patch_release() -> Non
             return False
 
     published = {
-        "5.18.0": [{"yanked": False}],
-        "5.18.1": [{"yanked": False}],
+        "5.27.1": [{"yanked": False}],
+        "5.27.2": [{"yanked": False}],
     }
 
     def releases(*args, **kwargs):
@@ -537,11 +585,11 @@ def test_the_declared_ceiling_stays_in_the_matrix_after_a_patch_release() -> Non
     module = _matrix_module(releases)
 
     assert module._declared_ceiling_tag() == (
-        "v5.18.0",
+        "v5.27.1",
     ), "the anchor is no longer read from pyproject's transformers cap"
-    assert "v5.18.1" in module.TRANSFORMERS_TAGS, "the newest patch is still measured"
+    assert "v5.27.2" in module.TRANSFORMERS_TAGS, "the newest patch is still measured"
     assert (
-        "v5.18.0" in module.TRANSFORMERS_TAGS
+        "v5.27.1" in module.TRANSFORMERS_TAGS
     ), "a patch release evicted the declared ceiling from the matrix"
 
 

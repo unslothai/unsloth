@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from core.inference import checkpoint
@@ -235,6 +237,77 @@ def test_an_irreducible_request_returns_the_original_messages():
     assert truncation["irreducible_tokens"] > truncation["prompt_target"]
 
 
+def test_visible_continuation_at_the_context_limit_replays_the_opening_and_cutoff():
+    from copy import deepcopy
+
+    from core.inference import llama_cpp
+
+    partial = (
+        "Migration report\n"
+        + "".join(f"Step {i}: updated table_{i}.\n" for i in range(533))
+        + "Next,"
+    )
+    messages = [
+        {"role": "system", "content": "Report each change."},
+        {"role": "user", "content": "List the migration steps in order."},
+        {"role": "assistant", "content": partial},
+    ]
+    original = deepcopy(messages)
+
+    def with_tools(candidate):
+        return 1961 + sum(len(m["content"].split()) for m in candidate if m["role"] == "assistant")
+
+    assert with_tools(messages) == 4096
+    fitted, report = llama_cpp._fit_with_instruction_pins(
+        messages,
+        context_length = 4096,
+        max_tokens = 1024,
+        count_tokens = with_tools,
+        continue_final_message = True,
+        keeps_boundary = True,
+        context_policy = "checkpoint",
+        can_reset = True,
+        archive_health = {"degraded": False},
+    )
+    assert report["fits"] and report["prompt_tokens_after"] == with_tools(fitted) <= 3072
+    assert messages == original
+    assert fitted[:-1] == original[:-1] and fitted[-1]["role"] == "assistant"
+    assert fitted[-1]["content"].startswith("Migration report\n")
+    assert fitted[-1]["content"].endswith(partial[-256:])
+    assert not llama_cpp._records_boundary(report)
+    assert not llama_cpp._needs_archive(report)
+
+
+@pytest.mark.parametrize("case", ["thought", "tool", "fits", "unsaved", "fixed", "other"])
+def test_continuation_does_not_shorten_unrelated_or_servable_turns(case):
+    from core.inference import llama_cpp
+
+    last = {"role": "assistant", "content": "result " * 512}
+    if case == "thought":
+        last["reasoning_content"] = last.pop("content")
+    if case == "tool":
+        last["tool_calls"] = [{"id": "a", "function": {"name": "read_file", "arguments": "{}"}}]
+    rows = [{"role": "user", "content": "What changed?"}, last]
+
+    def count(rows):
+        if case == "fixed":
+            return 4200
+        text = rows[-1].get("content") or rows[-1].get("reasoning_content") or ""
+        return len(text) + (511 if case == "fits" else 512)
+
+    fitted, report = llama_cpp._fit_with_instruction_pins(
+        rows,
+        context_length = 4096,
+        max_tokens = 1024,
+        compaction_percent = 60,
+        count_tokens = count,
+        continue_final_message = case != "other",
+        keeps_boundary = case != "unsaved",
+    )
+    assert fitted == rows
+    assert report["prompt_tokens_after"] == count(rows)
+
+
 def _exchange(index, result):
     return [
         {
@@ -413,6 +486,58 @@ def test_a_reset_keeps_a_tool_answer_that_fits_without_x(instructed, chars, head
         assert report["fits"] and not report["checkpoint_started"]
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_keep_recent_evidence_with_its_call_and_the_plan(replay):
+    request = {"role": "user", "content": "Check the rollout."}
+    answer = {"role": "assistant", "content": "Restart the canary first."}
+    followup = {"role": "user", "content": "Implement that plan."}
+    tools = [m for index in range(30) for m in _exchange(index, f"Job {index}: " + "x" * 390)]
+    branch = [request, *tools, answer, followup]
+    fitted, report = _fit(branch, sticky_dropped = len(branch) - 1 if replay else 0)
+    assert fitted == [request, *tools[-4:], answer, followup]
+    assert report["prompt_tokens_after"] == count(fitted)
+    assert report["checkpoint_started"] is not replay
+    assert report["dropped_messages"] == len(branch) - 1
+
+
+def test_keep_the_plan_over_one_old_live_exchange():
+    request = {"role": "user", "content": "Check the rollout."}
+    answer = {"role": "assistant", "content": "Restart the canary first. " * 48}
+    followup = {"role": "user", "content": "Implement that plan."}
+    branch = [request, *_exchange(1, "log " * 2000), answer, followup]
+    newest = _exchange(3, "checked " * 100)
+    fitted, report = _fit(
+        [*branch, *_exchange(2, "file " * 240), *newest], checkpoint_source = branch
+    )
+    assert answer in fitted and fitted[-3:] == [followup, *newest]
+    assert report["fits"] and report["kept_turns"] == 1
+
+
+@pytest.mark.parametrize("initial, later", [(5, 3300), (2400, 10)])
+def test_growing_a_replayed_turn_preserves_its_prefix_or_resets(monkeypatch, initial, later):
+    from core.inference import llama_cpp
+
+    request = {"role": "user", "content": "Check the rollout."}
+    answer = {"role": "assistant", "content": "Restart the canary first."}
+    tools = [m for index in range(30) for m in _exchange(index, f"Job {index}: " + "x" * 390)]
+    branch = [request, *tools, answer, {"role": "user", "content": "x" * initial}]
+    fitted, report = _fit(branch)
+    reply = {"role": "assistant", "content": "Ready."}
+    extended = [*branch, reply, {"role": "user", "content": "y" * later}]
+    saved = {**report, **llama_cpp._boundary_metadata(fitted, branch)}
+    _stub_studio_db(monkeypatch, [{**reply, "metadata": {"contextTruncation": saved}}])
+    options = {}
+    depth, _, _ = llama_cpp._sticky_compaction_details(
+        "t1", extended, context_policy = "checkpoint", recap = options
+    )
+    replayed, report = _fit(extended, sticky_dropped = depth, **options)
+    assert depth == len(branch) - 1 and report["fits"]
+    if initial < later:
+        assert report["checkpoint_started"]
+    else:
+        assert not report["checkpoint_started"] and replayed[:-2] == fitted
+
+
 def test_a_tool_turn_too_large_to_restate_whole_keeps_its_request_and_answer():
     import json
 
@@ -585,6 +710,44 @@ def test_a_reset_inside_a_tool_loop_leaves_room_for_the_next_tool_call():
     assert truncation["checkpoint_started"] is True
     assert [m["content"][0] for m in fitted if m["role"] == "tool"] == ["B", "C"]
     assert _fit(fitted + _exchange(3, "D" * 400))[1] is None
+
+
+def _page_read(
+    index,
+    chars,
+    call_id = None,
+):
+    call_id = call_id or f"call_{index}"
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": call_id}]},
+        {"role": "tool", "tool_call_id": call_id, "content": f"result {index} " + "r" * chars},
+    ]
+
+
+def test_a_new_epoch_drops_the_passages_the_last_one_recalled():
+    recalled = _page_read("old", 1200, "conv_recall_1")
+    messages = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "read it all"},
+        *_page_read(0, 800),
+        *recalled,
+        *_page_read(1, 800),
+        *_page_read(2, 1200),
+    ]
+    ids = {id(message) for message in recalled}
+
+    pinned, _ = _fit(messages, protected_message_ids = ids)
+    fitted, truncation = _fit(messages, protected_message_ids = ids, recalled_message_ids = ids)
+
+    assert truncation["checkpoint_started"] and truncation["fits"]
+    assert ids <= {id(message) for message in pinned}
+    assert not ids & {id(message) for message in fitted}
+    assert [m["tool_call_id"] for m in fitted if m["role"] == "tool"] == [
+        "call_0",
+        "call_1",
+        "call_2",
+    ]
+    assert "call_0" not in {m.get("tool_call_id") for m in pinned}
 
 
 def test_automatic_compaction_keeps_the_previous_plain_exchange_and_replays_its_boundary():
@@ -874,6 +1037,22 @@ def test_a_second_reset_merges_into_one_block_instead_of_stacking_another():
     assert "ZQXVARA123" in system
     assert "ALPHA9" in system
     assert len(checkpoint._block_items(system)) == 2
+
+
+def test_every_carried_line_says_who_wrote_it_and_is_read_back_without_it():
+    items = [
+        "Use EUR.",
+        "She said \u201cno\u201d",
+        "first\n- second\n\nlast",
+        "one\u2028two\rthree\x0cfour\r\nfive",
+    ]
+    block = checkpoint.render_checkpoint(items)
+
+    assert "\n- The user wrote: \u201cUse EUR.\u201d\n" in block
+    assert block.count("The user wrote: ") == len(items)
+    assert checkpoint._block_items(block) == items
+    # Two compactions later the words are the same, not wrapped again.
+    assert checkpoint.render_checkpoint(checkpoint._block_items(block)) == block
 
 
 def test_a_multiline_instruction_survives_being_read_back():
@@ -3287,6 +3466,365 @@ def test_a_correction_is_not_buried_by_the_increments_that_follow_it():
     assert "Actually build Tetris instead" in items, "the correction must survive"
     assert items.index("Build Flappy Bird") < items.index("Actually build Tetris instead")
     assert items[-1] == "Add feature 7"
+
+
+@pytest.mark.parametrize("position", [2, 3, 16])
+def test_checkpoint_keeps_a_change_of_plan_across_repeated_resets(position):
+    original = "Use the 2024 dataset for all charts in the report."
+    change = "Change of plan. Use 2026 instead from now on."
+    requests = [original, "Show all totals in dollars."]
+    requests.extend(f"Prepare chart {n} for the next department." for n in range(1, 40))
+    requests.insert(position - 1, change)
+    dropped = 0
+    for turn in (17, 28, 39):
+        messages = _user_turns(*requests[: turn - 1])
+        for reply in messages[1::2]:
+            reply["content"] = "Chart data. " * 120
+        messages.append({"role": "user", "content": "Which year belongs in the header?"})
+        fitted, meta = _fit(messages, context_length = 4096, max_tokens = 512, sticky_dropped = dropped)
+        assert meta["checkpoint_started"] and meta["fits"]
+        dropped = meta["dropped_messages"]
+        items = checkpoint._block_items(fitted[0]["content"])
+        assert len(items) <= 8
+        if position == turn - 1:
+            # The last complete turn is still in the live history.
+            assert fitted[1]["content"] == change
+        else:
+            assert items.index(original) < items.index(change)
+        assert items[-1] == requests[turn - 3]
+
+
+@pytest.mark.parametrize(
+    ("opening", "change", "task"),
+    [
+        ("Use 2024 for all charts.", "2023.", "Make chart {} for the next department."),
+        ("Use 2024.", "Use 2023.", "Use blue labels for the chart in section {}."),
+        ("Reply in German.", "En español, por favor.", "Calcula el total de la fila {}."),
+        ("按季度汇总。", "只看月度数据。", "请处理第{}个部门的销售数据。"),
+    ],
+)
+def test_repeated_followups_leave_room_for_distinct_instructions(opening, change, task):
+    requests = [opening, "Use a table."]
+    requests.extend(task.format(i) for i in range(10))
+    requests.append(change)
+    requests.extend(task.format(i) for i in range(10, 40))
+    items = carried_forward_items(_user_turns(*requests), max_items = 8)
+    assert len(items) == 8
+    assert items.index(opening) < items.index(change)
+    assert items[-1] == requests[-1]
+
+
+_SMALL_TALK = [
+    "Can you recommend a soup for tonight?",
+    "How long do lentils cook?",
+    "What is a good film about chess?",
+    "Tell me a joke about trains.",
+    "Which planet has the most moons?",
+    "How do I clean a cast iron pan?",
+    "What rhymes with orange?",
+    "Is it going to be cold in Oslo in March?",
+    "How many stairs does the Eiffel Tower have?",
+    "Give me a name for a cat.",
+    "What is the capital of Mongolia?",
+    "Why is the sky blue?",
+]
+
+
+@pytest.mark.parametrize(
+    ("opening", "change"),
+    [
+        ("Remember that my boat is called Marigold.", "The boat has a new name: Clementine."),
+        ("I want a hotel, my budget is 300 crowns.", "Budget: 450 crowns now."),
+        ("Plan my week. The dentist is on Tuesday.", "The dentist moved to Thursday."),
+        ("Merk dir: mein Boot heißt Ringelblume.", "Das Boot hat einen neuen Namen: Klee."),
+        ("请记住，我的小船叫万寿菊。", "小船改名了，现在叫三叶草。"),
+        ("请记住，我的服务器叫Marigold。", "Marigold换了名字，叫Clementine。"),
+        ("Запомни: моя лодка называется Ромашка.", "У лодки новое имя: лодка Клевер."),
+    ],
+)
+@pytest.mark.parametrize("position", [2, 6, 10])
+@pytest.mark.parametrize("budget", [40, 96, 1024])
+def test_a_remembered_fact_is_not_carried_without_its_change(opening, change, position, budget):
+    said = [opening, *_SMALL_TALK[:position], change, *_SMALL_TALK[position:]]
+
+    items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    assert items[-1] == said[-1]
+    assert opening not in items or items.index(opening) < items.index(change)
+    more = ["And why is the sea salty?", "Name three rivers.", "Is seven a prime?"]
+    entry = [*items, *more]
+    block = checkpoint._recap(entry, max_tokens = budget, max_items = 8, carried = len(items))
+    assert opening not in block or change in block
+
+
+def test_a_change_after_the_reset_goes_with_the_carried_request():
+    prior = ["Remember that my boat is called Marigold.", *_SMALL_TALK[:5]]
+    fresh = ["The boat has a new name: Clementine.", *_SMALL_TALK[5:10]]
+
+    block = checkpoint._recap(prior + fresh, max_tokens = 1024, max_items = 8, carried = len(prior))
+
+    assert prior[0] not in block or fresh[0] in block
+
+
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("budget", range(20, 200, 12))
+def test_a_later_change_does_not_split_the_opening_from_its_correction(carried, budget):
+    opening = "Remember that my boat is called Marigold."
+    correction = "No wait, write French poetry " + "with many careful details " * 6
+    change = "The boat has a new name: Clementine " + "after a long family debate " * 6
+    said = [opening, correction.strip(), *_SMALL_TALK[:3], change.strip(), *_SMALL_TALK[3:]]
+    cost = max(checkpoint.estimate_message_tokens(turn) for turn in _user_turns(*said[1:6]))
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = budget, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    assert items[-1] == said[-1]
+    if budget >= cost:
+        assert opening not in items or {said[1], said[5]} <= set(items)
+
+
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("budget", [40, 60, 80, 1024])
+@pytest.mark.parametrize("long", [0, 1, 2])
+def test_adding_one_change_does_not_push_out_another(carried, budget, long):
+    facts = ["Remember that my boat is called Marigold.", "Remember that my cat is called Alice."]
+    changes = ["The boat has a new name: Clementine.", "The cat has a new name: Bob."]
+    if long:
+        changes[long - 1] += " We talked it over at length" * 5
+    said = [*facts, *changes, *_SMALL_TALK[:5]]
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = budget, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said), max_tokens = budget)
+
+    for fact, change in zip(facts, changes):
+        if checkpoint.estimate_message_tokens({"role": "user", "content": change}) <= budget:
+            assert fact not in items or change in items
+
+
+@pytest.mark.parametrize("carried", [0, 2])
+@pytest.mark.parametrize("asked", range(5))
+def test_a_question_about_a_fact_does_not_hide_its_change(carried, asked):
+    facts = ["Remember that my boat is called Marigold.", "Remember that my cat is called Alice."]
+    changes = ["The cat has a new name: Bob.", "The boat has a new name: Clementine."]
+    talk = _SMALL_TALK[:5]
+    talk[asked] = "What is the boat's current name?"
+    said = [*facts, *changes, *talk]
+
+    if carried:
+        items = checkpoint._recap(said, max_tokens = 1024, max_items = 8, carried = carried)
+    else:
+        items = carried_forward_items(_user_turns(*said))
+
+    assert facts[0] not in items or changes[1] in items
+    assert facts[1] not in items or changes[0] in items
+
+
+@pytest.mark.parametrize("budget", range(25, 60, 5))
+def test_a_change_inside_the_carried_block_is_not_pushed_out(budget):
+    costs = {
+        "Remember my boat is Marigold": 5,
+        "Remember my cat is Alice": 5,
+        "My cat is called Bob": 20,
+        "The boat became Clementine": 20,
+        "Why is the sky blue?": 5,
+    }
+    boat, cat, new_cat, new_boat, _ = said = list(costs)
+
+    block = checkpoint._recap(
+        said,
+        max_tokens = budget,
+        max_items = 8,
+        carried = 3,
+        estimate_message = lambda message: costs[message["content"]],
+    )
+
+    assert cat not in block or new_cat in block
+    assert boat not in block or new_boat in block
+
+
+def test_a_repeated_question_does_not_push_out_a_carried_change():
+    change = "The boat has a new name: Clementine."
+    carried = ["Remember that my boat is called Marigold.", _SMALL_TALK[10], change]
+    carried += _SMALL_TALK[:5]
+    fresh = [_SMALL_TALK[9], _SMALL_TALK[10], _SMALL_TALK[8]]
+
+    block = checkpoint._recap(carried + fresh, max_tokens = 1024, max_items = 8, carried = len(carried))
+
+    assert change in block
+
+
+def test_a_carried_fact_that_fits_only_after_reselection_still_needs_its_change():
+    costs = {
+        "Marigold is my boat": 30,
+        "Alice is my cat": 43,
+        "Tuesday dentist visit": 66,
+        "The boat became Clementine": 16,
+        "The cat became Bob": 22,
+        "The dentist moved Thursday": 31,
+        "Why sky blue": 50,
+    }
+    said = list(costs)
+
+    for fresh in itertools.permutations(said[3:6]):
+        for budget in range(50, 260, 5):
+            block = checkpoint._recap(
+                [*said[:3], *fresh, said[6]],
+                max_tokens = budget,
+                max_items = 8,
+                carried = 3,
+                estimate_message = lambda message: costs[message["content"]],
+            )
+            for fact, change in zip(said[:3], said[3:6]):
+                assert fact not in block or change in block
+
+
+def test_an_unrelated_mention_of_instead_gets_no_special_priority():
+    example = "Explain the word 'instead' in the introduction."
+    fresh = ["Audit all incoming orders.", "Find missing receipts.", "Export totals."]
+    requests = ["Review the invoices.", "Use EUR.", example, *fresh]
+    assert carried_forward_items(_user_turns(*requests), max_items = 5) == [*requests[:2], *fresh]
+
+
+@pytest.mark.parametrize("distance", range(5))
+def test_recent_change_survives_a_followup_on_the_same_topic(distance):
+    opening = ["Use 2024 for the report.", "Round totals to dollars."]
+    other = ["Check spelling.", "Fix pagination.", "Audit refunds.", "Sort rows.", "Export CSV."]
+    update = ["Use 2026 for the report.", "Generate the report."]
+    recent = other[: 5 - distance] + update + other[5 - distance :]
+    items = carried_forward_items(_user_turns(*opening, *recent), max_items = 8)
+    assert items == opening + recent[-6:]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Include citations.", "Include the appendix."),
+        ("Use 2026.", "Use blue labels."),
+        ("Use German.", "Use metric."),
+        ("Document the PATH variable.", "Document the path variable."),
+        ("Use 2026 for the report.", "Use dollars for the report."),
+    ],
+)
+def test_independent_requests_keep_their_order_under_tight_caps(first, second):
+    messages = _user_turns(
+        "Write the report in French.",
+        "Use a table.",
+        "Actually use Spanish.",
+        "Correction: write it in German.",
+        first,
+        second,
+    )
+    assert carried_forward_items(messages, max_items = 1) == [second]
+    assert carried_forward_items(messages, max_items = 2) == [first, second]
+    assert carried_forward_items(messages, max_tokens = 2, estimate_message = lambda _: 1) == [
+        first,
+        second,
+    ]
+
+
+@pytest.mark.parametrize(("old", "new"), [("2024", "2026"), ("German", "French")])
+def test_independent_constraints_in_the_same_sentence_pattern_survive(old, new):
+    opening = [f"Use {old} for the report.", "Use a table."]
+    recent = [
+        "Check spelling.",
+        "Fix pagination.",
+        "Sort rows.",
+        f"Use {new} for the report.",
+        "Use dollars for the report.",
+        "Use blue for the report.",
+        "Generate the report.",
+    ]
+    assert carried_forward_items(_user_turns(*opening, *recent)) == opening + recent[-6:]
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        [f"Exclude invoices dated {month}." for month in ("January", "February", "March")],
+        [f"Do not include invoice {n}." for n in range(1, 4)],
+        [f"Always redact account {n}." for n in range(1, 4)],
+        [f"Invoice {n} cannot be used." for n in range(1, 4)],
+        [f"Ne partagez pas la facture {n}." for n in range(1, 4)],
+        [f"Rechnung {n} nicht teilen." for n in range(1, 4)],
+        [f"不要分享第{n}张发票。" for n in range(1, 4)],
+        *(
+            [f"Invoice {n} is {form}." for n in range(1, 4)]
+            for form in ("excluded", "required", "forbidden", "removed", "restricted")
+        ),
+    ],
+)
+def test_cumulative_rules_keep_their_priority_over_older_requests(rules):
+    opening = ["Include all invoices.", "Use a table."]
+    recent = ["Check spelling.", "Fix pagination.", "Sort rows.", *rules, "Generate the report."]
+    assert carried_forward_items(_user_turns(*opening, *recent)) == opening + recent[1:]
+
+
+def test_repeated_followups_do_not_displace_multiple_changes():
+    changes = ["Report year 2026.", "Write all text in French."]
+    messages = ["Use 2024.", "Use dollars.", *changes]
+    for i in range(12):
+        messages.extend([f"Prepare chart {i} for marketing.", f"Summarize invoice {i} in dollars."])
+    assert carried_forward_items(_user_turns(*messages), max_items = 6) == [
+        *messages[:4],
+        *messages[-2:],
+    ]
+
+
+def test_exact_copies_cannot_restore_deferred_followups():
+    changes = ["Use 2024.", "Use dollars.", "Report year 2026."]
+    charts = ["Plot May.", "Plot June.", "Plot July."]
+    items = carried_forward_items(_user_turns(*changes, *charts, *charts), max_items = 4)
+    assert items == [*changes, charts[-1]]
+
+
+def test_repeating_the_newest_request_does_not_spend_its_budget_twice():
+    opening = ["Draft the report.", "Use EUR."]
+    newest = "Export a single PDF with a full list of supporting documents and a table of contents."
+    expected = [*opening, newest]
+    budget = sum(estimate_message_tokens({"role": "user", "content": text}) for text in expected)
+    assert carried_forward_items(_user_turns(*expected, newest), max_tokens = budget) == expected
+
+
+def test_refitting_a_checkpoint_without_fresh_requests_keeps_its_newest_request():
+    prior = ["Original task.", "Add tables.", "Actually use 2026 instead.", "Export the report."]
+    assert checkpoint._recap(
+        prior, max_tokens = 40, max_items = 8, carried = len(prior), estimate_message = lambda _: 32
+    ) == [prior[-1]]
+
+
+def test_the_opening_task_survives_two_long_pastes_that_cannot_fit_together():
+    task, detail = "Build a CLI that syncs invoices to S3.", "Use click."
+    first, second = ("Traceback A. " * 40).strip(), ("Traceback B. " * 40).strip()
+    items = carried_forward_items(
+        _user_turns(task, detail, first, second),
+        max_tokens = 5,
+        estimate_message = lambda message: 3 if message["content"] in (first, second) else 1,
+    )
+    assert items == [task, detail, second]
+
+
+def test_a_late_correction_survives_merging_a_full_checkpoint():
+    change = "Use Celsius instead."
+    prior = ["Use Fahrenheit.", "Round to integers.", change, "Plot May.", "Plot June."]
+    fresh = ["Plot July.", "Plot August."]
+    items = checkpoint._recap(prior + fresh, max_tokens = 4096, max_items = 3, carried = len(prior))
+    assert change in items
+    assert items[-1] == fresh[-1]
+
+
+def test_retry_without_the_opening_defers_repeats_across_both_blocks():
+    prior = ["Use 2024.", "EUR.", "Use 2026 instead."]
+    prior.extend(f"Plot sales for {month}." for month in ("May", "June", "July"))
+    fresh = [f"Plot sales for {month}." for month in ("September", "November", "December")]
+    fresh.append("Generate the report.")
+    items = checkpoint._recap(prior + fresh, max_tokens = 66, max_items = 8, carried = len(prior))
+    assert prior[0] not in items
+    assert prior[2] in items
+    assert items[-2:] == fresh[-2:]
 
 
 def test_the_opening_task_survives_a_long_run_of_increments_with_no_correction():

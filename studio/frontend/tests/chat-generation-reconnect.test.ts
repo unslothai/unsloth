@@ -407,6 +407,19 @@ test("missing history rows select the legacy stream", async () => {
   }
 });
 
+test("only a local durable chat requests the selected model's launch settings", async () => {
+  const markers: (string | null)[] = [];
+  globalThis.fetch = async (_input, init) => {
+    markers.push(new Headers(init?.headers).get("X-Unsloth-Chat-Model"));
+    return Response.json(run("queued", 1), { status: 202 });
+  };
+  for (const routing of [{}, { provider_id: "id" }, { provider_type: "custom" }, { external_model: "m" }]) {
+    const input = createInput();
+    await createChatGenerationRun({ ...input, requestPayload: { ...input.requestPayload, ...routing } });
+  }
+  assert.deepEqual(markers, ["1", null, null, null]);
+});
+
 test("an ambiguous create retries the same run instead of starting generation twice", async () => {
   const bodies: string[] = [];
   globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -541,4 +554,37 @@ test("Stop before admission resolves still reaches the server", () => {
     cancelRunId: null,
     postLegacyCancel: false,
   });
+});
+
+test("recovery rereads hidden research events preceding a saved cursor", async () => {
+  const snapshot = run("completed", 2);
+  snapshot.requestPayload.research_handoff = { inferenceRequest: { model: "local" } };
+  const urls: string[] = [];
+  globalThis.fetch = async (input) => {
+    urls.push(String(input));
+    return sse([frame(1, "chunk", {}), frame(2, "chunk", {})]);
+  };
+  const seen: number[] = [];
+  for await (const update of followChatGenerationRun(snapshot.id, {
+    initialRun: snapshot, replayFrom: 1,
+  })) {
+    if (update.event) seen.push(update.event.seq);
+  }
+  assert.match(urls[0], /after=0$/);
+  assert.deepEqual(seen, [1, 2]);
+});
+
+test("only an unknown researchSettings envelope selects legacy streaming on 422", async () => {
+  const unknown = { type: "extra_forbidden", loc: ["body", "researchSettings"], msg: "Extra inputs are not permitted" };
+  const invalid = { type: "missing", loc: ["body", "userMessageId"], msg: "Field required" };
+  for (const detail of [[unknown], [invalid], [unknown, invalid], [{ ...unknown, loc: ["body", "other"] }]]) {
+    globalThis.fetch = async () => new Response(JSON.stringify({ detail }), { status: 422 });
+    await assert.rejects(
+      createChatGenerationRun({ ...createInput(), researchSettings: { inferenceRequest: { model: "local" } } }),
+      (error: unknown) => {
+        assert.equal(isLegacyFallbackChatGenerationAdmissionError(error), detail.length === 1 && detail[0] === unknown);
+        return true;
+      },
+    );
+  }
 });

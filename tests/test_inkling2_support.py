@@ -166,6 +166,11 @@ def test_modelopt_marker_is_inkling_owned():
     assert not ink.inkling2_owns_modelopt_quantization(SimpleNamespace(model_type = "inkling2"))
 
 
+def test_expert_dequantization_probe_sees_installed_transformers():
+    # The module skips below 5.24, which is where the converters first ship.
+    assert _inkling2().inkling2_expert_dequantization_available()
+
+
 def test_check_and_disable_keeps_4bit_for_inkling2():
     loader_utils = pytest.importorskip("unsloth.models.loader_utils")
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
@@ -733,10 +738,16 @@ def test_residual_init_export_before_training_is_the_checkpoint(tmp_path, init):
     # PiSSA / OLoRA subtract the initial adapter from the live base. The writer rereads the original checkpoint, so
     # it must add the delta relative to it (zero before training), not the adapter's full contribution.
     import unsloth  # noqa: F401
-    from unsloth.models._utils import snapshot_residual_lora_init
+    from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
 
     model = _export_setup(tmp_path, init_lora_weights = init)
     snapshot_residual_lora_init(model, init)
+    # Exactly zero before the bf16 cast too: a delta that only cancels to the GEMM's rounding moves a near-zero
+    # weight by an ulp on CPUs whose BLAS accumulates in another order, which this host's rounding may hide.
+    deltas = _inkling2()._inkling2_lora_deltas(model)
+    with lora_relative_to_original_base(model):
+        residue = {k: float(f().abs().max()) for k, f in deltas.items()}
+    assert residue and not any(residue.values()), max(residue.items(), key = lambda kv: kv[1])
     _inkling2().save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
     original, merged = _checkpoint(tmp_path / "base"), _checkpoint(tmp_path / "merged")
     assert original.keys() == merged.keys()
@@ -865,6 +876,62 @@ def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
         )
         got = deltas[f"{inkling2._peft_name(name)}.{module.parameter_name}"]()
         assert torch.allclose(got, expected), name
+
+
+def test_expert_delta_relative_to_residual_snapshot(tmp_path):
+    # Experts subtract the snapshot themselves: exactly zero while the factors equal it, s B A - s0 B0 A0 after.
+    from peft.tuners.lora.layer import ParamWrapper
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    torch.manual_seed(5)
+    wrappers = {n: m for n, m in model.named_modules() if isinstance(m, ParamWrapper)}
+    assert wrappers
+    for module in wrappers.values():
+        for factor in (module.lora_A["default"].weight, module.lora_B["default"].weight):
+            factor.data.normal_(0, 0.1)
+        module._unsloth_initial_lora = {
+            "default": (
+                module.lora_A["default"].weight.detach().clone(),
+                module.lora_B["default"].weight.detach().clone(),
+                module.scaling["default"],
+            )
+        }
+    from unsloth.models._utils import lora_relative_to_original_base
+
+    inkling2 = _inkling2()
+    deltas = inkling2._inkling2_lora_deltas(model)
+    keys = {n: f"{inkling2._peft_name(n)}.{m.parameter_name}" for n, m in wrappers.items()}
+    # Evaluated inside the swap, as the writer does: the expert terms are bound before it.
+    with lora_relative_to_original_base(model):
+        assert all(not deltas[k]().any() for k in keys.values())
+    for name, module in wrappers.items():
+        A0, B0, s0 = module._unsloth_initial_lora["default"]
+        module.lora_A["default"].weight.data.add_(torch.randn_like(A0) * 0.01)
+        module.lora_B["default"].weight.data.add_(torch.randn_like(B0) * 0.01)
+        module.scaling["default"] = s0 * 1.5
+        E = module.num_experts
+        pattern = (
+            "o r e, e r i -> e o i"
+            if getattr(module, "_did_swap_in_out_features", False)
+            else "o r e, e r i -> e i o"
+        )
+
+        def product(A, B):
+            A, B = A.detach().double(), B.detach().double()
+            return torch.einsum(
+                pattern, B.reshape(B.shape[0], -1, E), A.reshape(E, -1, A.shape[-1])
+            )
+
+        expected = (
+            product(module.lora_A["default"].weight, module.lora_B["default"].weight) * (s0 * 1.5)
+            - product(A0, B0) * s0
+        )
+        bound = inkling2._inkling2_lora_deltas(model)[keys[name]]
+        with lora_relative_to_original_base(model):
+            got, sliced = bound().double(), bound([0]).double()
+        assert expected.abs().max() > 1e-4
+        assert torch.allclose(got, expected, atol = 1e-6, rtol = 0), name
+        assert torch.allclose(sliced, expected[:1], atol = 1e-6, rtol = 0)
 
 
 def test_float32_export_writes_float32_merge(tmp_path):
@@ -1007,6 +1074,8 @@ def _saved_bytes_and_grads(model, ids):
 def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeypatch):
     """The loop message residual runs between the checkpointed layers: without its own checkpoint everything its
     fp32 attention saves stays on the GPU for the whole step (1.4 GB on Inkling-2-Mini at 1024 tokens)."""
+    # The messages unfolded (an input of the next layer's checkpoint), as before folding: the residual's checkpoint.
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1037,6 +1106,131 @@ def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeyp
     assert saved_off > saved0
 
 
+def _fold_steps(
+    model,
+    ids,
+    monkeypatch,
+    fold,
+    steps = 3,
+):
+    """``steps`` SGD steps: per step the loss, the bytes saved for backward and the gradients."""
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "1" if fold else "0")
+    torch.manual_seed(0)
+    optimizer = torch.optim.SGD(model.parameters(), lr = 0.1)
+    out = []
+    for _ in range(steps):
+        out.append(_saved_bytes_and_grads(model, ids))
+        optimizer.step()
+    return out
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_loop_messages_fold_into_the_consuming_layers_checkpoint(monkeypatch, reentrant):
+    """Mini's loop messages (4 fp32 hidden-size vectors per token and loop layer) were an input of the next layer's
+    checkpoint, so every later pass kept all of them until backward (36 MiB per loop layer at 1024 tokens). Folded,
+    the layer's checkpoint computes them from the block states it reads anyway: same losses and gradients, bit for
+    bit, over 3 optimizer steps, and none of the messages saved."""
+    import copy
+
+    m = _inkling2()
+    base = _tiny(loop = True)
+    base.train()
+    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(base) == 1
+    folded = copy.deepcopy(base)
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    stats = getattr(m, "FOLD_MESSAGES_STATS", {"folded": 0})
+    want = _fold_steps(base, ids, monkeypatch, fold = False)
+    before = stats["folded"]
+    got = _fold_steps(folded, ids, monkeypatch, fold = True)
+    hidden = base.config.text_config.hidden_size
+    message_bytes = ids.numel() * 4 * hidden * 4  # q / k / v / mlp messages, fp32
+    for (loss0, saved0, grads0), (loss1, saved1, grads1) in zip(want, got):
+        assert loss1 == loss0
+        assert grads1.keys() == grads0.keys()
+        for n in grads0:
+            assert torch.equal(grads0[n], grads1[n]), n
+        # 1 later pass x 6 loop layers: none of their messages is saved any more.
+        assert saved0 - saved1 >= 6 * message_bytes, (saved0, saved1)
+    # 3 steps x 1 later pass x 6 loop layers took the folded checkpoint.
+    assert stats["folded"] - before == 18
+    # Off (the kill switch) keeps the messages as the layer's input: nothing folds.
+    before = stats["folded"]
+    _fold_steps(folded, ids, monkeypatch, fold = False, steps = 1)
+    assert stats["folded"] == before
+
+
+def test_loop_messages_fold_only_under_the_layers_checkpoint(monkeypatch):
+    """Without checkpointing, in eval or without gradients the residual returns the messages as before; a layer that
+    receives deferred messages outside its checkpoint computes them on first use."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    owner = model.model.language_model
+    states = torch.randn(2, 5, 1, 32, requires_grad = True)
+    partial = torch.randn(2, 5, 32, requires_grad = True)
+    model.train()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)  # checkpointing off
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    deferred = owner.message_input(states, partial, 1)
+    assert isinstance(deferred, m._DeferredMessages)
+    assert isinstance(owner.layers[7]._gradient_checkpointing_func, m._FoldedMessagesCheckpoint)
+    want = m._message_input_math(
+        owner.message_input.query,
+        m._message_norm(owner.message_input.norm),
+        32**-0.5,
+        states,
+        partial,
+        1,
+    )
+    assert torch.equal(torch.stack(deferred.unbind(-2), -2), want)
+    with torch.no_grad():
+        assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.eval()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.train()
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    monkeypatch.delenv("UNSLOTH_INKLING2_FOLD_MESSAGES")
+    # Block swap wraps the layers' checkpoints itself.
+    owner.layers._unsloth_block_swap = object()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    del owner.layers._unsloth_block_swap
+    # A second call before the layer ran does not stack another folding checkpoint.
+    func = owner.layers[7]._gradient_checkpointing_func
+    owner.message_input(states, partial, 1)
+    assert owner.layers[7]._gradient_checkpointing_func is func
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_folding_leaves_the_layers_checkpoint_function_in_place(reentrant):
+    """Routing replay wraps every layer's checkpoint function per forward unless it is already wrapped: a folding
+    checkpoint left on the layer hid that, so the layer was recorded twice, with message addresses that differ between
+    the forward and the recompute. Wrappers also read the layer call's keywords from the checkpointed function."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    layer = model.model.language_model.layers[7]
+    inner, calls = layer._gradient_checkpointing_func, []
+
+    def recording(function, *args, **kwargs):
+        calls.append((set(function.keywords), all(isinstance(a, torch.Tensor) for a in args)))
+        return inner(function, *args, **kwargs)
+
+    layer._gradient_checkpointing_func = recording
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    for _ in range(2):
+        calls.clear()
+        _saved_bytes_and_grads(model, ids)
+        assert layer._gradient_checkpointing_func is recording
+        (first, first_tensors), (later, later_tensors) = calls  # one call per pass
+        assert first_tensors and later_tensors
+        assert "attention_mask" in first and first <= later
+    assert m.FOLD_MESSAGES_STATS["folded"] == 12
+
+
 def test_message_input_checkpoint_skips_inkling2_small():
     m = _inkling2()
     assert m.checkpoint_inkling2_message_inputs(_tiny(loop = False)) == 0
@@ -1049,9 +1243,10 @@ def _message_grad(model, ids):
     return torch.autograd.grad(out.square().sum(), params)
 
 
-def test_message_checkpoint_follows_the_models_reentrant_setting():
+def test_message_checkpoint_follows_the_models_reentrant_setting(monkeypatch):
     # transformers 5.24 checkpoints the layers non-reentrant by default, where autograd.grad works; a reentrant message
     # checkpoint inside that forward raised "torch.utils.checkpoint is incompatible with .grad()".
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1106,6 +1301,9 @@ def test_message_checkpoint_keeps_accelerate_offload_hook():
 
 def _residual_grads(model, monkeypatch, enabled):
     monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1" if enabled else "0")
+    monkeypatch.setenv(
+        "UNSLOTH_INKLING2_FOLD_MESSAGES", "0"
+    )  # the residual's own checkpoint, not the layer's
     owner = model.model.language_model
     hidden = owner.config.hidden_size
     gen = torch.Generator().manual_seed(1)
@@ -1155,20 +1353,22 @@ def test_message_checkpoint_inlines_only_the_stock_norm(monkeypatch):
     m = _inkling2()
     model = _tiny(loop = True)
     norm = model.model.language_model.message_input.norm
-    assert m._message_norm(norm) == float(norm.eps)
+    # transformers 5.24 stores it as eps, later releases as variance_epsilon.
+    eps = float(getattr(norm, "eps", getattr(norm, "variance_epsilon", None)))
+    assert m._message_norm(norm) == eps
     handle = norm.register_forward_hook(lambda *_: None)
     assert m._message_norm(norm) is norm
     handle.remove()
     monkeypatch.setattr(norm, "forward", lambda x: x)
     assert m._message_norm(norm) is norm
     monkeypatch.delattr(norm, "forward")
-    assert m._message_norm(norm) == float(norm.eps)
+    assert m._message_norm(norm) == eps
     # The inlined eps and the module call give the same values bit for bit.
     x = torch.randn(2, 3, 4, 8, generator = torch.Generator().manual_seed(0))
     q = torch.randn(1, 3, 1, 8, generator = torch.Generator().manual_seed(1))
     args = (x[..., :3, :], x[..., 3, :], 0)
     assert torch.equal(
-        m._message_input_math(q, float(norm.eps), 8**-0.5, *args),
+        m._message_input_math(q, eps, 8**-0.5, *args),
         m._message_input_math(q, norm, 8**-0.5, *args),
     )
 

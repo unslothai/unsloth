@@ -93,7 +93,9 @@ def test_gate_takes_pairs_when_they_fit(monkeypatch):
     assert (out - ref).abs().max().item() <= 1e-5
 
 
-def test_gate_keeps_one_frame_when_only_untiled_fits(monkeypatch):
+def test_gate_keeps_one_frame_when_only_untiled_fits(monkeypatch, tmp_path):
+    # The preceding test saves a pair plan for the same shape. Exercise a fresh fit decision.
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
     vae, family = _gated(monkeypatch, 1000)
     big = (1, 4, 5, 60, 104)
     need = U.untiled_decode_bytes(family, big, 4)
@@ -114,6 +116,26 @@ def test_gate_keeps_one_frame_when_only_untiled_fits(monkeypatch):
         "untiled": 1, "tiled": 0, "wide": 0, "oom_fallback": 0, "paired": 0,
     }  # fmt: skip
     assert not seen
+
+
+def test_latched_pair_respects_current_eligibility(tmp_path, monkeypatch):
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "1")
+    monkeypatch.setenv(U.STICKY_PLAN_ENV, "1")
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "force")
+    vae, _ = _gated(monkeypatch, 1000)
+    z = torch.randn(1, 4, 5, 4, 6)
+    ref = _frames(vae, z)
+    assert vae._unsloth_untiled_stats["paired"] == 1
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "0")
+    one = _frames(vae, z)
+    assert vae._unsloth_untiled_stats["paired"] == 1
+    fresh, _ = _gated(monkeypatch, 1000)
+    assert torch.equal(_frames(fresh, z), one)
+    assert fresh._unsloth_untiled_stats["paired"] == 0
+    monkeypatch.setenv(U.PAIR_FRAMES_ENV, "force")
+    assert torch.equal(_frames(fresh, z), ref)
+    assert fresh._unsloth_untiled_stats["paired"] == 1
 
 
 def test_kill_switch(monkeypatch):

@@ -174,7 +174,7 @@ def test_auto_route_stays_off(card, monkeypatch, case):
         monkeypatch.setattr(
             torch.cuda,
             "get_device_properties",
-            lambda *a, **k: types.SimpleNamespace(gcnArchName = "gfx1100"),
+            lambda *a, **k: types.SimpleNamespace(gcnArchName = "gfx1030"),
         )
     elif case == "cpu":
         target = types.SimpleNamespace(device = "cpu", dtype = torch.bfloat16)
@@ -215,6 +215,53 @@ def test_rocm_listed_dit_races_the_triton_kernel(card, monkeypatch):
     pipe = _pipe()
     assert I.install_auto(pipe, _TARGET) == 0 and not card.seen
     assert _flags(pipe) == [(False, 0)] * 4
+
+
+_R9700_AUTO = ("Flux3Transformer2DModel", "Krea2Transformer2DModel", "ZImageTransformer2DModel")
+
+
+@pytest.mark.parametrize(
+    "dit, arch, platform, races",
+    [(dit, "gfx1201", "linux", True) for dit in _R9700_AUTO]
+    + [
+        ("WanTransformer3DModel", "gfx1201", "linux", False),
+        ("LTX2VideoTransformer3DModel", "gfx1201", "linux", False),
+    ]
+    + [
+        (dit, arch, platform, races)
+        for dit in _R9700_AUTO
+        for arch, platform, races in (
+            ("gfx1201", "win32", False),
+            ("gfx1151", "linux", dit == "Krea2Transformer2DModel"),
+            ("gfx1151", "win32", False),
+            # the RX 7900 XTX / RX 9060 XT race FLUX.3 Klein only of these three
+            ("gfx1100", "linux", dit == "Flux3Transformer2DModel"),
+            ("gfx1200", "linux", dit == "Flux3Transformer2DModel"),
+        )
+    ],
+)
+def test_rocm_shipped_table_on_r9700(card, monkeypatch, dit, arch, platform, races):
+    from core.inference import rocm_bf16
+
+    monkeypatch.setattr(rocm_bf16, "is_rocm_torch", lambda *a, **k: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda *a, **k: types.SimpleNamespace(gcnArchName = arch),
+    )
+    monkeypatch.setattr(D.sys, "platform", platform)
+    monkeypatch.setattr(
+        I, "implementation", lambda index, head_dim: "triton" if head_dim in (64, 128) else None
+    )
+    card.found = {"ok": True, "min_tokens": 0, "impl": "triton"}
+    pipe = _pipe(dit)
+    if races:
+        assert I.install_auto(pipe, _TARGET) == 3
+        assert _flags(pipe) == [(True, D.MIN_TOKENS)] * 3 + [(False, 0)]
+        assert card.seen and all(timed for *_, timed in card.seen)
+    else:
+        assert I.install_auto(pipe, _TARGET) == 0 and not card.seen
+        assert _flags(pipe) == [(False, 0)] * 4
 
 
 def test_apply_attention_backend_races_only_an_automatic_pick(card, monkeypatch):
