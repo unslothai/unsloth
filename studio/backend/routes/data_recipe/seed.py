@@ -36,6 +36,7 @@ from hub.services.datasets.local_options import (
 from hub.utils.dataset_cache import refuse_unauthorized_dataset_preview
 from hub.utils.hf_tokens import HfTokenArg, hf_token_arg
 from loggers import get_logger
+from utils.code_integrity import refused_library_message
 from utils.paths.lazy import LazyPath
 from utils.paths import ensure_dir, seed_uploads_root, unstructured_uploads_root
 from utils.utils import log_and_http_error
@@ -932,7 +933,8 @@ def _read_preview_rows_from_local_file(path: Path, preview_size: int) -> list[di
         raise log_and_http_error(
             exc,
             500,
-            "seed inspect dependencies unavailable",
+            refused_library_message(exc, "The seed preview")
+            or "seed inspect dependencies unavailable",
             event = "data_recipe.seed.dependencies_unavailable",
             log = logger,
         ) from exc
@@ -1110,7 +1112,8 @@ def inspect_seed_dataset(
         raise log_and_http_error(
             exc,
             500,
-            "seed inspect dependencies unavailable",
+            refused_library_message(exc, "The seed preview")
+            or "seed inspect dependencies unavailable",
             event = "data_recipe.seed.dependencies_unavailable",
             log = logger,
         ) from exc
