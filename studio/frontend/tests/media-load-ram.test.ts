@@ -37,6 +37,14 @@ test("an older backend that does not report it changes nothing", () => {
   assert.equal(withMediaLoadRam(info), info);
 });
 
+test("a shared GPU pool larger than the free RAM still comes out of it", () => {
+  // 10 GB free, 8 back, a 16 GB pool: 2 GB stay outside the pool, not 8.
+  const pooled = { ...gpu(8), systemRamAvailableGb: 0, sharedHostPoolGb: 16 };
+  const row = withMediaLoadRam(pooled);
+  assert.equal(row.systemRamAvailableGb, 2);
+  assert.equal(row.systemRamAvailableHostGb, 18);
+});
+
 test("asking twice adds it once", () => {
   const once = withMediaLoadRam(gpu(20));
   assert.equal(once.systemRamAvailableGb, 30);

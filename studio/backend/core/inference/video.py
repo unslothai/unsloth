@@ -22478,6 +22478,9 @@ class VideoBackend:
                     diffusion_gguf_dense_cache.uninstall(model)
             release_pipe_references(getattr(state, "pipe", None))
             del state
+            from .gpu_residency import wait_for_sizing
+
+            wait_for_sizing()
             try:
                 clear_gpu_cache()
             finally:

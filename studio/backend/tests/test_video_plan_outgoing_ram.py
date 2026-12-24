@@ -349,3 +349,39 @@ def test_the_model_list_counts_nothing_that_may_stay(pc, mode):
     assert residency.media_load_frees_host_mib() == (8 + 3 + 1) * GIB
     pc.mode = mode
     assert residency.media_load_frees_host_mib() == 0
+
+
+@pytest.mark.parametrize("module", ["diffusion", "video"])
+def test_an_unload_waits_for_a_poll_that_still_holds_the_weights(module):
+    """A poll sizing the model when it is unloaded kept its VRAM reserved: empty_cache() ran before it let go."""
+    import inspect
+
+    from core.inference import diffusion as d
+
+    unload = (
+        d.DiffusionBackend._unload_locked
+        if module == "diffusion"
+        else v.VideoBackend._teardown_state_locked
+    )
+    source = inspect.getsource(unload)
+    freed = source.rindex("clear_gpu_cache()\n        ")
+    assert source.rindex("del state") < source.rindex("wait_for_sizing()") < freed
+
+
+def test_waiting_for_a_poll_lasts_until_it_let_go(pc, monkeypatch):
+    import threading
+
+    sizing, let_go, waited = threading.Event(), threading.Event(), threading.Event()
+    monkeypatch.setattr(
+        residency, "_media_load_frees_host_mib", lambda: (sizing.set(), let_go.wait(10), 0)[-1]
+    )
+    poll = threading.Thread(target = residency.media_load_frees_host_mib)
+    unload = threading.Thread(target = lambda: (residency.wait_for_sizing(), waited.set()))
+    poll.start()
+    assert sizing.wait(10)
+    unload.start()
+    assert not waited.wait(0.2)
+    let_go.set()
+    assert waited.wait(10)
+    poll.join()
+    unload.join()

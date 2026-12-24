@@ -84,6 +84,8 @@ export interface GpuInfo {
   systemRamAvailableHostGb: number;
   /** RAM the loaded models give back before an image or video load; `withMediaLoadRam` adds it. */
   mediaLoadFreesGb?: number;
+  /** Host RAM the shared GPU pool may take, already out of `systemRamAvailableGb`. */
+  sharedHostPoolGb?: number;
   /** Whether host available memory was reported, including a real zero. */
   systemRamAvailableKnown?: boolean;
   systemRamTotalGb: number;
@@ -252,13 +254,15 @@ function toGpuInfo(
       : sharedPool
         ? sharedPoolLoadBudgetGb(data, memoryTotals)
         : null;
+  // Raw rows: folding first would collapse multi-socket pools; excluded pools stay in host RAM.
+  const sharedHostPoolGb = gpuSharedHostMemoryGb(runnable);
   return {
     ...base,
-    // Raw rows: folding first would collapse multi-socket pools; excluded pools stay in host RAM.
     systemRamAvailableGb: systemRamAvailableOutsideSharedPoolGb(
       base.systemRamAvailableGb,
-      gpuSharedHostMemoryGb(runnable),
+      sharedHostPoolGb,
     ),
+    sharedHostPoolGb,
     sharedMemory: memoryTotals.shared > 0 && memoryTotals.dedicated === 0,
     // some(), unlike sharedMemory: one unified part already stops the total being a VRAM ceiling.
     unifiedMemory: runnable.some((device) => device.unified_memory === true),

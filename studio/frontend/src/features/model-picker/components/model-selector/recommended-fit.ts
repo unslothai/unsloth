@@ -359,14 +359,17 @@ export function withMediaLoadRam<
     systemRamAvailableGb: number;
     systemRamAvailableHostGb?: number;
     mediaLoadFreesGb?: number;
+    sharedHostPoolGb?: number;
   },
 >(gpu: T): T {
   const freed = gpu.mediaLoadFreesGb ?? 0;
   if (freed <= 0) return gpu;
+  const hostGb = (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb) + freed;
   return {
     ...gpu,
-    systemRamAvailableGb: gpu.systemRamAvailableGb + freed,
-    systemRamAvailableHostGb: (gpu.systemRamAvailableHostGb ?? gpu.systemRamAvailableGb) + freed,
+    // From the host reading: with less free than the shared pool takes, the pool-free reading was floored at 0.
+    systemRamAvailableGb: Math.max(0, hostGb - (gpu.sharedHostPoolGb ?? 0)),
+    systemRamAvailableHostGb: hostGb,
     // Added once, however often a caller asks.
     mediaLoadFreesGb: 0,
   };
