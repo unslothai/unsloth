@@ -991,7 +991,9 @@ def test_a_failed_capture_ends_its_graph(monkeypatch):
 def test_a_reader_that_cannot_be_cut_keeps_the_step_eager(monkeypatch):
     from unsloth.models import _generic_decode_graphs as GG
 
-    monkeypatch.setattr(GG._BACKEND, "device_type", "cpu", raising = False)
+    backend = _Recorder()
+    backend.device_type = "cpu"
+    monkeypatch.setattr(GG, "_BACKEND", backend)
     monkeypatch.setattr(GG, "_cache_reason", lambda cache: None)
     monkeypatch.setattr(GG, "_window_reason", lambda cache, n: None)
     monkeypatch.setattr(GG.KV, "needs_growth", lambda cache, n: False)
