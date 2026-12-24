@@ -57,6 +57,14 @@ def _no_hub_push(*args, **kwargs):
     raise AssertionError("these exports never push to the Hub")
 
 
+def _module_constant(name):
+    return next(
+        ast.literal_eval(node.value)
+        for node in _TREE.body
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name
+    )
+
+
 def _assert_save_helpers_resolve(nodes, namespace):
     """A save.py helper the lifted code calls but nobody lifted fails here by name, not as a NameError."""
     module_functions = {n.name for n in _TREE.body if isinstance(n, ast.FunctionDef)}
@@ -117,6 +125,7 @@ def _writer(
         "tempfile": tempfile,
         "Path": pathlib.Path,
         "IS_WINDOWS": False,
+        "_LORA_CONVERTER_RUNNER": _module_constant("_LORA_CONVERTER_RUNNER"),
         "_WINDOWS_MAX_PATH_CHARS": 259,
     }
     names = {
@@ -127,6 +136,7 @@ def _writer(
         "_local_base_config_dir",
         "_live_base_config_dir",
         "_with_mtp_layer_count",
+        "_converter_text_only_config",
         "_place_gguf_output",
         "_partial_gguf_path",
         "_is_split_kv_b_config",
