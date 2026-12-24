@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import textwrap
+import time
 from importlib.machinery import ExtensionFileLoader, ModuleSpec
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,8 @@ GERMAN = "Diese Datei wurde durch eine Anwendungssteuerungsrichtlinie blockiert.
 
 
 class _Clock:
+    time = staticmethod(time.time)
+
     def __init__(self):
         self.now = 0.0
 
@@ -64,7 +67,10 @@ def windows(monkeypatch):
     kernel32 = SimpleNamespace(
         GetErrorMode = lambda: mode.value, SetErrorMode = lambda new: setattr(mode, "value", new)
     )
-    monkeypatch.setattr(ExtensionFileLoader, "create_module", lambda self, spec: load(spec.name))
+    loader = [lambda self, spec: load(spec.name)]
+    monkeypatch.setattr(
+        ExtensionFileLoader, "create_module", lambda self, spec: loader[0](self, spec)
+    )
     monkeypatch.setattr(ctypes.CDLL, "__init__", cdll)
     monkeypatch.setattr(ctypes, "WinDLL", lambda name: kernel32, raising = False)
     monkeypatch.setattr(
@@ -79,7 +85,7 @@ def windows(monkeypatch):
         patch.setattr(sys, "platform", "win32")
         assert module.install() is True
         assert _load().install() is False  # a second copy, as Studio and unsloth have
-    yield SimpleNamespace(module = module, plan = plan, calls = calls, mode = mode)
+    yield SimpleNamespace(module = module, plan = plan, calls = calls, mode = mode, load = loader)
     sys.modules.pop("_unsloth_windows_error_mode", None)
 
 
@@ -111,7 +117,7 @@ def test_refused_once_then_allowed(windows, capsys, text):
     assert _open("regex._regex") == "loaded regex._regex"
     assert windows.calls == ["regex._regex"] * 4
     said = capsys.readouterr().err.splitlines()
-    assert len(said) == 1 and "_regex.pyd" in said[0] and "allowed it after 0.5 s" in said[0]
+    assert len(said) == 1 and "_regex.pyd" in said[0] and "allowed it after 12.0 s" in said[0]
 
 
 def test_refused_for_good_is_explained_and_waited_for_once(windows, capsys):
@@ -124,7 +130,7 @@ def test_refused_for_good_is_explained_and_waited_for_once(windows, capsys):
     assert "not a broken install" in text and "try again" in text and GERMAN in text
     assert caught.value.__cause__ is first and caught.value.name == "regex._regex"
     waited = windows.module.time.now
-    assert 5 < waited <= windows.module.SECONDS_PER_FILE
+    assert waited == sum(windows.module.WAITS) == 27 and len(windows.calls) == 5
     assert len(capsys.readouterr().err.splitlines()) == 1
 
     calls = len(windows.calls)
@@ -156,7 +162,7 @@ def test_all_files_share_one_budget(windows):
         windows.plan[name] = [_refusal(name) for _ in range(99)]
         with pytest.raises(ImportError):
             _open(name)
-    assert module.time.now <= module.SECONDS_FOR_ALL_OTHER_FILES
+    assert module.time.now == 0 and len(windows.calls) == 40  # optional: one more try, at once
     for name in ("tokenizers.a", "tokenizers.b", "tokenizers.c", "tokenizers.d"):
         windows.plan[name] = [_refusal(name) for _ in range(99)]
         with pytest.raises(ImportError):
@@ -182,7 +188,7 @@ def test_ctypes_refusal(windows):
     with pytest.raises(OSError) as caught:
         ctypes.CDLL(file)
     assert caught.value is errors[0]
-    assert windows.module._still_refused == [("scipy", file)]
+    assert windows.module._still_refused == [("scipy", file, None)]
 
 
 @pytest.mark.parametrize("times", [2, 99])
@@ -246,6 +252,45 @@ def test_error_boxes_stay_closed_together_with_studio(windows):
     spec.loader.exec_module(studio)
     assert studio._ERROR_MODE is sys.modules["_unsloth_windows_error_mode"]
     assert studio._ERROR_MODE.before == 1
+
+
+@pytest.mark.parametrize("name", ["hip_utils", "cuda_utils"])
+def test_triton_compiles_its_refused_helper_again(windows, monkeypatch, tmp_path, name):
+    """Triton's own cache repair: a cached helper that cannot load is compiled once more, in place."""
+    build = pytest.importorskip("triton.runtime.build")
+    file = tmp_path / f"{name}.pyd"
+    file.write_bytes(b"old")
+    os.utime(file, (1, 1))
+    built, tried = [], []
+
+    def load(self, spec):
+        tried.append(file.read_bytes())
+        if tried[-1] == b"old" or tried.count(b"new") < 3:  # the new file is refused at first too
+            raise _refusal(name)
+        return SimpleNamespace(__name__ = name)
+
+    def compile_again(name, src, folder, *args, **kwargs):
+        built.append(name)
+        Path(folder, "out").write_bytes(b"new")
+        return os.path.join(folder, "out")
+
+    cache = SimpleNamespace(
+        get_file = lambda name: str(file),
+        put = lambda data, name, binary: (file.write_bytes(data), str(file))[1],
+    )
+    monkeypatch.setattr(build, "_get_cache_manager", lambda *args, **kwargs: cache)
+    monkeypatch.setattr(build, "_build", compile_again)
+    windows.load[0] = load
+    monkeypatch.setattr(ExtensionFileLoader, "exec_module", lambda self, module: None)
+    monkeypatch.setattr(
+        build,
+        "_load_module_from_path",
+        lambda name, path: ExtensionFileLoader(name, path).create_module(
+            ModuleSpec(name, None, origin = path)
+        ),
+    )
+    module = build._compile_so(b"", "", name, [], [], [], [], load_module = True, language = "c")
+    assert module.__name__ == name and built == [name]
 
 
 # Runs in a new process: refuses the files matching REFUSE, the first TIMES loads of each, and makes the module under

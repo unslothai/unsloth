@@ -17,17 +17,16 @@ import sys
 import threading
 import time
 
-# Seconds. The waits before each new try; the last one repeats. The first try is free, so every file gets it even
-# when the time is used up.
-WAITS = (0.0, 0.2, 0.3, 0.5, 1.0)
-SECONDS_PER_PROCESS = 12.0
-SECONDS_PER_FILE = 6.0
-# Most other packages have a pure Python fallback, so they wait less and never use up the time of the ones below.
-SECONDS_PER_OTHER_FILE = 1.0
-SECONDS_FOR_ALL_OTHER_FILES = 3.0
-WAIT_FOR = frozenset(
-    "PIL hf_xet numpy pandas pyarrow regex safetensors scipy sklearn tokenizers torch".split()
-)
+# Seconds. Measured with Smart App Control on: a load can take 14 s while Windows asks its service, one of the few files
+# allowed later came back after 19 s, most never did. Every refused try may also show a Windows notification: few tries.
+WAITS = (1.0, 3.0, 8.0, 15.0)
+SECONDS_PER_PROCESS = 30.0
+# `import unsloth` cannot go on without these. Any other package, or any file once the time is used up, gets one more
+# try at once.
+WAIT_FOR = frozenset("numpy pandas pyarrow regex safetensors tokenizers torch triton".split())
+# Triton compiles these on this computer. A cached one that is refused is compiled again at once, by Triton itself, so
+# only a new one is waited for.
+COMPILED_HERE = frozenset(("cuda_utils", "hip_utils"))
 
 _REFUSED = 4551  # ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION
 _REFUSED_ENGLISH = "Application Control policy has blocked this file"
@@ -42,8 +41,8 @@ _GO_ON_WITHOUT = {
 }
 _TRANSFORMERS_NAME = {"PIL": "vision"}
 
-_spent = {"needed": 0.0, "other": 0.0}
-_still_refused = []  # (package, file), one entry per failed load
+_spent = 0.0
+_still_refused = []  # (package, file, its time), one entry per failed load
 _absent = {}  # the packages this process goes on without -> None
 _refused_texts = None
 
@@ -77,7 +76,7 @@ def is_refusal(error):
     return any(refused in text for refused in _refused_texts)
 
 
-def _came_from_refusal(error):
+def came_from_refusal(error):
     """scipy and scikit-learn replace the refusal by "your install seems to be broken"."""
     seen = 0
     while error is not None and seen < 20:
@@ -118,25 +117,26 @@ def _try_again(
     clear_error = None,
 ):
     """load() until Windows allows it or the time is used up; then raise the refusal."""
-    pool = "needed" if package in WAIT_FOR else "other"
-    if (package, file) in _still_refused:
-        limit = None  # already waited for
-    elif pool == "needed":
-        limit = min(SECONDS_PER_FILE, SECONDS_PER_PROCESS - sum(_spent.values()))
-    else:
-        limit = min(
-            SECONDS_PER_OTHER_FILE,
-            SECONDS_FOR_ALL_OTHER_FILES - _spent["other"],
-            SECONDS_PER_PROCESS - sum(_spent.values()),
-        )
+    global _spent
+    try:
+        changed = os.path.getmtime(file)
+    except OSError:
+        changed = None
+    refused = package, file, changed
+    new = package in COMPILED_HERE and changed is not None and time.time() - changed < 60
+    waits = WAITS if new or package in WAIT_FOR else (0.0,)
+    if refused in _still_refused:
+        waits = ()  # already waited for
     start = time.monotonic()
     tries = 0
     try:
-        while True:
-            wait = WAITS[min(tries, len(WAITS) - 1)]
-            if limit is None or (tries and time.monotonic() - start + wait > limit):
-                break
-            time.sleep(wait)
+        for wait in waits:
+            if _spent + time.monotonic() - start + wait > SECONDS_PER_PROCESS:
+                if tries:
+                    break
+                wait = 0.0
+            if wait:
+                time.sleep(wait)
             tries += 1
             try:
                 loaded = load()
@@ -150,10 +150,10 @@ def _try_again(
             )
             return loaded
     finally:
-        _spent[pool] += time.monotonic() - start
-    if (package, file) not in _still_refused:
+        _spent += time.monotonic() - start
+    if refused not in _still_refused:
         _say(f"Windows Smart App Control keeps blocking {file} ({tries} more tries).")
-    _still_refused.append((package, file))
+    _still_refused.append(refused)
     if clear_error is None:
         raise error
     raise clear_error(file, error) from error
@@ -262,7 +262,7 @@ def _execute(name, run, module):
     try:
         run(module)
     except (ImportError, OSError) as error:
-        if not _came_from_refusal(error):
+        if not came_from_refusal(error):
             raise
         refused = error
     else:
