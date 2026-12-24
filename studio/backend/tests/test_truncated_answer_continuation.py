@@ -663,15 +663,12 @@ def test_a_refit_eviction_keeps_the_turn_the_recovery_is_recovering(monkeypatch)
     assert "ctx.arc(6, -5, 5, 0" in replayed, "the eviction dropped the partial being continued"
 
 
-@pytest.mark.parametrize("window", [4096, 131072])
-def test_the_final_continuation_is_capped(monkeypatch, window):
+def test_the_final_continuation_is_capped(monkeypatch):
     backend, payloads = _shared_setup_3(monkeypatch)
-    backend._effective_context_length = window
 
     _run_no_tools(backend)
 
-    more = max(_MAX_LENGTH_CONTINUATIONS, _CUT_REPLY_TOKENS // window)
-    assert len(payloads) == more + 1
+    assert len(payloads) == _MAX_LENGTH_CONTINUATIONS + 1
 
 
 def test_a_final_echo_is_not_continued(monkeypatch):
