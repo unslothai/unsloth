@@ -50,13 +50,14 @@ def _loads(text: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _threads(conn: sqlite3.Connection) -> dict[str, dict]:
+def _threads(conn: sqlite3.Connection, only: str | None = None) -> dict[str, dict]:
+    one = (" AND thread_id = ?", (only,)) if only else ("", ())
     tables = table_names(conn)
     found = {}
     for table in ("projection_threads", f"{_V2}threads"):
         if table not in tables:
             continue
-        for row in conn.execute(f"SELECT * FROM {table} WHERE deleted_at IS NULL"):
+        for row in conn.execute(f"SELECT * FROM {table} WHERE deleted_at IS NULL{one[0]}", one[1]):
             thread = {**dict(row), **_loads(dict(row).get("payload_json"))}
             lineage = thread.get("lineage") or {}
             if (
@@ -239,7 +240,7 @@ def _turns(home: Path, items: list[dict], created: int) -> list[tuple[str, str, 
 def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
     db = path.parent
     with read_only_db(db) as conn:
-        thread = _threads(conn).get(session_id)
+        thread = _threads(conn, session_id).get(session_id)
         if thread is None:
             raise OSError(f"chat {session_id} is gone")
         items = _items(conn, session_id) if f"{_V2}threads" in table_names(conn) else []
