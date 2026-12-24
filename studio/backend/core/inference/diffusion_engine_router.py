@@ -1527,7 +1527,7 @@ def annotate_status(status: dict[str, Any]) -> dict[str, Any]:
 def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     """Engine-choice status for the Images page: the env pin wins over the pick; native needs a GGUF
     of an sd.cpp family (binary checked on reload, not on poll); reload may enable LoRA."""
-    from .diffusion_lora import supports_lora
+    from .diffusion_lora import NATIVE_LORA_FAMILIES, supports_lora
 
     fam = None
     if status.get("loaded") and status.get("model_kind") == "gguf" and status.get("family"):
@@ -1548,8 +1548,10 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
         and family_sd_cpp_supported(fam)
         and not status.get("component_files")
     )
+    # PyTorch takes LoRAs on these families, and is far faster on a card.
     lora_via_native = bool(
         native_eligible
+        and fam.name not in NATIVE_LORA_FAMILIES
         and status.get("engine") != ENGINE_SD_CPP
         and not status.get("supports_lora")
         and supports_lora(
@@ -1559,9 +1561,11 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "engine_forced": env_forced_engine(),
         "native_engine_eligible": native_eligible,
-        "gguf_diffusers_allowed": not host_runs_gguf_native_only(),
         "lora_via_native": lora_via_native,
     }
+    if native_eligible:
+        # The Engine select shows only then; asked on an idle poll, this imported torch for every open chat page.
+        out["gguf_diffusers_allowed"] = not host_runs_gguf_native_only()
     if status.get("loaded") and status.get("engine"):
         # The Advanced Engine select's provenance, in the shape of the other resolved controls.
         resolved = dict(status.get("resolved") or {})

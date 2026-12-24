@@ -7,9 +7,10 @@ residual stream, norms, RoPE and modulation stay float32. ``UNSLOTH_DIFFUSION_GG
 
 from __future__ import annotations
 
+import contextlib
 import os
 import types
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from . import diffusion_fp16_attention
 from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_fp16_cores import card_has_only_fp16_tensor_cores, scaled_matmul
@@ -36,6 +37,7 @@ _BLOCK_PATHS = (
     "text_embedder.blocks",
 )
 CALLS = [0]
+_HELD = "_unsloth_fp16_held_weight"
 
 
 def disabled() -> bool:
@@ -54,12 +56,26 @@ def _half_weight(weight: Any) -> Any:
     return gguf_utils.dequantize_gguf_tensor(weight).to(torch.float16)
 
 
+@contextlib.contextmanager
+def held_weights(linears: tuple) -> Iterator[None]:
+    """Unpacks each weight once for several calls."""
+    try:
+        for linear in linears:
+            linear.__dict__[_HELD] = _half_weight(linear.weight)
+        yield
+    finally:
+        for linear in linears:
+            linear.__dict__.pop(_HELD, None)
+
+
 def _forward(self: Any, inputs: Any) -> Any:
     import torch
 
     if inputs.dtype != torch.float32 or inputs.numel() == 0 or _thread_compiling():
         return type(self).forward(self, inputs)
-    weight = _half_weight(self.weight)
+    weight = self.__dict__.get(_HELD)
+    if weight is None:
+        weight = _half_weight(self.weight)
     bias = None if self.bias is None else self.bias.to(torch.float16)
     CALLS[0] += 1
     return scaled_matmul(
@@ -109,6 +125,9 @@ def install_gguf_fp16(
         return 0
     for linear in linears:
         linear.forward = types.MethodType(_forward, linear)
+    if type(transformer).__name__ == "LTX2VideoTransformer3DModel":
+        from .video_ltx2_block_memory import install_block_memory
+        install_block_memory(transformer, linears, logger)
     if attention and diffusion_fp16_attention.scores_fit(transformer):
         diffusion_fp16_attention.install(modules)
     if logger is not None:
