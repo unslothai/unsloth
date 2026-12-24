@@ -32,8 +32,6 @@ ACTIONS = ("allow", "ask", "deny")
 SCOPES = ("global", "model", "project")
 MAX_RULES = 200
 MAX_TEXT = 1000
-# Longer argument text is matched on its head; a deny pattern past it would not see the tail.
-MAX_SUBJECT_CHARS = 200_000
 # A pattern that backtracks past this counts as matched for ask and deny, and unmatched for allow.
 MATCH_TIMEOUT_S = 0.25
 _RANK = {"allow": 0, "ask": 1, "deny": 2}
@@ -263,7 +261,7 @@ def _strings(value: Any, depth: int = 0) -> Iterator[str]:
     if depth > 12:
         return
     if isinstance(value, str):
-        yield value[:MAX_SUBJECT_CHARS]
+        yield value
     elif isinstance(value, (int, float)) and not isinstance(value, bool):
         yield str(value)
     elif isinstance(value, dict):
@@ -292,7 +290,7 @@ def _pattern_matches(rule: _Rule, text: str) -> bool:
 def _allows_command(rule: _Rule, arguments: Any) -> bool:
     """Every command in the line must match, or `^git status` would also allow `git status; rm -rf x`."""
     command = arguments.get("command") if isinstance(arguments, dict) else None
-    if not isinstance(command, str) or len(command) > MAX_SUBJECT_CHARS:
+    if not isinstance(command, str):
         return False
     command = _INERT_REDIRECT.sub(" ", command)
     if _COMMAND_NESTING.search(command):

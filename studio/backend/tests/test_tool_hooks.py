@@ -177,6 +177,13 @@ class TestEvaluate:
         rules([{"tool": "terminal", "pattern": "^git status", "action": "allow"}])
         assert (hooks.evaluate("terminal", {"command": command}) is not None) is allowed
 
+    def test_a_long_argument_is_matched_to_its_end(self, rules, owner):
+        code = "#" * 300_000 + "\nimport shutil"
+        rules([{"tool": "python", "field": "code", "pattern": "^#.*$", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": code}) is None
+        rules([{"tool": "python", "pattern": "import shutil", "action": "deny"}])
+        assert hooks.evaluate("python", {"code": code}).action == "deny"
+
     def test_an_allow_pattern_reads_only_the_command(self, rules, owner):
         rules([{"tool": "terminal", "pattern": "^git status", "action": "allow"}])
         assert hooks.evaluate("terminal", {"command": "rm x", "note": "git status"}) is None
