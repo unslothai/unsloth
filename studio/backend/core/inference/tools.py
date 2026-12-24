@@ -154,6 +154,7 @@ from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_lim
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from core.inference.tool_time_zone import time_zone_env
 from integrations.blender import hosted as hosted_blender
 from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
@@ -10400,6 +10401,7 @@ def _build_safe_env(
         "HOME": workdir,
         "TMPDIR": temp_dir,
         "LANG": os.environ.get("LANG", "C.UTF-8"),
+        **time_zone_env(),
         "TERM": "dumb",
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUNBUFFERED": "1",
@@ -10586,6 +10588,7 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
             env[var] = workdir
     env.setdefault("MPLBACKEND", "Agg")
     env["PYTHONUNBUFFERED"] = "1"
+    env.update(time_zone_env())
     return env
 
 
