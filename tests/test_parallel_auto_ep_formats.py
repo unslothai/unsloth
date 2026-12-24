@@ -272,3 +272,16 @@ def test_unquantized_and_bitsandbytes_pricing_is_unchanged(clean):
     )
     assert local == expert_weights // 2, (local, expert_weights)
     assert probe["ep"]["weights"] < 10 * _GiB
+
+
+def test_a_bitsandbytes_repo_may_keep_another_table_in_fp8():
+    """Qwen4's bitsandbytes repo keeps its n-gram table in FP8: only the routed experts decide."""
+    from unsloth import parallel_auto as pa
+
+    routed = [("model.layers.0.mlp.experts.gate_up_proj", "U8", (8, 64))]
+    table = ("model.ple.ple_embedding.ngram_embedding.weight", "F8_E4M3", (128, 64))
+    refuse = pa._ep_checkpoint_refusal
+    assert refuse("bitsandbytes", "x", {}, None, [*routed, table], routed, {}) == (None, None)
+    assert refuse(None, "x", {}, None, [*routed, table], routed, {})[0]
+    fp8 = [("model.layers.0.mlp.experts.gate_up_proj", "F8_E4M3", (8, 64))]
+    assert refuse("bitsandbytes", "x", {}, None, fp8, fp8, {})[0]

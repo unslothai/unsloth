@@ -1568,7 +1568,9 @@ def _ep_checkpoint_refusal(method, name, call, revision, tensors, routed, sizing
     rank's expert stacks; compressed-tensors / ModelOpt per-expert NVFP4 and MXFP8 read only this rank's packed
     experts. kind: None (16-bit / bitsandbytes), "fp8" or the packed format."""
     if method in (None, "bitsandbytes"):
-        if any(dt.startswith("F8") or dt == "I32" for _, dt, _ in tensors):
+        # A bitsandbytes repo may keep another tensor in FP8 (Qwen4's n-gram table), which its own config covers.
+        checked = routed if method == "bitsandbytes" else tensors
+        if any(dt.startswith("F8") or dt == "I32" for _, dt, _ in checked):
             return (
                 "FP8 / int32-packed weights without a quantization_config are not sized for expert parallel",
                 None,
