@@ -19,6 +19,10 @@ from core.inference.api_monitor import api_monitor
 from loggers import get_logger
 from hub.dependencies import HUB_HF_TOKEN_HEADER
 from storage import linked_instances_db
+from utils.current_date_prompt_settings import (
+    CURRENT_DATE_TIMEZONE_HEADER,
+    CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
+)
 
 logger = get_logger(__name__)
 
@@ -27,8 +31,18 @@ MODEL_PREFIX = "@"
 HOP_HEADER = "X-Unsloth-Linked-Hop"
 # Body `enable_tools: false` loses to a remote's `--enable-tools`; this header does not.
 TOOLS_OFF_HEADER = "X-Unsloth-Linked-Tools-Off"
-# The Hugging Face token is the caller's own, for a private model the remote downloads by request.
-_FORWARDED_HEADERS = ("anthropic-version", "anthropic-beta", HUB_HF_TOKEN_HEADER)
+# Every request header that changes how a remote answers.
+_FORWARDED_HEADERS = (
+    "anthropic-version",
+    "anthropic-beta",
+    # Claude Code turns thinking off by omitting it, and only this may say it is Claude Code.
+    "user-agent",
+    # The caller's own, for a private model the remote downloads by request.
+    HUB_HF_TOKEN_HEADER,
+    CURRENT_DATE_TIMEZONE_HEADER,
+    CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
+    "X-Unsloth-Require-Text",
+)
 
 _TOOL_FIELDS = (
     "enable_tools",
@@ -64,6 +78,14 @@ def _client() -> httpx.AsyncClient:
     if _http_client is None:
         _http_client = httpx.AsyncClient(trust_env = False)
     return _http_client
+
+
+async def aclose() -> None:
+    """At shutdown: pooled connections die with the event loop, and an embedded host may start another."""
+    global _http_client
+    client, _http_client = _http_client, None
+    if client is not None:
+        await client.aclose()
 
 
 def _is_private_host(host: str) -> bool:

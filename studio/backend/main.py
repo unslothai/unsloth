@@ -1328,6 +1328,10 @@ async def lifespan(app: FastAPI):
 
     await _close_llama_http()
 
+    from core.inference.linked_instances import aclose as _close_linked_http
+
+    await _close_linked_http()
+
     from core.systemone.laya_runtime import shutdown as shutdown_decisions
 
     await asyncio.to_thread(shutdown_decisions)

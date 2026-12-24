@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 import pytest
@@ -17,6 +19,7 @@ from core.inference import linked_instances
 from core.inference.api_monitor import ApiMonitor
 from storage import credential_secrets, linked_instances_db
 from utils.account_context import bind_account, current_account, reset_account
+from utils.current_date_prompt_settings import CURRENT_DATE_TIMEZONE_HEADER
 
 REMOTE_KEY = "sk-unsloth-" + "a" * 32
 LAN_ADDRESS = {"remote": "192.168.1.20"}
@@ -1100,19 +1103,28 @@ def test_an_error_inside_a_200_stream_fails_the_monitor_row(monkeypatch, event, 
     assert (entry.status, entry.error) == (status, "boom" if status == "error" else None)
 
 
-def test_the_callers_hugging_face_token_reaches_the_remote(monkeypatch):
+def test_headers_that_change_the_answer_reach_the_remote(monkeypatch):
+    from routes.inference import REQUIRE_TEXT_HEADER
+
     linked_instances_db.create_instance("wsl", "http://remote", REMOTE_KEY)
     seen = []
     _remote(lambda r: (seen.append(r.headers), httpx.Response(200, json = {}))[1], monkeypatch)
+    sent = {
+        "X-Unsloth-HF-Token": "hf_mine",
+        "User-Agent": "claude-cli/2.1",
+        CURRENT_DATE_TIMEZONE_HEADER: "Europe/Paris",
+        REQUIRE_TEXT_HEADER: "1",
+    }
 
     async def run(headers):
         request = _request({"model": "@wsl/x"}, headers)
         target = await linked_instances.resolve(request, "@wsl/x")
         await linked_instances.forward(request, "chat/completions", target)
 
-    asyncio.run(run({"X-Unsloth-HF-Token": "hf_mine"}))
+    asyncio.run(run({**sent, "Cookie": "local"}))
     asyncio.run(run({}))
-    assert [h.get("x-unsloth-hf-token") for h in seen] == ["hf_mine", None]
+    assert {name: seen[0].get(name) for name in sent} == sent and "cookie" not in seen[0]
+    assert "x-unsloth-hf-token" not in seen[1]
 
 
 @pytest.mark.parametrize("dies_on", ["http.response.start", "http.response.body"])
@@ -1174,3 +1186,33 @@ def test_the_remotes_retry_delay_reaches_the_caller(monkeypatch):
 
     response = asyncio.run(run())
     assert (response.status_code, response.headers.get("retry-after")) == (503, "30")
+
+
+def test_linked_requests_work_after_an_embedded_restart(monkeypatch):
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"  # Keeps the connection in the client's pool.
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "11")
+            self.end_headers()
+            self.wfile.write(b'{"data":[]}')
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setattr(linked_instances, "_http_client", None)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target = server.serve_forever, daemon = True).start()
+    instance = {"id": "x", "name": "x", "base_url": f"http://127.0.0.1:{server.server_port}"}
+
+    async def lifetime():
+        models = await linked_instances.fetch_models(instance)
+        await linked_instances.aclose()
+        return models
+
+    try:
+        assert [asyncio.run(lifetime()) for _ in range(2)] == [[], []]
+    finally:
+        server.shutdown()
+        server.server_close()
