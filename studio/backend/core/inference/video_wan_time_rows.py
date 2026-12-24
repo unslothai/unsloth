@@ -15,9 +15,6 @@ import weakref
 from typing import Any, Optional
 
 WAN_TIME_ROWS_ENV = "UNSLOTH_VIDEO_WAN_TIME_ROWS"  # "0": one row per token again
-# Rows the projection still runs on (each one repeated): a matmul over a few rows takes another kernel than one over
-# thousands and rounds differently. From 512 rows up it had the bits of the full table (3072 wide, bf16 and fp16, CPU).
-PROJECTED_ROWS = 1024
 _PIPE = "_unsloth_wan_pipe"
 _FRAMES = "_unsloth_wan_frames"  # a scalar on the denoiser, as diffusion_multigpu mirrors onto a second card's copy
 _COUNTS = {"frame": 0, "token": 0}
@@ -134,22 +131,27 @@ def _embed(
     encoder_hidden_states_image: Any = None,
     timestep_seq_len: Optional[int] = None,
 ) -> tuple:
-    """``WanTimeTextImageEmbedding.forward`` with the timestep outputs held once per latent frame."""
-    stock = type(self).forward
-    text = (encoder_hidden_states, encoder_hidden_states_image)
-    frames, form = _frames(self) if timestep_seq_len else (0, "")
-    if not frames or timestep_seq_len % frames:
-        _COUNTS["token"] += bool(timestep_seq_len)
-        return stock(self, timestep, *text, timestep_seq_len)
-    _COUNTS["frame"] += 1
-    short = timestep.unflatten(0, (-1, frames, timestep_seq_len // frames))[:, :, 0]
-    each = -(-PROJECTED_ROWS // short.numel())
-    temb, projected, *rest = stock(
-        self, short.repeat_interleave(each, dim = 1).flatten(), *text, frames * each
+    """``WanTimeTextImageEmbedding.forward``, its timestep outputs cut to one row per latent frame. The layers still run
+    per token: on a card, a product over few rows rounds differently than one over all of them. That moment, before the
+    first block, stays below the blocks' own peak."""
+    temb, projected, *text = type(self).forward(
+        self,
+        timestep,
+        encoder_hidden_states,
+        encoder_hidden_states_image,
+        timestep_seq_len,
     )
-    # cloned: a view would keep all the repeats
-    temb, projected = (value[:, ::each].clone() for value in (temb, projected))
-    return (FrameRows(temb), projected if form == "tensor" else FrameRows(projected), *rest)
+    if not timestep_seq_len:
+        return (temb, projected, *text)
+    frames, form = _frames(self)
+    if not frames or timestep_seq_len % frames:
+        _COUNTS["token"] += 1
+        return (temb, projected, *text)
+    _COUNTS["frame"] += 1
+    # cloned: a view would keep the whole table
+    each = timestep_seq_len // frames
+    temb, projected = temb[:, ::each].clone(), projected[:, ::each].clone()
+    return (FrameRows(temb), projected if form == "tensor" else FrameRows(projected), *text)
 
 
 def install_for_pipe(pipe: Any, logger: Any = None) -> bool:
