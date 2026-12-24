@@ -1035,6 +1035,8 @@ def test_skill_tools_registration_selection_and_prompt(isolated_skills, monkeypa
     assert tools_module.is_always_safe_tool("read_skill") is True
     assert tools_module.is_high_risk_tool_call("create_skill", {}) is True
     result = tools_module.execute_tool("read_skill", {"name": "guided"})
+    empty = {"resource": "", "offset": ""}
+    assert tools_module.execute_tool("read_skill", {"name": "guided", **empty}) == result
     assert "Skill: guided" in result
     nudge = inference_routes._build_tool_action_nudge(tools = selected, model_name = "test")
     assert "- guided: Guide this task" in nudge

@@ -6,6 +6,7 @@ import types
 
 import numpy as np
 import pytest
+import torch
 
 from unsloth.models import gguf_packed as gp
 
@@ -90,3 +91,44 @@ def test_known_scale_layouts_are_kept():
 def test_unknown_scale_layouts_are_refused(infos):
     with pytest.raises(NotImplementedError, match = "weight scale"):
         gp._weight_scale_tensors(_header(*infos))
+
+
+def _nvfp4_blocks(
+    rows,
+    cols,
+    seed = 0,
+):
+    g = torch.Generator().manual_seed(seed)
+    blocks = torch.randint(0, 256, (rows, cols // 64, 36), dtype = torch.uint8, generator = g)
+    blocks[:, :, :4] &= 0x7F
+    return blocks.reshape(rows, -1)
+
+
+def test_nvfp4_activation_scale_is_not_a_weight_scale():
+    header = _header(
+        _info("blk.0.ffn_up.weight", (8, 64), 40),
+        _info("blk.0.ffn_up.scale", (1,)),
+        _info("blk.0.ffn_up.input_scale", (1,)),
+    )
+    scales = gp._weight_scale_tensors(header)
+    assert {k: v.name for k, v in scales.items()} == {"blk.0.ffn_up.weight": "blk.0.ffn_up.scale"}
+
+
+def test_scaled_nvfp4_blocks_are_rearranged_without_loss():
+    from unsloth.kernels import gguf_reference as ref
+    from unsloth.kernels.nvfp4 import nvfp4_dequantize
+
+    rows, cols, factor = 16, 256, 7.5e-5
+    packed = _nvfp4_blocks(rows, cols)
+    packed[0, 0], packed[0, 1] = 0x7F, 0  # both read as a zero scale by ggml
+    codes, scale = gp._nvfp4_layout_of_gguf(packed)
+    want = ref._deq_nvfp4(packed.reshape(-1, 36)).reshape(rows, cols) * factor
+    got = nvfp4_dequantize(codes, scale, torch.tensor([1.0 / factor]), torch.float32)
+    assert codes.numel() + scale.numel() == packed.numel()
+    torch.testing.assert_close(got, want, rtol = 1e-6, atol = 0.0)
+
+
+def test_nvfp4_scale_beyond_e4m3_is_left_to_the_dense_route():
+    packed = _nvfp4_blocks(4, 64)
+    packed[1, 2] = 0xFF
+    assert gp._nvfp4_layout_of_gguf(packed) is None

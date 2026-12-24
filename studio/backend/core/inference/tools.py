@@ -15685,7 +15685,13 @@ def _mcp_search_index(specs: list[dict]) -> sqlite3.Connection:
 
 
 def _mcp_search_limit(limit) -> int:
-    if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not math.isfinite(limit):
+    # Some models write 0 for what they leave out.
+    if (
+        not limit
+        or not isinstance(limit, (int, float))
+        or limit is True
+        or not math.isfinite(limit)
+    ):
         return _MCP_TOOL_SEARCH_LIMIT
     return max(1, min(_MCP_TOOL_SEARCH_MAX_LIMIT, int(limit)))
 
@@ -16759,15 +16765,15 @@ def execute_tool(
             read_skill_resource,
         )
 
-        # A model that spells out every optional argument sends null, not nothing.
-        resource = arguments.get("resource")
-        offset = arguments.get("offset")
+        # A model that spells out every optional argument sends null or "", not nothing.
+        resource = arguments.get("resource") or "SKILL.md"
+        offset = arguments.get("offset") or 0
 
         def page_that_fits(page_chars):
             page = read_skill_resource(
                 arguments.get("name") or "",
-                "SKILL.md" if resource is None else resource,
-                0 if offset is None else offset,
+                resource,
+                offset,
                 page_chars = page_chars,
             )
             return page if _fit_result_to_room(page, name) == page else None
@@ -17232,7 +17238,7 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
-    requested = _opt_int((arguments or {}).get("top_k"))
+    requested = _opt_int((arguments or {}).get("top_k")) or None
     # Omitted top_k falls through to the configured default, not the ceiling.
     top_k = (
         None if requested is None else max(1, min(_MAX_CONVERSATION_SEARCH_TOP_K, int(requested)))

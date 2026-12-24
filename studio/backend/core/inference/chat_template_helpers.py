@@ -3736,14 +3736,16 @@ def resolve_native_chat_template(
     trust_remote_code = bool(model_info.get("trust_remote_code", False))
     pin_kwargs = reviewed_code_pin(model_info, template_source) if trust_remote_code else {}
     try:
+        from core.inference.template_capabilities import show_tools
         from transformers import AutoTokenizer
+
         nt = AutoTokenizer.from_pretrained(
             template_source,
             token = hf_token if hf_token and hf_token.strip() else None,
             trust_remote_code = trust_remote_code,
             **pin_kwargs,
         )
-        native_tpl = nt.chat_template or False
+        native_tpl = show_tools(nt.chat_template) or nt.chat_template or False
     except Exception as exc:
         logger.warning("Could not load native chat template for '%s': %s", template_source, exc)
         # Do not cache False on a failed fetch: it would pin the tool-dropping override.
