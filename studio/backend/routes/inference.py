@@ -62415,9 +62415,9 @@ async def enqueue_diffusion_image(
     request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
-    each of two cards a whole picture), through the same path as POST /images/generate, and their images land in the
-    gallery. A job runs only on the model loaded when it was queued: nothing loaded is a 409 here, and a model swapped
-    in meanwhile fails the job instead of reloading."""
+    each of two cards a whole picture), and accounts take turns. They go through the same path as POST
+    /images/generate, and their images land in the gallery. A job runs only on the model loaded when it was queued:
+    nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull

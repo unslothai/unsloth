@@ -683,3 +683,36 @@ def test_another_clients_run_does_not_release_a_sequence_hold(client, monkeypatc
         )
         _wait(client, lambda jobs: jobs[0]["status"] == "done")
         assert order == ["a1", "b1", "a2", "queued"]
+
+
+def test_a_second_account_waits_for_one_picture_not_for_the_whole_queue(gated, monkeypatch):
+    """The real enqueue route and queue worker: ten jobs of one account, then one of another."""
+    from models.inference import DiffusionGenerateRequest
+    from utils.account_context import AccountContext, arun_as
+
+    client, gates, order, _ = gated
+    monkeypatch.setattr(inference_routes.account_access, "managed_account", lambda: False)
+    monkeypatch.setattr(inference_routes.account_access, "require_live_account", lambda: None)
+    mine = [f"mine-{i}" for i in range(10)]
+    for prompt in mine:
+        assert client.post(QUEUE, json = {"prompt": prompt}).status_code == 200
+    deadline = time.monotonic() + 5
+    while order != ["mine-0"] and time.monotonic() < deadline:
+        time.sleep(0.02)
+    other = AccountContext(account_id = "second", username = "second")
+
+    async def enqueue():
+        request = DiffusionGenerateRequest(prompt = "theirs")
+        return await arun_as(other, inference_routes.enqueue_diffusion_image(request, "second"))
+
+    job = client.portal.call(enqueue)
+    # what the second user sees: first in line
+    assert job.status == "queued" and job.position == 0
+    for prompt in (*mine, "theirs"):
+        _gate(gates, prompt).set()
+    _wait(client, lambda jobs: all(j["status"] == "done" for j in jobs), timeout = 20)
+    deadline = time.monotonic() + 5
+    while "theirs" not in order and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert order.index("theirs") <= 2, order
+    assert [p for p in order if p != "theirs"] == mine
