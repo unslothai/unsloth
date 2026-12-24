@@ -2739,9 +2739,8 @@ _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
-# Packed / padding-free rows padded to a bucket take part like padded ones: the document lengths are an input of this
-# rank's blocks only. Each rank records its own row lengths; the others wait in the gradient all_reduce as for any slow step,
-# never for a graph. MoE and DeepSpeed stay off. UNSLOTH_BLOCK_CUDAGRAPHS_DIST_PACKED=0: off for all.
+# SFT's packed rows padded to a bucket take part like padded ones. Each rank records its own row lengths; the others wait
+# in the gradient all_reduce, never for a graph.
 _AUTO_DIST_PACKED = os.environ.get(
     "UNSLOTH_BLOCK_CUDAGRAPHS_DIST_PACKED", "1"
 ).strip().lower() not in ("0", "false", "no", "off")
@@ -2994,6 +2993,12 @@ def _auto_ddp_step(ddp, compiling):
         _auto_ddp_agree(auto, session, ddp, live)
 
 
+def _sft_rows():
+    """Rows DPO / KTO / GRPO pack inside the model can sit on a bucket length by chance: only SFT's rows count."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    return any(c.__name__.endswith("SFTTrainer") for c in type(trainer).__mro__)
+
+
 def _dist_packed_refusal():
     """Why packed rows on several ranks get no graphs whatever their layout (None: they may)."""
     auto = _CUDAGRAPH_STATE["auto"]
@@ -3001,7 +3006,7 @@ def _dist_packed_refusal():
     if not session:
         return "distributed, not DDP"
     kind = session.get("kind", "DDP")
-    if not _AUTO_DIST_PACKED or auto["moe"] or kind not in ("DDP", "FSDP2"):
+    if not _AUTO_DIST_PACKED or auto["moe"] or kind not in ("DDP", "FSDP2") or not _sft_rows():
         return f"packed / padding-free rows under {kind}"
     return session["why"]
 

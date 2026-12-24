@@ -4,6 +4,7 @@
 import multiprocessing
 import os
 import sys
+import weakref
 
 import pytest
 
@@ -302,8 +303,18 @@ def _run_packed(rank, res, bc):
     def run(name, before = static):
         res[name] = _scenario(bc, rank, name, steps = 20, lengths = lengths, before = before)
 
+    class UnslothSFTTrainer:
+        pass
+
+    class UnslothDPOTrainer:
+        pass
+
+    sft, dpo = UnslothSFTTrainer(), UnslothDPOTrainer()
     left, watched = bc._forwards_left, bc._SHORT_RUN_PASSES
     try:
+        bc._TRAINER[0] = weakref.ref(dpo)
+        run("packed_by_dpo")
+        bc._TRAINER[0] = weakref.ref(sft)
         run("static")
         run("late_unstatic", one_rank_loses_the_layout)
         bc._SHORT_RUN_PASSES = 8
@@ -315,6 +326,7 @@ def _run_packed(rank, res, bc):
         run("opt_out")
     finally:
         bc._forwards_left, bc._SHORT_RUN_PASSES, bc._AUTO_DIST_PACKED = left, watched, True
+        bc._TRAINER[0] = None
         sys.modules.pop(bc._DISPATCH_MODULE)
         if dispatch is not None:
             sys.modules[bc._DISPATCH_MODULE] = dispatch
@@ -539,10 +551,11 @@ def test_one_rank_that_cannot_pay_for_packed_graphs_keeps_them_off_everywhere(wo
 
 
 @pytest.mark.parametrize("world", [2, 4])
-def test_packed_rows_opt_out_on_several_ranks(world):
+@pytest.mark.parametrize("name", ["opt_out", "packed_by_dpo"])
+def test_packed_rows_stay_plain_when_opted_out_or_packed_by_dpo(world, name):
     r = _results(True, world)
     for rank in range(world):
-        s = r[rank]["opt_out"]
+        s = r[rank][name]
         assert s["phase"] == "off" and _all_plain(s), s
         assert (
             s["why"] == "packed / padding-free rows under FSDP2" or "graphs off there" in s["why"]

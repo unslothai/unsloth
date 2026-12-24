@@ -159,6 +159,8 @@ def test_several_ranks_pad_packed_rows_only_where_graphs_may_follow(
 ):
     monkeypatch.setattr(bc, "_auto_world", lambda: 2)
     monkeypatch.setattr(bc, "_AUTO_DIST_PACKED", env)
+    trainer = type("SFTTrainer", (), {})()
+    monkeypatch.setattr(bc, "_TRAINER", [weakref.ref(trainer)])
     bc._CUDAGRAPH_STATE["auto"].update(ddp = session, moe = moe)
     out = bc.bucket_training_inputs(_Model().train(), _packed())
     assert out["input_ids"].shape == (1, length)
