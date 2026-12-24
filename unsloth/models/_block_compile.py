@@ -710,6 +710,7 @@ def packed_rows_lose_graphs():
 
 
 def packed_row_bucket():
+    """Bucket of the rows DPO / KTO pack inside the model (no padding on several ranks: never timed there)."""
     if not (_PACKED_GRAPHS and graph_buckets_wanted() and _packed_rows_graphable_here()):
         return int
     if _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
@@ -976,8 +977,13 @@ def bucket_training_inputs(
             and isinstance(inputs.get("position_ids"), torch.Tensor)
             and inputs.get("cu_seqlens") is None
         )
-        if packed and _CUDAGRAPH_MODE == "auto" and _auto_world() > 1:
-            # Auto mode never graphs packed rows on several ranks (_auto_observe): padding would only add tokens.
+        if (
+            packed
+            and _CUDAGRAPH_MODE == "auto"
+            and _auto_world() > 1
+            and _dist_packed_refusal() is not None
+        ):
+            # These rows never get graphs (_auto_observe): padding would only add tokens.
             BUCKET_STATS["kept"] += 1
             return inputs
         if packed and not _packed_rows_graphable_here():
@@ -2733,6 +2739,11 @@ _AUTO_DDP_RECHECK = 64
 _AUTO_DDP_MAX_PROBES = 64  # synced forwards a rank may still be probing before graphs stay off
 _AUTO_DDP_NOTE = "Unsloth: block CUDA graphs turned off on every DDP rank ({})."
 _AUTO_FSDP2 = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_FSDP2", "1").strip() != "0"
+# SFT's packed rows padded to a bucket take part like padded ones. Each rank records its own row lengths; the others wait
+# in the gradient all_reduce, never for a graph.
+_AUTO_DIST_PACKED = os.environ.get(
+    "UNSLOTH_BLOCK_CUDAGRAPHS_DIST_PACKED", "1"
+).strip().lower() not in ("0", "false", "no", "off")
 # DeepSpeed ZeRO-0/1/2 engines built by accelerate take part like DDP (gradients reduce in hooks after each
 # block's backward, outside any capture); ZeRO-3, offload, model / sequence / pipeline parallel stay off.
 _AUTO_DEEPSPEED = os.environ.get("UNSLOTH_BLOCK_CUDAGRAPHS_DEEPSPEED", "1").strip() != "0"
@@ -2980,6 +2991,24 @@ def _auto_ddp_step(ddp, compiling):
     session["count"] += 1
     if session["count"] >= session["next"]:
         _auto_ddp_agree(auto, session, ddp, live)
+
+
+def _sft_rows():
+    """Rows DPO / KTO / GRPO pack inside the model can sit on a bucket length by chance: only SFT's rows count."""
+    trainer = _TRAINER[0]() if _TRAINER[0] is not None else None
+    return any(c.__name__.endswith("SFTTrainer") for c in type(trainer).__mro__)
+
+
+def _dist_packed_refusal():
+    """Why packed rows on several ranks get no graphs whatever their layout (None: they may)."""
+    auto = _CUDAGRAPH_STATE["auto"]
+    session = auto["ddp"]
+    if not session:
+        return "distributed, not DDP"
+    kind = session.get("kind", "DDP")
+    if not _AUTO_DIST_PACKED or auto["moe"] or kind not in ("DDP", "FSDP2") or not _sft_rows():
+        return f"packed / padding-free rows under {kind}"
+    return session["why"]
 
 
 def _auto_ddp_veto(auto, why):
@@ -3396,7 +3425,9 @@ def _auto_observe(layer, hidden_states, args, kwargs):
         if why is _NOT_OURS:
             return "plain"
         if why is None and layer.training and _packed_kwargs(kwargs):
-            why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
+            why = _dist_packed_refusal()
+            if why is None and not _packed_graphable(kwargs):
+                why = f"packed / padding-free rows under {session.get('kind', 'DDP')}"
         if why is not None:
             _auto_ddp_veto(auto, why)
             return "plain"
