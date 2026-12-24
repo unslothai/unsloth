@@ -113,11 +113,13 @@ def _round(*codes, thought = ""):
 
 
 _ANSWER = [_sse({"content": "Done."}), _done()]
+# Leaves no room even without the older turns, so the older calls are elided.
+_LARGE = _round(("large", "# inspect the records\n" * 480))
 
 
 @pytest.mark.parametrize("policy", ["rolling", "checkpoint"])
 def test_a_call_elided_in_an_earlier_turn_keeps_its_place(monkeypatch, policy):
-    streams = [_round((f"new-{n}", f"print({n})")) for n in range(9)] + [_ANSWER]
+    streams = [_LARGE, *(_round((f"new-{n}", f"print({n})")) for n in range(8)), _ANSWER]
     archived, payloads, _ = _loop(
         monkeypatch, streams, _history(), 4096, "record\n" * 250, context_policy = policy
     )
@@ -126,7 +128,7 @@ def test_a_call_elided_in_an_earlier_turn_keeps_its_place(monkeypatch, policy):
 
 
 def test_the_saved_boundary_does_not_count_an_elided_call(monkeypatch):
-    streams = [_round((f"new-{n}", f"print({n})")) for n in range(9)] + [_ANSWER]
+    streams = [_LARGE, *(_round((f"new-{n}", f"print({n})")) for n in range(8)), _ANSWER]
     history = _history()
     _, payloads, events = _loop(
         monkeypatch, streams, history, 4096, "record\n" * 100, context_policy = "rolling"
