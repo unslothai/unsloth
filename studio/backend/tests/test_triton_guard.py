@@ -568,6 +568,7 @@ def test_studio_itself_goes_on_without_a_refused_helper(tmp_path):
         for name, backend in backends.items():
             backend.driver.is_active = staticmethod(lambda name = name: name == "nvidia")
         nv.library_dirs = lambda: []
+        nv.libraries = []  # a CI machine has no libcuda to link
         torch.cuda.device_count = lambda: 0
         from core import _triton_guard as guard
         start = time.monotonic()
