@@ -195,6 +195,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference import model_slots
+from core.inference import swap_hold
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
@@ -10891,6 +10892,9 @@ _auto_switch_locks_guard = threading.Lock()
 
 
 def _auto_switch_lock() -> asyncio.Lock:
+    if swap_hold.covers(_auto_switch_process_lock):
+        # A request waiting for the hold can have the loop's lock; the hold keeps other switches out.
+        return asyncio.Lock()
     loop = asyncio.get_running_loop()
     # WeakKeyDictionary mutation is not thread-safe.
     with _auto_switch_locks_guard:
@@ -10901,8 +10905,8 @@ def _auto_switch_lock() -> asyncio.Lock:
 
 
 # Process-wide gate: the asyncio lock is per loop but the model slot is process-wide.
-# threading.Lock, not RLock: it may be released from a different thread.
-_auto_switch_process_lock = threading.Lock()
+# Not an RLock: it may be released from a different thread.
+_auto_switch_process_lock = swap_hold.SwapLock()
 
 
 async def _acquire_swap_gate() -> None:
@@ -22554,11 +22558,7 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     await _reap_exited_workers()
     # The NPU backend is one per process and replaces the primary, so it never takes a slot. vLLM
     # and SGLang reserve a fixed share of the GPU up front, so neither shares it with a kept model.
-    if (
-        is_npu_model_path(request.model_path)
-        or request.engine != "auto"
-        or model_slots.primary_only.get()
-    ):
+    if is_npu_model_path(request.model_path) or request.engine != "auto":
         routed_slot.set(None)
         return None
     from utils.multi_model_settings import get_multi_model_enabled

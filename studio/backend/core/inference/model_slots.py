@@ -40,8 +40,6 @@ loading: Optional[tuple[ExtraSlot, str]] = None
 # Out of routing, but their server would not stop: still priced for VRAM and retried by every drop.
 stuck: list[ExtraSlot] = []
 primary_last_used = 0.0
-# Set while a swap puts its chat model back: that chat runs on the primary, so a kept copy does not serve it.
-primary_only: contextvars.ContextVar[bool] = contextvars.ContextVar("primary_only", default = False)
 
 
 def in_slot(slot: Optional[ExtraSlot], fn: Callable):

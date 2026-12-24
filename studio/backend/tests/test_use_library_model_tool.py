@@ -15,6 +15,7 @@ import pytest
 from fastapi import HTTPException
 
 from core.inference import (
+    chat_media_swap,
     ensure_model,
     generate_image_tool,
     library_model_tool as tool,
@@ -75,7 +76,6 @@ def world(monkeypatch, server_loop, tmp_path):
         generate_block = None,
         restore_failure = None,
         fits_beside = False,
-        mlx_chat = None,
     )
 
     monkeypatch.setattr(
@@ -101,33 +101,30 @@ def world(monkeypatch, server_loop, tmp_path):
         lambda task: STATUS if state.backend.resident else None,
     )
 
-    async def load_image(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-        load_token = None,
-    ):
-        if before_load is not None:
-            await before_load()
+    async def load_image(owner, name, pick, subject, deadline, abort, load_token):
         state.calls.append(("load", name, subject))
         state.chat = None if not state.fits_beside else state.chat
         state.backend.resident = True
 
-    async def unload_image(owner, subject, load_token):
+    async def unload_image(swap, subject):
         state.calls.append(("unload",))
         state.backend.resident = False
 
-    async def restore_chat(swap, subject):
-        state.calls.append(("restore", swap.chat_identity))
-        if state.restore_failure:
-            return state.restore_failure
-        if swap.chat_identity is not None:
-            state.chat = swap.chat_identity
-        return None
+    class Chat:
+        def __init__(self, subject):
+            pass
+
+        async def snapshot(self, *, needs_vram):
+            return SimpleNamespace(identity = state.chat) if state.chat else None
+
+        async def is_resident(self, snap):
+            return state.chat == snap.identity
+
+        async def reload(self, snap, kv):
+            state.calls.append(("restore", snap.identity))
+            if state.restore_failure:
+                raise HTTPException(status_code = 500, detail = state.restore_failure)
+            state.chat = snap.identity
 
     async def generate(
         request,
@@ -158,7 +155,9 @@ def world(monkeypatch, server_loop, tmp_path):
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], []))
     monkeypatch.setattr(tool, "_load_media", load_image)
     monkeypatch.setattr(tool, "_unload_media", unload_image)
-    monkeypatch.setattr(tool, "_restore_chat", restore_chat)
+    monkeypatch.setattr(tool, "_evict_chat_model", lambda: setattr(state, "chat", None))
+    monkeypatch.setattr(chat_media_swap, "StudioChat", Chat)
+    monkeypatch.setattr(inference, "_chat_model_resident", lambda **kw: bool(state.chat))
     monkeypatch.setattr(generate_image_tool, "_generate", generate)
     monkeypatch.setattr(
         generate_image_tool,
@@ -194,16 +193,14 @@ def test_a_resident_image_model_is_used_without_any_swap(world):
     world.backend.resident = True
     result = _call(world, {"model": "org/image-model", "prompt": "a red fox"})
     assert result.startswith("Generated a")
-    assert [c[0] for c in world.calls] == ["generate", "restore"]
-    # Nothing was evicted, so the restore has no identity to bring back.
-    assert world.calls[-1] == ("restore", None)
+    assert [c[0] for c in world.calls] == ["generate"]
     assert world.backend.resident
 
 
 def test_a_model_that_fits_beside_the_chat_is_unloaded_but_the_chat_is_untouched(world):
     world.fits_beside = True
     _call(world, {"model": "org/image-model", "prompt": "a red fox"})
-    assert [c[0] for c in world.calls] == ["load", "generate", "unload", "restore"]
+    assert [c[0] for c in world.calls] == ["load", "generate", "unload"]
     assert world.chat == CHAT
 
 
@@ -252,20 +249,9 @@ def test_a_failed_restore_tells_the_model(world):
     assert "and loaded back" not in result
 
 
-def test_a_non_gguf_chat_that_would_be_evicted_is_refused_before_anything_loads(world, monkeypatch):
-    import core.inference as core_inference
-
-    world.chat = None
-    monkeypatch.setattr(
-        core_inference, "get_inference_backend", lambda: SimpleNamespace(active_model_name = "mlx/x")
-    )
-    result = _call(world, {"model": "org/image-model", "prompt": "a red fox"})
-    assert result == tool.ERR_NON_GGUF_CHAT
-    assert world.calls == []
-
-
-def test_a_decision_model_is_refused_while_a_non_gguf_chat_holds_the_gpu(world, monkeypatch):
-    import core.inference as core_inference
+def test_a_decision_model_is_refused_while_a_chat_that_cannot_come_back_holds_the_gpu(
+    world, monkeypatch
+):
     from core.systemone import catalog, laya_runtime
     from routes import systemone
 
@@ -275,10 +261,10 @@ def test_a_decision_model_is_refused_while_a_non_gguf_chat_holds_the_gpu(world, 
         seen.append("decide")
         return {}
 
-    world.chat = None
-    monkeypatch.setattr(
-        core_inference, "get_inference_backend", lambda: SimpleNamespace(active_model_name = "hf/x")
-    )
+    async def none(self, *, needs_vram):
+        return None
+
+    monkeypatch.setattr(chat_media_swap.StudioChat, "snapshot", none)
     monkeypatch.setattr(tool, "_decision_model", lambda name: "laya" if name == "laya" else None)
     monkeypatch.setattr(systemone, "_decide", decide)
     monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
@@ -288,16 +274,8 @@ def test_a_decision_model_is_refused_while_a_non_gguf_chat_holds_the_gpu(world, 
     assert _call(world, {**args, "unload_chat_model": "false"}) == tool.ERR_KEEP_NO_FIT.format(
         model = "laya", kind = "model"
     )
-    assert _call(world, {**args, "unload_chat_model": "auto"}) == tool.ERR_NON_GGUF_CHAT
+    assert _call(world, {**args, "unload_chat_model": "auto"}) == tool.ERR_NOT_RESTORABLE
     assert seen == []
-
-
-def test_restore_chat_is_a_no_op_when_nothing_was_evicted_or_the_chat_is_back(monkeypatch):
-    swap = tool._Swap()
-    assert asyncio.run(tool._restore_chat(swap, "owner")) is None
-    swap.chat_identity = CHAT
-    monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: CHAT)
-    assert asyncio.run(tool._restore_chat(swap, "owner")) is None
 
 
 def _select(enabled):
@@ -333,18 +311,9 @@ def modes(world, monkeypatch):
     seen = []
     load = tool._load_media
 
-    async def load_image(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-        load_token = None,
-    ):
+    async def load_image(owner, name, pick, subject, deadline, abort, load_token):
         seen.append(multi_model_settings.get_multi_model_mode())
-        await load(owner, name, pick, subject, deadline, abort, before_load)
+        await load(owner, name, pick, subject, deadline, abort, load_token)
 
     monkeypatch.setattr(tool, "_load_media", load_image)
     yield seen
@@ -401,7 +370,7 @@ def test_keep_that_fits_leaves_the_chat_model_loaded_throughout(world):
         world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "false"}
     )
     assert "The chat model stayed loaded beside the image model." in result
-    assert [c[0] for c in world.calls] == ["load", "generate", "unload", "restore"]
+    assert [c[0] for c in world.calls] == ["load", "generate", "unload"]
     assert world.chat == CHAT
 
 
@@ -410,7 +379,7 @@ def test_keep_that_does_not_fit_is_refused_and_loads_nothing(world):
         world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "false"}
     )
     assert result.startswith("Error: 'org/image-model' does not fit beside the chat model")
-    assert [c[0] for c in world.calls] == ["restore"]
+    assert world.calls == []
     assert world.chat == CHAT and not world.backend.resident
 
 
@@ -457,41 +426,13 @@ def test_wait_reports_a_load_that_stopped(monkeypatch):
         asyncio.run(tool._await_loaded(DIFFUSION, "org/image-model", PICK, 1e18, threading.Event()))
 
 
-def test_put_back_waits_for_the_setup_before_restoring(monkeypatch):
-    _preflight_world(monkeypatch)
-    calls = []
-
-    async def unload_image(owner, subject, load_token):
-        calls.append("unload")
-
-    async def restore_chat(swap, subject):
-        calls.append("restore")
-
-    monkeypatch.setattr(tool, "_unload_media", unload_image)
-    monkeypatch.setattr(tool, "_restore_chat", restore_chat)
-
-    async def scenario():
-        lock = tool._switch_lock(DIFFUSION)
-        await lock.acquire()
-        swap = tool._Swap()
-        swap.loaded_media = True
-        put_back = asyncio.ensure_future(tool._put_back(swap, "alice"))
-        await asyncio.sleep(0.1)
-        assert calls == []
-        lock.release()
-        await put_back
-
-    asyncio.run(scenario())
-    assert calls == ["unload", "restore"]
-
-
 def test_a_slow_switch_is_waited_out(monkeypatch):
     from core.inference import media_auto_switch
     from core.inference.media_switch_errors import slow_switch
 
     seen = {}
 
-    async def switch(name, *, owner, current_subject, openai_errors, before_load, load_token):
+    async def switch(name, *, owner, current_subject, openai_errors, load_token):
         raise slow_switch("image", openai_errors)
 
     async def wait(owner, name, pick, deadline, abort):
@@ -500,7 +441,7 @@ def test_a_slow_switch_is_waited_out(monkeypatch):
     monkeypatch.setattr(media_auto_switch, "maybe_auto_switch_media_model", switch)
     monkeypatch.setattr(tool, "_await_loaded", wait)
     asyncio.run(
-        tool._load_media(DIFFUSION, "org/image-model", PICK, "alice", 1e18, threading.Event())
+        tool._load_media(DIFFUSION, "org/image-model", PICK, "alice", 1e18, threading.Event(), "t")
     )
     assert seen == {"waited": True}
 
@@ -513,16 +454,7 @@ def test_always_refusal_names_the_argument_only_when_it_set_always(
 ):
     from core.inference.media_switch_errors import refuse
 
-    async def refused(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-        load_token = None,
-    ):
+    async def refused(owner, name, pick, subject, deadline, abort, load_token):
         exc = refuse(
             "This model needs about 22.9 GB. Keep multiple models loaded is set to Always.",
             status_code = 409,
@@ -563,16 +495,7 @@ def test_a_refused_switch_leaves_the_resident_image_model_loaded(world, monkeypa
         lambda status, name, pick: status.get("repo_id") == "org/image-model",
     )
 
-    async def refused(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-        load_token = None,
-    ):
+    async def refused(owner, name, pick, subject, deadline, abort, load_token):
         raise refuse("no room", status_code = 409, openai_errors = True, code = "multi_model_always")
 
     monkeypatch.setattr(tool, "_load_media", refused)
@@ -610,9 +533,9 @@ def video(world, monkeypatch):
         state.owners.append(("load", owner))
         await load(owner, *args)
 
-    async def unload_media(owner, subject, load_token):
-        state.owners.append(("unload", owner))
-        await unload(owner, subject, load_token)
+    async def unload_media(swap, subject):
+        state.owners.append(("unload", swap.owner))
+        await unload(swap, subject)
 
     def render(
         arguments,
@@ -675,34 +598,6 @@ def test_the_listing_shows_image_and_video_models(world, video):
     )
 
 
-def test_put_back_waits_for_another_render_on_the_backend(monkeypatch):
-    backend = _preflight_world(monkeypatch)
-    state = {"active": True}
-    backend.generate_progress = lambda: {"active": state["active"]}
-    calls = []
-
-    async def unload_media(owner, subject, load_token):
-        calls.append("unload")
-
-    async def restore_chat(swap, subject):
-        calls.append("restore")
-
-    monkeypatch.setattr(tool, "_unload_media", unload_media)
-    monkeypatch.setattr(tool, "_restore_chat", restore_chat)
-
-    async def scenario():
-        swap = tool._Swap()
-        swap.loaded_media = True
-        put_back = asyncio.ensure_future(tool._put_back(swap, "alice"))
-        await asyncio.sleep(0.1)
-        assert calls == []
-        state["active"] = False
-        await put_back
-
-    asyncio.run(scenario())
-    assert calls == ["unload", "restore"]
-
-
 def _note_load(started = True):
     """What the switch's own check does when a request loads its model."""
     if started and tool._LOADS.get() is not None:
@@ -755,7 +650,10 @@ def llm(world, monkeypatch):
     monkeypatch.setattr(tool, "_unload_llm", unload)
     monkeypatch.setattr(tool, "_evict_chat_model", evict)
     monkeypatch.setattr(scheduler, "_model_is_loaded", lambda name: name in state.loaded)
-    monkeypatch.setattr(scheduler, "_primary_serves", lambda name: name in state.loaded)
+    monkeypatch.setattr(scheduler, "_primary_serves", lambda name: False)
+    monkeypatch.setattr(
+        inference, "_chat_model_resident", lambda **kw: bool(world.chat or state.loaded)
+    )
     monkeypatch.setattr(multi_model_settings, "_read_mode", lambda: state.setting)
     multi_model_settings.invalidate_multi_model_cache()
     yield state
@@ -1279,16 +1177,7 @@ def test_two_chats_on_one_backend_take_turns_from_load_to_put_back(world, monkey
 
 
 def test_a_switch_that_did_not_load_the_model_renders_nothing(world, monkeypatch):
-    async def no_switch(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-        load_token = None,
-    ):
+    async def no_switch(owner, name, pick, subject, deadline, abort, load_token):
         # Switch model by request was turned off after the tool was offered: the switch is a no-op.
         world.calls.append(("load", name, subject))
 
@@ -1336,34 +1225,6 @@ def test_a_failed_decision_still_reports_a_failed_put_back(world, monkeypatch):
     assert result.count(tool.ERR_RESTORE.format(detail = "it did not come back up")) == 1
 
 
-def test_a_different_model_in_the_chat_seat_is_not_reported_as_restored(monkeypatch):
-    swap = tool._Swap()
-    swap.chat_identity = CHAT
-    other = ("/models/other.gguf", "Q4_K_M", "org/other-GGUF")
-    monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: other)
-    assert asyncio.run(tool._restore_chat(swap, "owner")) == "another model was loaded in its place"
-
-
-@pytest.mark.parametrize("landed", [CHAT, ("/models/other.gguf", "Q4_K_M", "org/other-GGUF")])
-def test_a_put_back_reloads_that_model_and_keeps_it_a_user_pick(monkeypatch, landed):
-    backend = SimpleNamespace(_loaded_by_user_action = False)
-    seat = {"model": None}
-
-    async def switch(model, request, subject):
-        seat["model"] = landed
-
-    monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: seat["model"])
-    monkeypatch.setattr(llama_keepwarm, "stash_for_reload", lambda identity, launch: None)
-    monkeypatch.setattr(inference, "_maybe_auto_switch_model", switch)
-    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: backend)
-    monkeypatch.setattr(inference, "_loaded_slot_ident", lambda: None)
-    swap = tool._Swap()
-    swap.chat_identity, swap.chat_user_loaded = CHAT, True
-    failure = asyncio.run(tool._restore_chat(swap, "owner"))
-    assert failure == (None if landed == CHAT else "another model was loaded in its place")
-    assert backend._loaded_by_user_action is (landed == CHAT)
-
-
 @pytest.mark.parametrize("kind", ["llm", "image", "decision"])
 @pytest.mark.parametrize("why", ["other chat", "kept model"])
 def test_a_swap_that_would_cut_a_chat_off_or_lose_a_kept_model_is_refused(
@@ -1379,9 +1240,9 @@ def test_a_swap_that_would_cut_a_chat_off_or_lose_a_kept_model_is_refused(
     monkeypatch.setattr(systemone, "_require_enabled", lambda: None)
     monkeypatch.setattr(catalog, "resolve", lambda name: object())
     if why == "other chat":
-        monkeypatch.setattr(active_generations, "count", lambda *a: 2)
+        monkeypatch.setattr(active_generations, "count", lambda *a, **kw: 2)
     else:
-        monkeypatch.setattr(model_slots, "slots", [object()])
+        monkeypatch.setattr(model_slots, "slots", [SimpleNamespace(generations = set())])
     arguments = {
         "llm": {"model": "org/other-llm"},
         "image": {"model": "org/image-model"},
@@ -1390,7 +1251,7 @@ def test_a_swap_that_would_cut_a_chat_off_or_lose_a_kept_model_is_refused(
     result = _call(world, {**arguments, "prompt": "hi", "unload_chat_model": "true"})
     assert result == (ERR_BUSY if why == "other chat" else tool.ERR_KEPT_MODELS)
     assert world.chat == CHAT and llm.calls == []
-    assert [c for c in world.calls if c != ("restore", None)] == []
+    assert world.calls == []
 
 
 def test_a_crashed_llm_run_leaves_the_seat_to_the_chat_model(world, llm, monkeypatch):
@@ -1445,7 +1306,7 @@ def test_a_chat_that_starts_while_the_swap_waits_on_the_gates_is_not_cut_off(
     from state import active_generations
 
     active = {"n": 1}
-    monkeypatch.setattr(active_generations, "count", lambda *a: active["n"])
+    monkeypatch.setattr(active_generations, "count", lambda *a, **kw: active["n"])
     out = {}
     args = {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"}
     with llama_keepwarm._lifecycle_lock:
@@ -1457,124 +1318,6 @@ def test_a_chat_that_starts_while_the_swap_waits_on_the_gates_is_not_cut_off(
     call.join(10)
     assert out["r"] == ERR_BUSY
     assert llm.calls == [] and world.chat == CHAT
-
-
-def test_a_chat_using_the_swapped_in_llm_finishes_before_it_is_unloaded(world, llm, monkeypatch):
-    from state import active_generations
-
-    active = {"n": 1}
-    monkeypatch.setattr(active_generations, "count", lambda *a: active["n"])
-    complete = tool._complete_llm
-
-    async def joined(name, prompt, subject):
-        active["n"] = 2
-        threading.Timer(0.5, lambda: (llm.calls.append("other done"), active.update(n = 1))).start()
-        return await complete(name, prompt, subject)
-
-    monkeypatch.setattr(tool, "_complete_llm", joined)
-    _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
-    assert llm.calls == [("evict",), ("ask", "org/other-llm"), "other done", ("evict",)]
-    assert world.chat == CHAT
-
-
-def test_an_image_load_checks_again_under_the_switch_gates(world, monkeypatch):
-    from core.inference.chat_media_swap import ERR_BUSY
-    from state import active_generations
-
-    active = {"n": 1}
-    monkeypatch.setattr(active_generations, "count", lambda *a: active["n"])
-    load = tool._load_media
-
-    async def chat_started(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-        load_token = None,
-    ):
-        active["n"] = 2
-        await before_load()
-        await load(owner, name, pick, subject, deadline, abort)
-
-    monkeypatch.setattr(tool, "_load_media", chat_started)
-    result = _call(
-        world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"}
-    )
-    assert result == ERR_BUSY
-    assert world.chat == CHAT and "load" not in [c[0] for c in world.calls]
-
-
-@pytest.mark.parametrize(
-    "model, busy, unload, on_gpu, refused",
-    [
-        ("org/image-model", "video", "true", True, True),
-        ("org/image-model", "image", "true", True, True),
-        ("org/video-model", "image", "true", True, True),
-        ("org/video-model", "video", "false", True, True),
-        ("org/image-model", "video", "false", True, False),
-        ("org/image-model", "video", "true", False, False),
-    ],
-)
-def test_a_media_load_never_replaces_the_model_a_queued_job_waits_for(
-    world, video, monkeypatch, model, busy, unload, on_gpu, refused
-):
-    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
-    from routes import video as video_routes
-
-    queued = {"image": 0, "video": 0}
-    monkeypatch.setattr(inference, "queued_image_count", lambda: queued["image"])
-    monkeypatch.setattr(video_routes, "queued_video_count", lambda: queued["video"])
-    monkeypatch.setattr(media_switch_backends, "load_takes_the_gpu", lambda: on_gpu)
-    world.fits_beside = unload == "false"
-    load = tool._load_media
-
-    async def queued_meanwhile(*args):
-        queued[busy] = 1
-        try:
-            await load(*args)
-        finally:
-            queued[busy] = 0
-
-    monkeypatch.setattr(tool, "_load_media", queued_meanwhile)
-    result = _call(world, {"model": model, "prompt": "a fox", "unload_chat_model": unload})
-    assert (result == ERR_MEDIA_BUSY) is refused
-    assert ("load" in [c[0] for c in world.calls]) is not refused
-    assert world.chat == CHAT
-
-
-def test_a_refused_switch_does_not_wait_for_another_render(world, monkeypatch):
-    from core.inference.media_switch_errors import busy
-
-    async def refused(*args):
-        world.backend.generate_progress = lambda: {"active": True}
-        raise busy("image", True)
-
-    async def release(swap, subject):
-        raise AssertionError("waited for a render this call has nothing to do with")
-
-    monkeypatch.setattr(tool, "_load_media", refused)
-    monkeypatch.setattr(tool, "_release_media", release)
-    result = _call(world, {"model": "org/image-model", "prompt": "a fox"})
-    assert result.startswith("Error: ") and world.chat == CHAT
-
-
-def test_a_switch_that_outlives_the_call_starts_no_load(world, monkeypatch):
-    from fastapi import HTTPException
-
-    late = {}
-
-    async def gives_up(owner, name, pick, subject, deadline, abort, before_load, load_token):
-        late["before_load"] = before_load
-        raise HTTPException(status_code = 503, detail = "busy")
-
-    monkeypatch.setattr(tool, "_load_media", gives_up)
-    assert _call(world, {"model": "org/image-model", "prompt": "a fox"}) == "Error: busy"
-    with pytest.raises(HTTPException) as refused:
-        asyncio.run(late["before_load"]())
-    assert refused.value.status_code == 409
 
 
 def test_the_render_is_pinned_to_the_model_that_was_checked(world, monkeypatch):
@@ -1640,7 +1383,9 @@ def test_the_put_back_unloads_only_the_load_this_call_started(monkeypatch, owner
         if replaced:
             engine.load("another request")
         with contextlib.suppress(ValueError):  # the fake is no real status for the response model
-            asyncio.run(tool._unload_media(owner, "alice", "mine"))
+            swap = tool._Swap()
+            swap.owner, swap.load_token = owner, "mine"
+            asyncio.run(tool._unload_media(swap, "alice"))
         assert engine.unloaded == (0 if replaced else 1)
     finally:
         media_load_ids._reset_for_tests()
@@ -1658,46 +1403,6 @@ def test_a_failed_put_back_after_speech_keeps_the_file_envelope_readable(world, 
     text, files = result.split("\n__FILES__:")
     assert json.loads(files) == [{"name": "a.wav", "size": 1}]
     assert tool.ERR_RESTORE.format(detail = "it did not come back up") in text
-
-
-@pytest.mark.parametrize("owner", [DIFFUSION, VIDEO])
-def test_put_back_keeps_the_model_for_jobs_already_queued_on_it(monkeypatch, owner):
-    from core.inference import media_keepwarm
-    from routes import video as video_routes
-
-    _preflight_world(monkeypatch)
-    queued, calls = {"n": 1}, []
-    monkeypatch.setattr(video_routes, "queued_video_count", lambda: queued["n"])
-    monkeypatch.setattr(inference, "queued_image_count", lambda: queued["n"])
-
-    async def unload_media(owner, subject, load_token):
-        # No new job can be admitted between the check and the unload.
-        assert media_keepwarm._TRACKERS[owner].gate.locked()
-        calls.append("unload")
-
-    monkeypatch.setattr(tool, "_unload_media", unload_media)
-
-    async def scenario():
-        swap = tool._Swap()
-        swap.owner, swap.loaded_media = owner, True
-        put_back = asyncio.ensure_future(tool._put_back(swap, "alice"))
-        await asyncio.sleep(0.1)
-        assert calls == []
-        queued["n"] = 0
-        await put_back
-
-    asyncio.run(scenario())
-    assert calls == ["unload"]
-
-
-def test_a_job_that_outlasts_the_put_back_is_not_stopped(world, monkeypatch):
-    monkeypatch.setattr(tool, "_RESTORE_WAIT_S", 0.1)
-    monkeypatch.setattr(tool, "_LOAD_POLL_S", 0.01)
-    world.backend.generate_progress = lambda: {"active": True}
-    result = _call(world, {"model": "org/image-model", "prompt": "a fox"})
-    assert [c[0] for c in world.calls] == ["load", "generate"]
-    assert result.startswith("Generated a")
-    assert tool.ERR_RESTORE.format(detail = "another image job is still running") in result
 
 
 def test_a_native_stt_model_runs_and_unloads_on_its_own_engine(world, monkeypatch):
@@ -1784,36 +1489,17 @@ def test_the_put_back_reloads_chat_under_the_saved_multi_model_mode(world, monke
 
     seen = []
 
-    async def restore_chat(swap, subject):
+    async def reload(self, snap, kv):
         seen.append(multi_model_settings.get_multi_model_mode())
 
     monkeypatch.setattr(multi_model_settings, "_read_mode", lambda: "fit")
     multi_model_settings.invalidate_multi_model_cache()
-    monkeypatch.setattr(tool, "_restore_chat", restore_chat)
+    monkeypatch.setattr(chat_media_swap.StudioChat, "reload", reload)
     try:
         _call(world, {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"})
     finally:
         multi_model_settings.invalidate_multi_model_cache()
     assert seen == ["fit"]
-
-
-@pytest.mark.parametrize("in_primary", [True, False])
-def test_leaving_the_chat_seat_keeps_models_loaded_beside_it(monkeypatch, in_primary):
-    from core.inference import model_slots
-    from core.inference.orchestrator import routed_slot
-    from core.scheduled_tasks import scheduler
-
-    calls = []
-    extra = SimpleNamespace(generations = {threading.Event()}, account = "bob", last_used = 0.0)
-    monkeypatch.setattr(model_slots, "slots", [extra])
-    monkeypatch.setattr(
-        scheduler, "_primary_serves", lambda name: in_primary or routed_slot.get() is extra
-    )
-    monkeypatch.setattr(tool, "_evict_chat_model", lambda: calls.append("evict all"))
-    monkeypatch.setattr(inference, "_unload_primary", lambda: calls.append("primary"))
-    monkeypatch.setattr(inference, "release_chat_gpu_claim", lambda: calls.append("claim"))
-    asyncio.run(tool._leave_chat_seat("org/other-llm"))
-    assert calls == (["primary", "claim"] if in_primary else [])
 
 
 def test_a_call_stopped_while_another_holds_the_backend_ends_at_once():
@@ -1881,11 +1567,14 @@ def test_a_music_run_uses_a_mode_the_model_has(monkeypatch, tmp_path, family, ex
     assert [(r.mode, r.instrumental, r.lyrics) for r in seen] == [expected]
 
 
-def test_an_npu_chat_is_not_swapped_out(world, llm, monkeypatch):
-    world.chat = None
-    monkeypatch.setattr(inference, "_resident_npu_model", lambda: "npu/chat")
+def test_a_chat_model_that_cannot_be_loaded_back_is_not_swapped_out(world, llm, monkeypatch):
+    # An NPU model, a leased path, a Transformers model another account loaded.
+    async def none(self, *, needs_vram):
+        return None
+
+    monkeypatch.setattr(chat_media_swap.StudioChat, "snapshot", none)
     result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"})
-    assert result == tool.ERR_NON_GGUF_CHAT
+    assert result == tool.ERR_NOT_RESTORABLE
     assert llm.calls == []
 
 
@@ -1908,35 +1597,6 @@ def test_a_stop_while_waiting_on_the_load_gates_keeps_the_chat_model(world, llm,
         gate.release()
     assert result == tool.ERR_STOPPED
     assert llm.calls == [] and world.chat == CHAT
-
-
-def test_a_stop_before_the_media_switch_evicts_keeps_the_chat_model(world, monkeypatch):
-    cancel = threading.Event()
-
-    async def stopped_in_setup(
-        owner,
-        name,
-        pick,
-        subject,
-        deadline,
-        abort,
-        before_load = None,
-        load_token = None,
-    ):
-        cancel.set()
-        while not abort.is_set():
-            await asyncio.sleep(0.01)
-        await before_load()
-        world.chat = None
-
-    monkeypatch.setattr(tool, "_load_media", stopped_in_setup)
-    result = _call(
-        world,
-        {"model": "org/image-model", "prompt": "a fox", "unload_chat_model": "true"},
-        cancel_event = cancel,
-    )
-    assert result == tool.ERR_STOPPED
-    assert world.chat == CHAT
 
 
 @pytest.fixture
@@ -2080,139 +1740,22 @@ def test_a_native_music_model_is_not_run_as_speech(world, monkeypatch, lyrics):
         assert result == "Made a track" and seen == ["la la"]
 
 
-def test_a_stopped_callers_cleanup_waits_for_the_other_chat_on_the_temporary_llm(
-    world, llm, monkeypatch
-):
-    from state.active_generations import ActiveGeneration
-
-    own, other = threading.Event(), threading.Event()
-    caller, joined = ActiveGeneration(own), ActiveGeneration(other)
-    complete = tool._complete_llm
-
-    async def stopped_midway(name, prompt, subject):
-        result = await complete(name, prompt, subject)
-        joined.__enter__()
-        # The caller's stream closes on the stop, before this call has cleaned up.
-        own.set()
-        caller.__exit__()
-
-        def finish():
-            llm.calls.append("other done")
-            joined.__exit__()
-
-        threading.Timer(0.8, finish).start()
-        return result
-
-    monkeypatch.setattr(tool, "_complete_llm", stopped_midway)
-    caller.__enter__()
-    try:
-        _call(
-            world,
-            {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"},
-            cancel_event = own,
-        )
-    finally:
-        caller.__exit__()
-        joined.__exit__()
-    assert llm.calls == [("evict",), ("ask", "org/other-llm"), "other done", ("evict",)]
-    assert world.chat == CHAT
-
-
 def test_another_chat_is_seen_after_the_caller_unregisters():
-    from core.inference.chat_media_swap import ERR_BUSY
     from state.active_generations import ActiveGeneration
 
     own = threading.Event()
 
-    async def refusal(own_chat):
+    async def others(own_chat):
         tool._OWN_CHAT.set(own_chat)
-        return tool._unload_refusal()
+        return tool._other_chats()
 
     with ActiveGeneration(own):
         own_chat = tool._own_chat(own)
         assert own_chat is own
     with ActiveGeneration(threading.Event()):
-        assert asyncio.run(refusal(own_chat)) == ERR_BUSY
+        assert asyncio.run(others(own_chat)) == 1
     # A caller registered under an event this call cannot see still counts as one.
     assert tool._own_chat(threading.Event()) is None
-
-
-@pytest.fixture
-def reload(monkeypatch):
-    """A put back over the real reload, whose switch runs the request's own check first."""
-    from core.inference import gpu_residency, model_slots
-    from routes import video as video_routes
-
-    state = SimpleNamespace(
-        chat = None, busy = set(), policy = "off", loads = 0, refused = 0, primary_only = []
-    )
-
-    async def switch(model, request, subject):
-        try:
-            inference._check_switch_precondition(request)
-        except RuntimeError:
-            state.refused += 1
-            raise
-        state.loads += 1
-        state.primary_only.append(model_slots.primary_only.get())
-        state.chat = CHAT
-
-    monkeypatch.setattr(llama_keepwarm, "loaded_identity", lambda: state.chat)
-    monkeypatch.setattr(llama_keepwarm, "stash_for_reload", lambda identity, launch: None)
-    monkeypatch.setattr(inference, "_maybe_auto_switch_model", switch)
-    monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: SimpleNamespace())
-    monkeypatch.setattr(inference, "_loaded_slot_ident", lambda: None)
-    monkeypatch.setattr(gpu_residency, "_media_busy", lambda owner: (False, owner in state.busy))
-    monkeypatch.setattr(gpu_residency, "current_policy", lambda: state.policy)
-    monkeypatch.setattr(inference, "queued_image_count", lambda: int("queued image" in state.busy))
-    monkeypatch.setattr(
-        video_routes, "queued_video_count", lambda: int("queued video" in state.busy)
-    )
-    monkeypatch.setattr(tool, "_LOAD_POLL_S", 0.01)
-    state.swap = tool._Swap()
-    state.swap.chat_identity = CHAT
-    return state
-
-
-@pytest.mark.parametrize("job", [DIFFUSION, VIDEO, "queued image", "queued video"])
-def test_the_chat_reload_waits_for_any_image_or_video_job(reload, job):
-    reload.busy.add(job)
-
-    async def scenario():
-        restore = asyncio.ensure_future(tool._restore_chat(reload.swap, "owner"))
-        await asyncio.sleep(0.2)
-        assert reload.loads == 0 and reload.refused and not restore.done()
-        reload.busy.clear()
-        return await restore
-
-    assert asyncio.run(scenario()) is None
-    assert reload.chat == CHAT
-
-
-def test_a_media_job_that_outlasts_the_reload_wait_is_reported(reload, monkeypatch):
-    monkeypatch.setattr(tool, "_RESTORE_WAIT_S", 0.05)
-    reload.busy.add(VIDEO)
-    failure = asyncio.run(tool._restore_chat(reload.swap, "owner"))
-    assert failure == "another image or video job is still running"
-    assert reload.loads == 0
-
-
-def test_the_chat_reload_loads_into_the_primary(reload):
-    from core.inference import model_slots
-
-    async def restore():
-        assert await tool._restore_chat(reload.swap, "alice") is None
-        return model_slots.primary_only.get()
-
-    assert asyncio.run(restore()) is False
-    assert reload.primary_only == [True]
-
-
-def test_the_chat_reload_does_not_wait_when_it_evicts_nothing(reload):
-    reload.policy = "always"
-    reload.busy.add(VIDEO)
-    assert asyncio.run(tool._restore_chat(reload.swap, "owner")) is None
-    assert reload.loads == 1
 
 
 def test_a_retired_flux3_copy_is_matched_as_the_base_the_switch_loads(world, monkeypatch):
@@ -2263,48 +1806,124 @@ def test_an_llm_swap_is_refused_while_a_media_job_runs(world, llm, monkeypatch):
     assert "echo: hi" in _call(world, {**args, "unload_chat_model": "false"})
 
 
-@pytest.mark.parametrize("mode", ["off", "always"])
-@pytest.mark.parametrize("why", [None, "media job", "seat taken"])
-def test_a_switch_request_is_checked_right_before_it_loads(monkeypatch, mode, why):
-    from core.inference.chat_media_swap import ERR_MEDIA_BUSY
-    from utils.multi_model_settings import multi_model_mode_for_request
+def test_the_model_answering_the_chat_is_not_asked(world, llm, monkeypatch):
+    from core.inference import model_slots
+    from core.scheduled_tasks import scheduler
+    from state.active_generations import ActiveGeneration
 
-    monkeypatch.setattr(tool, "_any_media_job", lambda: why == "media job")
-    monkeypatch.setattr(tool, "_seat_taken", lambda: why == "seat taken")
+    args = {"model": "org/other-llm", "prompt": "hi"}
+    refused = tool.ERR_OWN_MODEL.format(model = "org/other-llm")
+    own = threading.Event()
+    llm.loaded.add("org/other-llm")
+    kept = SimpleNamespace(generations = set())
+    monkeypatch.setattr(model_slots, "slots", [kept])
+    # The model is served by the kept slot only.
+    monkeypatch.setattr(
+        scheduler, "_primary_serves", lambda name: model_slots.routed_slot.get() is kept
+    )
+    with ActiveGeneration(own):
+        assert "echo: hi" in _call(world, args, cancel_event = own)
+        kept.generations.add(own)
+        assert _call(world, args, cancel_event = own) == refused
+    # A chat on an external provider holds no slot of the local model.
+    kept.generations.clear()
+    monkeypatch.setattr(scheduler, "_primary_serves", lambda name: True)
+    with ActiveGeneration(own):
+        assert _call(world, args, cancel_event = own) == refused
+    with ActiveGeneration(own, external = True):
+        assert "echo: hi" in _call(world, args, cancel_event = own)
 
-    async def scenario():
-        loads = []
-        tool._LOADS.set(loads)
-        with multi_model_mode_for_request(mode):
-            request = tool._switch_request("library-model-ask")
-            try:
-                inference._check_switch_precondition(request)
-            except HTTPException as exc:
-                return loads, "Error: " + exc.detail
-        return loads, None
 
-    loads, refusal = asyncio.run(scenario())
-    if mode == "off" and why:
-        assert loads == []
-        assert refusal == (ERR_MEDIA_BUSY if why == "media job" else tool.ERR_SEAT_TAKEN)
-    else:
-        assert loads == ["library-model-ask"] and refusal is None
+@pytest.mark.parametrize("gate", ["switch", "load", "chat", DIFFUSION, VIDEO])
+@pytest.mark.parametrize("kind", ["llm", "image"])
+def test_nothing_else_starts_between_the_unload_and_the_chat_model_coming_back(
+    world, llm, monkeypatch, gate, kind
+):
+    from core.inference import media_keepwarm
+
+    enter = {
+        "load": llama_keepwarm.model_load_gate,
+        "chat": llama_keepwarm.inference_lifecycle_gate,
+    }
+    seen = []
+
+    async def other_request():
+        if gate == "switch":
+            await inference._acquire_swap_gate()
+            seen.append(world.chat)
+            inference._auto_switch_process_lock.release()
+            return
+        entered = enter[gate]() if gate in enter else media_keepwarm.admission_gate(gate)
+        async with entered:
+            seen.append(world.chat)
+
+    others = []
+
+    def arrive():
+        # From another request, so outside this call's context.
+        loop = media_chat_tools._server_loop
+        others.append(asyncio.run_coroutine_threadsafe(other_request(), loop))
+
+    async def ours(name, prompt, subject):
+        threading.Thread(target = arrive).start()
+        await asyncio.sleep(0.2)
+        async with llama_keepwarm.model_load_gate(), llama_keepwarm.inference_lifecycle_gate():
+            return "ok", False
+
+    async def generate(
+        request,
+        ticket,
+        pinned_resident = None,
+    ):
+        await ours("", "", "")
+        await media_keepwarm.begin_request(DIFFUSION)
+        media_keepwarm.end_request(DIFFUSION)
+        return SimpleNamespace(images = [SimpleNamespace(id = "a" * 10, width = 1, height = 1, seed = 1)])
+
+    monkeypatch.setattr(tool, "_complete_llm", ours)
+    monkeypatch.setattr(generate_image_tool, "_generate", generate)
+    model = "org/other-llm" if kind == "llm" else "org/image-model"
+    result = _call(world, {"model": model, "prompt": "hi", "unload_chat_model": "true"})
+    assert "loaded back" in result
+    others[0].result(5)
+    assert seen == [CHAT]
 
 
-@pytest.mark.parametrize("engine", ["gguf", "transformers"])
-def test_a_model_loaded_while_the_reload_waits_is_not_replaced(reload, monkeypatch, engine):
-    other = ("/models/other.gguf", "Q4_K_M", "org/other-GGUF")
-    taken = {"by": None}
-    check = inference._check_switch_precondition
+def test_other_chats_go_on_while_an_image_renders_beside_the_chat_model(world, monkeypatch):
+    from core.inference import media_keepwarm
 
-    def load_finishes_first(request):
-        # The other load held the gate this reload waited on.
-        taken["by"] = "org/other"
-        reload.chat = other if engine == "gguf" else None
-        check(request)
+    world.fits_beside = True
+    generate = generate_image_tool._generate
+    locked = []
 
-    monkeypatch.setattr(inference, "_loaded_slot_ident", lambda: taken["by"])
-    monkeypatch.setattr(inference, "_check_switch_precondition", load_finishes_first)
-    failure = asyncio.run(tool._restore_chat(reload.swap, "owner"))
-    assert failure == "another model was loaded in its place"
-    assert reload.loads == 0 and reload.refused == 1
+    async def records(request, ticket, **kwargs):
+        def look():
+            locked.append(
+                (
+                    llama_keepwarm._lifecycle_lock.locked(),
+                    llama_keepwarm._load_lock.locked(),
+                    media_keepwarm._TRACKERS[DIFFUSION].gate.locked(),
+                )
+            )
+
+        thread = threading.Thread(target = look)
+        thread.start()
+        await asyncio.to_thread(thread.join)
+        return await generate(request, ticket)
+
+    monkeypatch.setattr(generate_image_tool, "_generate", records)
+    result = _call(world, {"model": "org/image-model", "prompt": "a fox"})
+    assert "stayed loaded" in result
+    assert locked == [(False, False, True)]
+
+
+def test_a_busy_model_gate_refuses_the_swap_instead_of_waiting_forever(world, llm, monkeypatch):
+    from core.inference.chat_media_swap import ERR_BUSY
+
+    monkeypatch.setattr(tool, "_HOLD_WAIT_S", 0.1)
+    with llama_keepwarm._load_lock:
+        result = _call(
+            world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"}
+        )
+    assert result == ERR_BUSY
+    assert llm.calls == [] and world.chat == CHAT

@@ -11,10 +11,10 @@ import asyncio
 import contextlib
 import functools
 import time
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, Callable, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, MULTI_MODEL_REFUSAL_HEADERS, VIDEO
-from core.inference import media_locality
+from core.inference import media_locality, swap_hold
 from core.inference.media_locality import is_edit_only, missing_download_bytes
 from core.inference.media_model_index import (
     IMAGE_TASK,
@@ -306,7 +306,6 @@ async def _gated_start_load(
     openai_errors: bool,
     hf_token: Optional[str],
     takes_the_gpu: bool,
-    before_load: Optional[Callable[[], Awaitable[None]]] = None,
     load_token: Optional[str] = None,
 ) -> bool:
     """Chat gate first, then media gates in fixed order; the load must not be interruptible"""
@@ -374,8 +373,6 @@ async def _gated_start_load(
                 openai_errors = openai_errors,
                 hf_token = hf_token,
             )
-            if before_load is not None:
-                await before_load()
             # Own task with a cap: a first-run native install can hold the gates for minutes
             setup = asyncio.ensure_future(
                 _start_load(
@@ -429,11 +426,9 @@ async def maybe_auto_switch_media_model(
     openai_errors: bool,
     hf_token: Optional[str] = None,
     before_switch: Optional[Callable[[MediaModelPick], None]] = None,
-    before_load: Optional[Callable[[], Awaitable[None]]] = None,
     load_token: Optional[str] = None,
 ) -> None:
     """No-op unless the setting is on; then refuses a name resolving to no downloaded model.
-    ``before_load`` runs under the load's gates, and raising there refuses it with nothing evicted.
     ``load_token`` names the load this call starts, for an unload of that load only."""
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
@@ -532,6 +527,8 @@ async def maybe_auto_switch_media_model(
                 owner,
                 backend,
                 min(deadline, time.monotonic() + _DRAIN_WAIT_S),
+                # Requests parked behind a hold this switch runs under have not started.
+                count_pending = not swap_hold.active(),
                 # probes answer to the switch budget: only a spent budget is the slow-switch 503
                 probe_deadline = deadline,
                 kind = kind,
@@ -551,7 +548,6 @@ async def maybe_auto_switch_media_model(
                     openai_errors = openai_errors,
                     hf_token = hf_token,
                     takes_the_gpu = takes_the_gpu,
-                    before_load = before_load,
                     load_token = load_token,
                 )
             )

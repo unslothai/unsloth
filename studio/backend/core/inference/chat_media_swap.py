@@ -415,13 +415,15 @@ class StudioChat:
         from routes.inference import get_llama_cpp_backend
         return get_llama_cpp_backend()
 
-    async def snapshot(self) -> Optional[ChatSnapshot]:
+    async def snapshot(self, *, needs_vram: bool = True) -> Optional[ChatSnapshot]:
+        """None when there is no chat model to swap; with ``needs_vram``, also when unloading it frees no VRAM."""
         from core.inference import model_slots
         from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
 
         llama = self._llama()
         if llama.is_loaded and (
-            getattr(llama, "_native_grant_backed", False) or getattr(llama, "holds_no_vram", False)
+            getattr(llama, "_native_grant_backed", False)
+            or (needs_vram and getattr(llama, "holds_no_vram", False))
         ):
             return None
         if list(model_slots.slots):
@@ -497,14 +499,7 @@ class StudioChat:
             and getattr(llama, "_process", None) is snap.extra["process"]
         )
 
-    async def reload(
-        self,
-        snap: ChatSnapshot,
-        kv: Optional[dict],
-        admit: Optional[Callable[[], None]] = None,
-    ) -> None:
-        """``admit`` runs under a GGUF reload's gates and raises to refuse it with nothing evicted."""
-        from core.inference import model_slots
+    async def reload(self, snap: ChatSnapshot, kv: Optional[dict]) -> None:
         from core.inference.llama_keepwarm import (
             end_in_process_request,
             loaded_identity,
@@ -515,7 +510,6 @@ class StudioChat:
             _RELOAD_ONLY_MODEL,
             _maybe_auto_switch_model,
             allow_model_switch_for_request,
-            require_for_model_switch,
         )
 
         if snap.extra.get("transformers"):
@@ -558,15 +552,11 @@ class StudioChat:
             stash_unload_kv(kv)
         request = _in_process_request()
         allow_model_switch_for_request(request.scope)
-        if admit is not None:
-            require_for_model_switch(request.scope, admit)
         answered = False
-        primary_only = model_slots.primary_only.set(True)
         try:
             await _maybe_auto_switch_model(_RELOAD_ONLY_MODEL, request, self.subject)
             answered = True
         finally:
-            model_slots.primary_only.reset(primary_only)
             end_in_process_request(request.scope, answered = answered)
         if loaded_identity() != snap.identity:
             raise RuntimeError(f"reloaded {loaded_identity()!r}, expected {snap.identity!r}")
