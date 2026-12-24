@@ -214,11 +214,12 @@ class _Writer:
             "context_overflow": "truncate_oldest",
             "tools": [_TOOL],
             "max_tool_iterations": 4,
+            "session_id": "cut",
             **kwargs,
         }
         self.events = list(
             self.engine.generate_chat_completion_with_tools(
-                session_id = "cut", permission_mode = "off", sandbox_level = "low", **options
+                permission_mode = "off", sandbox_level = "low", **options
             )
         )
         return ran, [event["text"] for event in self.events if event.get("type") == "content"]
@@ -377,13 +378,13 @@ _SCRIPT = "".join(
 def test_a_call_that_begins_again_is_kept_and_the_run_goes_on(monkeypatch, style):
     saved = []
     monkeypatch.setattr(
-        "core.inference.tools.save_beside_output",
-        lambda text, session: saved.append((text, session)) or (".unsloth/kept.txt", True),
+        "core.inference.tools._save_reader_output",
+        lambda *text_and_chat: saved.append(text_and_chat) or (".unsloth/kept.txt", True),
     )
     writer = _Writer([_call(style, _SCRIPT * 9), _call(style, "short"), "Finished."], 4096)
-    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL])
+    ran, shown = writer.run(monkeypatch, tools = [_TOOL, _TERMINAL], thread_id = "chat")
     assert ran == [{"content": "short"}] and shown[-1] == "Finished."
-    assert saved == [(_SCRIPT.rstrip(), "cut")]
+    assert saved == [(_SCRIPT.rstrip(), "cut", "chat")]
     # Not taken up once more: the next request already has its result.
     stopped = writer.prompts[1]
     call, result = stopped[-2:]
@@ -700,3 +701,13 @@ def test_a_full_prompt_gives_up_the_last_part_of_a_cut_thought_first(monkeypatch
     # Nothing else has to go for it: the notes and every step so far are there.
     assert prompts[gone][1]["content"] == _NOTES
     assert prompts[gone][2 : len(prompts[gone - 1])] == prompts[gone - 1][2:]
+
+
+@pytest.mark.parametrize("session, kept", [("cut-alone", 1), ("project-1", 0)])
+def test_the_text_of_a_cut_call_stays_out_of_a_shared_project_folder(
+    monkeypatch, tmp_path, session, kept
+):
+    monkeypatch.setattr(tools, "_get_workdir", lambda _session: str(tmp_path))
+    writer = _Writer([_call("xml", _SCRIPT * 9), "Finished."], 4096)
+    writer.run(monkeypatch, tools = [_TOOL, _TERMINAL], session_id = session, thread_id = "chat")
+    assert len(list(tmp_path.rglob("*.txt"))) == kept

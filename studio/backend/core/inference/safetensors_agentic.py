@@ -1550,12 +1550,13 @@ def run_safetensors_tool_loop(
                 and not final_attempt_done
                 and _calls_freely
             ):
-                from core.inference.tools import save_beside_output
+                from core.inference.tools import _save_reader_output
                 _names = {"terminal", "python", "edit_file"} & set(_active_tool_names(active_tools))
                 turn = cut_replies.stands_for(
                     tool_calls,
+                    # Where a long tool output is kept: in a project nowhere, its other chats read there.
                     save = lambda body: (
-                        save_beside_output(body, session_id) if _names else (None, True)
+                        _save_reader_output(body, session_id, thread_id) if _names else (None, True)
                     ),
                 )
             if turn:
