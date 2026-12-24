@@ -97,13 +97,18 @@ def test_a_change_the_opening_does_not_show_rereads_nothing(count):
 def test_dropping_past_thoughts_rereads_from_the_first_one(count):
     preserved = {"preserve_thinking": True}
     both = count(_TWO_REPLIES, preserved)["reprocess_tokens"]
-    assert both > 2 * (len(_ANSWER) + len(_THOUGHT))
+    # The dropped thoughts are not read.
+    assert 2 * len(_ANSWER) < both < 2 * len(_ANSWER) + len(_THOUGHT)
     document = [{"role": "user", "content": "d" * 5000}, *_TWO_REPLIES[1:]]
     assert count(document, preserved)["reprocess_tokens"] == both
 
 
 def test_keeping_past_thoughts_rereads_from_the_first_dropped_one(count):
+    # The last answer is read again either way: without the setting, its thought is dropped.
     assert count(_TWO_REPLIES, {}, preserve_thinking = True)["reprocess_tokens"] > len(_ANSWER)
+    # Thoughts put back into the prompt are read too, however short the answers.
+    short = [_USER, _reply("a", reasoning_content = "t" * 5000)] * 3
+    assert count(short, {}, preserve_thinking = True)["reprocess_tokens"] > 2 * 5000
     # The last reply is still cached with its thought, so nothing is lost.
     assert count(_ONE_REPLY, {}, preserve_thinking = True)["reprocess_tokens"] == 0
 

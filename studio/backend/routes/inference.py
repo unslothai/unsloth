@@ -52096,7 +52096,7 @@ def _count_reasoning_inputs(llama_backend, payload, messages):
 
 
 def _reasoning_reprocess_tokens(llama_backend, payload, messages, tools, nudge) -> int:
-    """Cached tokens the next turn would reuse under ``previous_reasoning`` but not under ``payload``'s."""
+    """Tokens the next turn reads under ``payload``'s reasoning beyond those under ``previous_reasoning``."""
     if llama_backend._prompt_cache_off():
         return 0
     controls = ("enable_thinking", "reasoning_effort", "preserve_thinking")
@@ -52122,21 +52122,17 @@ def _reasoning_reprocess_tokens(llama_backend, payload, messages, tools, nudge) 
 
     # A trailing reply renders as it was generated, so this is what the cache holds.
     cached = render(before)
-    turn = ({"role": "user", "content": ""},)
-    kept, reused = (
-        len(os.path.commonprefix([cached, render(request, turn)])) for request in (before, payload)
-    )
-    if reused >= kept:
-        return 0
-    tokens = (
-        llama_backend._llama_post_json(
-            "/tokenize", {"content": cached[reused:kept], "add_special": False}
-        )
-        or {}
-    ).get("tokens")
-    if not isinstance(tokens, list):
-        raise RuntimeError("llama-server tokenizer failed")
-    return len(tokens)
+
+    def uncached_tokens(request) -> int:
+        prompt = render(request, ({"role": "user", "content": ""},))
+        rest = prompt[len(os.path.commonprefix([cached, prompt])) :]
+        body = {"content": rest, "add_special": False}
+        tokens = (llama_backend._llama_post_json("/tokenize", body) or {}).get("tokens")
+        if not isinstance(tokens, list):
+            raise RuntimeError("llama-server tokenizer failed")
+        return len(tokens)
+
+    return max(0, uncached_tokens(payload) - uncached_tokens(before))
 
 
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])

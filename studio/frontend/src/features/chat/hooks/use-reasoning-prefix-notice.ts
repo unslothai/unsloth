@@ -24,7 +24,7 @@ import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { modelReadsSamplingSeed } from "../types/runtime";
 import { currentContextUsageReasoningKey } from "../utils/refresh-context-usage";
 
-/** Cached tokens the current settings stop reusing, counted by the server from the real prompt. */
+/** Extra tokens the next turn reads under the current settings, counted by the server from the real prompt. */
 async function countReprocessedTokens(
   messages: readonly ThreadMessage[],
   previous: ReasoningChoice["fields"],

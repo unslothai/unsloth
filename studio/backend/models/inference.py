@@ -4092,8 +4092,8 @@ class ChatCountTokensRequest(ReasoningControlsRequest):
     previous_reasoning: Optional[ReasoningControlsRequest] = Field(
         None,
         description = "[x-unsloth] Reasoning controls the last reply ran with. Adds reprocess_tokens "
-        "on llama.cpp models: how much of the cached prompt the next turn stops reusing because of "
-        "the change to this request's controls.",
+        "on llama.cpp models: how many more tokens the next turn has to process because of the "
+        "change to this request's controls.",
     )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = None
     context_policy: Optional[Literal["checkpoint", "rolling"]] = None
