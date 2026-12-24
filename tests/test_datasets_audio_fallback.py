@@ -103,15 +103,13 @@ def test_an_m4a_row_decodes_through_pyav(broken_torchcodec):
     assert 0.4 <= float(np.abs(array).max()) <= 0.6
 
 
-@pytest.mark.parametrize("without", [("soxr",), ("soxr", "torchaudio.functional")])
+@pytest.mark.parametrize("without", [("soxr",), ("soxr", "torch")])
 @pytest.mark.parametrize("rate, target", [(16000, 24000), (22050, 16000), (48000, 16000)])
 def test_resampling_works_without_soxr(monkeypatch, without, rate, target):
     import sys
 
     soxr = pytest.importorskip("soxr")
     pytest.importorskip("av")
-    if len(without) == 1:
-        pytest.importorskip("torchaudio")
     for name in without:
         monkeypatch.setitem(sys.modules, name, None)
     array = (0.5 * np.sin(2 * np.pi * 440 * np.arange(rate) / rate)).astype(np.float32)
@@ -125,7 +123,6 @@ def test_resampling_works_without_soxr(monkeypatch, without, rate, target):
 def test_smart_app_control_is_not_asked_about_soxr(monkeypatch):
     import sys
 
-    pytest.importorskip("torchaudio")
     monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: True)
     monkeypatch.delitem(sys.modules, "soxr", raising = False)
     import_fixes._audio_resample(np.zeros(1600, dtype = np.float32), 16000, 24000)
@@ -143,6 +140,74 @@ def test_resampling_gives_librosas_numbers(rate, seconds):
             real = librosa.resample(array, orig_sr = rate, target_sr = target)
             assert out.dtype == real.dtype
             np.testing.assert_array_equal(out, real)
+
+
+@pytest.mark.parametrize("rate, target", [(44100, 16000), (17090, 16000), (16000, 24000)])
+def test_the_filter_in_plain_torch_gives_torchaudios_numbers(monkeypatch, rate, target):
+    import sys
+
+    torch = pytest.importorskip("torch")
+    functional = pytest.importorskip("torchaudio.functional")
+    monkeypatch.setitem(sys.modules, "soxr", None)
+    array = np.random.default_rng(0).standard_normal(rate // 2).astype(np.float32) * 0.1
+    real = functional.resample(
+        torch.from_numpy(array),
+        rate,
+        target,
+        lowpass_filter_width = 128,
+        rolloff = 0.97,
+        resampling_method = "sinc_interp_kaiser",
+    ).numpy()
+    out = import_fixes._audio_resample(array, rate, target)
+    assert len(out) == len(real) and np.abs(out - real).max() < 1e-4
+
+
+@pytest.mark.parametrize("without", [(), ("soxr",), ("soxr", "torch")])
+@pytest.mark.parametrize("samples", [0, 1, 16, 40])
+def test_a_few_samples_resample_too(monkeypatch, without, samples):
+    """Windows on ARM has neither soxr nor torchaudio, and PyAV gives nothing for a few samples."""
+    import sys
+
+    pytest.importorskip("av" if without else "soxr")
+    for name in without:
+        monkeypatch.setitem(sys.modules, name, None)
+    out = import_fixes._audio_resample(np.zeros(samples, dtype = np.float32), 8000, 16000)
+    assert len(out) == 2 * samples and out.dtype == np.float32
+
+
+def test_an_odd_rate_builds_no_filter_of_gigabytes(monkeypatch):
+    import sys
+
+    pytest.importorskip("av")
+    monkeypatch.setitem(sys.modules, "soxr", None)
+    assert import_fixes._audio_resample_filter(44099, 16000) == (None, 0)
+    out = import_fixes._audio_resample(np.zeros(44099, dtype = np.float32), 44099, 16000)
+    assert len(out) == 16000
+
+
+def test_studio_resamples_with_the_same_code():
+    from pathlib import Path
+
+    def functions(path):
+        text = (Path(import_fixes.__file__).parents[1] / path).read_text(encoding = "utf-8")
+        start = text.index("@functools.lru_cache(maxsize = 8)\ndef _")
+        end = text.index("\ndef ", text.index("resample(array, rate", start))
+        lines = (
+            text[start:end]
+            .replace("_audio_resample", "_resample")
+            .replace("_AudioResampler", "AudioResampler")
+        )
+        return [
+            line
+            for line in lines.splitlines()
+            if "def _resample(" not in line and '"""' not in line and line
+        ]
+
+    if not (Path(import_fixes.__file__).parents[1] / "studio").is_dir():
+        pytest.skip("installed without Studio's source")
+    ours = functions("unsloth/import_fixes.py")
+    studios = functions("studio/backend/utils/datasets/audio_decode.py")
+    assert [line.replace("_smart_app", "smart_app") for line in ours] == studios
 
 
 def test_resampling_refuses_audio_that_is_not_finite():
@@ -544,7 +609,7 @@ def test_a_decoded_row_leaves_no_ffmpeg_threads_behind(monkeypatch):
 
     row = _m4a_bytes()
     monkeypatch.setitem(sys.modules, "soxr", None)  # resample through PyAV
-    monkeypatch.setitem(sys.modules, "torchaudio.functional", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
     gc.collect()
     gc.disable()
     try:

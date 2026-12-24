@@ -14,8 +14,8 @@ from utils.datasets import audio_decode
 
 np = pytest.importorskip("numpy")
 sf = pytest.importorskip("soundfile")
-# The shim resamples through soxr, torchaudio or PyAV; without all three ensure_audio_decoding() returns False.
-if not any(importlib.util.find_spec(name) for name in ("soxr", "torchaudio", "av")):
+# The shim resamples through soxr, torch or PyAV; without all three ensure_audio_decoding() returns False.
+if not any(importlib.util.find_spec(name) for name in ("soxr", "torch", "av")):
     pytest.skip("no resampler", allow_module_level = True)
 datasets = pytest.importorskip("datasets")
 
@@ -389,7 +389,7 @@ def test_a_decoder_that_cannot_resample_reports_unusable(monkeypatch, broken_tor
     real_import = builtins.__import__
 
     def no_resampler(name, *args, **kwargs):
-        if name in ("soxr", "torchaudio.functional", "av"):
+        if name in ("soxr", "torch", "av"):
             raise ImportError(f"no {name}")
         return real_import(name, *args, **kwargs)
 

@@ -11086,12 +11086,31 @@ def _audio_read_mono(source, stream_index = None):
     return array, rate
 
 
+@functools.lru_cache(maxsize = 8)
+def _audio_resample_filter(rate, target):
+    """torchaudio's sinc_interp_kaiser filter (BSD-2-Clause, https://github.com/pytorch/audio) with the settings nearest to soxr's of those tried. Windows on ARM has no torchaudio."""
+    import torch
+
+    reach, cutoff = 128, min(rate, target) * 0.97
+    width = math.ceil(reach * rate / cutoff)
+    if target * (2 * width + rate) > 20_000_000:  # rates like 44099 Hz: a filter of gigabytes
+        return None, 0
+    at = torch.arange(-width, width + rate, dtype = torch.float64)[None] / rate
+    at = at - torch.arange(target, dtype = torch.float64)[:, None] / target
+    at = (at * cutoff).clamp(-reach, reach)
+    beta = torch.tensor(14.769656459379492, dtype = torch.float64)
+    window = torch.i0(beta * torch.sqrt(1 - (at / reach) ** 2)) / torch.i0(beta)
+    return (torch.sinc(at) * window * (cutoff / rate)).float()[:, None], width
+
+
 def _audio_resample(array, rate, target):
-    """soxr, called as librosa.resample calls it, so with the same numbers. Without it, or where Smart App Control could refuse its library, torchaudio's filter in plain torch, then PyAV. None needs Numba, SciPy or scikit-learn. Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
+    """soxr, called as librosa.resample calls it, so with the same numbers. Without it, or where Smart App Control could refuse its library, a filter in plain torch, then PyAV. None needs Numba, SciPy or scikit-learn. Kept identical to studio/backend/utils/datasets/audio_decode.py; a test holds the two together."""
     import numpy as np
 
     if not np.isfinite(array).all():
         raise ValueError("the audio has samples that are not finite numbers")
+    if not len(array):
+        return array
     length = int(np.ceil(len(array) * (float(target) / rate)))
     out = None
     if not _smart_app_control_is_on():
@@ -11103,17 +11122,14 @@ def _audio_resample(array, rate, target):
     if out is None:
         try:
             import torch
-            from torchaudio.functional import resample
 
-            # The settings nearest to soxr's of those tried, and nearer than PyAV's.
-            out = resample(
-                torch.from_numpy(np.array(array)),
-                rate,
-                target,
-                lowpass_filter_width = 128,
-                rolloff = 0.97,
-                resampling_method = "sinc_interp_kaiser",
-            ).numpy()
+            shared = math.gcd(rate, target)
+            step = rate // shared
+            taps, width = _audio_resample_filter(step, target // shared)
+            if taps is not None:
+                wave = torch.from_numpy(np.array(array, dtype = np.float32))[None, None]
+                wave = torch.nn.functional.pad(wave, (width, width + step))
+                out = torch.nn.functional.conv1d(wave, taps, stride = step)[0].T.reshape(-1).numpy()
         except (ImportError, OSError):
             pass
     if out is None:
@@ -11128,7 +11144,7 @@ def _audio_resample(array, rate, target):
         resampler = _AudioResampler(av, format = "flt", layout = "mono", rate = target)
         chunks = [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(frame)]
         chunks += [chunk.to_ndarray().reshape(-1) for chunk in resampler.resample(None)]
-        out = np.concatenate(chunks)
+        out = np.concatenate(chunks) if chunks else array[:0]  # a few samples only: none comes out
     out = np.pad(out[:length], (0, max(0, length - len(out))))
     return np.asarray(out, dtype = array.dtype)
 
