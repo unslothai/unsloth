@@ -30289,6 +30289,9 @@ def _prepare_runtime_fallback_checkpoint(
     from core.inference import stt_ggml_sidecar, stt_sidecar
 
     if stt_ggml_sidecar.runtime_inference_failure() is None:
+        if account_access.account_scope() is None:
+            from utils.whisper_cpp_update import heal_missing_install
+            heal_missing_install(model or stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL)
         return
     if stt_sidecar.is_model_downloaded(model):
         return

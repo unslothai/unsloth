@@ -138,6 +138,7 @@ from .grpo import (
 from .preference import (
     PreferenceConfigError,
     build_preference_dataset,
+    fit_rows_with_tools,
     is_preference_log,
     method_label,
     preference_config_kwargs,
@@ -6394,6 +6395,17 @@ class UnslothTrainer:
 
             # TRL's KTO tokenizes with positional text, which a vision model's processor reads as images.
             tokenizer = text_tokenizer(self.tokenizer) if method == "kto" else self.tokenizer
+            if "tools" in (getattr(train_dataset, "column_names", None) or ()):
+                with tool_call_rendering(tokenizer, train_dataset):
+                    train_dataset, too_long = fit_rows_with_tools(
+                        train_dataset, tokenizer, config_args, preference.get("max_prompt_length")
+                    )
+                if too_long:
+                    self._record_warning(
+                        f"Left out {too_long:,} rows: their tools, prompt and answer are longer than the context "
+                        f"length ({self.max_seq_length:,} tokens) or the maximum prompt length. Raise it to train "
+                        "on them."
+                    )
             trainer_kwargs = {
                 "model": self.model,
                 "args": build_training_args(config_cls, **config_args),
