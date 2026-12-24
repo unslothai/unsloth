@@ -40,7 +40,13 @@ from .chat_templates import (
     DEFAULT_ALPACA_TEMPLATE,
     STUDIO_ALPACA_CHAT_TEMPLATE,
 )
-from .cells import cell_text, cell_turns, message_list_columns, unwrap_message_column
+from .cells import (
+    cell_text,
+    cell_turns,
+    join_question_options,
+    message_list_columns,
+    unwrap_message_column,
+)
 from .raw_text import prepare_raw_text_dataset
 from .pretokenized import PRETOKENIZED_FORMAT, is_pretokenized_dataset
 from .vlm_processing import generate_smart_vlm_instruction
@@ -229,6 +235,7 @@ def _apply_user_mapping(
     message_columns = _mapped_message_columns(dataset, column_roles)
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -298,6 +305,7 @@ def _apply_template_mapping(
     )
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         conversations = []
         for i in range(num):
@@ -366,6 +374,7 @@ def _apply_user_mapping_alpaca(
             cols_for[alpaca_field].append(col_name)
 
     def _convert(examples):
+        examples = join_question_options(examples, column_roles)
         num = len(next(iter(examples.values())))
         instructions, inputs, outputs = [], [], []
         for i in range(num):
@@ -623,6 +632,7 @@ def _format_dataset(
                     message_columns = _mapped_message_columns(dataset, custom_mapping)
 
                     def _apply_auto_mapping(examples):
+                        examples = join_question_options(examples, custom_mapping)
                         conversations = []
                         # SFTTrainer reads these columns first; keep both sides as chat messages.
                         pair = {}

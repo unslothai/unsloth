@@ -597,6 +597,24 @@ def detect_custom_format_heuristic(dataset):
         mapping.update({"prompt": "user", "completion": "assistant"})
         has_user = has_assistant = True
 
+    # In reading comprehension the article already occupies the system slot. A letter
+    # alone is meaningless without its options. Keep both inputs in the same user turn.
+    if mapping.get("question") == "user" and mapping.get("answer") == "assistant":
+        passages = [c for c in ("article", "passage", "context") if isinstance(sample.get(c), str)]
+        choices = [c for c in ("options", "choices") if isinstance(sample.get(c), list)]
+        if len(passages) == len(choices) == 1 and system_col in (passages[0], choices[0]):
+            options, answer = sample[choices[0]], sample["answer"]
+            if (
+                isinstance(sample["question"], str)
+                and isinstance(answer, str)
+                and 2 <= len(options) <= 26
+                and all(isinstance(s, str) and s.strip() for s in options)
+                and len(answer.strip()) == 1
+                and answer.strip() in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(options)]
+            ):
+                mapping[passages[0]] = "system"
+                mapping[choices[0]] = "user"
+
     if has_user and has_assistant:
         return mapping
 
