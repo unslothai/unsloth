@@ -440,8 +440,6 @@ def test_nothing_running_at_the_slot_still_gets_its_throwaway_turn(monkeypatch, 
 
 @pytest.mark.parametrize("left_ms", [200, 1_000, 1_700, 1_850, 1_930])
 def test_a_slot_opened_too_late_is_a_missed_slot_and_sends_nothing(monkeypatch, left_ms):
-    """The runner hands over what is left of a slot it opened late. That is machine speed, so it counts against the
-    missed slots, not as an action the app could not do."""
     result, page = _run(monkeypatch, budget_ms = left_ms, drain_after_ms = 0.0)
 
     assert result.ran is False

@@ -784,7 +784,6 @@ def stop_generation(ctx: ActionContext) -> ActionResult:
     messages_before = _ev(ctx, "() => window.__sb.dom.threadTotal()")
     ctx.page.fill('textarea[aria-label="Message input"]', OWN_TURN_TEXT)
     ctx.page.wait_for_timeout(80)
-    # Last look at the clock: a slow machine can open this slot late, and after Enter there is no way back.
     needed_ms = OWN_TURN_FIXED_AFTER_SEND_MS + OWN_TURN_POLL_MS
     left_ms = remaining_ms()
     if left_ms < needed_ms:
