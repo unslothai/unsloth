@@ -430,6 +430,23 @@ def test_auto_leaves_the_optimizer_when_host_ram_is_short(monkeypatch):
     assert results == [False] and cuda.calls == []
 
 
+def test_auto_goes_on_without_parking_when_the_copy_fails(monkeypatch):
+    def generate(make_room, size, model):
+        def no_memory(*args, **kwargs):
+            raise RuntimeError("DefaultCPUAllocator: can't allocate memory")
+
+        shim = make_room.__globals__["torch"]
+        empty_like, shim.empty_like = shim.empty_like, no_memory
+        try:
+            return make_room(size), all(p.grad is not None for p in model.parameters())
+        finally:
+            shim.empty_like = empty_like
+
+    results, trainer, cuda = _rollouts(monkeypatch, generate)
+    assert results == [(False, True)] and cuda.calls == []
+    assert "_unsloth_park_buffers" not in trainer.__dict__
+
+
 def test_zero_turns_parking_off(monkeypatch):
     generate = lambda make_room, size, model: make_room
     results, trainer, cuda = _rollouts(monkeypatch, generate, setting = "0")

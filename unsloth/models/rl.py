@@ -1459,7 +1459,12 @@ def _start_rollout_parking(trainer):
             not getattr(trainer, "_unsloth_park_buffers", None) and _host_ram_left() < size
         ):
             return False
-        return park()
+        try:
+            return park()
+        except (RuntimeError, MemoryError):
+            # No host RAM after all. Nothing has moved yet: the state is swapped only once every copy is made.
+            trainer.__dict__.pop("_unsloth_park_buffers", None)
+            return False
 
     if setting == "1":
         park()
