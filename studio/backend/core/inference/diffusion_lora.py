@@ -1005,8 +1005,21 @@ _FLUX3_NATIVE_LAYERS = {
     "norm_out.linear.": "final_layer.image.adaLN_modulation.1.",
     "proj_out.": "final_layer.image.linear.",
 }
+_KOHYA_LORA_PREFIXES = ("lora_unet_", "lycoris_")
+# Krea 2 names these parameters scale / lin, not weight; published files leave that name out.
+_KREA2_UNNAMED_PARAM_RE = re.compile(
+    r"(\.qnorm|\.knorm|\.prenorm|\.postnorm|txtmlp\.0|last\.norm|\.mod|last\.modulation)(?=\.(?:lora[._]|(?:alpha|scale|diff)$))"
+)
 # The layers each family's DiT has: a file adapting none of them would render the plain model without an error.
 _NATIVE_LORA_LAYER_RE = {
+    "qwen-image": re.compile(
+        r"(?:lora_unet_|lycoris_)?(?:transformer_blocks|img_in|txt_in|time_text_embed|norm_out|proj_out)[._]"
+    ),
+    # Both of its layouts: the checkpoint's (blocks.0.attn.wq) and diffusers' (transformer_blocks.0.attn.to_q).
+    "krea-2": re.compile(
+        r"(?:lora_unet_|lycoris_)?(?:blocks|txtfusion|first|last|tmlp|tproj|txtmlp|transformer_blocks|text_fusion"
+        r"|img_in|final_layer|time_embed|time_mod_proj|txt_in)[._]"
+    ),
     "moss-image": re.compile(
         r"(?:layers|text_embedder|time_embedding|video_embedder|shared_block_modulation|video_head_modulation"
         r"|final_linear_video)\."
@@ -1016,12 +1029,17 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-_FULL_WEIGHT_KEY_RE = re.compile(r"^(?!.*\.(?:lora|lokr|hada|loha|oft)_).*\.(?:weight|bias)$")
-_LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.lora_(?:A|down)(?:\.default)?\.weight$")
+# Older diffusers files write lora.down / lora.up instead of lora_A / lora_B.
+_FULL_WEIGHT_KEY_RE = re.compile(
+    r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_)).*\.(?:weight|bias)$"
+)
+_LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.(?:lora_(?:A|down)(?:\.default)?|lora\.down)\.weight$")
 
 
 def _native_lora_family(family: Optional[str]) -> str:
     fam = family or ""
+    if fam == "qwen-image-edit":
+        return "qwen-image"
     return "flux.3" if fam.startswith("flux.3") else fam
 
 
@@ -1042,6 +1060,14 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
                 return f"diffusion_model.{new}{name[len(old) :]}"
         if "_stream_modulations." in name:
             return f"diffusion_model.{name.replace('.linear.', '.lin.')}"
+    elif fam in _NATIVE_LORA_LAYER_RE:
+        key = key.removeprefix("base_model.model.")
+        if key.startswith(_KOHYA_LORA_PREFIXES):
+            return key  # sd.cpp reads the underscores itself
+        if fam == "krea-2":
+            key = _KREA2_UNNAMED_PARAM_RE.sub(
+                lambda m: m[1] + (".lin" if ".mod" in m[1] else ".scale"), key
+            )
     else:
         return key
     return f"transformer.{key}" if _NATIVE_LORA_LAYER_RE[fam].match(key) else key
@@ -1052,7 +1078,8 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
     from .diffusion_lora_files import _strip
 
     layers = _NATIVE_LORA_LAYER_RE[_native_lora_family(family)]
-    if any(".dora_scale" in key or ".lora_magnitude_vector" in key for key in header):
+    dora = (".dora_scale", ".lora_magnitude_vector", ".magnitude")
+    if any(mark in key for key in header for mark in dora):
         raise LoraSelectionError(
             f"{name} is a DoRA adapter, which the native sd.cpp engine cannot apply to {family}."
         )
@@ -1062,6 +1089,10 @@ def _check_native_lora(header: dict, family: Optional[str], name: str) -> None:
     if any("norm_out.linear.lokr_" in key or "norm_out.linear.hada_" in key for key in stems):
         raise LoraSelectionError(
             f"{name} adapts norm_out with a LoKr / LoHa, which the native sd.cpp engine cannot apply to {family}."
+        )
+    if family == "krea-2" and any(re.search(r"[._]attn[._](?:to_)?qkv\.", key) for key in stems):
+        raise LoraSelectionError(
+            f"{name} adapts Krea 2's q, k and v as one layer, which the native sd.cpp engine cannot apply."
         )
     full = next((key for key in stems if _FULL_WEIGHT_KEY_RE.search(key)), None)
     if full:
@@ -1312,7 +1343,7 @@ def _fmt_weight(w: float) -> str:
     return s or "0"
 
 
-# Families sd-cli LoRA name conversion supports (not Qwen-Image); substring match. Qwen-Image-2.1's diffusers keys are
+# Families sd-cli LoRA name conversion supports; substring match. Qwen-Image-2.1's diffusers keys are
 # the GGUF's tensor names, and sd.cpp folds proj / gate_layer into the fused img_mlp.gate_up (upstream #2057).
 _NATIVE_LORA_FAMILY_TOKENS = (
     "flux.1",
@@ -1327,6 +1358,8 @@ _NATIVE_LORA_FAMILY_TOKENS = (
     "sd3",
     "stable-diffusion",
 )
+# Matched whole: Qwen-Image-Layered shares the name but no LoRA was checked on it.
+_NATIVE_LORA_FAMILIES = ("krea-2", "qwen-image", "qwen-image-edit")
 # Adapters bake on the dense transformer BEFORE torchao quantize_ + compile: peft's
 # TorchaoLoraLinear needs quantizer metadata a manual quantize_ lacks.
 _DIFFUSERS_LORA_BAKED_QUANT = ("int8", "fp8", "nvfp4")
@@ -1391,7 +1424,7 @@ def lora_unavailable_reason(
             return None
         return f"The MLX engine does not apply LoRAs to {name} yet."
     if engine == "sd_cpp":
-        if any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
+        if fam in _NATIVE_LORA_FAMILIES or any(tok in fam for tok in _NATIVE_LORA_FAMILY_TOKENS):
             return None
         if fam == "minimax-h3-image":
             # sd-cli has no key mapping for this DiT's adapters; the diffusers engine merges them at load.

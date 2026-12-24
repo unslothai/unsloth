@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import errno
+import io
 import json
 import math
 import os
@@ -50,7 +52,10 @@ def _staged(
     return os.path.samefile(out, src), _read_safetensors(out)[1]
 
 
-@pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base", "moss-image"])
+@pytest.mark.parametrize(
+    "family",
+    ["flux.3-klein", "flux.3-klein-base", "moss-image", "qwen-image", "qwen-image-edit", "krea-2"],
+)
 def test_the_native_engine_offers_loras(family):
     why = dl.lora_unavailable_reason(
         engine = "sd_cpp", family = family, model_kind = "gguf", transformer_quant = None
@@ -85,6 +90,34 @@ def test_the_native_engine_offers_loras(family):
             "transformer.target_timestep_embedder.linear_2",
             "diffusion_model.ref_time_in.out_layer",
         ),
+        ("qwen-image", "transformer.transformer_blocks.0.attn.to_q", None),
+        ("qwen-image", "diffusion_model.transformer_blocks.0.img_mlp.net.0.proj", None),
+        (
+            "qwen-image-edit",
+            "transformer_blocks.0.txt_mod.1",
+            "transformer.transformer_blocks.0.txt_mod.1",
+        ),
+        ("qwen-image-edit", "proj_out", "transformer.proj_out"),
+        (
+            "qwen-image-edit",
+            "base_model.model.transformer_blocks.0.attn.add_k_proj",
+            "transformer.transformer_blocks.0.attn.add_k_proj",
+        ),
+        ("krea-2", "diffusion_model.blocks.0.attn.wq", None),
+        ("krea-2", "transformer.text_fusion.projector", None),
+        ("krea-2", "diffusion_model.last.modulation.lin", None),
+        (
+            "krea-2",
+            "diffusion_model.blocks.0.attn.qknorm.knorm",
+            "diffusion_model.blocks.0.attn.qknorm.knorm.scale",
+        ),
+        ("krea-2", "diffusion_model.blocks.0.mod", "diffusion_model.blocks.0.mod.lin"),
+        ("krea-2", "blocks.0.mlp.up", "transformer.blocks.0.mlp.up"),
+        (
+            "krea-2",
+            "transformer_blocks.0.attn.to_gate",
+            "transformer.transformer_blocks.0.attn.to_gate",
+        ),
     ],
 )
 def test_published_names_reach_sdcpp(tmp_path, family, key, staged):
@@ -94,6 +127,28 @@ def test_published_names_reach_sdcpp(tmp_path, family, key, staged):
     for part in ("lora_A.weight", "lora_B.weight"):
         want = original[f"{key}.{part}"].astype(np.float32)
         assert np.array_equal(tensors[f"{staged or key}.{part}"], want)
+
+
+@pytest.mark.parametrize(
+    "family, key",
+    [
+        ("qwen-image", "lora_unet_transformer_blocks_0_attn_to_add_out"),
+        ("qwen-image-edit", "lycoris_transformer_blocks_0_img_mlp_net_2"),
+        ("krea-2", "lora_unet_blocks_0_attn_wq"),
+    ],
+)
+def test_underscore_names_go_to_sdcpp_as_published(tmp_path, family, key):
+    original = {**_pair(key, "lora_down.weight", "lora_up.weight"), f"{key}.alpha": np.ones(1)}
+    linked, tensors = _staged(tmp_path, original, family)
+    assert linked and set(tensors) == set(original)
+
+
+def test_the_older_diffusers_names_are_a_lora_not_a_replaced_layer(tmp_path):
+    key = "transformer.transformer_blocks.0.attn.to_k"
+    original = _pair(key, "lora.down.weight", "lora.up.weight")
+    assert _staged(tmp_path, original, "qwen-image-edit")[0]
+    _linked, tensors = _staged(tmp_path, original, "qwen-image-edit", _config(lora_alpha = 1, r = RANK))
+    assert tensors[f"{key}.scale"] == pytest.approx(0.5)
 
 
 def test_every_flux3_layer_name_is_the_inverse_of_the_diffusers_loader_table():
@@ -237,6 +292,101 @@ def test_a_file_the_engine_would_skip_is_refused(tmp_path, family):
     assert _staged(tmp_path, _pair("lora_unet_blocks_0_attn_wq"), "flux.2")[0]
 
 
+@pytest.mark.parametrize(
+    "family, other, whole",
+    [
+        ("qwen-image", "double_blocks.0.img_attn.qkv", "transformer_blocks.0.attn.to_q"),
+        ("qwen-image-edit", "lora_unet_double_blocks_0_img_attn_qkv", "proj_out"),
+        ("krea-2", "layers.0.attention.to_q", "last.linear"),
+    ],
+)
+def test_a_file_for_another_model_or_kind_is_refused(tmp_path, family, other, whole):
+    good = "blocks.0.attn.wo" if family == "krea-2" else "transformer_blocks.0.attn.to_k"
+    with pytest.raises(dl.LoraSelectionError, match = "no LoRA weights"):
+        _staged(tmp_path, _pair(other), family)
+    for mark in ("dora_scale", "lora_magnitude_vector", "magnitude"):
+        with pytest.raises(dl.LoraSelectionError, match = "DoRA"):
+            _staged(tmp_path, {**_pair(good), f"{good}.{mark}": np.ones((H, 1))}, family)
+    with pytest.raises(dl.LoraSelectionError, match = "whole layer"):
+        _staged(tmp_path, {**_pair(good), f"{whole}.weight": np.ones((H, H))}, family)
+
+
+@pytest.mark.parametrize(
+    "key", ["blocks.0.attn.qkv", "transformer.transformer_blocks.0.attn.to_qkv"]
+)
+def test_krea2_with_one_layer_for_q_k_and_v_is_refused(tmp_path, key):
+    with pytest.raises(dl.LoraSelectionError, match = "as one layer"):
+        _staged(tmp_path, _pair(key, rows = 3 * H), "krea-2")
+
+
+@pytest.mark.parametrize("family", ["qwen-image", "qwen-image-edit", "krea-2"])
+def test_generate_hands_the_adapter_to_the_engine(tmp_path, monkeypatch, family):
+    """The real generate path with a published key layout: main refuses here."""
+    from PIL import Image
+
+    from core.inference import sd_cpp_backend as bk
+    from core.inference.diffusion_families import detect_family
+    from core.inference.sd_cpp_args import SdCppModelFiles
+
+    key = "blocks.0.attn.wq" if family == "krea-2" else "transformer_blocks.0.attn.to_q"
+    src = tmp_path / "speed.safetensors"
+    _write_safetensors(src, {**_pair(key), f"{key}.alpha": np.ones(1)})
+    seen = {}
+
+    class _Server:
+        lora_dir = str(tmp_path / "server")
+        binary = "/x/sd-server"
+
+        def is_alive(self):
+            return True
+
+        def img_gen(self, payload, **_kwargs):
+            entry = payload["lora"][0]
+            seen["weight"] = entry["multiplier"]
+            seen["tensors"] = set(_read_safetensors(os.path.join(self.lora_dir, entry["path"]))[1])
+            png = io.BytesIO()
+            Image.new("RGB", (256, 256)).save(png, "PNG")
+            return [png.getvalue()]
+
+    os.makedirs(_Server.lora_dir)
+    fam = detect_family(family)
+    backend = bk.SdCppDiffusionBackend()
+    backend._state = bk._SdState(
+        repo_id = "o/m-GGUF",
+        base_repo = fam.base_repo,
+        family = fam,
+        device = "cpu",
+        files = SdCppModelFiles(diffusion_model = "/m/d.gguf", vae = "/m/v", llm_vision = "/m/p"),
+        vae_format = fam.sd_cpp_vae_format,
+        sampling_method = fam.sd_cpp_sampling_method,
+        flow_shift = fam.sd_cpp_flow_shift,
+        mode = "server",
+        server = _Server(),
+    )
+    monkeypatch.setattr(bk, "binary_carries_marker", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        dl,
+        "resolve_specs",
+        lambda specs, **_k: [dl.ResolvedLora("o/speed", "speed", str(src), "safetensors", 0.8)],
+    )
+    source = io.BytesIO()
+    Image.new("RGB", (256, 256)).save(source, "PNG")
+    edit = {"init_image": base64.b64encode(source.getvalue()).decode(), "workflow": "edit"}
+    out = backend.generate(
+        prompt = "a fox",
+        width = 256,
+        height = 256,
+        steps = 4,
+        guidance = 1.0,
+        seed = 1,
+        loras = [("o/speed", 0.8)],
+        **(edit if fam.edit else {}),
+    )
+    assert len(out["images"]) == 1 and seen["weight"] == 0.8
+    names = {f"transformer.{key}.{part}" for part in ("lora_A.weight", "lora_B.weight", "alpha")}
+    assert seen["tensors"] == names
+
+
 def _raw(
     path,
     header,
@@ -349,8 +499,7 @@ def test_two_adapters_keep_their_own_file_and_scale(tmp_path, real_files):
 
 UNSUPPORTED = [
     ("unsloth/MiniMax-H3-Image-GGUF", "MiniMax-H3-Image-Q4_K_M.gguf", "minimax-h3-image"),
-    ("unsloth/Qwen-Image-GGUF", "qwen-image-Q4_K_M.gguf", "qwen-image"),
-    ("unsloth/Krea-2-Turbo-GGUF", "krea-2-turbo-Q4_K_M.gguf", "krea-2"),
+    ("unsloth/Qwen-Image-Layered-GGUF", "qwen-image-layered-Q4_K_M.gguf", "qwen-image-layered"),
 ]
 
 
@@ -424,6 +573,9 @@ def test_an_adapter_the_engine_cannot_apply_is_refused_before_download_and_evict
     + [
         ("unsloth/MOSS-Image-SFT-GGUF", "MOSS-Image-SFT-Q4_K_M.gguf", 0.8),
         ("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-Q4_K_M.gguf", 0.8),
+        ("unsloth/Qwen-Image-2512-GGUF", "qwen-image-2512-Q4_K_M.gguf", 0.8),
+        ("unsloth/Qwen-Image-Edit-2511-GGUF", "qwen-image-edit-2511-Q4_K_M.gguf", 0.8),
+        ("unsloth/Krea-2-Turbo-GGUF", "krea-2-turbo-Q4_K_M.gguf", 0.8),
     ],
 )
 def test_a_disabled_adapter_or_a_supported_family_still_loads(native_routes, repo, gguf, weight):
