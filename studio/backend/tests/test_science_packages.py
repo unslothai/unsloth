@@ -43,6 +43,9 @@ def windows(monkeypatch):
         ('python -c "import numba"', {"numba"}),
         ("import numpy\nprint('scipy')\n# import scipy", set()),
         ("import sklearnex\nfrom .scipy import x", set()),
+        ("print('import scipy is a text')", set()),
+        ('doc = """\nimport scipy\n"""\nimport numba', {"numba"}),
+        ("import scipy\nprint(", {"scipy"}),
     ],
 )
 def test_what_code_imports(code, names):
@@ -95,6 +98,7 @@ def test_a_failed_install_lets_the_code_run_and_waits_before_the_next_try(monkey
     monkeypatch.setattr(science, "_thread", None)
     monkeypatch.setattr(science, "_failed", {})
     monkeypatch.setattr(science, "_installed", lambda name: False)
+    monkeypatch.setattr(science, "smart_app_control_is_on", lambda: False)
     commands = []
 
     def run(command, **kwargs):

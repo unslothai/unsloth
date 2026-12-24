@@ -106,6 +106,18 @@ def _generator(state):
     return np.random.RandomState(state) if isinstance(state, (int, np.integer)) else state
 
 
+def _scale(scale):
+    if not scale >= 0:
+        raise ValueError(f"Domain error in arguments: scale is {scale}, and must not be negative")
+    return scale
+
+
+def _int64(drawn):
+    """NumPy's older generator draws 32-bit integers on Windows, SciPy returns 64-bit ones."""
+    import numpy as np
+    return np.asarray(drawn, dtype = np.int64)[()]
+
+
 def _lfilter(b, a, x):
     import numpy as np
     from torchaudio.functional import lfilter
@@ -170,15 +182,15 @@ def _build():
     scipy.integrate.quad = _quad
     stats.beta = types.SimpleNamespace(ppf = _each(_beta_quantile))
     stats.norm = _Distribution(
-        lambda rng, size, loc = 0, scale = 1: rng.standard_normal(size) * scale + loc
+        lambda rng, size, loc = 0, scale = 1: rng.standard_normal(size) * _scale(scale) + loc
     )
     stats.norm.ppf = _each(_normal_quantile)
     stats.uniform = _Distribution(
-        lambda rng, size, loc = 0, scale = 1: rng.uniform(0.0, 1.0, size) * scale + loc
+        lambda rng, size, loc = 0, scale = 1: rng.uniform(0.0, 1.0, size) * _scale(scale) + loc
     )
-    stats.bernoulli = _Distribution(lambda rng, size, p: rng.binomial(1, p, size))
-    stats.binom = _Distribution(lambda rng, size, n, p: rng.binomial(n, p, size))
-    stats.poisson = _Distribution(lambda rng, size, mu: rng.poisson(mu, size))
+    stats.bernoulli = _Distribution(lambda rng, size, p: _int64(rng.binomial(1, p, size)))
+    stats.binom = _Distribution(lambda rng, size, n, p: _int64(rng.binomial(n, p, size)))
+    stats.poisson = _Distribution(lambda rng, size, mu: _int64(rng.poisson(mu, size)))
 
     numba = _StandIn("numba")
     numba.jit = lambda *args, **kwargs: args[0] if args else (lambda function: function)

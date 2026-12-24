@@ -37,6 +37,17 @@ _failed: dict[str, float] = {}
 
 def _imported(code: str) -> set[str]:
     names = set()
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        pass  # a shell command, or code that is not finished
+    else:  # so that a text which only mentions an import does not count
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names.update(alias.name.partition(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names.add(node.module.partition(".")[0])
+        return names & _PACKAGES.keys()
     for origin, listed in _IMPORT.findall(code):
         for name in (origin or listed).split(","):
             names.add(name.strip().split(" ")[0].partition(".")[0])
