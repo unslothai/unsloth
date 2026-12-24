@@ -143,8 +143,9 @@ def test_errors_and_unbatched_input_stay_the_convolutions(forced):
     for bad in (torch.randn(1, 4, 28, 28), torch.randn(1, 3, 28, 7)):
         with pytest.raises(RuntimeError):
             conv(bad)
+    # Not conv(x): a compiled Conv2d.forward left by another test casts the input first.
     with pytest.raises(RuntimeError):
-        conv(torch.randn(1, 3, 28, 28).bfloat16())
+        conv._conv_forward(torch.randn(1, 3, 28, 28).bfloat16(), conv.weight, conv.bias)
 
 
 @pytest.mark.parametrize("name", CONVS)
@@ -248,7 +249,7 @@ def test_lora_on_the_patch_embedding_trains_saves_reloads_and_merges(forced, tmp
         torch.testing.assert_close(a, b, rtol = 1e-4, atol = 1e-5, msg = name)
     want = fast(x)
     fast.save_pretrained(str(tmp_path))
-    again = peft.PeftModel.from_pretrained(copy.deepcopy(plain), str(tmp_path))
+    again = peft.PeftModel.from_pretrained(copy.deepcopy(plain), str(tmp_path), torch_device = "cpu")
     torch.testing.assert_close(again(x), want, rtol = 1e-4, atol = 1e-4)
     merged = fast.merge_and_unload()
     torch.testing.assert_close(merged(x), want, rtol = 1e-4, atol = 1e-4)
