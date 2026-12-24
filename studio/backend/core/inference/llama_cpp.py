@@ -68009,7 +68009,7 @@ class LlamaCppBackend:
         """What the next prompt holds of a cut thought, and the tokens its notes took: at most half of
         ``left``. ``written``: the characters of it in this reply."""
         from core.inference.chat_template_helpers import neutralize_control_markup_in_messages
-        from core.inference.cut_thought import CutThought, stream_events
+        from core.inference.cut_thought import CutThought, stream_event
 
         cut = CutThought(
             thought,
@@ -68028,7 +68028,7 @@ class LlamaCppBackend:
         notes, spent = "", {}
         try:
             text = "".join(self._stream_text(asked, cancel_event, []))
-            for event in stream_events(text.split("\n")):
+            for event in map(stream_event, text.split("\n")):
                 for choice in event.get("choices") or ():
                     notes += (choice.get("delta") or {}).get("content") or ""
                 spent = (

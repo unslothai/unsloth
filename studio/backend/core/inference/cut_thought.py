@@ -322,30 +322,14 @@ class ReplyRoom:
         return min(asked or 100, 100 * (self.window - self.tokens) // self.window)
 
 
-_ENDS = re.compile(r'"finish_reason"\s*:\s*"')
-_CUT_FINISH = re.compile(r'("finish_reason"\s*:\s*)"length"')
-_THINKS = re.compile(r'"reasoning_content"\s*:\s*"[^"]')
 _NEXT_PART = 'data: {"choices": [{"index": 0, "delta": {"reasoning_content": "\\n\\n"}}]}\n'
 
 
-def stream_events(lines):
-    for line in lines:
-        if line.startswith("data: {"):
-            try:
-                yield json.loads(line[6:])
-            except ValueError:
-                continue
-
-
-def _with_earlier(line: str, earlier: dict) -> str:
-    """A reply's last line, its counts with those of the parts before."""
-    for event in stream_events([line]):
-        for counts in (event.get("usage") or {}, event.get("timings") or {}):
-            counts.update(
-                {key: (counts[key] or 0) + earlier[key] for key in earlier.keys() & counts}
-            )
-        return f"data: {json.dumps(event, ensure_ascii = False)}"
-    return line
+def stream_event(line: str) -> dict:
+    try:
+        return json.loads(line[6:]) if line.startswith("data: {") else {}
+    except ValueError:
+        return {}
 
 
 def read_on(chunks, reopen: Callable):
@@ -353,38 +337,42 @@ def read_on(chunks, reopen: Callable):
     tokens spent on the way to it, or None."""
     earlier, begins, answering = {}, False, False
     while True:
-        lines, ending, buffer = [], [], ""
+        thought, said, buffer, finish, usage, own, ending = "", "", "", None, {}, {}, []
         for chunk in chunks:
             *complete, buffer = (buffer + chunk).split("\n")
             for line in complete:
-                if ending or _ENDS.search(line):
-                    ending.append(line)
+                event = stream_event(line)
+                usage, own = event.get("usage") or usage, event.get("timings") or own
+                for choice in event.get("choices") or ():
+                    delta = choice.get("delta") or {}
+                    thought += delta.get("reasoning_content") or ""
+                    said += delta.get("content") or ""
+                    finish = choice.get("finish_reason") or finish
+                if finish:
+                    ending.append((line, event))
                     continue
-                lines.append(line)
-                if begins and _THINKS.search(line):
+                if begins and thought:
                     begins = False
                     yield _NEXT_PART
                 yield f"{line}\n"
-        if buffer:
-            ending.append(buffer)
-        thought, said, usage, own = "", "", {}, {}
-        cut = any(map(_CUT_FINISH.search, ending))
-        for event in stream_events(lines + ending if cut else ()):
-            usage, own = event.get("usage") or usage, event.get("timings") or own
-            for choice in event.get("choices") or []:
-                delta = choice.get("delta") or {}
-                thought += delta.get("reasoning_content") or ""
-                said += delta.get("content") or ""
         spent = usage.get("completion_tokens") or own.get("predicted_n") or 0
-        if answering and not (thought + said).strip():
-            # Asked to go on, the model added nothing a reader sees: the answer was complete.
-            ending = [_CUT_FINISH.sub(r'\1"stop"', line) for line in ending]
-        more = None
-        if spent and (thought + said).strip():
+        written, more = (thought + said).strip(), None
+        if finish == "length" and spent and written:
             more = reopen(thought, said, {**usage, "completion_tokens": spent})
         if more is None:
-            for line in ending:
-                yield f"{_with_earlier(line, earlier) if earlier else line}\n"
+            for line, event in ending:
+                if earlier and event:
+                    for counts in (event.get("usage") or {}, event.get("timings") or {}):
+                        for key in earlier.keys() & counts:
+                            counts[key] = (counts[key] or 0) + earlier[key]
+                    for choice in event.get("choices") or ():
+                        if answering and not written and choice.get("finish_reason") == "length":
+                            # The model added nothing a reader sees: the answer was complete.
+                            choice["finish_reason"] = "stop"
+                    line = f"data: {json.dumps(event, ensure_ascii = False)}"
+                yield f"{line}\n"
+            if buffer:
+                yield f"{buffer}\n"
             return
         begins, answering = not said, bool(said)
         chunks, notes = more
