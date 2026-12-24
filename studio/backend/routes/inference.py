@@ -30289,6 +30289,9 @@ def _prepare_runtime_fallback_checkpoint(
     from core.inference import stt_ggml_sidecar, stt_sidecar
 
     if stt_ggml_sidecar.runtime_inference_failure() is None:
+        if account_access.account_scope() is None:
+            from utils.whisper_cpp_update import heal_missing_install
+            heal_missing_install(model or stt_ggml_sidecar.DEFAULT_GGML_STT_MODEL)
         return
     if stt_sidecar.is_model_downloaded(model):
         return
@@ -40745,6 +40748,7 @@ async def produce_openai_chat_completions(
                             continue
 
                         if event["type"] == "status":
+                            text_break.status(event["text"])
                             # Empty status marks an iteration boundary; reset the cumulative cursor.
                             if not event["text"]:
                                 for chunk in _release_held_mention() + _flush_reasoning_extractor():
@@ -42888,6 +42892,7 @@ async def produce_openai_chat_completions(
                         continue
 
                     if event["type"] == "status":
+                        text_break.status(event["text"])
                         if not event["text"]:
                             # Iteration boundary: flush reasoning, then a fresh prefilled extractor for the next turn.
                             for _c in _sf_release_held_mention() + _sf_flush_reasoning():
@@ -60183,11 +60188,17 @@ async def generate_diffusion_image(
 async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
     if request.provider_id:
         return await _external_image_generation(request, http_request)
+    headers = http_request.headers if http_request is not None else {}
+    more = headers.get("x-unsloth-more-runs") == "1"
+    sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
+    await _take_image_turn(sequence)
     # A run admitted mid-switch renders the old model with the new pick's settings, or is cancelled by the swap.
     # A load that already published its pipeline only finishes its tail (encoder pins): wait that out instead.
     if await asyncio.to_thread(_image_load_in_flight):
         stops_before = _direct_stops
         waited = await _wait_image_load_tail(lambda: _direct_stops != stops_before)
+        if not waited:
+            _direct_sequences.pop(sequence, None)
         if waited is None:
             # Stop while waiting: this run never reached the engine, so cancel_generate could not end it.
             from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -60198,12 +60209,11 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
                 detail = IMAGE_LOAD_IN_FLIGHT_MSG,
                 headers = problem_headers("loading", kind = "image"),
             )
-    global _direct_image_runs, _direct_image_last_end
+    global _direct_image_runs, _direct_image_last_end, _direct_image_last_account
     _direct_image_runs += 1
+    if _image_queue is not None:
+        _image_queue.direct_started(sequence[0])
     _note_image_account()
-    headers = http_request.headers if http_request is not None else {}
-    more = headers.get("x-unsloth-more-runs") == "1"
-    sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
     # This run is the continuation its sequence was holding the queue for.
     _direct_sequences.pop(sequence, None)
     stops = _direct_stops
@@ -60218,12 +60228,42 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     finally:
         _direct_image_runs -= 1
         _direct_image_last_end = time.monotonic()
+        _direct_image_last_account = sequence[0]
         # A stopped or failed run ends the sequence, and so does a page that left: no more runs follow.
         if more and finished and stops == _direct_stops and sequence not in _ended_sequences:
             _direct_sequences[sequence] = _direct_image_last_end + _DIRECT_SEQUENCE_HOLD_S
 
 
-# Running grids by account: a Stop between cells or before a queued cell finds no denoise to land on.
+async def _take_image_turn(sequence: tuple[Any, str]) -> None:
+    """Direct runs wait behind another account's due queued job, so one account's many runs never hold the others back."""
+    queue = _image_queue
+    if queue is None:
+        return
+    account = sequence[0]
+    if queue.direct_must_wait(account):
+        from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+        from core.inference.generation_ticket import GenerationTicket
+
+        ticket = GenerationTicket()
+        stop = (account, ticket)
+        _xy_grid_stops.append(stop)
+        try:
+            # Also while its job renders: beside another account's render this run's prompt would not be enhanced.
+            while queue.direct_must_wait(account):
+                _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
+                await asyncio.sleep(0.25)
+                if ticket.cancelled():
+                    raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG)
+        except BaseException:
+            _direct_sequences.pop(sequence, None)
+            raise
+        finally:
+            _xy_grid_stops.remove(stop)
+    # No queued job starts between here and the run being counted, which takes the turn.
+    _direct_sequences[sequence] = time.monotonic() + _DIRECT_SEQUENCE_HOLD_S
+
+
+# Stop tickets by account, for grids (a Stop between cells finds no denoise to land on) and for runs in _take_image_turn.
 _xy_grid_stops: list[tuple[Optional[str], Any]] = []
 
 
@@ -62130,6 +62170,7 @@ async def cancel_diffusion_generation(
 # Direct /images/generate runs in flight: the queue waits them out, so a job queued behind one starts after it.
 _direct_image_runs = 0
 _direct_image_last_end = 0.0
+_direct_image_last_account: Any = None
 # The page sends a multi-run Generate one request at a time: a queued job must not slip into the gap between two.
 # A request marked X-Unsloth-More-Runs holds the queue until the next run of its X-Unsloth-Run-Sequence arrives (or
 # Stop, or the page leaves, or the hold lapses); holds are per account and sequence, so another client's run never
@@ -62171,12 +62212,16 @@ def _engine_rendering() -> bool:
         return False
 
 
+def _direct_goes_first(account: Any) -> bool:
+    return _image_queue is None or _image_queue.direct_goes_first(account)
+
+
 def _sequence_held() -> bool:
     now = time.monotonic()
     for sequence, until in list(_direct_sequences.items()):
         if until <= now:
             _direct_sequences.pop(sequence, None)
-    return bool(_direct_sequences)
+    return any(_direct_goes_first(sequence[0]) for sequence in _direct_sequences)
 
 
 async def _wait_for_direct_image_runs() -> bool:
@@ -62185,7 +62230,10 @@ async def _wait_for_direct_image_runs() -> bool:
     while (
         _direct_image_runs > 0
         or _diffusion_persist_active > 0
-        or time.monotonic() - _direct_image_last_end < _DIRECT_RUN_SETTLE_S
+        or (
+            time.monotonic() - _direct_image_last_end < _DIRECT_RUN_SETTLE_S
+            and _direct_goes_first(_direct_image_last_account)
+        )
         or _sequence_held()
         or _engine_rendering()
     ):
@@ -62345,12 +62393,18 @@ def _get_image_queue():
     return _image_queue
 
 
-def _image_queue_job(queue, job) -> ImageQueueJob:
+def _image_queue_job(
+    queue,
+    job,
+    line = None,
+) -> ImageQueueJob:
     request = job.request
+    line = queue.waiting() if line is None else line
     return ImageQueueJob(
         id = job.id,
         status = job.status,
         position = queue.position(job),
+        place = line.index(job) if job in line else None,
         prompt = request.prompt,
         width = request.width,
         height = request.height,
@@ -62377,7 +62431,8 @@ def _image_queue_response(queue) -> ImageQueueResponse:
         + [job for job in jobs if job.status == QUEUED]
         + [job for job in reversed(jobs) if job.status in FINISHED]
     )
-    return ImageQueueResponse(jobs = [_image_queue_job(queue, job) for job in ordered])
+    line = queue.waiting()
+    return ImageQueueResponse(jobs = [_image_queue_job(queue, job, line) for job in ordered])
 
 
 def _queued_job_or_404(queue, job_id: str):
@@ -62405,9 +62460,8 @@ async def enqueue_diffusion_image(
     request: DiffusionGenerateRequest, current_subject: str = Depends(get_current_subject)
 ):
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
-    each of two cards a whole picture), through the same path as POST /images/generate, and their images land in the
-    gallery. A job runs only on the model loaded when it was queued: nothing loaded is a 409 here, and a model swapped
-    in meanwhile fails the job instead of reloading."""
+    each of two cards a whole picture); accounts take turns. A job runs only on the model loaded when it was
+    queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull

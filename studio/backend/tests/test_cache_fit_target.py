@@ -115,6 +115,15 @@ def test_gemma_that_lends_on_10_or_12gb_raises_the_target_once(free):
     assert L._gemma_lend_fit_target_argv(_cmd("1024"), KEEP, "gemma4", free) is None
 
 
+def test_gemma_with_grouped_prompts_on_12gb_keeps_more_free():
+    env = {**KEEP, "LLAMA_MOE_LAYER_MAJOR_STRIDE": "all"}
+    want = str(L._GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB)
+    assert L._gemma_lend_fit_target_argv(_cmd(), env, "gemma4", (11278,)) == _cmd(want)
+    assert L._gemma_lend_fit_target_argv(_cmd(want), env, "gemma4", (11278,)) is None
+    ten = _cmd(str(L._GEMMA_10GB_FIT_TARGET_MIB))
+    assert L._gemma_lend_fit_target_argv(_cmd(), env, "gemma4", (9872,)) == ten
+
+
 @pytest.mark.parametrize(
     "cmd, env, arch, free",
     [
@@ -291,6 +300,36 @@ def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor)
     monkeypatch.setattr(L, "_lib_reads_env", lambda *a: reads)
     env = b._pin_opt_in_spawn_env(_g16(), {}, (0,))
     assert env["LLAMA_KV_LEND"] == "8192" and env.get(FLOOR) == floor
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path):
+    def card(free, *extra, **env):
+        return dict(pin_oi_lib = True, free_mib = free, total_mib = 12178, extra_args = extra, env = env)
+
+    on, off = ("896", "all", "288"), ("832", None, None)
+    want = {
+        "ub1536": (card(11278), on),
+        "ub1120": (card(10778), off),
+        "ub2048": (card(11728), off),
+        "slots4": (card(11278, "--parallel", "4"), off),
+        "ft_arg": (card(11278, "--fit-target", "512"), ("512", None, None)),
+        "ft_env": (card(11278, LLAMA_ARG_FIT_TARGET = "512"), ("512", None, None)),
+        "ft_high": (card(11938, "--fit-target", "896"), on),
+    }
+    cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r32|"
+    profiles = {**H.PROFILES, **{p: v[0] for p, v in want.items()}}
+    plans = H.plan_variants(tmp_path, [([cell + p for p in want], {}, {})], profiles)[0]
+    rows = {p: plans[cell + p][0] for p in want}
+    got = {
+        p: (
+            H.flag(r["argv"], "--fit-target"),
+            r["env_added"].get("LLAMA_MOE_LAYER_MAJOR_STRIDE"),
+            r["env_added"].get(FLOOR),
+        )
+        for p, r in rows.items()
+    }
+    assert got == {p: v[1] for p, v in want.items()}
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
