@@ -615,6 +615,7 @@ class _StopSequenceStreamer:
         self.sequences = _mlx_stop_sequences(stop, thought)
         self.matched = threading.Event()
         self.token_ids = []
+        self.ids_before = getattr(streamer, "ids_before", [])
         self.text = ""
         self.settled = ""
         self.prefix_offset = 0
@@ -690,7 +691,7 @@ class _StopSequenceStreamer:
         if token_matched and not matched:
             if self.read_offset < len(self.token_ids):
                 # As end() does on a natural EOS: unresolved bytes still belong to the reply.
-                self.text = self._decode(self.token_ids)
+                self.text = self._decode_reply()
             cut = len(self.text) - start
         matched = matched or token_matched
         self.cut = start + cut
@@ -718,10 +719,20 @@ class _StopSequenceStreamer:
         )
         return self.streamer.tokenizer.decode(token_ids, **decode_kwargs)
 
+    def _decode_reply(
+        self,
+        start = 0,
+        end = None,
+    ):
+        token_ids = self.token_ids[start:end]
+        if start or not self.ids_before:
+            return self._decode(token_ids)
+        return self._decode([*self.ids_before, *token_ids])[len(self._decode(self.ids_before)) :]
+
     def _decode_new_tokens(self):
         # Re-decoding the whole reply each token is quadratic; decode a short window.
-        prefix = self._decode(self.token_ids[self.prefix_offset : self.read_offset])
-        window = self._decode(self.token_ids[self.prefix_offset :])
+        prefix = self._decode_reply(self.prefix_offset, self.read_offset)
+        window = self._decode_reply(self.prefix_offset)
         if (
             self.cleans_up
             and window.startswith(prefix)
@@ -731,11 +742,11 @@ class _StopSequenceStreamer:
             # permanently, so re-read a few tokens behind the join.
             wider = max(0, self.read_offset - _CLEANUP_SPAN_TOKENS)
             if wider < self.prefix_offset:
-                wide_prefix = self._decode(self.token_ids[wider : self.read_offset])
+                wide_prefix = self._decode_reply(wider, self.read_offset)
                 # Splicing onto text the prefix does not end is worse than the divergence; use the short window.
                 if self.settled.endswith(wide_prefix):
                     prefix = wide_prefix
-                    window = self._decode(self.token_ids[wider:])
+                    window = self._decode_reply(wider)
         if window.endswith("\ufffd"):
             # Bytes still arriving can rewrite the window (unfinished emoji shows as U+FFFD), so wait for them.
             tail = window[len(prefix) :] if window.startswith(prefix) else ""
@@ -743,7 +754,7 @@ class _StopSequenceStreamer:
             return
         if not window.startswith(prefix):
             # New tokens can rewrite settled text, e.g. space cleanup; rebuild it from every token and rescan.
-            self.settled = self._decode(self.token_ids)
+            self.settled = self._decode_reply()
             self.prefix_offset = max(0, len(self.token_ids) - 4)
             self.read_offset = len(self.token_ids)
             self.scan_from = 0
@@ -772,7 +783,7 @@ class _StopSequenceStreamer:
         self.finished = True
         if not self.matched.is_set() and self.read_offset < len(self.token_ids):
             # Bytes that never resolved still belong to the reply, as a full decode shows.
-            self.text = self._decode(self.token_ids)
+            self.text = self._decode_reply()
         # A natural end releases a partial unmatched stop and unresolved bytes.
         self._publish(self.cut if self.matched.is_set() else len(self.text))
         # Caches are empty as put() feeds raw text, so end() only closes reasoning and sends the sentinel.

@@ -1277,3 +1277,45 @@ def test_the_backend_only_calls_a_run_truncated_when_it_ran_out_of_budget():
     assert stats_for(completion_tokens = 64, ended_on_stop_token = True)["truncated"] is False
     assert stats_for(completion_tokens = 63)["truncated"] is False
     assert stats_for(completion_tokens = None) is None
+
+
+class _TrimmingTokenizer(_ChatMLTokenizer):
+    """As the templates that write ``message.content | trim`` (Llama 3, Gemma, Qwen3.5)."""
+
+    def apply_chat_template(self, messages, **kw):
+        prompt = super().apply_chat_template(messages, **kw)
+        return prompt.rstrip() if kw.get("continue_final_message") else prompt
+
+
+@pytest.mark.parametrize("ending", ["", " ", "\n", "\n\n    "])
+@pytest.mark.parametrize("tokenizer", [_ChatMLTokenizer, _TrimmingTokenizer])
+def test_the_prompt_keeps_the_whitespace_the_partial_ends_in(tokenizer, ending):
+    """The reply is joined to the partial: one that writes the line break again doubles it."""
+    from core.inference.chat_template_helpers import render_prompt_with_boundary
+    for render in (apply_chat_template_for_generation, render_prompt_with_boundary):
+        prompt = render(tokenizer(), _conv("for cell:" + ending), continue_final_message = True)
+        assert prompt.endswith("assistant\nfor cell:" + ending)
+
+
+@pytest.mark.parametrize(
+    "partial, snapshots, shown",
+    [
+        ("numbers ", [" ", " if", " if x"], ["", "if", "if x"]),
+        ("numbers ", ["if"], ["if"]),
+        ("for:\n    ", ["    return"], ["    return"]),
+        ("for:\n   ", [" return"], [" return"]),
+        ("for:\n ", [" return"], [" return"]),
+        ("for:\n", ["\n    x", " y"], ["\n    x", " y"]),
+        ("numbers", [" if"], [" if"]),
+    ],
+)
+def test_a_partial_that_ends_in_a_space_is_not_given_a_second_one(partial, snapshots, shown):
+    from core.inference.chat_template_helpers import joined_to_partial
+
+    assert list(joined_to_partial(iter(snapshots), _conv(partial), False)) == snapshots
+    rows = (one for one in [*((0, text) for text in snapshots), (0, None)])
+    assert list(joined_to_partial(rows, _conv(partial), True)) == [
+        *((0, text) for text in shown),
+        (0, None),
+    ]
+    assert list(joined_to_partial((t for t in snapshots), _conv(partial), True)) == shown

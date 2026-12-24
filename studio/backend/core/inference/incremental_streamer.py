@@ -8,11 +8,12 @@ drop the leading space of a decode's first piece and older ``put`` lost one inde
 
 from __future__ import annotations
 
+import functools
 import unicodedata
 
 from transformers import TextIteratorStreamer
 
-from core.inference.incremental_decode import IncrementalDecode, split_profile
+from core.inference.incremental_decode import IncrementalDecode, id_before, split_profile
 from core.inference.native_tool_tokens import NativeToolTokenDecoder
 
 __all__ = ["IncrementalTextIteratorStreamer"]
@@ -32,6 +33,14 @@ class IncrementalTextIteratorStreamer(TextIteratorStreamer):
     continued = False
     _decoder = False  # False = unresolved, None = never splits
     _line_ids = None  # token_cache list _decoder consumed; upstream rebinds it on every flush
+
+    @functools.cached_property
+    def ids_before(self) -> list:
+        tokenizer = self.tokenizer
+        if isinstance(tokenizer, NativeToolTokenDecoder):
+            tokenizer = tokenizer._tokenizer
+        before = id_before(tokenizer) if self.continued else None
+        return [] if before is None else [before]
 
     def _attach(self) -> bool:
         if len(self.token_cache) < _MIN_LINE_IDS:
@@ -54,9 +63,8 @@ class IncrementalTextIteratorStreamer(TextIteratorStreamer):
 
         if self.skip_prompt and self.next_tokens_are_prompt:
             self.next_tokens_are_prompt = False
-            if self.continued:
-                # As after a newline: the first piece decodes after the last id before it.
-                self.token_cache = value.tolist()[-1:]
+            if self.ids_before:
+                self.token_cache = list(self.ids_before)
                 self.print_len = len(self.tokenizer.decode(self.token_cache, **self.decode_kwargs))
             return
 
