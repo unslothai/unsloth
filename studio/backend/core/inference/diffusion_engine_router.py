@@ -1548,7 +1548,7 @@ def engine_choice_status(status: dict[str, Any]) -> dict[str, Any]:
         and family_sd_cpp_supported(fam)
         and not status.get("component_files")
     )
-    # PyTorch takes LoRAs on the large families of NATIVE_LORA_FAMILIES once Speed is off, and is far faster on a card.
+    # PyTorch takes LoRAs on these families, and is far faster on a card.
     lora_via_native = bool(
         native_eligible
         and fam.name not in NATIVE_LORA_FAMILIES

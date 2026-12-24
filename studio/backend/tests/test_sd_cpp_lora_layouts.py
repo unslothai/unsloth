@@ -325,12 +325,10 @@ def test_a_file_for_another_model_or_kind_is_refused(tmp_path, family, other, wh
 @pytest.mark.parametrize(
     "family, shared, only_there",
     [
-        # FLUX.1 and SD3 name their attention layers as Qwen-Image does; so do Qwen-Image files on Krea 2.
         ("qwen-image", "attn.to_q", "single_transformer_blocks.0.attn.to_q"),
         ("qwen-image-edit", "attn.to_q", "transformer_blocks.0.ff.net.0.proj"),
         ("krea-2", "attn.to_q", "transformer_blocks.0.attn.add_k_proj"),
         ("krea-2", "attn.to_q", "transformer_blocks.0.img_mlp.net.2"),
-        # Krea 2 on Qwen-Image; Wan, LTX-2 and FLUX.2.
         ("qwen-image", "attn.to_q", "transformer_blocks.0.attn.to_gate"),
         ("qwen-image", "attn.to_q", "text_fusion.projector"),
         ("qwen-image", "attn.to_q", "transformer_blocks.0.attn1.to_q"),
@@ -363,7 +361,6 @@ def test_a_file_whose_blocks_only_look_alike_is_refused(tmp_path, key):
 @pytest.mark.parametrize(
     "family, key, refused",
     [
-        # Trained with diffusers' default layers, these name exactly the same ones.
         ("krea-2", "transformer.transformer_blocks.0.attn.to_k", 3072),
         ("qwen-image", "transformer.transformer_blocks.0.attn.to_k", 6144),
         ("qwen-image-edit", "lora_unet_transformer_blocks_0_attn_to_q", 2432),

@@ -1006,7 +1006,7 @@ _FLUX3_NATIVE_LAYERS = {
     "proj_out.": "final_layer.image.linear.",
 }
 _KOHYA_LORA_PREFIXES = ("lora_unet_", "lycoris_")
-# Krea 2 names these parameters scale / lin, not weight; published files leave that name out.
+# Krea 2 names these scale / lin, not weight; published files leave that name out.
 _KREA2_UNNAMED_PARAM_RE = re.compile(
     r"(\.qnorm|\.knorm|\.prenorm|\.postnorm|txtmlp\.0|last\.norm|\.mod|last\.modulation)(?=\.(?:lora[._]|(?:alpha|scale|diff)$))"
 )
@@ -1016,7 +1016,6 @@ _NATIVE_LORA_LAYER_RE = {
         r"(?:lora_unet_|lycoris_)?(?:transformer_blocks[._]\d+[._](?:attn[._](?:to_[qkv]|add_[qkv]_proj|to_out|to_add_out"
         r"|norm_(?:added_)?[qk])|(?:img|txt)_(?:mlp|mod))|img_in|txt_in|txt_norm|time_text_embed|norm_out|proj_out)[._]"
     ),
-    # Both of its layouts: the checkpoint's (blocks.0.attn.wq) and diffusers' (transformer_blocks.0.attn.to_q).
     "krea-2": re.compile(
         r"(?:lora_unet_|lycoris_)?(?:(?:(?:txtfusion|text_fusion)[._](?:layerwise|refiner)_blocks|(?:transformer_)?blocks)"
         r"[._]\d+[._](?:attn[._](?:w[qkvo]|gate|qkv|qknorm|to_(?:[qkv]|qkv|out|gate)|norm_[qk])|mlp|ff|mod|prenorm|postnorm"
@@ -1032,17 +1031,17 @@ _NATIVE_LORA_LAYER_RE = {
         r"|time_in|ref_time_in|early_stream_modulations|single_stream_modulations|final_layer)\."
     ),
 }
-# Models share layer names (SD3 and Krea 2 with Qwen-Image): their attention inputs differ in width.
+# SD3 and Krea 2 share Qwen-Image's layer names; attention input width tells them apart.
 _NATIVE_LORA_WIDTH = {"qwen-image": 3072, "krea-2": 6144}
 _ATTENTION_INPUT_RE = re.compile(
     r"(?:lora_unet_|lycoris_)?(?:transformer_)?blocks[._]\d+[._]attn[._](?:to_|w)[qkv]"
 )
 _ADAPTER_KEY_RE = re.compile(r"\.(?:lora[._]|(?:lokr|hada|loha|oft)_)")
 _TEXT_ENCODER_KEY_RE = re.compile(r"(?:lora_te|text_encoder|te\d?\.)")
-# Older diffusers files write lora.down / lora.up instead of lora_A / lora_B.
 _FULL_WEIGHT_KEY_RE = re.compile(
     r"^(?!.*\.(?:lora[._]|(?:lokr|hada|loha|oft)_)).*\.(?:weight|bias)$"
 )
+# Older diffusers files write lora.down / lora.up, not lora_A / lora_B.
 _LORA_DOWN_KEY_RE = re.compile(r"^(.+)\.(?:lora_(?:A|down)(?:\.default)?|lora\.down)\.weight$")
 
 
@@ -1085,7 +1084,7 @@ def native_lora_key(key: str, family: Optional[str]) -> str:
 
 
 def _is_for_another_model(header: dict, family: Optional[str]) -> bool:
-    """Whether the file adapts a layer ``family`` lacks, or one of another width: sd.cpp would skip those layers."""
+    """Whether the file adapts layers sd.cpp would skip: ``family`` lacks them, or they are another width."""
     from .diffusion_lora_files import _strip
 
     fam = _native_lora_family(family)

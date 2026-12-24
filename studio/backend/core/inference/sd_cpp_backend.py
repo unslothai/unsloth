@@ -5977,9 +5977,7 @@ class SdCppDiffusionBackend:
                 negative = _qwen_nfc_prompt(state, negative_prompt)
                 layers = _layer_count(state.family) or None
                 finished = finished_images.current()
-                # Each request encodes its input images again (MiniMax-H3-Image with noise from its seed): those batches
-                # stay one request. LoRAs are staged once per batch, so the server keeps them loaded. sd-cli runs once per
-                # image anyway.
+                # Per-request input encoding keeps those batches whole; LoRAs stay loaded; sd-cli runs per image anyway.
                 if layers or (
                     state.mode == "server"
                     and (hires_plan is not None or ref_pngs or not _batch_one_by_one(state))

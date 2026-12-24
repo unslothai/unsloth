@@ -600,7 +600,6 @@ def test_the_env_override_wins_over_a_load_pick(monkeypatch):
             True,
             False,
         ),
-        # Qwen-Image takes LoRAs natively too, but on a card the page offers the PyTorch reload.
         (
             {
                 "loaded": True,
