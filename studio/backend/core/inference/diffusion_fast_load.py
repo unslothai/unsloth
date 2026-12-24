@@ -14,6 +14,8 @@ import threading
 import time
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
+from . import page_read_ahead
+
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
 # "0": every slice is read whole, its page-cache-resident chunks included.
 PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
@@ -159,8 +161,14 @@ def _available_host_mib() -> Optional[int]:
 def _on_rotational_disk(path: str) -> bool:
     """True only when sysfs says the file's block device spins: parallel slice reads would seek-thrash it."""
     try:
-        st = os.stat(path)
-        base = f"/sys/dev/block/{os.major(st.st_dev)}:{os.minor(st.st_dev)}"
+        return _rotational(os.stat(path).st_dev)
+    except Exception:  # noqa: BLE001 - unreadable: not rotational
+        return False
+
+
+def _rotational(device: int) -> bool:
+    try:
+        base = f"/sys/dev/block/{os.major(device)}:{os.minor(device)}"
         for queue in (os.path.join(base, "queue"), os.path.join(base, "..", "queue")):
             flag = os.path.join(queue, "rotational")
             if os.path.isfile(flag):
@@ -202,6 +210,7 @@ def start_prefetch(
     thread_prefix: str = _PREFETCH_THREAD_PREFIX,
     what: str = "",
 ) -> Optional[LoadPrefetch]:
+    page_read_ahead.note(paths)  # skipped here or not, the load reads them
     if not prefetch_enabled():
         return None
     try:
