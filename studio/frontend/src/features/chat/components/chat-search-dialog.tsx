@@ -31,7 +31,7 @@ import {
 import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
 import { type TranslationKey, useT } from "@/i18n";
 import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
-import { buildEnd, useBuilt } from "@/lib/build-later";
+import { buildBeside, buildEnd, useBuilt } from "@/lib/build-later";
 import { cn } from "@/lib/utils";
 import {
   Cancel01Icon,
@@ -109,7 +109,7 @@ import {
 } from "../utils/chat-search-tabs";
 
 // More than the list shows at once; the rest are built when scrolled near.
-const LATER_ROWS = { first: 24, idle: false };
+const LATER_ROWS = { first: 24, turn: "text" } as const;
 
 type WhenKey = "today" | "pastWeek" | "pastMonth" | "older";
 
@@ -527,8 +527,12 @@ export function ChatSearchDialog() {
         onValueChange={setSelected}
         onKeyDown={(e) => {
           if (NAVIGATION_KEYS.has(e.key)) setMoved(true);
-          // cmdk jumps to the last row that exists.
-          if (e.key === "End" || (e.key === "ArrowDown" && e.metaKey)) flushSync(buildEnd);
+          // cmdk moves among the rows that are built.
+          const list = e.currentTarget;
+          if (e.key === "End" || (e.key === "ArrowDown" && e.metaKey)) flushSync(() => buildEnd(list));
+          else if (e.key.startsWith("Arrow") || e.ctrlKey) {
+            flushSync(() => buildBeside(list.querySelector("[cmdk-item][aria-selected=true]")));
+          }
           if (e.key === "Enter" && e.altKey && current) {
             // cmdk skips its own Enter handling once the event is prevented.
             e.preventDefault();
@@ -834,19 +838,40 @@ interface ResultRowProps {
   calls: RowCalls;
 }
 
-/** `order` is the row's place in its group: the later ones are built later. */
-function ResultRow({ order, ...result }: ResultRowProps & { order: number }) {
+/** `order` is the row's place in its group: the later ones are built later, the highlighted one never. Until then a
+ *  row is its text, for find in page and screen readers. Only rows a hover or an arrow key touches are drawn again. */
+const ResultRow = memo(function ResultRow({ order, ...result }: ResultRowProps & { order: number }) {
   const placeholder = useRef<HTMLDivElement>(null);
-  if (useBuilt(placeholder, order, LATER_ROWS)) return <BuiltResultRow {...result} />;
+  const { row, when, menu, calls } = result;
+  const stage = useBuilt(placeholder, menu ? 0 : order, LATER_ROWS);
+  if (stage === "built") return <BuiltResultRow {...result} />;
   return (
-    <div ref={placeholder} className={ROW_CLASS}>
+    <div
+      ref={placeholder}
+      role="option"
+      aria-selected={false}
+      onClick={() => calls.activate(row)}
+      className={ROW_CLASS}
+    >
       <span className={GLYPH_CLASS} />
-      <span className="text-ui-14">&nbsp;</span>
+      {stage === "text" ? (
+        <RowText title={row.title} when={when} />
+      ) : (
+        <span className="text-ui-14">&nbsp;</span>
+      )}
     </div>
+  );
+});
+
+function RowText({ title, when, hideWhen }: { title: string; when: string; hideWhen?: boolean }) {
+  return (
+    <>
+      <span className="min-w-0 flex-1 truncate text-ui-14">{title}</span>
+      <span className={cn("shrink-0 text-ui-12 text-muted-foreground", hideWhen && "invisible")}>{when}</span>
+    </>
   );
 }
 
-// Only the rows a hover or an arrow key touches are drawn again.
 const BuiltResultRow = memo(function BuiltResultRow({ row, when, menu, calls }: ResultRowProps) {
   return (
     <CommandPrimitive.Item
@@ -859,17 +884,7 @@ const BuiltResultRow = memo(function BuiltResultRow({ row, when, menu, calls }: 
       className={ROW_CLASS}
     >
       <RowGlyph icon={row.icon} />
-      <span className="min-w-0 flex-1 truncate text-ui-14">
-        {row.title}
-      </span>
-      <span
-        className={cn(
-          "shrink-0 text-ui-12 text-muted-foreground",
-          menu && "invisible",
-        )}
-      >
-        {when}
-      </span>
+      <RowText title={row.title} when={when} hideWhen={Boolean(menu)} />
       {menu}
     </CommandPrimitive.Item>
   );

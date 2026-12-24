@@ -20,7 +20,7 @@ import {
   hasThumbnail,
 } from "../file-kind";
 import { streamsPreview } from "../file-name";
-import { formatCardTime, formatItemCount } from "../format";
+import { currentDay, formatCardTime, formatItemCount } from "../format";
 import { useSeen } from "@/hooks/use-seen";
 import { useColumnCount, useLibraryThumbnail } from "../hooks";
 import { type LibraryTarget, useLibraryActions } from "../actions-context";
@@ -214,14 +214,12 @@ interface ItemCardProps {
   item: LibraryItem;
   menu?: boolean;
   square?: boolean;
-  /** `currentDay()`, so a card drawn yesterday is dated again. */
-  day?: string;
 }
 
 /** `order` is the card's place in a long list: the later ones are built later. */
 export function ItemCard({ order = 0, ...card }: ItemCardProps & { order?: number }) {
   const placeholder = useRef<HTMLDivElement>(null);
-  if (useBuilt(placeholder, order)) return <BuiltItemCard {...card} />;
+  if (useBuilt(placeholder, order) === "built") return <BuiltItemCard {...card} day={currentDay()} />;
   return <div ref={placeholder} className="aspect-square" style={{ minHeight: CARD_MIN_HEIGHT }} />;
 }
 
@@ -229,7 +227,7 @@ const BuiltItemCard = memo(function BuiltItemCard({
   item,
   menu = true,
   square: squareOverride,
-}: ItemCardProps) {
+}: ItemCardProps & { /** A card drawn yesterday is dated again. */ day: string }) {
   const locale = useLocale();
   useTimeFormat();
   const actions = useLibraryActions();

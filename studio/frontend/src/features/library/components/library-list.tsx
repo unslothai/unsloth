@@ -182,14 +182,12 @@ interface ItemRowProps {
   onToggle: (key: string, range: boolean) => void;
   activity: string | null;
   favoriteMarks: boolean;
-  /** `currentDay()`, so a row drawn yesterday is dated again. */
-  day: string;
 }
 
 /** `order` is the row's place in a long list: the later ones are built later. */
 function ItemRow({ order, ...row }: ItemRowProps & { order: number }) {
   const placeholder = useRef<HTMLDivElement>(null);
-  if (useBuilt(placeholder, order)) return <BuiltItemRow {...row} />;
+  if (useBuilt(placeholder, order) === "built") return <BuiltItemRow {...row} day={currentDay()} />;
   return (
     <div ref={placeholder} className="py-2">
       <div className="size-9" />
@@ -204,7 +202,7 @@ const BuiltItemRow = memo(function BuiltItemRow({
   onToggle,
   activity,
   favoriteMarks,
-}: ItemRowProps) {
+}: ItemRowProps & { /** A row drawn yesterday is dated again. */ day: string }) {
   const t = useT();
   const actions = useLibraryActions();
   const target = useMemo<LibraryTarget>(() => ({ kind: "item", item }), [item]);
@@ -365,7 +363,6 @@ export function LibraryList({
             activity={lastUsed(item.updatedAt, item.openedAt)}
             favoriteMarks={favoriteMarks}
             order={index}
-            day={currentDay()}
           />
         ))}
       </div>

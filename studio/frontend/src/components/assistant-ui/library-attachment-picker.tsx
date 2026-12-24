@@ -89,6 +89,8 @@ function attachmentLimit(item: LibraryItem): number {
     : 50 * 1024 * 1024;
 }
 
+const NO_FOLDERS: LibraryActions["folders"] = [];
+
 export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   const t = useT();
   const locale = useLocale();
@@ -230,7 +232,7 @@ export function LibraryAttachmentPicker({ onClose }: { onClose: () => void }) {
   };
 
   const pickActions: LibraryActions = {
-    folders: [],
+    folders: NO_FOLDERS,
     openItem: (item) => toggle(item.id),
     openFolder: noop,
     chatAbout: noop,

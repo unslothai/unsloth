@@ -77,7 +77,6 @@ import {
 import { audioWorkflowOptions, runSiblings } from "./audio-items";
 import { stopLibraryAudio, stopLibraryAudioUnlessShown } from "./audio-playback";
 import { EMPTY_FILTERS, type LibraryFilters, filtersActive, matchesFilters } from "./filters";
-import { currentDay } from "./format";
 import { LIBRARY_TABS, type LibrarySearch, type LibraryTab } from "./search";
 import { useLibraryStore } from "./store";
 import {
@@ -812,7 +811,7 @@ function LibraryView({
       <Masonry
         items={visibleItems}
         getKey={(item) => item.id}
-        render={(item, index) => <ItemCard item={item} order={index} day={currentDay()} />}
+        render={(item, index) => <ItemCard item={item} order={index} />}
       />
     );
     if (folderId || tab === "all") {
@@ -913,7 +912,7 @@ function LibraryView({
                       ...entries.cards,
                       ...visibleItems.map((item, index) => ({
                         key: item.id,
-                        node: <ItemCard item={item} order={index} day={currentDay()} />,
+                        node: <ItemCard item={item} order={index} />,
                       })),
                     ]}
                     getKey={(entry) => entry.key}

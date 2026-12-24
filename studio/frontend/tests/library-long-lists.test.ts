@@ -60,10 +60,11 @@ test("a refresh keeps the object of every file that did not change", async () =>
   assert.equal(fewer.items[0], first.items[2]);
 });
 
-test("cards near the window are built at once, the others in order, a few in each idle moment", () => {
+test("cards near the window are built at once, the others in order, a few in each idle moment, each list by itself", () => {
   const turns: (() => void)[] = [];
   const observers: { root: unknown; seen: Set<unknown>; report: (targets: unknown[]) => void }[] = [];
   Object.assign(globalThis, {
+    window: Object.assign(globalThis.window ?? {}, { innerHeight: 900 }),
     getComputedStyle: (element: { overflowY?: string }) => ({ overflowY: element.overflowY ?? "visible" }),
     IntersectionObserver: class {
       root: unknown;
@@ -85,11 +86,13 @@ test("cards near the window are built at once, the others in order, a few in eac
       }
     },
   });
-  const { buildLater, buildEnd } = loadWithStubs<{
-    buildLater: (element: object, order: number, build: () => void, idle?: boolean) => () => void;
-    buildEnd: () => void;
+  const { buildLater, buildBeside, buildEnd } = loadWithStubs<{
+    buildLater: (element: object, order: number, show: (stage: string) => void, turn?: string | null) => () => void;
+    buildBeside: (element: object) => void;
+    buildEnd: (list: object) => void;
   }>(new URL("../src/lib/build-later.ts", import.meta.url), {
     react: { startTransition: (run: () => void) => run() },
+    "react-dom": { flushSync: (run: () => void) => run() },
     "./schedule-idle-task": {
       scheduleQuietIdleTask: (run: () => void) => {
         turns.push(run);
@@ -98,8 +101,18 @@ test("cards near the window are built at once, the others in order, a few in eac
     },
   });
   const built: number[] = [];
-  const scroller = { overflowY: "auto", parentElement: null };
-  const card = () => ({ parentElement: { parentElement: scroller } });
+  type Card = { parentElement: { parentElement: object }; getBoundingClientRect: () => object };
+  const at = (top: number) => () => ({ top, bottom: top + 200 });
+  const list = () => {
+    const self = {
+      overflowY: "auto",
+      parentElement: null,
+      contains: (element: Card) => element.parentElement.parentElement === self,
+    };
+    return self;
+  };
+  const scroller = list();
+  const card = (): Card => ({ parentElement: { parentElement: scroller }, getBoundingClientRect: at(5000) });
   const cards = Array.from({ length: 80 }, card);
   // Columns are filled one after the other, so cards do not arrive in the order they are shown.
   const order = (index: number) => (index % 2 === 0 ? index / 2 : 40 + (index - 1) / 2);
@@ -126,12 +139,29 @@ test("cards near the window are built at once, the others in order, a few in eac
 
   built.length = 0;
   const rows = Array.from({ length: 100 }, card);
-  rows.forEach((each, index) => buildLater(each, index, () => built.push(index), false));
-  assert.equal(turns.length, 0, "rows nobody goes through unseen wait until they are near");
+  const texts: number[] = [];
+  const row = (index: number) => (stage: string) => void (stage === "text" ? texts : built).push(index);
+  rows.forEach((each, index) => buildLater(each, index, row(index), "text"));
+  while (turns.length > 0) turns.shift()?.();
+  assert.deepEqual([texts.length, built.length], [100, 0], "idle time gives rows their text; they are built once near");
   observers.at(-1)?.report([rows[30]]);
   assert.deepEqual(built, [30]);
-  buildEnd();
-  assert.deepEqual(built.slice(1), Array.from({ length: 60 }, (_, index) => index + 40));
+
+  buildLater({ ...card(), getBoundingClientRect: at(300) }, 500, () => built.push(500));
+  assert.deepEqual(built.splice(1), [500], "a card on screen is there before the paint");
+
+  const over = list();
+  const above = Array.from({ length: 30 }, (_, index) => {
+    const each: Card = { ...card(), parentElement: { parentElement: over } };
+    buildLater(each, index, () => built.push(1000 + index), null);
+    return each;
+  });
+  assert.equal(observers.at(-1)?.root, over, "a list that opens over a waiting one has its own scroller");
+  observers.at(-1)?.report([above[2]]);
+  buildBeside({ previousElementSibling: null, nextElementSibling: rows[31] });
+  assert.equal(built.pop(), 31, "the next row is there for a held arrow key");
+  buildEnd(scroller);
+  assert.deepEqual(built.slice(1), [1002, ...Array.from({ length: 60 }, (_, index) => index + 40)]);
 });
 
 test("callers that ask for the chat list at the same moment share one answer, later ones ask again", async () => {
