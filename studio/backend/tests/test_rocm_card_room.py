@@ -273,6 +273,59 @@ def test_the_first_render_with_other_loras_leaves_room(card):
     ]
 
 
+def _second_clip(card, **where):
+    """A load that has finished one clip."""
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace(), **where)
+    assert _limited(card, state)
+    return state
+
+
+def test_a_clips_decode_gets_the_whole_card_from_the_second_one_on(card):
+    state = SimpleNamespace(device = "cuda", pipe = SimpleNamespace())
+    assert not R.lift_for_decode(state)
+    assert _limited(
+        card, state, error = ValueError("stopped")
+    )  # not finished: its kernels may still be missing
+    with R.render_room(state):
+        assert not R.lift_for_decode(state) and card.fraction < 1.0
+        assert R.give_up("cuda:0")  # and still has the whole card to fall back on
+    state = _second_clip(card)
+    for _ in range(1, R._FIRST_RENDERS):
+        with R.render_room(state):
+            assert (
+                card.fraction < 1.0
+            )  # every denoise leaves room, also after a clip that was lifted
+            assert R.lift_for_decode(state)
+            card.fill()
+            assert card.free == 0
+            assert not R.lift_for_decode(state)  # the sound's decoder
+        assert card.fraction == 1.0 and not R._LIMITED
+    with R.render_room(state):
+        assert card.fraction == 1.0 and not R.lift_for_decode(state)
+
+
+def test_a_decode_that_runs_out_on_the_whole_card_takes_the_slower_routes(card):
+    state = _second_clip(card)
+    with R.render_room(state):
+        assert R.lift_for_decode(state) and not R.give_up("cuda:0")
+    assert _limited(card, state)
+
+
+def test_a_clip_that_needed_the_whole_card_before_its_decode_is_not_limited_again(card):
+    state = _second_clip(card)
+    with R.render_room(state):
+        assert R.give_up("cuda") and not R.lift_for_decode(state)
+    assert not _limited(card, state)
+
+
+def test_the_decode_lifts_the_limit_of_the_models_card_only(card):
+    state = _second_clip(card, placed_ordinal = 1)
+    with R.card_room("cuda:0"):
+        assert not R.lift_for_decode(state) and card.fraction < 1.0
+    with R.render_room(state):
+        assert R.lift_for_decode(state) and card.fraction == 1.0
+
+
 class _FullCardPipe(_CountingPipe):
     """Runs out of memory on its first calls."""
 
@@ -439,6 +492,44 @@ def test_every_clip_renders_inside_the_room(video_runtime, tmp_path, monkeypatch
     _load_gguf(backend, tmp_path)
     backend.generate(prompt = "p", width = 256, height = 256, num_frames = 9, fps = 8)
     assert order == ["in", "render", "out"]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_clip_lifts_the_limit_once_when_its_decode_begins(
+    video_runtime, tmp_path, monkeypatch, fails
+):
+    from core.inference import video
+
+    order = _order(monkeypatch, video, video, "render_room")
+    backend, real = video.VideoBackend(), video._carried_call
+    _load_gguf(backend, tmp_path)
+    state = backend._state
+    state.pipe.vae.decode = lambda z: order.append("decode") or z
+
+    def lift(asked):
+        order.append("lift")
+        assert asked is state
+        if fails:
+            raise RuntimeError("unreadable")
+
+    def call(pipe, kwargs, *rest):
+        out = real(pipe, kwargs, *rest)
+        order.append("denoised")
+        pipe.vae.decode(1)
+        pipe.vae.decode(1)
+        return out
+
+    monkeypatch.setattr(video, "lift_for_decode", lift)
+    monkeypatch.setattr(video, "_carried_call", call)
+    backend.generate(prompt = "p", width = 256, height = 256, num_frames = 9, fps = 8)
+    assert [x for x in order if x != "render"] == [
+        "in",
+        "denoised",
+        "lift",
+        "decode",
+        "decode",
+        "out",
+    ]
 
 
 def test_the_idle_compile_check_has_its_own_room(monkeypatch):

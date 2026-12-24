@@ -25,7 +25,8 @@ NEW_KERNELS_MIB = 768
 _FIRST_RENDERS = 4
 _DONE_ATTR = "_unsloth_card_room_done"
 _LOCK = threading.Lock()
-_LIMITED: dict[int, list] = {}  # card -> [renders inside, limit still set]
+# card -> [renders inside, limit still set, lifted for a clip's decode]
+_LIMITED: dict[int, list] = {}
 # The driver counts memory PyTorch gave back as used for about 10 ms more (R9700, up to 8 GB at once): a limit from such
 # a reading refuses requests on a card with room. So a jump over the last settled reading is read again until it falls.
 _OUTSIDE: dict[int, int] = {}  # card -> bytes in use outside this PyTorch, last settled reading
@@ -98,7 +99,7 @@ def _set(index: int, room: int) -> bool:
         torch.cuda.set_per_process_memory_fraction(
             min(1.0, max(held, int(total) - outside - (room << 20)) / int(total)), index
         )
-        _LIMITED[index] = [1, True]
+        _LIMITED[index] = [1, True, False]
         return True
 
 
@@ -127,6 +128,24 @@ def give_up(device: Any) -> bool:
 
         torch.cuda.set_per_process_memory_fraction(1.0, index)
         entry[1] = False
+    return True
+
+
+def lift_for_decode(state: Any) -> bool:
+    """A clip's denoise is done: PyTorch gets the whole card until the clip ends, the next one leaves room again. At the
+    limit PyTorch can give its whole cache back for one allocation after another: LTX-2.5 on an RX 9060 XT took 330 s
+    instead of 20 s to decode from the second clip on. A load's first clip keeps the limit: its decode loads kernels."""
+    if not _LIMITED or not _done(state)["renders"]:
+        return False
+    index = _state_card(state)
+    with _LOCK:
+        entry = _LIMITED.get(index)
+        if entry is None or not entry[1]:
+            return False
+        import torch
+
+        torch.cuda.set_per_process_memory_fraction(1.0, index)
+        entry[1], entry[2] = False, True
     return True
 
 
@@ -194,7 +213,7 @@ def render_room(
             yield
         finally:
             entry = _LIMITED.get(index)
-            if new and entry is not None and not entry[1]:
+            if new and entry is not None and not entry[1] and not entry[2]:
                 done["whole"] = True
     if counts:  # not after an error or a stop: its kernels may still be missing
         done["renders"] += 1
