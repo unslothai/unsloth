@@ -20042,6 +20042,8 @@ def _exact_prefix_chars(
     if counter is None:
         return chars
     # Returns a measured fit, the estimate, or the floor, never an unmeasured shrink.
+    # Aims just under the budget: a tiny cut can save no token, and the bisection then drops half the page.
+    goal = token_budget - max(1.0, token_budget / 200)
     previous = None  # the last (chars, tokens) pair, for the secant step below
     for _ in range(_EXACT_FIT_PASSES):
         # A count that already fits can skip pricing the baseline. See `_count`.
@@ -20050,13 +20052,13 @@ def _exact_prefix_chars(
             return chars  # nothing to measure with; the estimate stands, as before
         if spent <= token_budget:
             return chars  # measured, not assumed
-        fitted = int(chars * token_budget / spent)
+        fitted = int(chars * goal / spent)
         if previous is not None:
             # Two measurements price the tail that was cut; take the smaller step.
             prior_chars, prior_spent = previous
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
-                fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+                fitted = min(fitted, chars - int((spent - goal) / per_char))
             else:
                 # Removing characters did not save a token. Bisect toward the
                 # floor so a plateau cannot consume every remaining probe.
