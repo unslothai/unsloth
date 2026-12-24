@@ -966,6 +966,27 @@ def test_a_line_that_ends_a_long_table_says_less_than_the_title_above_it():
     assert turn_record._call_line(plain).short == "terminal rows.sh: 39 rows"
 
 
+@pytest.mark.parametrize(
+    "rows, last, told",
+    [
+        ("{n:02d}  {word:<9} {m} pieces, shelf {side}{n}", "", "Order list of Cedar Cycles"),
+        ("{m} {word}.py", "345 total", "345 total"),
+        ("tests/{word}_{n}.py PASSED", "9 passed in 2.1s", "9 passed in 2.1s"),
+        ("Order list of Cedar Cycles\nAs expected: True", "", "As expected: True"),
+    ],
+    ids = ["table", "sum", "test run", "blocks"],
+)
+def test_rows_that_name_different_things_are_a_table_too(rows, last, told):
+    words = "jam glue rice soap tape honey ink".split()
+    lines = [
+        rows.format(n = n, m = n * 7 % 40, word = words[n % 7], side = "ABCD"[n % 4]) for n in range(1, 30)
+    ]
+    text = "\n".join(["Order list of Cedar Cycles", "", *lines, *([last] if last else [])])
+    (exchange,) = turn_record._exchanges(call(1, "terminal", text, command = "cat list"))
+
+    assert turn_record._call_line(exchange).short == f"terminal cat list: {told}"
+
+
 def test_a_cut_output_says_which_lines_were_shown_and_where_the_rest_is():
     (exchange,) = turn_record._exchanges(log(3))
 

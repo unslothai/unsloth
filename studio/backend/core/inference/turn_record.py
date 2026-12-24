@@ -276,14 +276,31 @@ def _status(exchange: _Exchange) -> str:
     return f"finished, {len(body)} characters"
 
 
+def _same_kind(line: str, other: str) -> bool:
+    """Whether two lines differ only in numbers, or read like two rows of a table: "3 jam 9 pieces" and
+    "4 glue 2 pieces", but not "345 total" under "12 main.py"."""
+    ours, theirs = (_DIGITS.sub("0", text).split() for text in (line, other))
+    if ours == theirs:
+        return True
+    pairs = list(zip(ours, theirs))
+    return (
+        len(ours) == len(theirs)
+        and any(a == b and _LETTER.search(a) for a, b in pairs)
+        and all(bool(_LETTER.search(a)) == bool(_LETTER.search(b)) for a, b in pairs)
+        and any("0" in a for a in ours)
+    )
+
+
 def _printed(exchange: _Exchange, status: str) -> tuple[str, str]:
     """One line of what a command printed: the last, or the first when the end was cut off or is one
     of many lines alike, as in a table under its title."""
     lines = [line.strip() for line in exchange.text.splitlines() if line.strip()]
     if not lines or exchange.name not in _SHELLS or not status.startswith("finished"):
         return "", ""
-    shapes = [_DIGITS.sub("0", line) for line in lines]
-    alike = shapes.count(shapes[-1]) >= _ALIKE_RUN and shapes.count(shapes[0]) == 1
+    like_last, like_first = (
+        sum(_same_kind(line, end) for line in lines) for end in (lines[-1], lines[0])
+    )
+    alike = like_last >= _ALIKE_RUN and like_first == 1
     return ("first line: ", lines[0]) if exchange.cut or alike else ("last line: ", lines[-1])
 
 
