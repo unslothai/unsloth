@@ -72093,7 +72093,7 @@ class LlamaCppBackend:
             template_messages = date_as_own_turns(template_messages, template)
             # Memo skipped with prefer_native or on_prompt; a hit has no text for on_prompt.
             memo_key = (
-                _card24_fit_target_argv(cmd, env, arch, free_mib)
+                None
                 if prefer_native or on_prompt is not None
                 else _count_memo_key(
                     self,
