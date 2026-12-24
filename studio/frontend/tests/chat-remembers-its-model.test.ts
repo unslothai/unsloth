@@ -827,7 +827,7 @@ test("a send records the model and GGUF variant it ran on", () => {
   assert.match(persistence, /modelGgufVariant,/);
   assert.match(
     persistence,
-    /await persistChatModelSelection\(\s*resolvedThreadId,\s*modelId,\s*modelGgufVariant,\s*runModelIntent,\s*\);/,
+    /await persistChatModelSelection\(\s*resolvedThreadId,\s*speakerChatModel\?\.checkpoint \?\? modelId,\s*speakerChatModel \? speakerChatModel\.variant : modelGgufVariant,\s*runModelIntent,\s*\);/,
   );
   assert.match(adapter, /activeGgufVariant: state\.activeGgufVariant/);
   assert.match(adapter, /activeGgufVariant: status\.gguf_variant \?\? null/);

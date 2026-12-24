@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""attach_offload_layers copies post_patch attributes from layers[0] onto the offloaded tail layers. A method
+bound to a layers[0] module (the on-the-fly FP4 forward / dequantize_) must not be copied as is: the tail layer
+would run layers[0]'s weights. FP4 + offload_layers loads go through FastModel, which quantizes every layer."""
+
+import ast, os, types
+
+import torch
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
+LOADER = os.path.join(HERE, "unsloth", "models", "loader.py")
+
+
+def _function(path, name):
+    tree = ast.parse(open(path, encoding = "utf-8").read())
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == name:
+            return node
+    raise AssertionError(f"{name} not found in {path}")
+
+
+class _Layer(torch.nn.Module):
+    def __init__(
+        self,
+        fill,
+        proj = torch.nn.Linear,
+    ):
+        super().__init__()
+        self.q_proj = proj(4, 4, bias = False)
+        with torch.no_grad():
+            self.q_proj.weight.fill_(fill)
+
+
+class _Patched(torch.nn.Linear):
+    pass
+
+
+def _patched_forward(self, x):
+    return torch.nn.functional.linear(x, self.weight) * 2
+
+
+def _attach(tail):
+    node = _function(UTILS, "attach_offload_layers")
+    ns = {
+        "torch": torch,
+        "types": types,
+        "find_decoder_layers": lambda model: model.layers,
+        "_checkpoint_tensors": lambda name, **kw: ({}, None),
+        "build_host_layers": lambda make, first, count, tensors, **kw: tail,
+        "_new_block_swap": lambda layers, n, depth, device, placement: types.SimpleNamespace(n = n),
+    }
+    exec(compile(ast.Module([node], []), UTILS, "exec"), ns)
+    return ns["attach_offload_layers"]
+
+
+def _model(head):
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList([head])
+    model.config = types.SimpleNamespace(num_hidden_layers = 1)
+    weight = types.SimpleNamespace(device = torch.device("cuda", 0))
+    model.get_output_embeddings = lambda: types.SimpleNamespace(weight = weight)
+    return model
+
+
+def test_tail_of_another_class_does_not_run_the_head_weights():
+    head = _Layer(1.0, _Patched)
+    head.q_proj.forward = types.MethodType(_patched_forward, head.q_proj)
+    head.q_proj.dequantize_ = types.MethodType(lambda self: None, head.q_proj)
+    head.q_proj.variance_epsilon = 1e-6
+    tail = _Layer(-1.0)
+    model = _model(head)
+    _attach([tail])(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
+    assert "forward" not in vars(tail.q_proj) and "dequantize_" not in vars(tail.q_proj)
+    assert tail.q_proj.variance_epsilon == 1e-6  # plain attributes still carry over
+    x = torch.ones(1, 4)
+    assert torch.equal(model.layers[1].q_proj(x), torch.full((1, 4), -4.0))
+
+
+def test_tail_of_the_same_class_gets_the_method_bound_to_itself():
+    head = _Layer(1.0, _Patched)
+    head.q_proj.forward = types.MethodType(_patched_forward, head.q_proj)
+    tail = _Layer(-1.0, _Patched)
+    model = _model(head)
+    _attach([tail])(model, {"num_hidden_layers": 2}, "m", torch.float32, False)
+    assert tail.q_proj.forward.__self__ is tail.q_proj
+    assert torch.equal(model.layers[1].q_proj(torch.ones(1, 4)), torch.full((1, 4), -8.0))
+
+
+def test_fp4_offload_loads_are_delegated_to_fastmodel():
+    src = open(LOADER, encoding = "utf-8").read()
+    tree = ast.parse(src)
+    names = {
+        n.targets[0].id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+    }
+    assert "_onthefly_fp4_offload" in names
+    test = next(
+        n.test
+        for n in ast.walk(tree)
+        if isinstance(n, ast.If)
+        and "FastModel.from_pretrained" in ast.unparse(n)
+        and "_gguf_packed_offload" in ast.unparse(n.test)
+    )
+    assert "_onthefly_fp4_offload" in ast.unparse(test)

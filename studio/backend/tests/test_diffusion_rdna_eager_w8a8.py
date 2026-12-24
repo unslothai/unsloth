@@ -153,8 +153,10 @@ def test_the_at_load_build_stays_weight_only():
     # Only the hosted file serves the eager tier: quantising W8A8 at load costs ~40-60 s on gfx1151, so a load without
     # the hosted file keeps today's weight-only build (never slower to its first image than before).
     src = _load_src()
-    i = src.index('"act_int8": native_scheme == TQ_INT8')
-    block = src[i : src.index("if native_scheme is not None", i)]
+    i = src.index('"act_int8": _native_build_act_int8(')
+    assert "rdna_eager" not in src[i : src.index("if native_scheme is not None", i)]
+    i = src.index("def _native_build_act_int8(")
+    block = src[i : src.index("\ndef ", i + 1)]
     assert "rdna_eager" not in block
     assert "rdna_explicit_int8 is not None" in block and "rdna_explicit_w8a8_reason(" in block
 

@@ -654,3 +654,17 @@ def test_released_resident_groups_are_fenced():
             torch.cuda.synchronize()
             assert torch.equal(got, want)
     assert pf.error is None and pf.stats["prefetched"] > 0
+
+
+def test_an_encode_that_raises_keeps_the_order_of_the_one_before():
+    groups = [_FakeGroup(f"g{i}", 10) for i in range(6)]
+    pf = _FakePrefetcher(groups)
+    _forward(pf, groups)
+    order = list(pf.order)
+    pf.begin()
+    pf.onload(groups[0])
+    pf.end(aborted = True)
+    assert pf.order == order and pf.worker is None and not pf.ready
+    pf.stats["prefetched"] = 0
+    _forward(pf, groups)
+    assert pf.stats["prefetched"] == 6

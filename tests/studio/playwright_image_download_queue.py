@@ -5,11 +5,12 @@
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from _playwright_robust import follow_os_reduced_motion
 
@@ -218,6 +219,14 @@ def main() -> None:
                 has_text = "Z-Image-Turbo"
             ).filter(has_text = "BF16").first.click()
         wait_for(lambda: len(state["plans"]) > plan_count and SECOND in state["plans"])
+        if LOAD_SECOND:
+            # A load pick with companions asks first (#23554); Download only was its own consent.
+            dialog = page.get_by_role("dialog")
+            expect(dialog).to_contain_text("Download model files?")
+            expect(dialog).to_contain_text("Decoder & configuration")
+            assert not state["calls"], state
+            dialog.get_by_role("button", name = re.compile(r"^Download")).click()
+            expect(dialog).to_have_count(0)
         page.wait_for_timeout(300)
         assert state["starts"] == [SECOND if HOLD_FIRST_PLAN or RESOLVE_FIRST else REPO_ID], state
         for route, result in held_listings:

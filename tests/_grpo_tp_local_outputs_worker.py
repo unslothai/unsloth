@@ -198,7 +198,8 @@ def main():
             rows = len(base[1]),
             logprobs_none = base[2] is None,
         )
-    json.dump(report, open(os.path.join(sys.argv[1], f"r{rank}.json"), "w"))
+    with open(os.path.join(sys.argv[1], f"r{rank}.json"), "w", encoding = "utf-8") as f:
+        json.dump(report, f)
     dist.destroy_process_group()
 
 

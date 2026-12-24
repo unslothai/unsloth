@@ -34,7 +34,7 @@ const NUL_FONT = [
 function pdf(
   placed: Placed[],
   drawn = "",
-  { matrix = (x: number, y: number) => `1 0 0 1 ${x} ${y}`, font = HELVETICA } = {},
+  { matrix = (x: number, y: number) => `1 0 0 1 ${x} ${y}`, font = HELVETICA, annotations = "" } = {},
 ): File {
   const content = [
     drawn,
@@ -45,7 +45,7 @@ function pdf(
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 400] /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R /Annots [${annotations}] >>`,
     `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
     ...font,
   ];
@@ -75,7 +75,12 @@ const flats = (xs: number[], ys: number[]) => ys.map((y) => `${xs[0]} ${y} m ${x
 const ruled = (xs: number[], count: number, top = TOP + 11) =>
   `${uprights(xs, edges(count, top))} ${flats(xs, edges(count, top))}`;
 
-const read = async (file: File) => (await readAttachmentText(file, file.name, file.type)).text;
+const read = async (file: File) => {
+  const { text } = await readAttachmentText(file, file.name, file.type);
+  const heading = "## Page 1\n\n";
+  assert.ok(text.startsWith(heading), text);
+  return text.slice(heading.length);
+};
 
 const TITLE: Placed = [90, 330, "Quarterly sales"];
 const RULES = [84, 228, 372, 516];
@@ -437,4 +442,11 @@ test("a pdf page whose rules were listed lets go of its decoded images", async (
   assert.equal(await read(file), "Region\tQ1\tQ2\nNorth\t$125,000\t\nSouth\t\t$75,000");
   assert.equal(listed.size, 1);
   assert.deepEqual([...listed].filter((page) => !cleaned.has(page)), []);
+});
+
+test("sticky notes follow the text, with their page; links and hidden notes do not", async () => {
+  const annotations = [["Text", "Check\\nthis", "/T (Sam)"], ["FreeText", "Aside", ""], ["Link", "tooltip", ""], ["Text", "hidden", "/F 2"]]
+    .map(([subtype, contents, extra]) => `<< /Type /Annot /Subtype /${subtype} /Rect [10 10 30 30] /Contents (${contents}) ${extra} >>`)
+    .join(" ");
+  assert.equal(await read(pdf([TITLE], "", { annotations })), "Quarterly sales\n\n[Note on page 1 by Sam: Check this]\n[Note on page 1: Aside]");
 });

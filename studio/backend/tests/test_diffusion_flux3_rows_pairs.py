@@ -71,12 +71,101 @@ def test_pairs_plan_two_rows_per_call_and_an_odd_tail_alone(n, plan):
         assert chunks == [[jobs[i] for i in c] for c in plan]
 
 
-def test_pairs_only_rows_of_one_prompt():
+def test_without_window_keys_pair_only_rows_of_one_prompt():
     jobs = [("a", 1), ("b", 2), ("b", 3), ("a", 4), ("a", 5)]
     chunks = D._generation_chunks(
         _family(FLUX3_KLEIN_FAMILY_NAME), jobs, 1, rows_alone = True, rows_pairs = True
     )
     assert chunks == [[("a", 1)], [("b", 2), ("b", 3)], [("a", 4), ("a", 5)]]
+
+
+def test_distinct_prompts_pair_only_adjacent_matching_windows(monkeypatch):
+    from core.inference import diffusion_flux3 as f3
+
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS", raising = False)
+    monkeypatch.delenv(f3.BATCH_ROWS_ENV, raising = False)
+    windows = {"a": 80, "b": 80, "c": 160, "d": 160}
+    monkeypatch.setattr(f3, "flux3_row_key", lambda pipe, text: windows.get(text))
+
+    def plan(texts, distilled = True):
+        jobs = [(p, 17 + i) for i, p in enumerate(texts)]
+        chunks = D._generation_chunks(
+            _family(FLUX3_KLEIN_FAMILY_NAME if distilled else FLUX3_KLEIN_BASE_FAMILY_NAME),
+            jobs,
+            1,
+            pipe = SimpleNamespace(is_distilled = distilled),
+            rows_alone = True,
+            rows_pairs = True,
+        )
+        assert [job for chunk in chunks for job in chunk] == jobs
+        return [len(chunk) for chunk in chunks]
+
+    assert plan("abcd") == [2, 2]
+    assert plan("acd") == [1, 2]
+    assert plan("xyab") == [1, 1, 2]
+    assert plan("abbcd") == [1, 2, 2]
+    assert plan("abc", distilled = False) == [1, 1, 1]
+    monkeypatch.setenv(f3.BATCH_ROWS_ENV, "0")
+    assert plan("abcc") == [1, 1, 2]
+    monkeypatch.delenv(f3.BATCH_ROWS_ENV)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS", "0")
+    assert plan("abcc") == [1, 1, 2]
+
+
+def test_pair_leftover_windows_by_position(monkeypatch):
+    from core.inference import diffusion_flux3 as f3
+
+    for env in (
+        f3.BATCH_ROWS_ENV,
+        "UNSLOTH_DIFFUSION_FLUX3_MIXED_PAIRS",
+        "UNSLOTH_DIFFUSION_FLUX3_WINDOW_REORDER",
+    ):
+        monkeypatch.delenv(env, raising = False)
+    windows = {"a": 80, "b": 160, "c": 80, "d": 160}
+    monkeypatch.setattr(f3, "flux3_row_key", lambda pipe, text: windows.get(text))
+
+    def plan(texts):
+        jobs = [(p, 555 + i) for i, p in enumerate(texts)]
+        order = []
+        chunks = D._generation_chunks(
+            _family(FLUX3_KLEIN_FAMILY_NAME),
+            jobs,
+            1,
+            pipe = SimpleNamespace(is_distilled = True),
+            rows_alone = True,
+            rows_pairs = True,
+            row_order = order,
+        )
+        assert [job for chunk in chunks for job in chunk] == [
+            jobs[i] for i in (order or range(len(jobs)))
+        ]
+        return [[seed - 555 for _, seed in chunk] for chunk in chunks]
+
+    assert plan("abcd") == [[0, 2], [1, 3]]
+    assert plan("abc") == [[0, 2], [1]]
+    assert plan("axbycd") == [[0, 4], [1], [2, 5], [3]]
+    assert plan("abac") == [[0], [1], [2, 3]]
+    assert plan("abbc") == [[0, 3], [1, 2]]
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FLUX3_WINDOW_REORDER", "0")
+    assert plan("abcd") == [[0], [1], [2], [3]]
+    assert plan("acbd") == [[0, 1], [2, 3]]
+
+
+def test_flux3_ordered_prefix_survives_split_and_duplicate_jobs():
+    images, seeds, ready = [], [], {}
+    order = [0, 2, 1, 3]
+    jobs = [("short", 7), ("long", 9), ("short", 7), ("other long", 7)]
+
+    def finish(indices):
+        D._append_flux3_rows(images, seeds, order, ready, [jobs[i] for i in indices], list(indices))
+
+    finish([0, 2])
+    assert (images, seeds) == ([0], [7])
+    finish([1])
+    assert (images, seeds) == ([0, 1, 2], [7, 9, 7])
+    finish([3])
+    assert (images, seeds) == ([0, 1, 2, 3], [7, 9, 7, 7])
+    assert not ready
 
 
 def test_without_pairs_rows_stay_alone_and_without_rows_alone_the_batch_is_whole():
@@ -130,7 +219,7 @@ def test_generate_wires_pairs_only_behind_rows_alone():
     import inspect
 
     src = inspect.getsource(D.DiffusionBackend.generate)
-    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state)" in src
+    assert "rows_alone = len(jobs) > 1 and self._flux3_rows_alone(state, guidance)" in src
     assert "rows_pairs = rows_alone and self._flux3_rows_pairs(state, guidance)" in src
     assert "flux3_rows_pair_render(state.pipe, rows_pairs and len(chunk) == 2)" in src
 
@@ -247,6 +336,59 @@ def test_a_pair_splits_from_the_first_step_and_each_image_is_its_one_card_render
     assert router.stats["sequence_splits"] == 0
     assert len(built) == 1
     assert not router.rows_paired
+
+
+@needs_flux3
+@pytest.mark.parametrize(
+    "case", ["1536", "2048", "default", "off", "fits", "short", "lost", "unknown", "edit"]
+)
+def test_large_pair_reprices_one_row_after_the_encoder_loan(monkeypatch, case):
+    from core.inference import diffusion_vae_oom as recovery
+
+    pipe, model, router, built = _armed()
+    pipe.is_distilled = True
+    pipe.vae = torch.nn.Identity()
+    layers = torch.nn.ModuleList([torch.nn.Linear(2, 2) for _ in range(32)])
+    pipe.text_encoder = torch.nn.Sequential(layers)
+    monkeypatch.setenv("UNSLOTH_FLUX3_SPLIT_TE_LOAN", "0" if case == "off" else "1")
+    if case == "default":
+        monkeypatch.delenv("UNSLOTH_FLUX3_PAIR_TE_LOAN", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_FLUX3_PAIR_TE_LOAN", "1")
+    monkeypatch.setattr(sp, "_card_identity", lambda dev: ("Tesla T4", (7, 5)))
+    monkeypatch.setattr(recovery, "_host_free_mib", lambda: 8192)
+    parked, returned = [], []
+    monkeypatch.setattr(recovery, "_to_host", parked.append)
+    monkeypatch.setattr(recovery, "_return_to", lambda layer, device: returned.append(layer))
+
+    def room():
+        if case == "unknown" or (case == "lost" and parked):
+            return None, None
+        freed = len(parked) == 16 and case != "short"
+        return (5000 if freed or case == "fits" else 500), 15360
+
+    try:
+        assert router.build_at_load(4096) is None
+        router.admitted_tokens = IMG - 1
+        monkeypatch.setattr(router, "_secondary_free_total_mib", room)
+        side = 1536 if case == "1536" else 2048
+        kwargs = dict(height = side, width = side, image = 1 if case == "edit" else None)
+        latents, emb = _inputs(2)
+        with mg.flux3_rows_pair_render(pipe, True), mg.flux3_split_room(pipe, 16, kwargs):
+            assert not parked
+            out = _loop(model, latents, emb)
+            assert not returned
+        assert torch.equal(out, _one_card_rows(latents, emb))
+        split = case in ("1536", "2048", "fits")
+        assert router.stats["batch_splits"] == (STEPS if split else 0)
+        assert router.stats["rows_alone_steps"] == (0 if split else STEPS)
+        assert router.stats["sequence_splits"] == 0
+        assert parked == (list(layers[:16]) if case in ("1536", "2048", "short", "lost") else [])
+        assert returned == parked[::-1]
+        assert router._lend_split_room is None and not router.rows_paired
+        assert len(built) == 1
+    finally:
+        mg.uninstall_cfg_parallel(pipe)
 
 
 @needs_flux3

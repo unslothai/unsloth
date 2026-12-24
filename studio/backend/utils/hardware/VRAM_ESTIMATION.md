@@ -113,8 +113,10 @@ Activations = max(Per_layer_with_gc, Non_flash_attention)
 ```
 
 Unsloth resolves the attention implementation with Unsloth's
-`resolve_attention_implementation` helper and uses that result directly. The
-estimator does not duplicate model-family attention policy.
+`resolve_attention_implementation` helper. Some families resolve to `eager` but
+train with Unsloth's own FlexAttention or SDPA code (gpt-oss, and Gemma 3 on GPUs
+without FlexAttention): `attention_used_in_training` names what really runs. Both
+live in Unsloth, so the estimator does not duplicate model-family attention policy.
 
 | GC Mode | Full FT | LoRA/QLoRA |
 |---------|---------|------------|

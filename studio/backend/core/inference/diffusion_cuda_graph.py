@@ -24,6 +24,7 @@ from .diffusion_bg_compile import eager_forced as _bg_eager_forced
 from .diffusion_bg_compile import force_eager as _bg_force_eager
 from . import diffusion_compile_verdict as _cverdict
 from .diffusion_offload_prefetch import placement_epoch as _placement_epoch
+from .stop_pacing import StopRequested
 
 BG_PLANNED_REPLAY_ENV = "UNSLOTH_DIFFUSION_BG_COMPILE_PLANNED"
 
@@ -73,6 +74,15 @@ def _refuse_race_recording(module: Any, what: str) -> None:
     if racing():
         from .diffusion_batch_race import WouldRecord
         raise WouldRecord(f"its step would {what} a CUDA graph of {type(module).__name__}")
+
+
+def _pass_after_load() -> bool:
+    """This step belongs to the pass after a load (``DiffusionBackend.after_load_pass``), not to an image."""
+    try:
+        from .diffusion_batch_idle_race import may_compile
+    except Exception:  # noqa: BLE001
+        return False
+    return may_compile()
 
 
 _BATCH_ROWS: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar(
@@ -223,9 +233,36 @@ def _length_varies(module: Any) -> bool:
 _REFERENCE_KWARGS = ("image_cond_hidden_states", "image_cond_ids")
 
 
-def _image_scope(args: tuple, kwargs: dict) -> tuple:
+# A denoiser whose ``hidden_states`` packs [conditioning][image] (Ideogram 4.6) carries its render's canvas label
+# (diffusion_ideogram4_6.track_packed_scopes): the packed length alone also carries the prompt.
+PACKED_CANVAS_ATTR = "_unsloth_packed_canvas"
+
+
+def _packed_scope(module: Any, first: Any) -> Optional[tuple]:
+    label = getattr(module, PACKED_CANVAS_ATTR, None) if module is not None else None
+    if label is None or not _torch().is_tensor(first) or len(first.shape) < 2:
+        return None
+    return (
+        "packed",
+        label,
+        first.shape[0],
+        tuple(first.shape[2:]),
+        first.dtype,
+        first.device.type,
+        first.device.index,
+    )
+
+
+def _image_scope(
+    args: tuple,
+    kwargs: dict,
+    module: Any = None,
+) -> tuple:
     """Latents key plus reference images: the call's non-text shape (prompt length excluded)."""
     first = args[0] if args else next(iter(kwargs.values()), None)
+    packed = _packed_scope(module, first)
+    if packed is not None:
+        return packed
     refs = tuple((name, graph_key(kwargs[name])) for name in _REFERENCE_KWARGS if name in kwargs)
     return (graph_key(first),) + refs if refs else graph_key(first)
 
@@ -2038,6 +2075,12 @@ class GraphedForward:
         self._open_warmups.clear()
         self._real_warm.clear()  # new weights may compile a new variant: its first real steps warm it again
         self._real_warm_closed.clear()
+        identity = self.__dict__.get("_cv_identity")
+        if identity is not None:
+            fresh = (identity[0], _cverdict.module_signature(self.module))
+            if fresh != identity:
+                self._cv_identity = fresh
+                getattr(self, "_cverdict", {}).clear()
         for state in getattr(self, "_cverdict", {}).values():
             state["graph_keys"].clear()
             if state["verdict"] is None:
@@ -2050,6 +2093,25 @@ class GraphedForward:
                 pass
         self._release()
         return self
+
+    def forget_first_step(self) -> None:
+        """Stop ended the load's first step between two blocks. Left as the warm-up, the next image's first step, which
+        compiles the rest, would be timed as the eager reference."""
+        if self.cache:
+            return
+        # not ``reset``: with nothing recorded it only empties the card's cache, up to 0.8 s that Stop would wait
+        for books in (
+            self._judge,
+            self._warmed,
+            self._real_warm,
+            self._real_warm_closed,
+            self._open_warmups,
+            self._render_scopes,
+            self._sealed_scopes,
+            self._scope_captures,
+            getattr(self, "_cverdict", {}),
+        ):
+            books.clear()
 
     def _reclaim_for_solo_oom(self, what: str) -> bool:
         """Out of memory on a size-1 call: give the batched graphs' pool back first; True when it held any (the caller
@@ -2266,7 +2328,7 @@ class GraphedForward:
             "eager_seen": 0,
             "compiled_seen": 0,
             "graph_keys": set(),
-            "image": _image_scope(args, kwargs),
+            "image": _image_scope(args, kwargs, self.module),
             "verdict": None,
             "eager_ms": None,
             "compiled_ms": None,
@@ -2449,6 +2511,23 @@ class GraphedForward:
                     state["eager"].append((start, end))
         return out
 
+    def _rehearse(
+        self, call: Any, args: tuple, kwargs: dict, eager_args: tuple, eager_kwargs: dict
+    ) -> Any:
+        """A step of the pass after a load: compiles what an image's warm-up steps would (copies laid out like the
+        capture statics) and leaves no trace. Counted as a timed eager step, it left the first image's slow first
+        step as the reference: klein int8 on an RTX 4090 held to 8 GB kept a recording that is no faster than its eager
+        step, and later images took 0.88 s instead of 0.80 s."""
+        live: list = []
+        spec = _flatten((args, kwargs), live)
+        try:
+            statics = self._statics(live)
+        except _torch().cuda.OutOfMemoryError:
+            return self._eager(eager_args, eager_kwargs)
+        self.stats["eager_calls"] += 1
+        args, kwargs = _rebuild(spec, statics)
+        return call(*args, **kwargs)
+
     def _judge_state(self, key: Any) -> dict:
         state = self._judge.get(key)
         if state is None:
@@ -2475,17 +2554,24 @@ class GraphedForward:
         return self.orig(*args, **kwargs)
 
     def _verdict_says_eager(self, args: tuple, kwargs: dict) -> bool:
+        if _bg_eager_forced() or not self._verdict_applies():
+            return False
         table = self.__dict__.get("_cverdict")
-        if not table or _bg_eager_forced():
+        if not table and not _cverdict.cache_enabled():
             return False
         try:
-            state = table.get(graph_key((args, kwargs)))
+            key = graph_key((args, kwargs))
+            state = None if table is None else table.get(key)
+            if state is None and _cverdict.cache_enabled():
+                # A bypass before this shape's first recorded call: a verdict stored by an earlier load still applies.
+                state = self._verdict_state(args, kwargs)
+                table = self.__dict__.get("_cverdict") or {}
             if state is not None and (
                 state["verdict"] is not None or state["eager_seen"] or state["eager"]
             ):
                 # Own verdict, or its eager side is being timed: today's path until decided.
                 return state["verdict"] == "eager"
-            image = _image_scope(args, kwargs)
+            image = _image_scope(args, kwargs, self.module)
         except Exception:  # noqa: BLE001
             return False
         if image is None:
@@ -2695,7 +2781,9 @@ class GraphedForward:
             if not declined:
                 entry = self.cache.get(key)
                 scope = (
-                    _image_scope(args, kwargs) if getattr(self, "length_varies", False) else None
+                    _image_scope(args, kwargs, self.module)
+                    if getattr(self, "length_varies", False)
+                    else None
                 )
                 # A key that also follows the step (NVFP4 protect branch, a pre-hook's branch flag) has variants a
                 # later step of this render still has to record: its scope seals when the render ends (seal_lengths).
@@ -2722,6 +2810,8 @@ class GraphedForward:
             if _has_float(key):
                 self.stats["refused_float"] += 1
                 return self._eager(eager_args, eager_kwargs)
+            if _pass_after_load():
+                return self._rehearse(call, args, kwargs, eager_args, eager_kwargs)
             if scope is not None:
                 self._render_scopes.add(scope)
             if (
@@ -2778,6 +2868,8 @@ class GraphedForward:
                     spec = _flatten((args, kwargs), live)
                     warm_args, warm_kwargs = _rebuild(spec, self._statics(live))
                     return call(*warm_args, **warm_kwargs)
+                except StopRequested:  # not a failure: the load keeps its graphs
+                    raise
                 except Exception as exc:  # noqa: BLE001 - like a failed capture: never fails the render
                     if rows is not None and _is_oom(exc):
                         # Out of memory warming a batched shape (as when recording one): drop only the batched
@@ -2811,6 +2903,8 @@ class GraphedForward:
                     try:
                         warm_args, warm_kwargs = _rebuild(spec, self._statics(live))
                         return call(*warm_args, **warm_kwargs)
+                    except StopRequested:
+                        raise
                     except Exception as exc:  # noqa: BLE001 - still out of memory: eager, as before
                         warm_args = warm_kwargs = live = None
                         return self._warmup_failed(exc, eager_args, eager_kwargs)
@@ -4169,6 +4263,8 @@ def wrappers_over(model: Any) -> tuple:
 def _holds_graphs(handle: Any) -> bool:
     if getattr(handle, "cache", None):
         return True
+    if any(getattr(seg, "cache", None) for seg in getattr(handle, "segments", None) or ()):
+        return True
     fallback = getattr(handle, "fallback_handle", None)
     return fallback is not None and fallback is not handle and _holds_graphs(fallback)
 
@@ -4200,6 +4296,13 @@ def reset_all(handles: Any, strict: bool = False) -> None:
     _drop_pool_if_unused()
     if strict and failed:
         raise RuntimeError("could not drop every captured CUDA graph: " + "; ".join(failed))
+
+
+def forget_first_step(handles: Any) -> None:
+    for handle in handles or ():
+        forget = getattr(handle, "forget_first_step", None)
+        if callable(forget):
+            forget()
 
 
 def uninstall_all(handles: Any, *, logger: Any = None) -> None:

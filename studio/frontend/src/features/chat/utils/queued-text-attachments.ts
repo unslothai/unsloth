@@ -15,6 +15,8 @@ export type QueuedPrompt = {
   prompt: string;
   attachments?: CompleteAttachment[];
   attachmentFiles?: File[];
+  /** Names of files a restart could not bring back. */
+  lostFiles?: string[];
 };
 
 export async function prepareQueuedPromptFiles(

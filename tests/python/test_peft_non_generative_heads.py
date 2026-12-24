@@ -153,7 +153,7 @@ def test_ctc_and_classifier_heads_are_trained_and_saved():
     assert (
         "_cannot_generate or _is_audio_head_model(model)" in source
     )  # ParakeetForCTC can generate
-    assert "type(model) is PeftModel" in source  # a generic PeftModel is not wrapped twice
+    assert "isinstance(model, PeftModel)" in source  # a generic PeftModel is not wrapped twice
 
 
 def test_num_labels_on_an_audio_classifier_loads_the_audio_head():

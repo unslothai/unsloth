@@ -25,6 +25,7 @@ from ._custom_dtype import register_custom_dtype
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
+from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
 from .qwen3 import FastQwen3Model
@@ -43,7 +44,8 @@ from .inkling2_default_load import (
     resolve_inkling2_nf4_experts_only,
     inkling2_resolver_target,
 )
-from .onthefly_quant import onthefly_lowbit_load
+from .onthefly_quant import onthefly_fp4_active, onthefly_lowbit_load
+from .fsdp2_load import refuse_resize, table_rows
 from .fsdp2_load import sharded_load_env as fsdp2_sharded_load_env
 from .float8_training import (
     convert_model_to_float8_training,
@@ -64,7 +66,12 @@ from .mistral_format import (
     mistral_format_redirect,
     prepare_mistral_format_checkpoint,
 )
-from .lora_init import adapter_used_fast_pissa, fast_lora_init, record_fast_pissa
+from .lora_init import (
+    adapter_used_fast_pissa,
+    fast_lora_init,
+    guard_copied_adapter_init,
+    record_fast_pissa,
+)
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .gguf_packed import gguf_packed_config_scope
@@ -77,6 +84,8 @@ from .loader_utils import (
     _exclude_rope_inv_freq_from_ddp,
     _get_fp8_mode_and_check_settings,
     _fp8_load_as_is,
+    _fp8_checkpoint_is_prequantized,
+    _first_fp8_notice_of_this_load,
     _keep_fp8_checkpoint_for_int8,
     _fp8_dequantize_quantization_config,
     _drop_fp8_dequantize_conversions,
@@ -286,20 +295,6 @@ global DISABLE_COMPILE_MODEL_NAMES
 # Must be alphabetically sorted for each entry.
 
 
-def _fold_rope_parameters(rope_scaling, kwargs):
-    """transformers v5 and TRL's model_init_kwargs spell the RoPE override `rope_parameters`.
-    Read it as `rope_scaling`, else FastLanguageModel ignores it (and its auto linear scaling
-    replaces a YaRN request) and FastModel passes it to the model constructor, which fails."""
-    rope_parameters = kwargs.pop("rope_parameters", None)
-    if rope_parameters is None:
-        return rope_scaling
-    if rope_scaling is not None and dict(rope_scaling) != dict(rope_parameters):
-        raise ValueError(
-            "Unsloth: `rope_scaling` and `rope_parameters` were both given and differ; pass one."
-        )
-    return rope_parameters
-
-
 def _strip_unsloth_bnb_4bit_suffix(model_name: str) -> str:
     """Remove Unsloth 4bit suffixes without lowercasing (HF cache dirs are case-sensitive)."""
     s = model_name
@@ -351,6 +346,15 @@ def _record_modelscope_repo_id(model, repo_id, local_dir):
                 setattr(owner, attr, repo_id)
                 # A non-PEFT GGUF export still converts the snapshot in place.
                 module._unsloth_modelscope_snapshot = str(local_dir)
+
+
+def _record_hub_location(model, cache_dir, subfolder, variant):
+    if cache_dir is not None:
+        model._unsloth_hub_cache_dir = os.fspath(cache_dir)
+    if subfolder:
+        model._unsloth_hub_subfolder = str(subfolder)
+    if variant:
+        model._unsloth_hub_variant = str(variant)
 
 
 def _modelscope_snapshot_or_none(repo_id):
@@ -716,7 +720,46 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
     return max(rows, default = None)
 
 
+def _adapter_token_rows(adapter_name, **hub_kwargs):
+    """`trainable_token_indices` adapters save the trained rows only, so their highest token id sizes the table."""
+    from peft import PeftConfig
+
+    try:
+        indices = PeftConfig.from_pretrained(adapter_name, **hub_kwargs).trainable_token_indices
+    except Exception:
+        return None
+    if isinstance(indices, dict):
+        indices = [i for rows in indices.values() for i in rows]
+    return max(indices) + 1 if indices else None
+
+
+def _output_vocab_rows(output):
+    """Row count of `output` without reading `.weight` on a packed GGUF head (which decodes the whole matrix)."""
+    if getattr(output, "_unsloth_packed_lm_head", False) or "weight" not in getattr(
+        output, "_parameters", {}
+    ):
+        out_features = getattr(output, "out_features", None)
+        if isinstance(out_features, int):
+            return out_features
+    return table_rows(output.weight)
+
+
 def _resize_vocab(model, new_size):
+    refuse_resize(model, new_size)
+    try:
+        getter = getattr(model, "get_output_embeddings", None)
+        output = getter() if callable(getter) else None
+    except Exception:
+        output = None
+    if (
+        output is not None
+        and getattr(output, "_unsloth_packed_lm_head", False)
+        and new_size != getattr(output, "out_features", None)
+    ):
+        # Densify once: resize_token_embeddings reads `.weight` repeatedly.
+        densify = getattr(output, "unsloth_densify", None)
+        if callable(densify):
+            densify(reason = "resizing the vocabulary needs a dense lm_head")
     model.resize_token_embeddings(new_size)
     # resize_token_embeddings rebuilds the embedding and drops _hf_hook, so this is the last module swap of all, after every repair above.
     try:
@@ -734,19 +777,96 @@ def _resize_vocab(model, new_size):
         )
 
 
+def _replay_added_rows(model, gguf_load = False):
+    """Rebuild the added rows from the tokenizer's recipe; PEFT saves only the trained ones on a GGUF base."""
+    # gguf_load: _remember_gguf_load runs after from_pretrained returns, so callers pass the flag.
+    if not gguf_load and "_unsloth_added_rows" not in getattr(model, "__dict__", {}):
+        return False
+    from ._utils import ADDED_ROWS_KEY, saved_tokenizer
+
+    tokenizer = saved_tokenizer(model)
+    history = (getattr(tokenizer, "init_kwargs", None) or {}).get(ADDED_ROWS_KEY)
+    if not isinstance(history, list) or not history:
+        return False
+    try:
+        from unsloth_zoo.tokenizer_utils import _initialize_added_rows, _round_up_vocab
+
+        first = history[0]
+        base = first[0] if isinstance(first, list) and first else None
+        if type(base) is not int:
+            return False
+        rows = table_rows(model.get_input_embeddings().weight)
+        output = model.get_output_embeddings()
+        out_rows = _output_vocab_rows(output) if output is not None else base
+    except Exception:
+        return False
+    if rows not in (base, len(tokenizer)) or out_rows not in (base, rows):
+        return False
+    size, previous = base, None
+    for entry in history:
+        if not isinstance(entry, list) or len(entry) != 6:
+            return False
+        old_rows, start, end, multiple, pieces, alpha = entry
+        if not all(type(i) is int for i in (old_rows, start, end)) or old_rows != size:
+            return False
+        if (
+            not 0 < start <= size
+            or not start < end <= len(tokenizer)
+            or previous not in (None, start)
+        ):
+            return False
+        if multiple is not None and (type(multiple) is not int or multiple <= 1):
+            return False
+        if type(alpha) not in (int, float) or not 0 <= alpha <= 1:
+            return False
+        if pieces is not None and (
+            not isinstance(pieces, list)
+            or len(pieces) != end - start
+            or any(
+                not isinstance(p, list) or any(type(i) is not int or not 0 <= i < start for i in p)
+                for p in pieces
+            )
+        ):
+            return False
+        previous = end
+        if end > size:
+            size = _round_up_vocab(end, multiple)
+    if previous != len(tokenizer):
+        return False
+    if rows != base or out_rows != base:
+        _resize_vocab(model, base)
+    for _, start, end, multiple, pieces, alpha in history:
+        _initialize_added_rows(model, start, end, multiple, pieces, alpha)
+    print(
+        f"Unsloth: rebuilt the {previous - base} token rows add_new_tokens added before training."
+    )
+    return True
+
+
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter trained after adding tokens saves more embedding rows than its base, which PeftModel refuses to load (#1215)."""
     rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    trained_rows_only = rows is None
+    if trained_rows_only:
+        rows = _adapter_token_rows(adapter_name, **hub_kwargs)
+    if rows is None:
+        return False
     try:
-        current = model.get_input_embeddings().weight.shape[0]
+        current = table_rows(model.get_input_embeddings().weight)
         # patch_model_and_tokenizer grows only the input embedding to len(tokenizer), so lm_head can still be short.
         output = model.get_output_embeddings()
         if output is not None:
-            current = min(current, output.weight.shape[0])
+            current = min(current, _output_vocab_rows(output))
     except Exception:
         return False
-    if rows is None or rows <= current:
+    if rows <= current:
         return False
+    if trained_rows_only:
+        from ._utils import saved_tokenizer
+
+        # Tokens added after the last trained one need a row too.
+        tokenizer = saved_tokenizer(model)
+        rows = max(rows, len(tokenizer) if hasattr(tokenizer, "__len__") else 0)
     print(f"Unsloth: the adapter adds tokens, so the vocabulary grows from {current} to {rows}.")
     _resize_vocab(model, rows)
     return True
@@ -1184,11 +1304,11 @@ def _fix_rope_inv_freq(model):
                 )
                 inv_freq = module._apply_inv_freq_scaling(inv_freq)
             module.inv_freq = inv_freq
-            for device_idx in range(len(module.multi_gpu_cos_cached)):
-                if module.multi_gpu_cos_cached[device_idx] is not None:
+            for cached in list(module.multi_gpu_cos_cached):
+                if cached is not None:
                     module._set_cos_sin_cache(
                         seq_len = module.current_rope_size,
-                        device = torch.device(DEVICE_TYPE_TORCH, device_idx),
+                        device = cached.device,
                         dtype = torch.get_default_dtype(),
                     )
 
@@ -1232,7 +1352,7 @@ def _fix_rope_inv_freq(model):
                         )
                     for device_idx in range(len(module.multi_gpu_short_cos_cached)):
                         if module.multi_gpu_short_cos_cached[device_idx] is not None:
-                            device_obj = torch.device(DEVICE_TYPE_TORCH, device_idx)
+                            device_obj = module.multi_gpu_short_cos_cached[device_idx].device
                             module.multi_gpu_short_cos_cached[device_idx] = (
                                 emb.cos() * module.scaling_factor
                             ).to(dtype = dtype, device = device_obj, non_blocking = True)
@@ -1264,8 +1384,8 @@ def _patch_from_pretrained_rope_fix():
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
-# transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
-# package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
+# transformers >= 5.25 kernelizes every load by default (use_kernels = None means on; Unsloth keeps that for Mamba
+# layers only) through the `kernels` package. The load dies after the weights are in when a kernel cannot be resolved:
 # offline (HF_HUB_OFFLINE, Studio's GGUF runs) with the kernel not cached, or online when the lookup cannot complete
 # (rate limited, publisher trust unverifiable, token refused). The model runs without the kernel.
 _OFFLINE_KERNEL_MISS = re.compile(
@@ -1310,6 +1430,46 @@ def _offline_kernel_miss(error, stop = None):
     return None
 
 
+# Set by the user, this keeps transformers' own default.
+_HUB_KERNELS_ENV = "USE_HUB_KERNELS"
+_HUB_KERNELS_SAID = False
+# Layers whose torch version steps through the sequence in Python: the Hub kernel is their only fast path.
+_HUB_SCAN_KERNELS = frozenset(
+    ("mamba_chunk_scan_combined", "mamba_inner_fn", "selective_scan_fn", "selective_state_update")
+)
+
+
+def _needs_hub_kernels(model):
+    """True for a model with Mamba layers, by the names kernelize looks up."""
+    return any(
+        getattr(type(layer), "kernel_layer_name", None) in _HUB_SCAN_KERNELS
+        for module in model.modules()
+        for layer in (module, *(getattr(module, "_kernel_funcs", None) or {}).values())
+    )
+
+
+def _say_hub_kernels_on():
+    global _HUB_KERNELS_SAID
+    if not _HUB_KERNELS_SAID:
+        _HUB_KERNELS_SAID = True
+        _print_best_effort(
+            "Unsloth: Hub kernels are on, so transformers may download compiled kernels from Hugging Face and run "
+            "them in place of some layers. use_kernels = False turns them off."
+        )
+
+
+def _print_best_effort(line):
+    """A non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
+    fail the load."""
+    try:
+        try:
+            print(line)
+        except UnicodeEncodeError:
+            print(line.encode("ascii", "backslashreplace").decode("ascii"))
+    except (OSError, ValueError):
+        pass
+
+
 def _set_use_kernels_or_skip(original, model, args, kwargs):
     """original(model, *args, **kwargs). Under the default use_kernels, a Hub kernel that cannot be resolved resets
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
@@ -1320,7 +1480,12 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         if use_kernels:
             # The caller's own kernelize: no longer the default load's.
             _HUB_KERNEL_FORWARDS.pop(model, None)
+            _say_hub_kernels_on()
         return original(model, *args, **kwargs)
+    if default is True:
+        if _HUB_KERNELS_ENV not in os.environ and not _needs_hub_kernels(model):
+            return original(model, False)
+        _say_hub_kernels_on()
     # Each layer the default kernelize bound -> its repo, and the kernel forward functions it bound.
     layers, hub_forwards = _HUB_KERNEL_FORWARDS.get(model, ((), ()))
 
@@ -1351,13 +1516,36 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
         output = original(model, *args, **kwargs)
+        if default is model:
+            # A train() / eval() mode switch only swaps the Hub kernels. Its kernelize also drops (fallback) or
+            # rebinds every instance forward set since the load (Ulysses context parallel exchanges, ...), which
+            # then silently stop running: put those back. A plain bound class forward is no override.
+            for m, name, forward in forwards:
+                if m.__dict__.get(name) is forward or (
+                    getattr(forward, "__self__", None) is m
+                    and getattr(forward, "__func__", None) is getattr(type(m), "forward", None)
+                ):
+                    continue
+                m.__dict__[name] = forward
+        # Hub kernels are the bound forwards kernelize just set: never an override kept from before, nor the class
+        # forward a fallback leaves behind accelerate's hook.
+        overrides = {id(forward) for _, _, forward in forwards}
         bound = [
             (m, forward)
             for m in model.modules()
             if "_kernel_repo" in m.__dict__
             for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
             if getattr(forward, "__self__", None) is m
+            and id(forward) not in overrides
+            and getattr(forward, "__func__", None) is not getattr(type(m), "forward", None)
         ]
+        if default is model:
+            # A restored override replaced the layer's new kernel: its marker no longer names a running kernel, and
+            # left there it would read as another kernelize on the next switch.
+            kernelized = {m for m, _ in bound}
+            for m in model.modules():
+                if "_kernel_repo" in m.__dict__ and m not in kernelized:
+                    del m.__dict__["_kernel_repo"]
         _HUB_KERNEL_FORWARDS[model] = (
             weakref.WeakKeyDictionary({m: m.__dict__["_kernel_repo"] for m, _ in bound}),
             {forward.__func__ for _, forward in bound},
@@ -1394,19 +1582,14 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
         + ("Load once online, or pass" if offline else "Pass")
         + " use_kernels = False to skip this."
     )
-    # Best effort: a non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
-    # fail the recovered load.
-    try:
-        try:
-            print(line)
-        except UnicodeEncodeError:
-            print(line.encode("ascii", "backslashreplace").decode("ascii"))
-    except (OSError, ValueError):
-        pass
+    _print_best_effort(line)
     return None
 
 
 def _patch_from_pretrained_offline_kernels():
+    """Hub kernels fetch and run Hub code at load, need a network and change numerics. Unless the caller passes
+    use_kernels / kernel_config / kernels_mode or sets USE_HUB_KERNELS, only models in need of them get them
+    (_needs_hub_kernels). A kernel that cannot be resolved does not fail such a load."""
     import functools
     from transformers import PreTrainedModel
 
@@ -1531,6 +1714,118 @@ def _reattach_saved_mtp_head(
         )
 
 
+# lora_dtype unset: float32 adapters stay unless they are MoE expert LoRA whose float32 adapters and gradients would
+# take more than this share of the GPU memory left after get_peft_model (UNSLOTH_AUTO_BF16_LORA=0 keeps float32).
+_AUTO_BF16_LORA_FREE_SHARE = 0.25
+
+
+def _auto_bf16_lora_choice(
+    expert_bytes,
+    adapter_bytes,
+    free_bytes,
+    bf16_supported,
+    enabled = True,
+):
+    """True when unset lora_dtype should become bfloat16: routed-expert LoRA present, a bfloat16 GPU, and the float32
+    adapters plus their float32 gradients (2 x adapter_bytes) above _AUTO_BF16_LORA_FREE_SHARE of the free memory.
+    Inkling-2-Mini r 16 on a 24 GB card: 1.51 GiB of float32 adapters, 3.0 GiB with gradients, 8.4 GiB free -> 36%."""
+    if (
+        not enabled
+        or not bf16_supported
+        or expert_bytes <= 0
+        or free_bytes is None
+        or free_bytes <= 0
+    ):
+        return False
+    return 2 * adapter_bytes > _AUTO_BF16_LORA_FREE_SHARE * free_bytes
+
+
+def _auto_lora_dtype(model):
+    """torch.bfloat16 when _auto_bf16_lora_choice says the float32 expert adapters would crowd a GPU, else None."""
+    ep = 1
+    if is_distributed():
+        # Other distributed ranks (DDP / FSDP / TP) would each decide alone and could disagree; they pass lora_dtype.
+        # Expert parallel ranks decide together: any crowded card switches every rank, unless one of them cannot.
+        from .ep_native import ep_env_mesh, ep_env_size
+
+        ep = ep_env_size()
+        if ep <= 1:
+            return None
+        ep_env_mesh()  # the process group the ranks agree over
+    can, crowded = _auto_bf16_lora_state(model, ep)
+    if ep > 1:
+        from .portable_resume import _agree
+        can = _agree(can)
+        if _agree(crowded is None):
+            crowded = None
+        elif crowded is None:
+            crowded = ()  # another rank's card
+    if not can or crowded is None:
+        return None
+    if crowded and int(os.environ.get("RANK") or 0) == 0:
+        adapter_bytes, free_bytes = crowded
+        print(
+            f"Unsloth: the float32 LoRA adapters on the MoE experts ({adapter_bytes / 2**30:.2f} GiB, twice that with "
+            f"gradients) would take a large share of the {free_bytes / 2**30:.1f} GiB of free GPU memory, so Unsloth's "
+            "trainer steps them in bfloat16 with stochastic rounding. Pass lora_dtype = torch.float32 (or set UNSLOTH_AUTO_BF16_LORA=0) to "
+            "keep float32."
+        )
+    return torch.bfloat16
+
+
+def _auto_bf16_lora_state(model, ep = 1):
+    """(this process may use bfloat16 adapters, (float32 adapter bytes, free bytes) of a crowded GPU or None). `ep`:
+    each rank keeps 1 / ep of the expert adapters; whole ones free the rest at the split."""
+    enabled = os.environ.get("UNSLOTH_AUTO_BF16_LORA", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    if not enabled or not torch.cuda.is_available():
+        return False, None
+    from ..optimizers.bf16_stochastic_rounding import (
+        _ADAPTER_KEYS,
+        _float16_frozen_weights,
+        bf16_stochastic_rounding_enabled,
+    )
+
+    # Without the rounding, bfloat16 adapters lose updates under their spacing; a float16 model keeps float32 ones.
+    if not bf16_stochastic_rounding_enabled() or _float16_frozen_weights(model):
+        return False, None
+    # Per device: under a device_map spread each GPU holds only its share of the adapters.
+    per_device = {}
+    for name, p in model.named_parameters():
+        if ep > 1 and p.is_meta and ".experts." in name and any(k in name for k in _ADAPTER_KEYS):
+            ep = 1  # a sharded load left the other ranks' experts on meta: this rank's share is already cut
+        if (
+            p.requires_grad
+            and p.dtype == torch.float32
+            and p.is_cuda
+            and any(k in name for k in _ADAPTER_KEYS)
+        ):
+            sizes = per_device.setdefault(p.device, [0, 0])
+            sizes[1] += p.numel() * p.element_size()
+            if ".experts." in name:
+                sizes[0] += p.numel() * p.element_size()
+    if not any(expert_bytes for expert_bytes, _ in per_device.values()):
+        return True, None
+    try:
+        bf16_supported = torch.cuda.is_bf16_supported()
+        crowded = None
+        for device, (expert_bytes, adapter_bytes) in per_device.items():
+            free_bytes = torch.cuda.mem_get_info(device)[0]
+            remote = expert_bytes - expert_bytes // ep
+            expert_bytes, adapter_bytes = expert_bytes - remote, adapter_bytes - remote
+            free_bytes += remote
+            if _auto_bf16_lora_choice(expert_bytes, adapter_bytes, free_bytes, bf16_supported):
+                crowded = (adapter_bytes, free_bytes)
+                break
+    except Exception:
+        return False, None
+    return bool(bf16_supported), crowded
+
+
 def _lora_dtype_peft(fn):
     """get_peft_model(..., lora_dtype = torch.bfloat16): keep the LoRA / DoRA adapters in bfloat16 instead of
     Unsloth's float32. The trainer then steps them with stochastic rounding (optimizers/bf16_stochastic_rounding.py),
@@ -1549,6 +1844,17 @@ def _lora_dtype_peft(fn):
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
         out = fn(model, *args, **kwargs)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
+        if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
+            # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
+            if _auto_lora_dtype(model_out) is not None:
+                from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
+                for name, p in model_out.named_parameters():
+                    if (
+                        p.requires_grad
+                        and p.dtype == torch.float32
+                        and any(k in name for k in _ADAPTER_KEYS)
+                    ):
+                        p._unsloth_auto_bf16_lora = True
         if dtype is not None and isinstance(model_out, torch.nn.Module):
             cast_lora_adapters_(model_out, dtype)
         return out
@@ -1832,11 +2138,18 @@ class FastLanguageModel(FastLlamaModel):
             )
         if not full_finetuning:
             kwargs.pop("float8_training", None)
-        # The llama path reads offloaded layers from safetensors; FastModel loads packed GGUF layers to host.
-        _gguf_packed_offload = _gguf_packed and bool(
-            kwargs.get("offload_layers") or kwargs.get("block_swap_layers")
-        )
-        if load_in_8bit or full_finetuning or qat_scheme is not None or _gguf_packed_offload:
+        # The llama path reads offloaded layers from safetensors as dense or bnb 4-bit; FastModel loads packed
+        # GGUF and on-the-fly FP4 layers through load_layers_to_host so every layer keeps its quantized format.
+        _offload_requested = bool(kwargs.get("offload_layers") or kwargs.get("block_swap_layers"))
+        _gguf_packed_offload = _gguf_packed and _offload_requested
+        _onthefly_fp4_offload = bool(onthefly_fp4_active()) and _offload_requested
+        if (
+            load_in_8bit
+            or full_finetuning
+            or qat_scheme is not None
+            or _gguf_packed_offload
+            or _onthefly_fp4_offload
+        ):
             delegated, tokenizer = FastModel.from_pretrained(
                 on_model_resolved = on_model_resolved,
                 model_name = model_name,
@@ -1874,7 +2187,7 @@ class FastLanguageModel(FastLlamaModel):
                 **_gguf_dense,
                 **kwargs,
             )
-            if _gguf_packed_offload and not (
+            if (_gguf_packed_offload or _onthefly_fp4_offload) and not (
                 load_in_8bit or full_finetuning or qat_scheme is not None
             ):
                 # FastBaseModel.get_peft_model would leave the tokenizer left padded.
@@ -2007,6 +2320,7 @@ class FastLanguageModel(FastLlamaModel):
         old_model_name = model_name
         fp8_mode = None
         fp8_kept_for_int8 = False
+        fp8_prequantized_request = False
         if not use_exact_model_name:
             new_model_name = get_model_name(
                 model_name,
@@ -2023,6 +2337,18 @@ class FastLanguageModel(FastLlamaModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            # Already FP8: vLLM serves its own FP8 scheme, so no online FP8 (and its H100 gate) on top of it.
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
+            fp8_prequantized_request = load_in_fp8
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
@@ -2518,7 +2844,8 @@ class FastLanguageModel(FastLlamaModel):
                 max_lora_rank = max_lora_rank,
                 disable_log_stats = disable_log_stats,
                 qat_scheme = qat_scheme,
-                load_in_fp8 = load_in_fp8,
+                # FastModel remaps old_model_name again: without the request an FP8 repo maps to its 16-bit copy.
+                load_in_fp8 = fp8_prequantized_request or load_in_fp8,
                 unsloth_tiled_mlp = unsloth_tiled_mlp,
                 text_only = text_only,
                 *args,
@@ -2604,6 +2931,9 @@ class FastLanguageModel(FastLlamaModel):
             **kwargs,
         )
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
+        _record_hub_location(
+            model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
+        )
         # Also a caller's FineGrainedFP8Config(dequantize = True) and transformers' own pre-sm89 / CPU
         # dequantize; a no-op unless the load kept Fp8Dequantize conversions.
         _drop_fp8_dequantize_conversions(model)
@@ -2695,6 +3025,7 @@ class FastLanguageModel(FastLlamaModel):
             if _grouped_config is not None:
                 peft_load_kwargs["config"] = _grouped_config
             if not fast_inference:
+                _replay_added_rows(model, gguf_load = bool(kwargs.get("gguf_file")))
                 _grow_vocab_for_adapter(
                     model,
                     old_model_name,
@@ -2704,6 +3035,7 @@ class FastLanguageModel(FastLlamaModel):
                     cache_dir = kwargs.get("cache_dir"),
                 )
             # PEFT re-runs PiSSA at load: rebuild the residual with the algorithm that made the adapter.
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
@@ -2732,6 +3064,7 @@ class FastLanguageModel(FastLlamaModel):
                     trust_remote_code = trust_remote_code,
                     **peft_load_kwargs,
                 )
+            restore_embedding_for_trained_tokens(model)
             if fast_pissa:
                 record_fast_pissa(model)
             _reattach_saved_mtp_head(
@@ -2785,7 +3118,12 @@ from ..kernels import (
     patch_loss_functions,
     post_patch_loss_function,
 )
-from .vision import FastBaseModel, _is_text_seq2seq_config, _audio_lm_class
+from .vision import (
+    FastBaseModel,
+    _audio_lm_class,
+    _is_text_seq2seq_config,
+    restore_embedding_for_trained_tokens,
+)
 from .diffusion import FastDiffusionModel, is_diffusion_model_type
 from .diffusion_profiles import resolve_diffusion_profile
 from transformers import (
@@ -3180,6 +3518,16 @@ class FastModel(FastBaseModel):
             )
         else:
             new_model_name = model_name
+        if (
+            load_in_fp8 != False
+            and fast_inference
+            and _fp8_checkpoint_is_prequantized(model_name, revision, token, trust_remote_code)
+        ):
+            if _first_fp8_notice_of_this_load(model_name):
+                print(
+                    f"Unsloth: `{model_name}` is already an FP8 checkpoint, so `load_in_fp8` loads it as it is."
+                )
+            load_in_fp8 = False
         # Unmapped names come back unchanged, not None; conflicting flags are left to the precision check below.
         if (
             load_in_fp8 != False
@@ -3491,6 +3839,12 @@ class FastModel(FastBaseModel):
             trust_remote_code = trust_remote_code,
         )
         model_types_all = ",".join(model_types) + ","
+        if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
+            peft_config is not None and "glm5_next" in model_types
+        ):
+            # transformers has no causal LM class for a text-only merged GLM-5.3-Flash GGUF save.
+            from .gguf_packed_archs import glm5_next_causal_lm
+            glm5_next_causal_lm()
         _maybe_advise_fla_install(model_types)
         _raise_if_modeling_ignores_config(model_config, model_types)
         _vllm_unsupported = _vllm_unsupported_model_types(model_types) if fast_inference else []
@@ -4245,14 +4599,17 @@ class FastModel(FastBaseModel):
         # _grow_vocab_for_adapter resizes the embedding after the load, which the offload hooks do not survive.
         _adapter_grows_vocab = False
         if is_peft and not fast_inference and offload_embedding == OFFLOAD_EMBEDDING_AUTO:
-            _adapter_rows = _adapter_vocab_rows(
-                old_model_name,
+            _adapter_hub_kwargs = dict(
                 token = token,
                 revision = adapter_revision,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
-                header_only = True,
             )
+            _adapter_rows = _adapter_vocab_rows(
+                old_model_name, header_only = True, **_adapter_hub_kwargs
+            )
+            if _adapter_rows is None:
+                _adapter_rows = _adapter_token_rows(old_model_name, **_adapter_hub_kwargs)
             _text_config = (
                 model_config.get_text_config()
                 if hasattr(model_config, "get_text_config")
@@ -4317,6 +4674,9 @@ class FastModel(FastBaseModel):
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
+        _record_hub_location(
+            model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
+        )
 
         if resize_model_vocab is not None:
             _resize_vocab(model, resize_model_vocab)
@@ -4453,6 +4813,7 @@ class FastModel(FastBaseModel):
             if _grouped_config is not None:
                 peft_load_kwargs["config"] = _grouped_config
             if not fast_inference:
+                _replay_added_rows(model, gguf_load = bool(kwargs.get("gguf_file")))
                 _grow_vocab_for_adapter(
                     model,
                     old_model_name,
@@ -4461,6 +4822,7 @@ class FastModel(FastBaseModel):
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
+            guard_copied_adapter_init()
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
@@ -4468,9 +4830,31 @@ class FastModel(FastBaseModel):
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
+            _report_unplaced = contextlib.nullcontext()
+            try:
+                from unsloth_zoo.peft_utils import (
+                    adapter_layout_kwargs,
+                    report_unplaced_adapter_tensors,
+                )
+            except ImportError:
+                pass  # older unsloth_zoo
+            else:
+                # The full vision model given a LoRA of its text decoder alone (a CPU run, text_only = True), or back.
+                peft_load_kwargs.update(
+                    adapter_layout_kwargs(
+                        model,
+                        old_model_name,
+                        token = token,
+                        revision = revision,
+                        local_files_only = local_files_only,
+                        **peft_load_kwargs,
+                    )
+                )
+                _report_unplaced = report_unplaced_adapter_tensors()
             try:
                 load_config = peft_load_kwargs.get("config", peft_config)
                 with (
+                    _report_unplaced,
                     fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                     block_swap_shaped(
                         model,
@@ -4495,6 +4879,7 @@ class FastModel(FastBaseModel):
                 if _clippable_linear_cls is not None:
                     _LoraModel._create_and_replace = _original_car
 
+            restore_embedding_for_trained_tokens(model)
             model = FastBaseModel.post_patch_model(
                 model, use_gradient_checkpointing, trust_remote_code = trust_remote_code
             )

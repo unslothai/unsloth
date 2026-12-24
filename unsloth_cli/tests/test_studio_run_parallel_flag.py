@@ -499,6 +499,63 @@ def test_bad_engine_parallelism_or_gpus_is_refused_before_reexec(monkeypatch, ex
     assert message in result.output
 
 
+_STRATA_REPO = "unsloth/Qwen4-35B-A3B-GGUF"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        ["--model", f"{_STRATA_REPO}:UD-Q4_K_XL"],
+        ["--model", _STRATA_REPO, "--gguf-variant", "UD-Q4_K_XL"],
+    ],
+)
+def test_strata_takes_a_gguf_variant_either_way(monkeypatch, model):
+    result, captured = _invoke_run(monkeypatch, model + ["--engine", "strata"])
+    assert len(captured) == 1, result.output
+    argv = captured[0]["argv"]
+    assert _value_after(argv, "--model") == _STRATA_REPO, argv
+    assert _value_after(argv, "--gguf-variant") == "UD-Q4_K_XL", argv
+    assert _value_after(argv, "--engine") == "strata", argv
+    assert _value_after(argv, "--engine-precision") == "auto", argv
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["-fa", "on"], "does not use llama-server flags."),
+        (["--engram", "Q8_0"], "does not use --engram."),
+        (["--engine-precision", "fp8"], "does not use --engine-precision."),
+        (["--engine-parallelism", "data"], "does not use --engine-parallelism."),
+        (["--parallel", "8"], "does not use --parallel."),
+        (["--speculative-type", "off"], "does not use --speculative-type."),
+        (["--spec-draft-n-max", "5"], "does not use --spec-draft-n-max."),
+        (["--tensor-parallel"], "does not use --tensor-parallel."),
+        (["--gpu-memory-mode", "manual"], "does not use --gpu-memory-mode."),
+    ],
+)
+def test_strata_refuses_options_it_does_not_use(monkeypatch, extra, message):
+    result, captured = _invoke_run(
+        monkeypatch, ["--model", f"{_STRATA_REPO}:UD-Q4_K_XL", "--engine", "strata"] + extra
+    )
+    assert result.exit_code == 2 and not captured
+    assert f"Error: --engine strata {message}" in result.output
+
+
+@pytest.mark.parametrize("engine", ["vllm", "sglang"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--model", f"{_STRATA_REPO}:UD-Q4_K_XL"],
+        ["--model", _STRATA_REPO, "--gguf-variant", "UD-Q4_K_XL"],
+        ["--model", "unsloth/Qwen3-8B", "-fa", "on"],
+    ],
+)
+def test_safetensors_engines_still_refuse_gguf_and_llama_server_flags(monkeypatch, engine, extra):
+    result, captured = _invoke_run(monkeypatch, extra + ["--engine", engine])
+    assert result.exit_code == 2 and not captured
+    assert f"--engine {engine} serves safetensors checkpoints" in result.output
+
+
 def test_reexec_forwards_speculative_options(monkeypatch):
     result, captured = _invoke_run(
         monkeypatch,

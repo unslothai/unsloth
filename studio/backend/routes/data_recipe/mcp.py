@@ -25,6 +25,7 @@ from models.data_recipe import (
     McpToolsListResponse,
     McpToolsProviderResult,
 )
+from utils.code_integrity import refused_library_message
 from utils.utils import safe_error_detail
 
 logger = get_logger(__name__)
@@ -54,7 +55,8 @@ def list_mcp_tools(
             providers = [
                 McpToolsProviderResult(
                     name = "",
-                    error = "MCP dependencies unavailable.",
+                    error = refused_library_message(exc, "MCP tools")
+                    or "MCP dependencies unavailable.",
                 )
             ]
         )
@@ -62,7 +64,7 @@ def list_mcp_tools(
     providers: list[McpToolsProviderResult] = []
     tool_to_providers: dict[str, list[str]] = defaultdict(list)
 
-    from core.inference.mcp_client import stdio_mcp_enabled
+    from core.inference.mcp_client import McpAccessRefused, stdio_mcp_enabled
 
     for provider_payload in payload.mcp_providers:
         provider_name = str(provider_payload.get("name", "")).strip()
@@ -105,7 +107,9 @@ def list_mcp_tools(
             providers.append(
                 McpToolsProviderResult(
                     name = provider.name or provider_name,
-                    error = safe_error_detail(exc, fallback = "Failed to load tools."),
+                    error = str(exc)
+                    if isinstance(exc, McpAccessRefused)
+                    else safe_error_detail(exc, fallback = "Failed to load tools."),
                 )
             )
 
