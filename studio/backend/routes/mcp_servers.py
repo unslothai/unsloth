@@ -1217,7 +1217,6 @@ async def refresh_mcp_server_tools(
 
 
 async def _switched_to_sign_in(server: dict, refusal: McpAccessRefused) -> bool:
-    # Only a server whose import left this check for later.
     if not server.get("sign_in_unchecked"):
         return False
     if not await offers_sign_in(server["url"], refusal, probe_timeout(server["url"], False)):

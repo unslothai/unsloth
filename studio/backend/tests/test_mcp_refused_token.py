@@ -412,7 +412,6 @@ def test_a_server_not_contacted_on_import_keeps_what_its_sign_in_asks_for(
     auth = {"scopes": ["read"], "oauth_resource": "https://api.example.com"}
     row = _import({"Off": {"url": vault.url, "disabled": True, "auth": auth}})["Off"]
     if renamed:
-        # What All Settings sends.
         _edit(row, display_name = "Vault", headers = {}, use_oauth = False)
     asyncio.run(routes_mcp.refresh_mcp_server_tools(row.id, current_subject = "u"))
     oauth = mcp_client.oauth_client_kwargs(db.get_server(row.id))
