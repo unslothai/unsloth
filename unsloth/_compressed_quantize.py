@@ -196,7 +196,6 @@ def _from_pretrained(auto_model, model_path, trust_remote_code):
 
 
 def _fp4_piece(x):
-    """Values handled at a time: on the CPU as many as fit its cache."""
     return 1 << 19 if x.device.type == "cpu" else max(1, x.numel())
 
 
@@ -210,7 +209,6 @@ def _cast_to_fp4(x):
     for start in range(0, values.numel(), piece):
         part = values[start : start + piece]
         size = part.abs()
-        # Neighbours are 0.5 apart below 2, 1 apart below 4, then 2.
         step = (size >= 2).to(x.dtype).add_(size >= 4).exp2_().mul_(0.5)
         size = size.div_(step).round_().mul_(step).clamp_(max = 6.0)
         out[start : start + piece] = size.mul_(part.sign())
@@ -218,7 +216,6 @@ def _cast_to_fp4(x):
 
 
 def _pack_fp4_to_uint8(x):
-    """Two FP4 values per byte, the first in the low half. `x` holds FP4 values only."""
     import torch
 
     rows, cols = x.shape
@@ -237,9 +234,7 @@ def _pack_fp4_to_uint8(x):
 
 
 def _use_plain_fp4_helpers():
-    """compressed-tensors packs FP4 by comparing every weight with all eight values, and rounds in a function that
-    torch.compile has to build first: most of an FP4 export's time on a CPU. Same bytes without either. True if replaced:
-    only in the versions this was compared with."""
+    """Swap in plain FP4 rounding and packing: same bytes, faster; True if swapped, for the versions compared."""
     if os.environ.get("UNSLOTH_FAST_FP4_EXPORT", "1").strip().lower() in (
         "0",
         "false",
@@ -252,7 +247,6 @@ def _use_plain_fp4_helpers():
 
     try:
         release = tuple(int(x) for x in version("compressed-tensors").split(".")[:2])
-        # 0.18 no longer compiles it.
         if not (0, 10) <= release < (0, 18):
             return False
         from compressed_tensors.quantization.quant_args import FP4_E2M1_DATA

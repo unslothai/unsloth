@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FP4 export rounds and packs without torch.compile, to the same bytes as compressed-tensors."""
-
 import importlib
 import importlib.metadata
 import importlib.util
@@ -24,7 +22,6 @@ def _bytes(x):
 
 
 def _cast(x):
-    # What compressed-tensors does, value by value.
     sign, x = torch.sign(x), torch.abs(x)
     x[(x >= 0.0) & (x <= 0.25)] = 0.0
     x[(x > 0.25) & (x < 0.75)] = 0.5
@@ -46,7 +43,6 @@ def _pack(x):
 def _values(dtype):
     if dtype != torch.float32:
         return torch.arange(-32768, 32768).to(torch.int16).view(dtype)
-    # Around every value a 16-bit float can hold, so around every tie, then values of all sizes.
     values = _values(torch.bfloat16).float()
     up, down = torch.tensor(float("inf")), torch.tensor(float("-inf"))
     noise = torch.randn(1 << 20, generator = torch.Generator().manual_seed(0)) * 3
@@ -54,7 +50,6 @@ def _values(dtype):
 
 
 def _original():
-    """The two functions of the installed compressed-tensors, or None."""
     pytest.importorskip("compressed_tensors")
     from compressed_tensors.quantization.quant_args import FP4_E2M1_DATA
 
@@ -175,7 +170,6 @@ def test_a_compressed_layer_has_the_same_bytes(scheme, restore, monkeypatch):
     # Not compiled: that needs a C++ compiler, which Windows often lacks.
     restore.cast_to_fp4 = staticmethod(_original()[0])
     before = _export(scheme)
-    # The newest releases do not need the replacement, but the layer must come out the same there too.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.17.1")
     calls = []
     pack = child._pack_fp4_to_uint8

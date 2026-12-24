@@ -135,8 +135,6 @@ def test_compressed_tensors_export(tmp_path, scheme, offloaded, monkeypatch):
     child = _load("_compressed_quantize.py")
     if "FP4" in scheme:
         from compressed_tensors.quantization.quant_args import FP4_E2M1_DATA
-
-        # As in the export: the original can need a C++ compiler.
         monkeypatch.setattr(FP4_E2M1_DATA, "cast_to_fp4", staticmethod(child._cast_to_fp4))
     layout = preset_name_to_scheme(scheme, ["Linear"])
     args = layout.weights
