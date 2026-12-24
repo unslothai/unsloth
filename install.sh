@@ -6386,7 +6386,6 @@ _torch_spec_with_extra() {
 }
 
 _install_torch_default_index() {
-    [ "${_TORCH_LEAVING_WHL_NEXT:-false}" = false ] || set -- "$@" --reinstall-package torchaudio
     if [ -n "$_PREV_TORCH_PIN" ]; then
         _itdi_base="${_PREV_TORCH_PIN#torch==}"
         _itdi_minor="${_itdi_base#*.}"
@@ -6851,7 +6850,7 @@ if [ "$_rocm_torch_whl_next" = true ]; then
         else
             echo "[INFO] Keeping AMD's ROCm 10.1 PyTorch ($_PREV_TORCH_VER); set UNSLOTH_ROCM_TORCH=default to switch back." >&2
         fi
-        # The device extra is probed again below, and must name the arch the runtime will report.
+        # The runtime has to report the arch whose kernels are installed.
         if [ -n "$_rtw_spoof" ]; then
             unset HSA_OVERRIDE_GFX_VERSION
             echo "  [WARN] Clearing HSA_OVERRIDE_GFX_VERSION for the rest of this install:" >&2
@@ -6863,11 +6862,6 @@ if [ "$_rocm_torch_whl_next" = true ]; then
         echo "[WARN] UNSLOTH_ROCM_TORCH=$_rocm_torch_req ignored: $_rtw_skip." >&2
     fi
 fi
-# whl-next's torchaudio 2.11.0.3 also fits the default <2.12 window, so uv would keep it beside torch 2.11.
-_TORCH_LEAVING_WHL_NEXT=false
-case "${_PREV_TORCH_VER:-}" in
-    *+rocm10.1.0) [ "${UNSLOTH_TORCH_INDEX_URL:-}" = "$_AMD_WHL_NEXT_URL" ] || _TORCH_LEAVING_WHL_NEXT=true ;;
-esac
 
 # A file outlives the command substitution. mktemp -d, never $$: a predictable /tmp path can be
 # pre-created as a symlink.
@@ -7135,14 +7129,16 @@ case "$_torch_index_leaf" in
         TORCHAUDIO_CONSTRAINT="torchaudio>=2.6,<2.11.0"
         ;;
     # AMD's ROCm 10 index holds every 10.x minor, and its torchvision/torchaudio do not pin torch,
-    # so pin AMD's Radeon set for 10.1 exactly. 10.2's Radeon torch is 2.15, past _TORCH_CEILING.
+    # so pin AMD's 10.1 set exactly.
     whl-next)
         TORCH_CONSTRAINT="torch==$_AMD_WHL_NEXT_TORCH"
         TORCHVISION_CONSTRAINT="torchvision==$_AMD_WHL_NEXT_TORCHVISION"
         TORCHAUDIO_CONSTRAINT="torchaudio==$_AMD_WHL_NEXT_TORCHAUDIO"
         if [ -z "$_TORCH_EXTRA" ]; then
+            # The switch above already read the GPUs; only an index pinned by hand is probed here.
+            _awn_probe="${_rtw_gfx:-}"
+            [ -n "$_awn_probe" ] || _awn_probe=$(_probe_amd_gfx_arch 2>/dev/null || true)
             # KFD too: these wheels carry their own runtime, so a host with no rocminfo is normal here.
-            _awn_probe=$(_probe_amd_gfx_arch 2>/dev/null || true)
             # Every arch, not the sole one: a mixed host needs each card's extra.
             [ -n "$_awn_probe" ] || _awn_probe=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
             _TORCH_EXTRA=$(_amd_whl_next_device_extra "$_awn_probe")

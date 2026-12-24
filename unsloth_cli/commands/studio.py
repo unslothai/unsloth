@@ -630,6 +630,12 @@ def _installed_rocm_single_arch(venv_dir: Path) -> Optional[str]:
         _m = re.search(r"rocm[-_]sdk[-_]libraries[-_]([0-9a-zA-Z]+)", _line)
         if _m:
             _families.add(_m.group(1).lower())
+    if not _families:
+        # AMD's multi-arch torch (UNSLOTH_ROCM_TORCH=rocm10.1) has one kernel pack per GPU instead.
+        for _info in _metadata.parent.parent.glob("amd_torch_device_gfx*.dist-info"):
+            _m = re.fullmatch(r"amd_torch_device_(gfx[0-9a-f]+)-[^-]+\.dist-info", _info.name)
+            if _m:
+                _families.add(_m.group(1))
     if len(_families) != 1:
         return None
     _family = _families.pop()

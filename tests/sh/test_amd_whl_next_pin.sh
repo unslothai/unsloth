@@ -45,19 +45,20 @@ assert_eq "missing lists the unbuilt cards" "gfx906 gfx90c "            "$(run_m
 echo ""
 echo "=== constraint arm ==="
 run_case() {
-    # $1 leaf, $2 preset extra, $3 probe output, $4 KFD output; prints constraints and extra
+    # $1 leaf, $2 preset extra, P probe output, K KFD output, S arches the switch read; prints constraints and extra
     bash -c "$CONSTS
         _probe_amd_gfx_arch() { printf '%s' \"\$P\"; }
         _amd_kfd_reachable_gfx() { [ -n \"\$K\" ] && printf '%s' \"\$K\"; }
         $FN_EXTRA
         TORCH_CONSTRAINT=default; TORCHVISION_CONSTRAINT=default; TORCHAUDIO_CONSTRAINT=default
-        _torch_index_leaf=\"\$1\"; _TORCH_EXTRA=\"\$2\"
+        _torch_index_leaf=\"\$1\"; _TORCH_EXTRA=\"\$2\"; [ -z \"\${S:-}\" ] || _rtw_gfx=\$S
         $CASE_BLOCK
         echo \"\$TORCH_CONSTRAINT|\$TORCHVISION_CONSTRAINT|\$TORCHAUDIO_CONSTRAINT|\$_TORCH_EXTRA\"" _ "$1" "$2" 2>/dev/null
 }
 SET='torch==2.14.0+rocm10.1.0|torchvision==0.29.0a0+rocm10.1.0|torchaudio==2.11.0.3+rocm10.1.0'
 assert_eq "whl-next pins the 10.1 set, extra from rocminfo" "$SET|device-gfx1200" "$(P=gfx1200 K= run_case whl-next '')"
 assert_eq "no rocminfo: extra from KFD"                     "$SET|device-gfx1201" "$(P= K=gfx1201 run_case whl-next '')"
+assert_eq "the arch the switch resolved is not probed again" "$SET|device-gfx1151" "$(S=gfx1151 P=gfx1100 K=gfx1100 run_case whl-next '')"
 assert_eq "a set UNSLOTH_TORCH_EXTRA wins"                  "$SET|device-gfx1100" "$(P=gfx1200 K= run_case whl-next device-gfx1100)"
 assert_eq "nothing readable -> device-all"                  "$SET|device-all"     "$(P= K= run_case whl-next '')"
 assert_eq "explicit pin on an unbuilt card -> device-all"   "$SET|device-all"     "$(P=gfx906 K= run_case whl-next '')"
@@ -93,9 +94,9 @@ run_switch() {
         $SWITCH_BLOCK
         echo \"\$_torch_index_pinned|\$UNSLOTH_TORCH_INDEX_URL\"
         echo \"\${HSA_OVERRIDE_GFX_VERSION:-unset}|\$_rtw_gfx\" >\"$_SW_HSA\"
-        echo \"\$_TORCH_LEAVING_WHL_NEXT\" >\"$_SW_LEAVE\"" 2>"$_SW_ERR"
+        " 2>"$_SW_ERR"
 }
-_SW_ERR=$(mktemp); _SW_LEAVE=$(mktemp); _SW_HSA=$(mktemp); trap 'rm -f "$_SW_ERR" "$_SW_LEAVE" "$_SW_HSA"' EXIT
+_SW_ERR=$(mktemp); _SW_HSA=$(mktemp); trap 'rm -f "$_SW_ERR" "$_SW_HSA"' EXIT
 W='https://stable.repo.amd.com/rocm/whl-next/'
 assert_eq "rocm10.1 pins the ROCm 10 index"              "true|$W"  "$(run_switch rocm10.1 '' false 1 0)"
 assert_eq "rocm10.1.0 is the same set"                   "true|$W"  "$(run_switch ' ROCm10.1.0 ' '' false 1 0)"
@@ -130,18 +131,6 @@ assert_eq "Strix Halo spoofed as gfx1100: real arch, override cleared" "unset|gf
 assert_eq "same with only KFD to read"                                 "unset|gfx1151"   "$(spoof 11.0.0 "$_NL" gfx1151 '')"
 assert_eq "a real gfx1100 keeps its override"                          "11.0.0|gfx1100"  "$(spoof 11.0.0 gfx1100 gfx1100 gfx1100)"
 assert_eq "gfx1031 run as gfx1030 keeps its override"                  "10.3.0|gfx1030"  "$(spoof 10.3.0 gfx1030 gfx1031 gfx1031)"
-
-echo ""
-echo "=== leaving the 10.1 set reinstalls torchaudio (2.11.0.3 fits the default window) ==="
-leave() { run_switch "$@" >/dev/null; cat "$_SW_LEAVE"; }
-assert_eq "default over +rocm10.1.0"               "true"  "$(leave default 2.14.0+rocm10.1.0 false 1 0)"
-assert_eq "gfx1033 drops a kept +rocm10.1.0"       "true"  "$(leave '' 2.14.0+rocm10.1.0 false 1 0 gfx1033)"
-assert_eq "another pinned index over +rocm10.1.0"  "true"  "$(leave rocm10.1 2.14.0+rocm10.1.0 true 1 0)"
-assert_eq "kept +rocm10.1.0"                       "false" "$(leave '' 2.14.0+rocm10.1.0 false 1 0)"
-assert_eq "fresh opt-in"                           "false" "$(leave rocm10.1 '' false 1 0)"
-assert_eq "7.2 install"                            "false" "$(leave default 2.11.0+rocm7.2 false 1 0)"
-FN_ITDI=$(lift_fn _install_torch_default_index)
-assert_contains "_install_torch_default_index acts on it" "$FN_ITDI" '_TORCH_LEAVING_WHL_NEXT:-false}" = false ] || set -- "$@" --reinstall-package torchaudio'
 
 echo ""
 echo "=== a mirror of the whl-next index keeps the whl-next leaf ==="

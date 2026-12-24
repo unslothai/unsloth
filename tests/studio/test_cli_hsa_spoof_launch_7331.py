@@ -314,3 +314,39 @@ class TestPublishingTheArbiterForTheDesktopShellImport:
         monkeypatch.setattr(studio_cli.sys, "prefix", str(venv))
         studio_cli._clear_hsa_override_before_launch(silent = True)
         assert studio_cli.ROCM_INSTALLED_ARCH_ENV not in os.environ
+
+
+def _make_multi_arch_venv(tmp_path: Path, *packs: str) -> Path:
+    """AMD's ROCm 10.1 torch: `rocm` names no GPU family, the torch device packs do."""
+    venv = _make_venv(tmp_path, "rocm_sdk_libraries_gfx1151")
+    _meta = next(venv.rglob("rocm-7.13.0.dist-info")) / "METADATA"
+    _meta.write_text(
+        "Metadata-Version: 2.1\nName: rocm\nVersion: 10.1.0\n"
+        'Requires-Dist: rocm-sdk-libraries==10.1.0; extra == "libraries"\n',
+        encoding = "utf-8",
+    )
+    for _pack in packs:
+        (_meta.parent.parent / f"amd_torch_device_{_pack}-2.14.0+rocm10.1.0.dist-info").mkdir()
+    return venv
+
+
+@pytest.mark.parametrize(
+    "packs, arch",
+    [
+        # Each card brings its own pack and one shared by its family.
+        (("gfx1151", "gfx115x"), "gfx1151"),
+        (("gfx1201", "gfx12_0"), "gfx1201"),
+        (("gfx1100", "gfx1201", "gfx12_0"), None),
+        ((), None),
+    ],
+)
+def test_the_device_pack_names_the_arch_of_a_multi_arch_torch(tmp_path, packs, arch):
+    assert studio_cli._installed_rocm_single_arch(_make_multi_arch_venv(tmp_path, *packs)) == arch
+
+
+def test_a_spoof_is_cleared_for_a_multi_arch_torch(tmp_path, monkeypatch):
+    monkeypatch.setenv("HSA_OVERRIDE_GFX_VERSION", "11.0.0")
+    monkeypatch.setattr(studio_cli.platform, "system", lambda: "Linux")
+    venv = _make_multi_arch_venv(tmp_path, "gfx1151", "gfx115x")
+    assert studio_cli._clear_hsa_override_contradicting_install(venv) == "gfx1151"
+    assert "HSA_OVERRIDE_GFX_VERSION" not in os.environ

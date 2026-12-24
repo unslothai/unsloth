@@ -5803,12 +5803,10 @@ def _amd_torch_needs_dependency_pass() -> bool:
         # Same reading as the routing guard, so the two cannot drift.
         if _visible_masks_select_no_gpu():
             return False
-        if (
-            _installed_torch_local_tag() == "rocm10.1.0"
-            and _linux_keeps_rocm10_torch()
-            and _linux_rocm10_missing_device_packs()
-        ):
-            return True
+        if _installed_torch_local_tag() == "rocm10.1.0":
+            _rocm10 = _linux_rocm10_keep()
+            if _rocm10 is not None:
+                return bool(_rocm10.missing) or _rocm10.physical is not None
         _inferred_gfx = _infer_linux_amd_gfx_arch()
         _rocm_visible = _has_rocm_gpu()
         if not _rocm_visible and not _inferred_gfx:
@@ -6185,85 +6183,69 @@ def _rocm_windows_opt_in_fused_sdpa_gate(gfx_arch: "str | None") -> bool:
     return False
 
 
-def _linux_keeps_rocm10_torch() -> bool:
-    """A working +rocm10.1.0 torch (install.sh's UNSLOTH_ROCM_TORCH=rocm10.1) is kept by an unpinned update:
-    the Strix / RDNA 4 reroute and the generic rocm7.2 window would otherwise swap it for 2.11."""
+class _LinuxRocm10Keep(NamedTuple):
+    missing: "list[str]"  # GPUs here whose kernels the installed torch lacks (a swapped card)
+    physical: "str | None"  # the real arch behind a confirmed HSA_OVERRIDE_GFX_VERSION spoof
+
+
+def _linux_rocm10_keep() -> "_LinuxRocm10Keep | None":
+    """How an unpinned update keeps a working +rocm10.1.0 torch (install.sh's UNSLOTH_ROCM_TORCH=rocm10.1), or
+    None when the usual repairs own torch: the Strix / RDNA 4 reroute and the rocm7.2 window would swap it for 2.11.
+    """
     if _explicit_torch_index_family() is not None:
-        return False
+        return None
+    requested = os.environ.get("UNSLOTH_ROCM_TORCH", "").strip().lower()
     # Same rule as install.sh: only unset or rocm10.1 keeps it; default or an unknown value switches back.
-    if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip().lower() not in (
-        "",
-        "rocm10.1",
-        "rocm10.1.0",
-    ):
-        if _installed_torch_local_tag() == "rocm10.1.0":
+    wants_rocm10 = requested in ("", "rocm10.1", "rocm10.1.0")
+    installed = _installed_torch_local_tag() == "rocm10.1.0"
+    if not (wants_rocm10 and installed):
+        if installed or (wants_rocm10 and requested):
             _safe_print(
                 "   UNSLOTH_ROCM_TORCH is applied by install.sh on Linux; "
-                "re-run it with that variable set to switch back.\n"
+                f"re-run it with that variable set to switch{' back' if installed else ''}.\n"
             )
-        return False
-    if _installed_torch_local_tag() != "rocm10.1.0":
-        if os.environ.get("UNSLOTH_ROCM_TORCH", "").strip():
-            _safe_print(
-                "   UNSLOTH_ROCM_TORCH=rocm10.1 is applied by install.sh on Linux; "
-                "re-run it with that variable set to switch.\n"
-            )
-        return False
+        return None
     _ran, _importable, _ver, _hip, _cuda = _probe_torch_runtime()
     if not (_ran and _importable and _hip):
-        return False
-    # A host whose every GPU this torch cannot serve (gfx906, gfx1033) goes to the repairs below instead.
-    _codes, _built, _ = _linux_rocm10_host_gfx()
-    return bool(_built) or not _codes
-
-
-def _linux_rocm10_host_gfx() -> "tuple[list[str], list[str], str | None]":
-    """This host's GPU arches, those the ROCm 10 torch can serve, and the real arch behind a confirmed HSA spoof."""
+        return None
     from importlib import metadata
 
     _, _, physical, host = _runtime_gfx_target(_infer_linux_amd_gfx_arch())
     codes = list(dict.fromkeys(_bare_gfx(g) for g in ([physical] if physical else host)))
-    try:
-        extras = set(metadata.metadata("torch").get_all("Provides-Extra") or ())
-    except metadata.PackageNotFoundError:
-        extras = set()
+    extras = set(metadata.metadata("torch").get_all("Provides-Extra") or ())
     # The index has a gfx1033 build too, but that arch computes wrong results under ROCm.
-    built = [g for g in codes if f"device-{g}" in extras and g not in _ROCM_MISCOMPUTING_GFX]
-    return codes, built, physical
+    served = [g for g in codes if f"device-{g}" in extras and g not in _ROCM_MISCOMPUTING_GFX]
+    if codes and not served:
+        # Every GPU here is one this torch cannot serve (gfx906, gfx1033).
+        return None
+    return _LinuxRocm10Keep(
+        [g for g in served if not _multiarch_device_pack_installed(g)], physical
+    )
 
 
-def _linux_rocm10_missing_device_packs() -> list[str]:
-    """Built arches whose kernels the installed +rocm10.1.0 torch lacks (a swapped card)."""
-    return [g for g in _linux_rocm10_host_gfx()[1] if not _multiarch_device_pack_installed(g)]
-
-
-def _ensure_linux_rocm10_device_packs() -> None:
-    missing = _linux_rocm10_missing_device_packs()
-    physical = _linux_rocm10_host_gfx()[2]
-    if not missing:
-        _safe_print("   torch already runs on AMD's ROCm 10.1 wheels; keeping it.\n")
-        if physical is not None:
-            _clear_confirmed_hsa_spoof(physical)
-        return
-    s = next(t for t in _ROCM_WINDOWS_OPT_IN_TORCH_SETS if t.tag == "rocm10.1.0")
-    extras = ",".join(f"device-{g}" for g in missing)
-    names = ", ".join(missing)
-    _safe_print(f"   the installed ROCm 10.1 torch has no {names} kernels; adding them.")
-    if pip_install_try(
-        f"ROCm 10.1 kernels ({names})",
-        f"torch[{extras}]=={s.torch}+{s.tag}",
-        f"torchvision[{extras}]=={s.torchvision}+{s.tag}",
-        f"torchaudio=={s.torchaudio}+{s.tag}",
-        "--index-url",
-        _rocm_multiarch_index_url(s.index_base),
-        constrain = False,
-    ):
-        if physical is not None:
-            _clear_confirmed_hsa_spoof(physical)
+def _keep_linux_rocm10_torch(keep: _LinuxRocm10Keep) -> None:
+    if keep.missing:
+        s = next(t for t in _ROCM_WINDOWS_OPT_IN_TORCH_SETS if t.tag == "rocm10.1.0")
+        extras = ",".join(f"device-{g}" for g in keep.missing)
+        names = ", ".join(keep.missing)
+        _safe_print(f"   the installed ROCm 10.1 torch has no {names} kernels; adding them.")
+        if not pip_install_try(
+            f"ROCm 10.1 kernels ({names})",
+            f"torch[{extras}]=={s.torch}+{s.tag}",
+            f"torchvision[{extras}]=={s.torchvision}+{s.tag}",
+            f"torchaudio=={s.torchaudio}+{s.tag}",
+            "--index-url",
+            _rocm_multiarch_index_url(s.index_base),
+            constrain = False,
+        ):
+            _safe_print(
+                _red(f"   could not install the {names} kernels; torch will not run on that GPU.")
+            )
+            return
     else:
-        _safe_print(
-            _red(f"   could not install the {names} kernels; torch will not run on that GPU.")
-        )
+        _safe_print("   torch already runs on AMD's ROCm 10.1 wheels; keeping it.\n")
+    if keep.physical is not None:
+        _clear_confirmed_hsa_spoof(keep.physical)
 
 
 def _ensure_rocm_torch() -> "bool | None":
@@ -6304,10 +6286,12 @@ def _ensure_rocm_torch() -> "bool | None":
             return
     if IS_MACOS:
         return
-    if not IS_WINDOWS and _linux_keeps_rocm10_torch():
-        _ensure_linux_rocm10_device_packs()
-        _ensure_linux_rocm_bnb(_runtime_target_is_gfx906())
-        return
+    if not IS_WINDOWS:
+        _rocm10 = _linux_rocm10_keep()
+        if _rocm10 is not None:
+            _keep_linux_rocm10_torch(_rocm10)
+            _ensure_linux_rocm_bnb(_runtime_target_is_gfx906())
+            return
 
     if IS_WINDOWS:
         # An explicit ROCm pin overrides the per-arch index: retry the PINNED one, not repo.amd.com.
