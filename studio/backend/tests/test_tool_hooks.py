@@ -10,6 +10,8 @@ import state.tool_hooks as hooks
 from state.tool_policy import needs_tool_confirmation, tool_call_may_prompt
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account
 
+from .test_explicit_skill_loading import mention_client  # noqa: F401 -- shared isolated fixture
+
 PUSH_UPSTREAM = {
     "name": "Ask before pushing upstream",
     "tool": "terminal",
@@ -472,3 +474,62 @@ class TestRoute:
             get = client.get("/tool-hooks")
         assert put.status_code == 403 and get.status_code == 403
         assert state["rules"] == []
+
+
+class TestSkillMentions:
+    """An @skill mention reads SKILL.md without a model call, so ``execute_tool`` never sees it."""
+
+    def _load(
+        self,
+        *texts,
+        on_card = None,
+    ):
+        from core.inference.skill_mentions import load_mentioned_skills
+        from core.inference.tools import READ_SKILL_TOOL
+        from state.tool_approvals import resolve_tool_decision
+
+        messages = [{"role": "user", "content": text} for text in texts]
+        events = []
+        for event in load_mentioned_skills(
+            messages,
+            [READ_SKILL_TOOL],
+            permission_mode = "full",
+            bypass_permissions = True,
+            confirm_tool_calls = on_card is not None,
+            session_id = "project-site",
+        ):
+            events.append(event)
+            if event["status"] == "awaiting_approval":
+                assert resolve_tool_decision(
+                    event["approval_id"], on_card, session_id = "project-site"
+                )
+        return "Complete manifest sentinel" in str(messages), events
+
+    def test_block_refuses_latest_and_earlier_mentions(self, rules, owner, mention_client):
+        assert self._load("@skill-creator")[0] is True
+        rules([{"name": "No skills", "tool": "read_skill", "action": "deny"}])
+        loaded, events = self._load("@skill-creator")
+        assert not loaded
+        assert [e["status"] for e in events] == ["unavailable"]
+        assert 'blocked by the tool rule "No skills"' in events[0]["detail"]
+        assert self._load("@skill-creator", "thanks") == (False, [])
+
+    @pytest.mark.parametrize("answer", ["allow", "deny"])
+    def test_ask_shows_a_card_under_full_access(self, rules, owner, mention_client, answer):
+        rules([{"name": "Ask first", "tool": "read_skill", "field": "name", "pattern": "^skill-"}])
+        loaded, events = self._load("@skill-creator", on_card = answer)
+        assert events[0]["status"] == "awaiting_approval"
+        assert events[0]["tool_rule"] == "Ask first"
+        assert loaded is (answer == "allow")
+        assert self._load("@skill-creator", "thanks", on_card = answer) == (False, [])
+
+    def test_ask_without_a_card_refuses(self, rules, owner, mention_client):
+        rules([{"name": "Ask first", "tool": "read_skill"}])
+        loaded, events = self._load("@skill-creator")
+        assert not loaded
+        assert [e["status"] for e in events] == ["unavailable"]
+        assert "can't show an approval card" in events[0]["detail"]
+
+    def test_a_rule_for_another_project_changes_nothing(self, rules, owner, mention_client):
+        rules([{"tool": "read_skill", "action": "deny", "project_id": "other"}])
+        assert self._load("@skill-creator")[0] is True

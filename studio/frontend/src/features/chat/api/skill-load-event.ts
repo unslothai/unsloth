@@ -17,7 +17,11 @@ export function skillLoadCardEvent(
       _studio_skill_load: true,
     },
     ...(event.status === "awaiting_approval"
-      ? { awaiting_confirmation: true, approval_id: event.approval_id }
+      ? {
+          awaiting_confirmation: true,
+          approval_id: event.approval_id,
+          ...(event.tool_rule === undefined ? {} : { tool_rule: event.tool_rule }),
+        }
       : {}),
     ...(pending
       ? {}
