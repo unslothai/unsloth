@@ -3585,7 +3585,8 @@ class ChatCompletionRequest(BaseModel):
         description = (
             "[x-unsloth] When false, a tool call identical to one that already "
             "succeeded in this response runs again instead of being answered "
-            "with a duplicate notice. Default on."
+            "with a duplicate notice. A repeated terminal or python command always "
+            "runs again until its output has stopped changing. Default on."
         ),
     )
     context_overflow: Optional[Literal["error", "truncate_middle", "truncate_oldest"]] = Field(

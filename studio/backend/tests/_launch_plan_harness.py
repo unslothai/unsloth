@@ -2242,7 +2242,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
-        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {L._LM_GROW_FLOOR_ENV}
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
@@ -2627,6 +2627,13 @@ _HARNESS_ENV = (
 )
 
 
+def needs_fork():
+    """Skips the calling test on Windows; Linux plans the cuda-win and rocm-win cells with a spoofed platform."""
+    if not hasattr(os, "fork"):
+        import pytest
+        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
+
+
 def run_plans(
     runs,
     models_dir,
@@ -2636,6 +2643,7 @@ def run_plans(
     timeout = 1800,
 ):
     """Plan [(cells, Studio variables, harness variables)] with one Studio import; one {cell id: row} per entry."""
+    needs_fork()
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
         by_group = {}

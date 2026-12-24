@@ -1081,6 +1081,9 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
         from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
         _keep_torch_bmm_working()
+        from core._triton_guard import ensure_triton_builds
+
+        ensure_triton_builds()
         if cfg.num_gpus > 1 and getattr(trainer, "__name__", "") != "run_dit_lora_training":
             on_event(
                 {

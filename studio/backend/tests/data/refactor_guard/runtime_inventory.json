@@ -17,6 +17,7 @@
       "TOOL_ERROR_PREFIXES",
       "TOOL_XML_SIGNALS",
       "_ACTION_VERB",
+      "_ANNOUNCED_ANSWER",
       "_ASKS_USER",
       "_ATTR_FUNC_OPEN_RE",
       "_BACKTICK_RUN_RE",
