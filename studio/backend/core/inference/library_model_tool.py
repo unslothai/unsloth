@@ -379,15 +379,16 @@ async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
     may_evict = await asyncio.to_thread(current_policy) != "always"
     end = time.monotonic() + _RESTORE_WAIT_S
     while True:
-        resident = loaded_identity()
-        if resident is not None:
-            same = resident == swap.chat_identity
+        if _seat_taken():
+            same = loaded_identity() == swap.chat_identity
             return None if same else "another model was loaded in its place"
         blocked = False
 
         def admit() -> None:
-            # Under the lifecycle gate, which holds new media requests off.
+            # Under the gates, which hold other loads and new media requests off.
             nonlocal blocked
+            if _seat_taken():
+                raise RuntimeError("another model was loaded first")
             blocked = may_evict and _any_media_job()
             if blocked:
                 raise RuntimeError("an image or video job is running")
@@ -396,6 +397,8 @@ async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
             await _own_task(StudioChat(subject).reload(snap, None, admit))
             return None
         except Exception as exc:  # noqa: BLE001 - reported in the tool result
+            if _seat_taken():
+                continue
             if not blocked:
                 logger.warning(
                     "use_library_model: chat model reload failed: %s", exc, exc_info = True
@@ -404,6 +407,15 @@ async def _restore_chat(swap: _Swap, subject: str) -> Optional[str]:
         if time.monotonic() >= end:
             return "another image or video job is still running"
         await asyncio.sleep(_LOAD_POLL_S)
+
+
+def _seat_taken() -> bool:
+    """A model of any engine is loaded as the primary chat model."""
+    from core.inference import model_slots
+    from core.inference.llama_keepwarm import loaded_identity
+    from routes.inference import _loaded_slot_ident
+
+    return model_slots.in_slot(None, lambda: loaded_identity() or _loaded_slot_ident()) is not None
 
 
 def _any_media_job() -> bool:

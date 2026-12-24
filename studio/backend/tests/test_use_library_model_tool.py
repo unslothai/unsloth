@@ -1354,10 +1354,11 @@ def test_a_put_back_reloads_that_model_and_keeps_it_a_user_pick(monkeypatch, lan
     monkeypatch.setattr(llama_keepwarm, "stash_for_reload", lambda identity, launch: None)
     monkeypatch.setattr(inference, "_maybe_auto_switch_model", switch)
     monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference, "_loaded_slot_ident", lambda: None)
     swap = tool._Swap()
     swap.chat_identity, swap.chat_user_loaded = CHAT, True
     failure = asyncio.run(tool._restore_chat(swap, "owner"))
-    assert failure == (None if landed == CHAT else "it did not come back up")
+    assert failure == (None if landed == CHAT else "another model was loaded in its place")
     assert backend._loaded_by_user_action is (landed == CHAT)
 
 
@@ -2085,6 +2086,7 @@ def reload(monkeypatch):
     monkeypatch.setattr(llama_keepwarm, "stash_for_reload", lambda identity, launch: None)
     monkeypatch.setattr(inference, "_maybe_auto_switch_model", switch)
     monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: SimpleNamespace())
+    monkeypatch.setattr(inference, "_loaded_slot_ident", lambda: None)
     monkeypatch.setattr(gpu_residency, "_media_busy", lambda owner: (False, owner in state.busy))
     monkeypatch.setattr(gpu_residency, "current_policy", lambda: state.policy)
     monkeypatch.setattr(inference, "queued_image_count", lambda: int("queued image" in state.busy))
@@ -2198,3 +2200,22 @@ def test_a_switch_request_checks_for_media_jobs_right_before_it_loads(monkeypatc
         assert loads == [] and refusal == ERR_MEDIA_BUSY
     else:
         assert loads == ["library-model-ask"] and refusal is None
+
+
+@pytest.mark.parametrize("engine", ["gguf", "transformers"])
+def test_a_model_loaded_while_the_reload_waits_is_not_replaced(reload, monkeypatch, engine):
+    other = ("/models/other.gguf", "Q4_K_M", "org/other-GGUF")
+    taken = {"by": None}
+    check = inference._check_switch_precondition
+
+    def load_finishes_first(request):
+        # The other load held the gate this reload waited on.
+        taken["by"] = "org/other"
+        reload.chat = other if engine == "gguf" else None
+        check(request)
+
+    monkeypatch.setattr(inference, "_loaded_slot_ident", lambda: taken["by"])
+    monkeypatch.setattr(inference, "_check_switch_precondition", load_finishes_first)
+    failure = asyncio.run(tool._restore_chat(reload.swap, "owner"))
+    assert failure == "another model was loaded in its place"
+    assert reload.loads == 0 and reload.refused == 1
