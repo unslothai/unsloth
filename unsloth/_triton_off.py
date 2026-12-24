@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A card whose Triton cannot build its C helper (no C compiler, no Python.h): no Triton kernel starts in this process.
+"""A card whose Triton cannot build its C helper, or Smart App Control blocks Triton: no Triton kernel starts here.
 
 ``switch_off`` then makes `import unsloth` take the route it has for a machine without Triton, once, before anything
 asks for a kernel. ``install_plain_kernels`` adds PyTorch versions of the kernels that route has none for. Where Triton
 works, neither changes anything."""
 
 import atexit
+import functools
+import importlib.metadata
+import inspect
 import os
 import sys
+import sysconfig
 
 import torch
 
-from .torch_native_fallback import _driver_ready
+from ._windows_refused_libraries import _try_again, came_from_refusal, is_refusal
+from .torch_native_fallback import _DRIVER, _driver_ready, logger
 
 IS_OFF = False
 
@@ -54,17 +59,103 @@ def _libcuda_is_linked_later():
     return False
 
 
+def _load_ptxas(arch):
+    from triton.backends.nvidia import compiler
+
+    ask = compiler.get_ptxas_version
+    if inspect.signature(ask).parameters:
+        ask = functools.partial(ask, arch)
+    try:
+        ask()
+    except OSError as error:
+        if not is_refusal(error):
+            raise
+        # Named here: Triton's own get_ptxas runs the file, so it would raise the refusal again.
+        folder = os.path.join(os.path.dirname(compiler.__file__), "bin")
+        exe = sysconfig.get_config_var("EXE") or ""
+        file = os.path.join(folder, "ptxas-blackwell" + exe)
+        if arch < 100 or not os.path.exists(file):
+            file = os.path.join(folder, "ptxas" + exe)
+        _try_again(ask, error, "triton", file)
+
+
+def _load_compiler():
+    """What the first kernel needs beside libtriton: a ptxas on NVIDIA, a code generator library on AMD."""
+    if torch.version.cuda is not None:
+        # Triton has a ptxas of its own for newer cards.
+        cards = map(torch.cuda.get_device_capability, range(torch.cuda.device_count()))
+        for arch in sorted({major * 10 + minor for major, minor in cards}):
+            _load_ptxas(arch)
+        return
+    from triton.backends.amd import compiler
+
+    # Releases without these two generate the code in libtriton itself.
+    path, load = (getattr(compiler, n, None) for n in ("get_amd_codegen_path", "_load_amd_codegen"))
+    if path is not None and load is not None:
+        load(path())
+
+
+def _compiler_refused():
+    """The error when Smart App Control keeps that file from running, else None."""
+    if sys.platform == "win32":
+        try:
+            _load_compiler()
+        except Exception as error:
+            if came_from_refusal(error):
+                return error
+    return None
+
+
+def _too_old_for_smart_app_control():
+    from .import_fixes import _smart_app_control_is_on
+
+    if not _smart_app_control_is_on():
+        return None
+    try:
+        version = importlib.metadata.version("triton-windows")
+        if tuple(map(int, version.split(".")[:2])) >= (3, 7):
+            return None
+    except Exception:
+        return None
+    return (
+        f"Triton {version} compiles a new library for each kernel, and Windows Smart App Control refuses some of "
+        "them. PyTorch 2.12 or newer with triton-windows 3.7 or newer works."
+    )
+
+
+def _say_refused(error):
+    logger.warning(
+        "Unsloth: Triton cannot load, so PyTorch's standard kernels are used instead (same maths, slower, also "
+        "for 4-bit): %s",
+        error,
+    )
+    _DRIVER["ready"] = False  # torch 2.13 / 2.14's overrides ask later: said already
+
+
 def switch_off():
     """Call before unsloth_zoo is imported. True when Triton is off."""
     global IS_OFF
     if IS_OFF or os.environ.get("TRITON_INTERPRET", "0") == "1" or not _real_card():
         return IS_OFF
-    try:
-        import triton  # noqa: F401
-    except Exception:
-        return False  # not installed or broken: handled, and said, by the rest of `import unsloth`
-    if _libcuda_is_linked_later() or _driver_ready():
-        return False
+    too_old = _too_old_for_smart_app_control()
+    if too_old:
+        _say_refused(too_old)
+    else:
+        try:
+            import triton  # noqa: F401
+        except Exception as error:
+            if not came_from_refusal(error):
+                # Not installed or broken: the rest of `import unsloth` handles and reports it.
+                return False
+            _say_refused(error)
+        else:
+            if _libcuda_is_linked_later():
+                return False
+            if _driver_ready():
+                error = _compiler_refused()
+                if error is None:
+                    return False
+                _say_refused(error)
     IS_OFF = True
     os.environ.update(_SWITCHES)
     if "torch._dynamo" in sys.modules:
@@ -75,9 +166,8 @@ def switch_off():
         if hasattr(entry, "default"):
             entry.default = True
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
-    sys.modules.update(
-        dict.fromkeys(saved)
-    )  # `import triton` raises ModuleNotFoundError from here on
+    # Makes `import triton` raise ModuleNotFoundError; a refused Triton left only submodules behind.
+    sys.modules.update(dict.fromkeys(saved), triton = None)
     if "torch.utils._triton" in sys.modules:  # its answers from before are cached
         for asked in vars(torch.utils._triton).values():
             getattr(asked, "cache_clear", int)()

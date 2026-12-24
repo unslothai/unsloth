@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import gc as gc_module
 import json
+import shutil
 import sys
 import threading
 import types
@@ -244,6 +245,131 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
         gc.uninstall_all()
 
 
+def test_a_lora_picked_before_the_load_works_without_an_int8_build(tmp_path, monkeypatch):
+    """No stand-in for the card: this CPU builds no INT8 model, like a Radeon card, a T4 / RTX 20 and a Mac."""
+    base, picks = tmp_path / "base", tmp_path / "picks"
+    picks.mkdir()
+    model = _transformer()
+    _write_base(base, model)
+    _write_gguf(picks / "tiny-Q4_0.gguf", model)
+    _write_lora(tmp_path / "style.safetensors")
+    monkeypatch.setattr(
+        d.DiffusionBackend,
+        "_resolve_lora_set",
+        lambda self, specs, **k: tuple(
+            ("style", str(tmp_path / "style.safetensors"), w) for _i, w in specs
+        ),
+    )
+    backend = d.DiffusionBackend()
+    load = dict(gguf_filename = "tiny-Q4_0.gguf", base_repo = str(base), family_override = "z-image")
+    picture = lambda **k: np.asarray(  # noqa: E731
+        backend.generate(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0, **k)["images"][0]
+    )
+    style = [("style", 1.0)]
+    backend.load_pipeline(str(picks), **load)
+    plain, switched_on_later = picture(), picture(loras = style)
+    assert not np.array_equal(plain, switched_on_later)
+    backend.load_pipeline(str(picks), loras = style, **load)
+    status = backend.status()
+    assert status["loaded"] is True and status["supports_lora"] is True
+    assert status["load_lora_specs"] == [{"id": "style", "weight": 1.0}]
+    assert np.array_equal(picture(loras = style), switched_on_later)
+    assert np.array_equal(picture(), plain)
+    # a LoRA of another model is named, and the model stays loaded
+    from core.inference.diffusion_lora import LoraSelectionError
+    from safetensors.torch import save_file
+
+    other = {"A": torch.zeros(2, 8), "B": torch.zeros(8, 2)}
+    save_file(
+        {f"transformer.other.0.to_other.lora_{ab}.weight": t for ab, t in other.items()},
+        str(tmp_path / "style.safetensors"),
+    )
+    backend.load_pipeline(str(picks), loras = style, **load)
+    with pytest.raises(
+        LoraSelectionError, match = "The LoRA style was made for another model than z-image"
+    ):
+        picture(loras = style)
+    assert backend.status()["loaded"] is True and np.array_equal(picture(), plain)
+
+
+def test_base_z_image_on_a_new_install_downloads_no_16_bit_weights_and_runs_in_int8(
+    tmp_path, monkeypatch
+):
+    hub, cache, repo = tmp_path / "hub", tmp_path / "cache", "unsloth/Z-Image-GGUF"
+    entry = cache / "models--unsloth--Z-Image-GGUF"
+    staged = entry / "snapshots" / ("a" * 40)
+    (entry / "refs").mkdir(parents = True)
+    (entry / "refs" / "main").write_text("a" * 40)
+    monkeypatch.setattr(d, "hub_cache_dir", lambda: str(cache))
+    monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(cache))
+    name = "z-image-Q4_0.gguf"
+    model = _transformer()
+    _write_base(hub, model)
+    _write_gguf(hub / name, model)
+    model.save_pretrained(str(hub / "transformer"))
+    weights = "transformer/diffusion_pytorch_model.safetensors"
+    files = {str(f.relative_to(hub)): f for f in hub.rglob("*") if f.is_file()}
+    assert weights in files
+
+    class _Hub:
+        def model_info(self, repo_id, **k):
+            siblings = [
+                types.SimpleNamespace(rfilename = n, size = f.stat().st_size) for n, f in files.items()
+            ]
+            return types.SimpleNamespace(siblings = siblings, sha = "abc", gated = False)
+
+    monkeypatch.setattr("huggingface_hub.HfApi", _Hub)
+    _stand_in_for_the_card(monkeypatch, tmp_path)
+    _stand_in_for_the_kernels(monkeypatch)
+    # Auto wants INT8 here, and nobody hosts an INT8 file of base Z-Image
+    monkeypatch.setattr(d, "_uncached_prequant_repo", lambda *a, **k: None)
+    monkeypatch.setattr(d, "dense_transformer_supported", lambda target: True)
+    monkeypatch.setattr(d, "usable_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(d, "resolve_prequant_source", lambda *a, **k: None)
+    monkeypatch.setattr(d, "_resolve_base_repo", lambda *a, **k: "Tongyi-MAI/Z-Image")
+    monkeypatch.setattr(d, "prefer_ungated_mirror", lambda *a, **k: repo)
+    monkeypatch.setattr(d, "cache_holds_files", lambda *a: False)
+    monkeypatch.setattr(d, "_assert_base_repo_accessible", lambda *a, **k: None)
+    monkeypatch.setattr(d, "assert_pick_is_not_speech", lambda *a, **k: None)
+    monkeypatch.setattr(
+        d.DiffusionBackend, "_te_prequant_plan_files", staticmethod(lambda *a, **k: {})
+    )
+    monkeypatch.setattr(
+        d.DiffusionBackend, "_resolve_gguf_path", lambda self, *a, **k: str(staged / name)
+    )
+    downloads, asked = [], []
+
+    def prefetch(self, repo_id, gguf_filename, base, base_files, *a, **k):
+        downloads.extend([gguf_filename, *base_files])
+        for n in downloads:
+            (staged / n).parent.mkdir(parents = True, exist_ok = True)
+            shutil.copy(files[n], staged / n)
+        return str(staged)
+
+    def full_model(cls, *a, **k):
+        asked.append(a)
+        raise RuntimeError("the 16-bit weights were asked for")
+
+    monkeypatch.setattr(d.DiffusionBackend, "_prefetch_files", prefetch)
+    monkeypatch.setattr(
+        diffusers.ZImageTransformer2DModel, "from_pretrained", classmethod(full_model)
+    )
+    backend = d.DiffusionBackend()
+    backend._loading = d._LoadingState(repo_id = repo, base_repo = None)
+    backend._load_token = 7
+    try:
+        backend._run_load(_load_token = 7, repo_id = repo, gguf_filename = name, model_kind = "gguf")
+        assert backend.load_progress()["phase"] != "error", backend.load_progress()
+        assert sorted(downloads) == sorted(set(files) - {weights})
+        assert asked == []
+        assert "turned into INT8" in backend.status()["resolved"]["transformer_quant"]["reason"]
+        before = w8.call_count()
+        backend.generate(prompt = "a cat", width = 256, height = 256, steps = 2, seed = 0)
+        assert w8.call_count() > before
+    finally:
+        gc.uninstall_all()
+
+
 @pytest.mark.parametrize(
     "repo, base, stem, stored",
     [
@@ -266,6 +392,7 @@ def test_a_tiny_gguf_multiplies_in_int8_and_takes_a_lora_without_a_reload(tmp_pa
             "flux-3-image-klein-base",
             True,
         ),
+        ("unsloth/Z-Image-GGUF", "Tongyi-MAI/Z-Image", "z-image", True),
         ("unsloth/Qwen-Image-2.1-GGUF", "Qwen/Qwen-Image-2.1", "qwen-image-2.1", True),
         (
             "unsloth/Qwen-Image-2.1-Turbo-GGUF",
@@ -286,8 +413,9 @@ def test_a_lora_picked_before_the_load_stages_no_full_transformer(
 
     fam = detect_family(repo)
     monkeypatch.setattr(d.DiffusionBackend, "_target_for_ordinal", lambda *a, **k: _Card)
-    asked = []
+    asked, on_disk = [], [False]
     monkeypatch.setattr(d, "resolve_dense_quant_candidate", lambda **k: asked.append(k))
+    monkeypatch.setattr(d, "_dense_transformer_cached", lambda *a, **k: on_disk[0])
     decide = lambda name, auto: d.DiffusionBackend()._dense_quant_prefetch_decision(  # noqa: E731
         fam,
         dict(gguf_filename = name, loras = [("style", 1.0)], base_repo = base),
@@ -295,11 +423,14 @@ def test_a_lora_picked_before_the_load_stages_no_full_transformer(
         mode = "auto" if auto else "int8",
     )
     assert decide(f"{stem}-Q4_K_M.gguf", True) is False
-    assert len(asked) == (0 if stored else 1)
-    asked.clear()
-    decide(f"{stem}-Q4_K_M.gguf", False)
+    assert decide(f"{stem}-Q8_0.gguf", True) is False
+    assert asked == []
+    decide(f"{stem}-Q4_K_M.gguf", False)  # a named precision
+    assert len(asked) == 1
+    on_disk[0] = True
+    decide(f"{stem}-Q4_K_M.gguf", True)
     decide(f"{stem}-Q8_0.gguf", True)
-    assert len(asked) == 2
+    assert len(asked) == (2 if stored else 3)
 
 
 _OLDER: set = set()  # threads of earlier tests, whose fake models still wait for a picture
