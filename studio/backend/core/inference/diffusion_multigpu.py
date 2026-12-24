@@ -12,6 +12,7 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import functools
 import math
 import os
 import queue
@@ -6555,6 +6556,34 @@ def flux3_split_room(pipe: Any, steps: int, kwargs: dict):
 
 
 @contextlib.contextmanager
+def _flux2_encodes_alone(pipe: Any):
+    """Two prompts encoded in one batch round differently from one: each picture of a FLUX.2 pair gets the encoding of
+    its own single render, so its seed gives the same picture again."""
+    encode = getattr(pipe, "encode_prompt", None)
+    if not type(pipe).__name__.startswith("Flux2Klein") or not callable(encode):
+        yield
+        return
+
+    @functools.wraps(encode)
+    def encode_prompt(*args: Any, **kwargs: Any) -> Any:
+        prompts = kwargs.get("prompt")
+        if type(prompts) is not list or len(prompts) < 2 or kwargs.get("prompt_embeds") is not None:
+            return encode(*args, **kwargs)
+        rows = [encode(*args, **{**kwargs, "prompt": prompt}) for prompt in prompts]
+        return tuple(_torch().cat(parts) for parts in zip(*rows))
+
+    had_own = "encode_prompt" in pipe.__dict__
+    pipe.encode_prompt = encode_prompt
+    try:
+        yield
+    finally:
+        if had_own:
+            pipe.encode_prompt = encode
+        else:
+            del pipe.encode_prompt
+
+
+@contextlib.contextmanager
 def flux3_rows_pair_render(pipe: Any, paired: bool):
     """Around one pipeline call: ``paired`` = its two rows are two single renders (a FLUX.3 or FLUX.2 pair), so the
     router splits them one per card from the first step, and runs them one by one on the source if it cannot."""
@@ -6567,7 +6596,8 @@ def flux3_rows_pair_render(pipe: Any, paired: bool):
         return
     router.rows_paired = True
     try:
-        yield
+        with _flux2_encodes_alone(pipe):
+            yield
     finally:
         router.rows_paired = False
 
