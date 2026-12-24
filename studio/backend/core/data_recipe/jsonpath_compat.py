@@ -29,7 +29,9 @@ _FUNCTION = re.compile(r"([a-z][a-z0-9_]*)\(")
 _WORD = re.compile(r"(?:true|false|null)(?![A-Za-z0-9_])")
 _COMPARISON = re.compile(r"==|!=|<=|>=|<|>")
 _SPACE = re.compile(r"[ \t\n\r]*")
-_END_SIGN = re.compile(r"\\.|\[(?:\\.|[^\]\\])*\]|\$", re.S)
+_END_SIGN = re.compile(r"\\.|\[\^?\]?(?:\\.|\[[^\]]*\]|[^\]\\])*\]|\$", re.S)
+_CLASS_NAME = re.compile(r"\[:(\^?)([a-z]+):\]")
+_SETS = re.compile(r"&&|--|~~|\[[^\]]*\[")
 _MULTI_LINE = re.compile(r"(?<!\\)\(\?[a-zA-Z]*m")
 _PATTERN_SECONDS = 5
 
@@ -79,12 +81,14 @@ def _same(a, b):
 
 def _equal(a, b):
     if _number(a) and _number(b):
-        return abs(a - b) < sys.float_info.epsilon  # As the library.
+        return abs(float(a) - float(b)) < sys.float_info.epsilon  # As the library.
     return _same(a, b)
 
 
 def _less(a, b):
-    return (_number(a) and _number(b) or isinstance(a, str) and isinstance(b, str)) and a < b
+    if _number(a) and _number(b):
+        return float(a) < float(b)
+    return isinstance(a, str) and isinstance(b, str) and a < b
 
 
 _COMPARE = {
@@ -108,8 +112,10 @@ def _pattern(text, whole):
     # Python's $ also matches before a final newline, the library's only with (?m).
     if not _MULTI_LINE.search(text):
         text = _END_SIGN.sub(lambda part: r"\Z" if part[0] == "$" else part[0], text)
+    # As the library: [:alpha:] is ASCII only, and a set may hold others, as [a-z&&[^b]]. Only V1 reads those.
+    text = _CLASS_NAME.sub(r"[\1\\p{ASCII}&&[:\2:]]", text)
     try:
-        return regex.compile(text, regex.V0)
+        return regex.compile(text, regex.V1 if _SETS.search(text) else regex.V0)
     except regex.error:
         return None
 
@@ -388,6 +394,8 @@ class _Parser:
             if not found:
                 self.fail("a value")
             literal = json.loads(found[0])
+            if isinstance(literal, int) and abs(literal) > _LARGEST:
+                self.fail("a smaller number")
         return "literal", True, lambda *at: literal
 
     def call(self, name):

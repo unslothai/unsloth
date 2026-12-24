@@ -95,6 +95,7 @@ def test_finds_what_the_library_finds(query, library):
         "$.a.sum()",
         "$[?@.a == @.*]",
         "$[?no(@)]",
+        "$[?@.a == 9007199254740992]",
     ],
 )
 def test_refuses_what_the_library_refuses(query, library):
@@ -112,6 +113,17 @@ def test_text_true_and_numbers_are_told_apart_and_names_are_in_order():
     assert [found.data for found in Finder(data).find("$.l[?@ == null]")] == [None, None]
     assert str(Finder(data).find("$.z")[0].data) == "{'a': [1, 2], 'b': 1}"
     assert Finder({"q": "it's"}).find(r"$[?@ == 'it\'s']")[0].data == "it's"
+
+
+@pytest.mark.parametrize(
+    "sign, found", [("==", 1), ("!=", 0), ("<", 0), ("<=", 1), (">", 0), (">=", 1)]
+)
+def test_large_numbers_compare_as_in_the_library(sign, found, library):
+    data = {"l": [{"a": 1175874312345678901, "b": 1175874312345678902}]}
+    query = f"$.l[?@.a {sign} @.b]"
+    assert len(Finder(data).find(query)) == found
+    _needs(library)
+    assert len(library.Finder(data).find(query)) == found
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])
@@ -159,10 +171,14 @@ def test_only_windows_uses_it_and_never_loads_the_library(platform, tmp_path, mo
         ("$.l[?search(@, '(?m)b$')]", ["ab", "ab\n"]),
         (r"$.l[?search(@, '\bab\b')]", ["ab", "ab\n"]),
         (r"$.l[?search(@, '\\bab\\b')]", ["ab", "ab\n"]),
+        ("$.l[?search(@, '^[a-z&&[^b]]')]", ["ab", "ab\n"]),
+        ("$.l[?search(@, '[a-z--[ab]]')]", []),
+        ("$.l[?search(@, '[]$]')]", ["b$"]),
+        ("$.l[?search(@, '[[:alpha:]]')]", ["ab", "ab\n", "b$"]),
     ],
 )
 def test_a_pattern_finds_what_it_finds_in_the_library(query, found, library):
-    data = {"l": ["ab", "ab\n", "b$"]}
+    data = {"l": ["ab", "ab\n", "b$", "é"]}
     assert [each.data for each in Finder(data).find(query)] == found
     _needs(library)
     assert [each.data for each in library.Finder(data).find(query)] == found
