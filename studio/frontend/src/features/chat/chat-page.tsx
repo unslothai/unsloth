@@ -3878,8 +3878,18 @@ export function ChatPage({
     return Boolean(inferenceCheckpoint) && !isExternalModel;
   }, [inferenceCheckpoint, isExternalModel]);
 
+  const leftChat = useRef<string | null>(null);
   useEffect(() => {
-    if (!active) return;
+    const chat = search.thread ?? search.compare ?? "";
+    if (!active) {
+      leftChat.current = chat;
+      return;
+    }
+    // Another chat opened from another page must not show the project left behind.
+    if (leftChat.current !== null && leftChat.current !== chat && !search.project) {
+      setCurrentProjectId(null);
+    }
+    leftChat.current = null;
     let canceled = false;
 
     async function resolveProjectId(): Promise<void> {

@@ -12,10 +12,7 @@ type State = { activeProjectId: string | null; activeThreadId: string | null };
 type Effect = { deps: unknown[]; cleanup?: () => void };
 
 const page = readSrc("features/chat/chat-page.tsx");
-const start = page.lastIndexOf(
-  "useEffect(() => {",
-  page.indexOf("async function resolveProjectId()"),
-);
+const start = page.indexOf("const leftChat = useRef");
 const end = page.indexOf("const view = useMemo<ChatView>", start);
 assert.ok(start > 0 && end > start);
 const projectEffects = stripTypeScriptTypes(page.slice(start, end));
@@ -181,6 +178,23 @@ test("coming back somewhere else follows the new address", async () => {
     chat.leave();
     await chat.comeBack(to);
     assert.deepEqual([chat.read().shown, chat.read().newChatsIn], [project, project]);
+  }
+});
+
+test("opening another chat from another page never shows the project left behind", async () => {
+  for (const [to, first] of [
+    [{ thread: "other" }, null],
+    [{ compare: "plain" }, null],
+    [{ thread: "t" }, "a"],
+  ] as [Search, string | null][]) {
+    const chat = openChat({ thread: "t" }, { t: "a", other: null, plain: null });
+    await chat.settle();
+    chat.set({ activeThreadId: "t" });
+    chat.leave();
+    const settled = chat.comeBack(to);
+    assert.equal(chat.read().shown, first);
+    await settled;
+    assert.equal(chat.read().shown, first);
   }
 });
 
