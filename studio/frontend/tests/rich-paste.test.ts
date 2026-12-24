@@ -103,7 +103,7 @@ test("a button that opens a section keeps its words, and other buttons are dropp
     el("div", el("b", "Plan"), expander("Do you offer refunds?"), "Within 30 days."),
     el("div", "Code", el("button", "Copy"), el("button", "Share"), expander("More", { "aria-haspopup": "menu" })),
     el("h2", "Results", el("button", "Copy link"), expander("hide")),
-    el("table", el("tr", el("th", "Pro", el("button", "Get started")), el("td", "$10"))),
+    el("table", el("tr", el("th", "Pro", el("button", "Get started")), el("td", "$10"), el("td", el("nav", expander("Plans"))))),
     el("footer", expander("English")),
   );
   assert.equal(
@@ -120,8 +120,8 @@ test("a button that opens a section keeps its words, and other buttons are dropp
       "",
       "## Results",
       "",
-      "| Pro | $10 |",
-      "| --- | --- |",
+      "| Pro | $10 |  |",
+      "| --- | --- | --- |",
     ].join("\n"),
   );
 });

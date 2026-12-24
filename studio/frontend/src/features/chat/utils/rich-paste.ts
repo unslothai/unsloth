@@ -281,7 +281,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "NAV":
     case "HEADER":
     case "FOOTER":
-      return `\n\n${children(node, ctx.buttons === "disclosure" ? { ...ctx, buttons: "none" } : ctx)}\n\n`;
+      return `\n\n${children(node, { ...ctx, buttons: "none" })}\n\n`;
     case "HR":
       return "\n\n---\n\n";
     case "A": {
