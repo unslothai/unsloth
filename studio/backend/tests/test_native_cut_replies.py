@@ -308,6 +308,30 @@ def test_a_cut_answer_reads_as_one(monkeypatch, cut_as):
     assert _shown(events)[-1] == whole and len(writer.prompts) > 2
 
 
+def _on_screen(events):
+    """What the chat shows: a card or an empty status begins the text after it anew."""
+    screen = before = ""
+    for event in events:
+        if event["type"] == "tool_start" or event == {"type": "status", "text": ""}:
+            before = ""
+        elif event["type"] == "content":
+            screen, before = screen + event["text"][len(before) :], event["text"]
+    return screen
+
+
+@pytest.mark.parametrize("ahead", ["Here it is.\n\n", "<think>\nA page.\n</think>\n\n"])
+@pytest.mark.parametrize("style", ["json", "mistral"])
+def test_text_ahead_of_a_page_that_is_cut_is_shown_once(monkeypatch, style, ahead):
+    call = _CALLS[style](_PAGE).replace("save_page", "render_html").replace("content", "code")
+    writer = _Writer([ahead + call, "Finished."], 2048)
+    ran, events = writer.run(monkeypatch, tools = [tools.RENDER_HTML_TOOL])
+    [begun] = [e for e in events if e["type"] == "tool_start" and not e["arguments"]]
+    assert [page["code"].strip() for page in ran] == [_PAGE] and len(writer.prompts) > 3
+    assert _on_screen(events).split() == (ahead + "Finished.").split()
+    ends = [e["tool_call_id"] for e in events if e["type"] == "tool_end"]
+    assert ends == [begun["tool_call_id"]]
+
+
 def test_a_reply_that_fits_is_one_request(monkeypatch):
     writer = _Writer([_CALLS["json"](_PAGE), "Finished."], 65_536)
     ran, _events = writer.run(monkeypatch)

@@ -981,8 +981,8 @@ def run_safetensors_tool_loop(
         buffer_in_display = False
         content_accum = ""
         cumulative_display = ""
-        last_emitted = ""
         if not cut_replies.text:
+            last_emitted = ""
             provisional_render_html_started = False
             provisional_resolved = False
             provisional_render_html_id = f"call_{next_call_id}"
