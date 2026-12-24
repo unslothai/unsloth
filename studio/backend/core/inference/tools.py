@@ -14002,7 +14002,7 @@ WEB_SEARCH_TOOL = {
 # Local models often emit q/search_query instead of query, or uri/href instead of url.
 _WEB_SEARCH_QUERY_ALIASES = ("query", "q", "search_query", "search", "text")
 _WEB_SEARCH_URL_ALIASES = ("url", "uri", "href", "link")
-_ADDRESS_RE = re.compile(r"(?:https?://|www\.)[^\s/]+\.\S+", re.IGNORECASE)
+_ADDRESS_RE = re.compile(r"(?:https?://|www\.)[^\s/.]+\.\S+", re.IGNORECASE)
 
 
 def _first_nonempty_arg(arguments: dict, keys: tuple[str, ...]) -> str:
