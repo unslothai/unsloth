@@ -326,24 +326,30 @@ def grpo_reward_inputs(
 
 def _prompt_sources(
     dataset, columns: list[str], roles: dict[str, str], mapping: dict, keep_columns: tuple
-) -> tuple[Optional[tuple], Optional[tuple]]:
-    """(reading pair, answer options) a text question comes with, as rl_method GRPO finds them.
+) -> tuple[Optional[tuple], Optional[tuple], dict]:
+    """(reading pair, answer options, {name: column}) a text question comes with, as rl_method GRPO
+    finds them. That matches lowercase names, so a column is known by its name in lowercase.
     A column with a role, set to Ignore, or read by a reward stays out of the prompt."""
     from core.training.grpo import choice_source, reading_pair
 
     prompt, answer = roles["prompt"], roles.get("answer")
     first = dataset[0] if len(dataset) else {}
     if answer is None or not isinstance(first.get(prompt), str):
-        return None, None
+        return None, None, {}
     free = [
         c
         for c in columns
         if c not in roles.values() and c not in keep_columns and mapping.get(c) != _IGNORE_ROLE
     ]
+    lower = [c.lower() for c in columns]
+    names = {c: c.lower() if lower.count(c.lower()) == 1 else c for c in columns}
+    sources = {name: c for c, name in names.items()}
+    free, prompt, answer = [names[c] for c in free], names[prompt], names[answer]
     pair = reading_pair(free, prompt, answer)
-    if pair and not isinstance(first.get(pair[0]), (str, type(None))):
+    if pair and not isinstance(first.get(sources[pair[0]]), (str, type(None))):
         pair = None
-    return pair, choice_source(dataset, free, prompt, answer)
+    renamed = dataset.rename_columns({c: name for c, name in names.items() if c != name})
+    return pair, choice_source(renamed, free, prompt, answer), sources
 
 
 def _transcript_pair(chosen: Any, rejected: Any) -> Optional[tuple[list, list]]:
@@ -415,8 +421,9 @@ def format_rl_dataset(
     from core.training.rewards import reference_text
 
     pair = choice = None
+    sources: dict = {}
     if objective == "grpo":
-        pair, choice = _prompt_sources(dataset, columns, roles, mapping or {}, keep_columns)
+        pair, choice, sources = _prompt_sources(dataset, columns, roles, mapping or {}, keep_columns)
     # Role names match in any case, so Alpaca's Instruction / Input headers do too.
     alpaca_input = None
     if roles.get("prompt", "").lower() == "instruction":
@@ -432,8 +439,14 @@ def format_rl_dataset(
             None,
         )
 
+    prompt_name = next((n for n, c in sources.items() if c == roles.get("prompt")), None)
+    asked = {n: sources[n] for n in (prompt_name, *(s[0] for s in (pair, choice) if s)) if n}
+
     def convert(row: dict) -> dict:
-        value = full_prompt(row, roles["prompt"], pair, choice) if "prompt" in roles else []
+        value = row[roles["prompt"]] if "prompt" in roles else []
+        if pair or choice:
+            cells = {name: row[column] for name, column in asked.items()}
+            value = full_prompt(cells, prompt_name, pair, choice)
         extra_input = row.get(alpaca_input) if alpaca_input else None
         if isinstance(value, str) and isinstance(extra_input, str) and extra_input.strip():
             value = f"{value}\n\n{extra_input}"
@@ -914,6 +927,17 @@ def _first_rendering(variants: list[Callable], render: Callable) -> Any:
                 raise
 
 
+def _continued(prompt: list, reply: list) -> list:
+    """The turns of a branch; an assistant prefill and the reply that continues it are one turn."""
+    last, first = prompt[-1], reply[0] if reply else {}
+    if last.get("role") != "assistant" or first.get("role") != "assistant" or last.get("tool_calls"):
+        return prompt + reply
+    prefill, text = last.get("content") or "", first.get("content") or ""
+    # Some sets repeat the prefill in the reply.
+    text = text if text.startswith(prefill) else prefill + text
+    return [*prompt[:-1], {**last, **first, "content": text}, *reply[1:]]
+
+
 def render_preference_rows(
     dataset,
     tokenizer,
@@ -956,7 +980,7 @@ def render_preference_rows(
         # refuses tool-ended prompts and, before 0.21, takes no template kwargs.
         render_kwargs = {"tools": tools, "tokenize": False, **kwargs}
         prefill = prompt[-1].get("role") == "assistant"
-        keys = ("chosen", "rejected")
+        branches = {key: _continued(prompt, row[key]) for key in ("chosen", "rejected")}
 
         def rendered(fix: Callable) -> tuple[str, dict]:
             text = tokenizer.apply_chat_template(
@@ -966,12 +990,12 @@ def render_preference_rows(
                 **render_kwargs,
             )
             return text, {
-                key: tokenizer.apply_chat_template(fix(prompt + row[key]), **render_kwargs)
-                for key in keys
+                key: tokenizer.apply_chat_template(fix(branches[key]), **render_kwargs)
+                for key in branches
             }
 
         variants = _template_variants(
-            tokenizer, [prompt + row[key] for key in keys], tools = tools, **kwargs
+            tokenizer, list(branches.values()), tools = tools, **kwargs
         )
         text, full = _first_rendering(variants, rendered)
         text = os.path.commonprefix([text, *full.values()])

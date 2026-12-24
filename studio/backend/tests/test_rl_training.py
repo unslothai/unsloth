@@ -2453,6 +2453,28 @@ def test_nested_padding_in_tool_calls_is_rendered_away():
     )
 
 
+@pytest.mark.parametrize("repeat", ["", "The answer is"])
+def test_a_preference_reply_continues_an_assistant_prefill(repeat):
+    from core.training.rl import render_preference_rows
+
+    class Tok:
+        chat_template = "{{ messages }}"
+        eos_token = "<end>"
+
+        def apply_chat_template(self, messages, continue_final_message = False, **kwargs):
+            text = "".join(f"<{m['role']}>{m['content']}<end>" for m in messages)
+            return text.removesuffix("<end>") if continue_final_message else text
+
+    prompt = [
+        {"role": "user", "content": "2+2?"},
+        {"role": "assistant", "content": "The answer is"},
+    ]
+    ds = Dataset.from_list([{"prompt": prompt, "chosen": f"{repeat} 4", "rejected": f"{repeat} 5"}])
+    out = render_preference_rows(format_rl_dataset(ds, "dpo")[0], Tok())[0]
+    assert out["prompt"] == "<user>2+2?<end><assistant>The answer is"
+    assert (out["chosen"], out["rejected"]) == (" 4<end>", " 5<end>")
+
+
 def test_an_assistant_prefill_prompt_is_rendered_and_its_prefill_kept():
     from core.training.rewards import PREFILL_COLUMN
 
@@ -2518,6 +2540,7 @@ def test_an_empty_mapped_prompt_is_refused_by_name(objective, cell):
         )
 
 
+@pytest.mark.parametrize("case", [str.lower, str.title])
 @pytest.mark.parametrize(
     "row, prompt, answer",
     [
@@ -2548,7 +2571,8 @@ def test_an_empty_mapped_prompt_is_refused_by_name(objective, cell):
         ({"question": "1+1?", "expected_answer": "2"}, "1+1?", "2"),
     ],
 )
-def test_grpo_questions_keep_their_passage_options_and_answer(row, prompt, answer):
+def test_grpo_questions_keep_their_passage_options_and_answer(row, prompt, answer, case):
+    row = {case(name): value for name, value in row.items()}
     out, _ = format_rl_dataset(Dataset.from_list([row, row]), "grpo", keep_columns = ("answer",))
     assert out[0]["prompt"] == [{"role": "user", "content": prompt}]
     assert out[0]["answer"] == answer
