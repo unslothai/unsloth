@@ -179,3 +179,22 @@ def test_page_reads_refuse_blocked_sites_on_every_hop(monkeypatch):
     ):
         assert read(url).startswith("Blocked: website access policy disallows "), url
     assert asked == ["ok.example", "hop.example", "refresh.example", "youtu.be"]
+
+
+def test_a_thumbnail_redirect_to_a_blocked_site_is_not_followed(monkeypatch):
+    from core.inference import search_images
+
+    asked = []
+
+    def fetch(url, **kwargs):
+        asked.append(kwargs.get("blocked_sites", ()))
+        return "refused", b"", ""
+
+    monkeypatch.setattr(tools, "_fetch_url_raw", fetch)
+    settings.update({"blocked_sites": ["blocked.example"]})
+    assert search_images._fetch_thumbnail_bytes("https://thumbs.example/a.jpg") is None
+    assert asked == [("blocked.example",)]
+
+    monkeypatch.setattr(tools, "_saved_search_settings", lambda: None)
+    assert search_images._fetch_thumbnail_bytes("https://thumbs.example/a.jpg") is None
+    assert len(asked) == 1
