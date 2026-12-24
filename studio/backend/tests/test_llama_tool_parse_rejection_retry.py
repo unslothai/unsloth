@@ -135,6 +135,31 @@ def test_answer_rejected_at_a_brace_goes_on_from_its_text(monkeypatch):
     assert not any("parse" in str(e.get("text")) for e in events)
 
 
+def test_the_tokens_before_the_rejection_are_counted(monkeypatch):
+    payloads: list[dict] = []
+
+    def timed(text, n):
+        choice = {"index": 0, "delta": {"content": text}, "finish_reason": None}
+        timings = {"predicted_n": n, "predicted_ms": n * 10.0}
+        return "data: " + json.dumps({"choices": [choice], "timings": timings}) + "\n"
+
+    streams = [
+        [timed(_ANSWER, 100), _error(_PEG)],
+        [timed("{14}$ since", 400), _finish("length"), _done()],
+    ]
+    backend = _make_backend(monkeypatch, streams, payloads)
+    _record_tool_calls(monkeypatch, "RESULT_OK")
+
+    events = _run_tool_loop(
+        backend, [{"role": "user", "content": "5 + 9?"}], [_web_search_tool()], max_tokens = 500
+    )
+
+    assert [p["max_tokens"] for p in payloads] == [500, 400]
+    meta = [e for e in events if e.get("type") == "metadata"][-1]
+    assert meta["usage"]["completion_tokens"] == 500
+    assert meta["timings"]["predicted_n"] == 500 and meta["timings"]["predicted_ms"] == 5000.0
+
+
 def test_a_thought_before_the_rejection_is_kept(monkeypatch):
     payloads: list[dict] = []
     streams = [

@@ -66791,9 +66791,9 @@ class LlamaCppBackend:
                         "going on with its tool-call parser off"
                     )
                     response.close()
-                    yield f'data: {{"type": "{_CALLS_TAKEN_BACK}"}}\n'
                     payload["tool_choice"] = "none"
-                    going_on = self._after_what_was_read(payload, read)
+                    going_on, spent = self._after_what_was_read(payload, read)
+                    yield f'data: {{"type": "{_CALLS_TAKEN_BACK}", "spent": {spent}}}\n'
                     with self._open_chat_stream_with_respawn_retry(
                         going_on,
                         cancel_event,
@@ -66810,8 +66810,8 @@ class LlamaCppBackend:
                 yield line + "\n"
         yield pending
 
-    def _after_what_was_read(self, payload: dict, lines: list) -> dict:
-        """``payload``, ending in the text and thought ``lines`` streamed; itself when they hold none."""
+    def _after_what_was_read(self, payload: dict, lines: list) -> tuple[dict, int]:
+        """``payload``, ending in the text and thought ``lines`` streamed (itself when they hold none), and the tokens they took."""
         from core.inference.chat_template_helpers import (
             append_assistant_turn,
             neutralize_control_markup_in_messages,
@@ -66825,7 +66825,7 @@ class LlamaCppBackend:
             timings = data.get("timings") or {}
             spent = timings.get("predicted_n") or spent + _llama_chunk_has_generated_output(data)
         if not said.strip() and not thought.strip():
-            return payload
+            return payload, spent
         partial = {"role": "assistant", "content": said}
         if thought:
             partial["reasoning_content"] = thought
@@ -66841,7 +66841,7 @@ class LlamaCppBackend:
             "continue_final_message": True,
             "add_generation_prompt": False,
             "max_tokens": max(1, payload["max_tokens"] - spent),
-        }
+        }, spent
 
     @staticmethod
     def _iter_text_cancellable(
@@ -70215,6 +70215,11 @@ class LlamaCppBackend:
                                 if chunk_data.get("type") == "marco_reasoning_only":
                                     promote_reasoning_only = False
                                 if chunk_data.get("type") == _CALLS_TAKEN_BACK:
+                                    _accumulated_completion_tokens += chunk_data["spent"]
+                                    _it_b = _iter_timings or {}
+                                    _accumulated_predicted_ms += _it_b.get("predicted_ms", 0)
+                                    _accumulated_predicted_n += _it_b.get("predicted_n", 0)
+                                    _iter_timings = _iter_usage = None
                                     if has_structured_tc or detect_state != _S_DRAINING:
                                         # What follows may be a call, told as at the start of a reply.
                                         if content_buffer and not _buffer_in_display:
