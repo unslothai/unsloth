@@ -11779,13 +11779,16 @@ def _unsloth_stock_logps_hook(
     body would call the override (or it reads the full logits the chunked path replaces with stand-ins)."""
 
     def own(klass, name):
-        # The shared-prefix wrapper (dpo_prefix_share.py) only scopes the call; read through it.
+        # Unsloth's own wrappers only scope the call. Tell them by module: functools.wraps copies a marker attribute
+        # onto a user's override.
         function = vars(klass).get(name)
-        if getattr(function, "_unsloth_dpo_prefix_share", False):
-            function = getattr(function, "__wrapped__", function)
+        while hasattr(function, "__wrapped__") and str(
+            getattr(function, "__globals__", {}).get("__name__")
+        ).startswith("unsloth."):
+            function = function.__wrapped__
         return function
 
-    owner = None
+    owner = None  # the deepest one: a wrapper of the rewritten body may sit on the class a user monkeypatches
     for klass in type(self).__mro__:
         # The rewritten body calls a chunked or fused-pass helper; a subclass method wrapping it via super() does not.
         names = getattr(getattr(own(klass, method), "__code__", None), "co_names", ())
@@ -11794,20 +11797,12 @@ def _unsloth_stock_logps_hook(
             for name in names
         ):
             owner = klass
-            break
     if owner is None:
         return True
     for name in hooks:
-        hook = next(
-            (
-                klass
-                for klass in type(self).__mro__
-                if name in vars(klass)
-                and not getattr(vars(klass)[name], "_unsloth_dpo_prefix_share", False)
-            ),
-            None,
-        )
-        if hook is not None and hook not in owner.__mro__:
+        hook = next((own(k, name) for k in type(self).__mro__ if name in vars(k)), None)
+        stock = next((own(k, name) for k in owner.__mro__ if name in vars(k)), None)
+        if hook is not stock:
             return False
     return True
 
@@ -12506,6 +12501,30 @@ def dpo_trainer_chunked_logprobs(function_name, function):
 
 
 RL_FUNCTIONS["dpo_trainer"].append(dpo_trainer_chunked_logprobs)
+
+
+_ALL_HIDDEN_STATES = re.compile(
+    r"""(\["output_hidden_states"\] = |\boutput_hidden_states=)True\b"""
+)
+_READS_ALL_HIDDEN_STATES = re.compile(
+    r"""\.(?!output_)\w*hidden_states\b|["'](?!output_)\w*hidden_states["']"""
+)
+_RETURNED_HIDDEN_STATES = re.compile(r"(student_outputs = \w+\([^()]*output_hidden_states=)False\b")
+
+
+def rl_trainer_last_hidden_state_only(function_name, function):
+    """TRL < 0.29 DPO (and the Liger DPO / GKD losses) asks for every layer's hidden states but reads only the last
+    output. A body that reads them keeps the request; GKD keeps it when the caller gets the student outputs."""
+    if "output_hidden_states" not in function or _READS_ALL_HIDDEN_STATES.search(function):
+        return function
+    function = _ALL_HIDDEN_STATES.sub(r"\1False", function)
+    if "(loss, student_outputs) if return_outputs" in function:
+        function = _RETURNED_HIDDEN_STATES.sub(r"\1return_outputs", function)
+    return function
+
+
+RL_FUNCTIONS["dpo_trainer"].append(rl_trainer_last_hidden_state_only)
+RL_FUNCTIONS["gkd_trainer"].append(rl_trainer_last_hidden_state_only)
 
 
 # DPO (TRL 0.29 - 1.14, _compute_loss): log-probs, entropy, logits/* means and token accuracy from hidden states.

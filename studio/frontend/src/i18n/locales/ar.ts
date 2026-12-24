@@ -9048,6 +9048,7 @@ export const ar = {
       codexFastHint: "يستهلك الوضع السريع قدرًا أكبر من حصة اشتراكك",
       fastMode: "الوضع السريع",
       effort: "الجهد",
+      inklingTools: "قد يستمر Inkling 2 في التفكير لفترة وجيزة عند تفعيل الأدوات.",
     },
     toasts: {
       notAudioModel: "{model} ليس نموذج صوت يستطيع Unsloth تشغيله بعد. تعرض صفحة الصوت العائلات التي يدعمها.",
