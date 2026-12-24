@@ -70858,6 +70858,7 @@ class LlamaCppBackend:
                                     _it_b = _iter_timings or {}
                                     _accumulated_predicted_ms += _it_b.get("predicted_ms", 0)
                                     _accumulated_predicted_n += _it_b.get("predicted_n", 0)
+                                    _count_drafts(_it_b)
                                     _iter_timings = _iter_usage = None
                                     if has_structured_tc or detect_state != _S_DRAINING:
                                         # What follows may be a call, told as at the start of a reply.
