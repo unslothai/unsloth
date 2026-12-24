@@ -30,8 +30,9 @@ ERR_NOT_SWITCHED = (
     "{kind} models in Settings, or load it from its own page."
 )
 ERR_BUSY = (
-    "Error: another chat is still running a {kind} model, so this call ran out of time waiting."
+    "Error: another chat is still running a library model, so this call ran out of time waiting."
 )
+ERR_LOADING = "Error: another model is loading or unloading. Try again when it finishes."
 ERR_CLIP_LATE = (
     "Error: the clip did not finish within this call's time limit, and the video model is unloaded "
     "to bring the chat model back, which stops it."
@@ -266,13 +267,8 @@ class _Refused(Exception):
     """The swap cannot start; nothing was changed. The message is the tool result."""
 
 
-# Calls that load a model take turns from load through unload, or two would unload each other's. A
-# transcription runs on its own engine, so those only wait for each other. Touched only on the server loop.
+# Calls that load a model take turns from load through unload. Per loop, touched only on it.
 _CALL_LOCKS: dict = {}
-
-
-def _call_lock(owner: str) -> asyncio.Lock:
-    return _CALL_LOCKS.setdefault((owner, asyncio.get_running_loop()), asyncio.Lock())
 
 
 def _switch_lock(owner: str):
@@ -281,14 +277,27 @@ def _switch_lock(owner: str):
 
 
 def _gates() -> dict:
-    """The locks every model load and new request passes: the chat switch's, then the chat and media gates."""
+    """``loads``: what every chat model load and unload passes. ``chat`` adds the one every new request passes.
+    ``media``: what image and video loads and requests pass."""
     from core.inference import llama_keepwarm, media_keepwarm
     from core.inference.gpu_arbiter import DIFFUSION, VIDEO
     from routes.inference import _auto_switch_process_lock
 
-    chat = (_auto_switch_process_lock, llama_keepwarm._load_lock, llama_keepwarm._lifecycle_lock)
+    loads = (_auto_switch_process_lock, llama_keepwarm._load_lock)
     media = tuple(media_keepwarm._TRACKERS[owner].gate for owner in (DIFFUSION, VIDEO))
-    return {"chat": chat, "media": media}
+    return {"loads": loads, "chat": (*loads, llama_keepwarm._lifecycle_lock), "media": media}
+
+
+@contextlib.asynccontextmanager
+async def _holding(locks: tuple):
+    """Takes these for the block, whose own nested loads and requests pass them."""
+    from core.inference import swap_hold
+
+    abort = _abort_event()
+    async with swap_hold.hold(locks, abort, _HOLD_WAIT_S) as held:
+        if held is None or abort.is_set():
+            raise _Refused(ERR_STOPPED if abort.is_set() else ERR_LOADING)
+        yield held
 
 
 async def _snapshot_chat(subject: str):
@@ -330,15 +339,11 @@ async def _exclusive(
     """One swap as a single step: other loads and new requests wait from the checks below until the chat model is
     back, while this call's own requests pass. ``evict`` unloads the chat model first, and whatever took its
     place afterwards; ``keeps_chat`` tells whether the load cannot unload it, asked once no other load can land."""
-    from core.inference import swap_hold
-    from core.inference.chat_media_swap import ERR_BUSY as ERR_CHAT_BUSY
     from core.inference.chat_media_swap import ERR_MEDIA_BUSY, StudioChat
     from routes.inference import _chat_model_resident
 
-    gates, abort, chat = _gates(), _abort_event(), StudioChat(subject)
-    async with swap_hold.hold((*gates["chat"], *gates["media"]), abort, _HOLD_WAIT_S) as held:
-        if held is None or abort.is_set():
-            raise _Refused(ERR_STOPPED if abort.is_set() else ERR_CHAT_BUSY)
+    gates, chat = _gates(), StudioChat(subject)
+    async with _holding((*gates["chat"], *gates["media"])) as held:
         if await asyncio.to_thread(_any_media_job):
             raise _Refused(ERR_MEDIA_BUSY)
         keeps = keeps_chat is not None and await asyncio.to_thread(keeps_chat)
@@ -602,8 +607,6 @@ async def _swap_and_render(
         async def on_seat(model: str, run) -> str:
             # Load through unload takes turns: a second call on this model would be cut off by the unload.
             return await _locked(
-                "model",
-                "library",
                 deadline,
                 abort,
                 lambda: _on_chat_seat(arguments, model, swap, run),
@@ -617,8 +620,6 @@ async def _swap_and_render(
         decision = await asyncio.to_thread(_decision_model, name)
         if decision is not None:
             return await _locked(
-                "model",
-                "library",
                 deadline,
                 abort,
                 lambda: _decide_with(decision, prompt, arguments, swap),
@@ -650,14 +651,7 @@ async def _swap_and_render(
                 )
             return await on_seat(model, lambda: _speak_tts(model, prompt, subject, workdir))
         if task == _STT_TASK:
-            # Its cleanup reads what is resident, so two transcriptions take turns like media calls.
-            return await _locked(
-                "stt",
-                "speech-to-text",
-                deadline,
-                abort,
-                lambda: _transcribe(model, arguments, workdir),
-            )
+            return await _transcribe(model, arguments, workdir)
         return f"Error: no downloaded model matches '{name}'. " + await _full_listing()
     valid, mode = _unload_mode(arguments)
     if not valid:
@@ -673,18 +667,18 @@ async def _swap_and_render(
                 arguments, prompt, swap, ticket, abort, deadline, name, pick, mode, workdir
             )
 
-    return await _locked("model", "library", deadline, abort, render)
+    return await _locked(deadline, abort, render)
 
 
-async def _locked(owner: str, kind: str, deadline: float, abort, run):
-    lock = _call_lock(owner)
+async def _locked(deadline: float, abort, run):
+    lock = _CALL_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
     # One waiter throughout, so polling for a stop does not lose this call's place.
     waiter = asyncio.ensure_future(lock.acquire())
     try:
         while not waiter.done() and not abort.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
-                return ERR_BUSY.format(kind = kind)
+                return ERR_BUSY
             await asyncio.wait({waiter}, timeout = min(_POLL_S, left))
         if abort.is_set():
             return ERR_STOPPED
@@ -992,57 +986,26 @@ def _evict_chat_model() -> None:
     gpu_arbiter.release(gpu_arbiter.CHAT)
 
 
-def _taken_over(name: str) -> bool:
-    """A user picked this model while the call ran, so it is theirs now."""
-    from core.inference import model_slots
-    from core.scheduled_tasks.scheduler import _primary_serves
-    from routes.inference import _peek_inference_backend, get_llama_cpp_backend
-
-    def picked() -> bool:
-        llama, other = get_llama_cpp_backend(), _peek_inference_backend()
-        serving = llama if llama.is_loaded else other
-        return bool(getattr(serving, "_loaded_by_user_action", False))
-
-    slot = model_slots.serving_slot(name, model_slots.visible(), _primary_serves)
-    return model_slots.in_slot(slot, picked)
-
-
 async def _unload_llm(name: str, subject: str) -> None:
-    from core.inference import llama_keepwarm, swap_hold
     from core.scheduled_tasks.scheduler import _model_is_loaded
     from models.inference import UnloadRequest
     from routes.inference import _unload_model_impl
 
-    # Checked and unloaded with no load in between, after any load that is still running.
-    async with swap_hold.hold((llama_keepwarm._load_lock,), threading.Event(), _RESTORE_WAIT_S):
-        if not _model_is_loaded(name) or _taken_over(name):
-            return
-        try:
-            await _own_task(_unload_model_impl(UnloadRequest(model_path = name), subject))
-        except Exception as exc:  # noqa: BLE001 - in use by another request; the answer still counts
-            logger.warning("use_library_model: %s was left loaded: %s", name, _detail(exc))
-
-
-# Gets an entry when this call's own request starts a load, rather than using a model already there.
-_LOADS: contextvars.ContextVar = contextvars.ContextVar("library_model_loads", default = None)
-
-# Set while this call uses a model that was already loaded: its requests never load it back.
-_BORROWED: contextvars.ContextVar = contextvars.ContextVar("library_model_borrowed", default = False)
+    if not _model_is_loaded(name):
+        return
+    try:
+        await _own_task(_unload_model_impl(UnloadRequest(model_path = name), subject))
+    except Exception as exc:  # noqa: BLE001 - in use by another request; the answer still counts
+        logger.warning("use_library_model: %s was left loaded: %s", name, _detail(exc))
 
 
 def _switch_request(label: str):
-    """An in-process request that may load its model, unless the call only borrows a loaded one."""
+    """An in-process request that may load its model."""
     from core.scheduled_tasks.scheduler import _producer_request
-    from routes.inference import allow_model_switch_for_request, on_beside_load
+    from routes.inference import allow_model_switch_for_request
 
-    borrowed = _BORROWED.get()
-    request = _producer_request(None, label, _abort_event(), "UTC", loaded_only = borrowed)
-    if borrowed:
-        return request
+    request = _producer_request(None, label, _abort_event(), "UTC", loaded_only = False)
     allow_model_switch_for_request(request.scope)
-    loads = _LOADS.get()
-    if loads is not None:
-        on_beside_load(request.scope, lambda: loads.append(label))
     return request
 
 
@@ -1114,26 +1077,22 @@ async def _on_chat_seat(arguments: dict, name: str, swap: "_Swap", run) -> str:
     if not valid:
         return ERR_UNLOAD_ARG
     mode = mode or await asyncio.to_thread(get_multi_model_mode)
-    if _model_is_loaded(name):
-        token = _BORROWED.set(True)
+    loaded = _model_is_loaded(name)
+    if loaded or mode in ("always", "fit"):
         try:
-            text = (await _own_task(run()))[0]
-        finally:
-            _BORROWED.reset(token)
-        # Unloaded before the request reached it: this call loads it like any other.
-        if not text.startswith("Error") or _model_is_loaded(name):
+            async with _holding(_gates()["loads"]):
+                # Nothing loads or unloads until this call is done, so a model absent here is this call's own.
+                loaded = _model_is_loaded(name)
+                try:
+                    with multi_model_mode_for_request("always"):
+                        text, refused = await _own_task(run())
+                finally:
+                    if not loaded:
+                        await _unload_llm(name, subject)
+        except _Refused as exc:
+            return str(exc)
+        if loaded:
             return text
-    if mode in ("always", "fit"):
-        loads: list = []
-        token = _LOADS.set(loads)
-        try:
-            with multi_model_mode_for_request("always"):
-                text, refused = await _own_task(run())
-        finally:
-            _LOADS.reset(token)
-            # Another request can have loaded it first; that one stays.
-            if loads:
-                await _unload_llm(name, subject)
         if not refused:
             if text.startswith("Error"):
                 return text
@@ -1237,16 +1196,14 @@ async def _speak_tts(
 
 
 async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
-    """STT runs beside whatever is loaded (no GPU arbiter owner), so there is no chat swap."""
+    """As dictation runs it: beside whatever is loaded, and unloaded by its own engine once idle."""
     import os
 
     from fastapi import HTTPException
 
-    from core.inference import stt_registry
     from core.scheduled_tasks.scheduler import _producer_request
     from routes.inference import (
         _MAX_AUDIO_RAW_BYTES,
-        _resolve_serving_stt_engine,
         _stt_engine_for_model,
         _transcribe_audio_result,
     )
@@ -1266,41 +1223,14 @@ async def _transcribe(name: str, arguments: dict, workdir: str) -> str:
 
     raw = await asyncio.to_thread(read)
     engine = await asyncio.to_thread(_stt_engine_for_model, name)
-    serving = _resolve_serving_stt_engine(engine)
     request = _producer_request(
         None, "library-model-transcribe", _abort_event(), "UTC", loaded_only = False
     )
-    found: list = []
-    token = stt_registry.resident_before_load.set(found)
     try:
         result = await _transcribe_audio_result(raw, name, None, False, engine, request = request)
     except HTTPException as exc:
         return "Error: " + _detail(exc)
-    finally:
-        stt_registry.resident_before_load.reset(token)
-        # Empty when it was refused before a load, so whatever is resident is another request's.
-        after = await asyncio.to_thread(_resident_stt, serving) if found else None
-        # Only the model this call named: another transcription may have loaded a different one since.
-        if after and after != found[0] and _same_stt(after, name):
-            # No wait: that would end another request's transcription once the drain times out.
-            await asyncio.to_thread(
-                stt_registry.unload, [serving], wait = False, expected_model = after
-            )
     return f"{name} transcribed {audio}:\n{str(result.get('text') or '').strip()}"
-
-
-def _resident_stt(engine: str) -> Optional[str]:
-    from core.inference import stt_registry
-    return stt_registry.sidecar_for(engine).loaded_model
-
-
-def _same_stt(resident: str, name: str) -> bool:
-    """Whisper reports its short key ("tiny") and audio.cpp may a legacy one; the listing names neither."""
-    from core.inference.stt_audiocpp_sidecar import acm_row_id
-    from core.inference.stt_sidecar import STT_MODELS
-
-    ids = {resident, STT_MODELS.get(resident, ""), acm_row_id(resident)}
-    return name.strip().lower() in {i.lower() for i in ids if i}
 
 
 async def _full_listing() -> str:

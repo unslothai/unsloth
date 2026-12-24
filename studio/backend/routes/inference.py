@@ -11995,23 +11995,6 @@ def require_for_model_switch(scope, check) -> None:
         scope[_SWITCH_PRECONDITION_SCOPE_KEY] = check
 
 
-_SWITCH_LOADED_SCOPE_KEY = "unsloth.switch_loaded"
-
-
-def on_beside_load(scope, loaded) -> None:
-    """Have this in-process request call ``loaded()`` when it loads a model beside the others itself. A load that
-    finds the model already there, put by whoever held the load gate before it, does not count."""
-    if isinstance(scope, dict):
-        scope[_SWITCH_LOADED_SCOPE_KEY] = loaded
-
-
-def _note_beside_load(fastapi_request, response) -> None:
-    scope = getattr(fastapi_request, "scope", None)
-    loaded = scope.get(_SWITCH_LOADED_SCOPE_KEY) if isinstance(scope, dict) else None
-    if callable(loaded) and getattr(response, "status", None) != "already_loaded":
-        loaded()
-
-
 def _check_switch_precondition(fastapi_request) -> None:
     scope = getattr(fastapi_request, "scope", None)
     check = scope.get(_SWITCH_PRECONDITION_SCOPE_KEY) if isinstance(scope, dict) else None
@@ -21856,7 +21839,6 @@ async def load_model_gated(
                             impl_kwargs = impl_kwargs,
                             background = background,
                         )
-                        _note_beside_load(fastapi_request, response)
                         break
                     except (GpuMemoryShortError, HTTPException) as exc:
                         # Before any eviction below: a cancelled load unloads nothing to make room.

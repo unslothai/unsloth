@@ -13,7 +13,6 @@ Voice settings and Model Hub cannot report different things about the same model
 from __future__ import annotations
 
 import threading
-from contextvars import ContextVar
 from typing import Any, Optional, Sequence
 
 from core.inference.inference_gate import holds_inference
@@ -27,9 +26,6 @@ STT_ENGINES = ("transformers", "gguf", "mtmd", "audiocpp")
 
 # Serialises load-then-release so two loads on different engines cannot leave both resident.
 _load_lock = threading.Lock()
-
-# A caller that set this gets the model each of its loads found resident, read under the lock above.
-resident_before_load: ContextVar[Optional[list]] = ContextVar("stt_resident_before", default = None)
 
 
 def sidecar_for(engine: str) -> Any:
@@ -76,9 +72,6 @@ def load(
         options["context_length"] = context_length
     others = [name for name in STT_ENGINES if name != engine]
     with _load_lock:
-        found = resident_before_load.get()
-        if found is not None:
-            found.append(sidecar_for(engine).loaded_model)
         # Unload others once the checkpoint is on disk: no OOM; a 409 keeps the current engine.
         if _model_is_downloaded(engine, model):
             unload(others, wait = False)

@@ -2339,53 +2339,6 @@ def test_an_unattended_load_that_fits_beside_the_primary_is_not_rechecked(backen
     assert model_slots.slots[-1].request.model_path == "org/C-GGUF"
 
 
-@pytest.mark.parametrize("status, owned", [("loaded", True), ("already_loaded", False)])
-def test_a_library_call_owns_only_a_model_its_own_load_started(
-    backends, monkeypatch, status, owned
-):
-    """Another load can put the model there while this one waits for the load gate."""
-    from core.inference import library_model_tool as tool
-
-    async def load(request, *args, **kwargs):
-        return LoadResponse.model_construct(status = status, model = request.model_path)
-
-    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
-    loads = []
-    token = tool._LOADS.set(loads)
-    try:
-        request = tool._switch_request("library-model-ask")
-    finally:
-        tool._LOADS.reset(token)
-    # The switch runs this before it waits for the load gate.
-    inf._check_switch_precondition(request)
-    asyncio.run(
-        inf.load_model_gated(
-            LoadRequest(model_path = "org/C-GGUF", alongside = True), request, "s", background = True
-        )
-    )
-    assert bool(loads) is owned
-
-
-@pytest.mark.parametrize("picked", [False, True])
-def test_a_library_call_leaves_a_model_a_user_picked_while_it_ran(backends, picked):
-    """The page's load can still be running when the call cleans up, so the cleanup waits for it."""
-    from core.inference import library_model_tool as tool
-
-    _, extra = backends
-    extra.llama._loaded_by_user_action = False
-
-    async def run():
-        async with keepwarm.model_load_gate():
-            cleanup = asyncio.ensure_future(tool._unload_llm("org/B-GGUF", "s"))
-            await asyncio.sleep(0.1)
-            assert not cleanup.done()
-            extra.llama._loaded_by_user_action = picked
-        await cleanup
-
-    asyncio.run(run())
-    assert (extra in model_slots.slots) is picked
-
-
 def test_long_narration_is_budgeted_against_the_kept_speech_model_not_the_chat_primary(monkeypatch):
     from models.inference import ChatCompletionRequest
 

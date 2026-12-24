@@ -678,12 +678,6 @@ def test_a_model_that_needs_an_image_or_clip_never_unloads_the_chat_model(
     assert world.chat == CHAT
 
 
-def _note_load(started = True):
-    """What the load does when a request loads its model rather than finding it there."""
-    if started and tool._LOADS.get() is not None:
-        tool._LOADS.get().append("load")
-
-
 @pytest.fixture
 def llm(world, monkeypatch):
     """org/other-llm is a downloaded chat model; records loads, evictions and unloads."""
@@ -709,7 +703,6 @@ def llm(world, monkeypatch):
             state.calls.append(("refused", name))
             return "Keep multiple models loaded is set to Always", True
         state.calls.append(("ask", name))
-        _note_load(name not in state.loaded)
         state.loaded.add(name)
         return f"echo: {prompt}", False
 
@@ -762,28 +755,6 @@ def test_an_llm_with_unload_false_runs_beside_the_chat_model(world, llm):
     assert llm.modes == ["always"]
     assert result.endswith("org/other-llm ran beside the chat model, which stayed loaded.")
     assert world.chat == CHAT
-
-
-def test_a_loaded_model_that_goes_before_the_request_is_never_loaded_by_it(world, llm, monkeypatch):
-    """The request only borrows it; once it is gone, the call loads it as any other and cleans up."""
-    from routes.inference import LOADED_MODELS_ONLY_SCOPE_KEY
-
-    llm.loaded.add("org/other-llm")
-    complete, loaded_only = tool._complete_llm, []
-
-    async def goes(name, prompt, subject):
-        only = bool(tool._switch_request("ask").scope.get(LOADED_MODELS_ONLY_SCOPE_KEY))
-        loaded_only.append(only)
-        if only:
-            llm.loaded.discard(name)
-            return "Error: Model not found", False
-        return await complete(name, prompt, subject)
-
-    monkeypatch.setattr(tool, "_complete_llm", goes)
-    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"})
-    assert loaded_only == [True, False]
-    assert llm.modes == ["always"] and llm.calls[-1] == ("unload", "org/other-llm")
-    assert "echo: hi" in result and world.chat == CHAT
 
 
 @pytest.mark.parametrize("quant", ["Q4_K_M", None])
@@ -864,6 +835,45 @@ def test_an_llm_already_loaded_is_asked_without_a_swap(world, llm):
     assert result == "org/other-llm answered:\necho: hi"
 
 
+@pytest.mark.parametrize("loaded", [False, True])
+def test_a_run_beside_the_chat_model_holds_off_loads_but_not_chats(world, llm, monkeypatch, loaded):
+    """Nothing else can load or unload the model meanwhile, so it is this call's own if it was not there before."""
+    if loaded:
+        llm.loaded.add("org/other-llm")
+    events, others, complete = [], [], tool._complete_llm
+
+    async def page_load():
+        async with llama_keepwarm.model_load_gate():
+            events.append(("page load", "org/other-llm" in llm.loaded))
+
+    async def other_chat():
+        async with llama_keepwarm.inference_lifecycle_gate():
+            events.append(("other chat",))
+
+    async def slow(name, prompt, subject):
+        reply = await complete(name, prompt, subject)
+        # From other requests, so outside this call's context.
+        loop = media_chat_tools._server_loop
+        for request in (page_load, other_chat):
+            thread = threading.Thread(
+                target = lambda run = request: others.append(
+                    asyncio.run_coroutine_threadsafe(run(), loop)
+                )
+            )
+            thread.start()
+        await asyncio.sleep(0.3)
+        events.append(("answered",))
+        return reply
+
+    monkeypatch.setattr(tool, "_complete_llm", slow)
+    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"})
+    assert "echo: hi" in result and world.chat == CHAT
+    for other in others:
+        other.result(5)
+    assert events == [("other chat",), ("answered",), ("page load", loaded)]
+    assert llm.loaded == ({"org/other-llm"} if loaded else set())
+
+
 def test_the_listing_includes_chat_models(world, llm):
     assert _call(world, {}).startswith(
         "Downloaded chat models: org/other-llm. Downloaded image models"
@@ -882,7 +892,6 @@ def test_a_tts_model_speaks_beside_the_chat_model_and_keeps_the_file_envelope_la
 
     async def speak(name, text, subject, workdir):
         spoken.append((name, text))
-        _note_load()
         return (
             'Spoke the text with org/tts and saved it as a.wav.\n__FILES__:[{"name": "a.wav", "size": 1}]',
             False,
@@ -904,17 +913,7 @@ def test_a_tts_model_speaks_beside_the_chat_model_and_keeps_the_file_envelope_la
     assert "a.wav" in files
 
 
-def _note_stt_load():
-    """What the registry records before a load that found no model there."""
-    from core.inference import stt_registry
-    stt_registry.resident_before_load.get().append(None)
-
-
-def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
-    world, monkeypatch, tmp_path
-):
-    from core.inference import stt_registry
-
+def test_an_stt_model_transcribes_an_audio_file_from_the_chat(world, monkeypatch):
     async def transcribe(
         raw,
         model,
@@ -924,16 +923,11 @@ def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
         request = None,
         **kwargs,
     ):
-        _note_stt_load()
-        loaded["model"] = model
         return {"text": f"heard {len(raw)} bytes"}
 
-    loaded, unloaded = {}, []
     # Whisper is not a catalog row; it comes from the STT sidecars' list.
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["org/asr"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(tool, "_resident_stt", lambda engine: loaded.get("model"))
-    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
     import os
 
     os.makedirs(world.workdir, exist_ok = True)
@@ -941,35 +935,7 @@ def test_an_stt_model_transcribes_an_audio_file_from_the_chat_and_is_unloaded(
         f.write(b"12345")
     result = _call(world, {"model": "Org/ASR", "audio": "clip.wav"})
     assert result == "org/asr transcribed clip.wav:\nheard 5 bytes"
-    assert unloaded == [{"wait": False, "expected_model": "org/asr"}]
     assert world.calls == []
-
-
-def test_an_stt_model_another_request_loads_first_stays(world, monkeypatch):
-    import os
-
-    from core.inference import stt_registry
-
-    sidecar = SimpleNamespace(loaded_model = None, load = lambda model, **kw: None)
-    unloaded = []
-
-    async def transcribe(raw, model, language, fast, engine, request):
-        # Picked in Voice settings after this call looked, before its own load.
-        sidecar.loaded_model = "tiny"
-        await asyncio.to_thread(stt_registry.load, "tiny", "transformers")
-        return {"text": "ok"}
-
-    monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
-    monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
-    monkeypatch.setattr(stt_registry, "_model_is_downloaded", lambda engine, model: False)
-    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
-    os.makedirs(world.workdir, exist_ok = True)
-    with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
-        f.write(b"1")
-    assert _call(world, {"model": "unsloth/whisper-tiny", "audio": "clip.wav"}).endswith("ok")
-    # The load itself releases the other engines.
-    assert not [kw for kw in unloaded if kw.get("expected_model")]
 
 
 def test_an_stt_model_refuses_a_path_outside_the_chat(world, monkeypatch):
@@ -1209,7 +1175,6 @@ def test_a_stop_reaches_a_non_media_model_call(world, monkeypatch):
 
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["org/asr"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(tool, "_resident_stt", lambda engine: None)
     import os
 
     os.makedirs(world.workdir, exist_ok = True)
@@ -1283,55 +1248,6 @@ def test_tts_and_music_see_the_calls_stop_event(world, monkeypatch):
     while not saw and time.monotonic() < deadline:
         time.sleep(0.05)
     assert saw == [True]
-
-
-def test_stt_cleanup_leaves_a_model_another_transcription_loaded(world, monkeypatch):
-    from core.inference import stt_registry
-
-    resident, unloaded = {}, []
-
-    async def transcribe(
-        raw,
-        model,
-        language,
-        fast,
-        engine = None,
-        request = None,
-        **kwargs,
-    ):
-        _note_stt_load()
-        resident["model"] = "base"  # a concurrent request swapped the sidecar to another model
-        return {"text": "ok"}
-
-    monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
-    monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(tool, "_resident_stt", lambda engine: resident.get("model"))
-    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
-    import os
-
-    os.makedirs(world.workdir, exist_ok = True)
-    with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
-        f.write(b"1")
-    _call(world, {"model": "unsloth/whisper-tiny", "audio": "clip.wav"})
-    assert unloaded == []
-    resident.clear()
-
-    async def own(
-        raw,
-        model,
-        language,
-        fast,
-        engine = None,
-        request = None,
-        **kwargs,
-    ):
-        _note_stt_load()
-        resident["model"] = "tiny"
-        return {"text": "ok"}
-
-    monkeypatch.setattr(inference, "_transcribe_audio_result", own)
-    _call(world, {"model": "unsloth/whisper-tiny", "audio": "clip.wav"})
-    assert unloaded == [{"wait": False, "expected_model": "tiny"}]
 
 
 def test_a_clip_still_rendering_at_the_deadline_is_reported_as_stopped(world, video, monkeypatch):
@@ -1690,41 +1606,31 @@ def test_a_failed_put_back_after_speech_keeps_the_file_envelope_readable(world, 
 @pytest.mark.parametrize(
     "size, read, error", [(0, 0, "Audio is empty."), (100, 9, "Audio is too large.")]
 )
-def test_a_refused_audio_file_is_not_read_whole_and_unloads_nothing(
-    world, monkeypatch, size, read, error
-):
+def test_a_refused_audio_file_is_not_read_whole(world, monkeypatch, size, read, error):
     import os
 
-    from core.inference import stt_registry
-
-    sidecar, unloaded, sizes = SimpleNamespace(loaded_model = None), [], []
+    sizes = []
     real = inference._transcribe_audio_result
 
     async def transcribe(raw, *args, **kwargs):
         sizes.append(len(raw))
-        sidecar.loaded_model = "tiny"  # picked in Voice settings meanwhile
         return await real(raw, *args, **kwargs)
 
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
     monkeypatch.setattr(inference, "_MAX_AUDIO_RAW_BYTES", 8)
-    monkeypatch.setattr(stt_registry, "sidecar_for", lambda engine: sidecar)
-    monkeypatch.setattr(stt_registry, "unload", lambda engines, **kw: unloaded.append(kw))
     os.makedirs(world.workdir, exist_ok = True)
     with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
         f.write(b"1" * size)
     result = _call(world, {"model": "unsloth/whisper-tiny", "audio": "clip.wav"})
     assert result == "Error: " + error
     assert sizes == [read]
-    assert unloaded == []
 
 
-def test_a_native_stt_model_runs_and_unloads_on_its_own_engine(world, monkeypatch):
+def test_a_native_stt_model_runs_on_its_own_engine(world, monkeypatch):
     import os
 
-    from core.inference import stt_registry
-
-    used, unloaded, resident = [], [], {"transformers": "tiny"}
+    used = []
 
     async def transcribe(
         raw,
@@ -1735,69 +1641,15 @@ def test_a_native_stt_model_runs_and_unloads_on_its_own_engine(world, monkeypatc
         **kwargs,
     ):
         used.append(engine)
-        _note_stt_load()
-        resident[engine] = model
         return {"text": "ok"}
 
     monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["qwen3-asr-0.6b"]))
     monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(
-        stt_registry, "sidecar_for", lambda e: SimpleNamespace(loaded_model = resident.get(e))
-    )
-    monkeypatch.setattr(
-        stt_registry, "unload", lambda engines, **kw: unloaded.append((engines, kw))
-    )
     os.makedirs(world.workdir, exist_ok = True)
     with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
         f.write(b"1")
     result = _call(world, {"model": "qwen3-asr-0.6b", "audio": "clip.wav"})
     assert result.endswith("ok") and used == ["mtmd"]
-    assert unloaded == [(["mtmd"], {"wait": False, "expected_model": "qwen3-asr-0.6b"})]
-
-
-def test_two_transcriptions_take_turns_through_cleanup(world, monkeypatch):
-    import os
-
-    from core.inference import stt_registry
-
-    resident, events = {}, []
-
-    async def transcribe(
-        raw,
-        model,
-        language,
-        fast,
-        engine = None,
-        request = None,
-        **kwargs,
-    ):
-        events.append("start")
-        _note_stt_load()
-        resident["model"] = "tiny"
-        await asyncio.sleep(0.3)
-        events.append("end")
-        return {"text": "ok"}
-
-    def unload(engines, **kw):
-        events.append("unload")
-        resident.clear()
-
-    monkeypatch.setattr(tool, "_speech_ids", lambda: ([], ["unsloth/whisper-tiny"]))
-    monkeypatch.setattr(inference, "_transcribe_audio_result", transcribe)
-    monkeypatch.setattr(tool, "_resident_stt", lambda engine: resident.get("model"))
-    monkeypatch.setattr(stt_registry, "unload", unload)
-    os.makedirs(world.workdir, exist_ok = True)
-    with open(os.path.join(world.workdir, "clip.wav"), "wb") as f:
-        f.write(b"1")
-    args = {"model": "unsloth/whisper-tiny", "audio": "clip.wav"}
-    first = threading.Thread(target = lambda: _call(world, args))
-    first.start()
-    time.sleep(0.1)
-    _call(world, args)
-    first.join(10)
-    # Each call loads, transcribes and unloads before the next one starts, so neither leaves it resident.
-    assert events == ["start", "end", "unload", "start", "end", "unload"]
-    assert resident == {}
 
 
 def test_the_put_back_reloads_chat_under_the_saved_multi_model_mode(world, monkeypatch):
@@ -1826,14 +1678,12 @@ def test_a_call_stopped_while_another_holds_the_backend_ends_at_once():
         return "ran"
 
     async def scenario():
-        lock = tool._call_lock("test-stop")
+        lock = tool._CALL_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
         await lock.acquire()
         abort = threading.Event()
         end = time.monotonic() + 60
-        stopped = asyncio.ensure_future(tool._locked("test-stop", "image", end, abort, run))
-        queued = asyncio.ensure_future(
-            tool._locked("test-stop", "image", end, threading.Event(), run)
-        )
+        stopped = asyncio.ensure_future(tool._locked(end, abort, run))
+        queued = asyncio.ensure_future(tool._locked(end, threading.Event(), run))
         await asyncio.sleep(0.05)
         abort.set()
         assert await asyncio.wait_for(stopped, 5) == tool.ERR_STOPPED
@@ -1848,12 +1698,10 @@ def test_a_call_stopped_while_another_holds_the_backend_ends_at_once():
 
 def test_a_call_that_waits_past_its_deadline_does_not_take_the_backend():
     async def scenario():
-        lock = tool._call_lock("test-late")
+        lock = tool._CALL_LOCKS.setdefault(asyncio.get_running_loop(), asyncio.Lock())
         await lock.acquire()
-        result = await tool._locked(
-            "test-late", "image", time.monotonic() + 0.05, threading.Event(), None
-        )
-        assert result == tool.ERR_BUSY.format(kind = "image")
+        result = await tool._locked(time.monotonic() + 0.05, threading.Event(), None)
+        assert result == tool.ERR_BUSY
         lock.release()
         await asyncio.sleep(0)
         assert not lock.locked()
@@ -2117,21 +1965,6 @@ def test_a_retired_flux3_copy_is_matched_as_the_base_the_switch_loads(world, mon
     assert seen == [(copy, base), (copy, base)]
 
 
-def test_a_model_another_request_loaded_first_stays_after_a_beside_run(world, llm, monkeypatch):
-    complete = tool._complete_llm
-
-    async def loaded_meanwhile(name, prompt, subject):
-        # Between this call's check and its own request.
-        llm.loaded.add(name)
-        return await complete(name, prompt, subject)
-
-    monkeypatch.setattr(tool, "_complete_llm", loaded_meanwhile)
-    result = _call(world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "false"})
-    assert "echo: hi" in result
-    assert llm.calls == [("ask", "org/other-llm")]
-    assert llm.loaded == {"org/other-llm"}
-
-
 def test_an_llm_swap_is_refused_while_a_media_job_runs(world, llm, monkeypatch):
     from core.inference.chat_media_swap import ERR_MEDIA_BUSY
 
@@ -2294,12 +2127,10 @@ def test_a_cpu_only_torch_does_not_prove_the_chat_model_stays(world, monkeypatch
 
 
 def test_a_busy_model_gate_refuses_the_swap_instead_of_waiting_forever(world, llm, monkeypatch):
-    from core.inference.chat_media_swap import ERR_BUSY
-
     monkeypatch.setattr(tool, "_HOLD_WAIT_S", 0.1)
     with llama_keepwarm._load_lock:
         result = _call(
             world, {"model": "org/other-llm", "prompt": "hi", "unload_chat_model": "true"}
         )
-    assert result == ERR_BUSY
+    assert result == tool.ERR_LOADING
     assert llm.calls == [] and world.chat == CHAT
