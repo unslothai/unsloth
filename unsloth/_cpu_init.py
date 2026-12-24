@@ -492,7 +492,7 @@ def _cpu_load(
             model_name = kwargs.get("model_name", args[0] if args else None)
             recorded = recorded_gguf_retry_kwargs(model_name, kwargs)
             if recorded is None:
-                # As on GPU: a GGUF-only repo fails on its missing config.json, which does not say to pass gguf_file.
+                # As on GPU: the missing config.json error does not say to pass gguf_file.
                 hint = (
                     gguf_only_base_hint(
                         os.fspath(model_name),

@@ -60,5 +60,4 @@ def test_a_gguf_repo_without_gguf_file_names_the_argument(tmp_path):
     assert kind == "ValueError"
     assert "gguf_file" in message and "gguf_packed = True" in message
     assert "m-00001-of-00002.gguf" in message and "mmproj" not in message
-    # Without GGUF files the loader's own error stays.
     assert "gguf_file" not in errors["no_weights"][1]
