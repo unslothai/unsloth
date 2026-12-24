@@ -64,6 +64,13 @@ from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
 
+# psutil picks its platform at import: first imported inside a test that sets sys.platform to win32, it stays broken
+# for the rest of the process, and transformers and diffusers with it.
+try:
+    import psutil  # noqa: E402,F401
+except ImportError:
+    pass
+
 from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
 
 _settle_mkl_vector_math()
@@ -285,9 +292,10 @@ def _no_leaked_missing_patch_helpers():
 def safe_torch_swap():
     """Import the real torch first and stop compile prewarm, so the swap never leaves a half-imported torch."""
     try:
-        import torch  # noqa: F401
+        import torch as real
     except Exception:  # noqa: BLE001 - the backend shards run without torch
-        pass
+        real = None
+    before = set(sys.modules)
     # Its own patch: some tests call monkeypatch.undo().
     with pytest.MonkeyPatch.context() as mp:
         for name, start in (
@@ -305,6 +313,11 @@ def safe_torch_swap():
             diffusion_sdpa_pin, "_KNOWN", dict.fromkeys(diffusion_sdpa_pin._OPERATORS, False)
         )
         yield
+    # What was first imported here bound the fake torch for good: later tests import it again.
+    new = [n for n in set(sys.modules) - before if n.startswith(("transformers.", "diffusers."))]
+    if any(getattr(sys.modules[n], "__dict__", {}).get("torch", real) is not real for n in new):
+        for name in new:
+            del sys.modules[name]
 
 
 @pytest.fixture(autouse = True)
