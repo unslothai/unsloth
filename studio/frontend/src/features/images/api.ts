@@ -725,6 +725,8 @@ export interface ImageQueueJob {
   status: ImageQueueStatus;
   /** 0-based place among the queued jobs; null once started. */
   position: number | null;
+  /** 0-based place in the whole line, other accounts' jobs included; missing on an older Studio. */
+  place?: number | null;
   prompt: string;
   width: number;
   height: number;

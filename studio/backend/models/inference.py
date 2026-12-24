@@ -6562,6 +6562,10 @@ class ImageQueueJob(BaseModel):
     position: Optional[int] = Field(
         None, description = "0-based place among your queued jobs; null once started"
     )
+    place: Optional[int] = Field(
+        None,
+        description = "0-based place in the whole line, other accounts' jobs included; null once started",
+    )
     prompt: str
     width: int
     height: int

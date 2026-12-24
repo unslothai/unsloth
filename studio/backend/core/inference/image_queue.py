@@ -35,6 +35,10 @@ MAX_FINISHED_PER_ACCOUNT = 20
 TURNS_ENV = "UNSLOTH_IMAGE_QUEUE_TURNS"
 
 
+def _turns_on() -> bool:
+    return os.environ.get(TURNS_ENV, "").strip() != "0"
+
+
 def _account_of(job: "ImageJob") -> str:
     return job.account_id
 
@@ -182,21 +186,36 @@ class ImageGenerationQueue:
         for stale in finished[:-MAX_FINISHED_PER_ACCOUNT]:
             self._jobs.remove(stale)
 
-    def _waiting(self) -> list[ImageJob]:
+    def waiting(self) -> list[ImageJob]:
         """In run order: accounts take turns as in the video queue, each account's own jobs keep theirs."""
         queued = [job for job in self._jobs if job.status == QUEUED]
-        if (
-            len({job.account_id for job in queued}) < 2
-            or os.environ.get(TURNS_ENV, "").strip() == "0"
-        ):
+        if len({job.account_id for job in queued}) < 2 or not _turns_on():
             return queued
         return self._turns.order(queued, _account_of)
 
+    def direct_goes_first(self, account_id: str) -> bool:
+        """Whether a run this account sends without the queue comes before the next job: always before its own jobs,
+        before another account's only while its turn is older."""
+        head = self._next()
+        return (
+            head is None
+            or head.account_id == account_id
+            or not _turns_on()
+            or self._turns.before(account_id, head.account_id)
+        )
+
+    def direct_started(self, account_id: str) -> None:
+        """A run outside the queue takes its account's turn too."""
+        self._turns.started(account_id)
+
+    def running(self) -> bool:
+        return any(job.status == RUNNING for job in self._jobs)
+
     def _next(self) -> Optional[ImageJob]:
-        return next(iter(self._waiting()), None)
+        return next(iter(self.waiting()), None)
 
     def _next_two(self) -> list[ImageJob]:
-        return self._waiting()[:2]
+        return self.waiting()[:2]
 
     def _ensure_worker(self) -> None:
         if self._worker is None or self._worker.done():
