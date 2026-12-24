@@ -568,13 +568,17 @@ for (const { lang, os, command, file, ready } of NATIVE_RUNNERS) {
     test(`native ${lang} ${os}: ${name}`, { skip: !ready }, async () => {
       const replies = structuredClone({ ...HAPPY, ...overrides });
       const seen: string[] = [];
+      const bodies: Record<string, string> = {};
       const server = createServer((req, res) => {
         const path = req.url ?? "";
         seen.push(path);
         assert.equal(req.headers.authorization, `Bearer ${KEY}`);
         const queue = replies[path];
         const reply = queue.length > 1 ? queue.shift() : queue[0];
-        req.resume().on("end", () => {
+        req.setEncoding("utf8").on("data", (chunk) => {
+          bodies[path] = (bodies[path] ?? "") + chunk;
+        });
+        req.on("end", () => {
           res.writeHead(reply?.code ?? 200, { "Content-Type": "application/json" });
           res.end(JSON.stringify(reply?.body));
         });
@@ -591,6 +595,10 @@ for (const { lang, os, command, file, ready } of NATIVE_RUNNERS) {
         });
         assert.deepEqual(seen, expected);
         assert.equal(code === 0, ok);
+        if (!bodies[IMAGE_START]) return;
+        const dataset = JSON.parse(bodies[IMAGE_START])["data_dir"];
+        assert.match(dataset, /^my-images-\d+$/);
+        assert.match(bodies[UPLOAD], new RegExp(`name="name"\\r\\n\\r\\n${dataset}\\r\\n`));
       } finally {
         server.close();
         rmSync(cwd, { recursive: true, force: true });
