@@ -69,10 +69,10 @@ def ask(monkeypatch, tmp_path):
             "max_tool_iterations": 8,
             "permission_mode": "off",
             "sandbox_level": "low",
+            "session_id": "cut",
             **kwargs,
         }
         kwargs.setdefault("tools", [tools.TERMINAL_TOOL] if path == "loop" else [])
-        kwargs = {"session_id": "cut", **kwargs}
         events = list(backend.generate_chat_completion_with_tools(**kwargs))
         said = [event["text"] for event in events if event.get("type") == "content"]
         return payloads, events, "".join(said) if path == "loop" else said[-1]
