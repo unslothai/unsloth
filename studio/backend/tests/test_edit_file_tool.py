@@ -805,7 +805,7 @@ class TestBatchedEdits:
         assert target.read_text() == "v = 2\nv = 2\nw = 2\n"
         assert "3 replacements" in result
 
-    def test_creation_cannot_be_batched_with_edits(self, workdir):
+    def test_edits_beside_a_creation_are_not_made(self, workdir):
         """An empty old_string writes the whole file, so there is nothing to edit beside it."""
         result = self._edits(
             "new.py",
@@ -814,8 +814,8 @@ class TestBatchedEdits:
                 {"old_string": "x", "new_string": "y"},
             ],
         )
-        assert result.startswith("Error:")
-        assert not (workdir / "new.py").exists()
+        assert result.startswith("Created new.py") and "1 edit(s) of this call were not" in result
+        assert (workdir / "new.py").read_text() == "x = 1\n"
 
     def test_an_empty_edits_array_says_what_to_send(self, workdir):
         (workdir / "a.py").write_text("x = 1\n")

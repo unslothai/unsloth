@@ -1920,7 +1920,6 @@ export const ar = {
       fromAppsDescription:
         "تم اكتشاف هذه التطبيقات على هذا الكمبيوتر. راجع ما تريد نقله قبل الاستيراد.",
       lastImported: "آخر استيراد: {when}",
-      reviewFirst: "مراجعة العناصر المتاحة قبل الاستيراد",
       recents: "الدردشات خارج المشاريع",
       chatCount: "الدردشات: {count}",
       chatCountOne: "دردشة واحدة",
@@ -1955,7 +1954,24 @@ export const ar = {
       addedInstructions: "تمت إضافة التعليمات إلى الذاكرة.",
       addedMcpServer: "تمت إضافة خادم MCP واحد وهو معطّل.",
       addedMcpServers: "تمت إضافة خوادم MCP ({count}) وهي معطّلة.",
-      notFound: "لم يُعثر على دردشات من {source} على هذا الكمبيوتر.",
+      notFound: "لم يُعثر على تطبيقات أخرى تحتوي على دردشات على هذا الكمبيوتر.",
+      unreadable:
+        "تم العثور على {source}، لكن تعذرت قراءة محادثاته. أغلقه ثم حاول مرة أخرى.",
+      checkingApps: "جارٍ البحث عن التطبيقات على هذا الكمبيوتر…",
+      llamaCppDescription: "محادثاته محفوظة في متصفحك، لذا صدّرها أولاً",
+      llamaCppTitle: "الاستيراد من llama.cpp",
+      llamaCppIntro:
+        "يحفظ llama.cpp المحادثات داخل المتصفح الذي تستخدمه، حيث لا تستطيع التطبيقات الأخرى قراءتها. لن يستغرق تصديرها سوى لحظات.",
+      llamaCppOpen: "افتح llama.cpp في المتصفح الذي تستخدمه للمحادثة.",
+      llamaCppExport:
+        "انتقل إلى Settings > Data، واختر Everything ثم انقر على Export.",
+      llamaCppChoose:
+        "اختر الملف الذي تم تنزيله هنا. تكرار ذلك لاحقًا يضيف الجديد فقط.",
+      chooseFile: "اختيار ملف…",
+      importAlreadyHere: "موجودة بالفعل في Unsloth ولا جديد فيها: {count}.",
+      importKnown:
+        "موجودة بالفعل في Unsloth: ‏{updated} حصلت على رسائل جديدة، و{unchanged} لا جديد فيها.",
+      skippedChats: "تم تخطي {count}: بلا رسائل أو سبق حذفها من Unsloth.",
       fromFileSection: "الاستيراد من ملفات",
       importFiles: "ملفات…",
       importFolder: "مجلد…",
@@ -7576,18 +7592,11 @@ export const ar = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "جارٍ تحديث الخادم...",
-    updatingUnslothAndBackend: "جارٍ تحديث Unsloth والخادم...",
-    downloadingApp: "جارٍ تنزيل تحديث التطبيق...",
-    installing: "جارٍ تثبيت التحديث...",
+    updatingUnslothAndBackend: "جارٍ تحديث Unsloth والخادم",
+    installing: "جارٍ تثبيت التحديث",
+    restartWhenDone: "سيُعاد تشغيل Unsloth عند انتهاء التثبيت.",
     failed: "فشل التحديث",
-    updating: "جارٍ التحديث...",
-    updatingBackendDetail: "قد يستغرق هذا بضع دقائق. لا تغلق التطبيق.",
-    percentDownloaded: "تم تنزيل {percent}%",
-    restartShortly: "ستتم إعادة تشغيل التطبيق قريبًا.",
     failedDetail: "حدث خطأ ما أثناء التحديث.",
-    downloadingFile: "جارٍ تنزيل {file}",
-    downloadingAppLabel: "جارٍ تنزيل تحديث التطبيق",
     skipRestart: "تخطٍّ وإعادة تشغيل",
     banner: {
       dismiss: "تجاهل إشعار تحديث التطبيق",
@@ -7765,6 +7774,16 @@ export const ar = {
       title: "مرحبًا بك في Unsloth",
       titleName: "مرحبًا، {name}",
       body: "شغّل النماذج المفتوحة ودرّبها مباشرة على جهازك.",
+    },
+    import: {
+      title: "أحضر محادثاتك",
+      body: "عُثر عليها على هذا الكمبيوتر. تبقى النسخ الأصلية في مكانها.",
+      doneTitle: "تم الاستيراد",
+      doneBody: "محادثاتك في الشريط الجانبي",
+      failed:
+        "تعذر الاستيراد من {sources}. يمكنك المحاولة مرة أخرى من الإعدادات.",
+      partial:
+        "تعذر استيراد بعض المحادثات من {sources}. يمكنك المحاولة مرة أخرى من الإعدادات.",
     },
     profile: {
       label: "اسمك",
