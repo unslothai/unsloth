@@ -659,6 +659,9 @@ class _CountingFile:
         self.furthest = max(self.furthest, pos)
         return pos
 
+    def tell(self):
+        return self._handle.tell()
+
     def __enter__(self):
         return self
 
