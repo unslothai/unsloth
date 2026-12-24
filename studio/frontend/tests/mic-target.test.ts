@@ -10,7 +10,6 @@ import * as audioCppCatalog from "../src/features/audio/audio-cpp-catalog.ts";
 import {
   beginDictationSession,
   dictationProducedClip,
-  markDictationClip,
 } from "../src/features/chat/adapters/dictation-outcome.ts";
 import {
   clipStillAttached,
@@ -114,10 +113,10 @@ test("a recorded clip is a WAV named for the attachment chip", () => {
 });
 
 test("a clip marks the session and resets on the next one", () => {
-  beginDictationSession();
+  const outcome = beginDictationSession();
   assert.equal(dictationProducedClip(), null);
   const clip = new File([new Uint8Array(4)], "recording.wav", { type: "audio/wav" });
-  markDictationClip(clip);
+  outcome.clip = clip;
   assert.equal(dictationProducedClip(), clip);
   beginDictationSession();
   assert.equal(dictationProducedClip(), null);

@@ -125,6 +125,7 @@ class ToolTask:
     _paced_chars: int = 0
     _pace_mark: float = 0.0
     forward: Optional[Callable[[str], None]] = None
+    on_handoff: Optional[Callable[[], None]] = None
     discard: bool = False
     # Of the whole source: `command` is a preview, so a long script would not match itself.
     source_digest: str = ""
@@ -250,6 +251,9 @@ class ToolTask:
             self.label = label
             self.backgrounded_at = time.time()
             self.forward = None
+        if self.on_handoff is not None:
+            # Before the reply moves on: a next call in this folder would share what changed so far.
+            self.on_handoff()
         self.handed_off.set()
         return True
 

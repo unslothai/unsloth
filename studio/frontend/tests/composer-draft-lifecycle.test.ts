@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import * as guards from "../src/features/chat/utils/composer-send-guard.ts";
 
@@ -122,8 +122,12 @@ async function harness(
     INCOGNITO_DRAFT_SCOPE: "\0incognito",
     temporaryQueryDraft: (key: string) => temporary.get(key) ?? "",
     clearTemporaryQueryDraft: (key: string | null) => key && temporary.delete(key),
-    pastedTextOf: (file?: Attachment["file"]) => file?.paste,
+    draftQueryId: null,
+    draftPasteOf: (file?: Attachment["file"]) => file?.paste,
     createPastedTextFile: (paste: string) => ({ paste }),
+    keepDraftFiles: () => Promise.resolve(),
+    useDraftFiles: () => {},
+    setDraftFilesRestoring: () => {},
     aui: {
       composer: () => composer,
       threadListItem: () => ({

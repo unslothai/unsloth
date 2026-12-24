@@ -208,6 +208,13 @@ MARKER_FUNCS = functions(
     "Get-WoaTorchIndexMarker",
 )
 
+# Lifted, not copied: without it the probe runs uncapped.
+TORCH_CEILING = next(
+    line.strip()
+    for line in INSTALL_SRC.splitlines()
+    if line.strip().startswith("$script:WoaTorchCeiling =")
+)
+
 PYARROW_FLOOR = '$script:WoaPyarrowFloor = "21.0.0"'
 WHEEL_TAG_FUNCS = functions(INSTALL_SRC, "Test-WoaWheelTags", "Test-WoaWheelTagsUsable")
 PYARROW_USABLE_FUNCS = _script(
@@ -254,6 +261,7 @@ def native_probe_script(
     """Stubbed-host run of Initialize-WoaNativeCudaTorch; outputs are read back between NATIVE and MSG."""
     return _script(
         "$SkipTorch = $false",
+        TORCH_CEILING,
         substep_collector(),
         "function Get-HostMachineArch { 'arm64' }",
         "function Get-WoaAbiTag { param($PythonMinor, $FreeThreaded) 'cp313' }",

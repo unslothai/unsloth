@@ -39,9 +39,6 @@ from core.inference.tool_call_parser import (
     BUDGET_EXHAUSTED_NUDGE,
     MAX_ACT_REPROMPTS,
     NUDGE_TOOL_CALLS_STATUS,
-    RAG_MAX_SEARCHES_PER_TURN,
-    RAG_SEARCH_CAP_NUDGE,
-    RAG_SEARCH_TOOLS,
     StreamingMarkupStripper,
     TOOL_XML_SIGNALS,
     is_reprompt_repeat,
@@ -71,6 +68,7 @@ from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
+    RagSearchProgress,
     ToolLoopController,
     _reruns_after_new_work,
     append_deferred_nudges,
@@ -775,8 +773,7 @@ def run_safetensors_tool_loop(
         thread_id = thread_id,
         client_tool_names = client_tool_names,
     )
-    # RAG: cap knowledge-base searches per assistant turn (controller-agnostic).
-    kb_search_count = 0
+    rag_progress = RagSearchProgress()
     final_attempt_done = False
     next_call_id = 0
     reprompt_count = 0
@@ -1791,184 +1788,168 @@ def run_safetensors_tool_loop(
                     abort_tool_decision(decision_slot, approval_id)
 
             eff_timeout = None if tool_call_timeout >= 9999 else tool_call_timeout
-            # RAG: cap paraphrased KB re-searches that slip past the dup guard.
+            # Worker thread so stdout/heartbeats stream; host paths only for an answered call.
+            _host_access_approved = _decision not in (None, "deny")
+            _started_spec, _, _started_read = _started_reads.pop(_call_index, (None, None, None))
             if (
-                decision.tool_name in RAG_SEARCH_TOOLS
-                and kb_search_count >= RAG_MAX_SEARCHES_PER_TURN
+                _started_spec is None
+                or _started_spec.key != decision.key
+                or needs_confirm
+                or strict_isolation
             ):
-                result = RAG_SEARCH_CAP_NUDGE
-            else:
-                # Worker thread so stdout/heartbeats stream; host paths only for an answered call.
-                _host_access_approved = _decision not in (None, "deny")
-                _started_spec, _, _started_read = _started_reads.pop(
-                    _call_index, (None, None, None)
+                _started_read = None
+            _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
+            if (
+                _read_host is not None
+                and not _forced_turn
+                and mcp_image is None
+                and not (cancel_event is not None and cancel_event.is_set())
+                and _accepts_kwarg(execute_tool, "started_read")
+            ):
+                _start_following_reads(_call_index, _read_host, decision.key)
+
+            def _invoke_tool(
+                _output_callback,
+                _decision = decision,
+                approved_connection = connection,
+                _approved = _host_access_approved,
+                _strict = strict_isolation,
+                _analyses = python_analyses,
+                _read = _started_read,
+                _host = _read_host,
+            ):
+                kwargs = dict(
+                    cancel_event = cancel_event,
+                    timeout = eff_timeout,
+                    session_id = session_id,
+                    thread_id = thread_id,
+                    rag_scope = rag_scope,
+                    disable_sandbox = bypass_permissions,
                 )
-                if (
-                    _started_spec is None
-                    or _started_spec.key != decision.key
-                    or needs_confirm
-                    or strict_isolation
+                if website_policy:
+                    kwargs["website_policy"] = website_policy
+                # Run unasked only because the OS sandbox was on: refuse if it is not any more.
+                if _strict and _accepts_kwarg(execute_tool, "tool_execution_mode"):
+                    kwargs["tool_execution_mode"] = "required"
+                elif runs_without_os_sandbox(_decision.tool_name, sandbox_level) and _accepts_kwarg(
+                    execute_tool, "tool_execution_mode"
                 ):
-                    _started_read = None
-                _read_host = _web_fetch_host(decision.tool_name, decision.arguments)
-                if (
-                    _read_host is not None
-                    and not _forced_turn
-                    and mcp_image is None
-                    and not (cancel_event is not None and cancel_event.is_set())
-                    and _accepts_kwarg(execute_tool, "started_read")
-                ):
-                    _start_following_reads(_call_index, _read_host, decision.key)
+                    kwargs["tool_execution_mode"] = "software"
+                if _accepts_kwarg(execute_tool, "conversation_branch"):
+                    kwargs["conversation_branch"] = _extend_live_branch(conversation)
+                if _approved and _accepts_kwarg(execute_tool, "host_access_approved"):
+                    kwargs["host_access_approved"] = True
+                # Without a budget the tool clamp is skipped and top_k=8 adds ~4K tokens.
+                if context_length and _accepts_kwarg(execute_tool, "conversation_budget_tokens"):
+                    from core.inference.context_window import retrieval_budget
 
-                def _invoke_tool(
-                    _output_callback,
-                    _decision = decision,
-                    approved_connection = connection,
-                    _approved = _host_access_approved,
-                    _strict = strict_isolation,
-                    _analyses = python_analyses,
-                    _read = _started_read,
-                    _host = _read_host,
-                ):
-                    kwargs = dict(
-                        cancel_event = cancel_event,
-                        timeout = eff_timeout,
-                        session_id = session_id,
-                        thread_id = thread_id,
-                        rag_scope = rag_scope,
-                        disable_sandbox = bypass_permissions,
+                    # From the last reported token count, not characters (which hand out room the prompt lacks); result and reply share the budget (GGUF parity).
+                    spent = _spent_prompt_tokens(
+                        conversation,
+                        tools,
+                        generation_stats_holder,
+                        prompt_dense_tokens,
                     )
-                    if website_policy:
-                        kwargs["website_policy"] = website_policy
-                    # Run unasked only because the OS sandbox was on: refuse if it is not any more.
-                    if _strict and _accepts_kwarg(execute_tool, "tool_execution_mode"):
-                        kwargs["tool_execution_mode"] = "required"
-                    elif runs_without_os_sandbox(
-                        _decision.tool_name, sandbox_level
-                    ) and _accepts_kwarg(execute_tool, "tool_execution_mode"):
-                        kwargs["tool_execution_mode"] = "software"
-                    if _accepts_kwarg(execute_tool, "conversation_branch"):
-                        kwargs["conversation_branch"] = _extend_live_branch(conversation)
-                    if _approved and _accepts_kwarg(execute_tool, "host_access_approved"):
-                        kwargs["host_access_approved"] = True
-                    # Without a budget the tool clamp is skipped and top_k=8 adds ~4K tokens.
-                    if context_length and _accepts_kwarg(
-                        execute_tool, "conversation_budget_tokens"
-                    ):
-                        from core.inference.context_window import retrieval_budget
-
-                        # From the last reported token count, not characters (which hand out room the prompt lacks); result and reply share the budget (GGUF parity).
-                        spent = _spent_prompt_tokens(
-                            conversation,
-                            tools,
-                            generation_stats_holder,
-                            prompt_dense_tokens,
-                        )
-                        kwargs["conversation_budget_tokens"] = retrieval_budget(
-                            int(context_length),
-                            max_tokens,
-                            spent,
-                            reply_returns = True,
-                        )
-                    # No rolling fit downstream, so cap every tool result, not just retrieval.
-                    if context_length and _accepts_kwarg(execute_tool, "result_budget_tokens"):
-                        if _accepts_kwarg(execute_tool, "result_reader"):
-                            kwargs["result_reader"] = result_reader_for(
-                                _active_tool_names(tool_controller.active_tools())
-                                if _forced_turn
-                                else _enabled_tool_names,
-                                client_tool_names,
-                            )
-                        from core.inference.context_window import (
-                            estimate_messages_tokens_conservative as _spent_tokens,
-                            estimate_messages_tokens_dense as _dense_tokens,
-                            tool_result_budget,
-                        )
-
-                        # Tools layer cannot see a native model's window; pass it explicitly.
-                        if _accepts_kwarg(execute_tool, "context_tokens"):
-                            kwargs["context_tokens"] = int(context_length)
-                        # Results priced at 2 chars/token: base64/JSON/hashes run denser than English.
-                        results = [
-                            message for message in conversation if message.get("role") == "tool"
-                        ]
-                        # Tool results excluded here and priced separately, else charged twice.
-                        rest = [
-                            message for message in conversation if message.get("role") != "tool"
-                        ]
-                        # Split across pending calls so the first does not take the batch's room (GGUF parity).
-                        pending = list(tool_calls or [])[_call_index + 1 :]
-                        pending_args = [
-                            {"role": "assistant", "content": json.dumps(call, default = str)}
-                            for call in pending
-                        ]
-                        # the notice restores skipped arguments after the retained results.
-                        if over_cap:
-                            pending_args.append(
-                                tool_call_limit_nudge(over_cap, _MAX_TOOL_CALLS_PER_TURN)
-                            )
-                        kwargs["result_budget_tokens"] = tool_result_budget(
-                            int(context_length),
-                            max_tokens,
-                            # Conservative for the whole thread: user turns can hold dense blobs too.
-                            _spent_tokens(rest)
-                            + _spent_tokens(tools or [])
-                            # All ASCII of a result counts at two per token, since hexdumps and stack traces carry spaces.
-                            + _spent_tokens(results, dense_ascii = True)
-                            # Doubled: pending args can hold base64, minified JSON or code, which cannot be priced exactly.
-                            + 2 * _dense_tokens(pending_args),
-                        ) // (len(pending) + 1)
-                        if (
-                            reset_preview is not None
-                            and _host is not None
-                            and not pending_args
-                            and not batch_mcp_images
-                            and not deferred_noop_msgs
-                            and not _forced
-                            # The last tool turn's next fit has no tools, so it cannot reset.
-                            and _executed_tool_iters + 1 < max_tool_iterations
-                            and kwargs["result_budget_tokens"]
-                            < int(int(context_length) * _PAGE_CONTEXT_SHARE)
-                        ):
-                            probe = {"role": "tool", "name": _decision.tool_name, "content": ""}
-                            if _decision.tool_call_id:
-                                probe["tool_call_id"] = _decision.tool_call_id
-                            after = reset_preview([*conversation, probe], active_tools)
-                            if after is not None:
-                                kwargs["result_budget_tokens"] = max(
-                                    kwargs["result_budget_tokens"],
-                                    tool_result_budget(int(context_length), max_tokens, after),
-                                )
-                    if _accepts_output_callback(execute_tool):
-                        kwargs["output_callback"] = _output_callback
-                    kwargs.update(_search_images_kwargs(execute_tool, _decision.tool_name))
-                    if approved_connection is not None:
-                        kwargs["mcp_approval"] = approved_connection
-                    if image_share is not None:
-                        kwargs["mcp_image"] = image_share["image"]
-                    if _analyses is not None and _accepts_kwarg(execute_tool, "python_analyses"):
-                        kwargs["python_analyses"] = _analyses
-                    if offers_background_tasks(studio_tools) and _accepts_kwarg(
-                        execute_tool, "background_tasks"
-                    ):
-                        kwargs["background_tasks"] = True
-                    if _read is not None:
-                        kwargs["started_read"] = _read
-                    return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
-
-                try:
-                    result = yield from stream_tool_execution(
-                        _invoke_tool,
-                        tool_name = decision.tool_name,
-                        tool_call_id = decision.tool_call_id,
-                        cancel_event = cancel_event,
+                    kwargs["conversation_budget_tokens"] = retrieval_budget(
+                        int(context_length),
+                        max_tokens,
+                        spent,
+                        reply_returns = True,
                     )
-                except Exception as exc:
-                    logger.exception("Tool %s raised: %s", decision.tool_name, exc)
-                    result = f"Error: tool raised an exception: {exc}"
-                if decision.tool_name in RAG_SEARCH_TOOLS:
-                    kb_search_count += 1
+                # No rolling fit downstream, so cap every tool result, not just retrieval.
+                if context_length and _accepts_kwarg(execute_tool, "result_budget_tokens"):
+                    if _accepts_kwarg(execute_tool, "result_reader"):
+                        kwargs["result_reader"] = result_reader_for(
+                            _active_tool_names(tool_controller.active_tools())
+                            if _forced_turn
+                            else _enabled_tool_names,
+                            client_tool_names,
+                        )
+                    from core.inference.context_window import (
+                        estimate_messages_tokens_conservative as _spent_tokens,
+                        estimate_messages_tokens_dense as _dense_tokens,
+                        tool_result_budget,
+                    )
 
+                    # Tools layer cannot see a native model's window; pass it explicitly.
+                    if _accepts_kwarg(execute_tool, "context_tokens"):
+                        kwargs["context_tokens"] = int(context_length)
+                    # Results priced at 2 chars/token: base64/JSON/hashes run denser than English.
+                    results = [message for message in conversation if message.get("role") == "tool"]
+                    # Tool results excluded here and priced separately, else charged twice.
+                    rest = [message for message in conversation if message.get("role") != "tool"]
+                    # Split across pending calls so the first does not take the batch's room (GGUF parity).
+                    pending = list(tool_calls or [])[_call_index + 1 :]
+                    pending_args = [
+                        {"role": "assistant", "content": json.dumps(call, default = str)}
+                        for call in pending
+                    ]
+                    # the notice restores skipped arguments after the retained results.
+                    if over_cap:
+                        pending_args.append(
+                            tool_call_limit_nudge(over_cap, _MAX_TOOL_CALLS_PER_TURN)
+                        )
+                    kwargs["result_budget_tokens"] = tool_result_budget(
+                        int(context_length),
+                        max_tokens,
+                        # Conservative for the whole thread: user turns can hold dense blobs too.
+                        _spent_tokens(rest)
+                        + _spent_tokens(tools or [])
+                        # All ASCII of a result counts at two per token, since hexdumps and stack traces carry spaces.
+                        + _spent_tokens(results, dense_ascii = True)
+                        # Doubled: pending args can hold base64, minified JSON or code, which cannot be priced exactly.
+                        + 2 * _dense_tokens(pending_args),
+                    ) // (len(pending) + 1)
+                    if (
+                        reset_preview is not None
+                        and _host is not None
+                        and not pending_args
+                        and not batch_mcp_images
+                        and not deferred_noop_msgs
+                        and not _forced
+                        # The last tool turn's next fit has no tools, so it cannot reset.
+                        and _executed_tool_iters + 1 < max_tool_iterations
+                        and kwargs["result_budget_tokens"]
+                        < int(int(context_length) * _PAGE_CONTEXT_SHARE)
+                    ):
+                        probe = {"role": "tool", "name": _decision.tool_name, "content": ""}
+                        if _decision.tool_call_id:
+                            probe["tool_call_id"] = _decision.tool_call_id
+                        after = reset_preview([*conversation, probe], active_tools)
+                        if after is not None:
+                            kwargs["result_budget_tokens"] = max(
+                                kwargs["result_budget_tokens"],
+                                tool_result_budget(int(context_length), max_tokens, after),
+                            )
+                if _accepts_output_callback(execute_tool):
+                    kwargs["output_callback"] = _output_callback
+                kwargs.update(_search_images_kwargs(execute_tool, _decision.tool_name))
+                if approved_connection is not None:
+                    kwargs["mcp_approval"] = approved_connection
+                if image_share is not None:
+                    kwargs["mcp_image"] = image_share["image"]
+                if _analyses is not None and _accepts_kwarg(execute_tool, "python_analyses"):
+                    kwargs["python_analyses"] = _analyses
+                if offers_background_tasks(studio_tools) and _accepts_kwarg(
+                    execute_tool, "background_tasks"
+                ):
+                    kwargs["background_tasks"] = True
+                if _read is not None:
+                    kwargs["started_read"] = _read
+                return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
+
+            try:
+                result = yield from stream_tool_execution(
+                    _invoke_tool,
+                    tool_name = decision.tool_name,
+                    tool_call_id = decision.tool_call_id,
+                    cancel_event = cancel_event,
+                )
+            except Exception as exc:
+                logger.exception("Tool %s raised: %s", decision.tool_name, exc)
+                result = f"Error: tool raised an exception: {exc}"
+
+            result = rag_progress.annotate(decision.tool_name, result)
             completion = tool_controller.record_result(decision, result)
             if provisional_match:
                 provisional_resolved = True

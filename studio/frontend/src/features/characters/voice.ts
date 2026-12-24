@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { stripAudioPlayerTags } from "../chat/utils/audio-player-tag.ts";
 import { roleplayMetaOf } from "./meta.ts";
 import type { NarrationMode } from "./preferences-store";
 import { stripSpeakerPrefix } from "./prompt/build.ts";
@@ -55,5 +56,6 @@ export function speakerOfSpokenText(
 
 /** The text to speak for that speaker: its name prefix dropped, then the narration filter. */
 export function spokenReply(text: string, speaker: Character | null, mode: NarrationMode): string {
-  return narrationText(speaker ? stripSpeakerPrefix(text, speaker.name) : text, mode);
+  const said = stripAudioPlayerTags(text);
+  return narrationText(speaker ? stripSpeakerPrefix(said, speaker.name) : said, mode);
 }

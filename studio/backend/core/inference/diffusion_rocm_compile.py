@@ -32,6 +32,7 @@ logger = _module_logger()
 ENV = "UNSLOTH_DIFFUSION_ROCM_COMPILE"
 
 _lock = threading.Lock()
+_lock_idle = threading.Lock()
 # Process-wide answers. Never an OOM: that says the card was busy, not that the compiler is broken.
 _result: dict[Any, tuple[bool, str]] = {}
 _SOURCES = ("diffusion_rocm_compile.py",)
@@ -91,6 +92,54 @@ def rocm_block_compile_known(device: Any = None) -> Optional[bool]:
     # Lock-free: _lock is held for the whole multi-second probe, and a status read must not wait on it.
     hit = _result.get(_index(device))
     return None if hit is None else hit[0]
+
+
+_IDLE_S = 1.0
+_IDLE_THREADS: dict[Any, threading.Thread] = {}
+
+
+def probe_when_idle(
+    device: Any,
+    *,
+    lock: Any,
+    busy: Callable[[], bool],
+    wanted: Callable[[], bool],
+    mark: Callable[[], Any],
+) -> bool:
+    """Run the check on a side thread once no render ran for ``_IDLE_S``, so the image that needs its answer does not
+    pay for it (2.5 s on an R9700, up to 15 s on a slow CPU). Holds ``lock``, the engine's render lock, so nothing
+    renders beside it. True when a thread started; ``wanted()`` False ends it, ``mark()`` changes with every render."""
+    index = _index(device)
+    with _lock_idle:
+        running = _IDLE_THREADS.get(index)
+        if (
+            rocm_compile_setting() != "auto"
+            or index in _result
+            or (running is not None and running.is_alive())
+        ):
+            return False
+
+        def run() -> None:
+            while wanted() and index not in _result:
+                before = mark()
+                time.sleep(_IDLE_S)
+                if mark() != before or busy() or not lock.acquire(blocking = False):
+                    continue
+                try:
+                    from .diffusion_compiling import install as install_thread_compiling
+                    install_thread_compiling()
+                    if wanted():
+                        rocm_block_compile_probe(index)
+                except Exception as exc:  # noqa: BLE001 - the third image asks again
+                    logger.debug(f"diffusion.speed: idle ROCm compile probe skipped: {exc}")
+                finally:
+                    lock.release()
+                return
+
+        thread = threading.Thread(target = run, name = "unsloth-rocm-compile-probe", daemon = True)
+        _IDLE_THREADS[index] = thread
+        thread.start()
+    return True
 
 
 def _index(device: Any) -> Any:

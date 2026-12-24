@@ -3,7 +3,7 @@
 
 import { FilterHorizontalCircleIcon } from "@/lib/hugeicons-derived";
 import { createPortal } from "react-dom";
-import { useRunSettingsDock } from "./stores/run-settings-dock";
+import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
@@ -626,8 +626,10 @@ export function ChatSettingsPanel({
       );
       if (frame && frame !== next) {
         frame.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+        frame.removeAttribute("data-run-settings-docked");
       }
       frame = next;
+      frame?.setAttribute("data-run-settings-docked", "");
       // Unrounded: offsetWidth leaves a sub-pixel seam.
       frame?.style.setProperty(
         CHAT_SETTINGS_DOCKED_WIDTH_VAR,
@@ -645,6 +647,7 @@ export function ChatSettingsPanel({
       observer.disconnect();
       pinObserver.disconnect();
       frame?.style.removeProperty(CHAT_SETTINGS_DOCKED_WIDTH_VAR);
+      frame?.removeAttribute("data-run-settings-docked");
     };
   }, [open, isCompact, dockSlot]);
   const currentCheckpoint = params.checkpoint;
@@ -1178,6 +1181,15 @@ export function ChatSettingsPanel({
     };
     setSystemPromptEditorOpen(true);
   }
+
+  const instructionsAsked = useInstructionsRequest((state) => state.asked);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only a request opens it
+  useEffect(() => {
+    if (!instructionsAsked) return;
+    useInstructionsRequest.setState({ asked: false });
+    if (isCompact) onOpenChange?.(true);
+    openSystemPromptEditor();
+  }, [instructionsAsked]);
 
   async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
     const context = editorContext.current;

@@ -859,6 +859,55 @@ def test_a_json_rpc_error_from_the_probe_keeps_the_session(monkeypatch, clients)
     assert clients[0].probes == 1
 
 
+def test_a_closed_connection_is_not_replayed_and_the_next_call_reconnects(clients):
+    _call(HTTP_URL, scope = SCOPE)
+    attempts = []
+
+    async def _closed(
+        name,
+        args,
+        raise_on_error = True,
+    ):
+        attempts.append(name)
+        raise _protocol_error(-32000, "Connection closed")
+
+    clients[0].call_tool = _closed
+    assert _call(HTTP_URL, scope = SCOPE).startswith("Error:")
+    assert len(attempts) == 1, f"the failed tool was dispatched {len(attempts)} times"
+    assert mcp_client._mcp_sessions == {}
+    assert _call(HTTP_URL, scope = SCOPE) == "call-1"
+    assert len(clients) == 2
+
+
+def test_a_probe_that_finds_the_connection_closed_replaces_the_session(monkeypatch, clients):
+    monkeypatch.setattr(mcp_client, "_HTTP_IDLE_RECHECK", 0.0)
+
+    class Dropped(RecordingClient):
+        async def list_tools_mcp(self):
+            self.probes += 1
+            if self is clients[0]:
+                raise _protocol_error(-32000, "Connection closed")
+            return SimpleNamespace(tools = [])
+
+    monkeypatch.setattr(
+        mcp_client,
+        "_client",
+        lambda url, headers, use_oauth = False: Dropped(url, headers, use_oauth),
+    )
+    _call(SSE_URL, scope = SCOPE)
+    assert _call(SSE_URL, scope = SCOPE) == "call-1"
+    assert len(clients) == 2 and len(clients[0].calls) == 1
+    assert _settled(clients[0]) == 1
+
+
+def test_a_stream_that_already_closed_is_replaced_before_dispatch(clients):
+    _call(SSE_URL, scope = SCOPE)
+    clients[0].session = SimpleNamespace(_dispatcher = SimpleNamespace(_closed = True))
+    assert _call(SSE_URL, scope = SCOPE) == "call-1"
+    assert len(clients) == 2 and len(clients[0].calls) == 1
+    assert _settled(clients[0]) == 1
+
+
 class RestartedServer(RecordingClient):
     """Answers like a server that no longer knows the Mcp-Session-Id (HTTP 404)."""
 
@@ -930,7 +979,12 @@ def test_a_terminated_session_is_replayed_only_once(monkeypatch, restarted):
 
 @pytest.mark.parametrize(
     "code, message",
-    [(-32602, "Unknown tool: t"), (-32600, "Invalid Request"), (32600, "Session expired soon")],
+    [
+        (-32602, "Unknown tool: t"),
+        (-32600, "Invalid Request"),
+        (32600, "Session expired soon"),
+        (-32000, "Server error"),
+    ],
 )
 def test_other_json_rpc_errors_still_keep_the_session(monkeypatch, clients, code, message):
     class ProtocolError(RecordingClient):

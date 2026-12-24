@@ -208,7 +208,8 @@ import {
   regenerateChatTitleWithToast,
   sandboxSessionIdsHolding,
 } from "@/features/chat/components/chat-row-menu";
-import { EditProjectDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { ProjectSettingsDialog } from "@/features/chat/components/lazy-project-dialogs";
+import { openProjectSettings } from "@/features/chat/stores/project-settings-dialog-store";
 import {
   showForkCreatedToast,
   showForkFailedToast,
@@ -229,6 +230,10 @@ import {
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { getResearchThreadState } from "@/features/chat/api/research-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  applyTemporaryChatDefault,
+  newChatsStartTemporary,
+} from "@/features/chat/utils/temporary-chat-default";
 import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
 import {
   useSidebarRowPages,
@@ -3907,9 +3912,10 @@ export function AppSidebar() {
   function openNewChat(projectId = activeProjectId) {
     setActiveThreadId(null);
     useChatRuntimeStore.getState().setActiveProjectId(projectId);
-    useChatRuntimeStore.getState().setIncognito(false);
+    const incognito = !projectId && newChatsStartTemporary();
+    useChatRuntimeStore.getState().setIncognito(incognito);
     const plain = () => navigate({ to: "/chat", search: chatSearchForProject(projectId) });
-    if (!(!projectId && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
+    if (!(!projectId && !incognito && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
       plain();
     }
     closeMobileIfOpen();
@@ -3935,6 +3941,20 @@ export function AppSidebar() {
     navigate({ to: "/chat", search: { project: projectId } });
     closeMobileIfOpen();
   }
+
+  function isFolderEmpty(projectId: string): boolean {
+    const pages = folderPages(projectId);
+    return Boolean(pages?.loaded && !pages.error) && !sortedChatsByProjectId.get(projectId)?.length;
+  }
+
+  // A closed folder's chats load once it opens, so only then is it known to be empty.
+  const [homeIfEmptyId, setHomeIfEmptyId] = useState<string | null>(null);
+  useEffect(() => setHomeIfEmptyId(null), [pathname, search]);
+  useEffect(() => {
+    if (!homeIfEmptyId || !folderPages(homeIfEmptyId)?.loaded) return;
+    setHomeIfEmptyId(null);
+    if (isFolderEmpty(homeIfEmptyId)) openProject(homeIfEmptyId);
+  });
 
   async function handleDeleteThread(
     item: Parameters<typeof deleteChatItem>[0],
@@ -4232,9 +4252,6 @@ export function AppSidebar() {
     | { mode: "rename"; section: SidebarCustomSection }
     | null
   >(null);
-  const [editingProject, setEditingProject] = useState<ProjectRecord | null>(
-    null,
-  );
   const [projectCreateMoveTarget, setProjectCreateMoveTarget] =
     useState<SidebarItem | null>(null);
   const renameTrimmed = renameDraft.trim();
@@ -4333,6 +4350,7 @@ export function AppSidebar() {
       clearSelection();
       if (activeThreadId !== undefined) {
         useChatRuntimeStore.getState().setActiveThreadId(null);
+        applyTemporaryChatDefault();
         navigate({ to: "/chat", search: { new: createNavigationNonce() } });
       }
       try {
@@ -4386,6 +4404,7 @@ export function AppSidebar() {
           (runtimeProjectId !== null && deletedIds.has(runtimeProjectId)))
       ) {
         useChatRuntimeStore.getState().setActiveProjectId(null);
+        applyTemporaryChatDefault();
         navigate({ to: "/chat", search: { new: createNavigationNonce() } });
       }
       return;
@@ -4405,6 +4424,7 @@ export function AppSidebar() {
             runtimeProjectId === target.project.id)
         ) {
           useChatRuntimeStore.getState().setActiveProjectId(null);
+          applyTemporaryChatDefault();
           navigate({ to: "/chat", search: { new: createNavigationNonce() } });
         }
       } catch (err) {
@@ -6017,6 +6037,10 @@ export function AppSidebar() {
       !hasUnreadActivity &&
       !showPausedMark &&
       !showScheduledMark;
+    const markFade =
+      variant === "project"
+        ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
+        : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0";
     const itemClass = cn(
       variant === "project"
         ? "group/project-chat-item relative"
@@ -6132,9 +6156,7 @@ export function AppSidebar() {
                   // Touch reveals the pin and kebab for good, so there is nothing to fade
                   // behind: sit left of them instead, where this used to be.
                   "[@media(pointer:coarse)]:right-16",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
               >
                 {awaitingApproval ? (
@@ -6160,9 +6182,7 @@ export function AppSidebar() {
                 aria-label={translate("shell.navigation.chatQueuePaused")}
                 className={cn(
                   "pointer-events-none absolute right-4 top-1/2 z-10 flex size-3.5 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity [@media(pointer:coarse)]:right-16",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
               >
                 <HugeiconsIcon icon={PauseIcon} strokeWidth={2} className="size-3.5" />
@@ -6173,9 +6193,7 @@ export function AppSidebar() {
               <span
                 className={cn(
                   "pointer-events-none absolute right-4 top-1/2 z-10 flex size-3.5 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
                 aria-hidden
               >
@@ -6189,9 +6207,7 @@ export function AppSidebar() {
                 aria-label={translate("scheduledTasks.chatMark")}
                 className={cn(
                   "pointer-events-none absolute right-2 top-1/2 z-10 flex size-4 -translate-y-1/2 items-center justify-center text-muted-foreground transition-opacity",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
               >
                 <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-3.5" />
@@ -6204,9 +6220,7 @@ export function AppSidebar() {
                 aria-label="Forked chat"
                 className={cn(
                   "pointer-events-none absolute right-4 top-1/2 z-10 flex -translate-y-1/2 text-muted-foreground transition-opacity [@media(pointer:coarse)]:hidden",
-                  variant === "project"
-                    ? "group-hover/project-chat-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0"
-                    : "group-hover/recent-item:opacity-0 [&:has(~.sidebar-row-action[data-state=open])]:opacity-0 [&:has(~.sidebar-row-action:focus-visible)]:opacity-0",
+                  markFade,
                 )}
               >
                 <GitBranchIcon aria-hidden={true} strokeWidth={1.75} className="size-3.5" />
@@ -6309,7 +6323,7 @@ export function AppSidebar() {
             <HugeiconsIcon icon={isProjectPinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
             <span>{isProjectPinned ? "Unpin" : "Pin"}</span>
           </P.Item>
-          <P.Item onSelect={() => setEditingProject(project)}>
+          <P.Item onSelect={() => openProjectSettings(project.id)}>
             <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} className="size-icon" />
             <span>Edit</span>
           </P.Item>
@@ -6417,8 +6431,14 @@ export function AppSidebar() {
             )
               return;
             clearSelection();
-            if (listsChats) toggleProjectCollapsed(project.id);
-            else openProject(project.id);
+            setHomeIfEmptyId(null);
+            const atHome = activeProjectId === project.id && !activeThreadId;
+            if (!listsChats || (expanded && !atHome && isFolderEmpty(project.id))) {
+              openProject(project.id);
+              return;
+            }
+            toggleProjectCollapsed(project.id);
+            if (!expanded && !atHome) setHomeIfEmptyId(project.id);
           }}
             className="sidebar-nav-btn h-[calc(33px*var(--ui-space-scale,1))] rounded-full gap-[calc(8.5px*var(--ui-space-scale,1))] pl-3 pr-2.5 font-medium group-hover/recent-item:pr-16 [&:has(~.sidebar-row-action[data-state=open])]:pr-16 [@media(pointer:coarse)]:pr-16"
           >
@@ -7654,7 +7674,7 @@ export function AppSidebar() {
               type="button"
               aria-label={t("shell.navigation.settings")}
               onClick={() => useSettingsDialogStore.getState().openDialog()}
-              className="absolute right-2 top-1/2 flex size-[calc(32px*var(--ui-space-scale,1))] -translate-y-1/2 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-[collapsible=icon]:hidden"
+              className="absolute right-2 top-1/2 flex size-[calc(32px*var(--ui-space-scale,1))] -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] hover:text-foreground dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring group-data-[collapsible=icon]:hidden"
             >
               <HugeiconsIcon
                 icon={Settings01Icon}
@@ -7912,13 +7932,7 @@ export function AppSidebar() {
         );
       }}
     />
-    <EditProjectDialog
-      project={editingProject}
-      onOpenChange={(open) => {
-        if (!open) setEditingProject(null);
-      }}
-      onDelete={(project) => openDeleteDialog({ kind: "project", project })}
-    />
+    <ProjectSettingsDialog onDelete={(project) => openDeleteDialog({ kind: "project", project })} />
     </>
   );
 }

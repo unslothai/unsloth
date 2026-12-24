@@ -695,6 +695,18 @@ def test_pptx_identifies_speaker_notes_by_relationship_type(tmp_path, with_notes
     assert ("Speaker notes zebramarker" in text) == with_notes
 
 
+def test_odt_skips_inline_image_data_but_keeps_text(tmp_path):
+    path = _odf(
+        tmp_path / "image.odt",
+        "<office:text><text:p>Status: "
+        '<draw:frame text:anchor-type="as-char"><draw:image>'
+        "<office:binary-data>iVBORw0KGgo=</office:binary-data>"
+        "<text:p>Approved</text:p></draw:image></draw:frame>"
+        " until March.</text:p></office:text>",
+    )
+    assert _text(path) == "Status: Approved until March."
+
+
 def test_odt_keeps_ruby_base_and_surrounding_text(tmp_path):
     path = _odf(
         tmp_path / "ruby.odt",

@@ -30,6 +30,7 @@ CLASS_NAME = "Krea2Transformer2DModel"
 STARTS_ATTR = "_unsloth_krea2_kv_starts"
 _INSTALLED_ATTR = "_unsloth_krea2_prefix_kv"
 _SWIGLU_SHARED_ATTR = "_unsloth_krea2_shared_rotq"
+_SWIGLU_INT8_ATTR = "_unsloth_krea2_shared_int8"
 _SWIGLU_MARK = "__unsloth_krea2_shared_rotq__"
 _OP_NAME = "unsloth_studio::krea2_prefix_attention"
 MAX_ROWS = 64
@@ -358,6 +359,7 @@ def processor_cls() -> Any:
         apply_rotary_emb,
     )
     from . import diffusion_int8_gemm as _gemm
+    from . import diffusion_small_host as _small_host
     from .diffusion_zimage_fused import _lora_base
 
     _gemm.resolve_peft_forward()
@@ -389,11 +391,16 @@ def processor_cls() -> Any:
                 qkvg = _gemm.shared_rotq_linears(
                     hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
                 )
+            if qkvg is None:
+                qkvg = _small_host.shared_int8_linears(
+                    hidden_states, (attn.to_q, attn.to_k, attn.to_v, attn.to_gate)
+                )
             if qkvg is not None:
                 query = qkvg[0].unflatten(-1, (attn.num_heads, attn.head_dim))
                 key = qkvg[1].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
                 value = qkvg[2].unflatten(-1, (attn.num_kv_heads, attn.head_dim))
                 gate = qkvg[3]
+                del qkvg  # otherwise the projections stay alive through attention
             else:
                 query = attn.to_q(hidden_states).unflatten(-1, (attn.num_heads, attn.head_dim))
                 key = attn.to_k(hidden_states).unflatten(-1, (attn.num_kv_heads, attn.head_dim))
@@ -428,11 +435,19 @@ def _make_swiglu_forward(stock: Any) -> Any:
     import torch.nn.functional as F
 
     from . import diffusion_int8_gemm as _gemm
+    from . import diffusion_small_host as _small_host
     from .diffusion_zimage_fused import _lora_base
 
     _gemm.resolve_peft_forward()
 
     def forward(self, hidden_states):
+        if self.__dict__.get(_SWIGLU_INT8_ATTR, False) and not torch.is_grad_enabled():
+            pair = _small_host.shared_int8_linears(hidden_states, (self.gate, self.up))
+            if pair is not None:
+                # in place: pair is fresh, and del frees it before down runs
+                hidden_states = F.silu(pair[0], inplace = True).mul_(pair[1])
+                del pair
+                return self.down(hidden_states)
         if (
             self.__dict__.get(_SWIGLU_SHARED_ATTR, False)
             and not torch.is_grad_enabled()
@@ -470,6 +485,16 @@ def _patch_swiglu(logger: Any = None) -> bool:
     return True
 
 
+def share_small_host_int8(transformer: Any, logger: Any = None) -> int:
+    """Flag each block's SwiGLU so ``gate`` and ``up`` share one prepared input; returns how many blocks."""
+    if type(transformer).__name__ != CLASS_NAME or not _patch_swiglu(logger):
+        return 0
+    blocks = [b.ff for b in transformer.transformer_blocks if getattr(b, "ff", None) is not None]
+    for ff in blocks:
+        ff.__dict__[_SWIGLU_INT8_ATTR] = True
+    return len(blocks)
+
+
 def uninstall_swiglu_shared(transformer: Any = None) -> None:
     """Restore stock ``Krea2SwiGLU.forward`` and clear per-block shared-rotq marks."""
     stock = _STATE.get("swiglu_stock")
@@ -488,6 +513,7 @@ def uninstall_swiglu_shared(transformer: Any = None) -> None:
             ff = getattr(blk, "ff", None)
             if ff is not None:
                 ff.__dict__.pop(_SWIGLU_SHARED_ATTR, None)
+                ff.__dict__.pop(_SWIGLU_INT8_ATTR, None)
 
 
 def installed(transformer: Any) -> bool:

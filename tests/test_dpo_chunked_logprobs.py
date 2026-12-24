@@ -844,6 +844,55 @@ def test_stock_logps_hook_detects_overrides():
     assert hook(Patched(), "concatenated_forward", stand_ins)
 
 
+def _unsloth_wrapper(module, name):
+    import functools
+
+    path = REPO / "unsloth" / "models" / f"{module}.py"
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
+    ns = {"__name__": f"unsloth.models.{module}", "functools": functools}
+    nodes = [n for n in tree.body if getattr(n, "name", None) == name]
+    exec(compile(ast.Module(body = nodes, type_ignores = []), str(path), "exec"), ns)
+    return ns[name]
+
+
+def test_stock_logps_hook_reads_through_the_sharded_reference_wrapper():
+    """Taken for a user's override, this wrapper sent KTO back to full fp32 logits."""
+    import functools
+
+    wrap = _unsloth_wrapper("fsdp2_native", "_hold_reference_root")
+    hook = _helpers()["_unsloth_stock_logps_hook"]
+    hooks = ("get_batch_logps", "get_batch_loss_metrics", "forward")
+
+    class Patched:
+        def get_batch_logps(self):
+            pass
+
+        def get_batch_loss_metrics(self):
+            return self.forward()
+
+        def forward(self):
+            return _unsloth_dpo_chunked_head(self)  # noqa: F821
+
+    class Generated(Patched):
+        pass
+
+    for name in ("get_batch_loss_metrics", "forward"):
+        setattr(Generated, name, wrap(getattr(Patched, name)))
+        assert hook(Generated(), "forward", hooks), name
+
+    class User(Generated):
+        @functools.wraps(Generated.get_batch_loss_metrics)
+        def get_batch_loss_metrics(self):
+            return super().get_batch_loss_metrics()
+
+    class WrappedUser(User):
+        pass
+
+    WrappedUser.get_batch_loss_metrics = wrap(User.get_batch_loss_metrics)
+    assert not hook(User(), "forward", hooks)
+    assert not hook(WrappedUser(), "forward", hooks)
+
+
 def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
     # The prefix-share scoping wrapper must not count as a user override (ORPO / CPO keep the chunked head).
     import functools
@@ -862,13 +911,7 @@ def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
         def concatenated_forward(self):
             return _unsloth_dpo_chunked_head  # noqa: F821  (only the name matters)
 
-    def prefix_share_wrap(function):
-        @functools.wraps(function)
-        def wrapped(self, *args, **kwargs):
-            return function(self, *args, **kwargs)
-
-        wrapped._unsloth_dpo_prefix_share = True
-        return wrapped
+    prefix_share_wrap = _unsloth_wrapper("dpo_prefix_share", "_wrap_method")
 
     class Wrapped(Patched):
         pass
@@ -881,6 +924,20 @@ def test_stock_logps_hook_reads_through_the_prefix_share_wrapper():
             pass
 
     assert not hook(UserOverride(), "concatenated_forward", hooks)
+
+    class Monkeypatched(Patched):
+        get_batch_logps = UserOverride.get_batch_logps
+        concatenated_forward = Wrapped.concatenated_forward
+
+    assert not hook(Monkeypatched(), "concatenated_forward", hooks)
+
+    class CopiesTheMarker(Wrapped):
+        @functools.wraps(Wrapped.concatenated_forward)
+        def concatenated_forward(self):
+            return super().concatenated_forward()
+
+    assert CopiesTheMarker.concatenated_forward._unsloth_dpo_prefix_share
+    assert not hook(CopiesTheMarker(), "concatenated_forward", hooks)
 
     class PlainWrapper(Patched):
         def concatenated_forward(self):

@@ -62,6 +62,12 @@ from .flex_attention import (
     create_flex_attention_sliding_window_mask,
 )
 
+from .. import _triton_off
+
+if _triton_off.IS_OFF:
+    _triton_off.install_plain_kernels()
+del _triton_off
+
 import os
 
 if "UNSLOTH_ZOO_IS_PRESENT" not in os.environ:

@@ -9,6 +9,7 @@ import { modelThinking } from "@/features/chat/thinking-levels";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
 import { errorMessage } from "@/lib/error-message";
+import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { openFilePicker } from "@/lib/open-file-picker";
 import { toast } from "@/lib/toast";
@@ -19,14 +20,12 @@ import { resolvePersona } from "./persona";
 import { clipField, MAX_FIELD_CHARS } from "./draft";
 import { applyMacros, applyNameMacros } from "./prompt/macros";
 import { useCharactersStore } from "./store";
+import { queueTemporaryCharacterChat } from "./temporary-chat";
 import type { Character, Persona } from "./types";
 
 type T = ReturnType<typeof useT>;
 
-export async function startCharacterChat(
-  characterIds: string[],
-  options: { projectId?: string | null } = {},
-): Promise<string> {
+async function characterChatInput(characterIds: string[]) {
   const store = useCharactersStore.getState();
   // Not swallowed: unloaded personas would address the stored greetings to the account instead.
   if (store.personasStatus !== "ready") await store.refreshPersonas();
@@ -59,27 +58,51 @@ export async function startCharacterChat(
   // The selected model's levels: the server only knows what it has loaded, not a connection.
   const runtime = useChatRuntimeStore.getState();
   const thinking = runtime.params.checkpoint ? modelThinking(runtime) : null;
-  const created = await charactersApi.createCharacterChat({
+  return {
     characterIds,
     reasoningLevels: thinking?.thinks && thinking.levels.length > 0 ? [...thinking.levels] : undefined,
     personaId: persona.id,
     userName: persona.name,
-    projectId: options.projectId ?? null,
     greetings,
-  });
+  };
+}
+
+export async function startCharacterChat(
+  characterIds: string[],
+  options: { projectId?: string | null } = {},
+): Promise<string> {
+  const input = await characterChatInput(characterIds);
+  const created = await charactersApi.createCharacterChat({ ...input, projectId: options.projectId ?? null });
+  const store = useCharactersStore.getState();
   writeBranchHead(created.threadId, created.headId);
   for (const id of characterIds) {
     const character = useCharactersStore.getState().characters[id];
-    if (character) store.upsert({ ...character, lastChatAt: now.getTime(), chatCount: character.chatCount + 1 });
+    if (character) store.upsert({ ...character, lastChatAt: Date.now(), chatCount: character.chatCount + 1 });
   }
   store.setScene(created.scene);
   notifyChatHistoryUpdated();
   return created.threadId;
 }
 
+/** Prepares a chat that nothing stores; resolves to the new chat's nonce. */
+async function startTemporaryCharacterChat(characterIds: string[]): Promise<string> {
+  const chat = await charactersApi.createTemporaryCharacterChat(await characterChatInput(characterIds));
+  const nonce = createNavigationNonce();
+  queueTemporaryCharacterChat(nonce, chat);
+  const runtime = useChatRuntimeStore.getState();
+  runtime.setActiveThreadId(null);
+  runtime.setActiveProjectId(null);
+  return nonce;
+}
+
+interface OpenChatOptions {
+  projectId?: string | null;
+  temporary?: boolean;
+}
+
 /** Starts a chat and opens it; resolves false (after a toast) when it could not start. */
 export function useOpenCharacterChat(): {
-  open: (characterIds: string[], options?: { projectId?: string | null }) => Promise<boolean>;
+  open: (characterIds: string[], options?: OpenChatOptions) => Promise<boolean>;
   starting: boolean;
 } {
   const t = useT();
@@ -87,13 +110,15 @@ export function useOpenCharacterChat(): {
   const [starting, setStarting] = useState(false);
   const busy = useRef(false);
   const open = useCallback(
-    async (characterIds: string[], options?: { projectId?: string | null }) => {
+    async (characterIds: string[], options?: OpenChatOptions) => {
       if (busy.current) return false;
       busy.current = true;
       setStarting(true);
       try {
-        const threadId = await startCharacterChat(characterIds, options);
-        void navigate({ to: "/chat", search: { thread: threadId } });
+        const search = options?.temporary
+          ? { new: await startTemporaryCharacterChat(characterIds) }
+          : { thread: await startCharacterChat(characterIds, options) };
+        void navigate({ to: "/chat", search });
         return true;
       } catch (error) {
         toast.error(t("characters.chat.startFailed"), { description: errorMessage(error) });

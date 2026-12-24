@@ -268,8 +268,7 @@ export const ChatDictationBar: FC<{
         >
           {t("settings.voice.dictation.audioUploadFailed")}
         </p>
-      ) : null}
-      {failed ? null : (
+      ) : (
         <span className="unsloth-dictation-timer mr-4 flex shrink-0 items-center gap-1.5 tabular-nums text-sm text-muted-foreground">
           <span
             aria-hidden="true"

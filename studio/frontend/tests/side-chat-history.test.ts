@@ -50,3 +50,11 @@ test("another window's saves and deletions arrive, and this window's unsaved sid
   const { sessions } = store.getState();
   assert.deepEqual(ids(history.mergeSideChats([{ ...sessions[1], id: "theirs", updatedAt: 5 }], sessions)), ["theirs", "temp"]);
 });
+
+test("a deleted side chat leaves storage, and Undo puts it back in place", () => {
+  ["old", "mid", "new"].forEach((id, updatedAt) => save(id, "single:a", { updatedAt }));
+  const undo = history.deleteSideChat("mid");
+  assert.deepEqual(ids(stored().sessions), ["new", "old"]);
+  undo();
+  assert.deepEqual(closed("single:a"), ["new", "mid", "old"]);
+});

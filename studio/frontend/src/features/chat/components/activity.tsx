@@ -3,6 +3,7 @@
 
 import "@/i18n/en/surfaces";
 import { findChatOutputTarget } from "@/components/assistant-ui/chat-output-target";
+import { engineFindsSkippedContent } from "@/components/assistant-ui/math-block-containment";
 import { requestJumpToMessage } from "@/components/assistant-ui/message-jump";
 import { CodeSourceView } from "@/components/code-source-view";
 import { DiffView } from "@/components/diff-view";
@@ -39,6 +40,8 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import {
   type ReactNode,
+  memo,
+  startTransition,
   useCallback,
   useEffect,
   useMemo,
@@ -46,16 +49,19 @@ import {
 } from "react";
 import { create } from "zustand";
 import {
+  type ActivityGroup,
   type ActivityKind,
   type ActivityTranslate,
   type ToolActivity,
   type ToolDetail,
   arrangeActivity,
   chatToolActivity,
+  chunkFromOldest,
   describeActivity,
   describeGroup,
   groupActivity,
   researchState,
+  sameGroups,
   toolDetail,
   withoutResearchCall,
 } from "../lib/activity";
@@ -207,6 +213,8 @@ const ROW =
 const ROW_BUTTON =
   "peer flex min-h-menu-row min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none";
 
+const OPEN_CORNERS = "rounded-sm";
+
 function Elapsed({ id }: { id: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -257,7 +265,12 @@ function Detail({ item }: { item: Item }) {
       ) : null}
       {receipt ? (
         <div className="max-h-80 overflow-auto rounded-sm bg-muted/50">
-          <DiffView diff={output} name={item.subject} wrap={true} className="py-0" />
+          <DiffView
+            diff={output}
+            name={item.subject}
+            wrap={true}
+            className="py-0"
+          />
         </div>
       ) : output ? (
         <pre className="max-h-60 overflow-auto rounded-sm bg-muted/50 px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap [overflow-wrap:anywhere] text-foreground/80 select-text">
@@ -268,20 +281,20 @@ function Detail({ item }: { item: Item }) {
   );
 }
 
-function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
+const Row = memo(function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
   const t = useT();
   const open = useOpenStore((state) => state.open[item.id] ?? false);
   const text = item.text ?? describeActivity(item, tr);
   const expandable = Boolean(item.detail);
   return (
     <li className="flex flex-col" data-activity-row={item.state}>
-      <div className={ROW}>
+      <div className={cn(ROW, open && OPEN_CORNERS)}>
         <button
           type="button"
           aria-expanded={expandable ? open : undefined}
           onClick={expandable ? () => setOpen(item.id, !open) : item.open}
           onMouseEnter={titleWhenCut(text)}
-          className={ROW_BUTTON}
+          className={cn(ROW_BUTTON, open && OPEN_CORNERS)}
         >
           <StateIcon item={item} />
           <span
@@ -309,7 +322,7 @@ function Row({ item, tr }: { item: Item; tr: ActivityTranslate }) {
       {open ? <Detail item={item} /> : null}
     </li>
   );
-}
+});
 
 function GroupRow({
   id,
@@ -361,6 +374,81 @@ function GroupRow({
   );
 }
 
+type ChunkProps = { groups: readonly ActivityGroup<Item>[]; tr: ActivityTranslate; locale: string };
+
+const CHUNK_ROWS = 20;
+const FIRST_CHUNKS = 3;
+const ROW_HEIGHT = "round(up, 1lh + 16px * var(--ui-space-scale, 1), 1px)";
+// WebKit before Safari 26 cannot find text in a skipped chunk.
+const SKIP_FAR_CHUNKS = engineFindsSkippedContent();
+// Keeps its width while it takes no room, so unfolding reuses the rows' layout. The margin undoes the section's gap.
+const FOLDED =
+  "hidden supports-[content-visibility:hidden]:-mt-1 supports-[content-visibility:hidden]:block supports-[content-visibility:hidden]:h-0 supports-[content-visibility:hidden]:overflow-hidden supports-[content-visibility:hidden]:[content-visibility:hidden]";
+
+const sameChunk = (a: ChunkProps, b: ChunkProps) =>
+  a.tr === b.tr && a.locale === b.locale && sameGroups(a.groups, b.groups);
+
+const FinishedChunk = memo(function FinishedChunk({ groups, tr, locale }: ChunkProps) {
+  return (
+    <div
+      role="none"
+      style={
+        SKIP_FAR_CHUNKS
+          ? {
+              contentVisibility: "auto",
+              containIntrinsicBlockSize: `auto calc(${groups.length} * ${ROW_HEIGHT})`,
+            }
+          : undefined
+      }
+    >
+      {groups.map(({ id, items }) =>
+        items.length > 1 ? (
+          <GroupRow key={id} id={id} items={items} tr={tr} locale={locale} />
+        ) : (
+          <Row key={id} item={items[0] as Item} tr={tr} />
+        ),
+      )}
+    </div>
+  );
+}, sameChunk);
+
+/** Every tool call folds and unfolds this list, so it stays mounted once shown. */
+function FinishedList({ groups, shown, tr, locale }: ChunkProps & { shown: boolean }) {
+  const [all, setAll] = useState(false);
+  useEffect(() => startTransition(() => setAll(true)), []);
+  const chunks = chunkFromOldest(groups, CHUNK_ROWS);
+  return (
+    <ul className={shown ? undefined : FOLDED}>
+      {(all ? chunks : chunks.slice(0, FIRST_CHUNKS)).map((chunk, at) => (
+        <FinishedChunk key={chunks.length - at} groups={chunk} tr={tr} locale={locale} />
+      ))}
+    </ul>
+  );
+}
+
+const itemsOf = new WeakMap<ToolActivity, Item>();
+
+// One item per call, so a row whose call did not change is not drawn again.
+function toolItem(tool: ToolActivity): Item {
+  let item = itemsOf.get(tool);
+  if (!item) {
+    item = {
+      ...tool,
+      open: () =>
+        requestJumpToMessage(tool.messageId, (message) =>
+          findChatOutputTarget(message, {
+            partIndex: tool.part,
+            toolCallId: tool.callId,
+            edited: true,
+          }),
+        ),
+      detail: () => toolDetail(readPart(tool.messageId, tool.part)),
+    };
+    itemsOf.set(tool, item);
+  }
+  return item;
+}
+
 function useActivityItems(chat: string): Item[] {
   const t = useT();
   const tools = useToolActivityStore((state) => state.items);
@@ -380,18 +468,7 @@ function useActivityItems(chat: string): Item[] {
   const sideRunning = useSideChatRunning(chat);
   return useMemo(() => {
     const calls = runStatus ? withoutResearchCall(tools, runMessageId) : tools;
-    const items: Item[] = calls.map((tool) => ({
-      ...tool,
-      open: () =>
-        requestJumpToMessage(tool.messageId, (message) =>
-          findChatOutputTarget(message, {
-            partIndex: tool.part,
-            toolCallId: tool.callId,
-            edited: true,
-          }),
-        ),
-      detail: () => toolDetail(readPart(tool.messageId, tool.part)),
-    }));
+    const items = calls.map(toolItem);
     if (runId && runStatus) {
       items.push({
         id: `research:${runId}`,
@@ -416,6 +493,12 @@ function useActivityItems(chat: string): Item[] {
     }
     return items;
   }, [tools, runId, runStatus, runTitle, runMessageId, sideRunning, t]);
+}
+
+export function useFinishedSteps(): { finished: number; failed: number } {
+  const items = useActivityItems(useBrowserStore((state) => state.chat));
+  const { finished, failed } = arrangeActivity(items, NONE);
+  return { finished: finished.length, failed };
 }
 
 const GROUP_LABEL = "px-3 text-ui-12 font-medium text-muted-foreground";
@@ -459,6 +542,8 @@ export function ActivityView({
   const showFinished =
     useClearedStore((state) => state.unfolded[chat]) ??
     (running.length === 0 || finishedOpen);
+  const [mounted, setMounted] = useState(showFinished);
+  if (showFinished && !mounted) setMounted(true);
   const setShowFinished = (shown: boolean) =>
     useClearedStore.setState((state) => ({
       unfolded: { ...state.unfolded, [chat]: shown },
@@ -533,22 +618,14 @@ export function ActivityView({
                 {t("browser.surfaces.activityClear")}
               </button>
             </div>
-            {showFinished ? (
-              <ul className="flex flex-col">
-                {groupActivity(finished).map((group) =>
-                  group.items.length > 1 ? (
-                    <GroupRow
-                      key={group.id}
-                      id={group.id}
-                      items={group.items}
-                      tr={tr}
-                      locale={locale}
-                    />
-                  ) : (
-                    <Row key={group.id} item={group.items[0] as Item} tr={tr} />
-                  ),
-                )}
-              </ul>
+            {mounted ? (
+              <FinishedList
+                key={chat}
+                groups={groupActivity(finished)}
+                shown={showFinished}
+                tr={tr}
+                locale={locale}
+              />
             ) : null}
           </section>
         ) : null}

@@ -179,6 +179,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.modelSelection.fitOnDeviceOnly",
     "settings.chat.modelSelection.pickerExpandLoaded",
     "settings.chat.currentDate.label",
+    "settings.chat.temporaryByDefault",
     "settings.general.autoTitleNewChats",
     "settings.chat.projectAttachments",
     "settings.chat.rememberParamsPerModel",
@@ -403,7 +404,9 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.keyboardShortcuts.actions.openSidePanelPlan.label",
     "settings.keyboardShortcuts.actions.openSidePanelActivity.label",
     "settings.keyboardShortcuts.actions.openSidePanelFiles.label",
+    "settings.keyboardShortcuts.actions.openSidePanelChanges.label",
     "settings.keyboardShortcuts.actions.openSidePanelSideChat.label",
+    "settings.keyboardShortcuts.actions.toggleSidePanel.label",
     "settings.keyboardShortcuts.actions.toggleApiMonitor.label",
     "settings.keyboardShortcuts.actions.toggleSidebar.label",
     "settings.keyboardShortcuts.actions.openMcpServers.label",
@@ -681,7 +684,7 @@ export function settingsSearchRows(
     if (key === "settings.tabs.connectors") {
       rows.push(toRow(t(key), [
         t("settings.connectors.custom"), t("settings.connectors.signIn"), t("settings.connectors.token"),
-        "MCP Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
+        "Skills agent skill SKILL.md import plugins connectors MCP server Model Context Protocol OAuth Google Workspace Gmail Drive Calendar Sheets Docs Slides",
         "Slack Notion HubSpot Zapier GitHub Atlassian Hugging Face Stripe Supabase",
       ].join(" ")));
       continue;

@@ -23,13 +23,18 @@ _owns_freeze = False
 _ACTIVE_TRAINERS = []
 
 
-def active_trainer_state():
-    """TrainerState of the innermost Trainer.train in progress, else None."""
+def active_trainer():
+    """The innermost Trainer.train in progress, else None."""
     for ref in reversed(_ACTIVE_TRAINERS):
         trainer = ref()
         if trainer is not None:
-            return getattr(trainer, "state", None)
+            return trainer
     return None
+
+
+def active_trainer_state():
+    """TrainerState of the innermost Trainer.train in progress, else None."""
+    return getattr(active_trainer(), "state", None)
 
 
 def _gc_freeze_enabled():
