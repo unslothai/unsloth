@@ -207,6 +207,8 @@ class _FamilySpec:
     # cfg -> FlowMatchEuler scheduler. None = load scheduler/ (only valid if it IS FlowMatchEuler; Wan ships UniPC).
     training_scheduler: Optional[Callable[..., Any]] = None
     conditioning_key: Optional[Callable[..., str]] = None
+    # Cached caption -> True when an older version may have stored it cut short; such captions have their own key.
+    text_maybe_cut: Optional[Callable[[tuple], bool]] = None
     dit_source: Optional[Callable[..., tuple]] = None
     # Saver takes ``adapter_metadata``; without it diffusers' loader assumes lora_alpha == rank.
     save_takes_metadata: bool = False
@@ -1211,6 +1213,13 @@ def _block_swap_tokens(spec, cfg) -> int:
     return side * side + 512
 
 
+def _long_caption_tokens(spec, caption_embeds) -> int:
+    """Tokens of the longest caption past the 512 that ``_block_swap_tokens`` counts."""
+    if getattr(spec, "text_maybe_cut", None) is None:
+        return 0
+    return max([0, *(int(emb[0].shape[0]) - 512 for emb in caption_embeds.values())])
+
+
 def _dense_bf16_gb(spec, base_model: str) -> float:
     """Per-base overrides only, never the family table: flux.2-klein 9B is 2.3x its 4B default. Never raises, so a sizing lookup cannot fail a run."""
     try:
@@ -1605,8 +1614,15 @@ def _qwen_save(
 
 
 def _zimage_load_conditioners(cfg, device, weight_dtype):
-    from diffusers import ZImagePipeline
-    return _load_pipe_without_transformer(ZImagePipeline, cfg, device)
+    from diffusers import ZImagePipeline, ZImageTransformer2DModel
+
+    pipe, vae = _load_pipe_without_transformer(ZImagePipeline, cfg, device)
+    # The transformer loads after the encoders are freed; its text length limit is needed now.
+    config = ZImageTransformer2DModel.load_config(
+        cfg.base_model, subfolder = "transformer", token = cfg.hf_token
+    )
+    pipe._unsloth_text_positions = (config.get("axes_lens") or (0,))[0]
+    return pipe, vae
 
 
 def _zimage_load_transformer(cfg, device, weight_dtype, base_precision):
@@ -1616,8 +1632,19 @@ def _zimage_load_transformer(cfg, device, weight_dtype, base_precision):
     return _load_dit_transformer(ZImageTransformer2DModel, cfg, device, base_precision)
 
 
+def _zimage_maybe_cut(entry) -> bool:
+    """A cached caption that fills the 512-token window: older versions stored a longer caption cut there."""
+    from core.inference.diffusion_text_length import ZIMAGE_DEFAULT_TOKENS, zimage_long_prompts
+    return zimage_long_prompts() and entry[0].shape[0] >= ZIMAGE_DEFAULT_TOKENS
+
+
 def _zimage_encode_prompts(pipe, captions, device):
     import torch
+
+    from core.inference.diffusion_text_length import ZIMAGE_DEFAULT_TOKENS, zimage_sequence_length
+
+    tokenizer = getattr(pipe, "tokenizer", None)
+    positions = getattr(pipe, "_unsloth_text_positions", 0)
 
     _encoders_to_device(pipe, device)
     out = []
@@ -1627,7 +1654,8 @@ def _zimage_encode_prompts(pipe, captions, device):
                 prompt = cap,
                 device = device,
                 do_classifier_free_guidance = False,
-                max_sequence_length = 512,
+                max_sequence_length = zimage_sequence_length(tokenizer, [cap], positions)
+                or ZIMAGE_DEFAULT_TOKENS,
             )
             # pe is a list of one variable-length [seq, 2560] tensor per prompt.
             emb = pe[0] if isinstance(pe, (list, tuple)) else pe
@@ -3355,6 +3383,7 @@ _SPECS: dict[str, _FamilySpec] = {
         load_conditioners = _zimage_load_conditioners,
         load_transformer = _zimage_load_transformer,
         encode_prompts = _zimage_encode_prompts,
+        text_maybe_cut = _zimage_maybe_cut,
         encode_latents = _zimage_encode_latents,
         encode_latent_stats = _zimage_encode_latent_stats,
         collate = _zimage_collate,
@@ -3768,6 +3797,22 @@ def _build_latent_cache(
     return cache
 
 
+def _caption_key(spec, pcache, cap, entry) -> str:
+    """Where ``entry`` is stored: a caption an older version would have cut gets a key of its own."""
+    maybe_cut = getattr(spec, "text_maybe_cut", None)
+    whole = maybe_cut is not None and maybe_cut(entry)
+    return pcache.text_key(cap) + ("_whole" if whole else "")
+
+
+def _cached_caption(spec, pcache, cap):
+    entry = pcache.get(pcache.text_key(cap))
+    if getattr(spec, "text_maybe_cut", None) is None:
+        return entry
+    if entry is None or spec.text_maybe_cut(entry):
+        return pcache.get(pcache.text_key(cap) + "_whole")
+    return entry
+
+
 def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
     """Encode captions, serving hits from the persistent cache and writing misses back; result aligned with to_encode, and no cache means plain encode_prompts."""
     if pcache is None:
@@ -3775,7 +3820,7 @@ def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
     hits: dict = {}
     misses = []
     for cap in to_encode:
-        entry = pcache.get(pcache.text_key(cap))
+        entry = _cached_caption(spec, pcache, cap)
         if entry is None:
             misses.append(cap)
         else:
@@ -3784,7 +3829,7 @@ def _encode_prompts_cached(spec, pipe, to_encode, device, pcache):
         for cap, emb in zip(misses, spec.encode_prompts(pipe, misses, device)):
             hits[cap] = emb
             try:
-                pcache.put(pcache.text_key(cap), emb)
+                pcache.put(_caption_key(spec, pcache, cap, emb), emb)
             except Exception:  # noqa: BLE001 -- disk-full etc.: the run still trains
                 pass
     return [hits[cap] for cap in to_encode]
@@ -3820,11 +3865,12 @@ def _load_warm_conditioning(
     to_encode,
     device,
     canvases = None,
+    spec = None,
 ):
     """Full hit: (caption_embeds, latent_cache), else (None, None); VAE/encoders never load."""
     embeds = []
     for cap in to_encode:
-        entry = pcache.get(pcache.text_key(cap))
+        entry = _cached_caption(spec, pcache, cap)
         if entry is None:
             return None, None
         embeds.append(entry)
@@ -4416,7 +4462,7 @@ def _train_dit(
     latent_cache = None
     if pcache is not None and use_cache:
         caption_embeds, latent_cache = _load_warm_conditioning(
-            pcache, image_paths, plan, to_encode, device, canvases
+            pcache, image_paths, plan, to_encode, device, canvases, spec
         )
         if caption_embeds is not None:
             _emit(
@@ -4607,7 +4653,7 @@ def _train_dit(
                 transformer,
                 device,
                 swap_request,
-                tokens = _block_swap_tokens(spec, cfg),
+                tokens = _block_swap_tokens(spec, cfg) + _long_caption_tokens(spec, caption_embeds),
                 batch = cfg.train_batch_size,
                 lowp = _lowp_swap_spec(transformer, lowp_swap, cfg.resolved_family, device),
             )
