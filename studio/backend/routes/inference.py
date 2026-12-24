@@ -60174,7 +60174,7 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
             )
     global _direct_image_runs, _direct_image_last_end
     _direct_image_runs += 1
-    _image_accounts_seen[current_account_id()] = time.monotonic()
+    _note_image_account()
     headers = http_request.headers if http_request is not None else {}
     more = headers.get("x-unsloth-more-runs") == "1"
     sequence = (current_account_id(), headers.get("x-unsloth-run-sequence") or "")
@@ -61792,7 +61792,7 @@ async def diffusion_status(
     via_api_key: bool = Depends(authenticated_via_api_key),
     explicit_image: bool = False,
 ):
-    _image_accounts_seen[current_account_id()] = time.monotonic()
+    _note_image_account()
     if account_access.resident_hidden("diffusion"):
         return account_access.hidden_resident_response()
     from core.inference import media_load_ids
@@ -62168,9 +62168,13 @@ async def _wait_for_direct_image_runs() -> bool:
     return waited
 
 
-# When each account last asked for the image model's state: an open Studio page does.
+# When each account last asked for a picture or for the image model's state, as an open Studio page does.
 _IMAGE_ACCOUNT_SEEN_S = 600.0
 _image_accounts_seen: dict[str, float] = {}
+
+
+def _note_image_account() -> None:
+    _image_accounts_seen[current_account_id()] = time.monotonic()
 
 
 def _another_account_present(account_id: str) -> bool:
@@ -62299,6 +62303,7 @@ async def _pair_queued_image_jobs(first, second) -> Any:
 
 def retire_account_image_jobs(account_id: str) -> None:
     """Called from a worker thread by account disable / delete; the queue lives on the event loop."""
+    _image_accounts_seen.pop(account_id, None)
     queue = _image_queue
     if queue is not None and queue.loop is not None and not queue.loop.is_closed():
         queue.loop.call_soon_threadsafe(queue.retire, account_id)
@@ -62397,7 +62402,7 @@ async def enqueue_diffusion_image(
     load = _resident_load(status)
     if load is None:
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
-    _image_accounts_seen[current_account_id()] = time.monotonic()
+    _note_image_account()
     queue = _get_image_queue()
     try:
         job = queue.enqueue(current_account(), request, load)
@@ -63476,8 +63481,9 @@ async def _coalesced_image_generate(
         except Exception:  # noqa: BLE001 -- unknown: a seeded request renders alone
             return False
 
-    waiter = getattr(backend, "generation_waiter", None)
-    rider = getattr(backend, "generation_rider", None)
+    # The account's page Stop ends its waiters and riders; a queued job keeps its place until its own Stop.
+    waiter = getattr(backend, "generation_waiter", None) if queue_job is None else None
+    rider = getattr(backend, "generation_rider", None) if queue_job is None else None
 
     async def _coalesce_in_line() -> Optional[dict]:
         if pair is not None:
@@ -63647,6 +63653,7 @@ async def _generate_openai_images(
         openai_errors = True,
         hf_token = hf_token,
     )
+    _note_image_account()
     generation_started = time.perf_counter()
 
     # Use the active engine (diffusers OR native sd.cpp), the same accessor /images/generate uses.

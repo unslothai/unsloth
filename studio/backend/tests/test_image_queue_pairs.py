@@ -86,9 +86,12 @@ def _queue_run(
         def pair(*args, **kwargs):
             if router.stats["pairs_parallel"] == 0:
                 queue = inference_routes._image_queue
-                job = next(j for j in queue._jobs if j.request.prompt == during_pair)
-                queue.loop.call_soon_threadsafe(queue.cancel, job.account_id, job.id)
-                assert _spin(job.ticket.cancelled)
+                if during_pair == "page stop":
+                    assert engine.cancel_generate()
+                else:
+                    job = next(j for j in queue._jobs if j.request.prompt == during_pair)
+                    queue.loop.call_soon_threadsafe(queue.cancel, job.account_id, job.id)
+                    assert _spin(job.ticket.cancelled)
             return run_pair(*args, **kwargs)
 
         monkeypatch.setattr(router, "run_pair", pair)
@@ -199,6 +202,16 @@ def test_a_stop_ends_one_job_of_the_pair_and_keeps_the_other(
     assert calls[2:] == ([[PROMPTS[other]]] if stopped == 1 else [])
 
 
+def test_a_page_stop_ends_the_running_picture_and_keeps_the_other_job(monkeypatch, studio):  # noqa: F811
+    bodies = [_body(prompt) for prompt in PROMPTS[:3]]
+    calls, jobs, saved, _at_once, _router = _queue_run(
+        monkeypatch, studio, bodies, during_pair = "page stop"
+    )
+    assert calls[1:] == [list(PROMPTS[1:3]), [PROMPTS[2]]]
+    assert jobs[PROMPTS[1]]["status"] == "cancelled" and PROMPTS[1] not in saved
+    assert jobs[PROMPTS[2]]["status"] == "done" and PROMPTS[2] in saved
+
+
 @pytest.mark.parametrize(
     "case", ["switch off", "one card", "other size", "picked seed", "two pictures"]
 )
@@ -276,6 +289,37 @@ def test_two_klein_jobs_pair_only_when_they_can_share_a_call(monkeypatch, case, 
         return await inference_routes._pair_queued_image_jobs(job("a"), second)
 
     assert (asyncio.run(ask()) is not None) is pairs
+
+
+def test_a_removed_account_no_longer_counts_as_present(monkeypatch):
+    seen = {"owner": time.monotonic(), "other": time.monotonic()}
+    monkeypatch.setattr(inference_routes, "_image_accounts_seen", seen)
+    monkeypatch.setattr(inference_routes, "_image_queue", None)
+    assert inference_routes._another_account_present("owner")
+    inference_routes.retire_account_image_jobs("other")
+    assert not inference_routes._another_account_present("owner")
+
+
+@pytest.mark.parametrize("fails_first", [True, False])
+def test_a_job_that_ends_before_it_joins_frees_the_other_at_once(fails_first):
+    from core.inference.image_request_batching import PAIR_WAIT_S, Pair
+    async def scenario():
+        first, second = object(), object()
+        pair = Pair(first)
+        failed, other = (first, second) if fails_first else (second, first)
+
+        async def go():
+            await pair.join(other)
+            await pair.wait()
+            await pair.turn_to_save(other)
+
+        waiting = asyncio.create_task(go())
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        pair.ended(failed)
+        await asyncio.wait_for(waiting, PAIR_WAIT_S / 4)
+
+    asyncio.run(scenario())
 
 
 OWNER = types.SimpleNamespace(account_id = "owner")
