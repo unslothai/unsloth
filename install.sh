@@ -8869,10 +8869,12 @@ _install_second_vendor_torch() {  # main venv python, main index URL
     _svt_old="$_svt_dir.alt"
     _svt_live=$("$1" -I -c 'import json, os, sys; print(os.path.basename(json.load(open(sys.argv[1], encoding="utf-8"))["venv"]))' \
         "$_svt_record" 2>/dev/null) || _svt_live=""
-    if [ "$_svt_live" = "${_svt_dir##*/}" ]; then
-        _svt_old="$_svt_dir"
-        _svt_dir="$_svt_dir.alt"
-    fi
+    case "$_svt_live" in
+        # The other vendor's too: once the main venv changed vendor, nothing else would remove it.
+        unsloth_studio_rocm|unsloth_studio_rocm.alt|unsloth_studio_cuda|unsloth_studio_cuda.alt)
+            _svt_old="$STUDIO_HOME/$_svt_live" ;;
+    esac
+    [ "$_svt_old" != "$_svt_dir" ] || _svt_dir="$_svt_dir.alt"
     if [ -e "$_svt_dir" ] && [ ! -f "$_svt_dir/.unsloth-second-torch-owned" ]; then
         substep "[WARN] $_svt_dir exists and was not made by this installer; leaving it and skipping the second venv." "$C_WARN"
         return 0

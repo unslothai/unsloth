@@ -17,6 +17,9 @@ import pytest
 
 from utils.second_torch_venv import RECORD_NAME, second_torch_venv
 
+if sys.platform == "win32":
+    pytest.skip("install.sh runs on Linux, macOS and WSL only", allow_module_level = True)
+
 _HERE = Path(__file__).resolve().parent
 _INSTALL_SH = _HERE.parents[2] / "install.sh"
 
@@ -411,13 +414,13 @@ def _write_record(root: Path, **fields) -> None:
     (root / RECORD_NAME).write_text(json.dumps(data))
 
 
-def _recorded_venv(studio: Path) -> Path:
+def _recorded_venv(studio: Path, vendor: str = "rocm") -> Path:
     """A second venv from an earlier run, with the record naming it."""
-    venv = studio / "unsloth_studio_rocm"
+    venv = studio / f"unsloth_studio_{vendor}"
     (venv / "bin").mkdir(parents = True)
     (venv / "bin" / "python").symlink_to(sys.executable)
     (venv / ".unsloth-second-torch-owned").write_text("")
-    _write_record(studio, python = str(venv / "bin" / "python"), venv = str(venv))
+    _write_record(studio, vendor = vendor, python = str(venv / "bin" / "python"), venv = str(venv))
     return venv
 
 
@@ -453,6 +456,16 @@ def test_rebuilds_alternate_directories_and_leave_one_venv(tmp_path):
         found = second_torch_venv(studio)
         assert found is not None and found.venv.name == built.name, out
         assert built.is_dir() and not replaced.exists(), out
+
+
+def test_a_vendor_switch_removes_the_other_vendors_old_venv(tmp_path):
+    """The main venv went from ROCm to CUDA, so the CUDA second venv is no longer the other one."""
+    studio = tmp_path / "studio"
+    old = _recorded_venv(studio, vendor = "cuda")
+    out = _install(tmp_path, torch_version = "2.11.0+rocm7.0")
+    found = second_torch_venv(studio, main_vendor = "cuda")
+    assert found is not None and found.venv.name == "unsloth_studio_rocm", out
+    assert not old.exists(), out
 
 
 def test_no_rollback_frees_the_old_venv_before_the_download(tmp_path):
