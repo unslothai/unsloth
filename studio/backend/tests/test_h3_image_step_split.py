@@ -56,6 +56,7 @@ def _model(blocks = 8, int8 = True):
     tiny.randomize(model, 0)
     model = model.to(torch.float16)
     if int8:
+        pytest.importorskip("torchao")
         for block in model.transformer_blocks:
             assert h3i.quantize_block_(block, "int8", device = "cpu")
     h3i.conditioning_computes_in_float32(model)
