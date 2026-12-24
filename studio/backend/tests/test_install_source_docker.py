@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import os
+from functools import partial
 from importlib.metadata import PathDistribution
 from pathlib import Path
 
 import pytest
 
 from utils import docker_data, project_workspace_settings, update_status
+from utils.account_context import AccountContext, run_as
 
 
 def _write(path: Path, text: str) -> None:
@@ -229,6 +231,8 @@ def test_projects_and_skills_an_older_image_kept_outside_the_home(
     assert ephemeral_home(*on_host, key = "projects") == [str(chosen)]
     assert ephemeral_home(*on_host, key = "skills") is None
     assert ephemeral_home(_mount("/srv/b", ephemeral_home.home), key = "projects") == []
+    member = AccountContext("a1", "sam", "member")
+    assert run_as(member, partial(ephemeral_home, key = "projects")) == [str(projects)]
     monkeypatch.setattr(project_workspace_settings, "_stored_settings", lambda: 1 / 0)
     assert ephemeral_home(key = "projects") == [str(projects)]
     # Newer images link the old skills folder into the home.

@@ -169,11 +169,13 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
 
 def _project_folders() -> list[Path]:
     from utils.paths.storage_roots import shared_project_workspaces_root
+    from utils.account_context import is_owner_context
     from utils.project_workspace_settings import owner_project_workspaces_roots
 
     roots = [shared_project_workspaces_root()]
     try:
-        roots.extend(owner_project_workspaces_roots())
+        # The owner's own choice of folder is not for other accounts to see.
+        roots.extend(owner_project_workspaces_roots() if is_owner_context() else ())
     except Exception:  # noqa: BLE001
         # Unreadable settings must not hide the warning about the rest.
         pass
