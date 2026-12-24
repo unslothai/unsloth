@@ -36,6 +36,9 @@ const { UpdateScreen } = loadWithStubs<typeof UpdateScreenModule>(
       shouldUseNativeMacWindowTitlebar: () => false,
     },
     "@/components/ui/button": { Button: () => null },
+    "@/components/ui/dialog": {
+      DialogPortal: ({ children }: React.PropsWithChildren) => children,
+    },
     "@/components/ui/spinner": { Spinner: () => null },
     "@/i18n": { useT: () => translate },
     "@/lib/surface-registry": { MODAL_SURFACE: "modal", useSurfaceRef: () => null },

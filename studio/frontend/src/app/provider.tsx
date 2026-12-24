@@ -777,8 +777,17 @@ function DesktopChromeVarsEffect({
       "--studio-window-control-inset",
       usesCustomTitlebar ? (customTitlebarHidden ? "0px" : "138px") : null,
     );
-    // The toaster renders outside the wrapper.
+    // The toaster and the update screen render outside the wrapper.
     set("--studio-content-top-inset", usesCustomTitlebar ? customTop : null);
+    const customStartupTop = customTitlebarHidden ? "8px" : "42px";
+    set(
+      "--studio-startup-top-inset",
+      usesNativeMacTitlebar
+        ? `calc(24px + ${NATIVE_MAC_TITLEBAR_HEIGHT_VAR})`
+        : usesCustomTitlebar
+          ? customStartupTop
+          : null,
+    );
     set(
       "--studio-window-chrome-top",
       usesCustomTitlebar
@@ -797,6 +806,7 @@ function DesktopChromeVarsEffect({
       set("--studio-mac-titlebar-height", null);
       set("--studio-window-control-inset", null);
       set("--studio-content-top-inset", null);
+      set("--studio-startup-top-inset", null);
       set("--studio-window-chrome-top", null);
       refreshWindowChromeTop();
     };
