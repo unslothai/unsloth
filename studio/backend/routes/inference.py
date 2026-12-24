@@ -4123,8 +4123,7 @@ from auth.authentication import (
 from state import active_generations, resumable_streams
 from state.resumable_streams import RESUMABLE_STREAM_HEADER
 from state.tool_hooks import (
-    held_without_card,
-    restricts_chat,
+    may_restrict,
     set_card_channel as set_tool_hook_card_channel,
 )
 
@@ -5324,29 +5323,6 @@ def _explicit_studio_tool_loop_requested(payload) -> bool:
     return policy is not False and (
         payload.enable_tools is True or bool(payload.mcp_enabled) or _memory_tool_requested(payload)
     )
-
-
-def _ungated_hosted_tools(payload, model: str, names: list[str] | None) -> list[str] | None:
-    """A provider runs its hosted tools without asking Unsloth, so one an ask or block rule covers is not offered."""
-    return names and [
-        name
-        for name in names
-        if not held_without_card(
-            name, model = model, session_id = payload.session_id, thread_id = payload.thread_id
-        )
-    ]
-
-
-def _hosted_tool_kwargs(payload, model: str, names: list[str] | None) -> dict:
-    """Read for every provider request: a rule can be saved while an approval card is open."""
-    kwargs = {"enabled_tools": _ungated_hosted_tools(payload, model, names)}
-    # A paused hosted call in the history is declared again whatever enabled_tools says.
-    withheld = HOSTED_TOOL_NAMES - set(
-        _ungated_hosted_tools(payload, model, sorted(HOSTED_TOOL_NAMES))
-    )
-    if withheld:
-        kwargs["withheld_hosted_tools"] = withheld
-    return kwargs
 
 
 def _selects_only_provider_hosted_tools(
@@ -36010,6 +35986,7 @@ async def _proxy_to_external_provider(
         **({"managed_loopback": True} if managed is not None else {}),
         **_first_token_override(timeout_source, provider_type),
     )
+    client.withholds_tool = lambda name: may_restrict(name, session_id = payload.session_id)
     from core.inference.tools import set_local_tokenizer_applies
 
     set_local_tokenizer_applies(False)
@@ -36649,7 +36626,6 @@ async def _proxy_to_external_provider(
                     tools_refused_refitter = _recall_refused_refit if _recall_only_loop else None,
                     reply_limit = _reply_room,
                     enabled_tools = loop_hosted_tools or None,
-                    hosted_tool_kwargs = lambda names: _hosted_tool_kwargs(payload, model, names),
                     stream = True,
                     native_tool_format = native,
                     thought_closers_for = thought_closers_for,
@@ -36731,11 +36707,11 @@ async def _proxy_to_external_provider(
                 lines = client.stream_chat_completion(
                     messages = messages,
                     model = model,
+                    enabled_tools = payload.enabled_tools,
                     tools = payload.tools,
                     tool_choice = payload.tool_choice,
                     continue_final_message = continuing,
                     stream = payload.stream,
-                    **_hosted_tool_kwargs(payload, model, payload.enabled_tools),
                     **{**_provider_kwargs, **overrides},
                 )
                 # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
@@ -37070,11 +37046,7 @@ def _only_this_machine_reason(payload, *, ui_events: bool, shared_by_owner: bool
         )
     if _sandbox_has_user_files(payload.session_id):
         return "This chat or project has files kept on this computer. Start a new chat to use tools there."
-    if restricts_chat(
-        model = payload.external_model or payload.model,
-        session_id = payload.session_id,
-        thread_id = payload.thread_id,
-    ):
+    if may_restrict(None, session_id = payload.session_id):
         return (
             "Your Ask and Block tool rules are checked only on this computer. Turn off the ones that "
             "apply to this chat to use tools there."

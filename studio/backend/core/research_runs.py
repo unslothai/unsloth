@@ -82,7 +82,6 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
-from state.tool_hooks import cardless_run
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import credential_secrets, providers_db
 from storage import research_runs_db as db
@@ -452,14 +451,6 @@ def _external_provider_run(inference: dict[str, Any] | None) -> bool:
 
 def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
-
-
-def _run_model(run: dict) -> str | None:
-    """The model that answers the run, by the id chat's tool rules match on."""
-    inference = _run_inference_request(run)
-    if _external_provider_run(inference):
-        return inference.get("externalModel")
-    return inference.get("model") or run["config"].get("model")
 
 
 def _uses_local_marco(run: dict) -> bool:
@@ -1390,6 +1381,7 @@ class ResearchSupervisor:
         limit: int,
         tool_timeout: int,
         website_policy: dict | None,
+        session_id: str | None = None,
     ) -> tuple[str, list[str]]:
         """Reads up to limit URLs concurrently, dropping failures; the caller enforces cancellation."""
         cap = max(0, min(limit, _AUTO_SCRAPE_TOP_K))
@@ -1414,6 +1406,7 @@ class ResearchSupervisor:
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    session_id = session_id,
                 )
                 for source in targets
             ),
@@ -2390,13 +2383,7 @@ class ResearchSupervisor:
             if run["status"] == "planning":
                 await self._plan(run)
             else:
-                session_id, _servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
-                with cardless_run(
-                    model = _run_model(run),
-                    session_id = session_id,
-                    thread_id = run["threadId"],
-                ):
-                    await self._research(run)
+                await self._research(run)
         except RunCancelled:
             actual_status = await asyncio.to_thread(
                 db.finish, run["id"], self.worker_id, "cancelled"
@@ -2604,10 +2591,10 @@ class ResearchSupervisor:
         selected_mcp = {
             (item["serverId"], item["tool"]) for item in run["config"].get("mcpSources") or ()
         }
-        if selected_mcp:
-            allowed_servers = (await asyncio.to_thread(mcp_thread_scope, run["threadId"]))[1]
-            if allowed_servers is not None:
-                selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
+        # execute_tool refuses what a tool rule covers, by the session this project's chats use.
+        session_id, allowed_servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
+        if allowed_servers is not None:
+            selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
         mcp_tools = (
             [
                 tool
@@ -2935,6 +2922,7 @@ class ResearchSupervisor:
                     cancel_event = self._cancel_event(run["id"]),
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    session_id = session_id,
                 )
                 rag_result = ""
             else:
@@ -2949,6 +2937,7 @@ class ResearchSupervisor:
                             cancel_event = self._cancel_event(run["id"]),
                             timeout = tool_timeout,
                             rag_scope = run["config"]["ragScope"],
+                            session_id = session_id,
                         )
                     )
                     if run["config"].get("ragScope")
@@ -2970,6 +2959,7 @@ class ResearchSupervisor:
                         cancel_event = self._cancel_event(run["id"]),
                         timeout = tool_timeout,
                         website_policy = website_policy,
+                        session_id = session_id,
                     )
                     rag_result = await rag_task if rag_task is not None else ""
                     if mcp_task is not None:
@@ -3091,6 +3081,7 @@ class ResearchSupervisor:
                     limit = max_auto_scrape,
                     tool_timeout = tool_timeout,
                     website_policy = website_policy,
+                    session_id = session_id,
                 )
                 fetched_urls.update(scraped_urls)
                 await self._check_active(run["id"])

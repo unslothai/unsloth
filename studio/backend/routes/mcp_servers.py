@@ -2000,7 +2000,7 @@ async def call_mcp_ui_tool(
         mcp_tool_definition,
     )
     from state.tool_approvals import connection_token
-    from state.tool_hooks import chat_model, denied_message, evaluate as evaluate_tool_hooks
+    from state.tool_hooks import denied_message, evaluate as evaluate_tool_hooks
     from state.tool_policy import get_tool_policy, tools_off_message
 
     if get_tool_policy() is False:
@@ -2030,9 +2030,7 @@ async def call_mcp_ui_tool(
         evaluate_tool_hooks,
         mcp_catalog_name(server, tool_name),
         arguments,
-        model = await asyncio.to_thread(chat_model, payload.thread_id),
         session_id = payload.session_id,
-        thread_id = payload.thread_id,
     )
     if hook is not None and hook.action == "deny":
         raise HTTPException(status_code = 403, detail = denied_message(hook))
@@ -2045,10 +2043,9 @@ async def call_mcp_ui_tool(
     connection = connection_token(mcp_servers_db.approval_identity(server))
     approved = payload.approved and payload.connection in (None, connection)
     if hook is not None:
-        needs_approval = hook.action == "ask"
-        if needs_approval:
-            # A remembered approval names its connection, and an ask rule is answered by hand each time.
-            approved = payload.approved and payload.connection is None
+        needs_approval = True
+        # A remembered approval names its connection, and an ask rule is answered by hand each time.
+        approved = payload.approved and payload.connection is None
     if needs_approval and not approved:
         raise HTTPException(status_code = 409, detail = UI_TOOL_APPROVAL_REQUIRED)
     try:

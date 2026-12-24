@@ -22,7 +22,6 @@ import { isSettingsRouteAbsent } from "../api/settings-route-absent";
 import {
   type ToolHookAction,
   type ToolHookRule,
-  type ToolHookScope,
   loadToolHooks,
   newToolHookRule,
   sameToolHookRules,
@@ -32,8 +31,9 @@ import { SettingsSection } from "./settings-section";
 
 const ICON_BUTTON =
   "size-control shrink-0 rounded-full text-muted-foreground hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground";
-const ACTIONS: ToolHookAction[] = ["ask", "deny", "allow"];
-const SCOPES: ToolHookScope[] = ["global", "model", "project"];
+const ACTIONS: ToolHookAction[] = ["ask", "deny"];
+// The select cannot hold an empty value.
+const ALL_CHATS = "*";
 
 function FieldLabel({ label, hint }: { label: string; hint?: string }) {
   return (
@@ -44,42 +44,35 @@ function FieldLabel({ label, hint }: { label: string; hint?: string }) {
   );
 }
 
-function ScopeValueField({
+function ProjectField({
   rule,
   disabled,
   onChange,
 }: {
   rule: ToolHookRule;
   disabled: boolean;
-  onChange: (value: string) => void;
+  onChange: (projectId: string) => void;
 }) {
   const t = useT();
   const { projects } = useChatProjects();
-  if (rule.scope === "model") {
-    return (
-      <Input
-        value={rule.scope_value}
-        disabled={disabled}
-        placeholder={t("settings.sandbox.toolRules.modelPlaceholder")}
-        aria-label={t("settings.sandbox.toolRules.scopeModel")}
-        onChange={(event) => onChange(event.target.value)}
-        className="h-control font-mono text-xs md:text-xs"
-      />
-    );
-  }
   return (
-    <Select value={rule.scope_value || undefined} disabled={disabled} onValueChange={onChange}>
-      <SelectTrigger size="sm" className="w-full" aria-label={t("settings.sandbox.toolRules.scopeProject")}>
-        <SelectValue placeholder={t("settings.sandbox.toolRules.projectPlaceholder")} />
+    <Select
+      value={rule.project_id || ALL_CHATS}
+      disabled={disabled}
+      onValueChange={(value) => onChange(value === ALL_CHATS ? "" : value)}
+    >
+      <SelectTrigger size="sm" className="w-full" aria-label={t("settings.sandbox.toolRules.scopeLabel")}>
+        <SelectValue />
       </SelectTrigger>
       <SelectContent>
+        <SelectItem value={ALL_CHATS}>{t("settings.sandbox.toolRules.allChats")}</SelectItem>
         {projects.map((project) => (
           <SelectItem key={project.id} value={project.id}>
             {project.name}
           </SelectItem>
         ))}
-        {rule.scope_value && !projects.some((p) => p.id === rule.scope_value) ? (
-          <SelectItem value={rule.scope_value}>{rule.scope_value}</SelectItem>
+        {rule.project_id && !projects.some((p) => p.id === rule.project_id) ? (
+          <SelectItem value={rule.project_id}>{rule.project_id}</SelectItem>
         ) : null}
       </SelectContent>
     </Select>
@@ -88,13 +81,11 @@ function ScopeValueField({
 
 function RuleSummary({ rule }: { rule: ToolHookRule }) {
   const t = useT();
+  const { projects } = useChatProjects();
   const parts = [
     rule.name.trim(),
     rule.field.trim() && t("settings.sandbox.toolRules.summaryField", { field: rule.field.trim() }),
-    rule.scope === "model" && rule.scope_value
-      ? t("settings.sandbox.toolRules.summaryModel", { model: rule.scope_value })
-      : null,
-    rule.scope === "project" ? t("settings.sandbox.toolRules.scopeProject") : null,
+    projects.find((project) => project.id === rule.project_id)?.name ?? rule.project_id,
   ].filter(Boolean);
   return (
     <span className="px-4 text-xs text-muted-foreground empty:hidden">{parts.join(" · ")}</span>
@@ -281,41 +272,12 @@ export function ToolRulesSection() {
                 </label>
                 <div className="flex min-w-0 flex-col gap-1.5">
                   <FieldLabel label={t("settings.sandbox.toolRules.scopeLabel")} />
-                  <Select
-                    value={rule.scope}
+                  <ProjectField
+                    rule={rule}
                     disabled={locked}
-                    onValueChange={(scope) =>
-                      update(index, { scope: scope as ToolHookScope, scope_value: "" })
-                    }
-                  >
-                    <SelectTrigger size="sm" className="w-full" aria-label={t("settings.sandbox.toolRules.scopeLabel")}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {SCOPES.map((scope) => (
-                        <SelectItem key={scope} value={scope}>
-                          {t(`settings.sandbox.toolRules.scopes.${scope}`)}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    onChange={(project_id) => update(index, { project_id })}
+                  />
                 </div>
-                {rule.scope === "global" ? null : (
-                  <div className="flex min-w-0 flex-col gap-1.5">
-                    <FieldLabel
-                      label={
-                        rule.scope === "model"
-                          ? t("settings.sandbox.toolRules.scopeModel")
-                          : t("settings.sandbox.toolRules.scopeProject")
-                      }
-                    />
-                    <ScopeValueField
-                      rule={rule}
-                      disabled={locked}
-                      onChange={(scope_value) => update(index, { scope_value })}
-                    />
-                  </div>
-                )}
               </div>
             ) : (
               <RuleSummary rule={rule} />

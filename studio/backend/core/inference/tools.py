@@ -16451,7 +16451,6 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
-    rules_model: str | None = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16490,11 +16489,10 @@ def execute_tool(
             "arguments to save room, not content, so nothing ran. Write the actual content "
             "out in full."
         )
-    # Backstop for callers outside the tool loops; the loops refuse before showing a card.
     from state.tool_hooks import execution_refusal
 
     refusal = execution_refusal(
-        name, arguments, model = rules_model, session_id = session_id, thread_id = thread_id
+        name, arguments, session_id = session_id, approved = host_access_approved
     )
     if refusal is not None:
         return f"Error: {refusal}"

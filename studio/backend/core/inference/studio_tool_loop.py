@@ -1595,7 +1595,7 @@ async def _stream_with_studio_tools(
     from state.tool_hooks import (
         asking_rule as asking_tool_rule,
         denial as tool_hook_denial,
-        held_without_card,
+        may_restrict,
     )
     from state.tool_policy import (
         account_tool_stream,
@@ -1663,12 +1663,7 @@ async def _stream_with_studio_tools(
         or (
             confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
         )
-        or held_without_card(
-            "search_knowledge_base",
-            model = run.model,
-            session_id = session_id,
-            thread_id = thread_id,
-        )
+        or may_restrict("search_knowledge_base", session_id = session_id)
     )
     autoinject = (
         None
@@ -2222,9 +2217,7 @@ async def _stream_with_studio_tools(
                 name,
                 arguments,
                 confirm_tool_calls = bool(confirm_tool_calls),
-                model = run.model,
                 session_id = session_id,
-                thread_id = thread_id,
             )
             needs_confirmation = needs_tool_confirmation(
                 confirm_tool_calls = confirm_tool_calls,
@@ -2238,7 +2231,6 @@ async def _stream_with_studio_tools(
                 session_id = session_id,
                 thread_id = thread_id,
                 python_analyses = python_analyses,
-                model = run.model,
             )
             # Sending the user's image always asks, whatever the permission mode.
             needs_confirmation = (
@@ -2254,9 +2246,6 @@ async def _stream_with_studio_tools(
                 is_high_risk = is_high_risk_tool_call,
                 sandbox_level = sandbox_level,
                 python_analyses = python_analyses,
-                session_id = session_id,
-                thread_id = thread_id,
-                model = run.model,
             )
             approval_id = new_approval_id() if needs_confirmation else ""
             decision_slot = (
@@ -2275,9 +2264,7 @@ async def _stream_with_studio_tools(
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirmation:
-                rule = asking_tool_rule(
-                    name, arguments, model = run.model, session_id = session_id, thread_id = thread_id
-                )
+                rule = asking_tool_rule(name, arguments, session_id = session_id)
                 if rule is not None:
                     start_event["tool_rule"] = rule
                 sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
@@ -2424,9 +2411,6 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
-                # A Block saved while the approval card was open still stops the call.
-                if accepts_kwarg(execute_tool, "rules_model"):
-                    kwargs["rules_model"] = run.model
                 return execute_tool(call.tool_name, call.arguments, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
@@ -2490,7 +2474,6 @@ async def _stream_with_studio_tools(
                         sandbox_level = sandbox_level,
                         session_id = session_id,
                         thread_id = thread_id,
-                        model = run.model,
                     ) or requires_os_isolation(
                         confirm_tool_calls = confirm_tool_calls,
                         bypass_permissions = follower_bypass,

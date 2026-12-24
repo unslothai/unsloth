@@ -283,18 +283,7 @@ def test_loop_executes_fragmented_calls_and_replays_signed_and_hosted_blocks(
         )
 
 
-@pytest.mark.parametrize(
-    "name, withheld, sent",
-    [
-        ("web_fetch", {"web_fetch"}, False),
-        ("bash_code_execution", {"code_execution"}, False),
-        ("web_fetch", {"code_execution"}, True),
-    ],
-)
-@pytest.mark.parametrize("with_text", [False, True])
-def test_a_withheld_hosted_call_left_pending_is_not_resumed(
-    monkeypatch, name, withheld, sent, with_text
-):
+def test_a_withheld_hosted_tool_is_not_offered(monkeypatch):
     bodies = []
     client = _client(
         monkeypatch,
@@ -302,31 +291,29 @@ def test_a_withheld_hosted_call_left_pending_is_not_resumed(
             bodies.append(json.loads(request.content)) or _response(_finish("end_turn"))
         ),
     )
-    thinking = {"type": "thinking", "thinking": "Fetch it.", "signature": "signed"}
-    text = [{"type": "text", "text": "Looking."}] if with_text else []
+    client.withholds_tool = lambda name: name == "code_execution"
+    _collect(client, enabled_tools = ["web_fetch", "code_execution"])
+    assert [tool["name"] for tool in bodies[0]["tools"]] == ["web_fetch"]
+
+
+@pytest.mark.parametrize("name", ["web_fetch", "bash_code_execution"])
+def test_an_unfinished_hosted_call_a_rule_now_covers_is_not_resumed(monkeypatch, name):
+    client = _client(monkeypatch, lambda request: pytest.fail("the provider was called"))
+    client.withholds_tool = lambda tool: tool in ("web_fetch", "code_execution")
     call = {"type": "server_tool_use", "id": "srv_1", "name": name, "input": {}}
-    native = [*text, thinking, call]
-    _collect(
+    lines = _collect(
         client,
         messages = [
             {"role": "user", "content": "Read it"},
             {
                 "role": "assistant",
                 "content": "",
-                "extra_content": {"anthropic": {"content": native}},
+                "extra_content": {"anthropic": {"content": [call]}},
             },
             {"role": "user", "content": "Go on"},
         ],
-        withheld_hosted_tools = frozenset(withheld),
     )
-    [body] = bodies
-    replayed = [m["content"] for m in body["messages"] if m["role"] == "assistant"]
-    if sent:
-        assert replayed == [native]
-        assert [tool["name"] for tool in body["tools"]] == [name]
-    else:
-        assert replayed == ([text] if with_text else [])
-        assert "tools" not in body
+    assert "your tool rules now cover" in "".join(lines)
 
 
 def test_tool_result_images_survive_translation(monkeypatch):

@@ -58,7 +58,7 @@ test("a new rule asks before Terminal calls everywhere", () => {
   const rule = api.newToolHookRule();
   assert.equal(rule.action, "ask");
   assert.equal(rule.tool, "terminal");
-  assert.equal(rule.scope, "global");
+  assert.equal(rule.project_id, "");
   assert.equal(api.isBlankToolHookRule(rule), false);
   assert.equal(api.sameToolHookRules([rule], [{ ...rule }]), true);
   assert.equal(api.sameToolHookRules([rule], [{ ...rule, enabled: false }]), false);

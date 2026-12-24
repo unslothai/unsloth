@@ -624,7 +624,6 @@ def run_safetensors_tool_loop(
     bypass_permissions: bool = False,
     permission_mode: Optional[str] = None,
     sandbox_level: Optional[str] = None,
-    model: Optional[str] = None,
     reasoning_prefilled: bool = False,
     continue_final_message: bool = False,
     split_reasoning_content: bool = False,
@@ -696,7 +695,7 @@ def run_safetensors_tool_loop(
     from state.tool_hooks import (
         asking_rule as asking_tool_rule,
         denial as tool_hook_denial,
-        held_without_card,
+        may_restrict,
     )
 
     permission_mode, bypass_permissions = normalize_tool_permissions(
@@ -728,12 +727,7 @@ def run_safetensors_tool_loop(
     # Resumed turn keeps partial trailing (autoinject would move the boundary); off/auto never prompt, so keep first-pass RAG despite a stale confirm flag.
     _skip_autoinject = (
         (confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off"))
-        or held_without_card(
-            "search_knowledge_base",
-            model = model,
-            session_id = session_id,
-            thread_id = thread_id,
-        )
+        or may_restrict("search_knowledge_base", session_id = session_id)
     ) or bool(continue_final_message and trailing_assistant_resume_kind(conversation) is not None)
     _auto = None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope)
     if _auto:
@@ -1607,7 +1601,6 @@ def run_safetensors_tool_loop(
                     sandbox_level = sandbox_level,
                     session_id = session_id,
                     thread_id = thread_id,
-                    model = model,
                 ) or requires_os_isolation(
                     confirm_tool_calls = bool(confirm_tool_calls),
                     bypass_permissions = _bypass,
@@ -1709,9 +1702,7 @@ def run_safetensors_tool_loop(
                 decision.tool_name,
                 decision.arguments,
                 confirm_tool_calls = bool(confirm_tool_calls),
-                model = model,
                 session_id = session_id,
-                thread_id = thread_id,
             )
             needs_confirm = needs_tool_confirmation(
                 confirm_tool_calls = bool(confirm_tool_calls),
@@ -1723,7 +1714,6 @@ def run_safetensors_tool_loop(
                 session_id = session_id,
                 thread_id = thread_id,
                 python_analyses = python_analyses,
-                model = model,
             )
             # Sending the user's image always asks, whatever the permission mode.
             needs_confirm = (needs_confirm or image_share is not None) and hook_refusal is None
@@ -1736,9 +1726,6 @@ def run_safetensors_tool_loop(
                 prompted = needs_confirm,
                 sandbox_level = sandbox_level,
                 python_analyses = python_analyses,
-                session_id = session_id,
-                thread_id = thread_id,
-                model = model,
             )
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
@@ -1755,11 +1742,7 @@ def run_safetensors_tool_loop(
                 start_event["image_disclosure"] = image_share["disclosure"]
             if needs_confirm:
                 rule = asking_tool_rule(
-                    decision.tool_name,
-                    decision.arguments,
-                    model = model,
-                    session_id = session_id,
-                    thread_id = thread_id,
+                    decision.tool_name, decision.arguments, session_id = session_id
                 )
                 if rule is not None:
                     start_event["tool_rule"] = rule
@@ -1972,9 +1955,6 @@ def run_safetensors_tool_loop(
                     kwargs["background_tasks"] = True
                 if _read is not None:
                     kwargs["started_read"] = _read
-                # A Block saved while the approval card was open still stops the call.
-                if _accepts_kwarg(execute_tool, "rules_model"):
-                    kwargs["rules_model"] = model
                 return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
 
             try:

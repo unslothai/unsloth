@@ -446,10 +446,9 @@ def test_a_widget_call_obeys_the_owners_tool_rules(routes, monkeypatch):
         assert calls == []
         _call(routes, **call, approved = True)
         assert calls == ["get_stats"]
-        monkeypatch.setattr(tool_hooks, "chat_model", lambda _thread: "Qwen4-35B")
-        stored[:] = [{"action": "deny", "scope": "model", "scope_value": "*qwen4*"}]
+        stored[:] = [{"action": "deny", "project_id": "p1"}]
         tool_hooks.invalidate()
-        assert _status(_call, routes, **call, thread_id = "t") == 403
+        assert _status(_call, routes, **call, session_id = "project-p1") == 403
     finally:
         tool_hooks.invalidate()
 

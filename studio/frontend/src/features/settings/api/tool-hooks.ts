@@ -8,33 +8,29 @@ import { SettingsRouteAbsentError } from "./settings-route-absent";
 
 const ROUTE = "/api/settings/tool-hooks";
 
-export type ToolHookAction = "allow" | "ask" | "deny";
-export type ToolHookScope = "global" | "model" | "project";
+export type ToolHookAction = "ask" | "deny";
 
 export type ToolHookRule = {
   id?: string;
   name: string;
   enabled: boolean;
-  event: "pre_tool_use";
   tool: string;
   field: string;
   pattern: string;
   action: ToolHookAction;
-  scope: ToolHookScope;
-  scope_value: string;
+  /** Empty applies the rule to every chat. */
+  project_id: string;
 };
 
 export function newToolHookRule(): ToolHookRule {
   return {
     name: "",
     enabled: true,
-    event: "pre_tool_use",
     tool: "terminal",
     field: "",
     pattern: "",
     action: "ask",
-    scope: "global",
-    scope_value: "",
+    project_id: "",
   };
 }
 

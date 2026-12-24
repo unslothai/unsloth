@@ -4717,13 +4717,11 @@ class ToolHookRule(BaseModel):
     id: Optional[StrictStr] = None
     name: StrictStr = ""
     enabled: StrictBool = True
-    event: Literal["pre_tool_use"] = "pre_tool_use"
     tool: StrictStr = "*"
     field: StrictStr = ""
     pattern: StrictStr = ""
-    action: Literal["allow", "ask", "deny"] = "ask"
-    scope: Literal["global", "model", "project"] = "global"
-    scope_value: StrictStr = ""
+    action: Literal["ask", "deny"] = "ask"
+    project_id: StrictStr = ""
 
 
 class ToolHooksPayload(BaseModel):
@@ -5207,10 +5205,8 @@ def get_tool_hooks_setting(
 def update_tool_hooks_setting(
     payload: ToolHooksPayload,
     current_subject: str = Depends(get_current_subject),
-    # An allow rule widens what runs without asking: set at the console, never by an API key.
     _ui_session: None = Depends(_require_ui_session),
 ) -> ToolHooksResponse:
-    """Owner rules that allow, ask or deny tool calls; ask and deny hold under Full access."""
     try:
         rules = set_tool_hooks([rule.model_dump() for rule in payload.rules])
     except ValueError as exc:

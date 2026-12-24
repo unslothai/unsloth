@@ -169,9 +169,8 @@ def test_a_restricting_tool_rule_keeps_tools_on_this_computer(monkeypatch):
                 _send(monkeypatch)
             with pytest.raises(_RanHere):
                 _send(monkeypatch, row = {"remote_tools_only": False})
-        for harmless in ({"action": "allow"}, {"scope": "model", "scope_value": "other"}):
-            rule(**harmless)
-            assert _send(monkeypatch)[0]["enable_tools"]
+        rule(project_id = "other")
+        assert _send(monkeypatch)[0]["enable_tools"]
     finally:
         tool_hooks.invalidate()
 
