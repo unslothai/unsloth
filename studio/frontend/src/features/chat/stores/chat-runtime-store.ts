@@ -256,6 +256,8 @@ export type SandboxLevel = "high" | "low";
 export const CHAT_WEB_FETCH_TOOLS_ENABLED_KEY =
   "unsloth_chat_web_fetch_tools_enabled";
 const CHAT_VOICE_MODEL_ID_KEY = "unsloth_chat_voice_model_id";
+const CHAT_VOICE_VARIANT_KEY = "unsloth_chat_voice_variant";
+const CHAT_STT_VARIANT_KEY = "unsloth_chat_stt_variant";
 const CHAT_VOICE_SAVED_ID_KEY = "unsloth_chat_voice_saved_id";
 const CHAT_STT_MODEL_ID_KEY = "unsloth_chat_stt_model_id";
 const CHAT_VAD_MODEL_ID_KEY = "unsloth_chat_vad_model_id";
@@ -3572,8 +3574,10 @@ type ChatRuntimeStore = {
   activeNativePathExpiresAtMs: number | null;
   voiceMode: VoiceMode;
   selectedVoiceModelId: string;
+  selectedVoiceVariant: string;
   selectedVoiceId: string;
   selectedSttModelId: string;
+  selectedSttVariant: string;
   selectedVadModelId: string;
   vadSlotLoaded: boolean;
   sttSlotLoaded: boolean;
@@ -3591,9 +3595,9 @@ type ChatRuntimeStore = {
   setLoadingModelPick: (pick: LoadingModelPick | null) => void;
   clearLoadingModelPick: (expected: LoadingModelPick) => void;
   setVoiceMode: (mode: VoiceMode) => void;
-  setSelectedVoiceModelId: (id: string) => void;
+  setSelectedVoiceModelId: (id: string, variant?: string) => void;
   setSelectedVoiceId: (id: string) => void;
-  setSelectedSttModelId: (id: string) => void;
+  setSelectedSttModelId: (id: string, variant?: string) => void;
   setSelectedVadModelId: (id: string) => void;
   setVadSlotLoaded: (loaded: boolean) => void;
   setSttSlotLoaded: (loaded: boolean) => void;
@@ -5757,8 +5761,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   loadingModelPick: null,
   voiceMode: "off" as const,
   selectedVoiceModelId: migrateVoiceTtsModel(loadString(CHAT_VOICE_MODEL_ID_KEY, "")),
+  selectedVoiceVariant: loadString(CHAT_VOICE_VARIANT_KEY, ""),
   selectedVoiceId: loadString(CHAT_VOICE_SAVED_ID_KEY, ""),
   selectedSttModelId: loadString(CHAT_STT_MODEL_ID_KEY, "") || VOICE_DEFAULT_STT_MODEL,
+  selectedSttVariant: loadString(CHAT_STT_VARIANT_KEY, ""),
   selectedVadModelId: loadString(CHAT_VAD_MODEL_ID_KEY, "") || VOICE_DEFAULT_VAD_MODEL,
   vadSlotLoaded: false,
   sttSlotLoaded: false,
@@ -5971,20 +5977,22 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setVoiceOrbState: (voiceOrbState) => set({ voiceOrbState }),
   setVoiceOrbCollapsed: (voiceOrbCollapsed) => set({ voiceOrbCollapsed }),
   setEnsureVoiceSlotLoaded: (ensureVoiceSlotLoaded) => set({ ensureVoiceSlotLoaded }),
-  setSelectedVoiceModelId: (selectedVoiceModelId) =>
+  setSelectedVoiceModelId: (selectedVoiceModelId, selectedVoiceVariant = "") =>
     set(() => {
       saveString(CHAT_VOICE_MODEL_ID_KEY, selectedVoiceModelId);
-      return { selectedVoiceModelId };
+      saveString(CHAT_VOICE_VARIANT_KEY, selectedVoiceVariant);
+      return { selectedVoiceModelId, selectedVoiceVariant };
     }),
   setSelectedVoiceId: (selectedVoiceId) =>
     set(() => {
       saveString(CHAT_VOICE_SAVED_ID_KEY, selectedVoiceId);
       return { selectedVoiceId };
     }),
-  setSelectedSttModelId: (selectedSttModelId) =>
+  setSelectedSttModelId: (selectedSttModelId, selectedSttVariant = "") =>
     set(() => {
       saveString(CHAT_STT_MODEL_ID_KEY, selectedSttModelId);
-      return { selectedSttModelId, sttSlotLoaded: false };
+      saveString(CHAT_STT_VARIANT_KEY, selectedSttVariant);
+      return { selectedSttModelId, selectedSttVariant, sttSlotLoaded: false };
     }),
   setSelectedVadModelId: (selectedVadModelId) =>
     set(() => {

@@ -28,7 +28,8 @@ import { type FC, useEffect, useMemo, useState } from "react";
 
 interface VoiceModelSelectorProps {
   value: string;
-  onValueChange: (id: string) => void;
+  ggufVariant?: string;
+  onValueChange: (id: string, variant?: string) => void;
   loading?: boolean;
   loaded?: boolean;
   disabled?: boolean;
@@ -44,6 +45,7 @@ const speakRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
 
 export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
   value,
+  ggufVariant,
   onValueChange,
   loading = false,
   loaded = false,
@@ -90,14 +92,15 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
         models={models}
         rowFilter={speakRow}
         value={value}
+        activeGgufVariant={ggufVariant || undefined}
         loaded={loaded}
         loadedModelIdOverride={loaded ? value : undefined}
-        onValueChange={(id) => {
+        onValueChange={(id, meta) => {
           if (!VOICE_TTS_RANK.has(id.toLowerCase())) {
             toast.info("Voice mode speaks through the GGUF audio voices only.");
             return;
           }
-          onValueChange(id);
+          onValueChange(id, meta.ggufVariant);
         }}
         variant="ghost"
         className={cn("!h-8.5", className)}

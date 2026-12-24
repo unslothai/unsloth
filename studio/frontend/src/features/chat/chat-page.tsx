@@ -49,6 +49,7 @@ import {
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { rowReachPx } from "@/components/assistant-ui/distant-rows";
 import { LibraryAttachmentTargetContext } from "@/features/library";
+import { voiceRef } from "@/features/chat/voice/voice-models";
 import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
 import { unloadVadModel } from "@/features/chat/voice/vad-client";
 import { usePlatformStore } from "@/config/env";
@@ -3467,6 +3468,9 @@ export function ChatPage({
   const selectedVoiceModelId = useChatRuntimeStore(
     (s) => s.selectedVoiceModelId,
   );
+  const selectedVoiceVariant = useChatRuntimeStore((s) => s.selectedVoiceVariant);
+  const selectedSttVariant = useChatRuntimeStore((s) => s.selectedSttVariant);
+  const pickedVoice = voiceRef(selectedVoiceModelId, selectedVoiceVariant);
   const setSelectedVoiceModelId = useChatRuntimeStore(
     (s) => s.setSelectedVoiceModelId,
   );
@@ -3483,7 +3487,10 @@ export function ChatPage({
   const [voiceSlot] = useState(() =>
     createVoiceSlotOwner({
       api: loadVoiceMode,
-      pickedVoice: () => useChatRuntimeStore.getState().selectedVoiceModelId,
+      pickedVoice: () => {
+        const s = useChatRuntimeStore.getState();
+        return voiceRef(s.selectedVoiceModelId, s.selectedVoiceVariant);
+      },
       hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
       voiceOff: () => useChatRuntimeStore.getState().voiceMode === "off",
       setLoaded: (loaded) =>
@@ -3506,13 +3513,13 @@ export function ChatPage({
   const hasChatCheckpoint = useChatRuntimeStore((s) => Boolean(s.params.checkpoint));
   useEffect(() => {
     if (voiceMode !== "active" || !hasChatCheckpoint) return;
-    if (voiceSlot.loadedId !== selectedVoiceModelId) {
+    if (voiceSlot.loadedId !== pickedVoice) {
       useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
     }
     void (voiceSlot.pending ?? Promise.resolve(true)).then(() =>
       voiceSlot.ensure(),
     );
-  }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceSlot]);
+  }, [voiceMode, pickedVoice, hasChatCheckpoint, voiceSlot]);
 
   const prevVoiceModeRef = useRef(voiceMode);
   useEffect(() => {
@@ -5989,6 +5996,7 @@ export function ChatPage({
               {view.mode !== "compare" && voiceMode !== "off" && (
                 <SttModelSelector
                   value={selectedSttModelId}
+                  ggufVariant={selectedSttVariant}
                   onValueChange={setSelectedSttModelId}
                   disabled={!hasActiveModel}
                   ready={sttSlotLoaded}
@@ -5997,6 +6005,7 @@ export function ChatPage({
               {view.mode !== "compare" && voiceMode !== "off" && (
                 <VoiceModelSelector
                   value={selectedVoiceModelId}
+                  ggufVariant={selectedVoiceVariant}
                   onValueChange={setSelectedVoiceModelId}
                   loading={voiceSlotLoading}
                   loaded={voiceSlotLoaded}

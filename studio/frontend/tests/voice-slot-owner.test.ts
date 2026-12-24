@@ -6,13 +6,13 @@ import test from "node:test";
 
 import { createVoiceSlotOwner } from "../src/features/chat/voice/voice-slot-owner.ts";
 
-function harness() {
+function harness(picked = { ref: "kokoro" }, serving = async () => false) {
   const calls: string[] = [];
   let finishLoad: () => void = () => {};
   const state = { voiceOff: false, loaded: false };
   const owner = createVoiceSlotOwner({
     api: async () => ({
-      voiceServing: async () => false,
+      voiceServing: serving,
       loadVoice: (id) => {
         calls.push(`load ${id}`);
         return new Promise<void>((resolve) => {
@@ -23,7 +23,7 @@ function harness() {
         calls.push(`unload ${id}`);
       },
     }),
-    pickedVoice: () => "kokoro",
+    pickedVoice: () => picked.ref,
     hasChatModel: () => true,
     voiceOff: () => state.voiceOff,
     setLoaded: (loaded) => {
@@ -253,4 +253,31 @@ test("a serving check for a voice the user has since switched away from does not
   release();
   await run;
   assert.equal(loaded, false);
+});
+
+test("another file of the same voice is loaded, not taken for the one already serving", async () => {
+  const picked = { ref: "kokoro" };
+  let serving = false;
+  const h = harness(picked, async () => serving);
+  const first = h.owner.ensure();
+  await h.loadStarted();
+  h.finish();
+  assert.equal(await first, true);
+  serving = true;
+  for (const [ref, previous] of [
+    ["kokoro:multilingual/Q8_0", "kokoro"],
+    ["kokoro", "kokoro:multilingual/Q8_0"],
+  ]) {
+    h.calls.length = 0;
+    picked.ref = ref;
+    const next = h.owner.ensure();
+    while (!h.calls.includes(`load ${ref}`)) await new Promise((r) => setTimeout(r, 0));
+    h.finish();
+    assert.equal(await next, true);
+    assert.deepEqual(h.calls, [`unload ${previous}`, `load ${ref}`]);
+    assert.equal(h.owner.loadedId, ref);
+    // Rechecked before every sentence: the same pick loads once.
+    assert.equal(await h.owner.ensure(), true);
+    assert.equal(h.calls.length, 2);
+  }
 });

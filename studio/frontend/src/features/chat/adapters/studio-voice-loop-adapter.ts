@@ -460,19 +460,23 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       try {
         const modelId =
           useChatRuntimeStore.getState().selectedSttModelId ?? undefined;
+        const ggufVariant = useChatRuntimeStore.getState().selectedSttVariant || undefined;
         const store = useChatRuntimeStore.getState();
         store.setVoiceTranscribing(true);
         let transcript = "";
         try {
           transcript = (
-            await transcribeAudioBlob(wav, { model: modelId })
+            await transcribeAudioBlob(wav, { model: modelId, ggufVariant })
           ).trim();
           if (ended) return;
         } catch (error) {
-          forgetSessionLoad(`stt:${modelId ?? useVoiceSettingsStore.getState().sttModel}`);
+          forgetSessionLoad(
+            `stt:${modelId ?? useVoiceSettingsStore.getState().sttModel}:${ggufVariant ?? ""}`,
+          );
           if (error instanceof SttModelNotDownloadedError && !switchedOff()) {
             requestSttDownload(
               modelId ?? useVoiceSettingsStore.getState().sttModel,
+              { ggufVariant },
             );
           }
           throw error;
@@ -575,11 +579,15 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         const sttModel =
           useChatRuntimeStore.getState().selectedSttModelId ??
           useVoiceSettingsStore.getState().sttModel;
+        const sttVariant = useChatRuntimeStore.getState().selectedSttVariant || undefined;
         const setSttLoaded = (loaded: boolean) => {
           const store = useChatRuntimeStore.getState();
-          if (store.selectedSttModelId === sttModel) store.setSttSlotLoaded(loaded);
+          if (store.selectedSttModelId !== sttModel) return;
+          if ((store.selectedSttVariant || undefined) === sttVariant) store.setSttSlotLoaded(loaded);
         };
-        void loadOncePerSession(`stt:${sttModel}`, () => loadSttModel(sttModel))
+        void loadOncePerSession(`stt:${sttModel}:${sttVariant ?? ""}`, () =>
+          loadSttModel(sttModel, undefined, undefined, undefined, sttVariant),
+        )
           .then(() => setSttLoaded(true))
           .catch((error: unknown) => {
             setSttLoaded(false);
@@ -590,7 +598,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               (promptedStt?.epoch !== offAtOpen || promptedStt.model !== sttModel)
             ) {
               promptedStt = { epoch: offAtOpen, model: sttModel };
-              requestSttDownload(sttModel);
+              requestSttDownload(sttModel, { ggufVariant: sttVariant });
             }
           });
         if (!vadDisabled()) {
