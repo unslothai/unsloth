@@ -44,7 +44,6 @@ def _pin_inventory(
     [
         {"vendor": "amd", "name": "AMD Radeon(TM) 8060S Graphics"},
         {"vendor": "amd", "name": "AMD Radeon(TM) 8050S Graphics"},
-        # A driver that writes AdapterFamily but a name the table does not know.
         {"vendor": "amd", "name": "AMD Radeon(TM) Graphics", "gfx": "gfx1151"},
         {"vendor": "amd", "name": None, "gfx_candidates": ["gfx1151"]},
     ],
@@ -59,7 +58,6 @@ def test_a_strix_halo_igpu_is_recognised_from_the_inventory(monkeypatch, device)
     [
         {"vendor": "amd", "name": "AMD Radeon(TM) 890M Graphics", "gfx": "gfx1150"},
         {"vendor": "amd", "name": "AMD Radeon AI PRO R9700", "gfx": "gfx1201"},
-        # Another vendor's card cannot be Strix Halo whatever it is called.
         {"vendor": "nvidia", "name": "8060S"},
     ],
 )
@@ -88,7 +86,6 @@ def test_a_nameless_amd_gpu_with_no_kfd_answer_is_unknown_not_no(monkeypatch):
     nameless = {"vendor": "amd", "name": None}
     _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = None)
     assert hw.strix_halo_gpu_present() is None
-    # Readable topology that lists no AMD GPU agent names nothing either.
     _pin_inventory(monkeypatch, _inventory(nameless), system = "Linux", kfd = [])
     assert hw.strix_halo_gpu_present() is None
     # Two nameless GPUs, one KFD target: the other is still unplaced.
@@ -99,10 +96,9 @@ def test_a_nameless_amd_gpu_with_no_kfd_answer_is_unknown_not_no(monkeypatch):
 
 
 def test_a_generic_amd_name_with_no_arch_is_unknown_not_no(monkeypatch):
-    # A driver that wrote no AdapterFamily and a name the table can't place (Windows has no KFD fallback).
+    # Windows without AdapterFamily; there is no KFD fallback.
     _pin_inventory(monkeypatch, _inventory({"vendor": "amd", "name": "AMD Radeon(TM) Graphics"}))
     assert hw.strix_halo_gpu_present() is None
-    # A mapped name with no arch is still a known chip.
     _pin_inventory(
         monkeypatch, _inventory({"vendor": "amd", "name": "AMD Radeon(TM) 890M Graphics"})
     )
@@ -112,7 +108,6 @@ def test_a_generic_amd_name_with_no_arch_is_unknown_not_no(monkeypatch):
 def test_an_unanswered_amd_probe_is_unknown_not_no(monkeypatch):
     _pin_inventory(monkeypatch, _inventory(unanswered = ["amd"]))
     assert hw.strix_halo_gpu_present() is None
-    # A timed-out nvidia-smi says nothing about the AMD half.
     _pin_inventory(monkeypatch, _inventory(unanswered = ["nvidia"]))
     assert hw.strix_halo_gpu_present() is False
 
@@ -156,7 +151,6 @@ def test_no_supported_npu_means_no_hint_and_no_gpu_probe(tmp_path, monkeypatch):
 
 def test_an_unknown_answer_is_asked_again_and_a_known_one_is_kept(tmp_path, monkeypatch):
     backend = _backend(tmp_path, monkeypatch, [None, True])
-    # None, not False: the page caches a status, so "not yet" has to be told apart from "no".
     assert backend.status()["gpu_recommended"] is None
     assert backend.status()["gpu_recommended"] is True
     # The iterator is spent: a third probe would raise StopIteration.

@@ -213,7 +213,6 @@ test("a status read before the GPU scan answered is provisional, an answer is no
   assert.equal(api.npuStatusIsProvisional(status(null)), true);
   assert.equal(api.npuStatusIsProvisional(status(true)), false);
   assert.equal(api.npuStatusIsProvisional(status(false)), false);
-  // An older server sends no flag and never will.
   assert.equal(api.npuStatusIsProvisional(status()), false);
   assert.equal(api.npuStatusIsProvisional(null), false);
 });
@@ -231,7 +230,6 @@ test("a pending status is re-read for longer than the slowest GPU scan, then lef
     attempt += 1;
     assert.ok(attempt < 1000, "the re-read never stops");
   }
-  // nvidia-smi's 10 s timeout, then a 10 s AMD probe, with room to spare.
   assert.ok(waited >= 30_000, `only ${waited} ms of re-reads`);
   assert.equal(api.npuProvisionalRetryMs(status(true), 0), null);
   assert.equal(api.npuProvisionalRetryMs(status(false), 0), null);

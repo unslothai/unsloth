@@ -454,7 +454,6 @@ def _explain(server: Optional[LemonadeServer], window: Optional[OutputWindow], m
 
 
 def _strix_halo_gpu() -> Optional[bool]:
-    """Imported lazily: the GPU hardware module stays out of an NPU-only path until asked."""
     try:
         from utils.hardware.hardware import strix_halo_gpu_present
         return strix_halo_gpu_present()
@@ -564,12 +563,10 @@ class LemonadeNpuBackend:
         return self._hardware
 
     def _on_strix_halo(self) -> Optional[bool]:
-        """A supported NPU beside a Strix Halo iGPU, where llama.cpp on the GPU is the faster path.
-        None while the GPU inventory has not answered, so a caller can ask again."""
+        """A supported NPU beside a Strix Halo iGPU; None until the GPU inventory answers."""
         if not self.hardware().get("supported"):
             return False
         if self._strix_halo is None:
-            # An unanswered probe stays None and is asked again; the inventory caches its own passes.
             self._strix_halo = _strix_halo_gpu()
         return self._strix_halo
 

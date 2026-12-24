@@ -1317,7 +1317,7 @@ def _rocm_supported_gfx_from_gpu_name(name: str) -> Optional[str]:
 
 
 def strix_halo_gpu_present() -> Optional[bool]:
-    """Whether an AMD GPU on this host is Strix Halo (gfx1151), from the physical inventory; None when the AMD probes could not say or have not run yet. Never waits on a probe: it feeds an advisory hint on a request path, so a cold cache answers None and refreshes in the background. Not gated on a ROCm wheel: it describes the part, not the install."""
+    """Whether an AMD GPU on this host is Strix Halo (gfx1151), or None when the AMD probes could not say or have not run yet. Never waits on a probe: it runs on a request path."""
     inventory = get_physical_gpu_inventory(block = False)
     name_pattern = next(pattern for pattern, arch in _GPU_NAME_GFX_TABLE if arch == "gfx1151")
     unclassified = 0
@@ -1331,7 +1331,6 @@ def strix_halo_gpu_present() -> Optional[bool]:
         ]
         if "gfx1151" in archs or re.search(name_pattern, device.get("name") or "", re.IGNORECASE):
             return True
-        # Known not to be Strix Halo only when an arch or a mapped name says which chip it is.
         named = any(
             re.search(p, device.get("name") or "", re.IGNORECASE)
             for p, _arch in _GPU_NAME_GFX_TABLE
@@ -1340,20 +1339,19 @@ def strix_halo_gpu_present() -> Optional[bool]:
     if platform.system() == "Linux":
         # sysfs carries no name and rocminfo may not exist; amdkfd names the arch regardless.
         from . import amd
-
         targets = amd.amd_kfd_gpu_gfx_targets()
         if targets is not None and "gfx1151" in targets:
             return True
-        # A blank target (no gfx_target_version) is unclassified, not a different chip.
+        # Blank: the node has no gfx_target_version.
         if targets and "" in targets:
             return None
         if unclassified and len(targets or []) >= unclassified:
             return False
     if unclassified:
-        # An AMD GPU nothing could identify is unknown, not "no": the caller caches False.
+        # Not False, which the caller caches.
         return None
     unanswered = inventory.get("unanswered") or []
-    # Unknown with no vendor named is the cold cache, which has asked nobody yet.
+    # Unknown with no vendor named is the cold cache.
     if "amd" in unanswered or (inventory.get("unknown") and not unanswered):
         return None
     return False

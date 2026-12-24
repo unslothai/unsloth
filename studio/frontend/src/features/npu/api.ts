@@ -49,7 +49,7 @@ export interface NpuStatus {
   loading_model: string | null;
   /** Installed runtime versions; absent from servers that predate them. */
   versions?: { lemonade: string | null; fastflowlm: string | null };
-  /** This PC's GPU outruns its NPU (Strix Halo); null until the GPU scan answers, absent from servers that predate it. */
+  /** Strix Halo; null until the GPU scan answers, absent from servers that predate it. */
   gpu_recommended?: boolean | null;
   /** About how much memory this PC can give the NPU, in GB; null when unknown. */
   memory_window_gb?: number | null;
