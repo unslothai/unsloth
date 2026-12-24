@@ -13923,7 +13923,6 @@ def _training_reserve_bytes(
         from ..optimizers.bf16_stochastic_rounding import optim_rounds_bf16
 
         if getattr(model, "_unsloth_expert_lora_room", 0) and optim_rounds_bf16(optim, args):
-            # The trainer casts these to bfloat16 after this plan: the half it frees holds their gradients.
             extra -= sum(
                 p.numel() * 4
                 for p in params
@@ -16334,7 +16333,6 @@ def _expert_lora_params(model, lora_config):
     if not targets:
         return 0
     patterns, total = getattr(lora_config, "rank_pattern", None) or {}, 0
-    # A layer in host RAM shows its real shape only inside this context.
     with block_swap_shaped(model):
         for name, p in model.named_parameters():
             if "lora_" in name or not any(name == t or name.endswith("." + t) for t in targets):
@@ -16343,7 +16341,6 @@ def _expert_lora_params(model, lora_config):
             if callable(dims):
                 dims = dims()
             else:
-                # bitsandbytes stores a 4-bit stack flat, as (N, 1).
                 dims = getattr(getattr(p, "quant_state", None), "shape", None) or p.shape
             dims = tuple(dims)
             if len(dims) != 3:
@@ -16359,7 +16356,7 @@ LORA_CALL = contextvars.ContextVar("unsloth_lora_call", default = None)
 
 
 def expert_lora_room_enabled():
-    """bfloat16 GPUs only: with float32 adapters the load already found that no layer count fits."""
+    """bf16 GPUs only: the load already found no layer count that fits float32 adapters."""
     value = os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_ROOM", "1").strip().lower()
     return value not in ("0", "false", "no", "off") and torch.cuda.is_bf16_supported()
 
@@ -16376,7 +16373,6 @@ def _expert_lora_may_be_bf16(model):
 
 
 def make_room_for_expert_lora(model, lora_config):
-    """Move layers to host RAM so bfloat16 expert-stack adapters fit; if none does, raise, naming any rank that does."""
     if (
         not _load_plan_left_out_expert_lora(model)
         or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
@@ -16397,7 +16393,7 @@ def make_room_for_expert_lora(model, lora_config):
     experts = _expert_lora_params(model, lora_config)
     if not experts or not _expert_lora_may_be_bf16(model):
         return
-    # Per weight under adamw_8bit: bf16 weight, gradient, two 8-bit moments; PEFT's float32 weight fits in them too.
+    # adamw_8bit per weight: bf16 weight, gradient and two 8-bit moments; PEFT's float32 weight fits too.
     per = 2 + 2 + 2
     dense = 0
     if lora_param_count is not None:
@@ -16435,7 +16431,7 @@ def make_room_for_expert_lora(model, lora_config):
         if budget is not None and host > budget:
             picks, room = [], dict(free)
     left = min(room.values())
-    # Refuse only below 0.75 of the adamw_4bit step: rank 16 on 8,192 tokens measured 0.75 of the estimate (Qwen4-35B-A3B).
+    # 0.75 is the measured real/estimate ratio at rank 16, 8,192 tokens (Qwen4-35B-A3B).
     lean = dense + experts
     if left < 0.75 * (step - lean):
         spare = left / _STEP_SURELY_TAKES - bytes_for(training_step_bytes, 0)
@@ -16448,7 +16444,6 @@ def make_room_for_expert_lora(model, lora_config):
             + ' max_seq_length, or train the other layers only: target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"].'
         )
     if picks:
-        # As _grow_auto_swap: int8 codes go before their blocks return, merged QAT masters follow their layers.
         _drop_layer_int8(layers, picks)
         picks = swapper.extend(layers, picks)
         from ._qat_lora_merged_experts import place_masters_for_offload
@@ -17891,7 +17886,6 @@ def replan_auto_offload_for_trainer(trainer):
             and not ddp
             and not getattr(args, "auto_find_batch_size", False)
             and (not optim_only or _outgrows_load_plan(model, train_rows, usual))
-            # get_peft_model made room for these adapters at this length: what cannot fit was refused there.
             and (
                 train_rows * usual > getattr(model, "_unsloth_expert_lora_room", 0)
                 or _optimizer_outgrows_load_plan(model, optim, args, options)

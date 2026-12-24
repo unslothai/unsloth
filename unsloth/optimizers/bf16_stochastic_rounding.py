@@ -2245,8 +2245,7 @@ def _turned_off_in_optim_args(args):
 
 
 def optim_rounds_bf16(optim, args = None):
-    """Whether TrainingArguments.optim steps bfloat16 adapters: restore_unrounded_auto_bf16_adapters_'s answer before the
-    optimizer exists. Other names (GaLore, Apollo, schedule-free, SGD) are taken to keep float32."""
+    """Whether optim steps bf16 adapters, matching restore_unrounded_auto_bf16_adapters_; other names keep float32."""
     name = str(getattr(optim, "value", optim) or "").strip().lower()
     known = ("adamw_torch", "adamw_8bit", "adamw_bnb_8bit", "adamw_4bit", "unsloth_adamw_4bit")
     return (
