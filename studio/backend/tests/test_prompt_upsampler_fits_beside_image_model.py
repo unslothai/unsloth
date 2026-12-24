@@ -13,6 +13,8 @@ import pytest
 
 from core.inference import flux3_prompt_upsampler as pup
 
+from ._sparse_file import extend_sparse
+
 GIB = 1024**3
 PARTIAL_ENV = "UNSLOTH_PROMPT_UPSAMPLER_PARTIAL_OFFLOAD"
 
@@ -31,7 +33,7 @@ def gpu(monkeypatch, tmp_path):
 
     model = tmp_path / "Qwen3.5-9B-UD-Q4_K_XL.gguf"
     with open(model, "wb") as fh:
-        fh.truncate(6 * GIB)  # sparse: only its size is read
+        extend_sparse(fh, 6 * GIB)
     state = {"free": 4096, "argv": []}
     monkeypatch.delenv(PARTIAL_ENV, raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)

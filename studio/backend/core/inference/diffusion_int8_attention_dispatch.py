@@ -60,6 +60,9 @@ AUTO_DITS = frozenset(
 )
 # Quantized-only under Auto; measured vs INT8-ConvRot, so a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
+# Float32 on an fp16-only card: Auto stays with float16 attention. T4, two cards, 24 prompts, LPIPS to float32: float16
+# 0.101, INT8 0.116, and INT8 saves only 3 of 43 s.
+FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
 # Auto skips two-expert pipelines: Wan 2.2 A14B drifts to another clip; 5B keeps its race.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
 
@@ -98,6 +101,7 @@ AUTO_CUDA_ONLY = frozenset(
 # there (11% faster but LPIPS 0.025 mean, 0.057 max). UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN=0 keeps Klein
 # on flash on these two cards.
 # gfx1151, MOSS-Image on its hosted int8 file, against torch SDPA: 15 to 18% faster on Linux, 2.7% on Windows.
+# gfx1151 Linux, Krea-2-Turbo, against torch SDPA: 10% faster.
 _ROCM_CONSUMER_ARCHS = frozenset({"gfx1100", "gfx1200"})
 _ROCM_CONSUMER_KLEIN = "Flux3Transformer2DModel"
 ROCM_CONSUMER_KLEIN_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_ROCM_CONSUMER_KLEIN"
@@ -105,7 +109,12 @@ ROCM_AUTO_DITS: dict = {
     ("gfx1100", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1200", "linux"): frozenset({"Flux3Transformer2DModel", "QwenImage21Transformer2DModel"}),
     ("gfx1151", "linux"): frozenset(
-        {"MOSSImageTransformer", "QwenImage21Transformer2DModel", "WanTransformer3DModel"}
+        {
+            "Krea2Transformer2DModel",
+            "MOSSImageTransformer",
+            "QwenImage21Transformer2DModel",
+            "WanTransformer3DModel",
+        }
     ),
     ("gfx1151", "win32"): frozenset({"MOSSImageTransformer", "QwenImage21Transformer2DModel"}),
     ("gfx1201", "linux"): frozenset(
@@ -120,8 +129,13 @@ ROCM_AUTO_DITS: dict = {
 # (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
 FIRST_START_ATTENTION: dict = {
     "Flux3Transformer2DModel": (24, 128),
+    "Krea2Transformer2DModel": (48, 128),
+    "MOSSImageTransformer": (24, 128),
     "QwenImage21Transformer2DModel": (32, 128),
 }
+# Cards where flash attention was timed next to native and never came near this share of native's time
+FLASH_SETTLED_ARCHS = frozenset({"gfx1151"})
+FLASH_SETTLED_RATIO = 0.6
 # processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
 # Blocks kept native under Auto (forced or NATIVE_BLOCKS_ENV=0 routes them): Qwen-Image-2.1 block 0 INT8 rel L2 error
@@ -623,8 +637,8 @@ def _race_wins(
     device: Any, dtype: Any, heads: int, head_dim: int, incumbent: Any, name: str, tokens: int
 ) -> bool:
     """Whether the kernel beats the incumbent by more than ``RACE_MARGIN`` at ``tokens`` tokens on this card. Timed
-    like the card race (interleaved, median); cached per card, dtype, geometry, incumbent, size and serving implementation; an out-of-memory
-    probe is retried once, then counts as a loss for this call only (not cached, not persisted)."""
+    like the card race, and stored only once settled (``diffusion_race_timing``); cached per card, dtype, geometry,
+    incumbent, size and serving implementation; an out-of-memory probe is retried once, then counts as a loss for this call only (not cached, not persisted)."""
     import torch
 
     from . import diffusion_int8_attention as I8
@@ -649,7 +663,12 @@ def _race_wins(
     if isinstance(stored, bool):
         _LONG_VERDICTS[key] = stored
         return stored
-    won = timed = False
+    from .diffusion_race_timing import settle
+
+    def beats(ms: dict) -> bool:
+        return ms["int8"] < I8.RACE_MARGIN * ms["incumbent"]
+
+    won = timed = settled = False
     # OOM is retried once; a second OOM is a loss for this call only: not cached or persisted.
     for _ in range(2):
         q = k = v = None
@@ -657,14 +676,12 @@ def _race_wins(
             # The timing events record on the current device's stream, so a secondary card must be current here.
             with torch.no_grad(), torch.cuda.device(device):
                 q, k, v = I8.probe_inputs(device, dtype, tokens, heads, head_dim, seed = tokens)
-                ms = I8._median_ms(
-                    {
-                        "incumbent": lambda: incumbent(q, k, v),
-                        "int8": lambda: I8.int8_attention(q, k, v),
-                    }
-                )
-            won = ms["int8"] < I8.RACE_MARGIN * ms["incumbent"]
-            timed = True
+                fns = {
+                    "incumbent": lambda: incumbent(q, k, v),
+                    "int8": lambda: I8.int8_attention(q, k, v),
+                }
+                ms = settle(lambda first: I8._race_ms(fns, burst = first), beats)
+            won, timed, settled = beats(ms), True, ms.settled
         except torch.OutOfMemoryError:
             won = False
         finally:
@@ -675,7 +692,7 @@ def _race_wins(
     if not timed:
         return won
     _LONG_VERDICTS[key] = won
-    if impl is not None:
+    if impl is not None and settled:
         try:
             I8.persisted().put(card, stored_key, won)
         except Exception:  # noqa: BLE001
@@ -796,6 +813,68 @@ def _card_floor(
     return found, max(minimum, MIN_TOKENS)
 
 
+def settles_without_flash(
+    pipe: Any,
+    target: Any,
+    *,
+    policy: Any = None,
+    speed_active: bool = True,
+    speed_unset_only: bool = False,
+) -> bool:
+    """Whether Auto's INT8-vs-native race settles this load without timing flash; the verdict is cached for install."""
+    try:
+        import torch
+
+        from . import diffusion_int8_attention as I8
+        from .diffusion_fp16_attention import wanted as fp16_attention_wanted
+
+        device = torch.device(_target_device(target))
+        if (
+            not speed_active
+            or not enabled()
+            or I8.mode(policy) != "auto"
+            or device.type != "cuda"
+            or not I8._is_rocm()
+        ):
+            return False
+        index = I8._device_index(device)
+        dtype = getattr(target, "dtype", None)
+        if I8._gfx_arch(index) not in FLASH_SETTLED_ARCHS or str(dtype) != "torch.bfloat16":
+            return False
+        dits, geometries = _dits(pipe), set()
+        for dit in dits:
+            half = fp16_attention_wanted(dit, device)
+            if _auto_skip_reason(dit, pipe, rocm_auto_dits(index), True, half, speed_unset_only):
+                return False
+            for m in routable_modules(dit):
+                head_dim = I8._head_dim(m)
+                if head_dim is None:
+                    return False
+                geometries.add((int(m.heads), int(head_dim)))
+        if not geometries or _secondary_cards(index, dits):
+            return False
+        I8.int8_attention_op()
+        original = original_dispatch()
+
+        def native(q: Any, k: Any, v: Any) -> Any:
+            return original(q, k, v, backend = "native")
+
+        for heads, head_dim in sorted(geometries):
+            if I8.implementation(index, head_dim) is None:
+                return False
+            found = I8.verdict(
+                torch.device("cuda", index), dtype, heads, head_dim, native, _race_name("native")
+            )
+            ms = (found.get("ms") or {}).get(int(I8.RACE_TOKENS[0])) or {}
+            if not found.get("ok") or not ms:
+                return False
+            if float(ms["int8"]) > FLASH_SETTLED_RATIO * float(ms["incumbent"]):
+                return False
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def rocm_consumer_klein_enabled() -> bool:
     """``ROCM_CONSUMER_KLEIN_ENV`` unset or truthy: Auto races FLUX.3 Klein on the RX 9060 XT / RX 7900 XTX."""
     raw = (os.environ.get(ROCM_CONSUMER_KLEIN_ENV) or "1").strip().lower()
@@ -828,6 +907,8 @@ def _auto_skip_reason(
     name = type(dit).__name__
     if name not in auto_dits:
         return "no measurement switched it on for this model, card and OS"
+    if half and name in FP16_CARD_NATIVE_DITS:
+        return "float16 attention is closer to float32 on this card"
     if speed_unset_only and name not in SPEED_UNSET_DITS and not half:
         return "Speed is unset and this load gives it no speed profile"
     if (

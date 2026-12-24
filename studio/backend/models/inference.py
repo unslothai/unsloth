@@ -3271,6 +3271,8 @@ class ChatCompletionRequest(BaseModel):
     _off_confirm_opt_out: bool = PrivateAttr(default = False)
     # Anthropic web_search allowed/blocked domains; server-side only, never a request field.
     _website_policy: Optional[dict] = PrivateAttr(default = None)
+    # The connected llama-server's template, so the token counter prices the date as it is sent.
+    _served_template: Optional[str] = PrivateAttr(default = None)
     # Scheduled runs restrict the MCP catalog to the servers selected on the task.
     _scheduled_mcp_server_ids: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_skill_names: Optional[frozenset[str]] = PrivateAttr(default = None)
@@ -6689,6 +6691,10 @@ class DiffusionGenerateProgressResponse(BaseModel):
         None, description = "Live latent preview of the image being denoised, as a JPEG data URL"
     )
     preview_seq: int = Field(0, description = "Moves each time a new preview is published")
+    finished: list[str] = Field(
+        default_factory = list,
+        description = "Gallery ids of the images this account's running batch has finished, oldest first",
+    )
     message: Optional[str] = Field(
         None,
         description = "Status text for a phase with no steps (phase 'enhance': 'Enhancing prompt...')",
@@ -8335,14 +8341,13 @@ class VideoLoadRequest(BaseModel):
     transformer_quant: Optional[Literal["auto", "none", "off", "int8", "fp8", "nvfp4", "mxfp8"]] = (
         Field(
             None,
-            description = "Quantise the dense DiT(s) on a full-pipeline load. On a diffusers "
-            "pipeline load the dense bf16 transformer(s) are torchao-quantised in place onto "
-            "the low-precision tensor cores (int8 first on every tier, then fp8 on sm_89+), which is "
-            "faster than running dense bf16. For a dual-expert MoE family (Wan2.2-A14B) BOTH "
-            "experts are quantised with the same scheme. null/none/off keeps the DiT(s) at "
-            "their loaded precision; an explicit scheme forces it. Needs CUDA + bf16; ignored "
-            "on gguf/single_file loads (they carry their own precision). Mirrors the image "
-            "backend's transformer_quant field.",
+            description = "Precision of the DiT(s) on a full-pipeline load. UNSET or auto (the default) "
+            "picks it for this machine: bf16 or int8 by family and card, int8 being read from the hosted "
+            "checkpoint where the family has one and quantised at load otherwise; under Speed off it "
+            "keeps bf16. none/off keeps the DiT(s) at bf16; an explicit scheme forces it. For a "
+            "dual-expert MoE family (Wan2.2-A14B) BOTH experts take the same scheme. Ignored on "
+            "gguf/single_file loads (they carry their own precision). Mirrors the image backend's "
+            "transformer_quant field.",
         )
     )
     text_encoder_quant: Optional[

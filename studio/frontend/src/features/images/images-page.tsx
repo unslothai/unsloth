@@ -394,7 +394,7 @@ import { GenerationQueuePanel } from "./generation-queue-panel";
 import { useImageDownloadConsent } from "./image-download-consent";
 import { collectGalleryWindow } from "./lib/gallery-window";
 import { promptBoundaryIds } from "./lib/prompt-boundaries";
-import { createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
+import { createFinishedImageWatch, createGalleryIdleRefresh } from "./lib/gallery-idle-refresh";
 import { pickReleased, queueBusy, queuedJobs, runningJob } from "./lib/generation-queue";
 import { useImageQueue } from "./use-image-queue";
 import {
@@ -3082,7 +3082,7 @@ export function ImagesPage({
     [ensureThumb],
   );
 
-  const refreshLoadedGallery = useCallback(() => {
+  const refreshLoadedGallery = useCallback((select?: string) => {
     const ticket = (refreshSeq.current += 1);
     // Bumped FIRST so in-flight reads are discarded.
     stripEpoch.current += 1;
@@ -3093,7 +3093,11 @@ export function ImagesPage({
         if (attempt > 0) await serializeById("image-pin", async () => {});
         const epoch = stripEpoch.current;
         const fresh = () => stripEpoch.current === epoch && refreshSeq.current === ticket;
-        if (await resyncWindow(galleryCache.images.length, fresh)) return;
+        if (await resyncWindow(galleryCache.images.length, fresh)) {
+          const loaded = galleryCache.images.some((image) => image.id === select);
+          if (select && loaded && !pickedDuringRunRef.current) setSelectedId(select);
+          return;
+        }
       }
     })().catch(() => void loadGallery());
   }, [loadGallery, resyncWindow]);
@@ -3913,11 +3917,13 @@ export function ImagesPage({
     if (genVisibilityListener.current)
       document.removeEventListener("visibilitychange", genVisibilityListener.current);
     let pollInFlight = false;
+    const watchFinished = createFinishedImageWatch(() => refreshLoadedGallery());
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
       try {
         const p = await getGenerateProgress();
+        if (isMounted.current) watchFinished(p.finished);
         if (p.active) runTarget.current = p.target ?? undefined;
         if (!p.active) {
           if (genPollTimer.current) clearInterval(genPollTimer.current);
@@ -6194,6 +6200,8 @@ export function ImagesPage({
     // Poll the backend's per-step progress across the whole run. A named poll body also serves the
     // visibilitychange listener, so a throttled tab catches up when visible.
     let pollInFlight = false;
+    // As the response does at the end: the first image of the batch is the one on the stage.
+    const watchFinished = createFinishedImageWatch(refreshLoadedGallery);
     const pollGenerateOnce = async () => {
       if (pollInFlight) return;
       pollInFlight = true;
@@ -6203,6 +6211,7 @@ export function ImagesPage({
         // A slow poll can outlive its POST or land during the next run.
         if (!isMounted.current || pending !== pendingGallery.current) return;
         pending?.poll(p.active);
+        watchFinished(p.finished);
         setGenStep((prev) => {
           if (!p.active) return null;
           if (prev && sameGenerateProgress(prev, p)) return prev;
@@ -6309,6 +6318,8 @@ export function ImagesPage({
         setGenDone(i + 1);
       }
     } catch (err) {
+      // A stopped or failed batch keeps the images it had finished.
+      if (batchSize > 1 && isMounted.current) refreshLoadedGallery();
       const msg = err instanceof Error ? err.message : "Image generation failed";
       // Only a Stop the backend confirmed explains an error away.
       const report = shouldReportGenerateError({

@@ -28,6 +28,7 @@ def rocm(monkeypatch):
 
     for name in (u._ROCM_SHORT_ROW_ENV_VAR, u._FLEX_LARGE_HEAD_DIM_ENV_VAR):
         monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv(u._ROCM_WHOLE_BLOCK_ENV_VAR, "0")  # exact lengths reach flex
     monkeypatch.setattr(u, "_flex_tuned_bwd_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_small_smem_device_ok", lambda: False)
     monkeypatch.setattr(u, "_flex_call_needs_backward", lambda *a: True)

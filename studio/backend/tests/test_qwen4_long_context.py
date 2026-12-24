@@ -133,13 +133,14 @@ def test_a_card_other_programs_fill_keeps_its_plan():
             assert _plan(_cmd(65536, *MTP), explicit = explicit, free = free) is None
 
 
-def test_a_failed_launch_starts_again_without_lending(tmp_path):
+@pytest.mark.parametrize("quant", ["q4kxl", "iq3xxs"])
+def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
     profiles = {
         "lend_auto": {"pin_oi_lib": True},
         "lend_picked": {"pin_oi_lib": True, "ctx": 131072},
         "lend_full_card": {"pin_oi_lib": True, "free_mib": 4000},
     }
-    cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|"
+    cell = f"cuda-linux|qwen4_35b_a3b_{quant}|v12|g4|r64|"
     fails, off = H.plan_variants(
         tmp_path,
         [
@@ -154,7 +155,34 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path):
         assert row["env_added"]["LLAMA_KV_LEND"] == "20480"
         assert argv[argv.index("-c") + 1] == "131072"
         assert "LLAMA_KV_LEND" not in row["retry_env_added"]
-        assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == off[cell + name][2]
+        want = off[cell + name][2]
+        # Any retry drops Studio's own lookup-table and prompt batch flags.
+        for pair in (["--lazy-mode", "off"], ["--batch-size", "3072"]):
+            want = lc._without_subsequence(want, pair)
+        assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == want
+
+
+def test_iq3_keeps_more_vram_free_while_it_lends():
+    def target(
+        quant,
+        env,
+        have = "512",
+    ):
+        cmd = _cmd(
+            131072,
+            *MTP,
+            "--fit-target",
+            have,
+            "-m",
+            f"/m/Qwen4-35B-A3B-{quant}-00001-of-00002.gguf",
+        )
+        out = lc._cache_fit_target_argv(cmd, env, "qwen4exp")
+        return out and out[out.index("--fit-target") + 1]
+
+    lend = {"LLAMA_KV_LEND": "20480"}
+    assert target("UD-IQ3_XXS", lend) == "1104"
+    assert target("UD-IQ3_XXS", {}) == target("UD-Q4_K_XL", lend) == "1024"
+    assert target("UD-IQ3_XXS", lend, "2048") is None
 
 
 def _build(tmp_path, body):
@@ -192,7 +220,8 @@ def test_only_builds_with_the_growth_fix_lend(tmp_path, monkeypatch):
     monkeypatch.setenv("LLAMA_SHARE_COMPUTE_BUFFERS", "1")
     assert not lc._qwen4_lends(binary, 12288, Q4)
     monkeypatch.delenv("LLAMA_SHARE_COMPUTE_BUFFERS")
-    assert not lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "IQ3_XXS"))
+    assert lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "IQ3_XXS"))
+    assert not lc._qwen4_lends(binary, 12288, Q4.replace("Q4_K_XL", "Q5_K_XL"))
     assert not lc._qwen4_lends(binary, 12288, None)
     assert not any(
         lc._qwen4_lends(binary, total, Q4) for total in (None, 8188, 10240, 16311, 24564)

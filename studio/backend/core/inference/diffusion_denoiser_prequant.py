@@ -267,8 +267,7 @@ def _denoiser_prequant_pipe_kwargs(
         if module is None:
             if logger is not None:
                 logger.info(
-                    "diffusion.denoiser_prequant: no usable %s checkpoint for %s, so the released "
-                    "denoiser is loaded and quantised at runtime instead",
+                    "diffusion.denoiser_prequant: the %s checkpoint for %s was not loaded",
                     scheme,
                     getattr(fam, "name", None),
                 )

@@ -596,7 +596,7 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     monkeypatch.setattr(I8, "verdict", lambda *a, **kw: check)
     monkeypatch.setattr(I8, "probe_inputs", lambda *_: (None,) * 3)
     times = {"native": 100.0 if platform == "linux" else 80.0, "flash": 80.0, "int8": 78.0}
-    monkeypatch.setattr(I8, "_median_ms", lambda arms: {k: times[k] for k in arms})
+    monkeypatch.setattr(I8, "_median_ms", lambda arms, rounds: {k: times[k] for k in arms})
     policy = I8.Int8Policy()
     monkeypatch.setenv(A.STRIDED_ATTN_ENV, "1")
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
@@ -623,8 +623,8 @@ def test_gfx1151_video_install_is_all_or_none(monkeypatch, platform):
     monkeypatch.setattr(I8, "install_int8_attention", record_install)
     monkeypatch.setattr(A, "_GFX1151_VIDEO_RACES", {})
     raced = []
-    real_median = I8._median_ms
-    monkeypatch.setattr(I8, "_median_ms", lambda arms: raced.append(1) or real_median(arms))
+    real_race = A._video_race_ms
+    monkeypatch.setattr(A, "_video_race_ms", lambda arms: raced.append(1) or real_race(arms))
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "0")
     assert install() == 0 and not raced  # kill switch
     monkeypatch.setenv(A.GFX1151_VIDEO_RACE_ENV, "1")
@@ -744,7 +744,7 @@ def _gfx1151_video_load(monkeypatch, times):
     monkeypatch.setattr(I8, "probe_inputs", lambda *_: (None,) * 3)
     raced = []
     monkeypatch.setattr(
-        I8, "_median_ms", lambda arms: raced.append(1) or {k: times[k] for k in arms}
+        A, "_video_race_ms", lambda arms: raced.append(1) or ({k: times[k] for k in arms}, True)
     )
     monkeypatch.setattr(
         I8, "install_int8_attention", lambda transformer, *, modules, **kw: len(modules)
@@ -794,6 +794,7 @@ def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
     """The resident block count is read from free VRAM next: the probe's tensors are gone before the cache is emptied."""
     import weakref
 
+    race = A._video_race_ms
     model, install, saved, _ = _gfx1151_video_load(monkeypatch, {"native": 100.0, "int8": 60.0})
     monkeypatch.setattr(I8, "_gfx_arch", lambda idx: "gfx1201")
     refs, alive = [], []
@@ -803,11 +804,12 @@ def test_an_rdna4_probe_out_of_memory_gives_its_memory_back(monkeypatch):
         refs.extend(weakref.ref(t) for t in tensors)
         return tensors
 
-    def out_of_memory(arms):
+    def out_of_memory(arms, rounds):
         raise torch.OutOfMemoryError("probe")
 
     monkeypatch.setattr(I8, "probe_inputs", probe)
     monkeypatch.setattr(I8, "_median_ms", out_of_memory)
+    monkeypatch.setattr(A, "_video_race_ms", race)
     monkeypatch.setattr(
         torch.cuda, "empty_cache", lambda: alive.append(sum(r() is not None for r in refs))
     )
