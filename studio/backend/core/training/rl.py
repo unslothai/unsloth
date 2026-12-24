@@ -47,11 +47,9 @@ _AUTO_ROLE_NAMES = {
 }
 _RL_ROW_KEYS = ("prompt", "answer", "chosen", "rejected")
 _TRL_SCHEMA_KEYS = ("messages", "completion", "label")
-# GRPOTrainer feeds a column with one of these names to the processor as images; RL here is
-# text-only (image datasets are refused), so such a column is not real image data.
+# GRPOTrainer feeds these columns to the processor as images; RL here is text-only.
 _TRL_IMAGE_KEYS = ("image", "images")
-# Names TRL's GRPOTrainer passes to every reward itself (grpo_trainer.py, the reward_func call and
-# the reward_kwargs it adds), so a dataset column with one of them collides or is overwritten.
+# GRPOTrainer passes these to every reward itself, so a dataset column of that name collides.
 _REWARD_CALL_KEYS = (
     "prompts",
     "completions",
@@ -309,8 +307,6 @@ def grpo_reward_inputs(
         system_prompt = system_prompt,
     )
     out = formatted[0]
-    # render_grpo_prompts drops the schemas; Python rewards get them, and the prompt's turns,
-    # as it stores them.
     if any(spec.get("kind") == "python" for spec in reward_specs or []):
         out.update(python_reward_columns(out, keep_tools = "tools" in out))
     out.pop("tools", None)
@@ -343,13 +339,8 @@ def format_rl_dataset(
     if not columns:
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
     roles = resolve_role_columns(columns, objective, mapping)
-    # Rewards read their compare_to column by name, so keep it even when it also fills a role.
-    # "*": Python rewards can read any column, so keep them all. TRL passes its own reward
-    # arguments by name, so a column called one of them would collide.
-    # TRL reads these as dataset schema keys and refuses them beside a prompt, and an image-named
-    # column as images.
-    # Columns named like Unsloth Studio's own (_studio_prefill, ...) are never passed through:
-    # reward_call_inputs would read a dataset's copy as what Unsloth Studio generated.
+    # "*": Python rewards can read any column, except names TRL refuses beside a prompt and
+    # Studio's own (reward_call_inputs would read a dataset's copy as generated).
     wanted = (
         [
             c
@@ -413,7 +404,6 @@ def format_rl_dataset(
                 ("rejected", rejected, rejected_cell),
             ):
                 if not _has_reply(branch) or cell is None:
-                    # An empty cell (null, blank, [], replies with no text) has nothing to prefer.
                     raise _EmptyPreference(name)
             from utils.datasets.chat_templates import _drop_none_values
 
@@ -450,8 +440,7 @@ def format_rl_dataset(
             else:
                 out["chosen"] = _split_conversation(row[roles["chosen"]])[1]
                 out["rejected"] = _split_conversation(row[roles["rejected"]])[1]
-            # The reply trained on is the last one; an empty earlier assistant turn stays in the
-            # prompt as it is (dropping it would put two user turns together).
+            # An empty earlier assistant turn stays: dropping it would put two user turns together.
             for name in ("chosen", "rejected"):
                 if not _has_reply(out[name]):
                     raise _EmptyPreference(name)
@@ -590,17 +579,14 @@ def render_grpo_prompts(
     tools = (
         text_only and "tools" in columns and any(_row_tools({"tools": t}) for t in dataset["tools"])
     )
-    # TRL's GRPO reads no per-row template kwargs either (enable_thinking set by row).
     row_kwargs = "chat_template_kwargs" in columns and any(
         _row_template_kwargs({"chat_template_kwargs": k}) for k in dataset["chat_template_kwargs"]
     )
     drop = [c for c in ("tools", "chat_template_kwargs") if c in columns]
     from core.training.rewards import PREFILL_COLUMN, TOOLS_COLUMN
 
-    # Python rewards may read the schemas; JSON, as Arrow would pad them.
     keep_tools = keep_turns and "tools" in drop
-    # TRL drops an assistant prefill's continuation, and the rewards need the prefill
-    # (make_reward_func): such prompts are rendered here, and the prefill kept beside them.
+    # TRL drops an assistant prefill's continuation, and the rewards need the prefill.
     prefills = any(
         isinstance(p, list) and p and isinstance(p[-1], dict) and p[-1].get("role") == "assistant"
         for p in dataset["prompt"]

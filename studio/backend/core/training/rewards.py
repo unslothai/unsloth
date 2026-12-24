@@ -99,7 +99,6 @@ def _split_markdown(raw: str) -> tuple[dict, dict]:
     head, body = parts[0][3:], parts[1]
     try:
         meta = yaml.load(head, Loader = _NoAliasLoader) or {}
-        # A Python body is code, not YAML.
         if isinstance(meta, dict) and meta.get("kind") == "python":
             return meta, {"code": body.lstrip("-").strip("\n")}
         rule = yaml.load(body.lstrip("-\n"), Loader = _NoAliasLoader) or {}
@@ -139,7 +138,6 @@ def _validate_extract(extract: Any) -> Optional[dict]:
         return None
     if not isinstance(extract, dict):
         raise RewardError("extract must be a mapping.")
-    # Two steps (or a misspelled one) would score a different text than the rule says.
     if len(extract) != 1 or not ("between" in extract or "regex" in extract):
         raise RewardError("extract takes exactly one of 'between' or 'regex'.")
     if "between" in extract:
@@ -259,7 +257,6 @@ def _score_number(value: Any, field: str) -> float:
 def _validate_score(score: Any, keys: Iterable[str]) -> dict:
     if not isinstance(score, dict):
         raise RewardError("score must be a mapping.")
-    # A misspelled key would silently score 0.0 for the one it meant.
     unknown = [str(k) for k in score if k not in keys]
     if unknown:
         raise RewardError(f"score.{unknown[0]} is not a score key; use {', '.join(keys)}.")
@@ -499,8 +496,7 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
     spec = parse_reward_markdown(raw)
     target = _user_root() / spec["name"]
     with _LOCK:
-        # Re-importing the reward in use (an exported bundled one) changes nothing: writing it
-        # would only shadow the bundled copy.
+        # Writing an unchanged bundled reward would only shadow it.
         if (same := _same_as_saved(spec)) is not None:
             return same
         if target.is_symlink() or (target / "REWARD.md").is_symlink():
@@ -609,7 +605,6 @@ def import_reward_zip(data: bytes, *, overwrite: bool = False) -> list[dict]:
             raise RewardError(f"The ZIP holds '{spec['name']}' twice.")
         specs.append(spec)
     with _LOCK:
-        # Identical to the one in use: left alone, as import_reward does.
         unchanged = {s["name"]: same for s in specs if (same := _same_as_saved(s)) is not None}
         written = _write_imported_specs([s for s in specs if s["name"] not in unchanged], overwrite)
         by_name = {**unchanged, **{r["name"]: r for r in written}}
@@ -940,7 +935,6 @@ def make_reward_func(spec: dict) -> Callable[..., list[float]]:
     return reward
 
 
-# Try it's sample when there is no dataset row yet.
 _SAMPLE_ROW = {"prompt": "What is 48 + 24?", "answer": "72"}
 
 
@@ -985,7 +979,6 @@ def preview_scores(
                 python, prompts, [completion], kwargs, owner = owner, mode = python_isolation
             )
         except PythonRewardError as exc:
-            # No worker (no sandbox, a busy preview): every Python reward shares the reason.
             python_errors = {s["name"]: str(exc) for s in python}
     results = []
     for spec in specs:
@@ -998,7 +991,6 @@ def preview_scores(
                 }
             )
             continue
-        # The text and reference make_reward_func would score for this one completion.
         scored, ref = _reward_text_and_reference(spec["rule"], completion, 0, kwargs)
         explanation = {} if explain else None
         result = {

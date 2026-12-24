@@ -94,7 +94,6 @@ export const RL_ROLE_ALIASES: Record<RlRole, readonly string[]> = {
 /** A column the user set to Ignore: never auto-mapped to a role (backend _IGNORE_ROLE). */
 export const RL_IGNORE = "ignore";
 
-/** Mapping limited to the objective's roles, with unmapped roles filled from column names. */
 export function resolveRlMapping(
   objective: RlObjective,
   columns: readonly string[],

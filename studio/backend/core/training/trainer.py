@@ -4549,9 +4549,7 @@ class UnslothTrainer:
                     if d is not None
                 )
             ):
-                # Not the request's audio flag: the audio preprocessing below would hand the RL
-                # formatter ASR or TTS rows, and the formatter drops audio columns. An audio-capable
-                # model on a text dataset still trains on the text.
+                # The formatter drops audio columns; an audio-capable model on a text dataset still trains.
                 raise ValueError(
                     f"{objective.upper()} is not available for audio models or audio datasets "
                     "yet; use SFT."
@@ -4693,8 +4691,7 @@ class UnslothTrainer:
                 self.is_vlm
                 or any(_image_columns(d) for d in (dataset, eval_dataset) if d is not None)
             ):
-                # The prompts carry no image parts and the media columns are dropped, so the run
-                # would quietly train (or evaluate) on text only.
+                # The media columns are dropped, so the run would quietly train on text only.
                 raise ValueError(
                     f"{objective.upper()} on an image dataset is not available yet; use SFT, or a "
                     "dataset without image columns."

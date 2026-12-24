@@ -68,8 +68,6 @@ class RewardPreviewRequest(BaseModel):
 
     rewards: list[RewardPreviewItem] = Field(..., min_length = 1, max_length = 16)
     completion: StrictStr = Field(..., max_length = 64 * 1024)
-    # One raw dataset row and the run's role mapping: the backend builds the reward inputs the
-    # way training does. With no row, a sample answer stands in.
     row: Optional[dict[StrictStr, JsonValue]] = Field(None, max_length = 1024)
     mapping: Optional[dict[StrictStr, StrictStr]] = Field(None, max_length = 1024)
     # Try it's edited answer, in place of the row's answer cell.
@@ -85,7 +83,6 @@ class RewardPreviewScore(BaseModel):
     score: Optional[float]
     weighted: Optional[float]
     explanation: Optional[dict[str, Any]] = None
-    # Set when this reward could not score; the others still did.
     error: Optional[str] = None
 
 

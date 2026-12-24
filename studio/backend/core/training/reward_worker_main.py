@@ -340,9 +340,8 @@ _SANDBOX = None
 
 
 def _kill_sandbox_members():
-    # A reward can leave the worker's group and tree (setsid, then fork), and with the host dead
-    # nobody else can find it. Seatbelt lets a sandboxed process signal only its own sandbox, and
-    # kill(-1) skips the caller, so this reaches exactly those processes.
+    # Seatbelt lets a sandboxed process signal only its own sandbox and kill(-1) skips the caller,
+    # so this reaches exactly the processes a reward moved out of the worker's group.
     if _SANDBOX != "macos-seatbelt" or sys.platform != "darwin":
         return
     try:
@@ -359,8 +358,6 @@ def _kill_sandbox_members():
 
 
 def _orphaned(workdir, log):
-    # Same cleanup as the idle loop's, from a thread, for a reward stuck mid-score when the
-    # host died: the process exits with whatever the reward started in its group.
     try:
         log.close()
     except Exception:  # noqa: BLE001
@@ -395,8 +392,6 @@ def _host_quiet(alive_path):
 
 
 def _watch_host(workdir, log):
-    # Later than the idle loop's own check, so this only fires while a reward holds the main
-    # thread; an idle worker exits cleanly there first.
     alive_path = os.path.join(workdir, "alive")
     while True:
         time.sleep(1.0)
@@ -417,8 +412,7 @@ def main(watch_host = False):
         # Before any reward code runs: a reward stuck at import would never reach the idle loop.
         threading.Thread(target = _watch_host, args = (workdir, log), daemon = True).start()
     setup_path = os.path.join(workdir, "rewards.json")
-    # Written once the host has this worker in its Windows job, so no reward starts a child
-    # outside it.
+    # Written once the worker is in its Windows job, so no reward starts a child outside it.
     deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS
     while not os.path.exists(setup_path):
         if os.path.exists(os.path.join(workdir, "stop")) or time.monotonic() > deadline:
@@ -434,8 +428,7 @@ def main(watch_host = False):
     except Exception:  # noqa: BLE001 - refused below
         capped = False
     if os.name == "nt" and limit and not capped:
-        # Under MXC the host's job may hold only the launcher, so nothing else caps this worker:
-        # no reward code runs, and each reward reports why.
+        # Under MXC the host's job may hold only the launcher, so nothing else caps this worker.
         refusal = "could not apply the Sandbox memory limit to the reward worker"
         specs, refused = [], {spec["name"]: refusal for spec in specs}
     else:
@@ -478,8 +471,6 @@ def main(watch_host = False):
                 result["errors"][name] = errors.get(name, "reward is not loaded")
                 continue
             try:
-                # Each reward gets its own copy: one that edits its inputs in place must not
-                # change what the next one scores (training calls them one request each).
                 result["scores"][name] = _score(fn, request)
             except RewardRaised as exc:
                 result["errors"][name] = str(exc)[:2000]
