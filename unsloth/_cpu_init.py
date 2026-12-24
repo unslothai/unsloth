@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_compressed_tensors_kv_cache_in_training
+
+fix_compressed_tensors_kv_cache_in_training()
+del fix_compressed_tensors_kv_cache_in_training
+
 # FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
 from .import_fixes import fix_transformers_fp8_modulelist_experts
 
@@ -367,6 +372,9 @@ def _attach_cpu_lora_gguf(model):
                 outtype = save._lora_gguf_outtype(quantization_method),
                 token = kwargs.get("token"),
             )
+        _load_by_file(
+            "_cpu_deepseek_v41_lora_gguf", "models", "deepseek_v41", "lora_gguf.py"
+        ).refuse_merged_deepseek_v41_gguf(self)
         export = merged_export if merged_func is None else types.MethodType(merged_func, self)
         with _gguf_packed_module().gguf_source_tokenizer_for_export(self):
             return export(

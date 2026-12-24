@@ -2422,6 +2422,17 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     intent = RI._resolve_gguf_load_intent(
         config, request, **{k: v for k, v in kw.items() if k in sig}
     )
+    # Whether Auto would download a DFlash sidecar this launch has on disk already.
+    fetches = []
+    _wants = B._auto_dflash_only_drafter_resident
+
+    def _record(self, *x, **k):
+        fetches.append(_wants(self, *x, **k))
+        return fetches[-1]
+
+    B._auto_dflash_only_drafter_resident = _record
+    if prof.get("dflash_unasked"):
+        B._dflash_fits_beside_ctx = lambda self, *x, **k: True
     backend = B()
     err = None
     try:
@@ -2440,6 +2451,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         retry_env_added = caught.get("retry_env_added"),
         retry_via_start = caught.get("retry_via_start"),
         nodraft_argv = caught.get("nodraft_argv"),
+        dflash_fetched = any(fetches),
         error = err,
         warning = getattr(backend, "last_load_warning", None),
         requested_spec_mode = getattr(backend, "_requested_spec_mode", None),
