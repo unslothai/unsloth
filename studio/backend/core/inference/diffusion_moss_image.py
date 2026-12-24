@@ -19,6 +19,8 @@ from torch.nn import functional as F
 
 from loggers import get_logger
 
+from . import diffusion_moss_sm75
+
 # MOSS feeds its Qwen3.5 encoder text only; re-exported for callers of this module.
 from .diffusion_te_vision import drop_vision_tower  # noqa: F401
 from .diffusion_compiling import is_compiling as _thread_compiling
@@ -289,6 +291,10 @@ class _Block(nn.Module, _AttentionMixin):
             # Layer-major rows: one call so an offload hook uploads weights once; each row runs solo.
             forward = type(self).forward
             return tuple(forward(self, *row) for row in zip(x, rope, modulation))
+        if x.dtype == torch.float32 and not _thread_compiling():
+            fast = diffusion_moss_sm75.forward(self, x, rope, modulation)
+            if fast is not None:
+                return fast
         shift_a, scale_a, gate_a, shift_f, scale_f, gate_f = modulation.unbind(1)
         y = self.norm1(x) * (1 + scale_a[:, None]) + shift_a[:, None]
         dtype = _compute_dtype(self.proj["q"])

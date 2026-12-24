@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import random
 import time
 
 import pytest
@@ -1246,6 +1247,33 @@ def test_two_pages_with_the_same_value_are_both_quoted():
     assert [text.count(f"Revenue: {value} million") for value in (401, 438, 475)] == [2, 2, 1]
 
 
+def test_the_record_does_not_repeat_the_notes_of_a_cut_thought():
+    from core.inference.tool_call_parser import continue_after_length_message
+
+    said = "The plant in Kiel closed for good."
+    pages = [
+        call(
+            i,
+            body = f"{said if i == 2 else 'It rained.'}\nReport {i}.\n" + "y " * 400,
+            query = f"plant {i}",
+        )
+        for i in range(6)
+    ]
+    request = [{"role": "user", "content": "Which plant in Kiel closed?"}]
+    notes = {"role": "assistant", "content": f"{said}\nI go on."}
+    for newest, times in (
+        ([], 1),
+        ([notes, {"role": "user", "content": continue_after_length_message()}], 1),
+    ):
+        kept = [*request, *pages[-1], *newest]
+        branch = [*request, *(message for page in pages for message in page), *newest]
+        draft = TurnRecord(lambda: branch).open(branch, request)
+        prompt, _ = draft.attach(
+            kept, kept, count(kept), room = 1024, count_tokens = count, searchable = True
+        )
+        assert json.dumps(prompt).count(said) == times
+
+
 def test_one_very_long_line_does_not_slow_the_record_down():
     rows = "\n".join(f"{k} row {k * 7}" for k in range(3000))
     heading = "# " + "ab " * 100_000
@@ -1404,6 +1432,22 @@ def test_without_a_reset_the_record_replaces_the_results_that_went():
     assert messages[-1] is branch[-1]
 
 
+@pytest.mark.parametrize("older, goes", [(1800, True), (20, False)], ids = ["much", "little"])
+def test_without_a_reset_a_newest_step_over_the_line_takes_the_older_ones_room(older, goes):
+    question = {"role": "user", "content": "What is the harbour fee?"}
+    old = call(0, body = "Harbour fee: 412 euros\n\n" + "y" * older, query = "fees")
+    messages = [question, *old, *call(1, body = "z" * 12_600, query = "all")]
+    assert 3072 < count([question, *messages[3:]]) < count(messages) < 4096
+    fitted = without_reset(messages, TurnRecord(lambda: messages))
+    if not goes:
+        assert fitted is None
+        return
+    fitted, report = fitted
+    assert fitted[-2:] == messages[-2:] and old[1] not in fitted
+    assert report["fits"] and count(fitted) < count(messages)
+    assert "Harbour fee: 412 euros" in json.dumps(fitted)
+
+
 def test_without_a_reset_a_long_history_is_never_counted_whole():
     chat = [
         {"role": role, "content": f"{role} {index} " + "y" * 2000}
@@ -1498,3 +1542,74 @@ def test_a_number_no_page_can_have_does_not_stop_the_notes(said):
     (exchange,) = turn_record._exchanges(turn[1:])
     assert exchange.text.startswith("The apple costs 3.")
     turn_record._further(exchange)
+
+
+def test_a_request_reads_a_passage_once_and_leaves_nothing_behind(monkeypatch):
+    messages, read = [{"role": "user", "content": "Which shelf holds the Heron ledger?"}], []
+    for k in range(12):
+        body = "\n".join(f"Shelf {k}.{n} keeps box {n} of the Heron" for n in range(40))
+        messages += call(k, "terminal", body, command = f"cat {k}")
+    words = turn_record._words
+    monkeypatch.setattr(turn_record, "_words", lambda text: read.append(len(text)) or words(text))
+
+    def reset(record):
+        read.clear()
+        kept = [messages[0], *messages[-2:]]
+        record.open(messages, None).attach(
+            kept,
+            list(kept),
+            500,
+            room = 700,
+            count_tokens = lambda shown: sum(len(str(m)) for m in shown) // 4,
+            searchable = False,
+        )
+        return sum(read)
+
+    record = TurnRecord(lambda: messages)
+    first = reset(record)
+    assert reset(record) < first / 3
+    # Another chat finds nothing of it.
+    assert reset(TurnRecord(lambda: messages)) == first
+
+
+def test_the_next_best_passage_is_found_without_pricing_all_again():
+    rng = random.Random(3)
+    weight = {name: rng.random() * 5 for name in "abcdefghijkl"}
+
+    def plain(units):
+        ranked, covered, by_source = [], set(), set()
+        while len(ranked) < 64:
+
+            def gain(unit):
+                worth = sum(
+                    weight[f] * (0.1 if (unit.source, f) in by_source else 0.6)
+                    if f in covered
+                    else weight[f]
+                    for f in unit.features
+                )
+                return (0.5 if unit.own else 1.0) * unit.rare * worth
+
+            left = [unit for unit in units if unit.features and unit not in ranked]
+            best = max(left, key = lambda u: (gain(u), -len(u.text), -u.order), default = None)
+            if best is None or gain(best) <= 0 or ranked and gain(best) < floor:
+                break
+            floor = floor if ranked else gain(best) * 0.35
+            ranked.append(best)
+            covered.update(best.features)
+            by_source.update((best.source, f) for f in best.features)
+        return ranked
+
+    for _ in range(100):
+        units = [
+            turn_record._Unit(
+                source = rng.randrange(6),
+                order = order,
+                where = None,
+                text = "x" * rng.randint(1, 9),
+                features = frozenset(rng.sample("abcdefghijkl", rng.randint(0, 5))),
+                own = rng.random() < 0.2,
+                rare = rng.choice([1.0, 0.5]),
+            )
+            for order in range(30)
+        ]
+        assert turn_record._covering(units, weight) == plain(units)
