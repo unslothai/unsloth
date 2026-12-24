@@ -256,6 +256,7 @@ def test_ensure_audio_decoding_reports_failure_without_soundfile(monkeypatch, br
 
 
 def test_a_working_torchcodec_is_left_alone(monkeypatch):
+    monkeypatch.setattr(audio_decode, "smart_app_control_is_on", lambda: False)
     import sys
     import types
 
@@ -333,6 +334,7 @@ def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
     broken_torchcodec, monkeypatch, tmp_path, core
 ):
     """0.16 and later import without FFmpeg."""
+    monkeypatch.setattr(audio_decode, "smart_app_control_is_on", lambda: False)
     import sys
 
     from datasets import config

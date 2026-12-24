@@ -151,7 +151,8 @@ def test_smart_app_control_is_not_asked_about_soxr(monkeypatch):
 
 @pytest.mark.parametrize("rate", [8000, 16000, 22050, 44100, 48000])
 @pytest.mark.parametrize("seconds", [0.01, 1.3, 30])
-def test_resampling_gives_librosas_numbers(rate, seconds):
+def test_resampling_gives_librosas_numbers(monkeypatch, rate, seconds):
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
     librosa = pytest.importorskip("librosa")
     array = np.random.default_rng(0).standard_normal(int(rate * seconds)).astype(np.float32) * 0.1
     for target in (16000, 22050, 24000):
@@ -214,6 +215,7 @@ def test_resampling_refuses_audio_that_is_not_finite():
 
 
 def test_a_working_torchcodec_is_left_alone(monkeypatch):
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
     from datasets import config
     from datasets.features.audio import Audio
 
@@ -287,6 +289,7 @@ def test_a_wheel_that_raises_anything_at_import_is_disabled(
     broken_torchcodec, monkeypatch, tmp_path
 ):
     # A damaged torchcodec can raise anything, so every failure disables it the same way.
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
     import sys
 
     pkg = tmp_path / "torchcodec"
@@ -475,6 +478,7 @@ def test_a_torchcodec_that_only_fails_on_the_first_decode_is_replaced(
     broken_torchcodec, monkeypatch, tmp_path, core
 ):
     """0.16 and later import without FFmpeg."""
+    monkeypatch.setattr(import_fixes, "_smart_app_control_is_on", lambda: False)
     import sys
     import warnings
 

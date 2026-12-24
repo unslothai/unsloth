@@ -146,7 +146,7 @@ def _resample_filter(rate, target):
 
     reach, cutoff = 128, min(rate, target) * 0.97
     width = math.ceil(reach * rate / cutoff)
-    if target * (2 * width + rate) > 20_000_000:
+    if target * (2 * width + rate) > 20_000_000:  # 44099 Hz would need gigabytes
         return None, 0
     at = torch.arange(-width, width + rate, dtype = torch.float64)[None] / rate
     at = at - torch.arange(target, dtype = torch.float64)[:, None] / target
