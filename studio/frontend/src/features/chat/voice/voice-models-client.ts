@@ -130,10 +130,12 @@ export interface JudgeAnswer {
 
 export async function judgeTurnComplete(
   text: string,
+  threshold?: number,
 ): Promise<JudgeAnswer | null> {
   const fields = logFields();
   const r = await post<{ p_complete: number; finished: boolean; id?: string | null }>("judge", {
     text,
+    threshold,
     ...fields,
   });
   if (typeof r?.p_complete !== "number" || typeof r.finished !== "boolean") return null;

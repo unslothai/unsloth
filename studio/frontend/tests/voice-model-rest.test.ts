@@ -4,18 +4,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Client = typeof import("../src/features/chat/voice/voice-models-client.ts");
 
 function loadClient(respond: () => Response) {
   let calls = 0;
+  const bodies: Record<string, unknown>[] = [];
   const client = loadWithStubs<Client>(
     new URL("../src/features/chat/voice/voice-models-client.ts", import.meta.url),
     {
       "@/features/auth": {
-        authFetch: async () => {
+        authFetch: async (_url: string, init: { body: string }) => {
           calls++;
+          bodies.push(JSON.parse(init.body));
           return respond();
         },
       },
@@ -36,7 +39,7 @@ function loadClient(respond: () => Response) {
       "./voice-trace": { voiceTrace: () => {} },
     },
   );
-  return { client, calls: () => calls };
+  return { client, calls: () => calls, bodies };
 }
 
 test("a judge still loading is asked again after its Retry-After, not a minute later", async (t) => {
@@ -67,4 +70,14 @@ test("a judge that is not installed rests a minute", async (t) => {
   t.mock.timers.tick(2_000);
   await client.judgeTurnComplete("hello there");
   assert.equal(calls(), 2);
+});
+
+test("the judge is told the bar the turn is held to, so its log records the same verdict", async () => {
+  const { client, bodies } = loadClient(() => Response.json({ p_complete: 0.6, finished: true, id: null }));
+  await client.judgeTurnComplete("hello there", 0.5);
+  await client.judgeTurnComplete("hello there");
+  assert.equal(bodies[0]?.threshold, 0.5);
+  assert.ok(!("threshold" in (bodies[1] ?? {})));
+  const loop = readSrc("features/chat/adapters/studio-voice-loop-adapter.ts");
+  assert.ok(loop.includes("judgeTurnComplete(text, sounded?.judgeBar)"));
 });

@@ -756,3 +756,36 @@ def test_a_warm_up_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     monkeypatch.setattr(vm.time, "sleep", lambda s: pytest.fail("waited after voice mode ended"))
     models.warm_decision()
     assert models._decision_error is None
+
+
+def test_the_judge_logs_the_verdict_for_the_callers_threshold(monkeypatch, tmp_path):
+    from core.inference import voice_log
+    from core.inference import voice_models as vm
+    from routes import inference
+
+    monkeypatch.setenv("UNSLOTH_VOICE_LOG_DIR", str(tmp_path))
+    fake = SimpleNamespace(
+        available = lambda name: True,
+        reason = lambda name: "",
+        judge = lambda text: 0.6,
+        release_generation = 0,
+        fenced = lambda since, fn, *args: fn(*args),
+        note_voice_user = lambda account: None,
+    )
+    monkeypatch.setattr(vm, "get_voice_models", lambda: fake)
+    client = _voice_client([inference.router])
+
+    def ask(**extra):
+        body = {"text": "hi", "log": True, "thread_id": "threshold-chat", **extra}
+        return client.post("/api/inference/voice/judge", json = body)
+
+    assert ask().json()["finished"] is False
+    own = ask(threshold = 0.5).json()
+    assert own["finished"] is True
+    assert ask(threshold = 0.9).json()["finished"] is False
+    assert ask(threshold = 1.5).status_code == 422
+
+    voice_log.set_outcome(own["id"], "sent")
+    rows = {r["id"]: r for r in voice_log.read_rows()}
+    assert [r["verdict"] for r in rows.values()] == ["hold", "finished", "hold"]
+    assert voice_log.to_training_row(rows[own["id"]])["label"] == "complete"

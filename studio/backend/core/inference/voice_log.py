@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from core.inference.voice_models import MODELS
 
-# /voice/judge reports ``finished`` against this bar.
+# /voice/judge reports ``finished`` against this bar unless the request sends its own.
 JUDGE_SEND_THRESHOLD = 0.65
 
 # A verdict is wrong when the outcome contradicts it; "restart" and a quiet filler have no observable error yet.
@@ -111,8 +111,9 @@ def append_trace(event: str, detail: Optional[dict], t: Optional[float]) -> bool
     return True
 
 
-def judge_verdict(p_complete: float) -> str:
-    return "finished" if p_complete >= JUDGE_SEND_THRESHOLD else "hold"
+def judge_verdict(p_complete: float, threshold: Optional[float] = None) -> str:
+    bar = JUDGE_SEND_THRESHOLD if threshold is None else threshold
+    return "finished" if p_complete >= bar else "hold"
 
 
 def append(

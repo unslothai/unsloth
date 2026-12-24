@@ -270,7 +270,7 @@ async function turnUnfinished(
   modelId: string | undefined,
   sounded: { audioFinished: boolean; judgeBar: number } | null = null,
 ): Promise<boolean> {
-  const r = await judgeTurnComplete(text);
+  const r = await judgeTurnComplete(text, sounded?.judgeBar);
   if (r === null) return readsCutOff(text, modelId);
   const unfinished =
     sounded === null

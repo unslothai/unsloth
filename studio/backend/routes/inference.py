@@ -94,7 +94,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
 # Model size extraction (shared with core/inference/llama_cpp.py)
@@ -32086,6 +32086,7 @@ async def turn_detect(
 # the voice decision log (the app sends it from its settings toggle, an API client has to ask).
 class VoiceJudgeRequest(BaseModel):
     text: str
+    threshold: Optional[float] = Field(None, ge = 0, le = 1)
     log: bool = False
     thread_id: Optional[str] = None
 
@@ -32242,18 +32243,18 @@ async def voice_judge(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    """``{p_complete, finished, ms, id}``; ``finished`` is p_complete against the server's bar."""
+    """``{p_complete, finished, ms, id}``; ``finished`` is p_complete against ``threshold``, or the server's bar."""
     from core.inference.voice_log import judge_verdict
 
     models, since = await asyncio.to_thread(_voice_model_or_503, "judge")
     t0 = time.perf_counter()
-    p = await _voice_decide(models, since, models.judge, payload.text)
+    p = round(await _voice_decide(models, since, models.judge, payload.text), 4)
     ms = round((time.perf_counter() - t0) * 1000, 2)
-    verdict = judge_verdict(p)
+    verdict = judge_verdict(p, payload.threshold)
     row_id = await _voice_log_row(request, payload, "judge", {"text": payload.text}, verdict, p, ms)
     return JSONResponse(
         content = {
-            "p_complete": round(p, 4),
+            "p_complete": p,
             "finished": verdict == "finished",
             "ms": ms,
             "id": row_id,
