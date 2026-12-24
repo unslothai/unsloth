@@ -15,7 +15,7 @@ const SOURCE_ICONS: Record<
     darkIcon: "cursor-dark.svg",
     compact: true,
   },
-  t3code: { icon: "t3code.svg" },
+  t3code: { mark: "T3", color: "#161616" },
   opencode: {
     icon: "opencode-light.svg",
     darkIcon: "opencode-dark.svg",
