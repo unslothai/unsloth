@@ -95,6 +95,8 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
     """The downloaded model *name* refers to. A retired FLUX.3 full copy that is not downloaded itself answers with
     what replaced it when that is downloaded: the base it copies, which Studio stages in that base's -FP8 mirror."""
     pick = resolve_local_media_model(name, task = task)
+    if pick is not None and owner == DIFFUSION:
+        return _prequant_base_as_repo(pick)
     if pick is not None or owner != DIFFUSION:
         return pick
     from core.inference.diffusion_families import mirror_repo, retired_full_copy_base
@@ -109,6 +111,25 @@ def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
         # mirror), and a base the Images page already loaded answers the request without a reload.
         return MediaModelPick(base, base, None, "pipeline")
     return None
+
+
+def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
+    """A Fast FP8/INT8 base snapshot has no denoiser and fails a local-path load, so load it by repo id."""
+    if pick.gguf_filename or pick.model_kind not in (None, "pipeline"):
+        return pick
+    try:
+        from pathlib import Path
+
+        from core.inference.diffusion_prequant import cached_prequant_stands_in
+        from hub.utils.inventory_scan import snapshot_pipeline_missing_denoiser
+
+        if snapshot_pipeline_missing_denoiser(Path(pick.model_path)) and cached_prequant_stands_in(
+            pick.model_id
+        ):
+            return MediaModelPick(pick.model_id, pick.model_id, None, "pipeline")
+    except Exception as exc:  # noqa: BLE001 -- a failed probe keeps the pick as resolved
+        logger.debug("media auto-switch: prequant probe for %s failed: %s", pick.model_id, exc)
+    return pick
 
 
 def _retired_copy_as_base(pick: MediaModelPick) -> MediaModelPick:

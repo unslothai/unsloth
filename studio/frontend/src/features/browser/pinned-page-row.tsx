@@ -14,7 +14,8 @@ import { SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { useT } from "@/i18n";
 import { openExternalLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
-import { MoreHorizontalIcon, PinOffIcon } from "@hugeicons/core-free-icons";
+import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
+import { PinSolidIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { type HTMLAttributes, useRef, useState } from "react";
@@ -136,7 +137,7 @@ export function PinnedPageRow({
             className={cn(ACTION, "is-unpin-action")}
           >
             <span className="sidebar-row-action-glyph">
-              <HugeiconsIcon icon={PinOffIcon} strokeWidth={1.75} className="size-icon" />
+              <HugeiconsIcon icon={PinSolidIcon} strokeWidth={1.75} className="size-icon" />
             </span>
           </button>
           <NonModalDropdownMenu
@@ -163,7 +164,7 @@ export function PinnedPageRow({
           </NonModalDropdownMenu>
         </SidebarMenuItem>
       </ContextMenuTrigger>
-      <ContextMenuContent className={MENU} onCloseAutoFocus={keepMenuFocus}>
+      <ContextMenuContent className={MENU} data-pill-menu="" onCloseAutoFocus={keepMenuFocus}>
         <TabMenuItems P={CONTEXT_TAB_MENU} tab={tab} pinned={page} subClassName={SURFACE} onRename={startRename} />
       </ContextMenuContent>
     </ContextMenu>

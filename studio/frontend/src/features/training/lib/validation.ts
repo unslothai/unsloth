@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { validateHubResourceId } from "@/components/resource-picker/hub-resource-id";
+import { CPT_EMBEDDING_MODULES } from "@/config/training";
 import type { TranslationKey } from "@/i18n";
 import { isAdapterMethod } from "@/types/training";
 import type { TrainingConfigState } from "../types/config";
@@ -12,7 +13,10 @@ import {
 } from "./manual-dataset-options";
 import { isLocalTrainingModelSelection } from "./model-selection";
 import { isUntrainableModelFormat } from "./model-support";
+import { grpoValidationError } from "./grpo-config";
+import { preferenceValidationError } from "./preference-config";
 import {
+  isGrpoSupported,
   isTrainingLoraVariantSupportedOnDevice,
   isTrainingModelTypeSupportedOnDevice,
 } from "./training-methods";
@@ -191,10 +195,12 @@ export function validateTrainingConfig(
       errorKey: "studio.modelPicker.reasonInvalidHubId",
     };
   }
-  if (isUntrainableModelFormat(config.modelFormat)) {
-    if (config.modelFormat === "gguf") {
-      return { ok: false, errorKey: "studio.modelPicker.reasonGguf" };
+  if (config.modelFormat === "gguf") {
+    // A GGUF trains a LoRA on its frozen packed weights; full finetuning and CPT have no packed path.
+    if (config.trainingMethod !== "lora" && config.trainingMethod !== "qlora") {
+      return { ok: false, errorKey: "studio.modelPicker.reasonGgufNeedsLora" };
     }
+  } else if (isUntrainableModelFormat(config.modelFormat)) {
     // Adapter format is valid when continuing LoRA / CPT from a saved adapter (#13140).
     // Decision and embedding runs build a fresh adapter, so they need a base.
     // Only a saved local adapter folder is continued; a Hub adapter repo is not yet.
@@ -231,6 +237,58 @@ export function validateTrainingConfig(
       errorKey: "studio.training.validation.learningRatePositive",
     };
   }
+  if (config.loraVariant === "pissa" && config.trainingMethod === "qlora") {
+    return { ok: false, errorKey: "studio.params.pissaNeeds16bit" };
+  }
+  if (
+    config.trainingMethod !== "full" &&
+    config.loraPlusRatio != null &&
+    (!Number.isFinite(config.loraPlusRatio) ||
+      config.loraPlusRatio <= 0 ||
+      config.loraPlusRatio > 1024)
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.loraPlusRatioRange",
+    };
+  }
+  if (config.trainingMethod === "grpo") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.grpoTextOnly" };
+    }
+    const grpoError = grpoValidationError(
+      config.grpo,
+      config.batchSize,
+      config.gradientAccumulation,
+      config.contextLength,
+    );
+    if (grpoError) {
+      return { ok: false, errorKey: grpoError };
+    }
+  }
+  if (config.trainingMethod === "preference") {
+    if (
+      !isGrpoSupported(config.modelType, deviceType, config) ||
+      config.isDatasetImage === true ||
+      config.isDatasetAudio ||
+      config.datasetStreaming
+    ) {
+      return { ok: false, errorKey: "studio.training.validation.preferenceTextOnly" };
+    }
+    const preferenceError = preferenceValidationError(
+      config.preference,
+      config.batchSize,
+      config.contextLength,
+    );
+    if (preferenceError) {
+      return { ok: false, errorKey: preferenceError };
+    }
+  }
   if (
     config.trainingMethod === "cpt" &&
     config.embeddingLearningRate != null &&
@@ -241,6 +299,22 @@ export function validateTrainingConfig(
     return {
       ok: false,
       errorKey: "studio.training.validation.embeddingLearningRateRange",
+    };
+  }
+  if (
+    config.trainingMethod === "cpt" &&
+    config.modelFormat !== "adapter" &&
+    !config.isEmbeddingModel &&
+    config.modelType !== "embeddings" &&
+    config.targetModules.every((module) =>
+      CPT_EMBEDDING_MODULES.some(
+        (embeddingModule) => embeddingModule === module.split(".").pop(),
+      ),
+    )
+  ) {
+    return {
+      ok: false,
+      errorKey: "studio.training.validation.cptLoraTargetRequired",
     };
   }
 

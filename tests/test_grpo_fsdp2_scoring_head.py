@@ -185,6 +185,7 @@ def _worker(rank, port, separate_head, setup_source, loop_source, errors):
             ],
             "logits_to_keep": LOGITS_TO_KEEP,
             "max_left_pad": 0,
+            "kwargs": {},
             "multiplier": 1,
             "logit_scale_multiply": 0.0,
             "logit_scale_divide": 0.0,

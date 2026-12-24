@@ -26,7 +26,7 @@ import {
   createResourceFiber,
   renderResourceFiber,
   unmountResourceFiber,
-} from "../../node_modules/@assistant-ui/tap/dist/core/ResourceFiber.js";
+} from "./assistant-ui-tap-fiber.ts";
 import { withContextProvider as upstreamWithContextProvider } from "../../node_modules/@assistant-ui/tap/dist/core/context.js";
 import { getCurrentResourceFiber } from "../../node_modules/@assistant-ui/tap/dist/core/helpers/execution-context.js";
 
@@ -180,8 +180,7 @@ export function tapResources(getElements: () => Element[], getElementsDeps?: rea
         continue;
       }
       if (next === null) {
-        // Dev strict mode reruns effects on first mount, unmounting children: remount from the last
-        // commit.
+        // Dev strict mode reruns effects and unmounts children: remount from the last commit.
         if (!slot.fiber.isMounted && slot.committed !== null) commitResourceFiber(slot.fiber, slot.committed);
         continue;
       }

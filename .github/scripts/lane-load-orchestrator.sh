@@ -14,11 +14,15 @@ if [ -n "$venv_dir" ]; then
 fi
 
 python -m pip install --upgrade pip
+# fastapi / uvicorn at the versions Studio ships: an open range tests whatever PyPI
+# released last instead (fastapi 0.165 + opentelemetry-api 1.46 500s every request).
+studio_pins="$(grep -E '^(fastapi|uvicorn)==' studio/backend/requirements/studio.txt)"
+[ -n "$studio_pins" ] || { echo "no fastapi/uvicorn pins in studio.txt" >&2; exit 1; }
+printf '%s\n' "$studio_pins" > "${TMPDIR:-/tmp}/load-orchestrator-pins.txt"
 python -m pip install \
     'pytest>=8' \
     'httpx>=0.27,<1' \
-    'fastapi>=0.110,<1' \
-    'uvicorn>=0.30,<1' \
-    'anyio>=4'
+    'anyio>=4' \
+    -r "${TMPDIR:-/tmp}/load-orchestrator-pins.txt"
 
 python -m pytest -v --tb=short tests/studio/load_freeze/

@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import time
 
 import httpx
 import pytest
@@ -210,3 +211,240 @@ def test_connection_test_does_not_pass_on_a_cached_catalog(catalog_server, monke
     catalog_server["fail"] = True
     result = asyncio.run(providers_route.test_provider(request, "tester", False))
     assert not result.success
+
+
+def test_mcp_images_follow_the_models_dev_catalog_per_model(monkeypatch):
+    """A vision model reached through OpenRouter gets browser screenshots; a text one does not."""
+    from core.inference.provider_model_capabilities import trim_models_dev_catalog
+    from routes.inference import _external_takes_mcp_images
+
+    catalog = trim_models_dev_catalog(
+        {
+            "openrouter": {
+                "models": {
+                    "anthropic/claude-sonnet-4.6": {"modalities": {"input": ["text", "image"]}},
+                    "deepseek/deepseek-chat": {"modalities": {"input": ["text"]}},
+                }
+            }
+        }
+    )
+    monkeypatch.setattr(
+        providers_route, "_model_catalog_cache", {"fetched_at": 0, "providers": catalog}
+    )
+    info = get_provider_info("openrouter")
+    vision = info["supports_vision"]
+
+    for model in (
+        "anthropic/claude-sonnet-4.6",
+        "~anthropic/claude-sonnet-4.6",
+        "anthropic/claude-sonnet-4.6:nitro",
+    ):
+        assert _external_takes_mcp_images("openrouter", vision, model, info) is True, model
+    for model in ("deepseek/deepseek-chat", "deepseek/deepseek-chat:free", "some/unlisted"):
+        assert _external_takes_mcp_images("openrouter", vision, model, info) is False, model
+
+
+def test_live_listing_answers_for_models_models_dev_does_not_list(monkeypatch):
+    """OpenRouter's own /models answers first, so a model models.dev has not caught up with still sees."""
+    listing = {
+        "data": [
+            {"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}},
+            {"id": "fresh/text", "architecture": {"input_modalities": ["text"]}},
+            {"id": "~fresh/latest", "architecture": {"input_modalities": ["text", "image"]}},
+        ]
+    }
+    state = {"fail": False}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503) if state["fail"] else httpx.Response(200, json = listing)
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_refreshes", {})
+    client = _client("key")
+
+    for model in ("fresh/vision", "~fresh/vision", "fresh/vision:free"):
+        assert asyncio.run(client.openrouter_model_inputs(model)) == ["text", "image"], model
+    assert asyncio.run(client.openrouter_model_inputs("~fresh/latest:nitro")) == ["text", "image"]
+    assert asyncio.run(client.openrouter_model_inputs("fresh/text")) == ["text"]
+    assert asyncio.run(client.openrouter_model_inputs("not/listed")) is None
+    other = ExternalProviderClient(
+        provider_type = "openai", base_url = "https://x.test/v1", api_key = "k"
+    )
+    assert asyncio.run(other.openrouter_model_inputs("fresh/vision")) is None
+
+    # A listing that cannot be fetched is no answer, so models.dev decides.
+    state["fail"] = True
+    assert asyncio.run(_client("other-key").openrouter_model_inputs("fresh/vision")) is None
+
+
+def test_a_stalled_listing_costs_one_timeout_not_one_per_turn(monkeypatch):
+    """A refresh that times out serves the stale listing and backs off; with nothing cached the
+    lookup backs off too, so the next tool turn does not wait again."""
+    listing = {
+        "data": [{"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}}]
+    }
+    state = {"calls": 0, "stall": False}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        if state["stall"]:
+            # What a real transport raises once the request's timeout passes; MockTransport has none.
+            raise httpx.ReadTimeout("stalled", request = request)
+        return httpx.Response(200, json = listing)
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_refreshes", {})
+    monkeypatch.setattr(ep_mod, "_OPENROUTER_INPUTS_WAIT_S", 0.2)
+
+    async def lookups(client, n):
+        return [await client.openrouter_model_inputs("fresh/vision") for _ in range(n)]
+
+    client = _client("key")
+    assert asyncio.run(lookups(client, 1)) == [["text", "image"]]
+    _expire_catalog()
+    state["stall"], state["calls"] = True, 0
+    assert asyncio.run(lookups(client, 2)) == [["text", "image"]] * 2
+    assert state["calls"] == 1, "the second turn reuses the stale listing during backoff"
+
+    state["calls"] = 0
+    assert asyncio.run(lookups(_client("uncached-key"), 2)) == [None, None]
+    assert state["calls"] == 1, "with nothing cached the lookup backs off instead of waiting again"
+
+
+def _lookup_state(monkeypatch, handler):
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_catalog_locks", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_inputs_retry_at", {})
+    monkeypatch.setattr(ep_mod, "_openrouter_refreshes", {})
+    monkeypatch.setattr(ep_mod, "_OPENROUTER_INPUTS_WAIT_S", 0.2)
+
+
+_VISION_LISTING = {
+    "data": [{"id": "fresh/vision", "architecture": {"input_modalities": ["text", "image"]}}]
+}
+
+
+def test_concurrent_chats_share_one_failed_refresh_and_a_later_success_wins(monkeypatch):
+    state = {"calls": 0, "fail": True}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        state["calls"] += 1
+        await asyncio.sleep(0.05)
+        if state["fail"]:
+            raise httpx.ReadTimeout("stalled", request = request)
+        return httpx.Response(200, json = _VISION_LISTING)
+
+    _lookup_state(monkeypatch, handler)
+
+    async def scenario():
+        chats = [_client("key") for _ in range(3)]
+        first = await asyncio.gather(*(c.openrouter_model_inputs("fresh/vision") for c in chats))
+        calls_after_failure = state["calls"]
+        state["fail"] = False
+        await _client("key").list_models()
+        later = await chats[0].openrouter_model_inputs("fresh/vision")
+        return first, calls_after_failure, later
+
+    first, calls_after_failure, later = asyncio.run(scenario())
+    assert first == [None, None, None]
+    assert calls_after_failure == 1, "three concurrent lookups make one request"
+    assert later == ["text", "image"], "a fresh listing answers before the failure backoff"
+
+
+def test_one_deadline_covers_a_slow_body_and_the_lock_wait(monkeypatch):
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.6)
+        return httpx.Response(200, json = _VISION_LISTING)
+
+    _lookup_state(monkeypatch, slow)
+
+    async def scenario():
+        client = _client("key")
+        started = time.monotonic()
+        missed = await client.openrouter_model_inputs("fresh/vision")
+        waited = time.monotonic() - started
+        # The refresh was not cancelled: it fills the cache, and that answers the next turn.
+        await asyncio.sleep(0.8)
+        filled = await client.openrouter_model_inputs("fresh/vision")
+
+        # A refresh held elsewhere (the model picker) is waited on within the same deadline.
+        other = _client("other-key")
+        lock = ep_mod._openrouter_catalog_locks.setdefault(
+            other._openrouter_cache_key(), asyncio.Lock()
+        )
+        async with lock:
+            started = time.monotonic()
+            behind_lock = await other.openrouter_model_inputs("fresh/vision")
+            lock_wait = time.monotonic() - started
+        return missed, waited, filled, behind_lock, lock_wait
+
+    missed, waited, filled, behind_lock, lock_wait = asyncio.run(scenario())
+    assert missed is None and waited < 0.5, waited
+    assert filled == ["text", "image"]
+    assert behind_lock is None and lock_wait < 0.5, lock_wait
+
+
+def test_a_finished_refresh_releases_its_client(monkeypatch):
+    """The registry only shares a refresh while it runs: a failed one's traceback holds the client."""
+    import gc
+    import weakref
+
+    async def unavailable(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    _lookup_state(monkeypatch, unavailable)
+
+    async def scenario():
+        client = _client("key")
+        assert await client.openrouter_model_inputs("fresh/vision") is None
+        assert ep_mod._openrouter_refreshes == {}
+        return weakref.ref(client)
+
+    released = asyncio.run(scenario())
+    gc.collect()
+    assert released() is None
+
+    async def newer_entry_survives():
+        loop = asyncio.get_running_loop()
+        old, new = loop.create_future(), loop.create_future()
+        old.set_result([])
+        ep_mod._openrouter_refreshes["k"] = new
+        ep_mod._forget_openrouter_refresh("k", old)
+        assert ep_mod._openrouter_refreshes["k"] is new
+        new.set_result([])
+        ep_mod._forget_openrouter_refresh("k", new)
+        assert "k" not in ep_mod._openrouter_refreshes
+
+    asyncio.run(newer_entry_survives())
+
+
+def test_the_live_listing_outranks_models_dev_in_the_gate(monkeypatch):
+    from core.inference.provider_model_capabilities import trim_models_dev_catalog
+    from routes.inference import _external_takes_mcp_images as gate
+
+    catalog = trim_models_dev_catalog(
+        {"openrouter": {"models": {"old/vision": {"modalities": {"input": ["text", "image"]}}}}}
+    )
+    monkeypatch.setattr(
+        providers_route, "_model_catalog_cache", {"fetched_at": 0, "providers": catalog}
+    )
+    info = get_provider_info("openrouter")
+    vision = info["supports_vision"]
+
+    assert gate("openrouter", vision, "fresh/vision", info, live_inputs = ["text", "image"]) is True
+    assert gate("openrouter", vision, "fresh/vision", info) is False
+    assert gate("openrouter", vision, "old/vision", info, live_inputs = ["text"]) is False
+    assert gate("openrouter", vision, "old/vision", info) is True

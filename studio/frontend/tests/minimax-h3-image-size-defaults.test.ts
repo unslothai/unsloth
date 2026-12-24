@@ -10,7 +10,11 @@ import {
   matchSizeChoosable,
   resolveEditSize,
 } from "../src/features/images/edit-conditioning.ts";
-import { defaultSizeFor } from "../src/features/images/image-generation-defaults.ts";
+import {
+  DEFAULT_RESOLUTION,
+  defaultSizeFor,
+  resolutionFor,
+} from "../src/features/images/image-generation-defaults.ts";
 import { sizeLimitsFrom } from "../src/features/images/image-size.ts";
 
 import { readSrc } from "./helpers/kit.ts";
@@ -32,6 +36,27 @@ test("MiniMax-H3-Image picks start text-to-image at 2048x2048; other families ke
   });
   assert.equal(defaultSizeFor("black-forest-labs/FLUX.1-dev"), null);
   assert.equal(defaultSizeFor("MiniMaxAI/MiniMax-H3"), null);
+});
+
+test("a resident MiniMax-H3-Image seeds and resets to the 2048x2048 a pick applies", () => {
+  for (const repo of ["MiniMaxAI/MiniMax-H3-Image", "unsloth/MiniMax-H3-Image-GGUF"]) {
+    for (const modelKind of ["pipeline", "gguf"]) {
+      for (const transformerQuant of [null, "int8", "fp8"]) {
+        for (const transformerQuantSource of ["auto", "explicit"]) {
+          assert.deepEqual(
+            resolutionFor(repo, { modelKind, transformerQuant, transformerQuantSource }),
+            defaultSizeFor(repo),
+            `${repo} ${modelKind} ${transformerQuant} ${transformerQuantSource}`,
+          );
+        }
+      }
+    }
+  }
+  assert.deepEqual(resolutionFor("MiniMaxAI/MiniMax-H3", { modelKind: "pipeline" }), DEFAULT_RESOLUTION);
+  assert.deepEqual(
+    resolutionFor("black-forest-labs/FLUX.1-dev", { modelKind: "pipeline" }),
+    DEFAULT_RESOLUTION,
+  );
 });
 
 test("the H3-Image edit size is the reference edit workflow's: Image 1 at 4 MP, sides cut to the 32 grid", () => {

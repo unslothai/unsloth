@@ -138,7 +138,40 @@ def test_vision_loads_forward_revision(callee, minimum):
     ]
     assert len(calls) >= minimum, f"expected >= {minimum} {callee} loads, found {len(calls)}"
     for call in calls:
-        assert _revision_kwarg(call) is not None, f"{callee} at line {call.lineno} drops revision"
+        assert _revision_kwarg(call) is not None or _resolved_at_revision(
+            function, call
+        ), f"{callee} at line {call.lineno} drops revision"
+
+
+def _resolved_at_revision(function, call):
+    """A load from a local folder that revision-forwarding calls resolved (the tokenizer-compat/
+    folder, #21340) is already pinned: a revision passed to a local folder is ignored."""
+    if not call.args or not isinstance(call.args[0], ast.Name):
+        return False
+    name = call.args[0].id
+    for node in ast.walk(function):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
+            outcomes = _outcomes(node.value)
+            calls = [o for o in outcomes if isinstance(o, ast.Call)]
+            if calls and all(
+                _revision_kwarg(o) is not None
+                if isinstance(o, ast.Call)
+                else isinstance(o, ast.Constant) and o.value is None
+                for o in outcomes
+            ):
+                return True
+    return False
+
+
+def _outcomes(expr):
+    """The values an expression can evaluate to, through `a if c else b` and `a or b`."""
+    if isinstance(expr, ast.IfExp):
+        return _outcomes(expr.body) + _outcomes(expr.orelse)
+    if isinstance(expr, ast.BoolOp):
+        return [o for v in expr.values for o in _outcomes(v)]
+    return [expr]
 
 
 @pytest.mark.parametrize("name", ["load_correct_tokenizer", "_load_correct_tokenizer"])

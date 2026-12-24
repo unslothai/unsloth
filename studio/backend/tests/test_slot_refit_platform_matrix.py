@@ -94,6 +94,12 @@ _FIXTURE_WEIGHTS_MIB = 8_800
 _FIXTURE_SLOTS = 4
 
 
+@pytest.fixture(autouse = True)
+def _f16_kv(monkeypatch):
+    # These fixtures price slot reduction at f16; the KV step would buy the context instead.
+    monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
+
+
 def _plan(
     tmp_path,
     *,
@@ -113,6 +119,10 @@ def _plan(
     with ExitStack() as stack:
         # Never os.name: it swaps pathlib's flavour and the temp GGUF stops opening.
         stack.enter_context(patch.object(llama_mod.sys, "platform", sys_platform))
+        # A cpuset-limited runner would add its own --threads; this matrix grades an unrestricted host.
+        stack.enter_context(
+            patch.object(llama_mod, "_restricted_cpu_default_threads", lambda *_a: None)
+        )
         stack.enter_context(patch.object(_platform, "system", lambda: system))
         # The Metal budget selects the Apple arm; 0 elsewhere keeps it inert.
         stack.enter_context(

@@ -67,7 +67,70 @@ if TORCH_SUPPORTS_PREFIX_GROUPER:
 
 
 # dynamic=True: T changes almost every batch; static recompiles per T (~14 s each).
-_flex_attention_compiled = torch.compile(flex_attention, dynamic = True)
+_flex_attention_dynamic = torch.compile(flex_attention, dynamic = True)
+
+
+def _is_rocm_torch():
+    # AMD SDK / Radeon wheels leave torch.version.hip unset and carry the ROCm tag in __version__
+    # Standalone copy of import_fixes._is_rocm_torch: never str() a TorchVersion (Dynamo can't trace it).
+    if getattr(torch.version, "hip", None):
+        return True
+    version = torch.__version__
+    if type(version) is not str:
+        version = getattr(torch.version, "__version__", "")
+    return "rocm" in (version if type(version) is str else "").lower()
+
+
+def _rocm_static_flex_entry(query, key, value, **kwargs):
+    # Its own code object, so static graphs keep their own recompile budget.
+    return flex_attention(query, key, value, **kwargs)
+
+
+# ROCm: flex compiled with a symbolic sequence length returned inf / NaN gradients on gfx1151 (torch 2.11), so
+# calls whose backward runs compile per padded length there. UNSLOTH_ROCM_FLEX_STATIC=0 keeps the dynamic kernel.
+_ROCM_FLEX_STATIC = _is_rocm_torch() and (os.environ.get("UNSLOTH_ROCM_FLEX_STATIC", "1") != "0")
+_flex_attention_static = (
+    torch.compile(_rocm_static_flex_entry, dynamic = False) if _ROCM_FLEX_STATIC else None
+)
+# Inlined into caller's graph, padded length is symbolic; unsloth_zoo specializes Q/K/V sizes.
+_specialize_flex_shapes = None
+if _ROCM_FLEX_STATIC:
+    try:
+        from unsloth_zoo.rocm_flex_static import specialize_flex_shapes as _specialize_flex_shapes
+    except Exception:
+        _specialize_flex_shapes = None
+
+
+def _without_dynamic_marks(tensor):
+    # A caller's mark_dynamic / maybe_mark_dynamic on an input wins over dynamic = False; a view carries no marks.
+    if getattr(tensor, "_dynamo_dynamic_indices", None) or getattr(
+        tensor, "_dynamo_weak_dynamic_indices", None
+    ):
+        return tensor.view_as(tensor)
+    return tensor
+
+
+def _uses_static_flex(query, key, value) -> bool:
+    """ROCm GPU call whose backward runs: compiled per padded length (always False on CUDA builds)."""
+    return (
+        _flex_attention_static is not None
+        and query.device.type == "cuda"
+        and torch.is_grad_enabled()
+        and (query.requires_grad or key.requires_grad or value.requires_grad)
+    )
+
+
+def _flex_attention_compiled(query, key, value, **kwargs):
+    if _uses_static_flex(query, key, value):
+        if torch.compiler.is_compiling():
+            if _specialize_flex_shapes is not None:
+                _specialize_flex_shapes(query, key, value)
+        else:
+            query, key, value = map(_without_dynamic_marks, (query, key, value))
+        return _flex_attention_static(query, key, value, **kwargs)
+    return _flex_attention_dynamic(query, key, value, **kwargs)
+
+
 _create_block_mask_compiled = torch.compile(create_block_mask, dynamic = True)
 
 # fp32 needs 32/32 for a ~1e-6 floor; bf16 128/64 is ~5x faster; 128/128 OOMs Triton on B200.
@@ -138,6 +201,13 @@ def _small_smem(device) -> bool:
     return limit is not None and limit < _SMALL_SMEM_BELOW_BYTES
 
 
+# Fallback after a one-stage compile runs out of resources: head_dim 256 (Qwen3.5) needs 114688 B, over sm86/89/120's 101376 B.
+_SMALLER_TILES = {
+    2: {"BLOCK_M": 64, "BLOCK_N": 32},
+    3: {"BLOCK_M": 32, "BLOCK_N": 32},
+}
+
+
 def _kernel_options_for_dtype(
     dtype,
     one_stage = False,
@@ -149,6 +219,8 @@ def _kernel_options_for_dtype(
             # Stages are already pinned per pass, so the one-stage retry has nothing to change.
             return dict(_SMALL_SMEM_16BIT_OPTIONS)
         options = {"BLOCK_M": _BF16_BLOCK_M, "BLOCK_N": _BF16_BLOCK_N}
+        if one_stage in _SMALLER_TILES:
+            options = dict(_SMALLER_TILES[one_stage])
     else:
         options = {"BLOCK_M": _FP32_BLOCK_M, "BLOCK_N": _FP32_BLOCK_N}
     if one_stage:
@@ -360,8 +432,7 @@ _BLOCK_MASK_CACHE: Dict[Tuple, BlockMask] = {}
 
 
 def _make_mask_mod(group_of_kv, is_prefix, suffix_of_kv):
-    """Same group, and kv is a prefix token or in the same suffix as q; one kv <= q guard covers
-    both, since every prefix index precedes every suffix index; matches the SDPA oracle."""
+    """Same group; kv is prefix or q's suffix; kv <= q covers both, prefixes precede suffixes."""
 
     def mask_mod(b, h, q_idx, kv_idx):
         same_group = group_of_kv[q_idx] == group_of_kv[kv_idx]
@@ -470,6 +541,10 @@ class PrefixGrouperCompileError(RuntimeError):
 _COMPILE_CHECKED: Dict[Tuple, bool] = {}
 # Setups whose 3-stage tiles overflow shared memory (sm86 / sm89 / sm120 on torch 2.7 / 2.8).
 _ONE_STAGE_KEYS: set = set()
+_TILE_LEVELS: Dict[Tuple, int] = {}
+# Setup (key without the padded length) -> one stage, for setups that passed any check: an enclosing graph
+# reuses that verdict for an unseen ROCm padded length, since the eager check cannot run inside it.
+_CHECKED_SETUPS: Dict[Tuple, bool] = {}
 _COMPILE_FAILURE: Optional[str] = None
 _CHECK_ENV = os.environ.get("UNSLOTH_GRPO_PREFIX_GROUPER_COMPILE_CHECK", "1")
 _COMPILE_CHECK_ON = _CHECK_ENV.lower() not in ("0", "false", "no", "off")
@@ -503,6 +578,11 @@ def _keep_saved(tensor):
     return tensor
 
 
+def _detach_saved(tensor):
+    # detach() avoids a cycle gc cannot break, so failed probes do not keep Q / K / V alive.
+    return tensor.detach()
+
+
 def _record_compile_failure(key, reason):
     global _COMPILE_FAILURE
     _COMPILE_CHECKED[key] = False
@@ -517,7 +597,7 @@ def _record_compile_failure(key, reason):
 def _small_smem_skip_reason(q) -> Optional[str]:
     """NVIDIA small-smem GPU, 16-bit, head_dim >= 128, no opt-in: the default tiles cannot fit, so
     skip the failing compile (about 3 minutes on T4) and keep the packed path."""
-    if _SMALL_SMEM_OPT_IN or torch.version.hip is not None:
+    if _SMALL_SMEM_OPT_IN or _is_rocm_torch():
         return None
     # User tile overrides (PG_FLEX_BF16_BLOCK_M / _N) go through the real compile check instead.
     if (_BF16_BLOCK_M, _BF16_BLOCK_N) != (128, 64):
@@ -543,7 +623,7 @@ def _checked_first_call(q, k, v, seg, block_mask, enable_gqa, scale, T, T_pad, k
                 block_mask = get_block_mask(seg, q.device, compile_mask = True)
             out = _run_flex(q, k, v, block_mask, enable_gqa, scale, True, T, T_pad, one_stage)
             # Else inside a non-reentrant checkpoint the backward unpacks through it and stops recompute.
-            own_hooks = torch.autograd.graph.saved_tensors_hooks(_keep_saved, _keep_saved)
+            own_hooks = torch.autograd.graph.saved_tensors_hooks(_detach_saved, _keep_saved)
             with torch.inference_mode(False), torch.enable_grad(), own_hooks:
                 qc, kc, vc = (x.detach().clone().requires_grad_(True) for x in (q, k, v))
                 oc = _run_flex(qc, kc, vc, block_mask, enable_gqa, scale, True, T, T_pad, one_stage)
@@ -562,8 +642,24 @@ def _checked_first_call(q, k, v, seg, block_mask, enable_gqa, scale, T, T_pad, k
         except Exception as exc:
             if "out of resource" not in str(_root_exception(exc)):
                 raise
-            out = strict_calls(True)
+            ladder = (1,) + (
+                tuple(_SMALLER_TILES) if q.dtype in (torch.float16, torch.bfloat16) else ()
+            )
+            for level in ladder:
+                try:
+                    out = strict_calls(True if level == 1 else level)
+                    break
+                except torch.cuda.OutOfMemoryError:
+                    raise
+                except Exception as smaller:
+                    if level == ladder[-1] or "out of resource" not in str(
+                        _root_exception(smaller)
+                    ):
+                        raise
             _ONE_STAGE_KEYS.add(key)
+            if level > 1:
+                _TILE_LEVELS[key] = level
+                _TILE_LEVELS[key[:6]] = max(level, _TILE_LEVELS.get(key[:6], 0))
     except torch.cuda.OutOfMemoryError:
         raise  # transient: not cached, callers fall back
     except Exception as exc:
@@ -574,6 +670,7 @@ def _checked_first_call(q, k, v, seg, block_mask, enable_gqa, scale, T, T_pad, k
         _record_compile_failure(key, reason)
         raise PrefixGrouperCompileError(reason) from None
     _COMPILE_CHECKED[key] = True
+    _CHECKED_SETUPS[key[:6]] = _CHECKED_SETUPS.get(key[:6], False) or key in _ONE_STAGE_KEYS
     return out
 
 
@@ -605,14 +702,35 @@ def flex_shared_prefix_attention(
         if _COMPILE_FAILURE is not None:
             raise PrefixGrouperCompileError(_COMPILE_FAILURE)
         key = (str(device), q.dtype, n_heads, n_kv, q.shape[3], scale)
-        if _COMPILE_CHECK_ON and key not in _COMPILE_CHECKED:
+        # ROCm static flex compiles a new kernel per padded length, each of which can fail and fall back to
+        # eager T x T flex: check every length. The dynamic kernel (CUDA, no-grad calls) is checked once.
+        setup = key
+        if _uses_static_flex(q, k, v):
+            key = key + (T_pad,)
+        needs_check = _COMPILE_CHECK_ON and key not in _COMPILE_CHECKED
+        # The check is Dynamo-disabled, so a fullgraph caller would fail on each new padded length.
+        in_graph_reuse = (
+            needs_check
+            and key != setup
+            and torch.compiler.is_compiling()
+            and setup in _CHECKED_SETUPS
+        )
+        if in_graph_reuse:
+            needs_check = False
+        if needs_check:
             out = _checked_first_call(
                 q, k, v, prefix_seg_info, block_mask, enable_gqa, scale, T, T_pad, key
             )
     if out is None:
         if block_mask is None:
             block_mask = get_block_mask(prefix_seg_info, device, compile_mask = compiled)
-        one_stage = compiled and key in _ONE_STAGE_KEYS
+        one_stage = compiled and (
+            key in _ONE_STAGE_KEYS or (in_graph_reuse and _CHECKED_SETUPS[setup])
+        )
+        if one_stage:
+            one_stage = _TILE_LEVELS.get(
+                key, _TILE_LEVELS.get(setup, True) if in_graph_reuse else True
+            )
         out = _run_flex(q, k, v, block_mask, enable_gqa, scale, compiled, T, T_pad, one_stage)
     return out.transpose(1, 2).contiguous()
 

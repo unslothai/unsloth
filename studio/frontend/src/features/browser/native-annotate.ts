@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Annotate in a desktop native view: commands go through `browser_view_annotate`
- *  (src-tauri/src/browser_webview.rs) and reports are polled, since the view can't message back. */
+/** Commands go via browser_view_annotate; reports are polled as the view can't message back. */
 
 import { type AnnotateEvent, parseFrameMessage } from "./frame-message";
 import { callNative } from "./native-support";
-import type { FrameCommand } from "./page-frame";
+import type { FrameCommand, MarkNumber } from "./page-frame";
 
 // Hover outlines draw in the page; this only paces marks and scrolled rects.
 const POLL_MS = 80;
@@ -21,16 +20,31 @@ type NativeCommand =
 
 type Answer = { installed: boolean; events: unknown[] };
 
+const MAX_MARKS_CHARS = 150_000;
+
+function withMarks(code: string, numbers: MarkNumber[]): string {
+  const lost: MarkNumber[] = [];
+  let left = MAX_MARKS_CHARS;
+  for (const entry of numbers) {
+    left -= JSON.stringify(entry).length;
+    if (left < 0) break;
+    lost.push(entry);
+  }
+  return lost.length === 0
+    ? code
+    : `const annotation = ((post) => {\n${code}\n})(post);\nannotation.number(${JSON.stringify(lost)});\nreturn annotation;`;
+}
+
 function nativeCommand(command: FrameCommand): NativeCommand | null {
   switch (command.command) {
     case "annotateInstall":
-      return { command: "install", code: command.code };
+      return { command: "install", code: withMarks(command.code, command.numbers ?? []) };
     case "annotate":
       return command.on ? { command: "start", color: command.color ?? "" } : { command: "stop" };
     case "annotateForget":
       return { command: "forget", id: command.id };
     case "annotateNumbers":
-      return { command: "number", numbers: command.numbers };
+      return { command: "number", numbers: command.numbers.map(([id, number]) => [id, number]) };
     default:
       return null;
   }

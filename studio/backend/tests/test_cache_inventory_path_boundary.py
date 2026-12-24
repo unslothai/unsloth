@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.routes import inventory as inventory_routes
 from hub.schemas.inventory import (
-    OrphanCompanionInfo,
+    CachedCopyInfo,
     LocalModelListResponse,
     ModelsFolderResponse,
     OrphanCompanionsResponse,
@@ -444,7 +444,7 @@ def test_orphan_companions_keep_their_repo_ids(monkeypatch):
     async def _response():
         return OrphanCompanionsResponse(
             companions = [
-                OrphanCompanionInfo(
+                CachedCopyInfo(
                     repo_id = "org/vae",
                     size_bytes = 12,
                     cache_path = f"{HOST_ROOT}/models--org--vae",
@@ -502,12 +502,14 @@ def test_download_progress_hides_the_cache_dir_it_measured(
 _ROUTES_WITHOUT_HOST_PATHS = {
     "remove_scan_folder_endpoint": "status and id only",
     "get_gguf_variants": "filenames and quant labels, no directory",
+    "get_checkpoint_update": "the repo id and a boolean",
     "is_sdxl_checkpoint": "a boolean; repo_id must be a Hub id",
     "download_model": "job id and status",
     "cancel_download_model": "job id and status",
     "get_active_downloads": "repo ids and byte counts",
     "delete_impact": "repo ids, byte counts and blockers",
     "delete_cached_model": "status, repo id and variant",
+    "delete_engram_table": "status, repo id, precision and a byte count",
     "reveal_local_model": "status only",
     "delete_local_model": "status only",
 }
@@ -630,10 +632,10 @@ def test_a_scan_folder_is_listed_by_id_and_not_by_where_it_points(
 
 
 def test_the_compat_local_scan_is_not_disclosed(monkeypatch):
-    async def _scan(models_root, sources):
-        return []
+    async def _scan(models_dir = "./models", **_kwargs):
+        return LocalModelListResponse(models_dir = models_dir)
 
-    monkeypatch.setattr(models_routes, "_shared_compat_local_inventory_scan", _scan)
+    monkeypatch.setattr(local_inventory, "list_local_models_response", _scan)
     payload = (
         _models(via_api_key = True).get("/api/models/local", params = {"models_dir": "./models"}).json()
     )
@@ -861,6 +863,7 @@ def test_a_cache_reference_can_delete_the_copy_it_names(monkeypatch, client, rou
         hf_token,
         cache_path,
         only_if_orphan = None,
+        delete_with = (),
     ):
         seen.update(repo_id = repo_id, variant = variant, cache_path = cache_path)
         return {"status": "deleted", "repo_id": repo_id, "variant": variant}
@@ -1102,10 +1105,8 @@ _WIRING = {
         "echo = (model_name,)",
         "resolve_inventory_handle(",
     ),
-    ("models.scan_model_remote_code", "exact"): (
-        "resolve_inventory_handle(",
-        "restore_inventory_handles(",
-    ),
+    ("models.scan_model_remote_code", "exact"): ("resolve_inventory_handle(",),
+    ("models._scan_model_remote_code_sync", "exact"): ("restore_inventory_handles(",),
     ("inference.load_diffusion_model", "exact"): (
         "except HTTPException",
         "raised_inventory_detail",

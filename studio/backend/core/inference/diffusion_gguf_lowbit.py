@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 LOWBIT_IQ_ENV = "UNSLOTH_DIFFUSION_GGUF_LOWBIT_IQ"
 _QK_K = 256
@@ -62,7 +63,7 @@ def _const(name: str, device: Any) -> Any:
         return value
     import torch
 
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         host = _HOST.get(name)
         if host is not None:
             # unprepared device: a traceable copy, no graph break

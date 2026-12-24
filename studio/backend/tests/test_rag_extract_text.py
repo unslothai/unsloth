@@ -48,6 +48,18 @@ def test_works_without_sqlite_vec(rag_home, monkeypatch):
     assert result["text"] == "hello"
 
 
+@pytest.mark.parametrize(
+    "name, text",
+    [
+        ("export.tsv.txt", "\tName\tCity\n1\tJosé\tParis\n"),
+        ("notes.md", "    first\n    second\n"),
+    ],
+)
+def test_a_text_file_keeps_its_boundary_whitespace(rag_home, name, text):
+    result = rag_routes.extract_text(_upload(name, text.encode("cp1252")), subject = "owner")
+    assert result["text"] == text
+
+
 def test_unsupported_type_is_refused(rag_home):
     with pytest.raises(HTTPException) as exc:
         rag_routes.extract_text(_upload("model.gguf", b"GGUF"), subject = "owner")
@@ -458,6 +470,7 @@ def test_unread_scanned_pages_are_named_beside_the_typed_text(rag_home, monkeypa
     )
     assert result["text"] == "Typed first page."
     assert "page 2 of contract.pdf" in result["warning"]
+    assert result["unread_pages"] == [2]
     assert _uploads_left() == []
 
 
@@ -479,6 +492,40 @@ def test_a_pdf_of_unreadable_scans_is_refused(rag_home, monkeypatch):
     assert exc.value.status_code == 422
     assert "pages 1, 2 of scan.pdf" in exc.value.detail
     assert _uploads_left() == []
+
+
+def test_pdf_pages_are_numbered_only_when_asked(rag_home, monkeypatch):
+    import pymupdf
+
+    _no_ocr(monkeypatch)
+    doc = pymupdf.open()
+    for text in ("First.", "", "Third."):
+        doc.new_page().insert_text((72, 100), text)
+
+    def read(name, data, **asked):
+        return rag_routes.extract_text(_upload(name, data), subject = "owner", **asked)["text"]
+
+    numbered = "## Page 1\n\nFirst.\n\n## Page 3\n\nThird."
+    assert read("report.pdf", doc.tobytes(), page_numbers = True) == numbered
+    assert read("report.pdf", doc.tobytes()) == "First.\n\nThird."
+    page = b"<html><body><p>hello</p></body></html>"
+    assert read("page.xhtml", page, page_numbers = True) == "hello"
+
+
+def test_a_scanned_page_is_numbered_and_an_unread_scan_stays_refused(rag_home, monkeypatch):
+    from core.rag import pdf_ocr
+
+    _no_ocr(monkeypatch)
+    with pytest.raises(HTTPException) as exc:
+        rag_routes.extract_text(
+            _upload("scan.pdf", _scanned_pdf()), page_numbers = True, subject = "owner"
+        )
+    assert exc.value.status_code == 422
+    monkeypatch.setattr(pdf_ocr, "ocr_pages", lambda path, pages: {2: "scanned words"})
+    result = rag_routes.extract_text(
+        _upload("contract.pdf", _typed_and_scanned_pdf()), page_numbers = True, subject = "owner"
+    )
+    assert result["text"] == "## Page 1\n\nTyped first page.\n\n## Page 2\n\nscanned words"
 
 
 def test_text_only_reads_skip_ocr(rag_home, monkeypatch):

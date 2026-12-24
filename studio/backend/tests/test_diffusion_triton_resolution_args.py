@@ -29,7 +29,10 @@ CASES = {
         "_add_residual": ("P", "T", "H", "W"),
         "_qk_norm_rope": ("n_head_rows",),
     },
-    "video_minimax_h3_qknorm.py": {"_qk_norm_rope_kernel": ("n_rows",)},
+    "video_minimax_h3_qknorm.py": {
+        "_qk_norm_rope_kernel": ("n_rows",),
+        "_qk_norm_rope_batched_kernel": ("n_rows",),
+    },
 }
 VAE_SHAPE_ARGS = {
     "_gn_partials": ("T", "HW", "W", "n_chunks"),

@@ -9,6 +9,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import { mockElapsedTime } from "./helpers/mock-timer-drain.ts";
 
 const { store: localStorageFake } = installLocalStorageFake();
 localStorageFake.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -109,9 +110,8 @@ function stored(): Record<string, unknown> {
   );
 }
 
-async function settled(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 600));
-}
+const elapse = mockElapsedTime();
+const settled = () => elapse(600);
 
 test.before(async () => {
   settingsHttp.settings = {};
@@ -434,4 +434,16 @@ test("an older `modified` read from browser storage keeps every key", async () =
   } finally {
     localStorageFake.delete("unsloth_chat_active_preset_source");
   }
+});
+
+test("an unsaved system prompt edit is held by the panel, so the compact-layout switch keeps it", () => {
+  const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
+  assert.match(sheet, /draft=\{systemPromptEditorDraft\}\s*onDraftChange=\{setSystemPromptEditorDraft\}/);
+  assert.match(sheet, /function openSystemPromptEditor\(\) \{\s*setSystemPromptEditorDraft\(null\);/);
+  assert.match(sheet, /saveDisabled=\{!settingsHydrated \|\| threadScopedSettingsPending\}/);
+  const dialog = readSrc("features/chat/components/system-prompt-editor-dialog.tsx");
+  assert.match(dialog, /useState\(\s*draft\?\.systemPrompt \?\? systemPrompt,?\s*\)/);
+  assert.match(dialog, /useState\(\s*draft\?\.systemVariables \?\? systemVariables,?\s*\)/);
+  assert.match(dialog, /disabled=\{saveDisabled \|\| saving \|\| !promptDraft\}/);
+  assert.match(dialog, /disabled=\{saveDisabled \|\| saving \|\| !dirty \|\| Boolean\(variablesError\)\}/);
 });

@@ -44,7 +44,8 @@ def _reference_indexer(self, x, qr, latent, cos, sin, ccos, csin, offset, shared
     elif self.uses_candidates and shared.get("candidates") is not None:
         score = score.masked_fill(~shared["candidates"].to(x.device), float("-inf"))
     topk = min(self.index_topk, n_comp)
-    idxs = score.topk(topk, dim = -1, sorted = False).indices.sort(dim = -1).values
+    # Lowest index among equal scores (stable descending sort), as the indexer resolves ties.
+    idxs = score.sort(dim = -1, descending = True, stable = True).indices[..., :topk].sort(dim = -1).values
     return torch.where(idxs < compress_lens, idxs + offset, -1).to(torch.int32)
 
 

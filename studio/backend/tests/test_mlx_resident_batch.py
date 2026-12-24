@@ -33,10 +33,16 @@ def _stub_if_missing(name, attrs):
 
 
 _stub_if_missing("unsloth", ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"))
+_stub_if_missing("unsloth.chat_templates", ("get_chat_template",))
 
 from core.inference import worker  # noqa: E402
 from core.inference.worker import RowRefused  # noqa: E402
 from core.inference.worker import StopLedger  # noqa: E402
+
+try:  # here, while the stub is in place: conftest drops it once this file is collected
+    from core.inference.inference import InferenceBackend  # noqa: E402
+except ImportError:
+    InferenceBackend = None
 
 
 class _RespQueue:
@@ -55,6 +61,7 @@ class _Session:
         self.rows, self.ending, self.refusals = [], [], []
         self.settled, self.script, self.stats_at_retire = {}, {}, {}
         self.will_not_take, self.closed, self.admitted = set(), False, []
+        self.watched = {}
 
     @property
     def rows_in_flight(self):
@@ -66,6 +73,10 @@ class _Session:
 
     def take_stats(self, handle):
         return self.settled.pop(handle, None)
+
+    def watch_progress(self, handle, sink):
+        assert handle not in self.rows  # a row may prefill while it is admitted
+        self.watched[handle] = sink
 
     def admit(self, request, handle):
         if handle[0] in self.will_not_take or handle in self.will_not_take:
@@ -207,6 +218,20 @@ def test_a_failed_reply_whose_siblings_cannot_be_withdrawn_is_still_answered():
     batch.step()
     errors = {m["request_id"]: m["error"] for m in resp.sent if m["type"] == "gen_error"}
     assert errors == {"r1": "schema", "r2": "schema"} and batch.session is None
+
+
+def test_only_a_single_reply_that_asked_has_its_progress_sent():
+    batch, resp = _batch()
+    batch.admit(_cmd("r1", generation_progress = True), None)
+    batch.admit(_cmd("r2"), None)
+    batch.admit(_cmd("r3", generation_progress = True, rows = [{"seed": 1}, {"seed": 2}]), None)
+    assert list(batch.session.watched) == [("r1", None)]
+    asked = [h for h, request in batch.session.admitted if request.get("generation_progress")]
+    assert asked == [("r1", None)]
+    batch.session.watched[("r1", None)]({"predicted_n": 2})
+    sent = resp.sent[-1]
+    assert (sent["type"], sent["request_id"]) == ("generation_progress", "r1")
+    assert sent["sample"] == {"predicted_n": 2}
 
 
 def test_raw_completion_rows_join_the_batch_and_decode_alone_through_the_completion_path():
@@ -470,7 +495,8 @@ def test_a_batch_that_will_not_open_still_answers_the_reply(monkeypatch):
 
 def test_a_row_override_the_backend_cannot_take_is_dropped_not_raised():
     """The route varies the seed per row, and the fallback decodes on backends without one."""
-    InferenceBackend = pytest.importorskip("core.inference.inference").InferenceBackend
+    if InferenceBackend is None:
+        pytest.skip(reason = "core.inference.inference cannot be imported here")
 
     class _NoSeedBackend(_DecliningBackend):
         """Transformers-shaped: wraps() carries the real signature, which declares no seed."""
@@ -573,3 +599,8 @@ def test_only_a_screenshot_request_its_context_affords_reaches_the_model_as_take
     replies = _queue.Queue()
     worker._handle_image_tokens(_Undeclared(16384), {"width": 8, "height": 8}, replies)
     assert {"tokens", "error"}.isdisjoint(replies.get()), "an engine without the budget must say so"
+
+
+def test_the_fake_unsloth_does_not_outlive_collection():
+    """find_spec("unsloth") raises on a module without a spec, for every later test."""
+    assert getattr(sys.modules.get("unsloth"), "__spec__", True) is not None

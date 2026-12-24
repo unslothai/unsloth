@@ -30,6 +30,15 @@ ARCHS = {
     "qwen3": (QWEN3, {}),
     "gemma3": (GEMMA3, {"num_attention_heads": 4, "num_key_value_heads": 2}),
 }
+# A carried MoE family with its router aux loss off (Unsloth's GRPO default): pp x dp needs no carry.
+MOE_ARCHS = {
+    "qwen3_moe_aux_off": (
+        "trl-internal-testing/tiny-Qwen3MoeForCausalLM",
+        {"output_router_logits": False, "router_aux_loss_coef": 0.0},
+    ),
+}
+# Every arch a case can build; ranks read configs offline, so _prefetch_configs must cache all of them.
+ALL_ARCHS = {**ARCHS, **MOE_ARCHS}
 _LOCAL_CONFIG = False
 N_LAYERS = 6
 STEPS = 3
@@ -176,7 +185,7 @@ def _case_compose(
     from torch.distributed.device_mesh import init_device_mesh
 
     native = _native()
-    repo, overrides = ARCHS[arch]
+    repo, overrides = ALL_ARCHS[arch]
     names = tuple(dims)
     mesh = init_device_mesh("cpu", tuple(dims.values()), mesh_dim_names = names)
     dp = dims.get("dp", 1)
@@ -250,6 +259,13 @@ def _case_compose(
         opt.step()
         opt.zero_grad(set_to_none = True)
         losses.append(float(loss))
+    moe = {"ctx_moe": pp.ctx.moe is not None, "guarded": pp.ctx.uncarried_moe is not None}
+    if arch in MOE_ARCHS:
+        # Turned on after the split (TRL >= 1.x does): refused, as pp does not carry it on a dp x pp mesh.
+        inner = pp.ctx.uncarried_moe
+        inner.config.output_router_logits, inner.router_aux_loss_coef = True, 0.01
+        moe["refused"] = _raised(lambda: ppn._refuse_uncarried_router_aux(pp.ctx, {}))
+        inner.config.output_router_logits, inner.router_aux_loss_coef = False, 0.0
     pp.save_adapter(os.path.join(tmp, "pp"))
     dist.barrier()
     placements = {
@@ -272,6 +288,7 @@ def _case_compose(
         "stage_root_fsdp": isinstance(pp.module, FSDPModule),
         "placements": placements,
         "refusals": refusals,
+        "moe": moe,
         "stage": pp.stage_index,
         "saved_ref": load_file(os.path.join(tmp, "ref", "adapter_model.safetensors"))
         if rank == 0
@@ -393,12 +410,46 @@ def _case_fp16_replicas(rank, world, tmp):
     return {"last": pp.is_last, "grads": grads, "expected": expected, "pending": pending}
 
 
+def _case_eval_mid_accumulation(
+    rank,
+    world,
+    tmp,
+    evaluate = True,
+):
+    from torch.distributed.device_mesh import init_device_mesh
+
+    native = _native()
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("pp", "dp"))
+    model = build(LLAMA)
+    ids, labels = global_batch(model, 8)
+    eval_ids, eval_labels = global_batch(model, 8, seq = 6, seed = 2)
+    dp_rank = mesh["dp"].get_local_rank()
+    rows = slice(4 * dp_rank, 4 * dp_rank + 4)
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    native.shard_model(
+        model, native.FSDP2Config(device = "cpu", param_dtype = torch.float32, mesh = mesh["dp"])
+    )
+    params = [p for p in pp.parameters() if p.requires_grad]
+
+    def grads():
+        return [None if p.grad is None else tpn._local(p.grad).detach().clone() for p in params]
+
+    pp.step(ids[rows], labels[rows])
+    once = grads()
+    if evaluate:
+        pp.eval_loss(eval_ids[rows], eval_labels[rows])
+    kept = grads()
+    pp.step(ids[rows], labels[rows])
+    return {"once": once, "kept": kept, "twice": grads()}
+
+
 CASES = {
     "compose": _case_compose,
     "scaler": _case_scaler,
     "order": _case_order_refusals,
     "pp_tp_mesh": _case_pp_tp_mesh_refusal,
     "fp16_replicas": _case_fp16_replicas,
+    "eval_mid_accumulation": _case_eval_mid_accumulation,
 }
 
 
@@ -436,7 +487,7 @@ def _worker(rank, world, port, case, tmp, kwargs):
 @functools.lru_cache(maxsize = 1)
 def _prefetch_configs():
     from transformers import AutoConfig
-    for repo, _ in ARCHS.values():
+    for repo, _ in ALL_ARCHS.values():
         AutoConfig.from_pretrained(repo)
 
 
@@ -567,6 +618,30 @@ def test_pp2_x_fsdp2_dp2_matches_one_process(arch):
     )
 
 
+def test_prefetch_caches_every_arch_a_rank_can_build(monkeypatch):
+    """Ranks load configs with local_files_only: an arch the parent never fetched fails on a fresh HF cache."""
+    import transformers
+
+    fetched = []
+    monkeypatch.setattr(
+        transformers.AutoConfig, "from_pretrained", lambda repo, **kw: fetched.append(repo)
+    )
+    _prefetch_configs.__wrapped__()
+    assert sorted(fetched) == sorted(repo for repo, _ in ALL_ARCHS.values())
+
+
+def test_pp2_x_fsdp2_dp2_moe_with_aux_off_matches_one_process():
+    """A carried MoE family (Qwen3-MoE) with its router aux loss off used to be refused under pp x dp (the stage kept
+    its aux carry context). Split for pp x dp it now carries nothing, trains like one process, and refuses once the
+    aux loss is turned on after the split."""
+    dims = {"pp": 2, "dp": 2}
+    results = _spawn("compose", arch = "qwen3_moe_aux_off", dims = dims)
+    _check(results, dims)
+    for rank, res in enumerate(results):
+        assert res["moe"]["ctx_moe"] is False and res["moe"]["guarded"] is True, (rank, res["moe"])
+        assert "pp-only mesh" in (res["moe"]["refused"] or ""), (rank, res["moe"])
+
+
 def test_pp2_x_fsdp2_dp2_1f1b_sharded_layout_matches_one_process():
     dims = {"pp": 2, "dp": 2}
     _check(
@@ -614,6 +689,18 @@ def test_pp2_x_fsdp2_dp2_consumes_fp16_replicated_gradients():
         for grad in res["grads"]:
             assert grad is not None, res
             torch.testing.assert_close(grad, res["expected"], rtol = 1e-2, atol = 1e-4)
+
+
+def test_pp2_x_fsdp2_dp2_eval_of_a_new_shape_keeps_accumulated_gradients():
+    for res in _spawn("eval_mid_accumulation"):
+        assert any(g is not None and g.norm() > 0 for g in res["once"]), res
+        for once, kept, twice in zip(res["once"], res["kept"], res["twice"]):
+            if once is None:
+                assert kept is None and twice is None
+                continue
+            assert kept is not None and twice is not None
+            torch.testing.assert_close(kept, once)
+            torch.testing.assert_close(twice, 2 * once, rtol = 1e-4, atol = 1e-6)
 
 
 def test_pp_composition_order_and_meshes_are_refused_before_any_change():

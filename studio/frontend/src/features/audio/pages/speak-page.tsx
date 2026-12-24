@@ -54,7 +54,7 @@ export function SpeakConnectionRail({
       <Field
         label="Voice"
         htmlFor="audio-connection-voice"
-        hint="A voice the connection offers. Empty uses alloy."
+        hint="A voice the provider offers. Empty uses alloy."
       >
         <Input
           id="audio-connection-voice"
@@ -80,7 +80,7 @@ export function SpeakConnectionRail({
         label="Speed"
         value={connection.speed}
         min={0.25}
-        max={4}
+        max={connection.maxSpeed}
         step={0.05}
         onChange={setSpeed}
         disabled={disabled}

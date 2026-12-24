@@ -70,6 +70,12 @@ _AUTO_FIT_DEVICE_FREE_RE = re.compile(
     r"^\[I\]\s+(\S+)\s.*\bfree\s+([0-9]+)\s*MiB,\s*budget\s+[0-9]+\s*MiB\b"
 )
 
+# Its line per module: "[I]  DiT  params N MiB, compute reserve M MiB -> compute MTL0, params MTL0" (or cpu, disk).
+_AUTO_FIT_MODULE_RE = re.compile(r"-> compute (\S+), params (\S+)")
+
+# Short of RAM, a CPU decode drops the model first; the next request reads it from disk again.
+_MODEL_DROPPED_RE = re.compile(r"\breleased \S+ MB of idle weights from RAM before VAE decoding\b")
+
 _TERMINAL_OK = "completed"
 _TERMINAL_FAIL = "failed"
 _TERMINAL_CANCELLED = "cancelled"
@@ -175,6 +181,8 @@ class SdCppServer:
         self._process: Optional[subprocess.Popen] = None
         self._resident_params_vram_gb: Optional[float] = None
         self._planned_free_vram_mib: dict[str, int] = {}
+        self._weights_on_device: Optional[bool] = None
+        self.model_dropped = False  # by the last request, for its decode
         # Bounded tail buffer shared by the drain thread (appends) and readers (diagnostics).
         self._tail: deque[str] = deque(maxlen = 200)
         self._lines_seen = 0
@@ -201,8 +209,7 @@ class SdCppServer:
 
     @property
     def lora_dir(self) -> Optional[str]:
-        """Server rescans this dir per request; reference staged files via the lora field, not
-        prompt tags."""
+        """Server rescans this dir per request; refer staged files via lora, not prompt tags."""
         return self._scratch_dir
 
     def vid_gen_accepts(self, features: tuple[str, ...]) -> bool:
@@ -269,6 +276,7 @@ class SdCppServer:
         startup_timeout: float = 600.0,
         extra_args: Optional[list[str]] = None,
         rng: Optional[str] = None,
+        metal_vae_conv_direct: bool = False,
     ) -> None:
         """Spawns the server and blocks until ready under the lifecycle lock; extra_args go last so they win, which pins the CPU-backend restart off the GPU."""
         with self._lifecycle_lock:
@@ -293,6 +301,7 @@ class SdCppServer:
                 extra_args = list(extra_args or []),
                 accelerator = binary_accelerator(self.binary),
                 rng = rng,
+                metal_vae_conv_direct = metal_vae_conv_direct,
             )
             run_env = runtime_env(self.binary, child_env_without_native_path_secret())
             if files.clip_l:
@@ -311,6 +320,8 @@ class SdCppServer:
             self._tail.clear()
             self._resident_params_vram_gb = None
             self._planned_free_vram_mib = {}
+            self._weights_on_device = None
+            self.model_dropped = False
             self._spawn_error: Optional[Exception] = None
             spawned = threading.Event()
 
@@ -515,6 +526,12 @@ class SdCppServer:
                 match = _AUTO_FIT_DEVICE_FREE_RE.search(line)
                 if match is not None:
                     self._planned_free_vram_mib[match.group(1)] = int(match.group(2))
+                match = _AUTO_FIT_MODULE_RE.search(line)
+                if match is not None:
+                    same = match.group(1) == match.group(2)
+                    self._weights_on_device = same and self._weights_on_device is not False
+                if _MODEL_DROPPED_RE.search(line) is not None:
+                    self.model_dropped = True
                 logger.debug("[sd-server] %s", line)
                 cb = self._step_listener
                 if cb is not None:
@@ -537,6 +554,11 @@ class SdCppServer:
     def planned_free_vram_mib(self) -> dict[str, int]:
         """Free VRAM per device (``{"CUDA0": 6666}``) from sd.cpp's startup auto-fit plan; empty without one."""
         return dict(self._planned_free_vram_mib)
+
+    @property
+    def weights_on_device(self) -> Optional[bool]:
+        """Whether that plan keeps every module's weights on the device that computes it; None without a plan."""
+        return self._weights_on_device
 
     def reclaimable_params_vram_gb(
         self, physical_gpu_id: Optional[int]
@@ -562,8 +584,7 @@ class SdCppServer:
             self._dispose()
 
     def _dispose(self) -> None:
-        """Closes the httpx client and drops the atexit handler, which would pin each reloaded
-        instance; the backend never reuses a disposed server."""
+        """Closes httpx client; drops atexit hook (would pin reloaded instances); never reused."""
         try:
             atexit.unregister(self.stop)
         except Exception:  # noqa: BLE001
@@ -693,6 +714,7 @@ class SdCppServer:
             raise RuntimeError("sd-server is not running.")
 
         self._step_listener = on_step
+        self.model_dropped = False
         job_mark = self._lines_seen
         job_id: Optional[str] = None
         # Before submit, so a line logged while the POST is in flight already counts.

@@ -86,8 +86,7 @@ def safetensors_prequant_supported() -> bool:
     return True
 
 
-# Torchao subclasses for schemes added to its safetensors allowlist after the 0.16 floor (0.16 lists
-# neither, 0.17 lists both); fp8 and int8 are in every release at the floor.
+# Subclasses for schemes allowlisted after 0.16 (0.17 lists both); fp8, int8 in 0.16 and later.
 _SCHEME_SUBCLASS = {"nvfp4": "NVFP4Tensor", "mxfp8": "MXTensor"}
 
 
@@ -129,9 +128,7 @@ def plain_safetensors_supported() -> bool:
 
 
 def _unviewed(tensor: Any) -> Any:
-    """``tensor`` as a base-less alias of the same storage (no copy). safetensors hands back views of one whole-file
-    mapping; a view keeps that base alive through ``.data =`` (which is how a streamed buffer is re-pointed at its
-    pinned copy), so one buffer would keep the full file mapped for the life of the model."""
+    """Base-less no-copy alias of the storage; a re-pointed .data cannot pin the file mapping."""
     if getattr(tensor, "_base", None) is None or type(tensor).__name__ != "Tensor":
         return tensor
     import torch
@@ -147,9 +144,10 @@ def load_plain_prequant_safetensors(
     *,
     device: str = "cpu",
     skip_names: Iterable[str] = (),
+    skip_prefixes: tuple = (),
 ) -> dict:
     """Reads plain-tensor prequant file without torchao; refuses subclass metadata and unlisted
-    tensors; skip_names are validated but never read."""
+    tensors; skip_names and names starting with a skip_prefixes entry are validated but never read."""
     from safetensors import safe_open
 
     with safe_open(path, framework = "pt", device = device) as handle:
@@ -181,8 +179,11 @@ def load_plain_prequant_safetensors(
             if json.loads(raw.get(name) or "null") != {"_type": "Tensor"}:
                 raise ValueError(f"{path} requires a tensor-subclass reader for {name!r}")
         skip = frozenset(skip_names)
+        prefixes = tuple(skip_prefixes)
         state_dict = {
-            name: _unviewed(handle.get_tensor(name)) for name in names if name not in skip
+            name: _unviewed(handle.get_tensor(name))
+            for name in names
+            if name not in skip and not (prefixes and name.startswith(prefixes))
         }
         state_dict.update(
             (key[len(UNSLOTH_ROOT_PREFIX) :], _unviewed(handle.get_tensor(key))) for key in roots
@@ -275,8 +276,16 @@ def read_prequant_header(path: str) -> Optional[dict]:
         from safetensors import safe_open
         with safe_open(path, framework = "pt") as handle:
             raw = handle.metadata() or {}
-    except Exception:  # noqa: BLE001 - unreadable or not safetensors at all
-        return None
+    except Exception as exc:  # noqa: BLE001 - unreadable or not safetensors at all
+        from .diffusion_batched import is_host_memory_error
+        if not is_host_memory_error(exc):
+            return None
+        # ``safe_open`` maps the whole file; a full page file does not make the header unreadable.
+        try:
+            from .diffusion_prequant_cache import read_header_bytes
+            raw = json.loads(read_header_bytes(path)[8:]).get("__metadata__") or {}
+        except Exception:  # noqa: BLE001
+            return None
     fmt = raw.get(UNSLOTH_FORMAT_KEY)
     if not fmt:
         return None
@@ -403,7 +412,6 @@ def _header_without_unconstructible_fields(
             dropped.append(name)
             header = pruned
     if dropped:
-        # Worth saying out loud: the artifact was built by a newer torchao than this one.
         print(
             f"note: {path} carries {', '.join(sorted(set(dropped)))} from a newer torchao; "
             f"the field is inert here and was ignored",

@@ -63,9 +63,10 @@ def test_user_message_names_the_binary_and_rules_out_reinstalling():
 
 
 def test_an_administrator_policy_block_is_not_sent_to_smart_app_control():
-    """winerror 1260 and the AppLocker wording mean an admin policy, which
-    turning Smart App Control off does not lift."""
-    for error in (_WinError(1260), "An Application Control policy has blocked this file"):
+    for error in (
+        _WinError(1260),
+        "This program is blocked by group policy. For more information, contact your system administrator.",
+    ):
         reason = code_integrity_block_reason(error)
         assert reason is not None
         message = code_integrity_user_message(r"C:\Users\x\.unsloth\llama.cpp", reason)
@@ -82,6 +83,21 @@ def test_an_administrator_policy_block_is_not_sent_to_smart_app_control():
     ambiguous = code_integrity_user_message(r"C:\x", code_integrity_block_reason(0xC0E90002))
     assert "Smart App Control" in ambiguous
     assert "managed by an administrator" in ambiguous
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        _WinError(4551),
+        "DLL load failed while importing _umath_linalg: An Application Control policy has blocked this file.",
+    ],
+)
+def test_the_application_control_wording_offers_both_remedies(error):
+    reason = code_integrity_block_reason(error)
+    assert reason == code_integrity_block_reason(_WinError(4551))
+    message = code_integrity_user_message(r"C:\x", reason)
+    assert "If Smart App Control is on" in message
+    assert "managed by an administrator" in message
 
 
 def test_an_invalid_image_hash_does_not_deny_corruption():

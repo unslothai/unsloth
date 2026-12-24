@@ -211,3 +211,19 @@ test("a saved voice also counts a loaded clone-only model", () => {
   // Without a saved voice it cannot speak plain text.
   assert.equal(loadedSpeechModelId([cloneOnly], false), null);
 });
+
+test("Read aloud sees a loaded chat decoder without removing it from chat", () => {
+  const chat = {
+    id: "org/LFM3-Audio",
+    loaded: true,
+    audio_workflows: ["speak"],
+    audio_voices: ["female", "male"],
+  };
+  const body = { data: [{ id: "org/Chat", loaded: true }, chat] };
+  assert.deepEqual(chatModelsFromCatalog(body).map((m) => m.id), ["org/Chat", chat.id]);
+  const speakers = audioModelsFromCatalog(body);
+  assert.equal(loadedSpeechModelId(speakers), chat.id);
+  assert.deepEqual(speakers[0].voices, chat.audio_voices);
+  const dedicated = { ...chat, id: "org/TTS", task: "text-to-speech" };
+  assert.equal(loadedSpeechModelId(audioModelsFromCatalog({ data: [chat, dedicated] })), dedicated.id);
+});

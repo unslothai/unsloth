@@ -13,7 +13,7 @@ Use this skill when the user asks to create, save, or teach Unsloth a reusable w
 3. Choose a short lowercase name with letters, numbers, and single hyphens.
 4. Write a specific description that states when to use the skill.
 5. Write concise Markdown instructions with ordered steps, important constraints, and a clear completion check. Do not include secrets, credentials, or machine-specific paths.
-6. Call `create_skill` once with the name, description, and complete instructions. It will not overwrite an existing skill.
+6. Call `create_skill` once with the name, description, and complete instructions. To change a skill that already exists, pass `replace: true`.
 7. Report the created skill name and suggest invoking it with `@skill-name`.
 
 Prefer one focused skill over a broad collection of unrelated instructions. Do not create scripts or reference files unless the user explicitly asks for them; the creation tool intentionally writes only `SKILL.md`.
