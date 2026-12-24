@@ -16,6 +16,7 @@ import sys
 import time
 import types
 import weakref
+from collections import UserDict
 from collections.abc import Mapping
 
 import torch
@@ -3922,6 +3923,27 @@ except (TypeError, ValueError):
     _PER_CALL_RECOMPILE_LIMIT = False
 
 
+try:
+    _set_lru_cache = torch._C._dynamo.eval_frame._set_lru_cache
+except AttributeError:
+    _set_lru_cache = None
+
+
+@contextlib.contextmanager
+def _oldest_graph_first():
+    """For non-reentrant checkpoints. Dynamo tries the last used graph first. When two graphs fit a layer (one for its
+    own size, a later one for every size), a recompute could then run another graph than its forward and save other
+    tensors (CheckpointError). In the order they were compiled, the graph the forward took stays the first that fits."""
+    previous = _set_lru_cache(False)
+    try:
+        yield
+    finally:
+        _set_lru_cache(previous is not False)
+
+
+if _set_lru_cache is None:
+    _oldest_graph_first = contextlib.nullcontext
+
 _GGUF_MODULE = "unsloth.models.gguf_packed"
 
 
@@ -4230,6 +4252,14 @@ def _mark_seq_dynamic(
     elif isinstance(obj, dict):
         for o in obj.values():
             _mark_seq_dynamic(seq_len, o, batch)
+    elif isinstance(obj, UserDict):
+        # transformers' KVSharingDict, on purpose not a dict: K/V of an earlier layer. Their last dim is the head width.
+        for value in obj.values():
+            for o in value if isinstance(value, (tuple, list)) else (value,):
+                if isinstance(o, torch.Tensor):
+                    for dim, size in enumerate(o.shape[:-1]):
+                        if size == seq_len:
+                            torch._dynamo.maybe_mark_dynamic(o, dim)
 
 
 def _mark_batch_dynamic(batch, obj):
@@ -4240,7 +4270,7 @@ def _mark_batch_dynamic(batch, obj):
     elif isinstance(obj, (tuple, list)):
         for o in obj:
             _mark_batch_dynamic(batch, o)
-    elif isinstance(obj, dict):
+    elif isinstance(obj, (dict, UserDict)):
         for o in obj.values():
             _mark_batch_dynamic(batch, o)
 
@@ -5848,6 +5878,30 @@ def _shared_kv_scratch(layer, kwargs):
     return {**kwargs, "shared_kv_states": scratch}, (shared, scratch)
 
 
+def _kv_flag_of_one_graph(layer, shared, kwargs):
+    """transformers flags the last Gemma 4 layer of each type as storing its K/V, and that flag alone splits the graphs.
+    Returns (attention module, flag for this call) if the call should run with the other value, else None.
+    With readers (E2B, E4B) the other layers store too, on a scratch that is thrown away: their K/V are small. Without
+    (12B, 26B, 31B) no layer stores, unless the caller asks for the K/V: large outputs would need zero gradients."""
+    attn = layer.self_attn if shared is not None else None
+    if _kv_role(attn) != "own":
+        return None
+    readers = getattr(getattr(attn, "config", None), "num_kv_shared_layers", None) != 0
+    if not readers and kwargs.get("return_shared_kv_states"):
+        return None
+    return (attn, readers) if attn.store_full_length_kv is not readers else None
+
+
+def _kv_role(attn):
+    """What tells the graphs of layers with shared K/V apart: Gemma 4 layers that own their K/V run one graph."""
+    if (
+        type(attn).__name__ in ("Gemma4TextAttention", "Gemma4UnifiedTextAttention")
+        and getattr(attn, "is_kv_shared_layer", None) is False
+    ):
+        return "own"
+    return getattr(attn, "is_kv_shared_layer", None), getattr(attn, "store_full_length_kv", None)
+
+
 def _create_mistral_large4_kv_state(shared):
     """unsloth_zoo creates it on the first writer's dict. Inside the block that is the scratch, so the readers never saw
     it and the writers lost their K/V gradients under reentrant checkpointing."""
@@ -5928,8 +5982,12 @@ _RARE_KINDS = weakref.WeakKeyDictionary()
 
 
 def _guard_signature(layer):
-    """What Dynamo guards on for this decoder layer, apart from tensors: its kind and module classes."""
-    return _layer_kind(layer), tuple((name, type(module)) for name, module in layer.named_modules())
+    """What Dynamo guards on for this decoder layer, apart from tensors: its kind, its K/V role and module classes."""
+    return (
+        _layer_kind(layer),
+        _kv_role(getattr(layer, "self_attn", None)),
+        tuple((name, type(module)) for name, module in layer.named_modules()),
+    )
 
 
 def _rare_kind_stays_eager(layer):
@@ -6281,6 +6339,8 @@ def _wrap(
 
     graph_shapes = set()
     limit_seen = [0]
+    kv_unread = [False]  # the running call's K/V are thrown away: no copy out of the graph pool
+    keep_order = [False]
 
     def run(
         self,
@@ -6292,20 +6352,37 @@ def _wrap(
         trial = False,
     ):
         kwargs, shared = _shared_kv_scratch(self, kwargs)
+        flag = _kv_flag_of_one_graph(self, shared, kwargs)
         if skip_down:
             # Call scoped: only this call's tagged layer forward and fused MLP see it (no global, no thread).
             kwargs = {**kwargs, "_unsloth_skip_down": True}
+        # Kept layers and no-grad calls in between keep the order too. A reentrant recompute may need another graph than
+        # its forward (shared K/V gradients), so it ends the rule.
+        if _in_nonreentrant_checkpoint():
+            keep_order[0] = True
+        elif keep_order[0] and torch._C._current_graph_task_id() != -1:
+            keep_order[0] = False
         held = _kept_backward_manager(hidden_states)
         if held is not None:
             held.running_forwards_with_pending_backwards = True
-        with _gguf_dynamic_params(self), _call_recompile_limit(cls, kinds, may_split, limit_seen):
-            out = _run(self, hidden_states, args, kwargs, mode)
+        if flag is not None:
+            flag[0].store_full_length_kv = kv_unread[0] = flag[1]
+        try:
+            with (
+                _gguf_dynamic_params(self),
+                _call_recompile_limit(cls, kinds, may_split, limit_seen),
+                _oldest_graph_first() if keep_order[0] else contextlib.nullcontext(),
+            ):
+                out = _run(self, hidden_states, args, kwargs, mode)
+        finally:
+            if flag is not None:
+                flag[0].store_full_length_kv, kv_unread[0] = not flag[1], False
         if held is not None and hasattr(held, "update_generation"):
             # A call outside the tree still started a dynamo generation.
             held.update_generation()
         if skip_down and not trial:
             _fast_lora().MLP_DOWN_SKIP_STATS["skipped"] += 1
-        if shared is not None:
+        if shared is not None and flag is None:
             shared[0].update(shared[1])
         return out
 
@@ -6454,7 +6531,7 @@ def _wrap(
     def _graphs_run(self, hidden_states, args, kwargs):
         _param_grads_out_of_pool(self)
         device = hidden_states.device.index
-        shared_kv = _shared_kv_before(kwargs)
+        shared_kv = None if kv_unread[0] else _shared_kv_before(kwargs)
         if _pool_outputs_stay_valid(self, hidden_states):
             if hidden_states.requires_grad:
                 # Non-reentrant: the previous layer recomputes before it reads this gradient.
@@ -7422,14 +7499,16 @@ def patch_block_compile(model):
         if nf4 is not None:
             # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
             _rebind_hooked_instances(model, nf4, before)
-    kinds = {}
+    kinds, mixes = {}, {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
-    for cls, kind_set in kinds.items():
-        _CLASS_KINDS[cls] = max(_CLASS_KINDS.get(cls, 1), len(kind_set))
+        # Dynamic 4-bit uploads keep some projections in 16-bit: each mix of them compiles graphs of its own.
+        mixes.setdefault(type(layer), set()).add(_guard_signature(layer))
+    for cls, mix_set in mixes.items():
+        _CLASS_KINDS[cls] = max(_CLASS_KINDS.get(cls, 1), len(mix_set))
     if not _ISOLATE_RECOMPILES:
         # Older torch: one global per-code-object limit. 2.13+ sets a limit per region in _wrap.
-        _raise_cache_limit(max(len(k) for k in kinds.values()))
+        _raise_cache_limit(max(len(k) for k in mixes.values()))
     _choose_gguf_shared_graph(compiled_layers, kinds)
     # Placement is decided at each layer's first call (after get_peft_model), so any class holding experts may split.
     may_split = {
@@ -7453,7 +7532,7 @@ def patch_block_compile(model):
             continue
         before = loaded[cls]
         installed = _wrap(
-            cls, _COMPILE_OPTIONS, len(kinds.get(cls, ())) or 1, may_split = cls in may_split
+            cls, _COMPILE_OPTIONS, len(mixes.get(cls, ())) or 1, may_split = cls in may_split
         )
         installed._unsloth_block_before = before
         wrapped.append(cls.__name__)
@@ -7469,7 +7548,7 @@ def patch_block_compile(model):
             precise = _wrap(
                 type(layer),
                 {**_COMPILE_OPTIONS, "emulate_precision_casts": True},
-                len(kinds.get(type(layer), ())) or 1,
+                len(mixes.get(type(layer), ())) or 1,
                 install = False,
                 may_split = type(layer) in may_split,
             )

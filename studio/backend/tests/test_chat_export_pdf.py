@@ -217,6 +217,83 @@ def test_links_keep_their_addresses():
     ]
 
 
+_CODE = "<pre><code>x = 1\n</code></pre>"
+
+
+def _lines(body: str) -> list[tuple[str, float]]:
+    response = _client().post("/api/chat-export/pdf", json = {"title": "x", "html": body})
+    assert response.status_code == 200
+    with pymupdf.open("pdf", response.content) as document:
+        return [
+            ("".join(span["text"] for span in line["spans"]), line["bbox"][0])
+            for page in document
+            for block in page.get_text("dict")["blocks"]
+            for line in block.get("lines", [])
+        ]
+
+
+def test_steps_split_by_code_keep_their_numbers():
+    body = (
+        f"<ol><li>Make</li></ol>{_CODE}"
+        f'<ol start="2"><li>Install <strong>it</strong></li></ol>{_CODE}'
+        '<ol start="3">\n<li><p>Run</p>\n<p>Second paragraph</p>\n</li>\n<li><p>Stop</p>\n</li>\n</ol>'
+    )
+    lines = dict(_lines(body))
+    steps = ["1. Make", "2. Install it", "3. Run", "4. Stop"]
+    assert set(steps) <= set(lines)
+    assert max(lines[step] for step in steps) - min(lines[step] for step in steps) < 0.2
+    assert lines["Second paragraph"] > lines["3. Run"] + 10
+
+
+@pytest.mark.parametrize(
+    "start, items, expected",
+    [
+        ("0", 2, ["0. item", "1. item"]),
+        ("9", 2, ["9. item", "10. item"]),
+        ("1999", 1, ["1999. item"]),
+        ("999999999", 1, ["999999999. item"]),
+        ("1", 1001, ["1. item", "100. item", "1001. item"]),
+    ],
+)
+def test_list_numbers_are_whole(start, items, expected):
+    body = f'<ol start="{start}">' + "<li>item</li>" * items + "</ol>"
+    lines = dict(_lines(body))
+    assert set(expected) <= set(lines)
+    assert min(lines[number] for number in expected) >= 59.9
+
+
+def test_nested_lists_keep_their_own_numbers():
+    body = (
+        f'<ol start="3"><li>outer<ol><li>one</li></ol></li><li>next<ol start="7"><li>seven{_CODE}'
+        f"after</li></ol></li><li>{_CODE}</li><li></li><li><h3>Title</h3></li></ol>"
+    )
+    text = [line.strip() for line, _ in _lines(body)]
+    order = ["3. outer", "1. one", "4. next", "7. seven", "after", "5.", "6.", "7. Title"]
+    assert [line for line in text if line in order] == order
+
+
+def test_done_and_open_tasks_differ():
+    body = (
+        '<ul><li><input checked="" disabled="" type="checkbox"> Read</li>'
+        '<li><input disabled="" type="checkbox"> Write</li></ul>'
+        '<ol start="2"><li><input checked="" disabled="" type="checkbox"> Ship</li></ol>'
+    )
+    text = "\n".join(line for line, _ in _lines(body))
+    for needle in ("\u2611 Read", "\u2610 Write", "2. \u2611 Ship"):
+        assert needle in text
+
+
+def test_formulas_copy_as_written():
+    tex = "$$\n\\begin{aligned}\na &= b \\\\\n&\\iff \\text{difference}\n\\end{aligned}\n$$"
+    body = (
+        '<p>So <span class="formula">$\\{1, n\\}$</span>:</p>'
+        f'<p><span class="formula formula-display">{html.escape(tex)}</span></p>'
+    )
+    text = "\n".join(line for line, _ in _lines(body))
+    assert "So $\\{1, n\\}$:" in text
+    assert tex in text
+
+
 def test_only_data_images_embed(tmp_path):
     png = io.BytesIO()
     pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 4, 4), False)

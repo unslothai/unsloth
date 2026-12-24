@@ -52,9 +52,14 @@ def cell_text(value):
 _SYSTEM_COLUMNS = ("system", "system_prompt", "system_instruction")
 
 
+def system_column(columns):
+    return next((name for name in _SYSTEM_COLUMNS if name in columns), None)
+
+
 def system_cells(examples, rows):
     """The first system-prompt column present, else a None per row."""
-    return next((examples[name] for name in _SYSTEM_COLUMNS if name in examples), [None] * rows)
+    name = system_column(examples)
+    return [None] * rows if name is None else examples[name]
 
 
 _SHAREGPT_ROLES = {"human": "user", "gpt": "assistant"}
