@@ -19,6 +19,7 @@ const MARKDOWN_OPTIONS = {
 const OPEN_DOLLAR_RE = /(?:^|[^\\])(?:\\\\)*\$/;
 const CLOSING_FENCE_RE = /\n[ \t>]*(\${2,})[ \t]*$/;
 const BLANK_LINE_RE = /\n[ \t>]*\n/;
+const CONTAINER_PREFIX_RE = /^(?:[ \t]*(?:>|(?:[-*+]|\d{1,9}[.)])(?=[ \t])))*[ \t]*/;
 
 export type Formula = {
   readonly start: number;
@@ -57,7 +58,8 @@ export function findFormulas(markdown: string): Formula[] {
     const partial = previous !== undefined && start < previous.end;
     if (partial) formulas.pop();
     const from = partial ? previous.start : start;
-    const column = from - (markdown.lastIndexOf("\n", from - 1) + 1);
+    const line = markdown.slice(markdown.lastIndexOf("\n", from - 1) + 1, from);
+    const column = CONTAINER_PREFIX_RE.exec(line)?.[0].length ?? 0;
     const source = markdown
       .slice(from, end)
       .replace(/\n([ \t>]*)/g, (_, lead: string) => `\n${lead.slice(column)}`);

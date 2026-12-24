@@ -40,6 +40,8 @@ test("formulas are drawn in HTML from the whole TeX, whichever delimiters the re
     ["> $$\n> a \\\\\n> b\n> $$", "a \\\\\nb"],
     ["> \\[\n> a > b\n> \\]", "a > b"],
     ["1. Then\n\n   $$\n   x_1\n   $$", "x_1"],
+    ["Assume \\[x\n> 0\\]", "x\n> 0"],
+    ["> Assume \\[x\n> > 0\\]", "x\n> 0"],
     [String.raw`**$a_1 * b_2$**`, "a_1 * b_2"],
     [String.raw`[$z^2$](https://example.com)`, "z^2"],
     ["$x$\r\n\r\n\\(y\\)\r\n", "x"],
