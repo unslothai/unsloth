@@ -83,6 +83,7 @@ _CONTEXT_VARS = (
     ("core.inference.diffusion_batched", "_OOM_SPLIT_BLOCKED"),
     ("core.inference.diffusion_cuda_graph", "_BATCH_ROWS"),
     ("core.inference.diffusion", "_SLOT_FOLLOW_UP"),
+    ("core.inference.diffusion_lora", "_CACHE_ONLY"),
     ("core.inference.diffusion_bg_compile", "_AUXILIARY"),
     ("core.inference.diffusion_bg_compile", "_FORCE_EAGER"),
     ("core.inference.diffusion_bg_compile", "_NO_RECORD"),
@@ -158,6 +159,34 @@ def _enter_hub_env(env: dict[str, Optional[str]]) -> None:
         hf_cache_settings._invalidate_cache_views()
         hub_settings._refresh_imported_hub_libraries()
         reset_hf_reachability_cache()
+
+
+def _server_notes() -> tuple[dict, dict]:
+    """What the routes noted for the backend: checkpoint headers read, previews watched. As ages, not clock values."""
+    now = time.monotonic()
+    evidence = sys.modules.get("core.inference.diffusion_hub_evidence")
+    preview = sys.modules.get("core.inference.diffusion_preview")
+    verdicts, watched = {}, {}
+    if evidence is not None:
+        with evidence._LOCK:
+            verdicts = {k: (now - at, fam) for k, (at, fam) in evidence._HEADER_VERDICTS.items()}
+    if preview is not None:
+        watched = {kind: now - at for kind, at in dict(preview._last_watch).items()}
+    return verdicts, watched
+
+
+def _enter_server_notes(verdicts: dict, watched: dict) -> None:
+    now = time.monotonic()
+    if verdicts:
+        from core.inference import diffusion_hub_evidence as evidence
+        with evidence._LOCK:
+            evidence._HEADER_VERDICTS.update(
+                {key: (now - age, family) for key, (age, family) in verdicts.items()}
+            )
+    if watched:
+        from core.inference.diffusion_preview import note_preview_watch
+        for kind, age in watched.items():
+            note_preview_watch(kind, now - age)
 
 
 def _write_frame(stream, lock: threading.Lock, message: Any) -> None:
@@ -481,7 +510,8 @@ class DiffusionWorkerClient:
         """``session``: only that child will do; a dead one raises instead of starting another."""
         # Pickled here, so an argument that cannot cross fails this call alone.
         body = pickle.dumps(
-            (account, (_request_context(), _hub_env()), *payload), protocol = _PICKLE_PROTOCOL
+            (account, (_request_context(), _hub_env(), _server_notes()), *payload),
+            protocol = _PICKLE_PROTOCOL,
         )
         session = session or self._ensure_started()
         call_id = next(self._ids)
@@ -724,6 +754,10 @@ class DiffusionWorkerBackend:
             yield
         finally:
             self._client.cancel(call_id, pending)
+            # A Stop that matched the waiter before it left must show once this returns.
+            pending.event.wait()
+            if cancel is not None and pending.ok and pending.value:
+                cancel.set()
 
     @property
     def generate(self) -> Callable[..., dict[str, Any]]:
@@ -833,6 +867,18 @@ class _Server:
         pending = self._asked.pop(ask_id)
         pending.value = answer
         pending.event.set()
+
+
+class _WaiterStop(threading.Event):
+    """A waiter's cancel event; ``over`` is set by it and by the server leaving the scope."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.over = threading.Event()
+
+    def set(self) -> None:
+        super().set()
+        self.over.set()
 
 
 class _FinishedImages:
@@ -1045,11 +1091,11 @@ def serve(target: Any, stdin, stdout) -> None:
 
     def run(op: str, call_id: int, body: bytes, ticket: GenerationTicket) -> None:
         try:
-            account, (context, hub_env), *payload = pickle.loads(body)
+            account, (context, hub_env, notes), *payload = pickle.loads(body)
             _call_id.set(call_id)
             if op == "enter":
                 scope, signals = payload
-                waited = threading.Event()
+                waited = _WaiterStop()
                 manager = getattr(target, scope)(*((waited,) if signals else ()))
                 if account is None:
                     manager.__enter__()
@@ -1059,11 +1105,9 @@ def serve(target: Any, stdin, stdout) -> None:
                 value = None
             elif op == "waiter":
                 manager, waited = entered.pop(payload[0])
-                ended = threading.Event()
-                ticket.bind(ended)
+                ticket.bind(waited.over)
                 try:
-                    while not (waited.wait(0.05) or ended.is_set()):
-                        pass
+                    waited.over.wait()
                 finally:
                     manager.__exit__(None, None, None)
                 value = waited.is_set()
@@ -1094,6 +1138,7 @@ def serve(target: Any, stdin, stdout) -> None:
                     method, args, kwargs, callbacks = payload
                 _enter_context(context)
                 _enter_hub_env(hub_env)
+                _enter_server_notes(*notes)
                 kwargs.update({name: callback(call_id, name) for name in callbacks})
                 fn = getattr(target, method)
 

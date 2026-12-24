@@ -61996,10 +61996,10 @@ async def diffusion_generate_progress(
     ):
         return _hidden()
 
-    progress = get_active_diffusion_engine().generate_progress()
     if preview is True:  # a direct call gets the Query default object
         from core.inference.diffusion_preview import note_preview_watch
         note_preview_watch("image")
+    progress = get_active_diffusion_engine().generate_progress()
     log_media_generation_progress("image", progress)
     if not progress["active"]:
         from core.inference.flux3_prompt_upsampler import progress as upsampler_progress

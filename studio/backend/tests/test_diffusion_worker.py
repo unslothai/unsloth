@@ -172,6 +172,18 @@ _FAKE = textwrap.dedent(
 
             return _pinned_checkpoint.get(), oom_split_blocked(), current_batch_rows()
 
+        def notes(self, repo_id, filename):
+            from core.inference.diffusion_hub_evidence import cached_family
+            from core.inference.diffusion_preview import preview_watched
+
+            now = time.monotonic()
+            return cached_family(repo_id, filename), preview_watched("image", now - 60, now)
+
+        def cache_only(self):
+            from core.inference.diffusion_lora import _CACHE_ONLY
+
+            return _CACHE_ONLY.get()
+
         def hub(self):
             from utils.hf_cache_settings import get_hf_cache_paths
 
@@ -402,6 +414,16 @@ def test_leaving_a_waiter_unregisters_it_without_signalling(backend):
     assert not stopped.is_set()
 
 
+def test_a_stop_before_leaving_a_waiter_shows_on_return(backend):
+    backend.set_transition(True)
+    for _ in range(20):
+        stopped = threading.Event()
+        with backend.generation_waiter(stopped):
+            assert backend.cancel_generate() is True
+        assert stopped.is_set()
+        assert backend.waiter_count() == 0
+
+
 def test_a_waiter_and_a_rider_belong_to_the_calling_account(backend):
     for scope in (backend.generation_waiter, backend.generation_rider):
         stopped = threading.Event()
@@ -455,6 +477,27 @@ def test_a_card_pinned_to_none_is_not_unplanned(backend):
         assert backend.planned_ordinal() is None
     finally:
         _PLANNED_ORDINAL.reset(token)
+
+
+def test_what_the_routes_noted_reaches_the_worker(backend, monkeypatch):
+    from core.inference import diffusion_hub_evidence, diffusion_preview
+
+    monkeypatch.setattr(diffusion_hub_evidence, "_HEADER_VERDICTS", {})
+    monkeypatch.setattr(diffusion_preview, "_last_watch", {})
+    pick = ("owner/finetune", "model.safetensors")
+    assert backend.notes(*pick) == (None, False)
+    diffusion_hub_evidence._remember(*pick, "sdxl")
+    diffusion_preview.note_preview_watch("image")
+    assert backend.notes(*pick) == ("sdxl", True)
+    diffusion_preview.note_preview_watch("image", now = time.monotonic() - 30)
+    assert backend.notes(*pick) == ("sdxl", False)
+
+
+def test_cached_only_loras_reach_the_worker(backend):
+    from core.inference.diffusion_lora import cache_only_loras
+    with cache_only_loras():
+        assert backend.cache_only() is True
+    assert backend.cache_only() is False
 
 
 def test_a_changed_cache_folder_reaches_a_running_worker(backend, monkeypatch, tmp_path):
