@@ -303,18 +303,23 @@ def test_studio_registers_it_alone():
     out = run(
         f"""
         sys.path.insert(0, {os.path.dirname(os.path.dirname(os.path.abspath(__file__)))!r})
+        import time
         spec = importlib.util.spec_from_file_location("bnb_stand_in", {helper!r})
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
         real, sys.platform = sys.platform, "linux"
         elsewhere = helper.install_bnb_stand_in()
         sys.platform = "win32"
-        first, second = helper.install_bnb_stand_in(), helper.install_bnb_stand_in()
+        start = time.perf_counter()
+        first = helper.install_bnb_stand_in()
+        took = time.perf_counter() - start
+        second, support = helper.install_bnb_stand_in(), list(helper.low_bit_support())
         sys.platform = real
         clean = "unsloth" not in sys.modules and "torch" not in sys.modules
         import bitsandbytes
         from bitsandbytes import _quantize
         print("OUT " + json.dumps(dict(elsewhere = elsewhere, first = first, second = second, clean = clean,
+            support = support, quick = took < 1.0,
             shim = bool(getattr(bitsandbytes, "__unsloth_shim__", False)), light = _quantize.light(),
             finders = sum(bool(getattr(f, "_unsloth_bnb_shim", False)) for f in sys.meta_path))))
         """,
@@ -325,7 +330,52 @@ def test_studio_registers_it_alone():
         "first": True,
         "second": True,
         "clean": True,
+        "support": [True, True, True, "0.49.2"],
+        "quick": True,
         "shim": True,
         "light": True,
         "finders": 1,
+    }
+
+
+def test_cpu_keeps_decoded_weights_within_its_budget_and_drops_them():
+    out = run(
+        """
+        shim.install()
+        import gc
+        import torch
+        import bitsandbytes as bnb
+        from bitsandbytes.autograd import _functions as A
+        def layer(seed):
+            torch.manual_seed(seed)
+            made = bnb.nn.Linear4bit(128, 64, bias = False, quant_type = "nf4", compute_dtype = torch.float32)
+            return made.to("cpu")
+        A._CPU_DENSE_ROOM["bytes"] = 128 * 64 * 4 + 100  # room for one float32 weight
+        one, two = layer(0), layer(1)
+        x = torch.randn(3, 128)
+        with torch.inference_mode():
+            first = one(x)
+        kept, again = len(A._CPU_DENSE), one(x)
+        two(x)
+        full = len(A._CPU_DENSE)
+        x.requires_grad_()
+        one(x).sum().backward()  # a weight kept in inference mode still trains
+        same = torch.equal(first, again)
+        # The same layer with other codes: not the old weight.
+        fresh = layer(1)
+        one.weight = fresh.weight
+        changed = torch.equal(one(x), two(x))
+        del one, fresh
+        gc.collect()
+        print("OUT " + json.dumps(dict(kept = kept, full = full, same = same, changed = changed,
+                                       left = len(A._CPU_DENSE), room = A._CPU_DENSE_ROOM["bytes"])))
+        """
+    )
+    assert out == {
+        "kept": 1,
+        "full": 1,
+        "same": True,
+        "changed": True,
+        "left": 0,
+        "room": 128 * 64 * 4 + 100,
     }

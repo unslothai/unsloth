@@ -7156,12 +7156,15 @@ def _core_runs_prequantized_bnb() -> bool:
     if device_type is not None and hasattr(device_type, "ALLOW_PREQUANTIZED_MODELS"):
         return device_type.ALLOW_PREQUANTIZED_MODELS is True
     try:
-        if importlib.util.find_spec("bitsandbytes") is None:
+        from utils.bnb_stand_in import low_bit_support
+
+        support = low_bit_support()
+        if not support.four_bit:
             return False
         if IS_ROCM:
             # Below 0.49.2, AMD Instinct cannot run the blocksize 64 the pre-quantized uploads use.
             from packaging.version import Version
-            return Version(pkg_version("bitsandbytes")) >= Version("0.49.2")
+            return Version(support.version) >= Version("0.49.2")
     except Exception:
         return False
     return True

@@ -290,12 +290,14 @@ def _dequantize_4bit_pairs(packed, absmax, code, blocksize, n, dtype):
     as fast on a CPU and with a third of the temporary memory on a GPU without Triton."""
     pairs = torch.stack([code.repeat_interleave(16), code.repeat(16)], dim = -1)
     out = torch.empty(packed.numel() * 2, dtype = dtype, device = packed.device)
+    # int64: on a CPU the lookup converts int32 indices first, one thread at a time. On a GPU the memory counts.
+    index = torch.int64 if packed.device.type == "cpu" else torch.int32
     half = blocksize // 2
     whole = packed.numel() // half
     step = max(1, (1 << (18 if packed.device.type == "cpu" else 25)) // half)
     for start in range(0, whole, step):
         stop = min(whole, start + step)
-        values = torch.nn.functional.embedding(packed[start * half : stop * half].int(), pairs)
+        values = torch.nn.functional.embedding(packed[start * half : stop * half].to(index), pairs)
         torch.mul(
             values.view(-1, blocksize),
             absmax[start:stop, None],
