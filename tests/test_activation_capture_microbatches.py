@@ -221,3 +221,35 @@ def test_grad_norms_drop_the_fp16_loss_scale(tmp_path):
     cb.on_log(None, _state(1), None, logs = {"loss": 1.0})
     record = json.loads((tmp_path / "activation_log.jsonl").read_text().splitlines()[-1])
     assert record["grad_norms"]["0"] == pytest.approx((2 * H) ** 0.5)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason = "needs two GPUs")
+def test_data_parallel_replicas_match_one_gpu(tmp_path):
+    records = []
+    for replicas in (1, 2):
+        out = tmp_path / str(replicas)
+        model, cap = _capture(out, checkpointed = False)
+        model.cuda(0)
+        net = torch.nn.DataParallel(model, [0, 1]) if replicas == 2 else model
+        x = torch.arange(4.0 * 2 * H).reshape(4, 2, H).cuda(0).requires_grad_()
+        cap.mark_capture(step = 0)
+        net(x).sum().backward()
+        cap.flush()
+        records.append(json.loads((out / "activation_log.jsonl").read_text()))
+    one, two = records
+    for key in ("0", "1"):
+        assert two["layers"][key]["mean_abs"] == pytest.approx(one["layers"][key]["mean_abs"])
+        assert two["grad_norms"][key] == pytest.approx(one["grad_norms"][key])
+
+
+def test_sums_on_several_devices_are_merged_at_flush(tmp_path):
+    model, cap = _capture(tmp_path, checkpointed = False)
+    cap.mark_capture(step = 0)
+    ones = torch.ones(H)
+    cap._add_sums(0, "gpu0", 2, ones * 2, ones)
+    cap._add_sums(0, "gpu1", 2, ones * 6, ones)
+    cap._grad_sq[0] = {"gpu0": 9.0, "gpu1": 16.0}
+    cap.flush()
+    record = json.loads((tmp_path / "activation_log.jsonl").read_text())
+    assert record["layers"]["0"] == {"mean_abs": [2.0] * H, "mean": [0.5] * H}
+    assert record["grad_norms"]["0"] == 5.0

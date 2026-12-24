@@ -225,9 +225,10 @@ class ActivationCapture:
         self._grad_hooks: List[torch.utils.hooks.RemovableHook] = []
         self._buffer: Dict[int, Dict[str, List[float]]] = {}
         self._grad_buffer: Dict[int, float] = {}
-        # Per-step sums across gradient-accumulation microbatches; _buffer / _grad_buffer hold their means / norms.
+        # Per-step sums across gradient-accumulation microbatches, {layer: {device: sums}}: DataParallel replicas
+        # run these hooks in parallel threads, one per device.
         self._act_sums: Dict = {}
-        self._grad_sq: Dict[int, float] = {}
+        self._grad_sq: Dict[int, Dict] = {}
         # Fallback dedup of checkpoint recomputes when torch cannot say it is inside backward.
         self._captured_layers: set = set()
         self._should_capture: bool = False
@@ -433,17 +434,19 @@ class ActivationCapture:
 
     def _make_layer_hook(self, layer_idx: int, kind: str):
         """Return a forward hook closure for the given layer index and kind."""
-        key = (layer_idx, kind)
 
         def hook(module, inputs, output):
             if not self._should_capture:
                 return
             # Gradient checkpointing re-runs the forward inside backward; that is the same microbatch again.
-            if _in_backward() if _CAN_TELL_BACKWARD else key in self._captured_layers:
+            if _CAN_TELL_BACKWARD and _in_backward():
                 return
 
             hidden = output[0] if isinstance(output, tuple) else output
             if not isinstance(hidden, torch.Tensor):
+                return
+            key = (layer_idx, kind, hidden.device)
+            if not _CAN_TELL_BACKWARD and key in self._captured_layers:
                 return
 
             if self.config.full_coverage and kind == "layer":
@@ -454,8 +457,7 @@ class ActivationCapture:
                     for c in rows.split(_FULL_COVERAGE_ROWS):
                         sum_abs = sum_abs + c.abs().sum(dim = 0, dtype = torch.float32)
                         total = total + c.sum(dim = 0, dtype = torch.float32)
-                    n, a, t = self._act_sums.get(layer_idx, (0, 0.0, 0.0))
-                    self._act_sums[layer_idx] = (n + rows.shape[0], a + sum_abs, t + total)
+                    self._add_sums(layer_idx, rows.device, rows.shape[0], sum_abs, total)
                 self._captured_layers.add(key)
                 return
 
@@ -464,20 +466,22 @@ class ActivationCapture:
                 # Read at call time: full coverage re-picks the columns at the first flush.
                 flat = hidden.detach().flatten(0, -2)[..., self._sampled_channels].float()  # [*, K]
                 buf_key = layer_idx if kind == "layer" else f"{layer_idx}_mlp"
-                n, sum_abs, total = self._act_sums.get(buf_key, (0, 0.0, 0.0))
-                n, sum_abs, total = (
-                    n + flat.shape[0],
-                    sum_abs + flat.abs().sum(dim = 0),
-                    total + flat.sum(dim = 0),
+                self._add_sums(
+                    buf_key, flat.device, flat.shape[0], flat.abs().sum(dim = 0), flat.sum(dim = 0)
                 )
-                self._act_sums[buf_key] = (n, sum_abs, total)
-                self._buffer[buf_key] = {
-                    "mean_abs": (sum_abs / n).tolist(),
-                    "mean": (total / n).tolist(),
-                }
             self._captured_layers.add(key)
 
         return hook
+
+    def _add_sums(self, key, device, n, sum_abs, total):
+        per_device = self._act_sums.setdefault(key, {})
+        n0, a0, t0 = per_device.get(device, (0, 0.0, 0.0))
+        per_device[device] = (n0 + n, a0 + sum_abs, t0 + total)
+
+    def _merged_sums(self, key):
+        parts = list(self._act_sums[key].values())
+        dev = parts[0][1].device
+        return tuple(sum(p[i].to(dev) if i else p[i] for p in parts) for i in range(3))
 
     def _make_grad_hook(self, layer_idx: int):
         """Return a backward hook closure to capture gradient norms.
@@ -502,9 +506,8 @@ class ActivationCapture:
                     torch.linalg.vector_norm(c, dtype = torch.float32).square()
                     for c in rows.split(_GRAD_NORM_ROWS)
                 )
-                sq = self._grad_sq.get(layer_idx, 0.0) + float(part)
-                self._grad_sq[layer_idx] = sq
-                self._grad_buffer[layer_idx] = math.sqrt(sq) / self._grad_scale
+                per_device = self._grad_sq.setdefault(layer_idx, {})
+                per_device[rows.device] = per_device.get(rows.device, 0.0) + float(part)
 
         return hook
 
@@ -541,10 +544,20 @@ class ActivationCapture:
         Called by :class:`ActivationCaptureCallback` after each step completes.
         """
         full = self.config.full_coverage and any(isinstance(k, int) for k in self._act_sums)
-        if not self._buffer and not self._grad_buffer and not full:
+        if not self._act_sums and not self._grad_sq:
             self._should_capture = False
             return
 
+        for key in self._act_sums:
+            if self.config.full_coverage and isinstance(key, int):
+                continue
+            n, sum_abs, total = self._merged_sums(key)
+            self._buffer[key] = {
+                "mean_abs": (sum_abs / n).tolist(),
+                "mean": (total / n).tolist(),
+            }
+        for layer_idx, parts in self._grad_sq.items():
+            self._grad_buffer[layer_idx] = math.sqrt(sum(parts.values())) / self._grad_scale
         coverage = self._reduce_full_coverage() if full else None
         record = {
             "step": self._step,
@@ -569,6 +582,7 @@ class ActivationCapture:
         self._buffer.clear()
         self._grad_buffer.clear()
         self._act_sums.clear()
+        self._grad_sq.clear()
         self._should_capture = False
         if self._metadata is not None and self.config.full_coverage:
             # Written once the first capture has chosen the pinned columns.
@@ -582,7 +596,7 @@ class ActivationCapture:
     def _reduce_full_coverage(self) -> Optional[dict]:
         cfg = self.config
         ids = sorted(k for k in self._act_sums if isinstance(k, int))
-        sums = [self._act_sums[i] for i in ids]
+        sums = [self._merged_sums(i) for i in ids]
         if len({s[1].shape for s in sums}) != 1:
             return None  # layers of different widths; the sampled path below still covers them
         dev = sums[0][1].device  # a sharded model keeps each layer's sums on its own GPU
