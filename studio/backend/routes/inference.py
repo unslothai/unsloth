@@ -50739,6 +50739,8 @@ def _allow_anthropic_web_search(
         and not has_client_tool
         and payload.enable_tools is None
         and payload.enabled_tools is None
+        # The tool loop would search the documents it names.
+        and not getattr(payload, "rag_scope", None)
     ):
         allow_web_search_for_request()
 

@@ -4769,6 +4769,7 @@ class TestAnthropicMessagesToolRouting:
             (True, None, "python", {}, False),
             (True, None, "web_search", {"enabled_tools": ["python"]}, False),
             (True, None, "web_search", {"enable_tools": True}, False),
+            (True, None, "web_search", {"rag_scope": {"kb_id": "kb"}}, False),
         ],
     )
     def test_claude_desktops_key_may_only_search_the_web(
