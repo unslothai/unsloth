@@ -33,6 +33,10 @@ def record_device_event() -> Any:
         return None
 
 
+_MAX_QUEUED = 8
+_IDLE_STRIDE = 4
+
+
 def paced_check(
     check_cancel: Any,
     record_event: Optional[Any] = None,
@@ -42,14 +46,19 @@ def paced_check(
     """To run before each call: call n waits for call n-2 to finish, so at most one earlier call is pending.
 
     Once such a wait took ``long_call_s``, each call waits for all earlier ones: a Stop outlasts only the running call.
-    A wait under ``short_call_s`` lets one more call queue up, so quick calls keep the device fed."""
+    A wait under ``short_call_s`` lets one more call queue up (at most ``_MAX_QUEUED``), so quick calls keep the device
+    fed. A device that is never behind is then looked at only every ``_IDLE_STRIDE`` calls: an event costs host time."""
     record = record_event or record_device_event
     pending: list = []
     queued = 1
+    idle = skip = 0
 
     def before_call(*_args: Any) -> None:
-        nonlocal queued
+        nonlocal queued, idle, skip
         check_cancel()
+        if skip:
+            skip -= 1
+            return
         pending.append(record())
         while len(pending) > queued:
             event = pending.pop(0)
@@ -68,7 +77,10 @@ def paced_check(
             if long_call_s is not None and waited >= long_call_s:
                 queued = 0
             elif short_call_s is not None and busy and queued and waited < short_call_s:
-                queued += 1
+                queued = min(queued + 1, _MAX_QUEUED)
+            idle = 0 if busy else idle + 1
+        if short_call_s is not None and idle >= 2 * _MAX_QUEUED:
+            skip = _IDLE_STRIDE - 1
         check_cancel()
 
     return before_call

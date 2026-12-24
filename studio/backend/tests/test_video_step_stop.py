@@ -145,9 +145,37 @@ def _unfinished(
 def test_quick_blocks_queue_up_and_long_ones_do_not():
     assert _unfinished(2) == 1
     assert _unfinished(2, short_call_s = 10.0) > 3
+    assert _unfinished(2, passes = 4, short_call_s = 10.0) == stop_pacing._MAX_QUEUED
     assert _unfinished(2, long_call_s = 0.0, short_call_s = 10.0) == 0
     # A device that is never behind says nothing about the length of its calls.
     assert _unfinished(0, short_call_s = 10.0) == 1
+
+
+def test_a_device_that_is_never_behind_is_looked_at_less_often_until_it_is():
+    polls, events, stop = [0], [], [False]
+
+    def record():
+        events.append(_Event(polls[0]))
+        return events[-1]
+
+    def check():
+        if stop[0]:
+            raise stop_pacing.StopRequested()
+
+    before = stop_pacing.paced_check(check, record, long_call_s = 0.0, short_call_s = 10.0)
+    for _ in range(100):
+        before()
+    assert len(events) < 45
+    stop[0] = True
+    with pytest.raises(stop_pacing.StopRequested):
+        before()  # a Stop is seen at every call, looked at or not
+    stop[0], polls[0] = False, 2
+    for _ in range(20):
+        before()
+    seen = len(events)
+    for _ in range(10):
+        before()
+    assert len(events) == seen + 10 and sum(e.polls >= 0 for e in events) == 0
 
 
 def test_other_threads_and_whole_compiled_denoisers_are_left_alone():
