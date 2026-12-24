@@ -370,10 +370,11 @@ def model_facts(
         facts["family"] = str(getattr(config, "model_type", "") or "")
         facts["multimodal"] = getattr(config, "vision_config", None) is not None
         facts.update(_config_traits(config))
+        # The estimate reads the raw config.json as a namespace: a multimodal MoE keeps its counts in text_config.
         text = (
             config.get_text_config()
             if callable(getattr(config, "get_text_config", None))
-            else config
+            else getattr(config, "text_config", None) or config
         )
         experts = next(
             (

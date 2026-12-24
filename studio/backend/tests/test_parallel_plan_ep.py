@@ -131,7 +131,7 @@ def test_auto_expert_parallel_on_eight_gpus_uses_every_rank():
         (_host(), _moe(6.0), None),  # fits every GPU: DDP
         (_host(ep = False), _moe(20.0, shard = 11.0), None),  # no expert parallel in Core
         (_host(transformers = (4, 57)), _moe(20.0, shard = 11.0), None),  # per-expert modules
-        (_host(), _moe(20.0, shard = 11.0, family = "qwen2_moe"), None),  # no parity run
+        (_host(), _moe(20.0, shard = 11.0, family = "jetmoe"), None),  # no parity run
         (_host(), _moe(20.0, shard = 11.0, mode = "full"), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = None), None),
         (_host(), _moe(20.0, shard = 11.0, expert_gb = 4.0), None),  # 18 GB per rank does not fit
@@ -259,6 +259,43 @@ def test_model_facts_carry_experts_and_prequantization(monkeypatch):
     assert (
         bnb["quant_method"] == "bitsandbytes" and 0 < bnb["expert_gb"] < lora["expert_gb"] / 3
     ), bnb
+
+
+@pytest.mark.parametrize("model_type", ["gemma4", "qwen4_moe"])
+def test_automatic_reads_the_expert_count_of_a_multimodal_moe(monkeypatch, model_type):
+    """Studio reads config.json as a plain namespace, where only text_config names the experts."""
+    from utils.hardware import hardware as hw
+
+    text = types.SimpleNamespace(
+        model_type = f"{model_type}_text",
+        hidden_size = 2816,
+        intermediate_size = 2112,
+        moe_intermediate_size = 704,
+        num_experts = 128,
+        num_hidden_layers = 30,
+        num_attention_heads = 16,
+        num_key_value_heads = 8,
+        vocab_size = 262144,
+    )
+    config = types.SimpleNamespace(
+        model_type = model_type, text_config = text, vision_config = types.SimpleNamespace()
+    )
+    monkeypatch.setattr(
+        hw,
+        "estimate_required_model_memory_gb",
+        lambda *a, **k: (
+            24.4,
+            {"vram_breakdown": {"model_weights_gb": 16.7, "min_per_gpu_2": 13.0}},
+        ),
+    )
+    monkeypatch.setattr(hw, "_resolve_model_identifier_for_gpu_estimate", lambda name, **k: name)
+    monkeypatch.setattr(hw, "_load_config_for_gpu_estimate", lambda name, **k: config)
+    monkeypatch.setattr(pp, "_has_safetensors", lambda name, token: True)
+    facts = pp.model_facts("me/moe", load_in_4bit = True)
+    assert facts["num_experts"] == 128 and facts["is_moe"] and facts["family"] == model_type, facts
+    cards = [{"index": i, "name": "RTX 3090", "total_gb": 23.6, "free_gb": 23.2} for i in range(2)]
+    plan = pp.plan({"parallel_mode": "auto", "load_in_4bit": True}, _host(gpus = cards), facts)
+    assert plan["mode"] == "ep", plan
 
 
 def test_model_facts_flag_an_adapter_resolved_to_its_base(monkeypatch):
