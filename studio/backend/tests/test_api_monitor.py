@@ -1333,7 +1333,9 @@ def test_monitor_kept_models_have_their_own_context_and_queue(monkeypatch):
     monkeypatch.setattr(inf.model_slots, "current_account_id", lambda: "alice")
     monkeypatch.setattr(inf.account_access, "managed_account", lambda: True)
     monkeypatch.setattr(inf.account_access, "resident_hidden", lambda *_: False)
-    monkeypatch.setattr(inf, "llama_admission_config_from_env", lambda: SimpleNamespace(enabled = True))
+    monkeypatch.setattr(
+        inf, "llama_admission_config_from_env", lambda: SimpleNamespace(enabled = True)
+    )
     monkeypatch.setattr(inf, "_direct_llama_inflight", 1)
     monkeypatch.setattr(
         inf,

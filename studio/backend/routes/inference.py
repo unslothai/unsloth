@@ -26462,6 +26462,7 @@ async def _forward_remote_approval_call(
 
 def _monitor_additional_models() -> list[dict]:
     """Public ids and admission snapshots for the caller's other servers, without routing a request."""
+
     def describe():
         model = public_model_id(_monitor_active_model())
         if not model:
@@ -26473,7 +26474,8 @@ def _monitor_additional_models() -> list[dict]:
         }
 
     return [
-        row for slot in model_slots.visible()
+        row
+        for slot in model_slots.visible()
         if (row := model_slots.in_slot(slot, describe)) is not None
     ]
 
