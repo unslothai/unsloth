@@ -7,6 +7,7 @@ deps are lazy so importing never fails on a missing one."""
 from __future__ import annotations
 
 import codecs
+import contextlib
 import functools
 import logging
 import os
@@ -825,6 +826,30 @@ def _pdf_markdown_skipping_tables(pymupdf4llm, doc, indices, calls, kwargs) -> l
     return [by_page[i] for i in indices]
 
 
+# The pymupdf4llm release _text_on_drawings_kept was checked against.
+_DRAWINGS_PYMUPDF4LLM = "0.3.4"
+
+
+# pymupdf4llm takes shapes close together, like highlights, for a picture and drops their text.
+@contextlib.contextmanager
+def _text_on_drawings_kept():
+    try:
+        from pymupdf4llm import VERSION
+        from pymupdf4llm.helpers import pymupdf_rag
+    except Exception:
+        VERSION = None
+    if VERSION != _DRAWINGS_PYMUPDF4LLM:
+        yield
+        return
+    is_significant = pymupdf_rag.is_significant
+    pymupdf_rag.is_significant = lambda box, paths: False
+    try:
+        yield
+    finally:
+        pymupdf_rag.is_significant = is_significant
+
+
+@_text_on_drawings_kept()
 def _pdf_markdown(doc, pages: range | None = None) -> list[str] | None:
     """Per-page Markdown via pymupdf4llm (index i is page i+1); None when unavailable or misaligned,
     so the caller falls back to plain PyMuPDF text."""

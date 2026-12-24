@@ -54,6 +54,10 @@ from .import_fixes import fix_compressed_tensors_kv_cache_in_training
 
 fix_compressed_tensors_kv_cache_in_training()
 del fix_compressed_tensors_kv_cache_in_training
+from .import_fixes import fix_compressed_tensors_model_setup
+
+fix_compressed_tensors_model_setup()
+del fix_compressed_tensors_model_setup
 
 # FP8 checkpoints dequantize on CPU: cast their tensors to the requested dtype, as the GPU route does.
 from .import_fixes import fix_transformers_fp8_modulelist_experts
@@ -66,6 +70,13 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
+
+# As on the GPU route: a torchcodec without FFmpeg would fail every datasets Audio column.
+from .import_fixes import disable_torchcodec_if_broken, patch_torchcodec_audio_decoder
+
+patch_torchcodec_audio_decoder()
+disable_torchcodec_if_broken()
+del disable_torchcodec_if_broken, patch_torchcodec_audio_decoder
 
 # vLLM >= 0.12 renamed GuidedDecodingParams -> StructuredOutputsParams, and TRL's availability checks are
 # always-truthy tuples on transformers >= 5.3; both must run before install_cpu_training_defaults() imports TRL.
@@ -298,6 +309,33 @@ def _import_without_triton(module, stub_models = False):
         if f"{__package__}.{sub}" not in sys.modules:
             _stub_package(sub)
     return importlib.import_module(name)
+
+
+def _patch_cpu_lora_merge():
+    try:
+        from peft.tuners.tuners_utils import BaseTuner
+    except Exception:
+        return
+    original = BaseTuner._unload_and_optionally_merge
+    if getattr(original, "_unsloth_lora_merge_patched", False):
+        return
+
+    @functools.wraps(original)
+    def unload(self, *args, **kwargs):
+        if BaseTuner._unload_and_optionally_merge is not unload:
+            return original(self, *args, **kwargs)
+        BaseTuner._unload_and_optionally_merge = original
+        try:
+            _import_without_triton("models.lora_merge", stub_models = True).patch_peft_lora_merge()
+        except Exception as error:
+            print(f"Unsloth (CPU): merging with PEFT's own rounding ({error!r}).")
+        return BaseTuner._unload_and_optionally_merge(self, *args, **kwargs)
+
+    unload._unsloth_lora_merge_patched = True
+    BaseTuner._unload_and_optionally_merge = unload
+
+
+_patch_cpu_lora_merge()
 
 
 def _gguf_packed_module():
@@ -598,7 +636,8 @@ def _cpu_requested_float32(args, kwargs):
     return dtype is torch.float32
 
 
-def _register_cpu_glm5_next(name, adapter_base, where):
+def _cpu_model_config(name, adapter_base, where):
+    """config.json of the model, or of its adapter's base, as a dict; empty when it cannot be read."""
     from transformers import PretrainedConfig
 
     where = {k: v for k, v in where.items() if v is not None}
@@ -614,12 +653,37 @@ def _register_cpu_glm5_next(name, adapter_base, where):
             where.pop("subfolder", None)
             where["revision"] = adapter_base[1]
             if _is_network_share(str(name)):
-                return
-        config, _ = PretrainedConfig.get_config_dict(name, **where)
+                return {}
+        return PretrainedConfig.get_config_dict(name, **where)[0]
     except Exception:
-        return  # the load itself reports it
+        return {}  # the load itself reports it
+
+
+def _register_cpu_glm5_next(config):
     if config.get("model_type") == "glm5_next_text":
         _import_without_triton("models.gguf_packed_archs").glm5_next_causal_lm()
+
+
+@contextlib.contextmanager
+def _cpu_packed_experts(config):
+    """Experts of an NVFP4 / MXFP8 checkpoint in 16-bit, as every other layer of it on CPU. Transformers has no
+    converter for the experts of some models (Gemma 4 26B-A4B) and would leave them random."""
+    quant = config.get("quantization_config") or (config.get("text_config") or {}).get(
+        "quantization_config"
+    )
+    if (quant or {}).get("quant_method") not in ("compressed-tensors", "compressed_tensors"):
+        yield
+        return
+    loader = _import_without_triton("models.packed_expert_loader", stub_models = True)
+    env = loader.PACKED_EXPERTS_ENV
+    if not loader.install_packed_expert_loading() or os.environ.get(env) is not None:
+        yield
+        return
+    os.environ[env] = "0"
+    try:
+        yield
+    finally:
+        os.environ.pop(env, None)
 
 
 def _cpu_from_pretrained(
@@ -633,6 +697,14 @@ def _cpu_from_pretrained(
     from ._gguf_load import require_gguf_package
 
     require_gguf_package(kwargs.get("gguf_file"))
+    requested_name = kwargs.get("model_name", args[0] if args else None)
+    if requested_name is not None and not kwargs.get("gguf_file"):
+        from .models.nemochonk import resolve_nemochonk
+
+        hub_names = ("token", "revision", "cache_dir", "local_files_only")
+        resolved_name = resolve_nemochonk(requested_name, *map(kwargs.get, hub_names))
+        if resolved_name != requested_name:
+            args, kwargs = args[1:], {**kwargs, "model_name": resolved_name, "revision": None}
     packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
     where = {
         k: kwargs.get(k)
@@ -674,10 +746,12 @@ def _cpu_from_pretrained(
             kwargs["rope_scaling"] = _load_by_file(
                 "_rope_scaling", "models", "_rope_scaling.py"
             )._fold_rope_parameters(kwargs.get("rope_scaling"), kwargs)
+    config = {}
     if not kwargs.get("gguf_file"):
-        _register_cpu_glm5_next(
+        config = _cpu_model_config(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
+        _register_cpu_glm5_next(config)
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
@@ -686,7 +760,16 @@ def _cpu_from_pretrained(
             kwargs.get("local_files_only"),
             kwargs.get("cache_dir"),
         )
-    with packed_load or contextlib.nullcontext(), tokenizer_overrides, tokenizer_hub, pissa_init:
+    packed_experts = (
+        _cpu_packed_experts(config) if packed_load is None else contextlib.nullcontext()
+    )
+    with (
+        packed_load or contextlib.nullcontext(),
+        packed_experts,
+        tokenizer_overrides,
+        tokenizer_hub,
+        pissa_init,
+    ):
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if _cpu_requested_float32(args, kwargs):
         # Keep an explicit float32 request in float32; generated RL/SFT trainers would pick fp16 autocast on CPU.
