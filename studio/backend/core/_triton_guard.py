@@ -183,6 +183,18 @@ def _load_kernel_compiler() -> None:
         ask(major * 10 + minor) if inspect.signature(ask).parameters else ask()
 
 
+def _ptxas_file(triton_file: str) -> str:
+    """The ptxas Triton runs for this PC's newest card, by the same rule as unsloth/_triton_off.py."""
+    import torch  # noqa: PLC0415
+
+    folder = os.path.join(os.path.dirname(triton_file), "backends", "nvidia", "bin")
+    blackwell = os.path.join(folder, "ptxas-blackwell.exe")
+    cards = map(torch.cuda.get_device_capability, range(torch.cuda.device_count()))
+    if max(cards, default = (0, 0)) >= (10, 0) and os.path.exists(blackwell):
+        return blackwell
+    return os.path.join(folder, "ptxas.exe")
+
+
 def _kernel_compiler_refused() -> BaseException | None:
     """The error if Windows keeps that file from running. It gets up to 30 seconds once per file, not at every start."""
     refusals = _refusals()
@@ -209,10 +221,7 @@ def _kernel_compiler_refused() -> BaseException | None:
             # A refused DLL was asked for again already; a refused program was not.
             if not refusals.is_refusal(exc) or "Smart App Control blocked" in str(exc):
                 raise
-            folder = os.path.join(os.path.dirname(triton.__file__), "backends", "nvidia", "bin")
-            refusals._try_again(
-                _load_kernel_compiler, exc, "triton", os.path.join(folder, "ptxas.exe")
-            )
+            refusals._try_again(_load_kernel_compiler, exc, "triton", _ptxas_file(triton.__file__))
 
     try:
         helper = _helper() if known else None

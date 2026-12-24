@@ -512,6 +512,18 @@ def test_a_refused_ptxas_turns_triton_off_and_the_next_start_does_not_wait(tmp_p
     assert _refused(tmp_path, body, ptxas_refused = True)["waited"] > 0
 
 
+def test_the_refused_ptxas_of_a_blackwell_card_is_named(tmp_path):
+    folder = tmp_path / "triton" / "backends" / "nvidia" / "bin"
+    folder.mkdir(parents = True)
+    (folder / "ptxas-blackwell.exe").touch()
+    body = """
+    def build():
+        return healthy
+    """
+    (message,) = _refused(tmp_path, body, ptxas_refused = True)["records"]
+    assert "ptxas-blackwell.exe" in message
+
+
 def test_a_refused_triton_itself_is_reported_once(tmp_path):
     got = _refused(
         tmp_path,

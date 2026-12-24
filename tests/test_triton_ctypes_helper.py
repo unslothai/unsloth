@@ -234,3 +234,38 @@ def test_the_installed_triton_takes_it(monkeypatch):
     finally:
         for driver, name, original in before:
             setattr(driver, name, original)
+
+
+def test_a_newer_triton_is_declined(monkeypatch, helper):
+    triton = pytest.importorskip("triton")
+    from triton.backends.nvidia import driver
+
+    names = ("compile_module_from_file", "compile_module_from_src")
+    before = {name: getattr(driver, name, None) for name in names}
+    monkeypatch.setattr(triton, "__version__", "3.10.0+git1")
+    assert helper.install("cuda_utils") is False
+    assert {name: getattr(driver, name, None) for name in names} == before
+
+
+def test_a_new_thread_has_a_context_before_its_pointers_are_looked_up(helper):
+    asked = []
+    helper._ensure_context = lambda device = 0: asked.append("context")
+    look_up = helper._cuda.cuPointerGetAttribute
+    helper._cuda.cuPointerGetAttribute = lambda *a: asked.append("pointer") or look_up(*a)
+    pinned = types.SimpleNamespace(data_ptr = lambda: 8192, is_cuda = False)
+    _launch(helper, ["*fp32"], [pinned])
+    assert asked == ["context", "pointer"]
+
+
+def test_the_signed_helper_is_still_taken_first(helper, monkeypatch, tmp_path):
+    path = os.path.join(os.path.dirname(_PATH), "_windows_refused_libraries.py")
+    spec = importlib.util.spec_from_file_location("_refusals_under_test", path)
+    refusals = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(refusals)
+    (tmp_path / "signed.py").write_text("signed = True\n")
+    monkeypatch.setattr(refusals, "_signed_helper", lambda *a: str(tmp_path / "signed.py"))
+    build = types.SimpleNamespace(_compile_so = lambda src, name: "built here")
+    refusals._use_signed_triton_helper(build)
+    taken = []
+    helper.start_driver(refusals, lambda: taken.append(build._compile_so("", name = "cuda_utils")))
+    assert taken[0] != "built here" and taken[0].signed

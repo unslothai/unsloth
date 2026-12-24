@@ -468,11 +468,11 @@ def launch(
     cuda = _cuda or _driver()
     if enter_hook is not None:
         enter_hook(launch_metadata)
+    config, config_address, attributes, attributes_address = _launch_memory()
     # kept: the tensor maps, which the driver reads during the launch
     parameters, kept = _parameters(annotations, signature, args, global_scratch, profile_scratch)
     if grid_x * grid_y * grid_z > 0:
         warps, ctas, shared = kernel_metadata
-        config, config_address, attributes, attributes_address = _launch_memory()
         chosen = []
         if shared > 228 * 1024:
             chosen.append((18, 3, 0, 0))  # oversized shared memory
@@ -528,7 +528,7 @@ class _Hip:
             raise RuntimeError(f"Triton Error [HIP]:  Code: {code}, Messsage: {text}")
 
     def pointer(self, address):
-        found = _u64()
+        found = _u64(address)
         code = self.lib.hipPointerGetAttribute(ctypes.addressof(found), 3, address)
         if code:
             self.lib.hipGetLastError()  # clears it
@@ -667,6 +667,7 @@ def install(name):
     """``name`` (cuda_utils or hip_utils) comes from here instead of the C compiler. False: not for this Triton."""
     try:
         backend, launch_format, known, build = _BACKENDS[name]
+        version = tuple(map(int, importlib.import_module("triton").__version__.split(".")[:2]))
         driver = importlib.import_module(f"triton.backends.{backend}.driver")
         with open(
             os.path.join(os.path.dirname(driver.__file__), "driver.c"), encoding = "utf-8"
@@ -675,6 +676,8 @@ def install(name):
         with open(driver.__file__, encoding = "utf-8") as file:
             asked = set(re.findall(r"\bmod\.(\w+)", file.read()))
     except Exception:
+        return False
+    if not (3, 7) <= version <= (3, 9):
         return False
     if launch_format not in source or not asked or not asked <= known:
         return False
@@ -700,13 +703,11 @@ def install(name):
 @contextlib.contextmanager
 def without_waiting(refusals):
     """``refusals`` (_windows_refused_libraries.py) asks for a refused file once more, but not for up to 30 seconds."""
-    names = ("COMPILED_HERE", "WAIT_FOR")
-    before = {name: getattr(refusals, name) for name in names}
-    vars(refusals).update(dict.fromkeys(names, frozenset()))
+    before, refusals.WAITS = refusals.WAITS, (0.0,)
     try:
         yield
     finally:
-        vars(refusals).update(before)
+        refusals.WAITS = before
 
 
 def _active_driver():
