@@ -316,3 +316,63 @@ def test_a_failed_load_puts_the_old_attention_back(ltx25_load, monkeypatch):
     assert order == ["clear", "fp16"]
     backend._rollback_precommit_globals(None)  # what the load worker does with the error
     assert order == ["clear", "fp16", "clear"]
+
+
+def _live_at_feed_forward(pipe):
+    """Video-sized tensors alive when each block's feed-forward layer starts, and the widest activation inside it."""
+    import gc
+
+    tokens, wide = 32, [0]
+    counts = []
+
+    def enter(module, args):
+        width = args[0].shape[-1]
+        found = {
+            t.untyped_storage().data_ptr()
+            for t in gc.get_objects()
+            if isinstance(t, torch.Tensor)
+            and t.dtype == torch.float32
+            and tuple(t.shape) == (1, tokens, width)
+        }
+        counts.append(len(found))
+
+    def act(module, args, out):
+        wide[0] = max(wide[0], out.shape[1])
+
+    for block in pipe.transformer.transformer_blocks:
+        block.ff.register_forward_pre_hook(enter)
+        block.ff.net[0].register_forward_hook(act)
+    out = _run(pipe)
+    return out, counts, wide[0]
+
+
+def test_blocks_free_video_tensors_before_the_feed_forward_layer(turing, monkeypatch):
+    monkeypatch.setattr(diffusion_gguf_fp16, "_ROWS", 8)
+    monkeypatch.setenv("UNSLOTH_LTX2_BLOCK_MEMORY", "0")
+    stock = _dit()
+    _install(stock)
+    want, before, wide = _live_at_feed_forward(stock)
+    assert wide == 32
+
+    monkeypatch.delenv("UNSLOTH_LTX2_BLOCK_MEMORY")
+    pipe = _dit()
+    _install(pipe)
+    got, after, wide = _live_at_feed_forward(pipe)
+    assert wide == 8
+    assert len(before) == len(after) > 0
+    assert all(b - a == 4 for b, a in zip(before, after)), (before, after)
+    assert all(torch.equal(x, y) for x, y in zip(got, want))
+    held = "_unsloth_fp16_held_weight"
+    assert not any(held in m.__dict__ for m in pipe.transformer.modules())
+
+
+def test_a_changed_diffusers_block_keeps_its_forward(turing, monkeypatch):
+    from core.inference import video_ltx2_block_memory
+
+    monkeypatch.setattr(
+        video_ltx2_block_memory, "_LAST_USES", (("no such line in this version", "x"),)
+    )
+    pipe = _dit()
+    assert _install(pipe) > 0
+    assert not any("forward" in b.__dict__ for b in pipe.transformer.transformer_blocks)
+    assert all(torch.isfinite(x).all() for x in _run(pipe))
