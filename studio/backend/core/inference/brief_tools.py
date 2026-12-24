@@ -59,7 +59,7 @@ FIELDS = {
 }
 BACKGROUND = " background is only for a server or a job that takes minutes."
 # Their descriptions stay: no short text explains these, so short texts must explain every other parameter.
-KEPT = {"image_queries", "lookup", "scope", "use_host_gh_config"}
+KEPT = {"image_queries", "key", "lookup", "scope", "use_host_gh_config"}
 
 
 def _described(schema: object) -> Iterator[dict]:

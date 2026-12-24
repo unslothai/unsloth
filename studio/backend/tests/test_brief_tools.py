@@ -125,18 +125,18 @@ def test_a_windows_terminal_still_says_which_shell_it_runs():
 
 
 @pytest.mark.parametrize(
-    "tool, name",
+    "tool, kept",
     [
-        (studio_tools.web_search_tool_with_images(), "image_queries"),
-        (studio_tools.TERMINAL_TOOL_FULL_ACCESS, "use_host_gh_config"),
-        (MEMORY_TOOL, "scope"),
+        (studio_tools.web_search_tool_with_images(), {"image_queries"}),
+        (studio_tools.TERMINAL_TOOL_FULL_ACCESS, {"use_host_gh_config"}),
+        (MEMORY_TOOL, {"key", "scope"}),
     ],
 )
-def test_a_parameter_no_short_text_explains_keeps_its_description(tool, name):
+def test_a_parameter_no_short_text_explains_keeps_its_description(tool, kept):
     whole = tool["function"]["parameters"]["properties"]
     short = _one_short(tool)["parameters"]["properties"]
-    assert short[name] == whole[name]
-    told = {name, *FIELDS.get(tool["function"]["name"], {})}
+    assert all(short[name] == whole[name] for name in kept)
+    told = {*kept, *FIELDS.get(tool["function"]["name"], {})}
     assert {key for key, value in short.items() if "description" in value} == told
 
 
