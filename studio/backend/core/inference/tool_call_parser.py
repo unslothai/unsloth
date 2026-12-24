@@ -137,14 +137,12 @@ BUDGET_EXHAUSTED_NUDGE = (
     "any more tools."
 )
 
-# The exact-args dup guard misses paraphrased re-searches, so also cap KB searches per turn
-RAG_MAX_SEARCHES_PER_TURN = 3
-# Retrieved passages land in the protected current exchange, so uncapped searches overflow.
 RAG_SEARCH_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
-RAG_SEARCH_CAP_NUDGE = (
-    "You have already searched the knowledge base several times this turn. "
-    "Do not search again. Answer the question using the passages already "
-    "retrieved above; if they do not contain the answer, say so plainly."
+# Exact-args dedup misses paraphrased re-searches; count consecutive searches that find nothing new.
+RAG_STALE_SEARCH_LIMIT = 3
+RAG_STALE_SEARCH_NUDGE = (
+    "\n\nYour last few searches found no new passages. Answer the question using "
+    "the passages you have; if they do not contain the answer, say so plainly."
 )
 
 
@@ -187,7 +185,10 @@ INTENT_SIGNAL = re.compile(
     r"|"
     r"\bhere['\u2019]?s (?:my |the |a )?(?:plan|approach)"
     r"|"
-    r"\b(?:now i|next i)\b"
+    # "Now I have both files in sync." is a result; "Now I have the search results." as the last words is not.
+    r"\b(?:now i|next i)\b(?!\s+have\b(?!\s+to\b)(?!\s+(?:enough|sufficient|everything|what|all\s+the"
+    r"|a\s+(?:clear|good|full|complete|better)|the\s+(?:\w+\s+)?(?:results?|info(?:rmation)?|data|details|contents?|context|output))"
+    r"\b[^.!?\n]*[.!:…\s]*\Z))"
     r")"
 )
 # Matches the GGUF default of 3 re-prompts; the safetensors and MLX loops inherit this cap from here.
@@ -248,9 +249,54 @@ def _mask_quote(match: re.Match) -> str:
     return (quoted[0] + first).ljust(len(quoted) - 1) + quoted[-1]
 
 
+# A promise about later replies ("I'll remember that", "from now on I'll ...") is not work left in this one.
+# "I'll save that for future chats" is, so after the promise's verb only habits ("keep", "be", ...) count.
+_LATER = (
+    r"\b(?:from\s+now\s+on|going\s+forward|(?<!the\s)next\s+time"
+    r"|in\s+(?:all\s+|any\s+)?future\s+(?:repl(?:y|ies)|answers?|messages?|sessions?|chats?|turns?))\b"
+)
+_STANDING_PROMISE = re.compile(
+    r"(?i)\b(?:i['’]ll|i\s+will)\s+(?:(?:also|always|definitely)\s+)?"
+    r"(?:remember\b(?!\s+to\b)|(?:keep|bear)\s+(?:that|this|it|them|these|those)\s+in\s+mind\b)"
+    r"(?![^.!?\n]*\b(?:and|then|by|let me|now)\b(?!\s+on\b))"
+    r"|(?<![^.!?\n])(?![^.!?\n]*\b(?:let me|now|sav(?:e|ing)|stor(?:e|ing)|memory)\b(?!\s+on\b))"
+    # A second "I'll" may be the work itself: "From now on I'll use tabs, and I'll update the file."
+    r"(?![^.!?\n]*\bi(?:['’]ll|\s+will)\b[^.!?\n]*\bi(?:['’]ll|\s+will|['’]m|\s+am)\b)"
+    r"(?:(?!\bi(?:['’]ll|\s+will|['’]m|\s+am)\b)[^.!?\n\"`“])*"
+    r"(?:\bi(?:['’]ll|\s+will)\s+(?:(?:also|always|definitely)\s+)?"
+    r"(?:keep(?!\s+an?\b)|be|avoid|stick|follow|do|answer|reply|respond)\b[^.!?\n\"`“]*)?"
+    + _LATER
+    + r"[^.!?\n]*"
+)
+
+
+_SPEAKER = re.compile(r"(?i)\W*(?:(?:first\W+)?i\b|let me|allow me|now i|next i)")
+# Under an announcement, a shell command or a list of steps is what is still to do; "Read speed: 125 MB/s" is a value.
+_STILL_TO_DO = re.compile(
+    r"(?im)^(?:[^\S\n]*```(?:bash|sh|shell|console|powershell)\b|(?:[^\S\n]|[\d.)*+#>-]|\[ \])*"
+    + _ACTION_VERB
+    + r"\b(?!(?: \w+)?[^\w\n]*:[^\w\n]*\d))"
+)
+
+
+def _acted_on(text: str) -> bool:
+    """The last announcement has its answer under it: "Let me list them:" and the list."""
+    *_, last = INTENT_SIGNAL.finditer(text)
+    below = text[last.end() :].partition("\n")[2].strip()
+    return bool(
+        _SPEAKER.match(last[0])
+        and len(below) >= 40
+        and not has_tool_signal(below)
+        and not _STILL_TO_DO.search(below)
+    )
+
+
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
-    if not 0 < len(stripped) < REPROMPT_MAX_CHARS or INTENT_SIGNAL.search(stripped) is None:
+    if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
+        return False
+    stripped = _STANDING_PROMISE.sub("", stripped).strip()
+    if INTENT_SIGNAL.search(stripped) is None or (shown and _acted_on(stripped)):
         return False
     # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
     tail = stripped if shown else ""
@@ -277,6 +323,37 @@ def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
         tail = tail[:start].rstrip()
         masked = masked[: len(tail)]
     return True
+
+
+# Their results tell the user nothing, so a reply written before them can stand as the answer.
+_RECORD_ONLY_TOOLS = frozenset({"edit_file", "update_memory", "update_todos", "create_skill"})
+_NARRATION = re.compile(
+    r"(?i)(?:^|[.!?\n])\s*(?:now\s+)?[a-z]+ing\b(?:[^.!?\n]|[.!?](?=\w))*[.!?…]*\Z|(?:[:…]|\.\.\.)\Z"
+)
+
+
+def answered_before_tools(conversation, reply: str | None = None) -> bool:
+    """The last tool round came with a finished reply and only recorded something, so a turn that
+    then only thinks has nothing left to say. ``reply`` overrides the replayed text."""
+    index = len(conversation)
+    while index and conversation[index - 1].get("role") == "tool":
+        index -= 1
+        result = str(conversation[index].get("content") or "").lstrip()
+        if result.startswith(TOOL_ERROR_PREFIXES):
+            return False
+        if result.startswith("Task list updated:") and "All steps are done." not in result:
+            return False
+    if index in (0, len(conversation)):
+        return False
+    message = conversation[index - 1]
+    names = {(call.get("function") or {}).get("name") for call in message.get("tool_calls") or []}
+    if not names or not names <= _RECORD_ONLY_TOOLS:
+        return False
+    text = message.get("content") if reply is None else reply
+    if not isinstance(text, str):
+        return False
+    text = re.sub(r"(?s)<think>.*?(?:</think>|\Z)", "", text).strip()
+    return bool(text) and not is_short_intent_without_action(text) and not _NARRATION.search(text)
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.
@@ -350,7 +427,7 @@ def thinking_exhausted_message(context_length: Optional[int] = None) -> str:
     window = f"{context_length}-token " if context_length else ""
     return (
         f"The model spent the whole of its {window}window on reasoning and had none "
-        "left for an answer, twice in a row.\n\n"
+        "left for an answer.\n\n"
         "To get past this:\n"
         "- Lower the reasoning effort, or turn thinking off\n"
         "- Or raise the context length, so a thought and an answer both fit\n"

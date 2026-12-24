@@ -94,7 +94,7 @@ def test_other_engines_and_unknown_models_are_plain_text(
         "accent_hint": expected_engine == "mtmd",
         "aligner": None,
         "cpu_only": False,
-        "max_seconds": 4 * 3600 if expected_engine == "audiocpp" else 30 * 60,
+        "max_seconds": 4 * 3600 if expected_engine else 30 * 60,
     }
 
 
@@ -103,8 +103,8 @@ def test_other_engines_and_unknown_models_are_plain_text(
     [
         (f"{REPO}/Qwen3-ASR-0.6B-GGUF", "audiocpp", None, 14400),
         (f"{REPO}/Qwen3-ASR-0.6B-GGUF", "audiocpp", "90", 5400),
-        ("small", "transformers", "90", 1800),
-        ("small", "gguf", None, 1800),
+        ("small", "transformers", "90", 5400),
+        ("small", "gguf", None, 14400),
     ],
 )
 def test_each_engine_reports_the_longest_audio_it_takes(
@@ -116,6 +116,7 @@ def test_each_engine_reports_the_longest_audio_it_takes(
         monkeypatch.setenv("UNSLOTH_STUDIO_TRANSCRIBE_MAX_MINUTES", env)
     assert caps.capabilities_for(model, engine)["max_seconds"] == seconds
     assert caps.max_seconds_for(engine) == seconds
+    assert caps.max_seconds_for(None) == 1800
 
 
 def test_a_failing_lookup_still_answers(hub, monkeypatch):

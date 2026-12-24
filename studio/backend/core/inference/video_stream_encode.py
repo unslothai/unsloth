@@ -521,14 +521,18 @@ class StreamEncode:
                 if audio is not None and not self._failed and self.valid:
                     try:
                         import av
-                        from diffusers.utils.export_utils import _write_audio
 
-                        from .video_encode import write_reference_audio
+                        from .video_encode import write_audio
 
                         if self._container is None or self._audio_stream is None:
                             raise RuntimeError("no open container")
-                        (write_reference_audio if self.reference else _write_audio)(
-                            self._container, self._audio_stream, audio, self.audio_sample_rate, av
+                        write_audio(
+                            self._container,
+                            self._audio_stream,
+                            audio,
+                            self.audio_sample_rate,
+                            av,
+                            reference = self.reference,
                         )
                     except Exception as exc:  # noqa: BLE001 - the stock exporter writes the clip instead
                         self.invalidate(f"audio mux failed: {type(exc).__name__}")
@@ -1037,3 +1041,30 @@ def open_h3_stream_encode(
         )
     except Exception:  # noqa: BLE001 - no PyAV, no CUDA or no parameters: encode afterwards
         return None
+
+
+def h3_stream_switches_on() -> bool:
+    """No environment switch keeps the host uint8 decode off. Torch-free: the model list polls it."""
+    from .video_encode import frame_threads_enabled
+    from .video_frames import nonfinite_check_enabled
+    from .video_minimax_h3_vae import h3_vae_u8_sink_enabled
+    from .video_nvenc import nvenc_requested
+
+    return (
+        stream_encode_enabled()
+        and frame_threads_enabled()
+        and nonfinite_check_enabled()
+        and h3_vae_u8_sink_enabled()
+        and not nvenc_requested()
+    )
+
+
+def h3_decode_streams_to_host(pipe: Any, fps: int) -> bool:
+    """Whether a render of ``pipe`` decodes into a host uint8 clip, asked of the session the render itself opens."""
+    session = open_h3_stream_encode(pipe, fps, engage = True)
+    if session is None:
+        return False
+    try:
+        return bool(session._sink) and _h3_sink_ready(session.vae, session.processor)
+    finally:
+        session.close()

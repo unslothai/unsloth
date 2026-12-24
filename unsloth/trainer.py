@@ -66,6 +66,7 @@ from unsloth.utils.packing import (
     _HYBRID_PACKING_ENV_VAR,
     _stateful_mixer_kind,
     hybrid_packing_opt_in_device,
+    install_packed_neftune_alpha,
     packing_boundary_blocker,
     patch_hybrid_linear_attention_varlen,
     per_document_packing_blocker,
@@ -945,49 +946,99 @@ def _uses_multimodal_rope(model_config) -> bool:
 _KNOWN_MODEL_PACKAGES = ("transformers", "unsloth", "unsloth_zoo", "peft")
 
 
-def _packed_rows_verdict(model, model_config):
-    """Numeric check that packed rows keep documents apart, for mRoPE models (Qwen2-VL / 2.5-VL build no
-    packed mask from 2D position_ids) and remote-code / unknown classes. None (not probed), "as_is",
-    "text_prepended" (needs [4, B, T] position_ids, text plane first) or "mixes"."""
+def _packed_rows_verdict(
+    model,
+    model_config,
+    packed_lengths = True,
+):
+    """Whether packed rows keep documents apart: None (cannot be checked), "as_is", "text_prepended" or "mixes"."""
     import torch
 
     if model is None or isinstance(model, str) or not isinstance(model, torch.nn.Module):
         return None
     target = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
     mrope = _uses_multimodal_rope(model_config)
-    unknown = type(target).__module__.split(".")[0] not in _KNOWN_MODEL_PACKAGES
-    if not (mrope or unknown):
+    known = type(target).__module__.split(".")[0] in _KNOWN_MODEL_PACKAGES
+    # The hybrid varlen shim wraps the outermost forward, so only a call through it is a packed training forward.
+    hybrid = getattr(model, "_unsloth_varlen_forward_wrapped", False)
+    if known and not hybrid and _is_hybrid_linear_attention_model(target):
         return None
-    # Verified per-document families; a backbone probe would also skip the hybrid varlen wrapper.
-    model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
-    if not unknown and model_type in _PROCESSOR_TEXT_PACKING_MROPE_MODELS:
+    if splits_rows_per_document(target):
         return None
-    cached = getattr(target, "_unsloth_packed_rows_verdict", None)
-    if cached is not None:
-        return cached
     config = getattr(target, "config", None)
     text_config = config.get_text_config() if hasattr(config, "get_text_config") else config
     vocab = getattr(text_config, "vocab_size", None)
     if next(target.parameters(), None) is None or not isinstance(vocab, int) or vocab < 20:
         return None
+    if known and any(p.is_meta or hasattr(p, "ds_id") for p in target.parameters()):
+        # Offloaded or ZeRO-3 weights: a forward outside the trainer's own wrappers cannot run.
+        model_type = str(getattr(model_config, "model_type", "") or "").removesuffix("_text")
+        if mrope and model_type not in _PROCESSOR_TEXT_PACKING_MROPE_MODELS:
+            raise RuntimeError("the weights of this mRoPE model are offloaded or partitioned")
+        return None
+    cache = getattr(target, "_unsloth_packed_rows_verdicts", None)
+    key = (getattr(text_config, "_attn_implementation", None), bool(hybrid), packed_lengths)
+    if isinstance(cache, dict) and key in cache:
+        return cache[key]
     from .models.rl import _packing_honored, _text_prepended_position_ids
+    from .utils.packing import _install_packed_mask_position_ids
 
-    # Remote code probed whole (its head may drop position_ids); others at the backbone (compiled heads may return no logits).
-    probe = target
-    if not unknown:
-        probe = getattr(target, "model", None)
-        if not isinstance(probe, torch.nn.Module):
-            probe = getattr(target, "base_model", target)
+    # What packing itself installs for OPT-like models, whose mask builder never sees position_ids.
+    _install_packed_mask_position_ids(target)
+
+    # Known classes probe the backbone (its head cannot mix rows); others run whole (their head may drop position_ids).
+    probes = [model if hybrid else target]
+    if known and not hybrid:
+        backbone = getattr(target, "model", None)
+        if not isinstance(backbone, torch.nn.Module):
+            backbone = getattr(target, "base_model", target)
+        if backbone is not target:
+            probes.insert(0, backbone)
+
+    def honored(position_transform):
+        for index, probe in enumerate(probes):
+            try:
+                return _packing_honored(
+                    probe,
+                    position_transform,
+                    packed_lengths = packed_lengths,
+                    compiled_blocks = not known,
+                )
+            except Exception:
+                if index == len(probes) - 1:
+                    raise
+
     verdict = "mixes"
-    if _packing_honored(probe, None, packed_lengths = True):
+    if honored(None):
         verdict = "as_is"
-    elif mrope and _packing_honored(probe, _text_prepended_position_ids, packed_lengths = True):
+    elif mrope and honored(_text_prepended_position_ids):
         verdict = "text_prepended"
     try:
+        target._unsloth_packed_rows_verdicts = {**(cache or {}), key: verdict}
         target._unsloth_packed_rows_verdict = verdict
     except Exception:
         pass
     return verdict
+
+
+def _dpo_padding_free_allowed(model):
+    """TRL's DPO `padding_free = True` flattens a batch into one row and passes position_ids alone."""
+    if model is None or isinstance(model, str):
+        return True
+    base = model.get_base_model() if callable(getattr(model, "get_base_model", None)) else model
+    try:
+        # Nothing hands packed_seq_lengths to the hybrid shim or expands mRoPE position_ids on this route.
+        mixes = _is_hybrid_linear_attention_model(base) or _packed_rows_verdict(
+            model, getattr(base, "config", None), packed_lengths = False
+        ) in ("mixes", "text_prepended")
+    except Exception as error:
+        logger.info(f"Unsloth: packed-row check failed ({type(error).__name__}: {error}).")
+        mixes = True
+    if mixes:
+        logger.warning(
+            f"Unsloth: padding_free=True ignored ({type(base).__name__} mixes tokens across packed documents)."
+        )
+    return not mixes
 
 
 def _install_text_prepended_position_ids(model):
@@ -2142,6 +2193,18 @@ def _backwards_compatible_trainer(trainer_class, config_class):
 
     @wraps(original_init)
     def new_init(self, *args, **kwargs):
+        names = list(inspect.signature(original_init).parameters)[1:]
+        index = names.index("args") if "args" in names else len(args)
+        if len(args) > index:
+            from transformers import TrainingArguments
+
+            # Rebuilt below like a keyword one: trl does it after the length is set and cuts SFT rows to 1024 tokens.
+            if isinstance(args[index], TrainingArguments) and not isinstance(
+                args[index], _config_family(config_class)
+            ):
+                kwargs = dict(**dict(zip(names, args)), **kwargs)
+                args = ()
+
         # tokenizer is now processing_class.
         trainer_params = _resolve_trainer_params(trainer_class, original_init)
 
@@ -2322,7 +2385,9 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 if isinstance(model, str) and model_config is not None
                 else model
             )
-            is_hybrid = _is_hybrid_linear_attention_model(hybrid_target)
+            is_hybrid = _is_hybrid_linear_attention_model(
+                hybrid_target
+            ) and not splits_rows_per_document(model, model_types)
             # Hybrid models pack only when the varlen shim's kernel checks and exactness probe pass.
             if (
                 is_hybrid
@@ -2466,6 +2531,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                 _should_pack(config_arg)
                 or requested_padding_free
                 or _should_auto_padding_free(config_arg)
+                or getattr(config_arg, "eval_packing", None)
             )
         ):
             try:
@@ -2770,15 +2836,24 @@ def _patch_sft_trainer_auto_packing(trl_module):
             except Exception:
                 loaded_types = ()
         loaded_model = getattr(self, "model", None)
-        if (
-            _packing_gate_deferred
-            and (
-                packing_active
-                or getattr(config_arg, "padding_free", False)
-                or getattr(config_arg, "eval_packing", False)
-            )
-            and packing_boundary_blocker(loaded_model, loaded_types) is not None
+        loaded_mixes = False
+        if _packing_gate_deferred and (
+            packing_active
+            or getattr(config_arg, "padding_free", False)
+            or getattr(config_arg, "eval_packing", False)
         ):
+            loaded_mixes = packing_boundary_blocker(loaded_model, loaded_types) is not None
+            if not loaded_mixes:
+                try:
+                    packed_rows = _packed_rows_verdict(
+                        loaded_model, getattr(loaded_model, "config", None)
+                    )
+                except Exception as error:
+                    logger.info(
+                        f"Unsloth: packed-row check failed ({type(error).__name__}: {error})."
+                    )
+                loaded_mixes = packed_rows == "mixes"
+        if loaded_mixes:
             raise ValueError(
                 f"Unsloth: {type(getattr(self, 'model', None)).__name__} mixes tokens across packed documents, "
                 "which could not be detected before the trainer was built because `model` was given by name. "
@@ -2814,6 +2889,8 @@ def _patch_sft_trainer_auto_packing(trl_module):
         trainer_args = getattr(self, "args", None)
         trainer_packing = bool(trainer_args and getattr(trainer_args, "packing", False))
         trainer_padding_free = bool(trainer_args and getattr(trainer_args, "padding_free", False))
+        if getattr(trainer_args, "neftune_noise_alpha", None):
+            install_packed_neftune_alpha(self.model)
 
         if blocked and trainer_args is not None:
             # Mirror the block on the trainer args to avoid re-enabling later
@@ -2824,6 +2901,14 @@ def _patch_sft_trainer_auto_packing(trl_module):
         # TRL's text collator also has `padding_free`; it must keep its wrapped, per-document eval batches.
         if isinstance(collator, UnslothVisionDataCollator) and collator.padding_free:
             reason = _collator_packing_conflict(self, eval_logits_wanted, forward_rejects_packing)
+            if reason is None:
+                try:
+                    if _packed_rows_verdict(self.model, model_config) == "mixes":
+                        reason = "the model's attention mixes tokens across packed documents"
+                except Exception as error:
+                    logger.info(
+                        f"Unsloth: packed-row check failed ({type(error).__name__}: {error})."
+                    )
             if reason is not None:
                 collator._padding_free = False
                 logger.warning(

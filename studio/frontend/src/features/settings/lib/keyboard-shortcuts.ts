@@ -45,7 +45,9 @@ export type ShortcutId =
   | "openSidePanelPlan"
   | "openSidePanelActivity"
   | "openSidePanelFiles"
+  | "openSidePanelChanges"
   | "openSidePanelSideChat"
+  | "toggleSidePanel"
   | "toggleApiMonitor"
   | "toggleSidebar"
   | "openMcpServers"
@@ -197,7 +199,9 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   def("openSidePanelPlan", "Ctrl+Alt+KeyP", { nonMacDefaultBinding: null }),
   def("openSidePanelActivity", "Ctrl+Alt+KeyA", { nonMacDefaultBinding: null }),
   def("openSidePanelFiles", "Ctrl+Alt+KeyF", { nonMacDefaultBinding: null }),
+  def("openSidePanelChanges", "Ctrl+Alt+KeyC", { nonMacDefaultBinding: null }),
   def("openSidePanelSideChat", "Ctrl+Alt+KeyS", { nonMacDefaultBinding: null }),
+  def("toggleSidePanel", "Ctrl+Alt+KeyB", { nonMacDefaultBinding: "Mod+Alt+KeyB" }),
   // ⌥⌘U is view source on macOS; off macOS U is taken by the two unread actions, so M for monitor.
   def("toggleApiMonitor", "Ctrl+Shift+KeyU", {
     nonMacDefaultBinding: "Mod+Alt+Shift+KeyM",
@@ -326,7 +330,9 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
     "openSidePanelPlan",
     "openSidePanelActivity",
     "openSidePanelFiles",
+    "openSidePanelChanges",
     "openSidePanelSideChat",
+    "toggleSidePanel",
   ]),
   group("other", [
     "logOut",

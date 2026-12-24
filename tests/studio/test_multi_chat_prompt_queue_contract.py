@@ -25,6 +25,7 @@ CONFIRM_MODEL_SWAP = (FRONTEND / "features/chat/utils/confirm-stop-running-chats
     encoding = "utf-8"
 )
 RUNTIME_PROVIDER = (FRONTEND / "features/chat/runtime-provider.tsx").read_text(encoding = "utf-8")
+SIDE_CHAT = (FRONTEND / "features/chat/components/side-chat.tsx").read_text(encoding = "utf-8")
 CHAT_RUNTIME_STORE = (FRONTEND / "features/chat/stores/chat-runtime-store.ts").read_text(
     encoding = "utf-8"
 )
@@ -1067,8 +1068,8 @@ def test_a_backgrounded_pane_autosaves_without_naming_itself_active():
         "backgrounded: boolean;" in autosave
     ), "ThreadBackendAutosave has to be told, like every other sync component here"
     assert (
-        "backgrounded={backgrounded}" in RUNTIME_PROVIDER
-    ), "and the provider has to pass it, or the prop is inert"
+        "backgrounded={backgrounded || detached}" in RUNTIME_PROVIDER
+    ), "and the provider has to pass it, for a side chat too, or the prop is inert"
 
     # Read at publish time: the save may resolve long after Compare hid the pane.
     assert "const backgroundedRef = useRef(backgrounded);" in autosave
@@ -1125,8 +1126,8 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
     ), "the guards have to come before the write they guard"
 
     # Read at publish time through a ref, as in the autosave.
-    assert "const backgroundedRef = useRef(backgrounded);" in RUNTIME_PROVIDER
-    assert "backgroundedRef.current = backgrounded;" in RUNTIME_PROVIDER
+    assert "const backgroundedRef = useRef(backgrounded || detached);" in RUNTIME_PROVIDER
+    assert "backgroundedRef.current = backgrounded || detached;" in RUNTIME_PROVIDER
 
     # A ref, not the boolean, so the memoized runtime hook keeps its identity.
     hook_build = _between(
@@ -1135,10 +1136,16 @@ def test_the_history_adapters_publish_stands_down_with_the_autosaves():
         "  const runtime = useRemoteThreadListRuntime({",
     )
     assert "backgroundedRef," in hook_build, "createRuntimeHook has to be handed the ref"
-    assert "[initialThreadId, modelType, onInitialHistoryReady, pairId]," in hook_build, (
+    deps = "[initialThreadId, modelType, onInitialHistoryReady, pairId, detached, side],"
+    assert deps in hook_build, (
         "and the ref must NOT join the dependency array: a new hook identity rebuilds the "
         "runtime, which is the one thing the shared provider must never do"
     )
+    # `side` is an object, so each caller has to memoize it on callbacks that never change.
+    assert "const side = useMemo(" in SIDE_CHAT and "[readContext, origin]," in SIDE_CHAT
+    for name in ("readContext", "origin"):
+        callback = SIDE_CHAT.split(f"const {name} = useCallback(", 1)[1].split(");\n", 1)[0]
+        assert re.search(r"\[\],?\s*$", callback), f"{name} must not change between renders"
 
     assert "await awaitStoredChatThreadWrites(remoteId);" in append
     assert append.index("await awaitStoredChatThreadWrites(remoteId);") < append.index(

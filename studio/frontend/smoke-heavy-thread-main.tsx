@@ -39,6 +39,8 @@ const STUBBED_API: ReadonlyArray<readonly [RegExp, string]> = [
   // App fan-out on reopen, stubbed but recorded in `__stubbedApi`.
   [/\/api\/chat\/projects(\?|$)/, '{"projects":[]}'],
   [/\/api\/rag\/knowledge-bases(\?|$)/, '{"knowledge_bases":[]}'],
+  [/\/api\/mcp\/servers\/?(\?|$)/, "[]"],
+  [/\/api\/settings\/systemone$/, "{}"],
 ];
 
 const stubbedApiCalls: string[] = [];

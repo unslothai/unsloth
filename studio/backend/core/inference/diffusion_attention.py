@@ -15,7 +15,7 @@ import os
 import re
 import threading
 import weakref
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from .diffusion_compiling import is_compiling as _thread_compiling
 
 ATTN_AUTO = "auto"
@@ -462,13 +462,15 @@ def _mps_sdpa_kernels() -> tuple[str, ...]:
 def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
     """Probe execution; ROCm runs in fresh children so launch errors stay isolated."""
     import torch
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from torch.nn.attention import SDPBackend
+
+    from .diffusion_sdpa_pin import CUDNN, EFFICIENT, FLASH, MATH, pinned_sdpa
 
     candidates = (
-        (SDPA_FLASH, getattr(SDPBackend, "FLASH_ATTENTION", None)),
-        (SDPA_MEM_EFFICIENT, getattr(SDPBackend, "EFFICIENT_ATTENTION", None)),
-        (SDPA_CUDNN, getattr(SDPBackend, "CUDNN_ATTENTION", None)),
-        (SDPA_MATH, getattr(SDPBackend, "MATH", None)),
+        (SDPA_FLASH, FLASH, "FLASH_ATTENTION"),
+        (SDPA_MEM_EFFICIENT, EFFICIENT, "EFFICIENT_ATTENTION"),
+        (SDPA_CUDNN, CUDNN, "CUDNN_ATTENTION"),
+        (SDPA_MATH, MATH, "MATH"),
     )
     from core._torchao_stub import _module_is_rocm
 
@@ -479,12 +481,11 @@ def _probe_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
     # Cheap, yet realistic: fused kernels reject some head_dims that a 1-element probe misses.
     q = torch.zeros((1, 2, 8, 64), device = device, dtype = dtype)
     available: list[str] = []
-    for name, backend in candidates:
-        if backend is None:
+    for name, kind, backend in candidates:
+        if not hasattr(SDPBackend, backend):
             continue
         try:
-            with sdpa_kernel([backend]):
-                out = torch.nn.functional.scaled_dot_product_attention(q, q, q)
+            out = pinned_sdpa(kind, q, q, q)
             # Windows ROCm raises a failed fused launch only at the next checked kernel: take it here.
             out.float().sum().item()
             available.append(name)
@@ -1728,6 +1729,21 @@ def _time_rocm_flash_block(
     }
 
 
+def _rocm_flash_verdicts_known(pipe: Any, target: Any) -> bool:
+    try:
+        device = _indexed_cuda_device(
+            str(getattr(target, "torch_device", None) or getattr(target, "device", None) or "")
+        )
+        dtype = getattr(target, "dtype", None)
+        geometries = _dit_attention_geometries(pipe)
+        return bool(geometries) and all(
+            _rocm_flash_geometry_admitted(device, dtype, geometry, stored_only = True) is not None
+            for geometry in geometries
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _rocm_flash_block_admitted(
     pipe: Any,
     target: Any,
@@ -2703,6 +2719,69 @@ def _run_rocm_flash_probe(device: str, dtype: Any) -> bool:
     return bool(torch.isfinite(err).item() and err.item() <= _ROCM_FLASH_PROBE_TOL)
 
 
+_ROCM_FLASH_ENV_PREFIXES = ("HSA_", "HIP_", "ROCR_", "ROCM_", "TRITON_", "FLASH_ATTENTION_")
+
+
+def _rocm_flash_check_context(device: str, dtype: Any) -> Optional[str]:
+    """What the check depends on beyond the toolchain key: the check itself, this very card, the kernel, torch's commit
+    and the ROCm / Triton overrides. None where the driver is the Windows one, whose updates cannot be seen."""
+    import hashlib
+    import inspect
+    import platform
+
+    import torch
+
+    if os.name == "nt" or os.path.exists("/dev/dxg"):  # WSL runs on the Windows driver
+        return None
+    props = torch.cuda.get_device_properties(device)
+    card = [str(getattr(props, n, "")) for n in ("uuid", "pci_domain_id", "pci_bus_id")]
+    env = sorted(kv for kv in os.environ.items() if kv[0].startswith(_ROCM_FLASH_ENV_PREFIXES))
+    check = hashlib.sha1(inspect.getsource(_run_rocm_flash_probe).encode("utf-8")).hexdigest()
+    parts = (device, str(dtype), card, platform.release(), torch.version.git_version, env)
+    return repr((*parts, check, _ROCM_FLASH_PROBE_TOL))
+
+
+def _rocm_flash_runs_note(device: str, dtype: Any) -> tuple[Optional[str], Optional[str]]:
+    """``(path, content)`` of the note that flash_attn ran and matched here; Nones when nothing may be stored."""
+    try:
+        toolchain = _rocm_flash_toolchain_key(device)
+        path = _rocm_flash_cache_path(toolchain)
+        context = None if path is None else _rocm_flash_check_context(device, dtype)
+        if context is None:
+            return None, None
+        folder, name = os.path.split(path)
+        slot = f"{device}_{dtype}".replace("torch.", "").replace(":", "")
+        return os.path.join(folder, f"runs_{slot}_{name}"), f"{toolchain}|{context}"
+    except Exception:  # noqa: BLE001 - unidentifiable: checked at every start
+        return None, None
+
+
+def _rocm_flash_known_to_run(path: Optional[str], content: Optional[str]) -> bool:
+    if path is None:
+        return False
+    try:
+        with open(path, encoding = "utf-8") as f:
+            return f.read() == content
+    except (OSError, ValueError):
+        return False
+
+
+def _note_rocm_flash_runs(path: Optional[str], content: Optional[str]) -> None:
+    if path is None:
+        return
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok = True)
+        with open(tmp, "w", encoding = "utf-8") as f:
+            f.write(content)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 - a read-only cache: checked again at the next start
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _rocm_flash_attn_runs(target: Any) -> bool:
     """True only when flash_attn imports and its kernel ran and matched on this ROCm card at this dtype."""
     device = _indexed_cuda_device(
@@ -2725,10 +2804,16 @@ def _rocm_flash_attn_runs(target: Any) -> bool:
                 _ROCM_FLASH_HINT,
             )
         return False
+    # A kernel that ran and matched is not checked again at every start (2 s on an R9700). A failure is.
+    note = _rocm_flash_runs_note(device, dtype)
+    if _rocm_flash_known_to_run(*note):
+        return _ROCM_FLASH_PROBE_CACHE.setdefault(key, True)
     try:
         ok = _run_rocm_flash_probe(device, dtype)
     except Exception:  # noqa: BLE001 - OOM / device trouble: no answer, keep native this time
         return False
+    if ok:
+        _note_rocm_flash_runs(*note)
     if not ok:
         _module_logger().warning(
             "diffusion.attention: flash_attn did not run or did not match SDPA on %s (%s); using the default backend",
@@ -4240,14 +4325,13 @@ def _run_cudnn_head_dim_probe(device: str, dtype: Any, head_dim: int) -> bool:
         # sdpa_kernel's flags are process-wide and would fail other threads' attention, CPU included; only the gate
         # makes the bare op safe to ask (alone it accepts head_dim 256).
         direct = torch._scaled_dot_product_cudnn_attention
-    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from .diffusion_sdpa_pin import CUDNN, pinned_sdpa
 
     try:
         if direct is not None:
             direct(q, q, q, None, False)
         else:
-            with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
-                torch.nn.functional.scaled_dot_product_attention(q, q, q)
+            pinned_sdpa(CUDNN, q, q, q)
     except (torch.cuda.OutOfMemoryError, TypeError):
         raise  # TypeError: the op was re-signed, so no answer
     except Exception:  # noqa: BLE001 - "No available kernel" is the answer
@@ -4505,8 +4589,26 @@ def apply_attention_backend(
     that could not engage.
 
     ``strided_processors``: callers whose processors call SDPA themselves; ``auto`` names native's kernel instead."""
+
+    def int8_settles() -> bool:
+        if not _auto_request(requested):
+            return False
+        from .diffusion_int8_attention_dispatch import settles_without_flash
+        return settles_without_flash(
+            pipe,
+            target,
+            policy = int8_policy,
+            speed_active = speed_active,
+            speed_unset_only = speed_unset_only,
+        )
+
     engaged = _apply_attention_backend(
-        pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+        pipe,
+        backend,
+        logger = logger,
+        target = target,
+        strided_processors = strided_processors,
+        int8_settles = int8_settles,
     )
     if fallback is not None and _status_name(engaged) == ATTN_NATIVE:
         first = attention_decline(pipe)
@@ -4594,13 +4696,19 @@ def _apply_attention_backend(
     logger: Any = None,
     target: Any = None,
     strided_processors: bool = False,
+    int8_settles: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
     """Sets ``backend`` (or native) on every DiT and returns what engaged; a decline is recorded in ``ATTENTION_DECLINE_ATTR``."""
     _APPLY_NOTES.why = None
     tried = None if backend in (None, ROCM_FLASH_CANDIDATE) else str(backend)
     try:
         engaged = _apply_attention_backend_impl(
-            pipe, backend, logger = logger, target = target, strided_processors = strided_processors
+            pipe,
+            backend,
+            logger = logger,
+            target = target,
+            strided_processors = strided_processors,
+            int8_settles = int8_settles,
         )
     finally:
         why = getattr(_APPLY_NOTES, "why", None)
@@ -4619,7 +4727,10 @@ def _apply_attention_backend_impl(
     logger: Any = None,
     target: Any = None,
     strided_processors: bool = False,
+    int8_settles: Optional[Callable[[], bool]] = None,
 ) -> Optional[str]:
+    from .diffusion_sdpa_pin import install as install_sdpa_pin
+
     native_kernel = False
     if target is not None:
         try:
@@ -4632,6 +4743,7 @@ def _apply_attention_backend_impl(
             install_mps_large_attention_guard(logger)
     from .diffusion_tp2 import is_installed as _tp_installed
 
+    install_sdpa_pin()
     tp = [t for t in _attention_dits(pipe) if _tp_installed(t)]
     if tp:
         # diffusers' setter walks modules(), which cannot reach the TP shards' processors: the shards keep the
@@ -4661,7 +4773,19 @@ def _apply_attention_backend_impl(
             pass
     auto_pick = False
     if backend == ROCM_FLASH_CANDIDATE:
-        backend = "flash" if _rocm_flash_block_admitted(pipe, target, logger) else None
+        if (
+            int8_settles is not None
+            and _rocm_flash_mode() == "auto"
+            and not _rocm_flash_verdicts_known(pipe, target)
+            and int8_settles()
+        ):
+            backend = None
+            if logger is not None:
+                logger.info(
+                    "diffusion.attention: ROCm flash not timed; INT8 attention is far ahead of native on this card"
+                )
+        else:
+            backend = "flash" if _rocm_flash_block_admitted(pipe, target, logger) else None
     if backend is not None:
         _ensure_attention_backend_installed(backend, logger)
         if backend == "sage":

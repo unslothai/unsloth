@@ -7,6 +7,7 @@ isolated, opaque-origin shell that a page cannot navigate out from under the pro
 import asyncio
 import codecs
 import json
+import re
 import threading
 import time
 from email.message import Message
@@ -303,7 +304,10 @@ def test_a_clicked_link_is_followed_after_an_unfollowed_script_navigation():
 def test_annotate_code_is_sent_only_when_annotating():
     shell, code = browser_mod._FRAME_HTML, browser_mod._ANNOTATE_JS
     assert "const BLOCK =" in code and "const BLOCK =" not in shell
-    assert 'const value = node.type === "password" ? "" : node.value;' in code
+    assert (
+        len(re.findall(r"\.value\b", code)) == 1
+        and "(/^(button|submit|reset)$/i.test(field.type) && field.value)" in code
+    )
     assert code.rstrip().endswith("return { start, stop, forget, number, redraw };")
     assert 'if (data.command === "annotateInstall") install(data.code);' in shell
     assert 'if (annotation || typeof code !== "string"' in shell

@@ -94,6 +94,7 @@ def _bind(monkeypatch, trainer):
 
     ns = {
         "self": trainer,
+        "_sampling_support": None,
         "chunked_hidden_states_selective_log_softmax": chunked_hidden_states_selective_log_softmax,
         "chunked_selective_log_softmax": chunked_selective_log_softmax,
     }

@@ -209,6 +209,7 @@ from unsloth_zoo.patching_utils import (
     patch_compiled_autograd,
 )
 from ._uma_safetensors import is_integrated_unified_memory_gpu
+from ..rocm_build import is_rocm_torch
 
 try:
     from unsloth_zoo.block_swap import BlockSwap, find_decoder_layers
@@ -226,6 +227,14 @@ try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
     auto_swap_indices = estimate_training_reserve_bytes = None
+try:
+    from unsloth_zoo.block_swap import lora_param_count
+except ImportError:
+    lora_param_count = None
+try:
+    from unsloth_zoo.block_swap import training_step_bytes
+except ImportError:  # unsloth_zoo predates growing an "auto" plan for the trainer's batch
+    training_step_bytes = None
 try:
     from unsloth_zoo.block_swap import host_offload_budget_bytes
 except ImportError:
@@ -1220,6 +1229,16 @@ _FLEX_TUNED_BWD_KERNEL_OPTIONS = {
     "bwd_num_stages": 1,
     "bwd_num_warps": 4,
 }
+# ROCm: Inductor's 64 x 64 backward tile spills registers at head_dim 256. On gfx1151 (torch 2.11, ROCm 7.13)
+# Gemma 3 4B then got NaN gradients and an illegal memory access. 16 x 16 gives the SDPA gradients.
+_FLEX_ROCM_BWD_KERNEL_OPTIONS = {
+    "bwd_BLOCK_M1": 16,
+    "bwd_BLOCK_N1": 16,
+    "bwd_BLOCK_M2": 16,
+    "bwd_BLOCK_N2": 16,
+    "bwd_num_stages": 1,
+    "bwd_num_warps": 4,
+}
 _FLEX_TUNED_BWD_ENV_VAR = "UNSLOTH_FLEX_TUNED_BACKWARD"
 # The flex templates read "bwd_"-prefixed kernel_options from torch 2.10 on; older releases have no
 # per-direction keys, so the override is never passed there.
@@ -1227,7 +1246,7 @@ _FLEX_TUNED_BWD_MIN_TORCH = "2.10"
 
 
 def _flex_tuned_bwd_device_ok():
-    """True when every visible CUDA device has a capability the tuned backward was measured on.
+    """True on ROCm, or when every visible CUDA device has a capability the tuned backward was measured on.
 
     Read once when the flex forward is wrapped, at `import unsloth` (set the env var before it), never
     inside a compiled region.
@@ -1236,11 +1255,11 @@ def _flex_tuned_bwd_device_ok():
     if override == "0":
         return False
     try:
-        if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
+        if not torch.cuda.is_available():
             return False
         if Version(torch.__version__.split("+")[0]) < Version(_FLEX_TUNED_BWD_MIN_TORCH):
             return False
-        if override == "1":
+        if override == "1" or getattr(torch.version, "hip", None):
             return True
         return all(
             tuple(torch.cuda.get_device_capability(index)) in _FLEX_TUNED_BWD_CAPABILITIES
@@ -1250,12 +1269,18 @@ def _flex_tuned_bwd_device_ok():
         return False
 
 
+def _flex_tuned_bwd_tiles():
+    if getattr(torch.version, "hip", None):
+        return _FLEX_ROCM_BWD_KERNEL_OPTIONS
+    return _FLEX_TUNED_BWD_KERNEL_OPTIONS
+
+
 def _flex_tuned_bwd_kernel_options(head_dim, device_ok):
     """bwd_* kernel_options for this head dim on a measured device, else None."""
     low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
     if not device_ok or not isinstance(head_dim, int) or not (low < head_dim <= high):
         return None
-    return dict(_FLEX_TUNED_BWD_KERNEL_OPTIONS)
+    return dict(_flex_tuned_bwd_tiles())
 
 
 def _flex_tuned_bwd_fits(
@@ -1268,7 +1293,7 @@ def _flex_tuned_bwd_fits(
     its own tiles (a partial set merged with ours can break bwd_BLOCK_N1 % bwd_BLOCK_M1 == 0), nor when
     the block mask's sparse blocks are not multiples of our tiles (Inductor's defaults shrink to fit)."""
     if options is None:
-        options = _FLEX_TUNED_BWD_KERNEL_OPTIONS
+        options = _flex_tuned_bwd_tiles()
     requested = kwargs.get("kernel_options") or {}
     if any(k.startswith(caller_prefixes) for k in requested):
         return False
@@ -1301,6 +1326,8 @@ _FLEX_SMALL_SMEM_KERNEL_OPTIONS = {
 # Smallest shared memory per block the tiles above were measured to fit (sm86 / sm89).
 _FLEX_SMALL_SMEM_MIN_SHARED_MEMORY = 101376
 _FLEX_SMALL_SMEM_CAPABILITY_MAJOR = 8
+# RTX 50 / RTX PRO Blackwell, also 101376 B. DGX Spark (sm121) is not measured.
+_FLEX_SMALL_SMEM_CAPABILITIES = ((12, 0),)
 _FLEX_SMALL_SMEM_ENV_VAR = "UNSLOTH_FLEX_SMALL_SMEM_TILES"
 # flex_decoding (no-grad query below 128) holds next_pow2(q_len * query heads per kv head) query rows
 # in one tile. At head_dim 256 on these cards up to 64 rows fit (one-token decode: 16), 128 need
@@ -1329,8 +1356,8 @@ def _flex_decode_rows(query, key):
 
 
 def _flex_small_smem_device_ok():
-    """Every visible device is sm8x with too little shared memory for the default head_dim 256 tiles
-    but enough for ours, torch >= 2.10. Read at wrap time. UNSLOTH_FLEX_SMALL_SMEM_TILES=0 disables."""
+    """Every visible device is sm8x or sm120 with too little shared memory for the default head_dim 256
+    tiles but enough for ours, torch >= 2.10. Read at wrap time. UNSLOTH_FLEX_SMALL_SMEM_TILES=0 disables."""
     if os.environ.get(_FLEX_SMALL_SMEM_ENV_VAR, "").strip() == "0":
         return False
     try:
@@ -1342,7 +1369,11 @@ def _flex_small_smem_device_ok():
         if count < 1:
             return False
         for index in range(count):
-            if torch.cuda.get_device_capability(index)[0] != _FLEX_SMALL_SMEM_CAPABILITY_MAJOR:
+            capability = tuple(torch.cuda.get_device_capability(index))
+            if (
+                capability[0] != _FLEX_SMALL_SMEM_CAPABILITY_MAJOR
+                and capability not in _FLEX_SMALL_SMEM_CAPABILITIES
+            ):
                 return False
             shared_memory = torch.cuda.get_device_properties(index).shared_memory_per_block_optin
             if not (
@@ -1376,7 +1407,7 @@ def _flex_small_smem_short_query_fits(query):
 
 
 def _flex_small_smem_kernel_options(head_dim, device_ok):
-    """fwd_* / bwd_* kernel_options that fit an sm86 / sm89 card at this head dim, else None."""
+    """fwd_* / bwd_* kernel_options that fit a small shared memory card at this head dim, else None."""
     low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
     if not device_ok or not isinstance(head_dim, int) or not (low < head_dim <= high):
         return None
@@ -1504,6 +1535,174 @@ def _maskless_causal_sdpa_forward(module, query, key, value, args, kwargs):
     )
 
 
+# ROCm: Triton builds a new flex kernel for every row length, which takes seconds. Up to this many tokens SDPA
+# trains head_dim 256 about as fast as a flex kernel that is already built (gfx1151, Linux and Windows).
+_ROCM_SHORT_ROW_TOKENS = 512
+# Whole flex blocks stay on flex: it has a faster kernel for them, and only four such lengths to build.
+_ROCM_FLEX_BLOCK_TOKENS = 128
+_ROCM_SHORT_ROW_ENV_VAR = "UNSLOTH_ROCM_SHORT_ROW_SDPA"
+# Longer rows are padded to whole flex blocks, so one kernel serves 128 row lengths. The padded mask costs a
+# byte per token pair: above this size (one row of 8192 tokens, two of 5760) rows keep their exact length.
+_ROCM_WHOLE_BLOCK_MAX_MASK_BYTES = 64 * 1024 * 1024
+# A returning length earns its own kernel, which is a few percent faster per step than a padded one: after this many
+# masks (Gemma 3 builds two per step), or after the lower number if it is a large part of the run.
+_ROCM_OWN_KERNEL_MASKS = 64
+_ROCM_FREQUENT_MASKS = 8
+_ROCM_FREQUENT_SHARE = 1 / 8
+_ROCM_WHOLE_BLOCK_ENV_VAR = "UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS"
+
+
+def _rocm_short_rows_to_sdpa():
+    """Read at wrap time. UNSLOTH_ROCM_SHORT_ROW_SDPA=0, or flex forced for large head dims, turns it off."""
+    if not _is_hip_build() or os.environ.get(_ROCM_SHORT_ROW_ENV_VAR, "").strip() == "0":
+        return False
+    if _flex_large_head_dim_override() is True:
+        return False
+    try:
+        from ..utils.rocm_sdpa_check import _REFUSED_ARCHS
+        arch = torch.cuda.get_device_properties(torch.cuda.current_device()).gcnArchName
+        return str(arch).split(":", 1)[0] not in _REFUSED_ARCHS
+    except Exception:
+        return False
+
+
+def _dense_block_mask(block_mask, batch_size, q_len, kv_len, device):
+    """The boolean [B or 1, 1, Q, KV] mask a BlockMask stands for."""
+    batch = torch.arange(batch_size, device = device)[:, None, None, None]
+    head = torch.zeros((1, 1, 1, 1), dtype = batch.dtype, device = device)
+    q_idx = torch.arange(q_len, device = device)[None, None, :, None]
+    kv_idx = torch.arange(kv_len, device = device)[None, None, None, :]
+    return block_mask.mask_mod(batch, head, q_idx, kv_idx)
+
+
+def _rocm_training_block_mask(query, key, value, args, kwargs):
+    """The BlockMask of a plain large-head training call whose length is not a whole number of flex blocks, else None."""
+    from torch.nn.attention.flex_attention import BlockMask
+
+    block_mask = args[0] if len(args) > 0 else kwargs.get("attention_mask", None)
+    if not isinstance(block_mask, BlockMask) or not (_is_4d(query) and _is_4d(key)):
+        return None
+    low, high = _FLEX_TUNED_BWD_HEAD_DIM_RANGE
+    if not low < query.shape[-1] <= high or not _flex_call_needs_backward(query, key, value):
+        return None
+    # flex positional order: attention_mask, scaling, softcap, s_aux.
+    if any(arg is not None for arg in args[2:]) or kwargs.get("kernel_options"):
+        return None
+    if any(kwargs.get(name) is not None for name in ("softcap", "s_aux", "position_bias")):
+        return None
+    if query.shape[2] != key.shape[2] or query.shape[2] % _ROCM_FLEX_BLOCK_TOKENS == 0:
+        return None
+    if block_mask.kv_num_blocks.shape[1] != 1:  # one mask per head
+        return None
+    return block_mask
+
+
+def _short_row_sdpa_forward(module, query, key, value, args, kwargs):
+    """SDPA output for a training call with a BlockMask over a short row, else None (the call stays on flex)."""
+    tokens = query.shape[2]
+    if tokens > _ROCM_SHORT_ROW_TOKENS:
+        return None
+    block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
+    if block_mask is None:
+        return None
+    from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+    mask = _dense_block_mask(block_mask, query.shape[0], tokens, tokens, query.device)
+    return ALL_ATTENTION_FUNCTIONS["sdpa"](
+        module,
+        query,
+        key,
+        value,
+        mask,
+        dropout = kwargs.get("dropout", 0.0),
+        scaling = args[1] if len(args) > 1 else kwargs.get("scaling", None),
+    )
+
+
+def _rocm_flex_whole_blocks():
+    """Read at wrap time. UNSLOTH_ROCM_FLEX_WHOLE_BLOCKS=0 turns it off."""
+    return _is_hip_build() and os.environ.get(_ROCM_WHOLE_BLOCK_ENV_VAR, "").strip() != "0"
+
+
+def _earns_own_kernel(lengths_seen, key):
+    """True for the first length, so a run with one row length never changes, and for one that keeps coming back."""
+    count = lengths_seen[key] = lengths_seen.get(key, 0) + 1
+    if key == next(iter(lengths_seen)) or count > _ROCM_OWN_KERNEL_MASKS:
+        return True
+    if count <= _ROCM_FREQUENT_MASKS:
+        return False
+    return count >= _ROCM_FREQUENT_SHARE * sum(lengths_seen.values())
+
+
+def _whole_block_mask(block_mask, batch_size, tokens, padded, device, lengths_seen):
+    """The same BlockMask over `padded` tokens with the added rows and columns masked, or None for a length with its
+    own kernel. Decided once per mask: every layer and every checkpoint recompute of a step must agree."""
+    # With the model split over several GPUs each layer gets a new copy of the BlockMask; the copies share mask_mod.
+    owner = block_mask.mask_mod
+    if getattr(owner, "__closure__", None) is None:
+        owner = block_mask
+    decided = getattr(owner, "_unsloth_whole_blocks", None)
+    if decided is None:
+        decided = owner._unsloth_whole_blocks = {}
+    key = (batch_size, tokens)
+    if key not in decided:
+        decided[key] = None if _earns_own_kernel(lengths_seen, key) else {}
+    per_device = decided[key]
+    if per_device is None:
+        return None
+    if device in per_device:
+        return per_device[device]
+    # Inference tensors break a later backward.
+    with torch.inference_mode(False), torch.no_grad():
+        dense = _dense_block_mask(block_mask, batch_size, tokens, tokens, device)[:, 0]
+        dense = dense.expand(batch_size, tokens, tokens)
+        visible = torch.zeros((batch_size, padded, padded), dtype = torch.bool, device = device)
+        visible[:, :tokens, :tokens] = dense
+
+    def mask_mod(b, h, q_idx, kv_idx):
+        return visible[b, q_idx, kv_idx]
+
+    # The block lists stay valid: they count started blocks, and a started block is never listed as fully visible.
+    whole = copy.copy(block_mask)
+    whole.__dict__.pop("_unsloth_whole_blocks", None)  # no reference cycle through the copy
+    whole.seq_lengths = (padded, padded)
+    whole.mask_mod = mask_mod
+    per_device[device] = whole
+    return whole
+
+
+def _whole_block_inputs(query, key, value, args, kwargs, lengths_seen):
+    """The call padded to whole flex blocks as (query, key, value, args, kwargs), or None to leave it as it is."""
+    # Inside a graph the enclosing compile owns the lengths.
+    if torch.compiler.is_compiling():
+        return None
+    tokens = query.shape[2] if _is_4d(query) else 0
+    padded = -(-tokens // _ROCM_FLEX_BLOCK_TOKENS) * _ROCM_FLEX_BLOCK_TOKENS
+    if tokens <= _ROCM_FLEX_BLOCK_TOKENS or (
+        query.shape[0] * padded * padded > _ROCM_WHOLE_BLOCK_MAX_MASK_BYTES
+    ):
+        return None
+    block_mask = _rocm_training_block_mask(query, key, value, args, kwargs)
+    if block_mask is None or tuple(block_mask.seq_lengths) != (tokens, tokens):
+        return None
+    if tuple(block_mask.BLOCK_SIZE) != (_ROCM_FLEX_BLOCK_TOKENS, _ROCM_FLEX_BLOCK_TOKENS):
+        return None
+    whole = _whole_block_mask(
+        block_mask, query.shape[0], tokens, padded, query.device, lengths_seen
+    )
+    if whole is None:
+        return None
+    query, key, value = (
+        torch.nn.functional.pad(tensor, (0, 0, 0, padded - tokens))
+        for tensor in (query, key, value)
+    )
+    if len(args) > 0:
+        args = (whole,) + tuple(args[1:])
+    else:
+        kwargs = dict(kwargs, attention_mask = whole)
+    return query, key, value, args, kwargs
+
+
 _CAUSAL_BLOCK_MASKS = {}
 _CAUSAL_BLOCK_SIZE = 128  # create_block_mask's default tile
 
@@ -1601,6 +1800,9 @@ def _wrap_flex_attention_forward(flex_attention_forward):
     if getattr(flex_attention_forward, "_unsloth_flex_kernel_options", False):
         return flex_attention_forward
 
+    short_rows_to_sdpa = _rocm_short_rows_to_sdpa()
+    whole_blocks = _rocm_flex_whole_blocks()
+    lengths_seen = {}
     tuned_bwd_device_ok = _flex_tuned_bwd_device_ok()
     small_smem_device_ok = _flex_small_smem_device_ok()
     small_smem_autocasts = small_smem_device_ok and _flex_autocasts_cuda_inputs()
@@ -1623,6 +1825,16 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 kwargs["attention_mask"] = _causal_block_mask(query, key)
         elif _FLEX_MASKLESS_SDPA_ENABLED:
             _count_flex_reroute("flex")
+        if short_rows_to_sdpa:
+            output = _short_row_sdpa_forward(module, query, key, value, args, kwargs)
+            if output is not None:
+                return output
+        tokens = None
+        if whole_blocks:
+            padded_call = _whole_block_inputs(query, key, value, args, kwargs, lengths_seen)
+            if padded_call is not None:
+                tokens = query.shape[2]
+                query, key, value, args, kwargs = padded_call
         requested = kwargs.get("kernel_options") or {}
         if not isinstance(requested, dict):
             requested = dict(requested)
@@ -1730,7 +1942,14 @@ def _wrap_flex_attention_forward(flex_attention_forward):
                 else:
                     kernel_options = dict(requested)
             kwargs["kernel_options"] = kernel_options
-        return flex_attention_forward(module, query, key, value, *args, **kwargs)
+        output = flex_attention_forward(module, query, key, value, *args, **kwargs)
+        if tokens is None:
+            return output
+        # (batch, tokens, heads, head_dim) and the logsumexp as (batch, heads, tokens)
+        attention, logsumexp = output
+        if logsumexp is not None:
+            logsumexp = logsumexp[..., :tokens]
+        return attention[:, :tokens], logsumexp
 
     unsloth_flex_attention_forward._unsloth_flex_kernel_options = True
     unsloth_flex_attention_forward._unsloth_maskless_causal_sdpa = _FLEX_MASKLESS_SDPA_ENABLED
@@ -2202,7 +2421,7 @@ def _flex_preferred_fits(config, dtype = None):
     try:
         if getattr(torch.version, "hip", None) or not torch.cuda.is_available():
             return True
-        # sm86 / sm89, torch >= 2.10: small tiles fit 2-byte dtypes only; fp32 (or forced fp32) overflows smem.
+        # sm86 / sm89 / sm120, torch >= 2.10: small tiles fit 2-byte dtypes only; fp32 (or forced fp32) overflows smem.
         if _flex_small_smem_device_ok():
             return not _flex_attention_runs_float32(dtype)
         return all(
@@ -4974,6 +5193,10 @@ from ._windows_safetensors import patch_windows_safetensors_pread
 
 patch_windows_safetensors_pread()
 
+from ._large_file_maps import patch_private_file_maps
+
+patch_private_file_maps()
+
 # Faster safetensors loads on UMA GPUs; the lazy gate keeps this import fork-safe (no CUDA init). No-op off-UMA, opt out with UNSLOTH_DISABLE_UMA_CLONE_LOAD=1.
 from ._uma_safetensors import patch_unified_memory_safetensors_load
 
@@ -5123,6 +5346,8 @@ def _trainer_marking_wrapper(original, when):
             _mark_trainer_models(self)
         elif when == "result" and isinstance(output, torch.nn.Module):
             _mark_unsloth_model(output)
+            from .loader_utils import refuse_training_all_cpu_load
+            refuse_training_all_cpu_load(output, getattr(self, "args", None))
         return output
 
     wrapper._unsloth_marks_models = True
@@ -5553,6 +5778,9 @@ def _broken_xformers_notice(
         return ""
     if own_guard:
         return text
+    # Plain `pip install` gets xformers 0.0.36+ with no kernels and an empty mslk: nothing is broken.
+    if isinstance(error, AttributeError) and "memory_efficient_attention" in text:
+        return ""
     return (
         f"Unsloth: xformers does not load with torch {torch_version}, using {fallback} "
         "(UNSLOTH_ENABLE_LOGGING=1 for the fix)."
@@ -5566,7 +5794,12 @@ try:
 except:
     pass
 try:
+    import xformers as _xformers_package
     from xformers import __version__ as xformers_version
+
+    # Studio's Windows ROCm stand-in (_torchao_stub.py). Not its version: a real source tree is 0.0.0 too.
+    if hasattr(_xformers_package, "_unsloth_stub"):
+        raise ModuleNotFoundError("xformers is a stand-in", name = "xformers")
 
     # Xformers <= 0.0.32.post2 dispatches FA3 wrongly on Blackwell/RTX 50x: `capability >= (9, 0)` matches SM 10.0/11.0/12.0 and runs sm_90a kernels on non-Hopper GPUs (CUDA error in flash_fwd_launch_template.h:188). Fixed in 0.0.33 with `<= (9, 0)`; see facebookresearch/xformers#1329. is_available() as well as DEVICE_TYPE: a CUDA-built torch on a driverless host keeps DEVICE_TYPE at "cuda" and get_device_capability() would raise out of _lazy_init().
     if DEVICE_TYPE == "cuda" and torch.cuda.is_available():
@@ -6885,6 +7118,45 @@ def _install_bucket_dataloader_hook(Trainer):
     Trainer.get_train_dataloader = get_train_dataloader
 
 
+_MEDIA_MARKS = {
+    "gemma3": "token_type_ids",
+    "gemma4": "mm_token_type_ids",
+    "gemma4_unified": "mm_token_type_ids",
+}
+
+
+def _media_token_type_ids(input_ids, config):
+    """0 for text, 1 for image and 2 for video tokens, as the processor marks them."""
+    ids = torch.zeros_like(input_ids)
+    for name, mark in (("image_token_id", 1), ("video_token_id", 2)):
+        token = getattr(config, name, None)
+        if token is not None:
+            ids.masked_fill_(input_ids == token, mark)
+    return ids
+
+
+def _add_missing_media_marks(model, inputs):
+    """Without these marks the tokens of one image cannot all see each other. Transformers 5.0.0 to 5.5.4 also
+    refuse to train without them, even on text."""
+    import sys
+
+    if inputs.get("input_ids") is None:
+        return
+    inner = getattr(model, "module", model)
+    for attr in ("base_model", "model", "model"):
+        inner = getattr(inner, attr, inner)
+    config = getattr(inner, "config", None)
+    name = _MEDIA_MARKS.get(getattr(config, "model_type", None))
+    if name is None or inputs.get(name) is not None:
+        return
+    has_media = any(inputs.get(k) is not None for k in ("pixel_values", "pixel_values_videos"))
+    required = inner.training and hasattr(
+        sys.modules.get(type(inner).__module__), "create_causal_mask_mapping"
+    )
+    if has_media or required:
+        inputs[name] = _media_token_type_ids(inputs["input_ids"], config)
+
+
 def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
     num_items_in_batch = None
 
@@ -6929,30 +7201,7 @@ def _unsloth_pre_compute_loss(self, model, inputs, *args, **kwargs):
             "Using gradient accumulation will be very slightly less accurate.\n"
             "Read more on gradient accumulation issues here: https://unsloth.ai/blog/gradient"
         )
-    # Gemma3 multimodal models on transformers 5.x require token_type_ids during training; for text-only SFT they are all zeros.
-    if "token_type_ids" not in inputs and "input_ids" in inputs:
-        _inner = model
-        for _attr in ("base_model", "model", "model"):
-            _inner = getattr(_inner, _attr, _inner)
-        if getattr(getattr(_inner, "config", None), "model_type", "") in ("gemma3",):
-            import sys as _sys
-
-            _mod = _sys.modules.get(type(_inner).__module__)
-            _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
-            if _has_ccm and _inner.training:
-                inputs["token_type_ids"] = torch.zeros_like(inputs["input_ids"])
-    # Gemma4 uses mm_token_type_ids, not token_type_ids, for VLM masking.
-    if "mm_token_type_ids" not in inputs and "input_ids" in inputs:
-        _inner = model
-        for _attr in ("base_model", "model", "model"):
-            _inner = getattr(_inner, _attr, _inner)
-        if getattr(getattr(_inner, "config", None), "model_type", "") in ("gemma4",):
-            import sys as _sys
-
-            _mod = _sys.modules.get(type(_inner).__module__)
-            _has_ccm = _mod is not None and hasattr(_mod, "create_causal_mask_mapping")
-            if _has_ccm and _inner.training:
-                inputs["mm_token_type_ids"] = torch.zeros_like(inputs["input_ids"])
+    _add_missing_media_marks(model, inputs)
 
     _unsloth_fp16_amp_init_scale(self)
     _unsloth_fp16_skip_watch(self)
@@ -7746,6 +7995,34 @@ def _trains_shifted_causal_labels(trainer):
         return False
 
 
+def eval_count_batch(trainer, inputs):
+    """`inputs` as `_get_num_items_in_batch` must see an evaluation batch: a causal loss never scores column 0, but
+    transformers 4.57 counts it, and so does 5.x once unsloth_zoo replaces `ForCausalLMLoss`."""
+    labels = inputs.get("labels")
+    if not isinstance(labels, torch.Tensor) or labels.dim() not in (1, 2):
+        return inputs
+    if isinstance(inputs.get("shift_labels"), torch.Tensor):
+        return {"labels": inputs["shift_labels"], "shift_labels": inputs["shift_labels"]}
+    try:
+        from unsloth_zoo.loss_utils import CAUSAL_LOSS_TYPES
+
+        model = getattr(trainer, "model", None)
+        head = _loss_head(model)
+        if (
+            getattr(head, "loss_type", None) not in CAUSAL_LOSS_TYPES
+            or getattr(getattr(head, "config", None), "is_encoder_decoder", False)
+            or _head_counts_unshifted_labels(model)
+        ):
+            return inputs
+    except Exception:
+        return inputs
+    # Right whether all columns or labels[..., 1:] are counted. A batch that scores nothing keeps column 0: 0 / 0 is nan.
+    scores = (labels[..., 1:] != -100).any()
+    labels = labels.clone()
+    labels[..., 0] = labels[..., 0].masked_fill(scores, -100)
+    return {"labels": labels}
+
+
 def _with_pad_target_masking(trainer, args, kwargs):
     if not _trains_shifted_causal_labels(trainer):
         return args, kwargs
@@ -7918,6 +8195,11 @@ def patch_gradient_accumulation_fix(Trainer):
 
             Trainer.training_step = _unsloth_training_step_settling_fallbacks
             Trainer._unsloth_settles_eager_fallbacks = True
+
+    # Inside the int8 wrapper below: an out-of-memory error of its switch must end the run.
+    if not getattr(Trainer, "_unsloth_retries_oom_step", False):
+        Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
+        Trainer._unsloth_retries_oom_step = True
 
     # The automatic int8 LoRA base decides at the first step: a micro-batch too small to win goes back to bf16.
     if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
@@ -8226,6 +8508,8 @@ def patch_gradient_accumulation_fix(Trainer):
     # Idempotent: already installed at import unless Trainer was reloaded since.
     _patch_trainer_train_gc_scope(Trainer)
 
+    _patch_dataloaders_table_read_ahead(Trainer)
+
     # offload_layers: run a step's micro-batches layer by layer (outermost, over the GA fix above).
     try:
         from ._layer_major_ga import patch_layer_major_gradient_accumulation
@@ -8245,10 +8529,88 @@ def patch_gradient_accumulation_fix(Trainer):
                 )
             except Exception:
                 pass
-            return _training_step_before_host_promotion(self, *args, **kwargs)
+            _dequant_cache.KEEPING[0] = _kept_outputs_step(
+                self, args[1] if len(args) > 1 else kwargs.get("inputs")
+            )
+            try:
+                return _training_step_before_host_promotion(self, *args, **kwargs)
+            finally:
+                _dequant_cache.KEEPING[0] = False
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
+
+
+def _patch_dataloaders_table_read_ahead(Trainer):
+    """Hint frozen n-gram table rows from collate, one batch ahead of training, so they read in the background."""
+
+    def reading_ahead(original):
+        @functools.wraps(original)
+        def get_dataloader(self, *args, **kwargs):
+            loader = original(self, *args, **kwargs)
+            try:
+                _read_tables_ahead(loader, getattr(self, "model", None))
+            except Exception as e:
+                logger.warning_once(f"Unsloth: frozen table rows are not read ahead ({e})")
+            return loader
+
+        get_dataloader._unsloth_table_read_ahead = True
+        return get_dataloader
+
+    for name in ("get_train_dataloader", "get_eval_dataloader"):
+        original = getattr(Trainer, name, None)
+        if original is not None and not getattr(original, "_unsloth_table_read_ahead", False):
+            setattr(Trainer, name, reading_ahead(original))
+
+
+def _read_tables_ahead(loader, model):
+    try:
+        from unsloth_zoo.frozen_table_store import frozen_table_read_ahead
+    except ImportError:  # an older unsloth_zoo
+        return False
+    # Accelerate's loader iterates the one it wraps. No truth test: a streaming loader has no len().
+    base = getattr(loader, "base_dataloader", None)
+    loader = loader if base is None else base
+    collate = getattr(loader, "collate_fn", None)
+    # Workers collate in child processes and may have to pickle the collator.
+    if model is None or not callable(collate) or getattr(loader, "num_workers", 0):
+        return False
+    hint = frozen_table_read_ahead(model)
+    if hint is None:
+        return False
+
+    @functools.wraps(collate, updated = ())
+    def collate_and_read_ahead(features):
+        batch = collate(features)
+        hint(batch)
+        return batch
+
+    loader.collate_fn = collate_and_read_ahead
+    return True
+
+
+_KEPT_OUTPUTS_SWAP = [lambda: None]
+
+
+def _kept_outputs_step(trainer, inputs):
+    kept = _dequant_cache._KEPT
+    if kept is None:
+        return False
+    try:
+        from ._decode_promote import _live_swap
+
+        swap = _live_swap(getattr(trainer, "model", None))
+        swap = swap if getattr(swap, "blocks", None) else None
+        if swap is not _KEPT_OUTPUTS_SWAP[0]():
+            kept.reset_kept_outputs()
+            _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
+        if swap is None:
+            return False
+        ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
+        kept.step_begin(ids.numel() if isinstance(ids, torch.Tensor) else None)
+        return kept.LINEARS[0]
+    except Exception:
+        return False
 
 
 def _unsloth_model_parallel_marker(model, flag):
@@ -8531,6 +8893,9 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         # Before anything is sharded: a prebuilt Muon (or args.optim naming one) would orthogonalize shards.
         from ..parallel_capabilities import _optimizer_name, refuse_shard_unaware_optimizer
 
+        if tp_env_set:
+            from .tp_native import tp_refuse_swapped_layers
+            tp_refuse_swapped_layers(model)
         optimizer = _prebuilt_optimizer(trainer, init, args, kwargs)
         if optimizer is None:
             optimizer = _optimizer_name(
@@ -8550,7 +8915,7 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
     ):
         return
     from ..parallel_env import env_cp_backend, env_cp_size
-    from ..parallel_capabilities import check_layout
+    from ..parallel_capabilities import check_layout, settle_pipeline_moe_defaults
 
     cp = env_cp_size()
     if cp > 1 and not getattr(type(trainer), "__unsloth_context_parallel__", False):
@@ -8584,6 +8949,7 @@ def _parallel_capabilities_pre(trainer, init, args, kwargs, model):
         override = _trainer_init_value(trainer, init, args, kwargs, "optimizer_cls_and_kwargs")
         if isinstance(override, (tuple, list)) and override and isinstance(override[0], type):
             optimizer_cls = override[0]
+    settle_pipeline_moe_defaults(layout, type(trainer), model, training_args)
     check_layout(
         layout, type(trainer), model, training_args, cp_backend = backend, optimizer = optimizer_cls
     )
@@ -11762,6 +12128,13 @@ def _convert_torchao_model(model):
     from torchao.quantization.qat import QATConfig
     from torchao.utils import TorchAOBaseTensor
 
+    from ._fp8_int4_export import savable_torchao_config
+
+    # First: if this raises, the model must stay untouched.
+    configs = [
+        (savable_torchao_config(base_config), filter_fn)
+        for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns
+    ]
     _materialize_offloaded_fake_quantized_embeddings(model)
     from .qat_expert_stacks import bake_trainable_expert_stacks
 
@@ -11770,7 +12143,7 @@ def _convert_torchao_model(model):
     )  # packed MoE expert stacks are saved as trained (on the QAT grid)
     module_to_fqn_dict = {}
     device = _TORCHAO_CONVERT_DEVICE[-1] if _TORCHAO_CONVERT_DEVICE else None
-    for base_config, filter_fn in model._torchao_config.base_config_and_filter_fns:
+    for base_config, filter_fn in configs:
         filter_fn = _guard_grouped_filter(model, filter_fn)
         if device is not None:
             _convert_module_by_module(model, base_config, filter_fn, device)
@@ -12564,6 +12937,9 @@ def _prepare_model_for_qat(
                 from torchao.quantization import Float8DynamicActivationInt4WeightConfig
             except ImportError:
                 raise ImportError(TORCHAO_MSG)
+            from ._fp8_int4_export import warn_if_fp8_int4_is_not_savable
+
+            warn_if_fp8_int4_is_not_savable()
             group_size = 128
             base_config = Float8DynamicActivationInt4WeightConfig()
             filter_fn = _group_size_linear_filter(model, group_size, qat_scheme)
@@ -12782,8 +13158,9 @@ def _prepare_model_for_qat(
     _reregister_unowned_require_grads_hooks(model, all_embeddings, unowned_require_grads)
     _patch_microscaling_qat_forwards(model)
     # fp8 fake quant backward: torchao rounds the gradient to float8 (zero / NaN); see _qat_fp8_ste.py.
-    from ._qat_fp8_ste import install_float8_fake_quant_ste
+    from ._qat_fp8_ste import install_float8_fake_quant_ste, keep_qat_dtype_tables_traceable
 
+    keep_qat_dtype_tables_traceable()
     install_float8_fake_quant_ste(model)
     # torchao swaps only Linear / Embedding: packed 3-D MoE expert stacks get their own weight fake quant.
     from .qat_expert_stacks import prepare_expert_stacks_for_qat
@@ -12942,6 +13319,7 @@ patch_hf_quantizer()
 
 # DoRA: PEFT rebuilds the dense B @ A update per forward for the row norm; use the rank-r factored identity instead.
 from ..kernels.dora import patch_peft_dora_factored_norm
+from ..kernels import dequant_cache as _dequant_cache
 from ..kernels.dequant_cache import vllm_engine_loaded as _vllm_engine_loaded
 
 patch_peft_dora_factored_norm()
@@ -13279,9 +13657,9 @@ def auto_plan_depth(prefetch_depth):
     return 1 if hasattr(BlockSwap, "stats") else 2
 
 
-def planned_prefetch_depth(device_map_planner_kwargs):
-    # The depth "auto" sized the slot pool with; the swapper must allocate the same pool.
-    depth = (device_map_planner_kwargs or {}).get("prefetch_depth", 2)
+def planned_prefetch_depth(device_map_planner_kwargs, auto_depth = None):
+    # Must equal the depth "auto" sized the slot pool with (auto_depth where it fell back).
+    depth = (device_map_planner_kwargs or {}).get("prefetch_depth", auto_depth or 2)
     return depth if depth == "auto" else int(depth)
 
 
@@ -13517,6 +13895,14 @@ def _optimizer_outgrows_load_plan(
     )
 
 
+def _outgrows_load_plan(model, rows, seq_len):
+    """True for a forward of more tokens than the _AUTO_OFFLOAD_BATCH_SIZE rows every "auto" plan leaves room for."""
+    if training_step_bytes is None or not rows:
+        return False
+    planned = getattr(model, "max_seq_length", None) or 2048
+    return rows * (seq_len or planned) > _AUTO_OFFLOAD_BATCH_SIZE * planned
+
+
 def _training_reserve_bytes(
     model,
     seq_len = None,
@@ -13525,16 +13911,32 @@ def _training_reserve_bytes(
     optim = None,
     args = None,
     options = None,
+    step_only = False,
 ):
+    """(bytes a plan keeps free for a training step, seq_len). `step_only`: what the step itself takes, without the
+    margin a plan adds."""
     # Before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
         params = [p for p in model.parameters() if p.requires_grad]
         extra = sum(p.numel() * p.element_size() for p in params)
+        from ..optimizers.bf16_stochastic_rounding import optim_rounds_bf16
+
+        if getattr(model, "_unsloth_expert_lora_room", 0) and optim_rounds_bf16(optim, args):
+            extra -= sum(
+                p.numel() * 4
+                for p in params
+                if getattr(p, "_unsloth_auto_bf16_lora", False) and p.element_size() == 4
+            )
         extra += _optimizer_state_bytes(params, optim, model, args, options)
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
-    reserve = estimate_training_reserve_bytes(
-        model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra
+    estimate, known = estimate_training_reserve_bytes, {}
+    if step_only:
+        estimate = training_step_bytes
+    elif _outgrows_load_plan(model, batch_size, seq_len):
+        known = {"known_batch": True}
+    reserve = estimate(
+        model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra, **known
     )
     return reserve, seq_len
 
@@ -13576,10 +13978,19 @@ def _foreign_cuda_bytes(device):
 
 
 def _shares_host_memory(device):
-    """ROCm integrated GPU whose device memory is host RAM, so any program's allocations lower free memory."""
+    """Integrated GPU (AMD APU, or NVIDIA DGX Spark / Jetson on Linux) whose device memory is host RAM, so any
+    program's allocations lower free memory. An APU with a large BIOS carve-out has memory of its own."""
+    import platform, sys
     try:
-        if not getattr(torch.version, "hip", None) or device.type != "cuda":
+        if device.type != "cuda":
             return False
+        if not getattr(torch.version, "hip", None):
+            # RTX Spark on Windows: half the RAM is set aside for the GPU, and host programs do not lower CUDA's free
+            # memory (measured: 109.5 of 109.7 GiB free with 13 GiB of host RAM in use).
+            if sys.platform == "win32" or "microsoft" in platform.release().lower():
+                return False
+            if is_rocm_torch(torch):
+                return False  # a ROCm build that hides its version: its carve-out would not be read
         from unsloth_zoo.integrated_device import device_shares_host_memory
 
         index = torch.cuda.current_device() if device.index is None else device.index
@@ -13655,6 +14066,8 @@ class _AutoCheckpointSkip:
 
     MARGIN = 1 << 30
     FRACTION = 0.75
+    # A failed step ends the run / is retried unless accumulated gradients already changed / is always retried.
+    RETRY_NO, RETRY_MOSTLY, RETRY_ALWAYS = 0, 1, 2
     _warned_no_cuda = False
     LIVE = None  # WeakSet of installed planners (checkpoint_skip_pending)
 
@@ -13690,6 +14103,13 @@ class _AutoCheckpointSkip:
         self.calls = {}  # forward calls per eligible layer in the planning forward (looped models call some again)
         self.layer_bytes = None
         self.layer_bytes_min = None
+        self.kind_bytes = {}
+        self.order = None
+        self.held = None  # held[n]: bytes the first n kept layers hold
+        self.retries = None
+        self.trainer = None
+        self.oom_seen = False
+        self.recompute_next = False
         self.plan_shape = None
         self.layer_rows = 1
         self.layer_batch = 1
@@ -13857,9 +14277,9 @@ class _AutoCheckpointSkip:
         for key in ("input_ids", "inputs_embeds"):
             value = (kwargs or {}).get(key)
             if torch.is_tensor(value) and value.dim() >= 2:
-                return value.shape
+                return tuple(value.shape[:2])
         if args and torch.is_tensor(args[0]) and args[0].dim() >= 2:
-            return args[0].shape
+            return tuple(args[0].shape[:2])
         return None
 
     def _model_pre_hook(
@@ -13970,12 +14390,7 @@ class _AutoCheckpointSkip:
         layer holds (the non-reentrant forward keeps nothing, its recompute is inside backward and not a module
         call on 5.23+). So the rest of this first training forward runs one later eligible layer of each kind
         unchecked, and its forward is measured as the reentrant recompute is."""
-        kinds = {}
-        for i in self._eligible():
-            if i > after:
-                layer = self.layers[i]
-                kinds[(type(layer).__name__, getattr(layer, "attention_type", None))] = i
-        self.unchecked = set(kinds.values())
+        self.unchecked = set({self._kind(i): i for i in self._eligible() if i > after}.values())
         for i in self.unchecked:
             layer = self.layers[i]
             current = layer.__dict__.pop("gradient_checkpointing", None)
@@ -13983,6 +14398,13 @@ class _AutoCheckpointSkip:
             if current is not None:
                 layer.__dict__["_unsloth_gc_flag"] = current
             layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    def _kind(self, index):
+        """Same kind, same activations. Hybrid decoders share one class; names and submodules tell the mixers apart."""
+        layer = self.layers[index]
+        names = (getattr(layer, n, None) for n in ("attention_type", "layer_type", "block_type"))
+        parts = (f"{n}:{type(m).__name__}" for n, m in layer.named_children())
+        return (type(layer).__name__, *map(str, names), *parts)
 
     def _recheck_probes(self):
         for i in self.unchecked:
@@ -14002,8 +14424,9 @@ class _AutoCheckpointSkip:
             cost -= kept - self.before[3]
         cost = max(0, cost)
         self.measured.add(index)
-        # Conservative: the most expensive layer type sizes every kept layer.
         self.layer_bytes = max(self.layer_bytes or 0, cost)
+        kind = self._kind(index)
+        self.kind_bytes[kind] = max(self.kind_bytes.get(kind, 0), cost)
         self.layer_bytes_min = (
             cost if self.layer_bytes_min is None else min(self.layer_bytes_min, cost)
         )
@@ -14196,12 +14619,21 @@ class _AutoCheckpointSkip:
         headroom = usable - activation_peak - optimizer
         # Under torchrun the ranks agree: MIN over the world (DDP / TP / FSDP2), over each stage (PP).
         # _fit_to_peak re-plans only in one process: a per-forward re-plan would need a collective each time.
-        budget = headroom * self.FRACTION - margin
-        free_budget = budget
         cap = _gc_keep_max_bytes(device)
-        if cap is not None:
-            budget = min(budget, cap)
         per_layer = self.layer_bytes * scale * in_flight
+        self._order_layers(single)
+        # The rest of the free memory, down to the margin, only where a step it does not fit is retried.
+        full = None
+        if (
+            single
+            and self.dynamic
+            and self.retries
+            and not self._looped()
+            and self._may_fill(device)
+        ):
+            full = headroom - margin if self.retries == self.RETRY_ALWAYS else 0
+        free_budget = max(headroom * self.FRACTION - margin, full or 0)
+        budget = free_budget if cap is None else min(free_budget, cap)
         if multi is not None:
             counts = self._stage_counts(
                 [len(eligible) for eligible in self._stage_eligible(multi)],
@@ -14213,12 +14645,12 @@ class _AutoCheckpointSkip:
             self.kept = self._mark_stage_layers(multi, counts)
             self.pp_multi = (multi, counts)
         else:
-            count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
+            count = self._count(headroom, margin, scale * in_flight, cap, full)
             count = self._loop_limited(count, per_layer, cap, headroom - margin)
             if vote_only:
                 count = 0
             count = count if single else self._agree_across_ranks(count, device)
-            self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
+            self.kept = self._mark(count)
         if self.kept:
             self._recount_offload()
         self.applied = self.planned = self.forward_count = len(self.kept)
@@ -14240,6 +14672,9 @@ class _AutoCheckpointSkip:
                 margin = margin,
                 cap = cap,
                 target = (batch, max_seq),
+                full = None if full is None else usable if full else 0,
+                full_shape = None,
+                corrected = full is None,
             )
             self.peak_seen = self._reserved_peak(device)
             # Record the planning forward too, or a count that kept every eligible layer would survive its own peak.
@@ -14252,8 +14687,13 @@ class _AutoCheckpointSkip:
             self._install_step_hooks(device)
             self.model._unsloth_auto_skip = self
         capped = cap is not None and cap < free_budget
-        spent = len(self.kept) * per_layer / 2**30
-        held = self._kept_calls(self.kept) * per_layer / 2**30
+        if multi is None:
+            spent = self.held[len(self.kept)] * scale * in_flight / 2**30
+        else:
+            spent = len(self.kept) * per_layer / 2**30
+        # Never plan below what the kept layers already hold.
+        budget = max(budget, spent * 2**30)
+        held = max(spent, self._kept_calls(self.kept) * per_layer / 2**30 if self._looped() else 0)
         budgeted = f"{spent:.2f} GB of a {max(0, budget) / 2**30:.2f} GB budget" + (
             f" (capped by UNSLOTH_GC_KEEP_MAX_GB; free VRAM allowed {max(0, free_budget) / 2**30:.2f} GB)"
             if capped
@@ -14277,7 +14717,7 @@ class _AutoCheckpointSkip:
         if not self.quiet:
             print(
                 f'Unsloth: checkpoint_skip_layers = "auto" keeps {len(self.kept)} of {len(self.layers)} '
-                f"decoder layers un-checkpointed ({per_layer / 2**30:.2f} GB each, "
+                f"decoder layers un-checkpointed (up to {per_layer / 2**30:.2f} GB each, "
                 f"{max(0, headroom) / 2**30:.1f} GB headroom; {budgeted})"
                 + ("; shorter batches keep more. " if self.sizing is not None else ". ")
                 + hint
@@ -14294,6 +14734,113 @@ class _AutoCheckpointSkip:
                 + hint
             )
         return self.kept
+
+    def _looped(self):
+        return any(r > 1 for r in self._call_ratio().values())
+
+    @staticmethod
+    def _may_fill(device):
+        """Not where a full card slows down instead of failing: shared host RAM, and Windows (or WSL) spilling to it."""
+        import platform, sys
+
+        windows = sys.platform == "win32" or "microsoft" in platform.release().lower()
+        return not windows and not _shares_host_memory(device)
+
+    def _order_layers(self, single):
+        """Cheapest kind first, evenly spaced within a kind. Processes must keep the same layers (recomputes run
+        collectives) but may measure different costs; a looped model counts calls, so every kind mixes."""
+        eligible, most = self._eligible(), self.layer_bytes or 0
+        kinds = {} if self._looped() else self.kind_bytes
+        cost = {i: kinds.get(self._kind(i), most) for i in eligible}
+        groups = []
+        for i in sorted(eligible, key = lambda i: (cost[i], i)):
+            # Within 5% is the same cost: sliding and full attention layers, allocator rounding.
+            if not groups or (single and cost[i] > 1.05 * cost[groups[-1][0]]):
+                groups.append([])
+            groups[-1].append(i)
+        self.order = [sorted(group) for group in groups]
+        self.held = [sum(cost[i] for i in self._chosen(n)) for n in range(len(eligible) + 1)]
+        # Kinds were once told apart by attention_type alone, so a hybrid's last layer sized every kept layer.
+        last = {
+            (type(self.layers[i]).__name__, str(getattr(self.layers[i], "attention_type", None))): i
+            for i in eligible
+        }
+        self.usual = (
+            max((cost[i] for i in last.values()), default = 0) if self.non_reentrant else most
+        )
+        measured = [i for i in self.measured if i in cost and i not in last.values()]
+        self.extra = sum(cost[i] for i in measured) if self.non_reentrant else 0
+
+    def _chosen(self, count):
+        chosen = []
+        for group in self.order:
+            n = max(0, min(int(count) - len(chosen), len(group)))
+            chosen += [group[(k + 1) * len(group) // n - 1] for k in range(n)]
+        return sorted(chosen)
+
+    def _mark(self, count):
+        chosen = self._chosen(count) if count > 0 else []
+        for i in chosen:
+            _mark_layer_kept(self.layers[i])
+        return chosen
+
+    def _fit(self, budget, scale):
+        if budget <= 0 or self.layer_bytes <= 0:
+            return 0
+        return max(n for n, held in enumerate(self.held) if held * scale <= budget)
+
+    def _count(
+        self,
+        headroom,
+        margin,
+        scale,
+        cap,
+        full = None,
+    ):
+        capped = (lambda b: b) if cap is None else (lambda b: min(b, cap))
+        share = headroom * self.FRACTION - margin
+        count = self._fit(capped(share), scale)
+        usual = share + self.extra * scale * self.FRACTION
+        if (self.usual < self.layer_bytes or self.extra) and usual > 0:
+            # The share held this many layers when all were charged as the last one. Not fewer while they do fit.
+            fits = self._fit(capped(headroom - margin), scale)
+            count = max(count, min(int(capped(usual) // (max(1, self.usual) * scale)), fits))
+        return count if full is None else max(count, self._fit(capped(full), scale))
+
+    def _use_peak(self, room, new):
+        """The last kept step's real peak left `room` bytes above the margin (below zero: inside it). Replaces the
+        estimate of what may be kept: up or down once, later only down. False: not this plan's doing."""
+        s, last = self.sizing, getattr(self, "last_forward", None)
+        if s.get("full") is None or last is None:
+            return False
+        s["own_peak"] = new = new or s.get("own_peak", False)
+        shape, kept = last
+        longest = s["full_shape"]
+        longer = longest is not None and new and shape[0] >= longest[0] and shape[1] > longest[1]
+        scale, fixed = self._scale(*shape), self._terms(*shape)[0] + s["optimizer"]
+        measured = self.held[kept] * scale + room + s["margin"] + fixed
+        if room < 0:
+            s["corrected"] = True
+            if not new:
+                return False
+            s["full"] = min(s["full"], measured)
+            if kept <= self._count(s["usable"] - fixed, s["margin"], scale, s["cap"]):
+                return False
+        elif (s["corrected"] and not longer) or not s.get("stepped"):
+            return False  # without an optimizer step its state is not in the peak yet
+        else:
+            # An older, higher peak only shows the least that is free.
+            s["full"], s["corrected"] = measured if new else max(s["full"], measured), True
+            if self.retries != self.RETRY_ALWAYS:
+                s["full_shape"] = (int(shape[0]), int(shape[1]))
+        before, self.planned = self.planned, self.count_for(*s["target"])
+        now = self.count_for(*shape)
+        if now != kept or self.planned != before:
+            print(
+                f"Unsloth: this step left {(room + s['margin']) / 2**30:.2f} GB of the GPU free, so gradient "
+                f"checkpointing now keeps {now} of {len(self.layers)} decoder layers' activations instead of {kept}."
+            )
+        return True
 
     def _install_step_hooks(self, device):
         """A gradient reaching a trainable weight marks the backward of the last forward (two training forwards
@@ -14342,6 +14889,7 @@ class _AutoCheckpointSkip:
                 planner._stop_resizing(planner.planned)
                 return
             planner.forwards_seen = planner.forwards
+            planner.sizing["stepped"] = True
             margin = max(planner.MARGIN, planner.sizing["usable"] // 20)
             grown = _foreign_cuda_bytes(device) - planner.foreign
             if grown > margin and getattr(planner, "shared_host", False):
@@ -14401,9 +14949,11 @@ class _AutoCheckpointSkip:
         if s is None or device is None or seen is None:
             return
         peak = self._reserved_peak(device)
-        if peak is None or peak <= seen:
+        if peak is None or (peak <= seen and s.get("corrected", True)):
             return
-        self.peak_seen = peak
+        new = peak > seen
+        if new:
+            self.peak_seen = peak
         try:
             free, total = torch.cuda.mem_get_info(device)
             other = max(0, int(total) - int(free) - int(torch.cuda.memory_reserved(device)))
@@ -14411,6 +14961,8 @@ class _AutoCheckpointSkip:
             return
         limit = min(int(total) - other, self._fraction_limit(device, int(total)))
         shortfall = s["margin"] - (limit - peak)
+        if self._use_peak(-shortfall, new) or not new:
+            return
         if shortfall <= 0:
             self._measure_loop_slack(limit - s["margin"] - peak)
             return
@@ -14421,16 +14973,12 @@ class _AutoCheckpointSkip:
         if last is not None:
             # The forward that peaked must give back the shortfall, even when it kept every eligible layer.
             shape, kept = last
-            activation_peak, per_layer = self._terms(*shape)
-            if per_layer > 0:
-                fit = max(0, kept - int(math.ceil(shortfall / per_layer)))
-                cap = (
-                    ((fit + 1) * per_layer + s["margin"]) / self.FRACTION
-                    + activation_peak
-                    + s["optimizer"]
-                    - 1
-                )
-                usable = min(usable, cap)
+            activation_peak, scale = self._terms(*shape)[0], self._scale(*shape)
+            if self.layer_bytes > 0:
+                fit = self._fit(self.held[kept] * scale - shortfall, scale)
+                over = self.held[min(fit + 1, len(self.held) - 1)] * scale + s["margin"]
+                share = 1.0 if self.usual < self.layer_bytes or self.extra else self.FRACTION
+                usable = min(usable, over / share + activation_peak + s["optimizer"] - 1)
         s["usable"] = max(0, int(usable))
         planned = self.count_for(*s["target"])
         if planned < self.planned:
@@ -14448,7 +14996,7 @@ class _AutoCheckpointSkip:
         the call-blind count."""
         s = self.sizing
         last = getattr(self, "last_forward", None)
-        if s is None or last is None or not any(r > 1 for r in self._call_ratio().values()):
+        if s is None or last is None or not self._looped():
             return
         shape, kept = last
         activation_peak, per_layer = self._terms(*shape)
@@ -14474,7 +15022,6 @@ class _AutoCheckpointSkip:
         return s["usable"] - activation_peak - s["optimizer"] - s.get("margin", self.MARGIN)
 
     def _spaced(self, count):
-        """The eligible layers _mark_checkpoint_skips keeps for `count` (evenly spaced)."""
         eligible = self._eligible()
         n = len(eligible)
         count = max(0, min(int(count), n))
@@ -14482,7 +15029,9 @@ class _AutoCheckpointSkip:
 
     def _apply(self, count):
         self.unmark()
-        self.kept = _mark_checkpoint_skips(self.model, count) if count > 0 else []
+        if self.order is None:
+            self._order_layers(self._single_process())
+        self.kept = self._mark(count)
         self.applied = count
 
     def _stop_resizing(self, count):
@@ -14490,6 +15039,68 @@ class _AutoCheckpointSkip:
         self.dynamic = False
         self._apply(count)
         self._recount_offload()
+
+    def serve(self, trainer):
+        import weakref
+        before, self.retries, self.trainer = (
+            self.retries,
+            _oom_retry_covers(trainer),
+            weakref.ref(trainer),
+        )
+        if before is not None and self.retries < before:
+            self.keep_usual_share()
+
+    def keep_usual_share(self):
+        s = self.sizing
+        if s is None or s.get("full") is None:
+            return
+        s["full"], s["corrected"] = None, True
+        self.planned = self.count_for(*s["target"])
+        if self.applied > self.planned:
+            self._apply(self.planned)
+            self._recount_offload()
+
+    @property
+    def can_give_back(self):
+        return bool(self.kept) or (self.kept is None and self.non_reentrant)
+
+    def grad_marks(self):
+        if self.sizing is None and self.kept is not None and not self.kept:
+            return None
+        params = self.__dict__.get("_trainable")
+        if params is None:
+            params = self._trainable = [p for p in self.model.parameters() if p.requires_grad]
+        return {
+            id(p): (g, None if g is None else g._version) for p, g in ((p, p.grad) for p in params)
+        }
+
+    def checkpoint_all(self):
+        """Recomputes every layer in the next forward, then keeps less than what just failed; after a second failure
+        nothing. True while layers will be kept again."""
+        s, last = self.sizing, getattr(self, "last_forward", None)
+        if self.kept is None:
+            self._recheck_probes()
+            self.remove()
+            self._recount_offload()
+        elif s is None or last is None or self.oom_seen:
+            self._stop_resizing(0)
+        else:
+            shape, kept = last
+            s["full"], s["corrected"], s["loop_slack"] = None, True, 0
+            s.pop("loop_room", None)
+            if self.count_for(*shape) >= kept:
+                failed = self.held[kept] * self._scale(*shape) * self.FRACTION
+                share = 1.0 if self.usual < self.layer_bytes or self.extra else self.FRACTION
+                most = (failed + s["margin"]) / share + self._terms(*shape)[0] + s["optimizer"]
+                s["usable"] = max(0, int(min(s["usable"], most)))
+            self.planned = self.count_for(*s["target"])
+            # The failed attempt filled the card: its peak says nothing about a later step.
+            self.peak_seen = self._reserved_peak(getattr(self, "device", None))
+            self.oom_seen = self.recompute_next = True
+            self._apply(0)
+            self.forward_count = 0
+            self._recount_offload()
+        return self.sizing is not None and self.planned > 0
 
     def _eligible(self):
         swapper = getattr(self.model, "_unsloth_block_swap", None)
@@ -14813,24 +15424,28 @@ class _AutoCheckpointSkip:
         except Exception:
             pass
 
-    def _terms(self, batch, seq):
+    def _scale(self, batch, seq):
         s = self.sizing
         rows, measured_batch = s["rows"], s["batch"]
         seq = max(rows, int(seq))
         batch = max(measured_batch, int(batch))
-        scale = batch * seq / (measured_batch * rows) * max(1.0, seq / rows) ** (s["exponent"] - 1)
+        return batch * seq / (measured_batch * rows) * max(1.0, seq / rows) ** (s["exponent"] - 1)
+
+    def _terms(self, batch, seq):
+        s, scale = self.sizing, self._scale(batch, seq)
         return s["step"] * scale + s["persistent"], self.layer_bytes * scale
 
     def count_for(self, batch, seq):
         """Layers that fit a batch x seq training forward (never sized below the measured shape)."""
         s = self.sizing
-        activation_peak, per_layer = self._terms(batch, seq)
-        budget = (s["usable"] - activation_peak - s["optimizer"]) * self.FRACTION - s.get(
-            "margin", self.MARGIN
-        )
-        if s.get("cap") is not None:
-            budget = min(budget, s["cap"])
-        count = int(budget // per_layer) if per_layer > 0 and budget > 0 else 0
+        (activation_peak, per_layer), scale = self._terms(batch, seq), self._scale(batch, seq)
+        fixed, margin = activation_peak + s["optimizer"], s.get("margin", self.MARGIN)
+        full, shape = s.get("full"), s.get("full_shape")
+        if full is not None and shape is not None and (batch > shape[0] or seq > shape[1]):
+            full = None
+        if full is not None:
+            full -= fixed + margin
+        count = self._count(s["usable"] - fixed, margin, scale, s.get("cap"), full)
         free = self._loop_free(activation_peak)
         # Measured room holds only up to the shape that peaked: a larger one grows every kept layer and the step.
         room = s.get("loop_room")
@@ -14903,7 +15518,8 @@ class _AutoCheckpointSkip:
         """True until the plan has been in place for a training forward after the planning one: memory measured
         before that does not include the kept activations yet."""
         if self.sizing is not None:
-            return self.forwards == 0 and bool(self.handles)
+            settled = self.forwards > 0 and self.sizing.get("corrected", True)
+            return not settled and bool(self.handles)
         return self.started is not None and self.kept is None and bool(self.handles)
 
     def unmark(self):
@@ -14919,6 +15535,11 @@ class _AutoCheckpointSkip:
         if torch.compiler.is_compiling() or self.sizing is None:
             return
         if not module.training or not torch.is_grad_enabled():
+            return
+        if self.recompute_next:
+            self.recompute_next, self.backward_seen = False, False
+            self.forwards += 1
+            self.last_forward = (self._input_shape(args, kwargs) or self.sizing["target"], 0)
             return
         if not self.backward_seen:
             # Two forwards before a backward (chunked losses): kept layers would add up, so keep the planned count.
@@ -14939,6 +15560,243 @@ class _AutoCheckpointSkip:
             # Smart offloading counts the checkpointed calls of a forward: recount when that changes.
             self.forward_count = count
             self._recount_offload()
+
+
+def _drop_partial_grads(model, marks):
+    """Undo what an aborted micro-batch did to the gradients. `marks`: grad_marks() before it, {} when none was held.
+    False (nothing changed) when a held gradient already has part of it added."""
+    partial = []
+    for p in model.parameters():
+        if not p.requires_grad or p.grad is None:
+            continue
+        if marks and id(p) not in marks:
+            return False
+        grad, version = marks.get(id(p), (None, None))
+        if grad is None:
+            partial.append(p)
+        elif p.grad is not grad or grad._version != version:
+            return False
+    for p in partial:
+        p.grad = None
+    return True
+
+
+def _step_state(trainer):
+    import copy
+
+    def copied(value):
+        if isinstance(value, dict):
+            value = copy.copy(value)  # a defaultdict stays one
+            value.update({k: copied(v) for k, v in value.items()})
+            return value
+        return list(value) if isinstance(value, list) else value
+
+    held = trainer.__dict__
+    names = ("_metrics", "_stored_metrics", "_total_train_tokens")
+    model, norms = held.get("model"), held.get("_unsloth_running_stat_norms")
+    if model is not None and (norms is None or norms[0] is not model):
+        kind = torch.nn.modules.batchnorm._NormBase
+        found = [m for m in model.modules() if isinstance(m, kind) and m.running_mean is not None]
+        norms = held["_unsloth_running_stat_norms"] = (model, found)
+    # In evaluation mode too: the step itself switches the model to training.
+    norms = norms[1] if norms is not None else ()
+    return (
+        {k: copied(held[k]) for k in names if k in held},
+        torch.get_rng_state(),
+        torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None,
+        [(b, b.detach().clone()) for m in norms for b in m._buffers.values() if b is not None],
+    )
+
+
+def _restore_step_state(trainer, state):
+    metrics, cpu, cuda, buffers = state
+    trainer.__dict__.update(metrics)
+    torch.set_rng_state(cpu)
+    if cuda is not None:
+        torch.cuda.set_rng_state_all(cuda)
+    with torch.no_grad():
+        for buffer, before in buffers:
+            buffer.copy_(before)
+
+
+def _step_runs_once(trainer):
+    """A failed step must not run again: the trainer generates inside it (GRPO and its family), several processes run
+    it, or the optimizer already updated weights inside the failed backward (LOMO, *_layerwise, auto_fit.py)."""
+    optim = str(getattr(getattr(trainer, "args", None), "optim", "")).lower()
+    return (
+        any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+        or not _AutoCheckpointSkip._single_process()
+        or getattr(trainer, "_unsloth_updates_in_backward", False)
+        or "lomo" in optim
+        or "layerwise" in optim
+    )
+
+
+def _give_back_after_oom(trainer, planner, marks):
+    """What was freed, or None (nothing changed): there was nothing, or the step cannot run a second time."""
+    import sys
+
+    cache = sys.modules.get("unsloth.kernels.dequant_cache")
+    cached = cache is not None and cache.cached_count() > 0
+    kept = planner is not None and planner.can_give_back
+    if (
+        not (kept or cached)
+        or marks is None
+        or _step_runs_once(trainer)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = True)
+    again = kept and planner.checkpoint_all()
+    if cached:
+        cache.clear_dequant_cache(oom = True)
+        # It refills after the next optimizer step. A second failure with it means this run has no room for it.
+        if cache.STATS["oom_clears"] > 1:
+            cache._DISABLED = True
+    return "less" if again else "kept" if kept else "cached"
+
+
+def _checkpoint_calls_start_over(recount):
+    import sys
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if zoo_gc is not None:
+        zoo_gc.CURRENT_GC_INDEX = 0
+        zoo_gc.BACKWARD_PASS = True
+        # An unfinished count is wrong; a finished one stays right for the batches that still run together.
+        if recount or getattr(zoo_gc, "FIRST_PASS", True):
+            _AutoCheckpointSkip._recount_offload()
+
+
+def _step_draws_random(trainer, state):
+    """Dropout: rows alone draw other masks than the batch, so loss and random state would differ."""
+    _, cpu, cuda, _ = state
+    if not torch.equal(cpu, torch.get_rng_state()):
+        return True
+    if cuda is not None and any(
+        not torch.equal(a, b) for a, b in zip(cuda, torch.cuda.get_rng_state_all())
+    ):
+        return True
+    for m in trainer.model.modules():
+        p = m.p if isinstance(m, torch.nn.modules.dropout._DropoutNd) else None
+        p = getattr(m, "attention_dropout", None) if p is None else p
+        if m.training and isinstance(p, (int, float)) and p > 0:
+            return True
+    return False
+
+
+def _rows_alone_after_oom(trainer, marks, state):
+    import sys
+
+    varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+    held = trainer.__dict__
+    last = None if varlen_pack is None else held.pop(varlen_pack.TOGETHER, None)
+    if last is None:
+        return None
+    # KTO: the forward that holds the activations, not a shorter one without gradients after it.
+    failed = last[1] or last[0]
+    if (
+        failed >= held.get(varlen_pack.ALONE_FROM, math.inf)
+        or varlen_pack.rows_alone_mode() != "auto"
+        or marks is None
+        or _step_runs_once(trainer)
+        or _step_draws_random(trainer, state)
+        or not _drop_partial_grads(trainer.model, marks)
+    ):
+        return None
+    _checkpoint_calls_start_over(recount = False)
+    held[varlen_pack.ALONE_FROM] = failed
+    return "rows"
+
+
+def _oom_retry_covers(trainer):
+    plan = _AutoCheckpointSkip
+    if _step_runs_once(trainer):
+        return plan.RETRY_NO
+    micro_batches = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
+    # UNSLOTH_TOKEN_BUDGET cuts a batch into chunks that accumulate too.
+    chunks = "_unsloth_token_budget_splits" in getattr(trainer, "__dict__", {})
+    return plan.RETRY_ALWAYS if micro_batches == 1 and not chunks else plan.RETRY_MOSTLY
+
+
+def _before_oom_retry(trainer, state, freed):
+    import gc
+
+    gc.collect()
+    torch.cuda.empty_cache()
+    _restore_step_state(trainer, state)
+    if freed == "rows":
+        if trainer.__dict__.get("_unsloth_rows_alone_said", False):
+            return
+        trainer.__dict__["_unsloth_rows_alone_said"] = True
+        note = (
+            "Out of memory with all answers of the batch in one forward. Retrying this step one answer at a time, "
+            "as for every batch of this size or longer from now on: same loss and gradients, less memory. "
+            "UNSLOTH_PREFERENCE_ROWS_ALONE = 1 always does this, 0 never."
+        )
+    elif freed == "cached":
+        note = (
+            "Out of memory while decoded 4-bit weights were cached in free GPU memory. Retrying this step without "
+            "them. UNSLOTH_NF4_DEQUANT_CACHE = 0 never caches them."
+        )
+    else:
+        note = (
+            "Out of memory while gradient checkpointing kept some decoder layers' activations. Retrying this step "
+            "with every layer recomputed, "
+            + ("then keeping fewer. " if freed == "less" else "and training on that way. ")
+            + "UNSLOTH_GC_KEEP_LAYERS = 0 always recomputes them."
+        )
+    print("Unsloth: " + note)
+
+
+def _retry_step_on_oom(training_step):
+    @functools.wraps(training_step)
+    def _unsloth_training_step_retrying_oom(self, *args, **kwargs):
+        import sys
+
+        window = getattr(sys.modules.get("unsloth.models._layer_major_ga"), "_TLS", None)
+        if getattr(window, "passthrough", False):
+            # One of several interleaved micro-batches: the window undoes a failed one itself.
+            return training_step(self, *args, **kwargs)
+        planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
+        if not isinstance(planner, _AutoCheckpointSkip):
+            planner = None
+        elif planner.trainer is None or planner.trainer() is not self:
+            planner.serve(self)
+        # The first micro-batch after an optimizer step starts without gradients. A later one adds to held gradients.
+        step = getattr(getattr(self, "state", None), "global_step", None)
+        if step is not None and self.__dict__.get("_unsloth_last_micro_step") != step:
+            self.__dict__["_unsloth_last_micro_step"] = step
+            marks = {}
+        else:
+            marks = None if planner is None else planner.grad_marks()
+        state, freed = _step_state(self), None
+        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        if varlen_pack is not None:
+            adds = marks != {} and not _step_runs_once(self)
+            self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
+            varlen_pack.step_starts(self)
+        try:
+            while True:
+                try:
+                    return training_step(self, *args, **kwargs)
+                except torch.cuda.OutOfMemoryError:
+                    if varlen_pack is not None:
+                        marks = varlen_pack.restore_held_grads(self, marks)
+                    if freed == "rows":
+                        raise
+                    freed = None if freed else _give_back_after_oom(self, planner, marks)
+                    freed = freed or _rows_alone_after_oom(self, marks, state)
+                    if freed is None:
+                        raise
+                # Outside the handler: the traceback, and with it the aborted graph, is gone.
+                _before_oom_retry(self, state, freed)
+                state = _step_state(self)
+        finally:
+            if varlen_pack is not None:
+                self.__dict__.pop(varlen_pack.HELD_GRADS, None)
+                self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
+
+    return _unsloth_training_step_retrying_oom
 
 
 def checkpoint_skip_pending():
@@ -15122,6 +15980,15 @@ def _memory_fraction(device):
         return 1.0
 
 
+def _host_embedding_saves_nothing(model, device, need):
+    """Whether host RAM is no better place for an embedding while `need` bytes are not free: on a GPU that shares its
+    memory with the CPU the copy takes the same RAM. It still helps under a max_memory or memory fraction cap."""
+    if not _shares_host_memory(device) or _offload_device_caps(model):
+        return False
+    free = torch.cuda.mem_get_info(device)[0] + torch.cuda.memory_reserved(device)
+    return free - torch.cuda.memory_allocated(device) < need
+
+
 def offload_embedding_if_tight(
     model,
     seq_len = None,
@@ -15143,6 +16010,8 @@ def offload_embedding_if_tight(
     reserve, _ = _training_reserve_bytes(model, seq_len, trainable = not at_load)
     if _offload_free_bytes(model, [weight.device])[weight.device] >= reserve:
         return False
+    if _host_embedding_saves_nothing(model, weight.device, reserve):
+        return False
     return _offload_embedding_for_room(model, require_frozen = not at_load)
 
 
@@ -15157,7 +16026,10 @@ def embedding_tight_at_load(
         return None
     try:
         reserve, _ = _training_reserve_bytes(model, seq_len, trainable = False)
-        return usable_cuda_bytes(device) - nbytes < reserve
+        usable = usable_cuda_bytes(device)
+        if _host_embedding_saves_nothing(model, device, reserve + nbytes):
+            return usable < nbytes  # the move holds both copies for a moment
+        return usable - nbytes < reserve
     except Exception:
         return None
 
@@ -15186,16 +16058,17 @@ def _auto_offload_host_bytes(layers, indices):
     return total
 
 
-def _reserve_is_measured():
-    """Older unsloth_zoo summed the loss and backward peaks, so its reserve ran high enough to refuse runs that fit."""
-    try:
-        return "flash_attention" in inspect.signature(estimate_training_reserve_bytes).parameters
-    except (TypeError, ValueError):
-        return False
-
-
 class AutoOffloadDoesNotFit(RuntimeError):
     """offload_layers = "auto" has no plan for the trainer's batch: the step would run out of memory."""
+
+
+# training_step_bytes came out up to 14% above a measured step.
+_STEP_SURELY_TAKES = 0.85
+
+
+def _step_cannot_fit(free, step):
+    """`step`: training_step_bytes of the trainer's real rows, None when their length is not known: nothing is refused."""
+    return step is not None and free < _STEP_SURELY_TAKES * step
 
 
 def _auto_offload_too_big_message(batch_size, seq_len, reserve, free, swapped, n_layers):
@@ -15213,18 +16086,18 @@ def _auto_block_swap_indices(
     prefetch_depth,
     batch_size = None,
     seq_len = None,
-    strict = False,
     optim = None,
     args = None,
     options = None,
+    step = None,
 ):
+    """The layers "auto" swaps. `step` (see _step_cannot_fit): refuse a batch that does not fit instead of a warning."""
     if auto_swap_indices is None:
         raise ImportError(
             "Unsloth: offload_layers = 'auto' needs a newer unsloth_zoo. "
             "Run `pip install --upgrade unsloth_zoo`."
         )
     layers = find_decoder_layers(model)
-    strict = strict and _reserve_is_measured()
     rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
@@ -15254,7 +16127,8 @@ def _auto_block_swap_indices(
                 f"Unsloth: offload_layers = 'auto' would move {need / 2**30:.2f} GiB to host RAM, but only "
                 f"{budget / 2**30:.2f} GiB is free after the system reserve"
             )
-            if strict:
+            free = _offload_free_bytes(model, _layer_devices(layers)) if step is not None else {}
+            if free and _step_cannot_fit(min(free.values()), step):
                 raise AutoOffloadDoesNotFit(
                     message
                     + f". Lower per_device_train_batch_size (now {rows}) or max_seq_length, "
@@ -15273,10 +16147,10 @@ def _auto_block_swap_indices(
             f"in host RAM so {reserve / 2**30:.2f} GiB stays free for a {seq_len}-token step."
         )
     if left > 0:
-        if strict:
+        if _step_cannot_fit(reserve - left, step):
             raise AutoOffloadDoesNotFit(
                 _auto_offload_too_big_message(
-                    rows, seq_len, reserve, reserve - left, len(indices), len(layers)
+                    rows, seq_len, step, reserve - left, len(indices), len(layers)
                 )
             )
         print(
@@ -15452,6 +16326,141 @@ def raise_if_expert_lora_shortfall(model, error):
         '["q_proj", "k_proj", "v_proj", "o_proj"] (or other non-expert linears), lower the rank, or use a GPU with '
         "more memory."
     ) from error
+
+
+def _expert_lora_params(model, lora_config):
+    targets = _expert_stack_targets(model, getattr(lora_config, "target_parameters", None) or ())
+    if not targets:
+        return 0
+    patterns, total = getattr(lora_config, "rank_pattern", None) or {}, 0
+    with block_swap_shaped(model):
+        for name, p in model.named_parameters():
+            if "lora_" in name or not any(name == t or name.endswith("." + t) for t in targets):
+                continue
+            dims = getattr(p, "packed_dims", None)
+            if callable(dims):
+                dims = dims()
+            else:
+                dims = getattr(getattr(p, "quant_state", None), "shape", None) or p.shape
+            dims = tuple(dims)
+            if len(dims) != 3:
+                continue
+            rank = next(
+                (r for key, r in patterns.items() if _pattern_names({key: r}, name)), lora_config.r
+            )
+            total += int(rank) * dims[0] * (dims[1] + dims[2])
+    return total
+
+
+LORA_CALL = contextvars.ContextVar("unsloth_lora_call", default = None)
+
+
+def expert_lora_room_enabled():
+    """bf16 GPUs only: the load already found no layer count that fits float32 adapters."""
+    value = os.environ.get("UNSLOTH_OFFLOAD_EXPERT_LORA_ROOM", "1").strip().lower()
+    return value not in ("0", "false", "no", "off") and torch.cuda.is_bf16_supported()
+
+
+def _expert_lora_may_be_bf16(model):
+    asked = (LORA_CALL.get() or {}).get("dtype")
+    if asked is not None:
+        from ..optimizers.bf16_stochastic_rounding import resolve_lora_dtype
+        if resolve_lora_dtype(asked) is None:
+            return False
+    from .loader import _auto_bf16_lora_state
+
+    return bool(_auto_bf16_lora_state(model)[0])
+
+
+def make_room_for_expert_lora(model, lora_config):
+    if (
+        not _load_plan_left_out_expert_lora(model)
+        or getattr(model, "_unsloth_offload_layers_auto_ddp", False)
+        or not torch.cuda.is_available()
+        or not expert_lora_room_enabled()
+        or estimate_training_reserve_bytes is None
+        or training_step_bytes is None
+    ):
+        return
+    from .loader_utils import is_distributed
+
+    if is_distributed():
+        return
+    layers = find_decoder_layers(model)
+    devices = _layer_devices(layers)
+    if len(devices) != 1:
+        return
+    experts = _expert_lora_params(model, lora_config)
+    if not experts or not _expert_lora_may_be_bf16(model):
+        return
+    # adamw_8bit per weight: bf16 weight, gradient and two 8-bit moments; PEFT's float32 weight fits too.
+    per = 2 + 2 + 2
+    dense = 0
+    if lora_param_count is not None:
+        with block_swap_shaped(model):
+            dense = lora_param_count(layers, lora_config.r, expert_stacks = False)
+    seq_len = getattr(model, "max_seq_length", None) or 2048
+
+    def bytes_for(estimate, expert_params):
+        return estimate(model.config, seq_len, extra_bytes = (dense + expert_params) * per)
+
+    reserve, step = (
+        bytes_for(f, experts) for f in (estimate_training_reserve_bytes, training_step_bytes)
+    )
+
+    def planned():
+        call = LORA_CALL.get()
+        if call is not None:
+            call["planned_bf16"] = True
+        model._unsloth_expert_lora_room = seq_len
+
+    free = _offload_free_bytes(model, devices)
+    if min(free.values()) >= reserve:
+        planned()
+        return
+    if _offload_embedding_for_room(model):
+        free = _offload_free_bytes(model, devices)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    grows = hasattr(swapper, "can_extend") and swapper.can_extend()
+    picks, room, before = [], dict(free), len(getattr(swapper, "indices", None) or ())
+    if grows:
+        with _gguf_planner_view(model):
+            picks, room = swapper.more_layers(layers, reserve, free)
+            host = _auto_offload_host_bytes(layers, picks)
+        budget = host_offload_budget_bytes() if host_offload_budget_bytes is not None else None
+        if budget is not None and host > budget:
+            picks, room = [], dict(free)
+    left = min(room.values())
+    # 0.75 is the measured real/estimate ratio at rank 16, 8,192 tokens (Qwen4-35B-A3B).
+    lean = dense + experts
+    if left < 0.75 * (step - lean):
+        spare = left / _STEP_SURELY_TAKES - bytes_for(training_step_bytes, 0)
+        rank = int(lora_config.r * spare / max(1, step - bytes_for(training_step_bytes, 0)))
+        raise torch.OutOfMemoryError(
+            f"Unsloth: LoRA rank {lora_config.r} on the expert stacks does not fit this GPU: a {seq_len}-token training "
+            f"step with them needs about {step / 2**30:.2f} GiB, and {max(0, left) / 2**30:.2f} GiB is free with "
+            f"{before + len(picks)} of {len(layers)} decoder layers in host RAM. "
+            + (f"r = {rank} should fit. Otherwise lower" if 0 < rank < lora_config.r else "Lower")
+            + ' max_seq_length, or train the other layers only: target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"].'
+        )
+    if picks:
+        _drop_layer_int8(layers, picks)
+        picks = swapper.extend(layers, picks)
+        from ._qat_lora_merged_experts import place_masters_for_offload
+
+        place_masters_for_offload(model)
+    planned()
+    print(
+        f"Unsloth: offload_layers = 'auto' keeps {before + len(picks)} of {len(layers)} decoder layers in host RAM "
+        f"({before} before) to train LoRA rank {lora_config.r} on the expert stacks. Unsloth's trainer keeps the adapters "
+        "in bfloat16 to save memory. Without them (target_modules of the attention only) fewer layers leave the GPU, so steps are faster."
+        + (
+            f' If training runs out of memory, optim = "adamw_4bit_unsloth" needs about {lean / 2**30:.1f} GiB less '
+            "than adamw_8bit."
+            if left < step
+            else ""
+        )
+    )
 
 
 def _promote_disk_layers_to_spare_vram(
@@ -15640,6 +16649,18 @@ def _layer_devices(layers):
     return devices
 
 
+def _drop_layer_int8(layers, indices):
+    """Swapped weights leave the GPU between uses: free the int8 codes of these layers."""
+    try:
+        from .gguf_packed import _drop_gguf_int8
+    except ImportError:
+        return
+    for i in indices:
+        _drop_gguf_int8(
+            [m for m in layers[i].modules() if m.__dict__.get("_unsloth_gguf_int8_ok") is True]
+        )
+
+
 def _attach_block_swap(
     model,
     offload_layers,
@@ -15651,22 +16672,11 @@ def _attach_block_swap(
     # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
     restored = []
     try:
-        from .gguf_packed import (
-            _GGUF_OFFLOADED_LAYERS,
-            _drop_gguf_int8,
-            restore_offloaded_gguf_packed,
-        )
+        from .gguf_packed import _GGUF_OFFLOADED_LAYERS, restore_offloaded_gguf_packed
         if not _GGUF_OFFLOADED_LAYERS:
             pass
         elif isinstance(offload_layers, (list, tuple)):
-            for i in offload_layers:
-                _drop_gguf_int8(
-                    [
-                        m
-                        for m in layers[i].modules()
-                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
-                    ]
-                )
+            _drop_layer_int8(layers, offload_layers)
         else:
             restored = restore_offloaded_gguf_packed(model)
     except ImportError:
@@ -15691,19 +16701,8 @@ def _attach_block_swap(
             swapper.remove()
             raise
     if swapper is not None:
-        # Swapped weights leave the GPU between uses: drop their int8 codes (a trainer re-plan swaps prepared layers).
-        try:
-            from .gguf_packed import _drop_gguf_int8
-            for i in getattr(swapper, "indices", ()):
-                _drop_gguf_int8(
-                    [
-                        m
-                        for m in layers[i].modules()
-                        if m.__dict__.get("_unsloth_gguf_int8_ok") is True
-                    ]
-                )
-        except ImportError:
-            pass
+        # A trainer re-plan swaps prepared layers.
+        _drop_layer_int8(layers, getattr(swapper, "indices", ()))
     if restored:
         # Layers left resident keep their codes: their blocks go back to host RAM.
         from .gguf_packed import offload_prepared_gguf_packed
@@ -15823,7 +16822,7 @@ def _enable_ddp_batched_grad_copy(trainer):
 
 
 _REPLAN_FAILED_PRINTED = False
-_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer")
+_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer", "RewardTrainer")
 _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer")
 
 
@@ -15983,10 +16982,10 @@ def _tensor_subclass_weights_for_ddp(trainer, model = None):
     return added
 
 
-def _trainer_offload_replan_skip(trainer):
-    """Why the trainer must keep the attach-time plan, or None."""
+def _trainer_offload_replan_skip(trainer, ddp = False):
+    """Why the trainer must keep the attach-time plan, or None. `ddp`: plain DDP is no reason."""
     args = getattr(trainer, "args", None)
-    if (getattr(args, "world_size", 1) or 1) > 1:
+    if (getattr(args, "world_size", 1) or 1) > 1 and not ddp:
         return "distributed"
     if getattr(trainer, "is_fsdp_enabled", False) or getattr(
         trainer, "is_deepspeed_enabled", False
@@ -16012,6 +17011,7 @@ def _size_auto_checkpoint_skip_for_trainer(trainer):
         planner.dynamic = False  # the compiled forward never runs the re-size hook eagerly
     if any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__):
         planner.dynamic = False
+        planner.keep_usual_share()
         if planner.quiet:
             planner.remove()
             return
@@ -16049,9 +17049,98 @@ def _trainer_batch(trainer):
         or getattr(args, "max_seq_length", None)
         or getattr(model, "max_seq_length", None)
     )
-    # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
+    # DPO / ORPO / CPO / reward forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    return batch_size, batch_size * (2 if pairs else 1), seq_len, _trainer_optim_name(trainer)
+    rows = batch_size * (2 if pairs else 1)
+    if any(c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__):
+        # The loss forwards the batch in this many splits.
+        rows = -(-rows // max(1, getattr(args, "unsloth_grpo_mini_batch", None) or 1))
+        prompt = getattr(args, "max_prompt_length", None)
+        completion = getattr(args, "max_completion_length", None)
+        if prompt and completion:
+            seq_len = min(seq_len or prompt + completion, prompt + completion)
+    return batch_size, rows, seq_len, _trainer_optim_name(trainer)
+
+
+def _trainer_evaluates(trainer):
+    strategy = getattr(getattr(trainer, "args", None), "eval_strategy", None)
+    return (
+        getattr(trainer, "eval_dataset", None) is not None
+        and str(getattr(strategy, "value", strategy) or "no") != "no"
+    )
+
+
+def _rows_with_eval(trainer, batch_size, rows):
+    """`rows`, or the training rows an evaluation batch weighs when that is more: without gradients a token takes under
+    half of a training token."""
+    if not _trainer_evaluates(trainer):
+        return rows
+    batch = getattr(trainer.args, "per_device_eval_batch_size", None) or 0
+    return max(rows, -(-batch * max(1, rows // batch_size) // 2))
+
+
+_MEDIA_COLUMN = re.compile(r"image|pixel|video|audio|input_features")
+
+
+def _tokenized_row_lengths(dataset):
+    """Tokens of each row of a tokenized dataset, prompt and longer answer added up (Arrow offsets: no row is read).
+    None when the rows can come out longer or are not known: text, images, streams."""
+    import pyarrow.compute as pc
+
+    table = getattr(dataset, "data", None)
+    names = list(getattr(dataset, "column_names", None) or ())
+    if (
+        table is None
+        or (getattr(dataset, "format", None) or {}).get("type") == "custom"
+        or any(_MEDIA_COLUMN.search(n) for n in names)
+    ):
+        return None
+    # ORPO / CPO / KTO tables: an answer with labels already starts with its prompt.
+    whole = any(name.endswith("_labels") for name in names)
+    prompt = answer = 0
+    for name in names:
+        if re.search(r"(^|_)ids(_|$)", name) is None or (whole and name.startswith("prompt")):
+            continue
+        lengths = pc.fill_null(pc.list_value_length(table.column(name)), 0).to_numpy()
+        if name.startswith("prompt"):
+            prompt = np.maximum(prompt, lengths)
+        else:
+            answer = np.maximum(answer, lengths)
+    if not np.size(answer) or not np.max(answer):
+        return None
+    order = getattr(dataset, "_indices", None)
+    lengths = prompt + answer
+    return lengths if order is None else lengths[order.column(0).to_numpy()]
+
+
+def _known_row_tokens(trainer, rows, seq_len):
+    """(longest row, tokens per row that every second training batch of `rows` rows reaches), at most seq_len each; None
+    when the row lengths are not known."""
+    args, train = getattr(trainer, "args", None), getattr(trainer, "train_dataset", None)
+    evals = trainer.eval_dataset if _trainer_evaluates(trainer) else None
+    evals = list(evals.values()) if isinstance(evals, dict) else [] if evals is None else [evals]
+    try:
+        lengths = _tokenized_row_lengths(train)
+        if lengths is None:
+            names = list(getattr(train, "column_names", None) or ())
+            if (
+                getattr(args, "packing", False) is True
+                and names
+                and not any(_MEDIA_COLUMN.search(n) for n in names)
+            ):
+                return seq_len, seq_len  # packed while streaming: every row is filled up
+            return None
+        others = [_tokenized_row_lengths(d) for d in evals]
+        longest = max(int(l.max()) if l is not None else seq_len for l in (lengths, *others))
+        if getattr(args, "padding_free", False) or getattr(
+            getattr(trainer, "data_collator", None), "padding_free", False
+        ):
+            usual = lengths.mean()  # a batch is its tokens, without padding to its longest row
+        else:
+            usual = np.quantile(lengths, 0.5 ** (1 / max(1, rows)))
+        return min(longest, seq_len), min(int(usual), seq_len)
+    except Exception:
+        return None
 
 
 def _trainer_optim_name(trainer):
@@ -16114,11 +17203,7 @@ def _promote_disk_layers_for_trainer(trainer):
         return 0
     batch, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
-    strategy = getattr(args, "eval_strategy", None)
-    if (
-        getattr(trainer, "eval_dataset", None) is not None
-        and str(getattr(strategy, "value", strategy) or "no") != "no"
-    ):
+    if _trainer_evaluates(trainer):
         # Eval keeps no grads, but its larger batch must still fit beside the promoted layers.
         eval_batch = getattr(args, "per_device_eval_batch_size", None) or 0
         rows = max(rows, eval_batch * (rows // batch))
@@ -16668,6 +17753,65 @@ def restore_eval_generate_state(
         _decode_graphs.release_for_training(model)
 
 
+def _grow_auto_swap(
+    model,
+    swapper,
+    layers,
+    reserve,
+    batch_size,
+    seq_len,
+    step = None,
+    optim = None,
+):
+    """Swap the further layers `reserve` is short of; the swapped ones stay in host RAM and no other layer moves. When
+    even every layer but one per card is not enough, refuse (`step`, see _step_cannot_fit) or say so and go on."""
+    free = _offload_free_bytes(model, _layer_devices(layers))
+    if _offload_embedding_for_room(model):
+        # Only the looked-up rows cross PCIe: before any layer, as at load.
+        free = _offload_free_bytes(model, _layer_devices(layers))
+    if min(free.values()) >= reserve:
+        return
+    with _gguf_planner_view(model):
+        picks, room = swapper.more_layers(layers, reserve, free)
+        host = _auto_offload_host_bytes(layers, picks)
+    before, left = len(swapper.indices), min(room.values())
+    if _step_cannot_fit(left, step):
+        raise AutoOffloadDoesNotFit(
+            _auto_offload_too_big_message(
+                batch_size, seq_len, step, left, before + len(picks), len(layers)
+            )
+        )
+    budget = host_offload_budget_bytes() if host_offload_budget_bytes is not None else None
+    if budget is not None and host > budget:
+        message = (
+            f"Unsloth: offload_layers = 'auto' would move {host / 2**30:.2f} GiB more to host RAM for this trainer, but "
+            f"only {budget / 2**30:.2f} GiB is free after the system reserve"
+        )
+        if _step_cannot_fit(min(free.values()), step):
+            raise AutoOffloadDoesNotFit(
+                message + ". Lower per_device_train_batch_size or max_seq_length, or set "
+                "UNSLOTH_OFFLOAD_HOST_LIMIT."
+            )
+        print(message + ", so the plan stays as it is.")
+        return
+    if picks:
+        # As _attach_block_swap: int8 codes go before their blocks return, merged QAT masters follow their layers.
+        _drop_layer_int8(layers, picks)
+        swapper.extend(layers, picks)
+        from ._qat_lora_merged_experts import place_masters_for_offload
+
+        place_masters_for_offload(model)
+    if left >= reserve:
+        _note_auto_replan(layers, swapper, batch_size, before, len(swapper.indices), optim)
+        return
+    _note_auto_replan(layers, swapper, batch_size, before, before)
+    print(
+        f"Unsloth: offload_layers = 'auto' keeps {len(swapper.indices)} of {len(layers)} decoder layers in host RAM, "
+        f"which leaves {left / 2**30:.2f} GiB; per_device_train_batch_size = {batch_size} at {seq_len} tokens can take "
+        f"{reserve / 2**30:.2f} GiB. Lower either if training runs out of memory."
+    )
+
+
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
@@ -16675,38 +17819,99 @@ def replan_auto_offload_for_trainer(trainer):
     if prefetch_depth is None:
         prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
         optim_only = prefetch_depth is not None
-    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
+    # A DDP rank grows its own swap in place: DDP is not built yet and leaves every frozen decoder weight out, whichever
+    # rank swaps it. It never refuses: the other ranks would wait for it.
+    ddp = bool(getattr(model, "_unsloth_offload_layers_auto_ddp", False))
+    if ddp:
+        prefetch_depth, optim_only = 1, True
+    if prefetch_depth is None or _trainer_offload_replan_skip(trainer, ddp) is not None:
         return None
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
+    train_rows, rows = rows, _rows_with_eval(trainer, batch_size, rows)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    grows = hasattr(swapper, "can_extend") and swapper.can_extend()
     args = getattr(trainer, "args", None)
+    parts = getattr(args, "context_parallel_size", 1) or 1
+    if ddp and parts > 1:
+        # Context parallel: a rank forwards its share of every row.
+        seq_len = -(-(seq_len or getattr(model, "max_seq_length", None) or 2048) // parts)
     options = _trainer_optim_options(trainer)
     # A packed GGUF head priced at load that is no longer packed has since been densified.
     head_decoded = any(
         (getattr(m, "_unsloth_gguf_packed_census", None) or {}).get("packed_head")
         for m in _wrapper_chain(model)
     ) and not any(getattr(m, "_unsloth_packed_lm_head", False) for m in model.modules())
+    if ddp and not grows:
+        return swapper
+    # GRPO's loss, without a split count, sizes each forward from the memory that is free: the load's plan stays.
+    fits_itself = getattr(args, "unsloth_grpo_mini_batch", 0) is None and any(
+        c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__
+    )
     if optim_only and not (
-        _optimizer_outgrows_load_plan(model, optim, args, options)
+        (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
+        or head_decoded
+        or _optimizer_outgrows_load_plan(model, optim, args, options)
         or _load_plan_left_out_expert_lora(model)
     ):
-        if not head_decoded:
-            return getattr(model, "_unsloth_block_swap", None)
-        # Make room for the head only: never plan for a larger batch than the load did.
-        planned_len = getattr(model, "max_seq_length", None) or 2048
-        if rows * (seq_len or planned_len) > _AUTO_OFFLOAD_BATCH_SIZE * planned_len:
-            rows, seq_len = _AUTO_OFFLOAD_BATCH_SIZE, planned_len
-    reserve, seq_len = _training_reserve_bytes(
-        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
-    )
-    swapper = getattr(model, "_unsloth_block_swap", None)
+        return swapper
+    priced = dict(optim = optim, args = args, options = options)
+    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
+    # DDP's buckets hold a second copy of the gradients.
+    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
+    reserve += buckets
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
-    picks = home = None
+    picks = home = step = None
+    free = _offload_free_bytes(model, _layer_devices(layers))
+    # A trainer that generates makes its rows longer and sizes its own forwards: its dataset tells nothing. GKD and other
+    # distillation trainers show it only in their arguments here: the teacher is set after Trainer.__init__.
+    generates = any(
+        c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__
+    ) or any(getattr(args, name, None) for name in ("max_new_tokens", "max_completion_length"))
+    tokens = None
+    if free and min(free.values()) < reserve and not generates:
+        tokens = _known_row_tokens(trainer, train_rows, seq_len)
+    if tokens is not None:
+        longest, usual = tokens
+        if longest < seq_len:
+            seq_len = longest
+            shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
+            reserve = min(reserve, shorter + buckets)
+        # A dataset shorter than the batch is one smaller batch.
+        count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
+        train_rows = min(train_rows, count * (train_rows // batch_size))
+        # The load-time plan never refused: only a batch it did not know can be. auto_find_batch_size lowers its own.
+        if (
+            training_step_bytes is not None
+            and not ddp
+            and not getattr(args, "auto_find_batch_size", False)
+            and (not optim_only or _outgrows_load_plan(model, train_rows, usual))
+            and (
+                train_rows * usual > getattr(model, "_unsloth_expert_lora_room", 0)
+                or _optimizer_outgrows_load_plan(model, optim, args, options)
+            )
+        ):
+            step, _ = _training_reserve_bytes(
+                model, usual, batch_size = train_rows, step_only = True, **priced
+            )
     if old:
         # Every card with a decoder layer needs the reserve (swapped layers already left it).
-        free = _offload_free_bytes(model, _layer_devices(layers))
         short = max(reserve - f for f in free.values())
         if short <= 0:
+            return swapper
+        if grows:
+            # In place: a rebuild would bring the swapped layers back first, then add a new choice of layers to them,
+            # more than are missing.
+            _grow_auto_swap(
+                model,
+                swapper,
+                layers,
+                reserve,
+                batch_size,
+                seq_len,
+                step,
+                optim if optim_only else None,
+            )
             return swapper
         # Let remove() reclaim the idle buffers before restoring weights.
         restore = _offload_restore_bytes(swapper)
@@ -16769,11 +17974,10 @@ def replan_auto_offload_for_trainer(trainer):
                 auto_plan_depth(prefetch_depth),
                 batch_size = rows,
                 seq_len = seq_len,
-                # The load-time plan never refused: a re-plan shortfall only warns.
-                strict = not optim_only,
                 optim = optim,
                 args = args,
                 options = options,
+                step = step,
             )
             # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
             indices = sorted(set(old) | set(indices))
@@ -16789,16 +17993,31 @@ def replan_auto_offload_for_trainer(trainer):
         if homes:
             _move_layers_back(layers, homes)
         raise
+    _note_auto_replan(
+        layers, swapper, batch_size, len(old), len(indices), optim if optim_only else None
+    )
+    return swapper
+
+
+def _note_auto_replan(
+    layers,
+    swapper,
+    batch_size,
+    before,
+    after,
+    optim = None,
+):
     # A swapped layer must recompute in backward, else its weights stay on the card.
     for i in swapper.indices:
         layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    if after == before:
+        return
     print(
         f"Unsloth: offload_layers = 'auto' re-planned for per_device_train_batch_size = "
         f"{batch_size}"
-        + (f" and optim = '{optim}'" if optim_only else "")
-        + f": {len(old)} -> {len(indices)} decoder layers in host RAM."
+        + (f" and optim = '{optim}'" if optim else "")
+        + f": {before} -> {after} decoder layers in host RAM."
     )
-    return swapper
 
 
 def _checkpoint_tensors(

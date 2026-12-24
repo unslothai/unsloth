@@ -845,8 +845,13 @@ def _nvfp4_linear(module) -> bool:
 
 
 def _nf4_linear(module) -> bool:
+    """A packed base the int8 weights are made from: bitsandbytes NF4, NVFP4, or the FP8 layers beside NVFP4 ones."""
     if type(module).__name__ == "_UnslothNVFP4Linear":
         return _nvfp4_linear(module)
+    from ..kernels.int8_lora import _fp8_row_base
+
+    if _fp8_row_base(module):
+        return isinstance(module, torch.nn.Linear)
     weight = getattr(module, "weight", None)
     return (
         isinstance(module, torch.nn.Linear)
@@ -858,6 +863,8 @@ def _nf4_linear(module) -> bool:
 
 
 def _nf4_base_convertible(model) -> bool:
+    from ..kernels.int8_lora import _fp8_row_base
+
     seen = False
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
@@ -868,7 +875,8 @@ def _nf4_base_convertible(model) -> bool:
         if weight is None:
             continue
         if _nf4_linear(module):
-            seen = True
+            # FP8 layers only follow a 4-bit base: an all-FP8 model keeps its own kernels.
+            seen = seen or not _fp8_row_base(module)
         elif (
             type(weight).__name__ == "Int8Params"
             or getattr(weight, "quant_state", None) is not None
@@ -1326,10 +1334,10 @@ def _nf4_int8_growth(bases):
     rows = int8_lora.QUANTIZE_ROWS
     grow = peak = 0
     for base in bases:
-        weight = base.weight
-        N, K = (int(x) for x in weight.quant_state.shape)
+        weight, quant_state = base.weight, int8_lora._packed_quant_state(base)
+        N, K = (int(x) for x in quant_state.shape)
         grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
-        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, weight.quant_state, rows) else N
+        decoded = min(N, rows) if int8_lora.nf4_row_tiles(weight, quant_state, rows) else N
         peak = max(peak, codes * N * K + 2 * decoded * K + 16 * min(N, rows) * K)
     return grow, peak
 
@@ -1457,7 +1465,7 @@ def _nf4_int8_part(model, bases, reserve):
 
 
 def _int8_recompiles_flex_kernels(model):
-    """flex_attention at a large head size on an sm86 / sm89 card: a new graph compiles its backward kernels again.
+    """flex_attention at a large head size on an sm86 / sm89 / sm120 card: a new graph compiles its backward kernels again.
     A fair first-run comparison is still open, so this keeps the 4-bit path as on main."""
     from ._utils import _flex_small_smem_device_ok, _flex_small_smem_kernel_options
 

@@ -90,6 +90,19 @@ export function isAttachmentCopy(file: ChatFile): boolean {
   return Boolean(file.sandbox?.name.startsWith(ATTACHMENTS_DIR));
 }
 
+export function withoutFolderFiles(
+  files: ChatFile[],
+  folderSession: string,
+  changed: ReadonlySet<string>,
+): ChatFile[] {
+  return files.filter(
+    ({ messageId, sandbox }) =>
+      messageId !== null ||
+      sandbox?.sessionId !== folderSession ||
+      changed.has(sandbox.name),
+  );
+}
+
 export function summaryOutputs(files: readonly ChatFile[]): ChatFile[] {
   const kept = files.filter((file) => !isAttachmentCopy(file));
   const named = kept.filter((file) => file.messageId !== null).reverse();

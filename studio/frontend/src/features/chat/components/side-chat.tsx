@@ -26,7 +26,9 @@ import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { sideChatHistory } from "../lib/side-chat";
+import { repoWhileRunning, repoWithDates, sideChatHistory } from "../lib/side-chat";
+import { TrashIcon } from "@/lib/hugeicons-derived";
+import { toast } from "@/lib/toast";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
 import { useSelectionQuotes } from "../quotes/selection-quotes-store";
 import {
@@ -35,7 +37,7 @@ import {
   takeSideChatQuotes,
   useSideChatInbox,
 } from "../side-chat-return";
-import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { forgetChatPermissions, shareLevelWithSideChat, useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { trackThreadScroll } from "../thread-scroll-flag";
 import { onChatThreadsDeleted } from "../utils/chat-thread-tombstones";
 import { CHAT_FILE_ICON_BUTTON } from "./chat-file-icon";
@@ -44,7 +46,9 @@ import {
   adoptSideChats,
   bindSideChatTab,
   closedSideChats,
+  deleteSideChat,
   forgetSideChats,
+  loadSideChat,
   newSideChatId,
   releaseSideChatTab,
   restoreSideChatTab,
@@ -130,6 +134,27 @@ function followMainChats(): void {
 
 const MAX_RESTORES = 5;
 
+// A save mid-switch would file one side chat as another.
+const switchingTabs = new Set<string>();
+
+function switchSideChat(
+  tabId: string,
+  threadId: string | undefined,
+  session: SideChatSession | null,
+  show: () => void,
+): void {
+  // The tab keeps its thread id, so the last side chat's grants would carry over.
+  if (threadId) forgetChatPermissions(threadId);
+  switchingTabs.add(tabId);
+  try {
+    bindSideChatTab(tabId, session?.id ?? null);
+    useBrowserStore.getState().renameTab(tabId, session?.customTitle ?? "");
+    show();
+  } finally {
+    switchingTabs.delete(tabId);
+  }
+}
+
 function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
   const aui = useAui();
   const chatRef = useRef(chat);
@@ -140,7 +165,9 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     let temporary = useChatRuntimeStore.getState().incognito && shown();
     const bound = () => {
       const { open, sessions } = useSideChatHistory.getState();
-      return sessions.find((session) => session.id === open[tabId] && session.chat === chatRef.current);
+      return sessions.find(
+        (session) => session.id === open[tabId] && session.chat === chatRef.current && session.repo !== undefined,
+      );
     };
     let restores = 0;
     // The thread's own blank history can land after the first import.
@@ -149,7 +176,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       const saved = thread.messages.length === 0 && !thread.isLoading && restores < MAX_RESTORES ? bound() : undefined;
       if (!saved) return;
       restores++;
-      aui.thread().import(saved.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+      aui.thread().import(repoWithDates(saved.repo));
     };
     if (bound()) restore();
     else bindSideChatTab(tabId, null);
@@ -162,11 +189,23 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
     };
     name();
     let last = "";
-    const save = () => {
+    let askedSaved = false;
+    let titled: string | null = null;
+    // A closed tab leaves the store before the last save.
+    const tabTitle = () => {
+      const tab = useBrowserStore.getState().tabs.find(({ id }) => id === tabId);
+      if (tab) titled = tab.customTitle;
+      return titled;
+    };
+    const save = (leaving = false) => {
       const thread = aui.thread().getState();
-      if (thread.isRunning || thread.messages.length === 0) return;
-      const repo = aui.thread().export();
-      const key = JSON.stringify(repo);
+      if (switchingTabs.has(tabId) || thread.messages.length === 0) return;
+      if (thread.isRunning && askedSaved && !leaving) return;
+      askedSaved = thread.isRunning;
+      const repo = repoWhileRunning(aui.thread().export(), leaving);
+      if (repo.messages.length === 0) return;
+      const customTitle = tabTitle();
+      const key = JSON.stringify([repo, customTitle]);
       if (key === last) return;
       last = key;
       let sessionId = useSideChatHistory.getState().open[tabId];
@@ -178,6 +217,7 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
         id: sessionId,
         chat: chatRef.current,
         title: threadTitle(thread.messages),
+        customTitle,
         updatedAt: Date.now(),
         repo,
         ...(temporary ? { temporary: true } : {}),
@@ -195,11 +235,24 @@ function SideChatMemory({ tabId, chat }: { tabId: string; chat: string }) {
       name();
       save();
     });
+    const stopSharing = shareLevelWithSideChat(() =>
+      shown() ? aui.threadListItem().getState().remoteId : undefined,
+    );
+    tabTitle();
+    const stopTitle = useBrowserStore.subscribe(() => {
+      const before = titled;
+      if (tabTitle() !== before) save();
+    });
+    const leave = () => save(true);
+    window.addEventListener("pagehide", leave);
     return () => {
       stop();
       stopTemporary();
+      stopSharing();
+      stopTitle();
+      window.removeEventListener("pagehide", leave);
       try {
-        save();
+        save(true);
       } catch {
       }
       releaseSideChatTab(tabId);
@@ -212,16 +265,56 @@ function threadTitle(messages: readonly unknown[]): string {
   return sideChatTitle(messages as Parameters<typeof sideChatTitle>[0]);
 }
 
-function useReopen(tabId: string): (session: SideChatSession) => void {
+function useReopen(tabId: string): (session: SideChatSession) => Promise<void> {
   const aui = useAui();
-  return (session) => {
-    bindSideChatTab(tabId, session.id);
-    aui.thread().import(session.repo as Parameters<ReturnType<typeof aui.thread>["import"]>[0]);
+  return async ({ id }) => {
+    const session = await loadSideChat(id);
+    const open = useBrowserStore.getState().tabs.some((tab) => tab.id === tabId);
+    if (session?.repo === undefined || !open || aui.thread().getState().isRunning) return;
+    switchSideChat(tabId, aui.threadListItem().getState().remoteId, session, () =>
+      aui.thread().import(repoWithDates(session.repo)),
+    );
   };
 }
 
 function useClosedSideChats(chat: string): SideChatSession[] {
   return useSideChatHistory(useShallow((state) => closedSideChats(state, chat)));
+}
+
+const sessionTitle = ({ customTitle, title }: SideChatSession) =>
+  customTitle || title;
+
+function DeleteSideChat({ session }: { session: SideChatSession }) {
+  const t = useT();
+  const label = t("browser.surfaces.sideDelete", {
+    title: sessionTitle(session) || t("browser.surfaces.side"),
+  });
+  const remove = () => {
+    const undo = deleteSideChat(session.id);
+    toast.success(t("browser.surfaces.sideDeleted"), {
+      action: { label: t("browser.surfaces.sideUndo"), onClick: undo },
+    });
+  };
+  return (
+    <button
+      type="button"
+      data-side-chat-delete=""
+      aria-label={label}
+      title={label}
+      onPointerDown={(event) => event.stopPropagation()}
+      // Else the menu row opens the side chat.
+      onPointerUp={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        event.preventDefault();
+        remove();
+      }}
+      className="-me-1 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-destructive focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-3.5" />
+    </button>
+  );
 }
 
 function SessionLabel({ session }: { session: SideChatSession }) {
@@ -230,7 +323,7 @@ function SessionLabel({ session }: { session: SideChatSession }) {
   return (
     <>
       <span dir="auto" className="min-w-0 flex-1 truncate text-start">
-        {session.title || t("browser.surfaces.side")}
+        {sessionTitle(session) || t("browser.surfaces.side")}
       </span>
       <span className="shrink-0 text-xs font-normal text-muted-foreground">
         {timeAgo(locale, session.updatedAt)}
@@ -250,8 +343,7 @@ function SideChatBar({ tabId, chat }: { tabId: string; chat: string }) {
   const reopen = useReopen(tabId);
   if (empty) return null;
   const startNew = () => {
-    bindSideChatTab(tabId, null);
-    aui.thread().reset();
+    switchSideChat(tabId, aui.threadListItem().getState().remoteId, null, () => aui.thread().reset());
   };
   const newLabel = t("browser.surfaces.sideNew");
   const earlierLabel = t("browser.surfaces.sideEarlier");
@@ -276,8 +368,9 @@ function SideChatBar({ tabId, chat }: { tabId: string; chat: string }) {
           </Tooltip>
           <DropdownMenuContent align="end" sideOffset={4} className="browser-menu library-actions-menu w-72" data-side-chat-earlier="">
             {sessions.map((session) => (
-              <DropdownMenuItem key={session.id} onSelect={() => reopen(session)}>
+              <DropdownMenuItem key={session.id} onSelect={() => void reopen(session)}>
                 <SessionLabel session={session} />
+                <DeleteSideChat session={session} />
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>
@@ -308,16 +401,21 @@ function ReopenSideChats({ tabId, chat }: { tabId: string; chat: string }) {
       data-side-chat-reopen=""
     >
       {sessions.map((session) => (
-        <button
+        <div
           key={session.id}
-          type="button"
-          onClick={() => reopen(session)}
-          aria-label={t("browser.surfaces.sideReopen", { title: session.title || t("browser.surfaces.side") })}
-          className="flex min-h-menu-row w-full shrink-0 cursor-pointer items-center gap-2.5 btn-fill rounded-full px-3 py-2 text-sm text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex min-h-menu-row w-full shrink-0 items-center btn-fill rounded-full pe-3 text-sm text-foreground transition-colors"
         >
-          <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
-          <SessionLabel session={session} />
-        </button>
+          <button
+            type="button"
+            onClick={() => void reopen(session)}
+            aria-label={t("browser.surfaces.sideReopen", { title: sessionTitle(session) || t("browser.surfaces.side") })}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 self-stretch rounded-full px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} className="size-4 shrink-0 text-muted-foreground" />
+            <SessionLabel session={session} />
+          </button>
+          <DeleteSideChat session={session} />
+        </div>
       ))}
     </div>
   );
@@ -451,9 +549,10 @@ const sideChatTabs = (state: ReturnType<typeof useBrowserStore.getState>) =>
 
 export function SideChatHost({ active }: { active: boolean }) {
   const tabs = useBrowserStore(sideChatTabs);
+  const ready = useSideChatHistory((state) => state.ready);
   return (
     <>
-      {tabs
+      {tabs && ready
         ? tabs.split("\u0000").map((pair) => {
             const [tabId, chat = ""] = pair.split("\u0001");
             return <SideChatInstance key={tabId} tabId={tabId} chat={chat} active={active} />;

@@ -27,6 +27,7 @@ import {
 import { useSidebar } from "@/components/ui/sidebar";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { useIsMobileShell } from "@/hooks/use-mobile";
 import { getInferenceStatus, unloadModel } from "@/features/chat/api/chat-api";
 import { servedInferenceCheckpointId } from "@/features/chat/lib/apply-inference-status-to-store";
@@ -396,15 +397,7 @@ function CopyButton({
   label: string;
   revealOnHover?: boolean;
 }): ReactElement {
-  const [copied, setCopied] = useState(false);
-  // Cancel on cleanup, or navigating away mid-flash sets state after unmount.
-  const timerRef = useRef<number | undefined>(undefined);
-  useEffect(
-    () => () => {
-      if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
+  const { copied, copy } = useCopyFeedback(1800);
   return (
     <ToolbarTooltip label={copied ? "Copied" : label}>
       <Button
@@ -412,15 +405,7 @@ function CopyButton({
         variant="ghost"
         size="sm"
         aria-label={label}
-        onClick={async () => {
-          if (await copyToClipboard(value)) {
-            setCopied(true);
-            if (timerRef.current !== undefined) {
-              window.clearTimeout(timerRef.current);
-            }
-            timerRef.current = window.setTimeout(() => setCopied(false), 1800);
-          }
-        }}
+        onClick={() => void copy(value)}
         className={cn(
           "size-7 shrink-0 rounded-full p-0",
           revealOnHover &&
@@ -1617,7 +1602,7 @@ export function ApiMonitorPage(): ReactElement {
       <div
         data-page-model-header=""
         className={cn(
-          "pointer-events-none sticky top-0 z-40 flex min-h-[calc(48px*var(--ui-space-scale,1))] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)]",
+          "pointer-events-none sticky top-0 z-40 flex min-h-[var(--studio-chat-header-height,48px)] shrink-0 items-start bg-background pt-[var(--studio-chat-header-padding-top,11px)]",
           !isMobileShell &&
             "-mt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-content-top-inset,0px))]",
           isMobileShell
@@ -1649,7 +1634,7 @@ export function ApiMonitorPage(): ReactElement {
           className="pointer-events-none absolute inset-x-0 top-full h-6 bg-gradient-to-b from-background to-transparent"
         />
       </div>
-      <main className="api-monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-5 px-6 pb-10 pt-4 max-sm:px-4 max-sm:pt-2 sm:px-10">
+      <main className="api-monitor-page @container/page mx-auto flex w-full max-w-6xl 3xl:page-wide flex-col gap-5 px-6 pb-10 pt-4 max-sm:px-4 max-sm:pt-2 sm:px-10">
         <GuidedTour {...tour.tourProps} />
         <header className="flex items-start justify-between gap-4 @2xl/page:items-end">
           <div className="flex min-w-0 flex-col gap-1">

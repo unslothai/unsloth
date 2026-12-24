@@ -84,10 +84,18 @@ def _pid_alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    stat = Path(f"/proc/{pid}/stat")
-    if stat.exists():
-        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    return True
+    if not os.path.isdir("/proc/self"):
+        return True
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] not in ("Z", "X", "x")
+
+
+@pytest.mark.parametrize("empty", [0, "", None])
+def test_an_option_sent_empty_has_its_default(empty):
+    assert tool_tasks._int_arg(empty, 40, 1, 200) == 40
 
 
 @posix_only

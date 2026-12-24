@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Every backend test file must land in exactly one shard: letter ranges, the diffusion files, plus a catch-all shard."""
-
 import fnmatch
 from pathlib import Path
 
@@ -12,7 +10,9 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-_BACKEND_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
+_TESTS_CI = REPO_ROOT / ".github" / "workflows" / "studio-backend-ci.yml"
+_CROSS_CI = REPO_ROOT / ".github" / "workflows" / "studio-cross-tests-ci.yml"
+_CROSS_STEP = "Backend tests that read unsloth or the CLI"
 _BACKEND_TESTS = REPO_ROOT / "studio" / "backend" / "tests"
 
 # Named once so a rename fails here rather than silently weakening the tests.
@@ -31,7 +31,7 @@ _NOT_IN_ANY_SHARD = {
 
 
 def _backend_ci() -> dict:
-    return yaml.safe_load(_BACKEND_CI.read_text(encoding = "utf-8"))
+    return yaml.safe_load(_TESTS_CI.read_text(encoding = "utf-8"))
 
 
 def _job() -> dict:
@@ -108,6 +108,17 @@ def _serial_paths() -> list:
     raise AssertionError(f"the {_SERIAL_STEP!r} step is gone from the backend pytest job")
 
 
+def _cross_paths() -> list:
+    steps = yaml.safe_load(_CROSS_CI.read_text(encoding = "utf-8"))["jobs"]["studio-cross-tests"][
+        "steps"
+    ]
+    for step in steps:
+        if step.get("name") == _CROSS_STEP:
+            assert step["working-directory"] == "studio/backend"
+            return [token for token in str(step["run"]).split() if token.startswith("tests/")]
+    raise AssertionError(f"the {_CROSS_STEP!r} step is gone from studio-cross-tests-ci.yml")
+
+
 def _test_files() -> list:
     return sorted(
         str(path.relative_to(_BACKEND_TESTS.parent))
@@ -119,7 +130,7 @@ def _test_files() -> list:
 class TestEveryTestFileLandsInExactlyOneShard:
     def test_no_file_is_dropped_or_run_twice(self):
         shards = _shards()
-        serial = _serial_paths()
+        serial = _serial_paths() + _cross_paths()
         dropped, doubled = [], []
         for path in _test_files():
             if path in serial or path in _NOT_IN_ANY_SHARD:
@@ -272,15 +283,15 @@ class TestTheSplitKeepsTheSelectionItInherited:
         """The twelve cannot share a worker, even sharded; the shared --ignore list holds them out."""
         run = _shared_pytest_step()["run"]
         shards = _shards()
-        for path in _serial_paths():
+        for path in _serial_paths() + _cross_paths():
             assert f"--ignore={path}" in run, (
-                f"{path} is rerun by the serial step and no longer ignored by the parallel "
+                f"{path} is rerun by the serial step or studio-cross-tests-ci.yml and no longer ignored by the parallel "
                 f"one, so it runs twice and its timing assertions run under four workers"
             )
             claiming = _claiming_shards(path, shards)
             assert (
                 claiming == []
-            ), f"{path} is rerun by the serial step and shard(s) {claiming} collect it too"
+            ), f"{path} is rerun elsewhere and shard(s) {claiming} collect it too"
 
     def test_the_serial_step_runs_in_one_process_in_one_shard(self):
         """Its relative timings must stay on one machine; every shard would run it four times."""
@@ -298,11 +309,14 @@ class TestTheSplitKeepsTheSelectionItInherited:
             return
         raise AssertionError(f"the {_SERIAL_STEP!r} step is gone")
 
-    def test_the_serial_step_runs_exactly_the_files_the_parallel_run_ignores(self):
+    def test_the_serial_and_cross_steps_run_exactly_the_files_the_parallel_run_ignores(self):
         """Timing-sensitive R1 parser regressions run here; match the parallel step's ignores."""
         paths = _serial_paths()
-        assert len(set(paths)) == len(paths), f"the serial step names a file twice: {paths}"
         assert "tests/test_pr5624_regressions.py" in paths
+        paths += _cross_paths()
+        assert len(set(paths)) == len(
+            paths
+        ), f"the serial and cross steps name a file twice: {paths}"
         ignored = {
             token[len("--ignore=") :]
             for token in str(_shared_pytest_step()["run"]).split()
@@ -313,7 +327,7 @@ class TestTheSplitKeepsTheSelectionItInherited:
             f"rerun but not ignored: {sorted(set(paths) - ignored)}"
         )
         missing = [path for path in paths if not (_BACKEND_TESTS.parent / path).is_file()]
-        assert not missing, f"the serial step names files that do not exist: {missing}"
+        assert not missing, f"these steps name files that do not exist: {missing}"
 
 
 class TestTheGuardIsNotVacuous:

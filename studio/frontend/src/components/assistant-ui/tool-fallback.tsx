@@ -18,6 +18,7 @@ import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import {
+  autoMatchedMcpTools,
   formatMcpToolName,
   mcpServerFromProvenance,
   mcpToolFromProvenance,
@@ -38,6 +39,7 @@ import {
   isSandboxToolResult,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { withoutRagSources } from "@/components/assistant-ui/citation-utils";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
 import { openImageViewer } from "@/components/image-viewer";
 // eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
@@ -223,12 +225,14 @@ function ToolFallbackTrigger({
   status,
   icon: ToolIcon,
   singleLine = false,
+  autoMatched,
   detail,
   suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
   detail?: string;
+  autoMatched?: string | null;
   /** Muted text after the name, e.g. a background task's state. */
   suffix?: string;
   // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
@@ -247,7 +251,7 @@ function ToolFallbackTrigger({
   const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
   const isCancelled =
     isToolCallCancelled(status) || approvalOutcome === "cancelled";
-  const label = toolFallbackLabel(status, approvalOutcome);
+  const label = autoMatched ? "Unsloth found tools" : toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
     statusType === "complete"
@@ -258,7 +262,7 @@ function ToolFallbackTrigger({
       ? unapprovedName
       : name === COMPUTER_USE_TOOL
         ? `Computer use${detail ? ` · ${detail}` : ""}`
-        : (formatMcpToolName(name, mcpServer, mcpTool) ?? name);
+        : (autoMatched ?? formatMcpToolName(name, mcpServer, mcpTool) ?? name);
 
   return (
     <CollapsibleTrigger
@@ -633,7 +637,9 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         ? plainBrowserResult(result)
         : toolName === COMPUTER_USE_TOOL
           ? plainComputerResult(result)
-          : (widget?.text ?? result);
+          : toolName === "search_conversation"
+            ? withoutRagSources(result)
+            : (widget?.text ?? result);
   const computerSteps = toolName === COMPUTER_USE_TOOL ? describeComputerCall(argsText) : [];
 
   const picture =
@@ -662,6 +668,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         toolName={toolName}
         mcpServer={mcpServerFromProvenance(provenance)}
         mcpTool={mcpToolFromProvenance(provenance)}
+        autoMatched={autoMatchedMcpTools(provenance, result)}
         status={status}
         detail={
           computerSteps.length > 0

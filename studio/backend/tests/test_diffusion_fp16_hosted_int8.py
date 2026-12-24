@@ -336,21 +336,22 @@ def test_z_image_turbo_admitted_on_turing_and_undistilled_base_excluded(turing, 
     assert FH.fp16_card_hosted_int8_reason(_fam(FLUX3), "int8", T4) is not None
 
 
-def test_qwen_image_21_turbo_admitted_on_turing_and_undistilled_auto_unchanged(turing, monkeypatch):
+def test_qwen_image_21_and_turbo_auto_plan_the_hosted_file_on_turing(turing, monkeypatch):
     from core.inference import diffusion_small_host as SH
 
     monkeypatch.setattr(SH, "resolve_snapshot_dir", lambda *a, **k: None)
     monkeypatch.setattr(SH, "host_commit_mib", lambda: None)
     monkeypatch.setattr(SH, "host_ram_mib", lambda: (52223, 50118))
     fam = _fam(QWEN21)
-    assert (
-        FH.fp16_card_hosted_int8_planned_scheme(fam, T4, None, kind = "pipeline", base = QWEN21_TURBO)
-        == "int8"
-    )
-    assert (
-        FH.fp16_card_hosted_int8_planned_scheme(fam, T4, None, kind = "pipeline", base = QWEN21[0])
-        is None
-    )
+    for base, scheme in (
+        (QWEN21_TURBO, "int8"),
+        (QWEN21[0], "int8"),
+        ("someone/Qwen-Image-2.1-anime", None),
+    ):
+        assert (
+            FH.fp16_card_hosted_int8_planned_scheme(fam, T4, None, kind = "pipeline", base = base)
+            == scheme
+        )
     for official in (QWEN21_TURBO, "unsloth/Qwen-Image-2.1-Turbo-FP8"):
         assert FH._official_hub_base(fam, official)
     for excluded in ("someone/Qwen-Image-2.1-Turbo", "Qwen/Qwen-Image-Edit"):

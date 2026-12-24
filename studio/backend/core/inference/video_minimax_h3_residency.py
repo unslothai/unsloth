@@ -18,7 +18,7 @@ H3_DIT_RESIDENT_ENV = "UNSLOTH_H3_DIT_RESIDENT"
 H3_STREAM_WINDOW_GB = 1.5
 #   per million pixel-frames; measured peak reserved <= 0.039 (INT8, G4, up to 1344x768x192), 0.045 with slack
 H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.03
-#   picker tier keeps the old charge (new one validated only for residency + guard), so 12 GB cards keep GGUF
+#   picker tier keeps the old charge
 H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
 #   fraction of the activations: 1-2 GB MLP buffers fragment the caching allocator (OOM at 1344x768x124 without it)
 H3_FRAGMENTATION_FRACTION = 0.5
@@ -27,6 +27,9 @@ H3_VAE_DECODE_GB = 6.0
 H3_VAE_DECODE_BASE_GB = 5.2
 H3_VAE_DECODE_GB_PER_MPIXEL_FRAME = 0.035
 H3_PHASE_OVERHEAD_GB = 1.8
+#   a decode into a host uint8 clip keeps one chunk on the card: 0.87 GB beside the VAEs at 864x480, 1.10 at 1344x768
+H3_VAE_SINK_DECODE_BASE_GB = 0.75
+H3_VAE_SINK_DECODE_GB_PER_MPIXEL = 0.4
 #   top-level group: 0.81 GB int8
 H3_TOP_LEVEL_GB = 1.0
 
@@ -49,9 +52,11 @@ def h3_phase_need_gb(
     fragmentation: bool = True,
     top_gb: float = 0.0,
     activation_gb_per_mpixel_frame: Optional[float] = None,
+    sink_vae_gb: Optional[float] = None,
 ) -> float:
     """Device GB a request needs beyond the resident set: its largest phase. ``fragmentation`` is slack only the
-    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted."""
+    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted.
+    ``sink_vae_gb``: the built VAEs' GB when the decode streams into a host uint8 clip (refusal floor only)."""
     volume = width * height * num_frames / 1_000_000
     per = (
         H3_ACTIVATION_GB_PER_MPIXEL_FRAME
@@ -63,12 +68,14 @@ def h3_phase_need_gb(
     denoise = H3_STREAM_WINDOW_GB + top_gb + activations * (1.0 + slack)
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
-    # 0.0 unless UNSLOTH_H3_SOL_VAE=1: Sol's weights + one whole-clip decode peak
     decode = max(
-        H3_VAE_DECODE_GB,
-        H3_VAE_DECODE_BASE_GB + H3_VAE_DECODE_GB_PER_MPIXEL_FRAME * volume,
-        sol_decode_need_gb(width, height, num_frames),
+        H3_VAE_DECODE_GB, H3_VAE_DECODE_BASE_GB + H3_VAE_DECODE_GB_PER_MPIXEL_FRAME * volume
     )
+    if sink_vae_gb is not None:
+        chunk = H3_VAE_SINK_DECODE_BASE_GB + H3_VAE_SINK_DECODE_GB_PER_MPIXEL * width * height / 1e6
+        decode = min(decode, float(sink_vae_gb) + chunk)
+    # 0.0 unless UNSLOTH_H3_SOL_VAE=1: Sol's weights + one whole-clip decode peak
+    decode = max(decode, sol_decode_need_gb(width, height, num_frames))
     return max(te_streamed_gb, denoise, decode) + H3_PHASE_OVERHEAD_GB
 
 
@@ -790,6 +797,7 @@ class H3Residency:
         self.compact_pending = False
         # video_minimax_h3_te.H3TeDeviceShare
         self.te_share: Any = None
+        self.stop_check: Any = None
 
     @property
     def usable(self) -> bool:
@@ -836,6 +844,11 @@ class H3Residency:
             n += 1
         return top, n
 
+    def planned_release_bytes(self, budget_bytes: int) -> int:
+        if not getattr(self, "released_bytes", 0) or not h3_resident_unpin_enabled():
+            return 0
+        return sum(self.block_bytes[: self.plan(budget_bytes)[1]])
+
     def apply(self, top: bool, n: int) -> None:
         """Demote first (frees the device), then promote."""
         import torch
@@ -848,8 +861,13 @@ class H3Residency:
             torch.cuda.empty_cache()
         if self.top is not None and top:
             make_resident(self.top)
+        stop_check = getattr(self, "stop_check", None)
+        if stop_check is not None:
+            stop_check()
         with _staged_promote(self.blocks[:n], getattr(self, "device", None), self.logger):
             for i in range(n):
+                if stop_check is not None:
+                    stop_check()
                 make_resident(self.blocks[i])
         # Block groups only: the top-level group keeps its own pinned copy (it is re-pinned by its own path).
         freed = sum(release_host_copy(self.blocks[i], logger = self.logger) for i in range(n))

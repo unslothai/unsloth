@@ -18,7 +18,7 @@ import {
   sortReasoningEfforts,
 } from "./model-catalog";
 
-import { normalizeCustomReasoningConfig } from "./custom-reasoning";
+import { customSendsEffort, normalizeCustomReasoningConfig } from "./custom-reasoning";
 import { type ServedWindowTarget, servedWindowFor } from "./served-windows";
 
 export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
@@ -42,6 +42,8 @@ export type ExternalReasoningCapabilities = {
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffortLevel[];
   defaultEffort?: ReasoningEffortLevel | null;
+  /** Replaces a stored level the model does not offer; unset clamps to the nearest lower one. */
+  fallbackEffort?: ReasoningEffortLevel | null;
 };
 
 /** Clamp DOWNWARD to the nearest offered level; only below everything falls up.
@@ -103,6 +105,33 @@ export function clampReasoningEffortToLevels(
   return effortLevels[0] ?? "low";
 }
 
+type ReasoningState = {
+  reasoningEnabled: boolean;
+  reasoningStyle: string;
+  supportsReasoningOff: boolean;
+};
+
+function hasNoOffSwitch(state: ReasoningState): boolean {
+  return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
+}
+
+/** A "thinking off" saved with another model does not count without an off switch: sending no level
+ *  makes llama-server use the launch line's, not the one the picker shows. */
+export function reasoningIsOn(state: ReasoningState): boolean {
+  return state.reasoningEnabled || hasNoOffSwitch(state);
+}
+
+/** Without an off switch "none" is a level to send (or clamp), not a request for no thinking. */
+export function researchReasoningRequested(
+  state: ReasoningState & { reasoningAlwaysOn: boolean; reasoningEffort: string },
+): boolean {
+  return (
+    state.reasoningAlwaysOn ||
+    hasNoOffSwitch(state) ||
+    (state.reasoningEnabled && state.reasoningEffort !== "none")
+  );
+}
+
 /** Only the reasoning_effort style sends a level; others send on/off. */
 export function externalReasoningTakesEffort(
   caps: ExternalReasoningCapabilities,
@@ -118,6 +147,7 @@ export function resolveExternalReasoningEffort(opts: {
   current: ReasoningEffortLevel;
   pinned?: string | null;
   restore?: boolean;
+  chosen?: boolean;
 }): ReasoningEffortLevel {
   const { caps, current, pinned } = opts;
   const providerType = effectiveExternalReasoningProviderType(
@@ -130,7 +160,8 @@ export function resolveExternalReasoningEffort(opts: {
   if (pinned && levels.includes(pinned as ReasoningEffortLevel)) {
     return pinned as ReasoningEffortLevel;
   }
-  if (opts.restore) return clampReasoningEffortToLevels(current, levels);
+  if (opts.restore && opts.chosen === false && caps.fallbackEffort) return caps.fallbackEffort;
+  if (opts.restore) return clampReasoningEffortToLevels(current, levels, caps.fallbackEffort);
   if (caps.defaultEffort && levels.includes(caps.defaultEffort)) {
     return caps.defaultEffort;
   }
@@ -569,6 +600,15 @@ function isAzureOpenAICloudBaseUrl(baseUrl: string | null | undefined): boolean 
   if (!baseUrl) return false;
   try {
     return isAzureOpenAICloudHost(new URL(baseUrl).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isDeepSeekBaseUrl(baseUrl: string | null | undefined): boolean {
+  if (!baseUrl) return false;
+  try {
+    return new URL(baseUrl).hostname.toLowerCase() === "api.deepseek.com";
   } catch {
     return false;
   }
@@ -1256,6 +1296,7 @@ function resolveMistralReasoningCapabilities(modelId: string): ExternalReasoning
 }
 
 export interface ExternalReasoningResolveOptions {
+  id?: string;
   isReasoningProvider?: boolean;
   baseUrl?: string | null;
   apiType?: "chat_completions" | "responses";
@@ -1336,6 +1377,7 @@ const CATALOG_REASONING_WIRE: Record<string, ReasoningWire> = {
   vllm: { levels: null, off: "unified" },
   // Fitted to the template llama-server reports at /props (a remote Studio fits its own load).
   llama_cpp: { levels: null, off: "unified" },
+  custom: { levels: null, off: "unified" },
 };
 
 function projectCatalogEntry(
@@ -1422,13 +1464,19 @@ export function getExternalReasoningCapabilities(
           })
         : withEnableThinkingStyle();
     }
-    return config.style === "reasoning_effort" || config.style === "reasoning"
-      ? withReasoningEffortStyle({
-          supportsReasoning: true,
-          supportsReasoningOff: true,
-          reasoningEffortLevels: ["none", "low", "medium", "high"],
-        })
-      : withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
+    if (!customSendsEffort(config)) {
+      return withEnableThinkingStyle({ supportsReasoning: true, supportsReasoningOff: true });
+    }
+    const listed = resolveModelCatalogEntry("custom", modelId, options);
+    if (listed) {
+      const caps = projectCatalogEntry(listed, CATALOG_REASONING_WIRE.custom);
+      return { ...caps, fallbackEffort: caps.defaultEffort };
+    }
+    return withReasoningEffortStyle({
+      supportsReasoning: true,
+      supportsReasoningOff: true,
+      reasoningEffortLevels: ["none", "low", "medium", "high"],
+    });
   }
   // The capability map is keyed by the catalog's id, so look it up before case-folding.
   const catalogModel = modelId?.trim() ?? "";
@@ -1532,8 +1580,15 @@ export function getExternalReasoningCapabilities(
         : (catalogCapabilities("vertex", normalizedModel) ?? table);
     }
     case "vllm":
-    case "llama_cpp":
       return catalogCapabilities(normalizedProvider, normalizedModel, true) ?? withEnableThinkingStyle();
+    case "llama_cpp": {
+      const named = catalogCapabilities("llama_cpp", normalizedModel, true);
+      if (named) return named;
+      const served = resolveModelCatalogEntry("llama_cpp", normalizedModel, options);
+      if (!served) return withEnableThinkingStyle();
+      const caps = projectCatalogEntry(served, CATALOG_REASONING_WIRE.llama_cpp);
+      return { ...caps, fallbackEffort: caps.defaultEffort };
+    }
     case REMOTE_UNSLOTH_PROVIDER_TYPE:
       return catalogCapabilities("llama_cpp", normalizedModel, true) ?? withEnableThinkingStyle();
     case "openai":
@@ -1562,23 +1617,31 @@ export function getExternalReasoningCapabilities(
 export type RuntimeReasoningFields = Pick<
   ExternalReasoningCapabilities,
   "supportsReasoning" | "reasoningAlwaysOn" | "reasoningStyle" | "supportsReasoningOff" | "reasoningEffortLevels"
-> & { reasoningEffort: ReasoningEffortLevel; reasoningEnabled: boolean };
+> & {
+  reasoningEffort: ReasoningEffortLevel;
+  reasoningEffortDefault: ReasoningEffortLevel | null;
+  reasoningEnabled: boolean;
+};
 
 export function reasoningFieldsAfterCatalogRefresh(
   current: { reasoningEffort: ReasoningEffortLevel; reasoningEnabled: boolean },
   caps: ExternalReasoningCapabilities,
+  chosen = true,
 ): RuntimeReasoningFields {
   const levels = caps.reasoningEffortLevels;
+  const unpicked = chosen ? null : caps.fallbackEffort;
   return {
     supportsReasoning: caps.supportsReasoning,
     reasoningAlwaysOn: caps.reasoningAlwaysOn,
     reasoningStyle: caps.reasoningStyle,
     supportsReasoningOff: caps.supportsReasoningOff,
     reasoningEffortLevels: levels,
-    reasoningEffort:
-      levels.length > 0 && !levels.includes(current.reasoningEffort)
-        ? clampReasoningEffortToLevels(current.reasoningEffort, levels)
+    reasoningEffort: unpicked
+      ? unpicked
+      : levels.length > 0 && !levels.includes(current.reasoningEffort)
+        ? clampReasoningEffortToLevels(current.reasoningEffort, levels, caps.fallbackEffort)
         : current.reasoningEffort,
+    reasoningEffortDefault: caps.fallbackEffort ?? null,
     reasoningEnabled:
       caps.supportsReasoning && !caps.supportsReasoningOff ? true : current.reasoningEnabled,
   };
@@ -1588,10 +1651,12 @@ export function reasoningFieldsAfterCatalogRefresh(
 export function providerModelReplaysReasoning(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
+  baseUrl?: string | null,
 ): boolean {
   return (
     providerType === "minimax" ||
     providerType === "deepseek" ||
+    (providerType === "custom" && isDeepSeekBaseUrl(baseUrl)) ||
     (providerType === "kimi" && isKimiK3(modelId))
   );
 }

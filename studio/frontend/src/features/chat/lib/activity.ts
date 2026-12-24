@@ -201,7 +201,7 @@ export function describeCall(
       const edits = args.edits;
       const creates =
         Array.isArray(edits) &&
-        edits.length === 1 &&
+        edits.length > 0 &&
         !String((edits[0] as Args | undefined)?.old_string ?? "");
       return {
         kind: creates ? "create" : "edit",
@@ -242,6 +242,8 @@ export function describeCall(
       return args.value === null
         ? { kind: "forget", subject: str(args, "key").replace(/_/g, " ") }
         : { kind: "remember", subject: clip(str(args, "value")) };
+    case "connect_app":
+      return { kind: "tool", subject: clip(str(args, "name")) };
     case "ask_user":
       return { kind: "ask", subject: clip(str(args, "question")) };
     case "background_task":
@@ -465,6 +467,21 @@ export function groupActivity<T extends Line & { id: string }>(
     } else groups.push({ id: item.id, items: [item] });
   }
   return groups;
+}
+
+export const sameGroups = <T>(a: readonly ActivityGroup<T>[], b: readonly ActivityGroup<T>[]): boolean =>
+  a.length === b.length &&
+  a.every(({ items }, at) => {
+    const next = b[at]?.items ?? [];
+    return items.length === next.length && items.every((item, index) => item === next[index]);
+  });
+
+/** Newest first, but counted from the oldest: a new row changes only the first chunk. */
+export function chunkFromOldest<T>(items: readonly T[], size: number): T[][] {
+  const first = items.length % size;
+  const chunks = first ? [items.slice(0, first)] : [];
+  for (let at = first; at < items.length; at += size) chunks.push(items.slice(at, at + size));
+  return chunks;
 }
 
 const MAX_SUBJECTS = 3;

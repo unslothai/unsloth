@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional, Union
 
-from core.inference.load_policy import LoadPolicy, current_load_policy
+from core.inference.load_policy import LoadPolicy, current_load_policy, may_switch_chat_model
 
 PAGES = {
     "llm": "Chat",
@@ -75,6 +75,18 @@ SWITCH_OFF_FOR_ACCOUNT = (
 )
 
 
+def _why_refused(kind: str) -> tuple[str, Optional[str]]:
+    """No model memory setting lifts the refusal of an inference only key."""
+    if current_load_policy() is not LoadPolicy.NEVER:
+        return _why_it_would_unload()
+    if PAGES.get(kind, "Chat") == "Chat" and not may_switch_chat_model():
+        return (
+            "This API key is inference only and may not switch models",
+            "allow model switching for this key in Settings > API",
+        )
+    return ("This API key is inference only and may not load it", None)
+
+
 def _why_it_would_unload() -> tuple[str, Optional[str]]:
     """Why a load would unload the chat model, and the setting that would keep it, by the current mode."""
     from utils.multi_model_settings import get_multi_model_mode
@@ -107,7 +119,7 @@ def needs_user_load(
     page = PAGES.get(kind, "Chat")
     what = _WHAT.get(kind, "model")
     named = f"The {what} '{model}'" if model else f"A {what}"
-    why, fix = reason or _why_it_would_unload()
+    why, fix = reason or _why_refused(kind)
     on_page = f"load it on the {page} page in Unsloth Studio"
     ask = (
         f"Ask the user to {fix} and then try again, or to {on_page}."
@@ -183,6 +195,8 @@ def ensure_load(
     path: Optional[str] = None,
 ) -> Load:
     """``decide_load`` that raises its refusal; ``path`` picks the error shape."""
+    if may_switch_chat_model():
+        return Load(beside = beside)
     outcome = decide_load(kind = kind, model = model, beside = beside, unloads_chat = unloads_chat)
     if isinstance(outcome, Refusal):
         raise outcome.http_exception(path)

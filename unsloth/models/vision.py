@@ -218,6 +218,7 @@ from ..kernels import (
     post_patch_loss_function,
 )
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
+from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
@@ -266,6 +267,7 @@ from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._generation_blas import with_generation_blas
 from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
@@ -302,6 +304,7 @@ from ._utils import (
     EXPERT_LORA_NOTE_ATTR,
     EXPERT_LORA_RANK_ATTR,
     cap_expert_lora_rank,
+    make_room_for_expert_lora,
     raise_if_expert_lora_shortfall,
 )
 from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
@@ -336,10 +339,13 @@ from .loader_utils import (
     backfill_fp8_modules_to_convert,
     planner_quantization_kwargs,
     raise_if_bnb_cpu_spill,
+    note_all_cpu_bnb_load,
+    refuse_training_all_cpu_load,
     requested_device_map,
     load_may_need_host_tables,
     load_needs_host_tables,
     resolve_auto_block_swap,
+    auto_block_swap_last_depth,
     auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
@@ -385,7 +391,7 @@ except ImportError:  # its non_reentrant_offload_hooks takes no owner
 import torch.utils.checkpoint as torch_checkpoint
 import transformers.modeling_utils as hf_modeling_utils
 from peft import LoraConfig, TaskType, get_peft_model as _get_peft_model
-from peft import PeftModel, PeftModelForCausalLM, PeftModelForSeq2SeqLM
+from peft import PeftModel
 from transformers import set_seed as transformers_set_seed
 from unsloth_zoo.peft_utils import (
     get_peft_regex,
@@ -1351,9 +1357,19 @@ def _input_side_embeddings(model):
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     head = _head_weight_no_decode(out_embed)
     found = [main]
+    # trainable_token_indices reads its table past the offload hooks, so it stays on the card.
+    trained_tables = [
+        module.token_adapter.base_layer
+        for module in model.modules()
+        if "token_adapter" in module._modules
+    ]
     for module in model.modules():
         # Embeddings only: `weight` on a packed Linear decodes it.
-        if module is main or not isinstance(module, torch.nn.Embedding):
+        if (
+            module is main
+            or not isinstance(module, torch.nn.Embedding)
+            or any(module is table for table in trained_tables)
+        ):
             continue
         weight = getattr(module, "weight", None)
         if (
@@ -1537,6 +1553,16 @@ def offload_spare_embeddings(model, require_frozen = True):
     return offload_input_embedding(model, candidates) if candidates else 0
 
 
+def restore_embedding_for_trained_tokens(model):
+    """PEFT's trainable_token_indices looks rows up in the table itself, past the offload hooks: it must be on the card.
+    Call it once PEFT has wrapped the model: the wrapper tells whether it is the input embedding that has trained rows."""
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    if not getattr(base, "_unsloth_embedding_offloaded", False):
+        return
+    if "token_adapter" in model.get_input_embeddings()._modules and restore_input_embedding(model):
+        print("Unsloth: Moved the offloaded input embedding back to the GPU to train its tokens.")
+
+
 def restore_input_embedding(model):
     """Undo `offload_input_embedding` for the input embedding (training it needs it on the card).
     Frozen extra tables stay on the host. The hooks stay and become no-ops."""
@@ -1546,11 +1572,12 @@ def restore_input_embedding(model):
     embedding = model.get_input_embeddings()
     out_embed = model.get_output_embeddings() if hasattr(model, "get_output_embeddings") else None
     weight = _head_weight_no_decode(out_embed)
-    if weight is None or weight.device.type == "cpu":
+    device = _accelerator_device(base) if weight is None else weight.device
+    if device is None or device.type == "cpu":
         return False
     if embedding.weight.device.type != "cpu":
         return False
-    embedding.to(weight.device)
+    embedding.to(device)
     base._unsloth_embedding_offloaded = any(
         e.weight.device.type == "cpu" for e in _input_side_embeddings(model)[0]
     )
@@ -1975,8 +2002,8 @@ class _GraphDecodeSteps(_EagerDecodeSteps):
                 _generic_decode_graphs.end(self.model, keep = keep)
 
 
-# One-token decode on stock flex is slower than SDPA, but prefill must stay on flex (its block mask skips tiles a
-# dense mask computes). StaticCache decode steps use _flex_decode where supported, else the non-flex path.
+# One-token decode on stock flex is slower than SDPA, but a long prompt must stay on flex (its block mask skips tiles
+# a dense mask computes). StaticCache decode steps use _flex_decode where supported, else the non-flex path.
 _FLEX_GENERATE_ENV_VAR = "UNSLOTH_FLEX_ATTENTION_GENERATE"
 _FLEX_GENERATE_LOCK = threading.Lock()
 
@@ -2013,6 +2040,10 @@ class _ModelMap:
 _FLEX_GENERATE_SERIAL = _ModelMap()
 _FLEX_GENERATE_ROUTING = _ModelMap()
 _NON_FLEX_DECODE = "eager"
+# Prompt tokens of a batch x attention heads that run on the decode path: flex would first compile for seconds, again
+# per prompt size. RTX 3060 / 5060 Ti: Gemma 3 1B (4 heads) reads up to 1024 tokens faster this way, 4B (8 heads) 512.
+# Past that flex wins: 4B took 6% longer at 4 x 250 tokens, 7% at 1500.
+_SHORT_PROMPT = 4096
 
 
 def _flex_generate_configs(model):
@@ -2089,6 +2120,12 @@ def _step_query_length(model_inputs):
     return None
 
 
+def _prompt_length(*tensors):
+    return max(
+        (x.shape[1] for x in tensors if isinstance(x, torch.Tensor) and x.dim() >= 2), default = None
+    )
+
+
 class _NonFlexGenerate:
     """Threads are serialised per model: they share one config, switched between mask build and forward."""
 
@@ -2096,9 +2133,12 @@ class _NonFlexGenerate:
         self,
         model,
         flex_decode = True,
+        prompt = None,
     ):
         self.model = model
         self.flex_decode = flex_decode
+        # Whole prompt: chunked prefill and continued caches hand prepare_inputs_for_generation only a part of it.
+        self.prompt = prompt
         self.active = False
         self.serial = None
         self.base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -2108,12 +2148,22 @@ class _NonFlexGenerate:
         decode,
         static = False,
         batch = None,
+        prompt = None,
     ):
         state = self.model.__dict__
         if state.get("_unsloth_non_flex_generate_pinned", False):
             decode = True
         for c, prefill, decode_impl in state.get("_unsloth_non_flex_generate_configs", ()):
             value = decode_impl if decode else prefill
+            if (
+                value == "flex_attention"
+                and prompt is not None
+                and prompt
+                * (batch or 1)
+                * (_config_get(c, "num_attention_heads", None) or math.inf)
+                <= _SHORT_PROMPT
+            ):
+                value = _NON_FLEX_DECODE
             # Needs fixed shapes (StaticCache); pays off only under CUDA graphs.
             if value == _flex_decode.ATTN_KEY and not (
                 static
@@ -2138,11 +2188,14 @@ class _NonFlexGenerate:
             static = _static_cache(get_cache_kwarg(kwargs))
             ids = args[0] if args else kwargs.get("input_ids")
             batch = ids.shape[0] if isinstance(ids, torch.Tensor) and ids.dim() >= 1 else None
-            scope._set(decode, static, batch)
+            prompt = _prompt_length(ids, kwargs.get("inputs_embeds"), kwargs.get("attention_mask"))
+            if scope.prompt is not None:
+                prompt = max(prompt or 0, scope.prompt)
+            scope._set(decode, static, batch, prompt)
             model_inputs = prepare(*args, **kwargs)
             q_len = _step_query_length(model_inputs)
             if q_len is not None and (q_len == 1) != decode:
-                scope._set(q_len == 1, static, batch)
+                scope._set(q_len == 1, static, batch, prompt)
                 model_inputs = prepare(*args, **kwargs)
             return model_inputs
 
@@ -2940,7 +2993,13 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         retry = False,
     ):
         with (
-            _NonFlexGenerate(self, flex_decode = not _wants_attentions(self, kwargs)),
+            _NonFlexGenerate(
+                self,
+                flex_decode = not _wants_attentions(self, kwargs),
+                prompt = _prompt_length(
+                    input_ids, kwargs.get("inputs_embeds"), kwargs.get("attention_mask")
+                ),
+            ),
             decode_scope,
             scope,
             _decode_graphs.plan_scope(plan),
@@ -3872,6 +3931,31 @@ def _in_layers(
     if isinstance(layers_to_transform, int):
         return index == layers_to_transform
     return index in layers_to_transform
+
+
+def _outer_layer_stacks(model):
+    names = [name.split(".") for name, _ in model.named_modules()]
+    numbered = [(name, [i for i in range(2, len(name) - 1) if name[i].isdigit()]) for name in names]
+    if not any(len(at) > 1 for _, at in numbered):
+        return None
+    return sorted({name[at[0] - 1] for name, at in numbered if at})
+
+
+def _outer_layers_pattern(
+    model,
+    layers_to_transform,
+    layers_pattern = None,
+):
+    """PEFT < 0.20 reads the last number in a name as the layer, so name the outer stacks ("layers") instead."""
+    if not layers_to_transform or layers_pattern:  # PEFT < 0.20 rejects a pattern with []
+        return layers_pattern
+    from peft import LoraConfig
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    probe = LoraConfig(target_modules = ["proj"], layers_to_transform = [1])
+    if check_target_module_exists(probe, "model.layers.1.experts.0.proj"):
+        return layers_pattern
+    return _outer_layer_stacks(model) or layers_pattern
 
 
 def _regex_targets_as_names(
@@ -4832,6 +4916,18 @@ def apply_vision_tower_checkpoint_policy(model):
     return switched
 
 
+def _patch_large_head_attention(model):
+    """head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels."""
+    # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
+    try:
+        from ..kernels.large_head_attention import patch_large_head_attention
+    except ModuleNotFoundError as error:
+        if (error.name or "").split(".")[0] != "triton":
+            raise
+        return False  # no Triton here: SDPA stays
+    return patch_large_head_attention(model)
+
+
 class FastBaseModel:
     @staticmethod
     @_offline_aware_load
@@ -5380,6 +5476,7 @@ class FastBaseModel:
             load_in_4bit, load_in_8bit = _checked_4bit, _checked_8bit
         from .modelopt_fp8 import (
             keep_fp8_scale_names_on_save,
+            keep_task_heads_out_of_bnb,
             keep_task_heads_unquantized,
             modelopt_planner_quantization_config,
             modelopt_rewritten,
@@ -5389,6 +5486,7 @@ class FastBaseModel:
         _modelopt_rewritten = modelopt_rewritten(auto_config)
         if _modelopt_rewritten:
             keep_task_heads_unquantized(auto_config, auto_model, model_class)
+        keep_task_heads_out_of_bnb(auto_config, auto_model, model_class)
         pop_modelopt_key_mapping(auto_config, kwargs, model_class)
         # Correct UNSLOTH_MODEL_NAME's bnb tokens now the effective bnb state is known (the per-load env was built before remap/disable). gpt-oss only.
         sync_unsloth_model_name_bnb_flags(
@@ -5691,6 +5789,7 @@ class FastBaseModel:
         _ddp_auto_swap = False
         _expert_lora_note = None
         _expert_lora_rank = None
+        _auto_depth = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5721,6 +5820,7 @@ class FastBaseModel:
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             _expert_lora_rank = auto_plan_expert_lora_rank() or 0
+            _auto_depth = auto_block_swap_last_depth()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -6386,6 +6486,15 @@ class FastBaseModel:
         finally:
             raise_handler.remove()
             os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = old_hf_transfer
+        note_all_cpu_bnb_load(
+            model,
+            model_name,
+            _offload_layers_requested,
+            device_map = device_map,
+            load_in_8bit = load_in_8bit,
+            quantization_config = _quantization_config_requested,
+            max_memory = kwargs.get("max_memory"),
+        )
         if _modelopt_rewritten:
             keep_fp8_scale_names_on_save(model)
 
@@ -6842,7 +6951,9 @@ class FastBaseModel:
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
                     _generate_restoring_training_mode(
-                        generate_with_decode_promote(unsloth_base_fast_generate)
+                        with_generation_blas(
+                            generate_with_decode_promote(unsloth_base_fast_generate)
+                        )
                     ),
                     model,
                 )
@@ -6911,7 +7022,7 @@ class FastBaseModel:
         finish_block_swap_load(
             model,
             _block_swap_state,
-            planned_prefetch_depth(device_map_planner_kwargs),
+            planned_prefetch_depth(device_map_planner_kwargs, _auto_depth),
             auto = _offload_layers_auto,
         )
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
@@ -6931,7 +7042,9 @@ class FastBaseModel:
             and use_gradient_checkpointing
         ):
             # "auto" planned no layer; the trainer still re-plans for its real batch.
-            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(
+                device_map_planner_kwargs, _auto_depth
+            )
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
         _base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -6954,12 +7067,6 @@ class FastBaseModel:
                     f"({type(_exc).__name__}: {_exc})."
                 )
         _install_bnb_nf4_override()
-        # head_dim 512 layers (Gemma-4 globals) otherwise fall to SDPA's efficient / math kernels.
-        # Lazy: the kernel module defines Triton autotuners, which need a driver at import.
-        from ..kernels.large_head_attention import (
-            patch_large_head_attention as _patch_large_head_attention,
-        )
-
         _patch_large_head_attention(model)
         return _mark_requested_float32(model, user_float32), tokenizer
 
@@ -6997,6 +7104,7 @@ class FastBaseModel:
         checkpoint_skip_layers = 0,
         **kwargs,
     ):
+        refuse_training_all_cpu_load(model)
         offload_layers = legacy_offload_layers(kwargs, offload_layers)
         prefetch_depth = prefetch_depth_arg(kwargs)
         # QAT distillation (models/_qat_distill.py); Unsloth's own option, never a LoraConfig field.
@@ -7086,6 +7194,12 @@ class FastBaseModel:
                     and finetune_language_layers
                     and name in ("gate_proj", "up_proj", "down_proj", "gate_up_proj")
                 ]
+                _frozen_experts_note = getattr(model, "unsloth_frozen_experts_note", None)
+                if callable(_frozen_experts_note) and _remapped_moe_targets:
+                    # Too many expert stacks for a default LoRA: only target_parameters trains them.
+                    _remapped_moe_targets = []
+                    if target_parameters is None and type(r) is int:
+                        print(_frozen_experts_note(r))
                 target_modules = _remapped
                 # Final module-name suffixes: get_peft_regex would read the qualified ones as leaves.
                 _targets_remapped = True
@@ -7095,10 +7209,7 @@ class FastBaseModel:
         if r <= 0:
             raise TypeError(f"Unsloth: Rank of {str(r)} must be larger than 0.")
 
-        if (
-            isinstance(model, (PeftModelForCausalLM, PeftModelForSeq2SeqLM))
-            or type(model) is PeftModel
-        ):
+        if isinstance(model, PeftModel):
             raise RuntimeError("Unsloth: You already added LoRA adapters to your model!")
         if task_type == TaskType.CAUSAL_LM and _is_seq2seq_lm_config(
             getattr(model, "config", None)
@@ -7302,6 +7413,15 @@ class FastBaseModel:
                     target_modules = expert_regex
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
+            else:
+                try:
+                    from unsloth_zoo.peft_utils import exclude_token_selectors
+                except ImportError:  # older unsloth_zoo
+                    pass
+                else:
+                    kwargs["exclude_modules"] = exclude_token_selectors(
+                        model, target_modules, target_modules, kwargs.get("exclude_modules")
+                    )
 
         if hasattr(model, "vllm_engine"):
             if (
@@ -7441,6 +7561,8 @@ class FastBaseModel:
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
+        else:
+            layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
 
         from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
 
@@ -7544,6 +7666,7 @@ class FastBaseModel:
 
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
+        make_room_for_expert_lora(model, lora_config)
         with (
             fast_lora_init() as fast,
             block_swap_shaped(
@@ -7558,6 +7681,7 @@ class FastBaseModel:
             except torch.OutOfMemoryError as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
+        restore_embedding_for_trained_tokens(model)
         from ._utils import record_added_rows
 
         record_added_rows(model, getattr(lora_config, "trainable_token_indices", None))
@@ -7649,6 +7773,7 @@ class FastBaseModel:
         set_deepspeed_moe_leaf_modules(model)
         # Mamba fused kernels read x_proj / dt_proj / out_proj .weight raw, skipping adapters on them.
         patch_mamba_fused_lora(model)
+        install_patch_conv_matmul(model)
         from ..import_fixes import fix_transformers_voxtral_realtime_inplace_audio_add
 
         fix_transformers_voxtral_realtime_inplace_audio_add()
@@ -7714,6 +7839,9 @@ class FastBaseModel:
             float32_mixed_precision = float32_mixed_precision,
             patch_modules_to_save = True,
         )
+        from .llama import _match_promoted_copies
+
+        _match_promoted_copies(model)
         freeze_peft_variant_weights(model)
         if full_finetuning:
             # prepare_model_for_training re-enabled every parameter, a kept wrapper's siblings too.
@@ -7785,6 +7913,9 @@ class FastBaseModel:
 
         zero_pad_embedding_rows(model, tokenizer)
         apply_vision_tower_checkpoint_policy(model)
+        from ..utils.packing import install_packed_forward_boundaries
+
+        install_packed_forward_boundaries(model)
         # One compiled region per decoder layer (_block_compile.py).
         try:
             from ._block_compile import patch_block_compile

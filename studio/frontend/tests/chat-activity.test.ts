@@ -24,6 +24,7 @@ test("each call reads as a verb and an object, and a failure in plain words; boo
     ["web_search", { url: "https://go.dev/blog" }, "Error handling in Go", "Read go.dev"],
     ["update_todos", { todos: [] }, "Task list updated", null],
     ["edit_file", { path: "src/app.py", edits }, "Edited ./src/app.py (1 replacement)", "Edited app.py (+2 −1)"],
+    ["edit_file", { path: "new.py", edits: [{ old_string: "", new_string: "a" }, ...edits] }, "Created new.py (1 lines)", "Created new.py"],
     ["python", {}, { text: "", files: [{ name: "chart.png" }] }, "Ran Python · made chart.png"],
     ["python", {}, "Exit code 1:\nTraceback", "Python stopped with an error"],
     ["python", {}, "Error: 0.02\nBlocked: 0", "Ran Python"],
@@ -47,6 +48,16 @@ test("edits group by path, not name, and a group keeps its id as newer steps joi
   assert.equal(activity.describeGroup([first, again], tr), "Edited x.ts (+5 −1)");
   assert.equal(activity.describeGroup([first, other], tr), "Edited 2 files (+2 −3) · x.ts");
   for (const steps of [[first], [again, first], [other, again, first]]) assert.deepEqual(activity.groupActivity(steps).map(({ id }) => id), ["1"]);
+});
+
+test("a step that finishes changes only the newest chunk of the list, so the other rows are not drawn again", () => {
+  const steps = Array.from({ length: 45 }, (_, at) => ({ id: `${at}`, kind: at % 2 ? "python" : "search", subject: "x", state: "done" }) as const);
+  const chunks = (count: number) => activity.chunkFromOldest(activity.groupActivity(steps.slice(0, count).reverse()), 20);
+  const [before, after] = [chunks(44), chunks(45)];
+  assert.deepEqual([before, after].map((list) => list.map((chunk) => chunk.length)), [[4, 20, 20], [5, 20, 20]]);
+  assert.deepEqual(after.map((chunk, at) => activity.sameGroups(chunk, before[at])), [false, true, true]);
+  assert.deepEqual(after.flat().map(({ id }) => id), activity.groupActivity([...steps].reverse()).map(({ id }) => id));
+  assert.deepEqual([chunks(40).length, chunks(41).length, chunks(0).length], [2, 3, 0]);
 });
 
 test("a cancelled research run reads as stopped, and the approved call that started a run is not listed twice", () => {

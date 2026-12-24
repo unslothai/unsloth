@@ -12,6 +12,7 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { memo, useCallback, useEffect, useState } from "react";
 import { fileNameFromUrl, hostOf } from "./address";
+import { documentOf } from "./annotate-marks";
 import { agentDownloadRule, stricterDownloadRule } from "./agent/agent-store";
 import { BrowserFetchError, type BrowserPage, fetchBrowserPage } from "./api";
 import { reopenClosedTab } from "./native-support";
@@ -39,6 +40,7 @@ import {
   cachePage,
   cachedPage,
   currentEntry,
+  isWebStart,
   entryKey,
   saveScroll,
   savedScroll,
@@ -454,6 +456,7 @@ function WebPage({
         contentType={page.contentType}
         scale={tab.zoom}
         saved={page.attachment}
+        place={placeOf(tab, loadTemporary(tab.id, entry))}
       />
     );
   }
@@ -512,8 +515,16 @@ function LocalFile({ tab }: { tab: BrowserTab }) {
       tabId={tab.id}
       reloadNonce={tab.reloadKey}
       diff={entry.diff}
+      place={placeOf(tab, useChatRuntimeStore.getState().incognito)}
     />
   );
+}
+
+function placeOf(tab: BrowserTab, temporary: boolean): { key: string; lasting: boolean } | undefined {
+  const key = documentOf(tab);
+  const entry = currentEntry(tab);
+  const named = entry.kind === "web" || (entry.kind === "file" && Boolean(entry.openKey ?? tab.openKey));
+  return key ? { key, lasting: named && !temporary } : undefined;
 }
 
 export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab; active: boolean }) {
@@ -522,7 +533,7 @@ export const TabView = memo(function TabView({ tab, active }: { tab: BrowserTab;
   return (
     <div className={cn("absolute inset-0 flex min-h-0 flex-col", !active && "hidden")} aria-hidden={!active}>
       {entry.kind === "newtab" ? (
-        <NewTabPage tabId={tab.id} />
+        <NewTabPage tabId={tab.id} web={isWebStart(entry)} />
       ) : entry.kind === "web" ? (
         native ? (
           <NativePage tab={tab} entry={entry} />

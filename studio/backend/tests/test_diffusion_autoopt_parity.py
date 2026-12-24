@@ -258,7 +258,10 @@ def legacy_entry(
         from core.inference.diffusion_flux3_half_attn import install_for_pipe as flux3_attn
 
         patches["flux3_fp16_attn"] = _engaged(flux3_attn(pipe, target.device, speed, None))
-        if type(getattr(pipe, "transformer", None)).__name__ == "MOSSImageTransformer":
+        if type(getattr(pipe, "transformer", None)).__name__ in (
+            "Krea2Transformer2DModel",
+            "MOSSImageTransformer",
+        ):
             from core.inference.diffusion_fp16_attention import install_image as moss_attn
             patches["moss_fp16_attn"] = _engaged(
                 moss_attn(pipe, target.device, None, speed == "off")
