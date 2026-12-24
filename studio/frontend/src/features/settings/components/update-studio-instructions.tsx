@@ -25,7 +25,8 @@ const STUDIO_DOCKER_UPDATE_CMD =
   "docker exec <container> unsloth-studio-update";
 
 const STUDIO_DOCKER_VOLUME = "unsloth-studio";
-const PROJECTS_DOCKER_VOLUME = "unsloth-projects";
+const projectsDockerVolume = (index: number) =>
+  `unsloth-projects${index ? `-${index + 1}` : ""}`;
 
 const inContainerShell = (path: string) =>
   /^[\w./-]+$/.test(path) ? path : `'${path}'`;
@@ -36,27 +37,27 @@ function dockerCopyCommand(image: string, read: string, volume: string): string 
 }
 
 function dockerCopyDataCommands(docker: DockerInstall, home: string): string[] {
-  const { image, ephemeralProjects: projects, ephemeralSkills: skills } = docker;
+  const { image, ephemeralProjects = [], ephemeralSkills: skills } = docker;
   const readHome = `tar -c -C ${inContainerShell(home)} .`;
   // New images read skills from the home.
   const readSkills = skills
     ? ` -C ${inContainerShell(skills.slice(0, skills.lastIndexOf("/")))} skills`
     : "";
-  const commands = [
+  return [
     dockerCopyCommand(image, readHome + readSkills, STUDIO_DOCKER_VOLUME),
+    ...ephemeralProjects.map((folder, index) => {
+      const readProjects = `tar -c -C ${inContainerShell(folder)} .`;
+      return dockerCopyCommand(image, readProjects, projectsDockerVolume(index));
+    }),
   ];
-  if (projects) {
-    const readProjects = `tar -c -C ${inContainerShell(projects)} .`;
-    commands.push(dockerCopyCommand(image, readProjects, PROJECTS_DOCKER_VOLUME));
-  }
-  return commands;
 }
 
-function dockerVolumeOptions(home: string, projects?: string): string {
-  const volumes = [`${STUDIO_DOCKER_VOLUME}:${home}`];
+function dockerVolumeOptions(home: string, projects: string[] = []): string {
   // Chats know a project by its full path, so it goes back where it was.
-  if (projects) volumes.push(`${PROJECTS_DOCKER_VOLUME}:${projects}`);
-  return volumes
+  return [
+    `${STUDIO_DOCKER_VOLUME}:${home}`,
+    ...projects.map((folder, index) => `${projectsDockerVolume(index)}:${folder}`),
+  ]
     .map((volume) => (/^[\w.:/-]+$/.test(volume) ? `-v ${volume}` : `-v "${volume}"`))
     .join(" ");
 }
@@ -84,7 +85,7 @@ export type DockerInstall = {
   image: string;
   updater: boolean;
   ephemeralHome?: string;
-  ephemeralProjects?: string;
+  ephemeralProjects?: string[];
   ephemeralSkills?: string;
 };
 type UpdateInstallSourceState = UpdateInstallSource | "loading";

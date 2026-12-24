@@ -103,6 +103,7 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
     const data = (await res.json()) as ApiObject;
     const installSource = data[INSTALL_SOURCE_KEY];
     const dockerImage = data[DOCKER_IMAGE_KEY];
+    const projects = data[DOCKER_EPHEMERAL_PROJECTS_KEY];
     const folder = (key: string) => {
       const path = data[key];
       return typeof path === "string" ? path : undefined;
@@ -117,7 +118,7 @@ async function fetchInstallSource(): Promise<InstallSourceInfo> {
               image: dockerImage,
               updater: data[DOCKER_UPDATER_KEY] === true,
               ephemeralHome: folder(DOCKER_EPHEMERAL_HOME_KEY),
-              ephemeralProjects: folder(DOCKER_EPHEMERAL_PROJECTS_KEY),
+              ephemeralProjects: Array.isArray(projects) ? projects : undefined,
               ephemeralSkills: folder(DOCKER_EPHEMERAL_SKILLS_KEY),
             }
           : null,

@@ -167,9 +167,21 @@ def get_studio_install_source_status(current_version: str) -> dict[str, Any]:
     return status
 
 
-def _docker_ephemeral_data() -> dict[str, "str | None"]:
-    from utils.paths import studio_root
+def _project_folders() -> list[Path]:
     from utils.paths.storage_roots import shared_project_workspaces_root
+    from utils.project_workspace_settings import owner_project_workspaces_roots
+
+    roots = [shared_project_workspaces_root()]
+    try:
+        roots.extend(owner_project_workspaces_roots())
+    except Exception:  # noqa: BLE001
+        # Unreadable settings must not hide the warning about the rest.
+        pass
+    return [root for i, root in enumerate(roots) if not any(map(root.is_relative_to, roots[:i]))]
+
+
+def _docker_ephemeral_data() -> dict[str, Any]:
+    from utils.paths import studio_root
 
     home = studio_root()
     lost = lost_with_container(str(home))
@@ -182,7 +194,7 @@ def _docker_ephemeral_data() -> dict[str, "str | None"]:
     return {
         "docker_ephemeral_home": str(home) if lost else None,
         # A container of an image from before these moved into the home still has them outside.
-        "docker_ephemeral_projects": outside(shared_project_workspaces_root()),
+        "docker_ephemeral_projects": list(filter(None, map(outside, _project_folders()))),
         "docker_ephemeral_skills": outside(Path.home() / ".agents" / "skills"),
     }
 

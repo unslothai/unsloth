@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from utils import docker_data, update_status
+from utils import docker_data, project_workspace_settings, update_status
 
 
 def _write(path: Path, text: str) -> None:
@@ -128,7 +128,7 @@ def ephemeral_home(docker_studio, monkeypatch):
     mountinfo = docker_studio / "mountinfo"
     monkeypatch.setattr(docker_data, "MOUNTINFO", str(mountinfo))
 
-    def read(*mounts: str, key: str = "home") -> str | None:
+    def read(*mounts: str, key: str = "home"):
         mountinfo.write_text("\n".join([CONTAINER_ROOT, *mounts]) + "\n", encoding = "utf-8")
         status = update_status.get_studio_install_source_status("2026.12.1")
         return status[f"docker_ephemeral_{key}"]
@@ -215,18 +215,23 @@ def test_projects_and_skills_an_older_image_kept_outside_the_home(
     user = tmp_path / "root"
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME", raising = False)
-    folders = {
-        "projects": user / "Documents/Unsloth Studio",
-        "skills": user / ".agents/skills",
-    }
+    projects, chosen = user / "Documents/Unsloth Studio", tmp_path / "mine"
+    skills = user / ".agents/skills"
     monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(user / "Documents"))
-    for key, folder in folders.items():
-        assert ephemeral_home(key = key) is None
+    settings = {"projects_home": str(chosen), "projects_home_history": [str(projects / "old")]}
+    monkeypatch.setattr(project_workspace_settings, "_stored_settings", lambda: settings)
+    assert (ephemeral_home(key = "projects"), ephemeral_home(key = "skills")) == ([], None)
+    for folder in (projects / "old", chosen, skills):
         folder.mkdir(parents = True)
-        assert ephemeral_home(key = key) == str(folder)
-        assert ephemeral_home(_mount("/srv/a", os.path.realpath(folder)), key = key) is None
-        assert ephemeral_home(_mount("/srv/b", ephemeral_home.home), key = key) is None
+    assert ephemeral_home(key = "projects") == [str(projects), str(chosen)]
+    assert ephemeral_home(key = "skills") == str(skills)
+    on_host = [_mount("/srv/a", os.path.realpath(folder)) for folder in (projects, skills)]
+    assert ephemeral_home(*on_host, key = "projects") == [str(chosen)]
+    assert ephemeral_home(*on_host, key = "skills") is None
+    assert ephemeral_home(_mount("/srv/b", ephemeral_home.home), key = "projects") == []
+    monkeypatch.setattr(project_workspace_settings, "_stored_settings", lambda: 1 / 0)
+    assert ephemeral_home(key = "projects") == [str(projects)]
     # Newer images link the old skills folder into the home.
-    folders["skills"].rmdir()
-    folders["skills"].symlink_to(ephemeral_home.home)
+    skills.rmdir()
+    skills.symlink_to(ephemeral_home.home)
     assert ephemeral_home(key = "skills") is None
