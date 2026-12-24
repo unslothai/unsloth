@@ -8738,26 +8738,31 @@ _INKLING_ONE_SLOT_FREE_MIB = 13 * 1024
 _MOE_CACHE_BORROW_RE = re.compile(rb"moved %zu layers \(%s\) to the compute buffer")
 
 
-def _inkling2_one_slot_causal(
-    binary: Optional[str], env: Optional[Mapping[str, str]] = None
-) -> bool:
-    """Whether one Inkling 2 slot on CUDA keeps no KQ mask and fills its compute buffer with cached experts."""
-    env = os.environ if env is None else env
-    if _moe_switch(_INKLING_ONE_SLOT_FIT_ENV, env) == "off":
-        return False
+def _inkling2_causal_on(binary: Optional[str], env: Mapping[str, str]) -> bool:
+    """Whether llama.cpp may leave out the full-attention KQ mask (LLAMA_INKLING_BANDED_CAUSAL, on by default)."""
     if _INKLING2_CAUSAL_ENV in env:
         # llama.cpp reads it with atoi: a value without a leading number is 0.
         match = re.match(r"\s*[+-]?\d+", str(env.get(_INKLING2_CAUSAL_ENV) or ""))
         if not match or int(match.group(0)) == 0:
             return False
     try:
-        return (
-            bool(binary)
-            and _lib_reads_env(_llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _INKLING2_CAUSAL_ENV)
-            and _moe_cache_borrows_compute(binary)
+        return bool(binary) and _lib_reads_env(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _INKLING2_CAUSAL_ENV
         )
     except Exception:
         return False
+
+
+def _inkling2_one_slot_causal(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether one Inkling 2 slot on CUDA keeps no KQ mask and fills its compute buffer with cached experts."""
+    env = os.environ if env is None else env
+    return (
+        _moe_switch(_INKLING_ONE_SLOT_FIT_ENV, env) != "off"
+        and _inkling2_causal_on(binary, env)
+        and _moe_cache_borrows_compute(binary)
+    )
 
 
 def _moe_cache_borrows_compute(binary: Optional[str]) -> bool:
@@ -16569,6 +16574,37 @@ def _hip_ckpt_min_span_ok(system: str, cmd: Sequence[str], env: Mapping[str, str
     return sys.platform.startswith(system) and _argv_fully_gpu_resident(cmd, env)
 
 
+# Inkling 2 prompts (heads of 128 with a relative bias), UD-Q4_K_XL whole on one card, F16 K/V, -ub 512, 8K / 32K: Strix Halo
+# 662 / 525 -> 1,032 / 928 tok/s, R9700 1,842 / 1,613 -> 2,905 / 2,767; at -ub 1024 2.0x / 2.5x and 1.7x / 1.9x. Time per
+# writing step level, KLD no higher. The attention kernel builds no index, and with LLAMA_INKLING_BANDED_CAUSAL_SEQS no mask
+# either, at the same speed: ROCm / host buffers at 347,904 cells go from 1,198 / 1,036 MiB to 515 / 353, and to 176 / 14.
+# The matrix multiply makes R9700 prompts 1.3 to 1.6% slower, so it is for Strix Halo only.
+_HIP_FA_128_BANDED_ENV = "GGML_HIP_FA_128_BANDED"
+_HIP_MOE_FFN_SITU_ENV = "GGML_HIP_MOE_FFN_SITU"
+_HIP_MM_F32_ENV = "GGML_HIP_MM_F32_WMMA"
+_HIP_INKLING_ARCHS = _HIP_PROMPT_GFX11_ARCHS | _HIP_PROMPT_KERNELS_ARCHS
+# libllama asks the ROCm library under this name whether prompts have the kernel; one that does not keeps the dense graph.
+_LLAMA_ROCM_BANDED_MARKER = b"ggml_backend_banded_prompts\0"
+# llama.cpp switches that take prompts off the banded graph: a launch with one keeps today's price.
+_INKLING2_BANDED_GRAPH_ENVS = ("LLAMA_INKLING_BANDED_POS", "LLAMA_INKLING_DENSE_NMAX")
+
+
+def _hip_inkling_prompts_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _hip_prompt_kernels_f16_kv(cmd, env) and _lib_has_bytes(
+        _llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LLAMA_ROCM_BANDED_MARKER
+    )
+
+
+def _hip_inkling_seqs_ok(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Several slots in one K/V stream; one slot needs no switch."""
+    return (
+        _hip_inkling_prompts_ok(cmd, env)
+        and _extra_args_n_parallel(cmd, env) != 1
+        and _kv_unified_from_args(cmd, env = env)
+        and _inkling2_causal_on(cmd[0], env)
+    )
+
+
 def _hip_libs_have_bit_mask(lib_dir: Optional[Path]) -> bool:
     """Both halves of the one-bit selection mask: libllama builds it, the ROCm attention kernel reads it."""
     return (
@@ -17477,6 +17513,40 @@ _PIN_OPT_INS = (
         markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
         hip_archs = frozenset({"gfx1151"}),
     ),
+    # The plan asks the first and the last of these too (_plan_inkling2_hip_prompts). Matrix multiply: after the rows above, and
+    # on gfx1151 it needs the RDNA3 switch.
+    *(
+        _PinOptIn(
+            name,
+            _INKLING_CAUSAL_SEQS_SWITCH_ENV
+            if name == _INKLING2_CAUSAL_SEQS_ENV
+            else name.replace("GGML_", "UNSLOTH_"),
+            _LLAMA_LIB_GLOBS if name == _INKLING2_CAUSAL_SEQS_ENV else _GGML_GPU_LIB_GLOBS["hip"],
+            _INKLING2_ARCHS,
+            backends = _HIP_PROMPT_GFX11_BACKENDS,
+            requires = requires,
+            when = when,
+            gpu_only = True,
+            hip_archs = archs,
+        )
+        for name, requires, when, archs in (
+            (_HIP_FA_128_BANDED_ENV, (), _hip_inkling_prompts_ok, _HIP_INKLING_ARCHS),
+            (_HIP_MOE_FFN_SITU_ENV, (), _hip_inkling_prompts_ok, _HIP_INKLING_ARCHS),
+            (_HIP_PROMPT_GFX11_ENV, (), _hip_inkling_prompts_ok, _HIP_PROMPT_GFX11_ARCHS),
+            (
+                _HIP_MM_F32_ENV,
+                (_HIP_PROMPT_GFX11_ENV,),
+                _hip_inkling_prompts_ok,
+                _HIP_PROMPT_GFX11_ARCHS,
+            ),
+            (
+                _INKLING2_CAUSAL_SEQS_ENV,
+                (_HIP_FA_128_BANDED_ENV,),
+                _hip_inkling_seqs_ok,
+                _HIP_INKLING_ARCHS,
+            ),
+        )
+    ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
         "LLAMA_MOE_CACHE_EARLY_RESIDENT",
@@ -17741,7 +17811,7 @@ def _pin_opt_in_env(
         for name, value in row.sets:
             env.setdefault(name, value)
         done.append(row.env)
-    if done:
+    if done and rows is _PIN_OPT_INS:  # a plan that asks for one row launches nothing
         logger.info(
             "Launching with %s (measured pin opt-ins; UNSLOTH_<name>=off skips one).",
             ", ".join(f"{name}={env[name]}" for name in done),
@@ -20279,6 +20349,9 @@ class LlamaCppBackend:
         # outside a load. None: a plan that spills experts, where llama.cpp measures the graph itself (--fit).
         self._inkling2_dense_margins: Optional[tuple[int, int]] = (0, 0)
         self._inkling2_dspark_priced: bool = False
+        # The ROCm prompt kernel of _plan_inkling2_hip_prompts, and whether that launch builds no KQ mask.
+        self._inkling2_hip_prompts: bool = False
+        self._inkling2_hip_maskless: bool = False
         self._inkling2_metal_indexed: Optional[bool] = None
         self._resumes_thoughts: bool = True
         # Architecture-aware KV fields for 5-path estimation
@@ -36270,6 +36343,34 @@ class LlamaCppBackend:
             mask_cell -= self._INKLING2_BANDED_POS_MASK_BYTES * ub + split_extra
         return int(mask_cell * n_kv + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub)
 
+    def _inkling2_hip_prompt_bytes(
+        self, masked: int, n_ctx: int, ub: int, n_parallel: int, swa_full: bool, ram_margin: int
+    ) -> int:
+        """Context scratch with the ROCm prompt kernel: ``masked``, the price of the KQ mask, or without a mask the keys of the
+        slots. A chip that shares the RAM also has to hold the pinned host copy there."""
+        price = masked
+        if getattr(self, "_inkling2_hip_maskless", False):
+            slots = max(1, int(n_parallel or 1))
+            cell = self._INKLING2_CAUSAL_SEQS_KEY_BYTES * slots if slots > 1 else 0
+            if swa_full and self._effective_sliding_window() > 0:
+                cell += self._INKLING2_BANDED_POS_MASK_BYTES * ub
+            price = min(
+                price, cell * _pad_kv_cells(n_ctx) + self._INKLING2_BANDED_POS_BYTES_PER_UB * ub
+            )
+        if self._inkling2_banded().shares_ram:
+            growth = self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
+            price = max(price, 2 * price - max(0, ram_margin - growth))
+        return int(price)
+
+    @contextlib.contextmanager
+    def _inkling2_hip_prompts_off(self):
+        """Prices as if this build had no ROCm prompt kernel for Inkling 2."""
+        saved, self._inkling2_hip_prompts = self._inkling2_hip_prompts, False
+        try:
+            yield
+        finally:
+            self._inkling2_hip_prompts = saved
+
     def _at_inkling2_mask_price(self, price: Callable[..., Any], *args) -> Any:
         saved, self._inkling2_dense_margins = self._inkling2_dense_margins, None
         try:
@@ -36503,6 +36604,14 @@ class LlamaCppBackend:
                     margins = getattr(self, "_inkling2_dense_margins", (0, 0))
                     if dense_min is None or ub < dense_min or margins is None:
                         return reserve
+                    if (
+                        getattr(self, "_inkling2_hip_prompts", False)
+                        and not split_extra
+                        and (cache_type_kv or "f16").strip().lower() == "f16"
+                    ):
+                        return self._inkling2_hip_prompt_bytes(
+                            reserve, n_ctx, ub, n_parallel, swa_full, margins[1]
+                        )
                     # The plan keeps its margins free over the mask price. The rest of the dense graph may use them, so a
                     # context shrinks only where the load itself would not fit, runtime growth included.
                     growth = self._INKLING2_RESERVED_RUNTIME_BYTES_PER_UB * ub
@@ -42852,6 +42961,7 @@ class LlamaCppBackend:
         cpu_only: Optional[bool] = None,
         no_gpu: Optional[bool] = None,
         user_args: Optional[Sequence[str]] = None,
+        rows: Sequence[_PinOptIn] = _PIN_OPT_INS,
     ) -> Optional[dict]:
         """``no_gpu`` None: the last load's GPU count, else whether the binary ships no GPU backend."""
         _arch = getattr(self, "_architecture", None)
@@ -42887,7 +42997,6 @@ class LlamaCppBackend:
 
         _env = dict(env)
         margin = fit_target_margin_in(user_args or (), os.environ)
-        rows = _PIN_OPT_INS
         if (
             margin is not None
             and (_single_device_fit_margin(cmd, _env) or 0)
@@ -42929,6 +43038,62 @@ class LlamaCppBackend:
             _env[_LM_GROW_FLOOR_ENV] = str(floor)
             return _env
         return _env if _set else None
+
+    def _plan_inkling2_hip_prompts(
+        self,
+        binary: Optional[str],
+        extra_args: Optional[Iterable[str]],
+        *,
+        gpu_ids: tuple[int, ...],
+        cache_types: tuple[str, str],
+        flash_attn: bool,
+        n_parallel: int,
+        kv_unified: bool,
+    ) -> None:
+        """Whether a plan that holds the whole model on the GPU gets the ROCm prompt kernel (_HIP_FA_128_BANDED_ENV), and its
+        launch no KQ mask. The rows of the spawn answer, so the smaller buffers are priced only where it sets the switches."""
+        self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
+        support = self._inkling2_banded()
+        # Several slots with a K/V stream each keep the dense graph.
+        if not support.banded_pos or (int(n_parallel or 1) > 1 and not kv_unified):
+            return
+        env = os.environ
+        cmd = [
+            str(binary),
+            *("--fit", "off", "--flash-attn", "on" if flash_attn else "off"),
+            *("--cache-type-k", cache_types[0], "--cache-type-v", cache_types[1]),
+            *("--parallel", str(int(n_parallel or 1))),
+            *(["--kv-unified"] if kv_unified else ()),
+            *(str(a) for a in extra_args or ()),
+        ]
+        names = (_HIP_FA_128_BANDED_ENV, _INKLING2_CAUSAL_SEQS_ENV)
+        try:
+            archs = {self._rocm_arch_by_physical_id().get(i) for i in gpu_ids}
+            if archs == {None} and len(gpu_ids) == 1:
+                archs = {_hip_listed_arch_for_load(binary, env)}
+            launch = (
+                self._pin_opt_in_spawn_env(
+                    cmd,
+                    env,
+                    gpu_ids,
+                    rows = tuple(r for r in _PIN_OPT_INS if r.env in names),
+                )
+                # =on lifts the row's gates, but the price holds for the measured chips and heads only.
+                if len(gpu_ids) == 1
+                and archs <= _HIP_INKLING_ARCHS
+                and getattr(self, "_kv_key_length", None) == 128
+                and not any(name in env for name in _INKLING2_BANDED_GRAPH_ENVS)
+                else None
+            )
+            if not launch or launch.get(names[0]) != "1":
+                return
+            self._inkling2_hip_prompts = True
+            # The slots flag is asked for one slot too: the plan may settle on another count.
+            self._inkling2_hip_maskless = _inkling2_causal_on(
+                binary, launch
+            ) and _inkling2_causal_seqs(binary, launch)
+        except Exception as exc:  # noqa: BLE001 -- unknown build or card: today's plan
+            logger.debug("Inkling 2 ROCm prompt kernel probe failed: %s", exc)
 
     def _fp4_act_prec_spawn_env(
         self,
@@ -44417,6 +44582,7 @@ class LlamaCppBackend:
             self._inkling2_one_slot = False
             self._inkling2_dense_margins = (0, 0)
             self._inkling2_dspark_priced = False
+            self._inkling2_hip_prompts = self._inkling2_hip_maskless = False
             if self._architecture in _INKLING2_ARCHS:
                 self._inkling2_banded_support = self.inkling2_banded_support(binary)
                 _ink = self._inkling2_banded_support
@@ -49535,6 +49701,25 @@ class LlamaCppBackend:
                                 shared_gpu_ids = _shared_gpu_ids,
                             )
 
+                        if self._architecture in _INKLING2_ARCHS:
+                            # From here on: the drafter and the slots are chosen as without the kernel.
+                            self._plan_inkling2_hip_prompts(
+                                binary,
+                                extra_args,
+                                gpu_ids = tuple(idx for idx, _free in gpus),
+                                cache_types = _planned_cache_pair,
+                                flash_attn = planned_flash_attn,
+                                n_parallel = n_parallel,
+                                kv_unified = planned_kv_unified,
+                            )
+                            if (
+                                self._inkling2_hip_prompts
+                                and explicit_ctx
+                                and _explicit_placement()[1]
+                            ):
+                                # A typed context that spills launches without the kernel: today's plan.
+                                self._inkling2_hip_prompts = False
+
                         # Runs before the cap sweep and fit below, which plan at the type it picks.
                         _kv_step_target = _kv_step_target_ctx(
                             requested_ctx,
@@ -49645,7 +49830,8 @@ class LlamaCppBackend:
                                     binary, _kv_step_gpu_ids.get(None)
                                 )
 
-                            _kv_step_chosen, _kv_step_reaches = _kv_step_pick(
+                            _kv_step_ask = functools.partial(
+                                _kv_step_pick,
                                 _kv_step_reach,
                                 _kv_step_target,
                                 _kv_step_types,
@@ -49672,6 +49858,30 @@ class LlamaCppBackend:
                                     else None
                                 ),
                             )
+                            _kv_step_chosen, _kv_step_reaches = _kv_step_ask()
+                            if self._inkling2_hip_prompts:
+                                # The ROCm prompt kernel needs f16 whole on the card, and its smaller buffers can lift f16
+                                # over the step's target. A longer plan of a machine without it stays.
+                                _kv_step_notes = (
+                                    _kv_step_spilled,
+                                    _kv_step_spill_mib,
+                                    _kv_step_gpu_ids,
+                                )
+                                _kv_step_kept = [dict(d) for d in _kv_step_notes]
+                                with self._inkling2_hip_prompts_off():
+                                    _plain_type, _plain_reaches = _kv_step_ask()
+                                _plain_ctx = dict(_plain_reaches)[_plain_type or "f16"]
+                                if (
+                                    _kv_step_chosen is not None
+                                    or _kv_step_kept[0].get(None)
+                                    or _plain_ctx > _kv_step_reaches[0][1]
+                                ):
+                                    self._inkling2_hip_prompts = False
+                                    _kv_step_chosen, _kv_step_reaches = _plain_type, _plain_reaches
+                                else:
+                                    for _notes, _kept in zip(_kv_step_notes, _kv_step_kept):
+                                        _notes.clear()
+                                        _notes.update(_kept)
                             _cache_kv_stepped = False
                             if (
                                 _kv_step_chosen is None
@@ -52780,6 +52990,10 @@ class LlamaCppBackend:
                                     )
                                 )
                             )
+                            if _res_fits and self._inkling2_hip_prompts:
+                                # What the ROCm prompt kernel frees buys context, not a larger micro-batch.
+                                with self._inkling2_hip_prompts_off():
+                                    _res_fits = _res_fit_at(ctx)[0]
                             return _res_fits, _res_need_mib, _res_cost_mib, _res_budget_mib
 
                         _res_fits, _res_need_mib, _res_cost_mib, _res_budget_mib = _res_fit_at(
@@ -75648,6 +75862,7 @@ _binary_scan.register(
             _INKLING2_CAUSAL_ENV,
             _INKLING2_CAUSAL_SEQS_ENV,
             _INKLING2_ROCM_DENSE_ENV,
+            _LLAMA_ROCM_BANDED_MARKER.decode().rstrip("\0"),
             _RS_KEEP_OPEN_CELLS_ENV,
             _QSA_COMPACT_ALLFIT_ENV,
             _QSA_POOL_RESERVE_UNSHARED_ENV,
