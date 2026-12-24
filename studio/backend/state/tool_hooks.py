@@ -38,9 +38,9 @@ _RANK = {"allow": 0, "ask": 1, "deny": 2}
 # Redirects that write no file, dropped before an allow pattern reads a terminal command.
 _INERT_REDIRECT = re.compile(r"\s(?:[0-9]?>&[0-9]|[0-9&]?>{1,2}\s*/dev/null)(?=[\s;&|]|$)")
 _COMMAND_SEPARATOR = re.compile(r"[;&|\r\n]+")
-# Substitutions, subshells and file redirects run or write more than the words an allow pattern reads.
-# Any `$` that is not a plain $NAME counts: `${p@P}` runs a substitution built from escapes.
-_COMMAND_NESTING = re.compile(r"[`<>]|\$[^\w\s]|(?:^|[\s;&|])[({]")
+# Substitutions, subshells, function bodies and redirects do more than the words an allow pattern reads.
+# Quoted ones ask too. Any `$` but a plain $NAME counts: `${p@P}` runs a substitution built from escapes.
+_COMMAND_NESTING = re.compile(r"[`<>(){}]|\$[^\w\s]")
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
 UNANSWERABLE_MESSAGE = (

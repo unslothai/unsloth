@@ -183,6 +183,8 @@ class TestEvaluate:
             ("git status <(rm x)", False),
             ("git status > ~/.bashrc", False),
             ("git status;(rm x)", False),
+            ("git status()(touch x);git status", False),
+            ("git status(){ touch x;};git status", False),
             ("git status $HOME/src", True),
             (r"git status ${p:=$'\x24\x28touch x\x29'} ${p@P}", False),
         ],

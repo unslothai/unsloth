@@ -16261,7 +16261,8 @@ async def mcp_search_tools(
             if argument:
                 found.append(
                     {
-                        "name": name,
+                        # The name chat uses, so a tool rule on it also covers research.
+                        "name": mcp_catalog_name(server, raw_name),
                         "serverId": server["id"],
                         "serverName": server.get("display_name") or server["id"],
                         "tool": raw_name,
