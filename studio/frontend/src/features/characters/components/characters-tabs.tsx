@@ -6,7 +6,6 @@ import { useNavigate } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { CharactersTab } from "./characters-page-header";
 
-/** The page frame Characters, Assistants and Personas share; Assistants keeps its own address. */
 export function CharactersTabs({
   tab,
   children,

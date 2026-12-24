@@ -286,7 +286,7 @@ export type AppearanceCustomization = {
   codeLigatures: boolean;
   sidebarMenu: SidebarMenuItemPref[];
   sidebarNav: SidebarNavItemPref[];
-  /** Rows still following their automatic rule, see `sidebarNavRowPlace`. */
+  /** See `sidebarNavRowPlace`. */
   sidebarNavAuto: SidebarNavItemId[];
 };
 

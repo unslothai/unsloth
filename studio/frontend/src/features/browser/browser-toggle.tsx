@@ -59,7 +59,6 @@ export function BrowserToggleButton({
 }) {
   const t = useT();
   const panelOpen = useBrowserStore((state) => state.open);
-  // The floating window leaves the header free, so the button still opens.
   const open = useBrowserStore(docked);
   const closes = open && besideChat;
   const panelOnLeft = useBrowserPrefsStore((state) => state.chatSide === "right");
@@ -172,7 +171,6 @@ export function BrowserToggleButton({
           type="button"
           aria-label={panelLabel}
           title={closes ? panelLabel : undefined}
-          // No menu while it closes the panel.
           {...(closes ? { "aria-haspopup": undefined, "aria-expanded": undefined } : null)}
           onPointerEnter={onMouse(() => !closes && hoverTo(true))}
           onPointerLeave={onMouse(() => hoverTo(false))}

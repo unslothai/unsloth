@@ -1291,7 +1291,6 @@ export function ChatSettingsPanel({
           <span className="truncate">{t("runSettings.title")}</span>
         </span>
         {isCompact || dockSlot ? null : (
-          // The chat header's own row of buttons, at the same place on screen.
           <div className="flex items-center gap-1 *:shrink-0">
             {actionsBefore}
             <Tooltip key={open ? "open" : "closed"}>
