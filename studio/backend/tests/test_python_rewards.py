@@ -287,6 +287,28 @@ def test_rendered_turns_drop_padded_tool_call_arguments():
     assert args == {"a": 1}
 
 
+@pytest.mark.parametrize("fold", [True, False])
+def test_a_null_written_in_json_tool_arguments_reaches_python_rewards(fold):
+    from core.training.rewards import PROMPT_TURNS_COLUMN
+
+    class Rows(list):
+        def map(self, fn):
+            return [fn(row) for row in self]
+
+    params = {"type": "object", "properties": {"nick": {"type": "string"}}}
+    fn = {"name": "f", "arguments": '{"nick": null}'}
+    row = {
+        "prompt": [{"role": "assistant", "content": "", "tool_calls": [{"function": fn}]}],
+        "tools": [{"type": "function", "function": {"name": "f", "parameters": params}}],
+    }
+    if fold:
+        [out] = rl.fold_system_into_user(Rows([row]), keep_turns = True)
+    else:
+        out = rl.python_reward_columns(row, False)
+    [turn] = json.loads(out[PROMPT_TURNS_COLUMN])
+    assert turn["tool_calls"][0]["function"]["arguments"] == {"nick": None}
+
+
 def test_superseded_previews_are_bounded_and_not_kept_warm(monkeypatch):
     release, started = threading.Event(), []
 

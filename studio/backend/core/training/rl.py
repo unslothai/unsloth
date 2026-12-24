@@ -610,7 +610,7 @@ def python_reward_columns(row: dict, keep_tools: bool) -> dict:
     row_tools = _row_tools(row)
     out = {}
     if PROMPT_TURNS_COLUMN not in row:
-        messages = _without_padded_arguments(_without_nulls(row["prompt"]), row_tools)
+        messages = _without_nulls(_without_padded_arguments(row["prompt"], row_tools))
         out[PROMPT_TURNS_COLUMN] = json.dumps(messages, default = str)
     if keep_tools:
         out[TOOLS_COLUMN] = json.dumps(row_tools)
@@ -1052,7 +1052,7 @@ def fold_system_into_user(dataset, keep_turns: bool = False):
         out = {}
         if keep_turns and isinstance(prompt, list):
             from core.training.rewards import PROMPT_TURNS_COLUMN
-            turns = _without_padded_arguments(_without_nulls(prompt), _row_tools(row))
+            turns = _without_nulls(_without_padded_arguments(prompt, _row_tools(row)))
             out[PROMPT_TURNS_COLUMN] = json.dumps(turns, default = str)
         if not isinstance(prompt, list) or not prompt or prompt[0].get("role") != "system":
             return out
