@@ -154,22 +154,21 @@ def _note_recompile_limit(
         _FULL_BLOCKS[name].add(code)
     if _forward_ran_compiled(piece or code):
         return _COMPILE
-    if new:
-        for name in new:
-            _class_stats(name)["recompile_limit"] += 1
-            cause = f"Dynamo {limit_type}"
-            if (name, cause) not in _WARNED_CAUSES:
-                _WARNED_CAUSES.add((name, cause))
-                print(
-                    f"Unsloth: Warning: {name} block compile hit the {cause}; calls that need another "
-                    "compiled version run the stock (eager) forward from now on, which is slower. "
-                    "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
-                )
-                if reason:
-                    # Names a forward hook that changes Python values, with its source line.
-                    reason = " ".join(reason.split("User stack trace")[0].split())
-                    print(f"Unsloth: a compiled version did not fit because of: {reason[:300]}")
-    return _REFUSE_ONCE
+    for name in new:
+        _class_stats(name)["recompile_limit"] += 1
+        cause = f"Dynamo {limit_type}"
+        if (name, cause) not in _WARNED_CAUSES:
+            _WARNED_CAUSES.add((name, cause))
+            print(
+                f"Unsloth: Warning: {name} block compile hit the {cause}; calls that need another "
+                "compiled version run the stock (eager) forward from now on, which is slower. "
+                "UNSLOTH_BLOCK_COMPILE_RECOMPILE_LIMIT raises the limit."
+            )
+            if reason:
+                # Names a forward hook that changes Python values, with its source line.
+                reason = " ".join(reason.split("User stack trace")[0].split())
+                print(f"Unsloth: a compiled version did not fit because of: {reason[:300]}")
+    return None
 
 
 _RUNNING_BLOCK = [None]
@@ -178,11 +177,9 @@ _RUNNING_BLOCK = [None]
 # what the forward saved, and compiled and stock code saves other tensors: each piece has to be recomputed the way its
 # forward ran.
 _FULL_BLOCKS = {}
-_COMPILE, _REFUSE_ONCE = "compile", "refuse once"
-_TAKE_BACK = {}  # code: undoes a refusal that torch keeps
-_RAN_STOCK = (
-    "_unsloth_ran_stock"  # on torch's record of a checkpoint call: the pieces its forward ran stock
-)
+_COMPILE = "compile"
+# On torch's record of a checkpoint call: the pieces its forward ran stock.
+_RAN_STOCK = "_unsloth_ran_stock"
 
 
 def _checkpoint_call():
@@ -225,34 +222,9 @@ def _forward_ran_compiled(piece):
     return False
 
 
-def _refusal_for_this_call(code):
-    """Dynamo's own refusal is final for the code, also for a later recompute that has to compile. This one runs the
-    frame and all it calls stock, once. None: a torch that cannot do that."""
-    try:
-        from torch._C._dynamo.eval_frame import set_code_exec_strategy
-        from torch._dynamo import exc
-        from torch._dynamo.types import FrameAction, FrameExecStrategy
-
-        why = "Unsloth: this block is at its recompile limit"
-        refusal = exc.Unsupported(why)
-        if hasattr(refusal, "frame_exec_strategy"):
-            refusal.frame_exec_strategy = FrameExecStrategy(FrameAction.DEFAULT, FrameAction.SKIP)
-        else:  # torch 2.10 and older
-            refusal = exc.SkipCodeRecursiveException(why)
-        if hasattr(refusal, "apply_to_code"):
-            refusal.apply_to_code = False
-        else:  # torch keeps the refusal for the code: the block's next call takes it back
-            _TAKE_BACK[code] = lambda: set_code_exec_strategy(
-                code, FrameExecStrategy(FrameAction.DEFAULT, FrameAction.DEFAULT)
-            )
-        return refusal
-    except Exception:
-        return None
-
-
 def _refuse_at_limit():
-    """Dynamo takes milliseconds to refuse a call at the limit (it works out why no graph fits): from the second refusal
-    of a code on, answer before it does."""
+    """Dynamo's own refusal is final for the code, also for a later recompute that has to compile, and takes milliseconds
+    (it works out why no graph fits). Ours runs one frame and all it calls stock, once."""
     try:
         from torch._dynamo import eval_frame
         from torch._dynamo.types import ConvertFrameReturn, FrameAction, FrameExecStrategy
@@ -265,22 +237,29 @@ def _refuse_at_limit():
     if getattr(choose, "_unsloth_block_blocks", None) is _FULL_BLOCKS:
         return
 
+    def refused(frame):
+        return frame.f_code in _FULL_BLOCKS.get(
+            _RUNNING_BLOCK[0], ()
+        ) and not _forward_ran_compiled(_piece(frame.f_code, frame.f_locals, frame.closure))
+
     @functools.wraps(choose)
     def callback_from_stance(callback):
         callback = choose(callback)
-        full = _FULL_BLOCKS.get(_RUNNING_BLOCK[0])
-        if not full or not callable(callback):
+        if _RUNNING_BLOCK[0] is None or not callable(callback):
             return callback
+        at_limit = getattr(callback, "_unsloth_at_limit", None)
+        if at_limit is None:
 
-        def at_limit(frame, *args, **kwargs):
-            if frame.f_code in full and not _forward_ran_compiled(
-                _piece(frame.f_code, frame.f_locals, frame.closure)
-            ):
+            def at_limit(frame, *args, **kwargs):
+                if not refused(frame):
+                    result = callback(frame, *args, **kwargs)
+                    # Compiled, or a frame Dynamo runs stock for a reason of its own, or the first one at the limit.
+                    if result.guarded_code is not None or not refused(frame):
+                        return result
                 return ConvertFrameReturn(frame_exec_strategy = stock, apply_to_code = False)
-            return callback(frame, *args, **kwargs)
 
-        # Part of the graph cache's key.
-        at_limit._torchdynamo_orig_backend = callback
+            at_limit._torchdynamo_orig_backend = callback  # part of the graph cache's key
+            callback._unsloth_at_limit = at_limit
         return at_limit
 
     callback_from_stance._unsloth_block_blocks = _FULL_BLOCKS
@@ -290,8 +269,6 @@ def _refuse_at_limit():
 def _stance_at_limit(layer, forward):
     """No checkpoint to compare with: only graphs that exist run compiled. A recompute of a stock layer is stock."""
     try:
-        while _TAKE_BACK:
-            _TAKE_BACK.popitem()[1]()
         if torch._dynamo.eval_frame._stance.stance == "default":  # else the caller's choice
             call, recompute = _checkpoint_call()
             if call is None:
@@ -399,11 +376,7 @@ def _watch_recompile_limit(cls, original):
                         )
             except Exception:
                 pass
-            if _REFUSE_ONCE in verdicts:
-                refusal = _refusal_for_this_call(code)
-                if refusal is not None:
-                    raise refusal
-            elif _COMPILE in verdicts:
+            if _COMPILE in verdicts:
                 return False, ""
             return result
 
@@ -6243,7 +6216,6 @@ def _wrap(
     )
     _FULL_BLOCKS.pop(cls.__name__, None)
     _watch_recompile_limit(cls, original)
-    code = getattr(original, "__code__", None)
     try:
         from unsloth_zoo.temporary_patches.utils import UNSLOTH_DECODE_COMPILE as inline_flag
     except Exception:
