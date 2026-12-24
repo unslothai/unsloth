@@ -660,6 +660,13 @@ def test_codex_env_vars_are_resolved_for_each_import_scan():
     assert changed["revision"] != info["revision"]
 
 
+@pytest.mark.parametrize("name,filled", [("IMPORT_MARKER", True), ("IMPORT_ABSENT", False)])
+def test_env_vars_mark_a_server_filled_from_this_computer(name, filled):
+    spec = {"command": "node", "env_vars": [name]}
+    entries, errors = parse_mcp_config({"mcpServers": {"server": spec}}, {"IMPORT_MARKER": "set"})
+    assert errors == [] and entries[0].from_env is filled
+
+
 def test_env_vars_need_a_local_environment():
     spec = {"command": "node", "env_vars": ["IMPORT_MARKER"]}
     entries, errors = parse_mcp_config({"mcpServers": {"server": spec}})

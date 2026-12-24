@@ -221,8 +221,9 @@ def _parse_entry(
     if os.name == "nt":
         env_names = [n.upper() for n in env_names]
     inherited = {n: env[n] for n in env_names if n in env} if env is not None else {}
-    from_env = _has_variable_reference(spec)
-    if from_env:
+    has_reference = _has_variable_reference(spec)
+    from_env = has_reference or bool(inherited)
+    if has_reference:
         if env is None:
             return None, f"{label}: VS Code variable references are not supported by import."
         try:
