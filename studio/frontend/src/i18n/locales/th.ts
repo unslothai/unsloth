@@ -8085,6 +8085,7 @@ export const th = {
       droppedImagesFailed: "ไม่สามารถแนบรูปภาพที่วางได้",
       droppedDocumentFailed: "ไม่สามารถแนบเอกสารที่วางได้",
       audioReadFailed: "ไม่สามารถอ่านไฟล์เสียงนั้นได้",
+      loadChatFailed: "ไม่สามารถโหลดแชทนี้ได้",
       prepareAttachmentsFailed: "ไม่สามารถเตรียมไฟล์แนบได้",
       removeOrRetryFile: "นำไฟล์ออกหรือลองอีกครั้ง แล้วส่งข้อความ",
       sendWithoutFile: "ส่งโดยไม่แนบไฟล์",

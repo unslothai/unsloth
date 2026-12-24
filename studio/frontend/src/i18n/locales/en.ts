@@ -8032,6 +8032,7 @@ export const en = {
       droppedImagesFailed: "Could not attach dropped images",
       droppedDocumentFailed: "Could not attach dropped document",
       audioReadFailed: "Could not read that audio file.",
+      loadChatFailed: "Could not load this chat",
       prepareAttachmentsFailed: "Could not prepare attachments",
       removeOrRetryFile: "Remove it or try again, then send your message.",
       sendWithoutFile: "Send without it",

@@ -8371,6 +8371,7 @@ export const vi = {
       droppedImagesFailed: "Không thể đính kèm hình ảnh đã thả",
       droppedDocumentFailed: "Không thể đính kèm tài liệu đã thả",
       audioReadFailed: "Không thể đọc tệp âm thanh đó.",
+      loadChatFailed: "Không thể tải cuộc trò chuyện này",
       prepareAttachmentsFailed: "Không thể chuẩn bị tệp đính kèm",
       removeOrRetryFile: "Hãy gỡ tệp hoặc thử lại, rồi gửi tin nhắn.",
       sendWithoutFile: "Gửi không kèm tệp",

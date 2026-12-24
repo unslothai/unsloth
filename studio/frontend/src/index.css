@@ -93,6 +93,10 @@
 		padding-top: calc(6px * var(--ui-space-scale, 1));
 	}
 }
+/* Cards, charts and tables on large monitors, as `3xl:page-wide`. Forms and reading columns keep their own caps. */
+@utility page-wide {
+	max-width: clamp(1440px * var(--ui-space-scale, 1), 90%, 2560px * var(--ui-space-scale, 1));
+}
 @utility phone-icon-action {
 	@media (width < 40rem) {
 		&& {

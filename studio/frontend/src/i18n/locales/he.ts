@@ -8053,6 +8053,7 @@ export const he = {
       droppedImagesFailed: "לא ניתן לצרף את התמונות שנגררו",
       droppedDocumentFailed: "לא ניתן לצרף את המסמך שנגרר",
       audioReadFailed: "לא ניתן לקרוא את קובץ האודיו הזה.",
+      loadChatFailed: "לא ניתן לטעון את הצ'אט הזה",
       prepareAttachmentsFailed: "לא ניתן להכין את הקבצים המצורפים",
       removeOrRetryFile: "הסירו אותו או נסו שוב, ואז שלחו את ההודעה.",
       sendWithoutFile: "שליחה בלי הקובץ",

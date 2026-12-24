@@ -41,6 +41,7 @@ from core.inference.sse_control_frames import (
     UI_EVENTS_HEADER,
 )
 from core.inference.http_stream import aiter_sse_lines
+from core.inference.providers import is_server_builtin_call
 from utils.current_date_prompt_settings import date_as_own_turns, leading_date_turn
 from utils.first_token_timeout import (
     finish_first_token_wait,
@@ -5105,23 +5106,8 @@ class ExternalProviderClient:
                                     _google_extra = _args_google
 
                     # web_search/web_fetch builtin cards are dropped; they must never become fake functionCalls.
-                    _name_lc = fn_name.lower() if isinstance(fn_name, str) else ""
-                    _is_synthetic_server_builtin = (
-                        _name_lc
-                        in (
-                            "web_search",
-                            "web_fetch",
-                            "code_execution",
-                            "image_generation",
-                        )
-                        and isinstance(args, dict)
-                        and (
-                            args.get("_server_tool") is True
-                            or isinstance((args.get("google") or {}).get("native_part"), dict)
-                        )
-                    )
-                    if _is_synthetic_server_builtin and not (
-                        _name_lc in ("code_execution", "image_generation")
+                    if is_server_builtin_call({"function": {**fn, "arguments": args}}) and not (
+                        fn_name.lower() in ("code_execution", "image_generation")
                         and isinstance(_native_part, dict)
                     ):
                         # No replayable native part: skip the call and its role=tool follow-up to avoid orphan responses.
@@ -6434,22 +6420,8 @@ class ExternalProviderClient:
                             _args_raw = _json.dumps(_args_raw)
                         except Exception:
                             _args_raw = ""
-                    _fn_name_lc = (_fn.get("name") or "").lower()
-                    _is_server_builtin = False
-                    if _fn_name_lc in _SERVER_SIDE_BUILTIN_TOOL_NAMES:
-                        try:
-                            _args_obj = _json.loads(_args_raw) if _args_raw else {}
-                        except Exception:
-                            _args_obj = None
-                        if isinstance(_args_obj, dict):
-                            if _args_obj.get("_server_tool") is True:
-                                _is_server_builtin = True
-                            else:
-                                _g = _args_obj.get("google")
-                                if isinstance(_g, dict) and isinstance(_g.get("native_part"), dict):
-                                    _is_server_builtin = True
                     _call_id_out = _tc.get("id") or f"call_{time.time_ns()}"
-                    if _is_server_builtin:
+                    if is_server_builtin_call(_tc):
                         skipped_server_builtin_call_ids.add(_call_id_out)
                         continue
                     _turn_items.append(
