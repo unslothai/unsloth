@@ -147,23 +147,28 @@ def turn_windows_loader_error_boxes_off() -> None:
 
 
 def survive_refused_windows_libraries() -> None:
-    """Before the first native import. Loads the refused-library module by path: importing unsloth loads torch."""
+    """Before the first native import. Loads unsloth's modules by path: importing unsloth loads torch."""
     if sys.platform != "win32":
         return
     try:
         import importlib.util
         import os
+        from utils.code_integrity import smart_app_control_is_on
 
         spec = importlib.util.find_spec("unsloth")
         for folder in list(getattr(spec, "submodule_search_locations", None) or ()):
-            path = os.path.join(folder, "_windows_refused_libraries.py")
-            if os.path.isfile(path):
-                file_spec = importlib.util.spec_from_file_location(
-                    "_unsloth_windows_refused_libraries", path
-                )
-                module = importlib.util.module_from_spec(file_spec)
-                file_spec.loader.exec_module(module)
-                module.install()
+            found = False
+            for name in ("_windows_refused_libraries", "_windows_without_scipy"):
+                path = os.path.join(folder, f"{name}.py")
+                if os.path.isfile(path):
+                    found = True
+                    file_spec = importlib.util.spec_from_file_location(f"_unsloth{name}", path)
+                    module = importlib.util.module_from_spec(file_spec)
+                    file_spec.loader.exec_module(module)
+                    module.install()
+                    if name == "_windows_without_scipy" and smart_app_control_is_on():
+                        module.leave_installed_ones_out()
+            if found:
                 return
     except Exception:  # noqa: BLE001 -- best effort; the process still starts
         return

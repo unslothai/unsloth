@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import shutil
 import threading
@@ -1925,6 +1926,35 @@ def test_server_generation_restarts_on_the_cpu_backend_after_a_ggml_abort(monkey
     assert servers[1].started["files"] is servers[0].started["files"]
     assert servers[1].started["native_speed"] == servers[0].started["native_speed"]
     assert b._state is not None and b._state.server is servers[1]
+
+
+def test_the_cpu_backend_restart_drops_the_card_sized_vae_tile(monkeypatch):
+    _off_a_physical_mac(monkeypatch)
+    monkeypatch.setattr("sys.platform", "linux")
+    monkeypatch.setattr(bk.sd_cpp_args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda binary: True)
+    b = SdCppDiffusionBackend()
+    servers: list = []
+    _run_server_load(monkeypatch, b, servers, device = "cuda")
+    b._state = dataclasses.replace(
+        b._state,
+        offload_flags = ("--offload-to-cpu", "--vae-tiling", "--vae-tile-size", "1024"),
+    )
+    sent: list = []
+    build = bk.build_img_gen_request
+
+    def _build(**kwargs):
+        sent.append(build(**kwargs))
+        return sent[-1]
+
+    monkeypatch.setattr(bk, "build_img_gen_request", _build)
+    ask = dict(prompt = "a fox", width = 1536, height = 640, steps = 4, seed = 3)
+    b.generate(**ask)
+    assert sent[0]["vae_tiling_params"]["tile_size_w"] == 1536
+    servers[0].img_gen_error = RuntimeError(_GGML_ABORT)
+    b.generate(**ask)
+    b.generate(**ask)
+    assert servers[1].started["extra_args"] == ["--backend", "cpu"]
+    assert len(sent) == 3 and not any("vae_tiling_params" in req for req in sent[1:])
 
 
 def test_cpu_backend_restart_happens_once_per_load(monkeypatch):

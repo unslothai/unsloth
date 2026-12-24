@@ -50,6 +50,11 @@ from .import_fixes import fix_transformers_quantizer_unquantized_converters
 fix_transformers_quantizer_unquantized_converters()
 del fix_transformers_quantizer_unquantized_converters
 
+from .import_fixes import fix_transformers_awq_gptqmodel_meta_import
+
+fix_transformers_awq_gptqmodel_meta_import()
+del fix_transformers_awq_gptqmodel_meta_import
+
 from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 
 separate_avx2_compile_cache()
@@ -1632,6 +1637,9 @@ def _install_cpu_parallel_resume_guard():
                 os.path.isdir(os.path.join(checkpoint, d)) for d in ("unsloth_tp", "unsloth_ep")
             )
         ):
+            # Imported only for a run that stops here: unsloth.models patches expert LoRA layouts, too late for this model.
+            from .models.adafactor_sharded import refuse_adafactor_on_another_layout
+            refuse_adafactor_on_another_layout(self, checkpoint)
             raise RuntimeError(
                 f"Unsloth: {checkpoint} was written under tensor / pipeline / expert parallel without the "
                 "1-GPU optimizer.pt, so its optimizer state only resumes on the layout it was saved on. "

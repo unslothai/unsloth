@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""VirusTotal scan of the desktop release bundles.
-
-Runs twice: on the signed Windows installers before they are published, where it can stop
-the release, and on every bundle after `publish-release`, where it is advisory.
+"""VirusTotal scan of the signed Windows installers, before the desktop release publishes them.
 
 Stdlib only on purpose: this runs on a bare `ubuntu-latest` runner right after the
 artifacts are downloaded, before any Python environment is provisioned, so it cannot
@@ -129,11 +126,10 @@ def parse_detections(raw: object) -> list[str]:
 
 
 def select_scan_targets(paths: Iterable[Path]) -> list[Path]:
-    """Filter a directory listing down to the bundles worth spending quota on. Windows installers come first: they are what antivirus blocks, so a spent budget must not drop them."""
-    targets = [
+    """Filter a directory listing down to the bundles worth spending quota on."""
+    return sorted(
         path for path in paths if path.is_file() and not path.name.endswith(SKIPPED_SUFFIXES)
-    ]
-    return sorted(targets, key = lambda path: (path.suffix != ".exe", path.name))
+    )
 
 
 def sha256_of(path: Path) -> str:
@@ -171,8 +167,7 @@ def _md_text(text: str) -> str:
     return escaped.replace("<", "&lt;").replace(">", "&gt;")
 
 
-# Also written by the workflow's placeholder step. Names the assets since the release may be a draft.
-SUMMARY_HEADING = "### VirusTotal release asset scan"
+SUMMARY_HEADING = "### VirusTotal scan of the Windows installers"
 
 
 def submission_packet_lines(detected: Sequence[FileReport]) -> list[str]:
