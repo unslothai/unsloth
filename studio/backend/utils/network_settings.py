@@ -152,8 +152,8 @@ def _parse_bypass(entries: list[str]) -> tuple[str, ...]:
         host = host.removeprefix("*") if host.startswith("*.") else host
         if not _is_bypass_host(host.strip("[]")):
             raise NetworkSettingsError(
-                "Enter addresses that skip the proxy as a host name, an IP address or a range "
-                "such as 10.0.0.0/8."
+                "Enter each address that skips the proxy as a host name or an IP address. Ranges "
+                "such as 10.0.0.0/8 are not supported."
             )
         hosts[host.strip("[]")] = None
     if len(hosts) > _MAX_BYPASS:
@@ -162,11 +162,7 @@ def _parse_bypass(entries: list[str]) -> tuple[str, ...]:
 
 
 def _is_bypass_host(host: str) -> bool:
-    try:
-        ipaddress.IPv4Network(host, strict = False)
-        return True
-    except ValueError:
-        pass
+    # No CIDR ranges: requests honours them, httpx and urllib would still use the proxy.
     try:
         ipaddress.IPv6Address(host)
         return True

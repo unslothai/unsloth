@@ -137,9 +137,9 @@ def test_each_mode_sets_clears_and_restores_the_environment(monkeypatch):
     net.apply_network_settings()
     inherited = env()
 
-    custom(SECRET_URL, ["*.corp.example", "10.0.0.0/8", "10.0.0.0/8", " NAS "])
+    custom(SECRET_URL, ["*.corp.example", "10.0.0.5", "10.0.0.5", " NAS "])
     assert {os.environ[name] for name in net._PROXY_ENV} == {SECRET_URL}
-    bypass = "localhost,127.0.0.1,::1,.corp.example,10.0.0.0/8,nas"
+    bypass = "localhost,127.0.0.1,::1,.corp.example,10.0.0.5,nas"
     assert {os.environ[name] for name in net._NO_PROXY_ENV} == {bypass}
 
     net.update_network_settings({"proxy_mode": "none"})
@@ -149,7 +149,7 @@ def test_each_mode_sets_clears_and_restores_the_environment(monkeypatch):
     shown = net.update_network_settings({"proxy_mode": "system"})
     assert env() == inherited
     assert shown["inherited_proxy"] is True
-    assert shown["proxy_bypass"] == [".corp.example", "10.0.0.0/8", "nas"]
+    assert shown["proxy_bypass"] == [".corp.example", "10.0.0.5", "nas"]
 
 
 def _fetchers():
@@ -239,7 +239,8 @@ def test_the_password_is_sealed_masked_and_never_logged(caplog):
         ({"proxy_url": "proxy.example.com"}, "port"),
         ({"proxy_url": "socks5://proxy.example.com:1080"}, "SOCKS proxies are not supported"),
         ({"proxy_bypass": ["*"]}, "turn the proxy off"),
-        ({"proxy_bypass": ["http://a.example"]}, "skip the proxy"),
+        ({"proxy_bypass": ["http://a.example"]}, "skips the proxy"),
+        ({"proxy_bypass": ["10.0.0.0/8"]}, "Ranges"),
     ],
 )
 def test_a_bad_address_is_refused_in_plain_words_and_changes_nothing(body, words):
