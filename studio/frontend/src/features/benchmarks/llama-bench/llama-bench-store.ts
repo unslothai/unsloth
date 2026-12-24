@@ -18,6 +18,7 @@ import {
   type NativeFile,
   chatBaseLoad,
   chatNativeFile,
+  chatRestoreLoad,
 } from "../api/chat-base";
 import {
   type LlamaBenchConfig,
@@ -197,7 +198,7 @@ export const useLlamaBenchStore = create<LlamaBenchState>()(
           return;
         }
         const original = status;
-        const originalLoad = chatBaseLoad(original);
+        const originalLoad = chatRestoreLoad(original);
         const runId = newRunId();
         const pending: PendingRestore = {
           original,

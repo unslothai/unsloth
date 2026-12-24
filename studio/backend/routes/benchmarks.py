@@ -31,6 +31,8 @@ _lease_lock = threading.Lock()
 _lease: Optional[dict[str, Any]] = None
 # Admitted loads still running, by lease header: a new lease waits them out.
 _loads_in_flight: dict[Optional[str], int] = {}
+# A holder's loads waiting for its previous one, oldest first.
+_loads_queued: list[tuple[str, object]] = []
 
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
@@ -228,25 +230,36 @@ def _loads_pending(holder: Optional[str]) -> bool:
     return any(n > 0 for h, n in _loads_in_flight.items() if h != holder)
 
 
-def _admit_load(holder: Optional[str]) -> Optional[bool]:
+def _admit_load(holder: Optional[str], ticket: Optional[object] = None) -> Optional[bool]:
     """A load reloads the one llama-server: mid-sweep it would run the next rows under other
     settings, and mid llama-bench it would take back the GPU the run unloaded it for. Checked
     and counted under one lock, so a lease can't slip in between. None: the holder's previous
-    load is still running (a stopped variant left detached), so wait for it."""
+    load is still running (a stopped variant left detached) or queued ahead, so wait for it."""
     with _lease_lock:
         if _lease_holds_against(holder):
             return False
-        if holder is not None and _loads_in_flight.get(holder):
-            return None
+        if holder is not None:
+            first = next((t for h, t in _loads_queued if h == holder), ticket)
+            if _loads_in_flight.get(holder) or first is not ticket:
+                return None
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
         return True
 
 
 async def _admit_load_in_turn(holder: Optional[str]) -> bool:
-    """A runner's restore after Stop must land after the variant load it abandoned, not race it."""
-    while (admitted := _admit_load(holder)) is None:
-        await asyncio.sleep(0.1)
-    return admitted
+    """A runner's restore after Stop must land after every variant load it abandoned, not race them."""
+    if holder is None:
+        return bool(_admit_load(None))
+    ticket = object()
+    with _lease_lock:
+        _loads_queued.append((holder, ticket))
+    try:
+        while (admitted := _admit_load(holder, ticket)) is None:
+            await asyncio.sleep(0.1)
+        return admitted
+    finally:
+        with _lease_lock:
+            _loads_queued.remove((holder, ticket))
 
 
 def _load_done(holder: Optional[str]) -> None:

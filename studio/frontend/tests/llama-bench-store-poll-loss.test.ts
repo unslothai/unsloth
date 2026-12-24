@@ -69,6 +69,9 @@ function world(
         chatBaseLoad: (status: { active_model: string | null }) => ({
           model_path: status.active_model,
         }),
+        chatRestoreLoad: (status: { active_model: string | null }) => ({
+          model_path: status.active_model,
+        }),
         // Chat clears it once the run unloads the model.
         chatNativeFile: () => ({
           activeNativePathToken: unloaded ? null : "picked-file",
@@ -226,8 +229,9 @@ test("a tab that wakes up to another device's run does not follow it or free its
 
 test("a model opened as a desktop file is loaded with fresh access to that file", async () => {
   const consumed: unknown[] = [];
-  const { withNativeFile, chatBaseLoad } = loadWithStubs<{
+  const { withNativeFile, chatBaseLoad, chatRestoreLoad } = loadWithStubs<{
     withNativeFile: (payload: object, file: object | null) => Promise<object>;
+    chatRestoreLoad: (status: object) => Record<string, unknown>;
     chatBaseLoad: (status: object) => { load_in_4bit: boolean };
   }>(
     new URL("../src/features/benchmarks/api/chat-base.ts", import.meta.url),
@@ -265,4 +269,27 @@ test("a model opened as a desktop file is loaded with fresh access to that file"
     chatBaseLoad({ active_model: "m", load_in_4bit: null }).load_in_4bit,
     true,
   );
+
+  // A picked GGUF must not inherit chat's engine, but the restore must go back to it.
+  const vllm = {
+    active_model: "org/checkpoint",
+    is_gguf: false,
+    engine: "vllm",
+    engine_precision: "fp8",
+    engine_seed: 7,
+    requested_context_length: 8192,
+    requested_gpu_ids: [1],
+    chat_template_override: "{{ messages }}",
+    requires_trust_remote_code: true,
+  };
+  assert.equal("engine" in chatBaseLoad(vllm), false);
+  const restored = chatRestoreLoad(vllm);
+  assert.equal(restored.engine, "vllm");
+  assert.equal(restored.engine_precision, "fp8");
+  assert.equal(restored.engine_seed, 7);
+  assert.equal(restored.load_in_4bit, false);
+  assert.equal(restored.max_seq_length, 8192);
+  assert.deepEqual(restored.gpu_ids, [1]);
+  assert.equal(restored.chat_template_override, "{{ messages }}");
+  assert.equal(restored.trust_remote_code, true);
 });

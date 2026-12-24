@@ -20,6 +20,7 @@ import {
   type NativeFile,
   chatBaseLoad,
   chatNativeFile,
+  chatRestoreLoad,
   chatSampling,
   chatSettings,
   withNativeFile,
@@ -164,6 +165,8 @@ async function withLimit<T>(
   what: string,
   fn: (s: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  // An abort that already happened never reaches the listener below.
+  signal.throwIfAborted();
   const ctl = new AbortController();
   const onAbort = () => ctl.abort(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
@@ -320,7 +323,7 @@ export async function runBenchmark(
   // Snapshot the original load now: chatBaseLoad reads the live chat store, and if the user
   // goes back to Chat mid-run its status polling adopts each variant's settings, so recomputing
   // it at restore time would put the original model back with the last variant's KV/context/etc.
-  const originalLoad = chatBaseLoad(original);
+  const originalLoad = chatRestoreLoad(original);
   const nativeFile = chatNativeFile();
   const prompts = promptsFor(config.promptSet, config.customPrompt);
   if (prompts.length === 0)

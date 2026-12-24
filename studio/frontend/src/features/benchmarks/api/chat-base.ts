@@ -252,3 +252,46 @@ export function chatBaseLoad(
   if (s.selectedGpuIds?.length) base.gpu_ids = s.selectedGpuIds;
   return base;
 }
+
+/** The load that puts chat's own model back. Another model may have been loaded since, so what a
+ * plain reload would inherit has to be sent: the engine, the template, and MLX's options. */
+export function chatRestoreLoad(
+  status: InferenceStatusResponse,
+): LoadModelRequest {
+  const load = chatBaseLoad(status);
+  if (status.chat_template_override)
+    load.chat_template_override = status.chat_template_override;
+  if (status.requires_trust_remote_code) load.trust_remote_code = true;
+  // Its context and GPUs are not on the sheet's llama.cpp controls.
+  if (status.is_gguf === false) {
+    load.max_seq_length =
+      status.requested_context_length ?? load.max_seq_length;
+    if (status.requested_gpu_ids?.length)
+      load.gpu_ids = status.requested_gpu_ids;
+  }
+  if (status.engine && status.engine !== "auto") {
+    load.engine = status.engine;
+    load.engine_precision = status.engine_precision ?? "auto";
+    load.engine_parallelism = status.engine_parallelism ?? "tensor";
+    load.engine_kv_cache_dtype = status.engine_kv_cache_dtype ?? "auto";
+    load.engine_seed = status.engine_seed ?? null;
+    load.engine_gpu_memory_utilization =
+      status.engine_gpu_memory_utilization ?? null;
+    load.engine_mtp = status.engine_mtp ?? "auto";
+    load.engine_parallel_requests = status.engine_parallel_requests ?? null;
+    load.load_in_4bit = false;
+  }
+  if (status.is_mlx) {
+    const kept = (part?: { requested: "auto" | "off" | number | null }) =>
+      part?.requested === "auto" ? null : (part?.requested ?? null);
+    load.mlx_kv_quant = status.mlx_kv_quant_requested ?? null;
+    load.mlx_int8_prefill = status.mlx_int8_prefill_requested ?? false;
+    load.mlx_ane_prefill = status.mlx_ane_prefill_requested ?? false;
+    load.mlx_fast_verify = status.mlx_fast_verify_requested ?? false;
+    load.mlx_preserve_dtype = status.mlx_preserve_dtype ?? false;
+    load.mlx_ple_offload = kept(status.mlx_offload?.ple);
+    load.mlx_expert_offload = kept(status.mlx_offload?.experts);
+    load.spec_draft_model = status.spec_draft_model ?? null;
+  }
+  return load;
+}

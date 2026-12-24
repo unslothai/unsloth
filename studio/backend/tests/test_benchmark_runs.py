@@ -446,6 +446,37 @@ def test_a_holders_restore_waits_for_the_load_it_abandoned(monkeypatch):
     assert benchmarks_routes._loads_in_flight == {}
 
 
+def test_a_holders_queued_loads_run_in_the_order_they_came(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    holder = "tab-aaaaaaaa"
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {holder: 1})
+    order = []
+
+    async def main():
+        async def load(name):
+            assert await benchmarks_routes._admit_load_in_turn(holder)
+            order.append(name)
+            benchmarks_routes._load_done(holder)
+
+        dropped = asyncio.ensure_future(load("dropped"))
+        await asyncio.sleep(0)
+        variant = asyncio.ensure_future(load("variant"))
+        # Polls just before the variant does, so only the queue can put it second.
+        await asyncio.sleep(0.09)
+        restore = asyncio.ensure_future(load("restore"))
+        await asyncio.sleep(0.02)
+        dropped.cancel()
+        await asyncio.sleep(0.05)
+        benchmarks_routes._load_done(holder)
+        await asyncio.wait_for(asyncio.gather(variant, restore), 5)
+
+    asyncio.run(main())
+    assert order == ["variant", "restore"]
+    assert benchmarks_routes._loads_queued == [] and benchmarks_routes._loads_in_flight == {}
+
+
 def test_a_model_swap_outside_the_load_routes_is_refused_mid_sweep(monkeypatch):
     import time
     from pathlib import Path
