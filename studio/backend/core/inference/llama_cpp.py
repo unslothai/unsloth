@@ -15770,6 +15770,8 @@ def _gemma_lend_fit_target_argv(
             want = _GEMMA_10GB_FIT_TARGET_MIB
         elif _KV_LEND_FREE_MIB[0] < free_mib[0] <= _KV_LEND_FREE_MIB[1]:
             want = _GEMMA_12GB_FIT_TARGET_MIB
+            if env.get("LLAMA_MOE_LAYER_MAJOR_STRIDE") == "all":
+                want += _GEMMA_12GB_PROMPT_GROUPS_EXTRA_MIB
     if not 0 < have < want:
         return None
     out = list(cmd)
@@ -16361,6 +16363,20 @@ def _uneven_prompt_batch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return batch > ubatch > 0 and batch % ubatch != 0
 
 
+def _gemma4_12gb_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The Gemma-4-26B launch the grouped prompts were timed on."""
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"})) or ""
+    return (
+        _x86_64_linux()
+        and "ud-q4_k_xl" in os.path.basename(model).lower()
+        and str(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS))) == "1536"
+        and int(env.get("LLAMA_KV_LEND") or 0) > 0
+        and env.get("LLAMA_KV_LEND_KEEP", "0").strip() not in ("", "0")
+        and _extra_args_requests_mtp(cmd, env)
+        and _uneven_prompt_batch(cmd, env)
+    )
+
+
 def _nemochonk_draft_head_plan(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     """MTP with the Auto expert cache, the experts mapped (64 GB of RAM) or loaded into RAM (128 GB)."""
     return _moe_cache_on_mtp(cmd, env) and (
@@ -16547,6 +16563,8 @@ _GEMMA_SMALL_CARD_PROMPT_CACHE_MIB = 2047
 _GEMMA_SMALL_CARD_FIT_TARGET_MIB = 768
 # RTX 3060 with LLAMA_KV_LEND_KEEP: 512 left 95 MiB free, 640 left 195, 704 only 149, 832 left 273.
 _GEMMA_12GB_FIT_TARGET_MIB = 832
+# On top with grouped prompts, for an RTX 3060, which ends up to 60 MiB lower than the T4 they were measured on.
+_GEMMA_12GB_PROMPT_GROUPS_EXTRA_MIB = 64
 # RTX 3080 10 GB with LLAMA_KV_LEND_KEEP: 512 left 108 MiB free and slowed 8K prompts by 15%, 768 left 236, 832 left 300.
 _GEMMA_10GB_FIT_TARGET_MIB = 832
 
@@ -16915,18 +16933,6 @@ _PIN_OPT_INS = (
         markers = (b"LLAMA_MTP_DRAFT_HEAD_EXTRA",),
         free_mib = (28 * 1024, 33 * 1024),
     ),
-    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
-    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
-    _PinOptIn(
-        "LLAMA_MOE_LAYER_MAJOR_STRIDE",
-        "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
-        _LLAMA_COMMON_LIB_GLOBS,
-        _NEMOCHONK_ARCHS,
-        when = _uneven_prompt_batch,
-        host = lambda: sys.platform == "win32",
-        free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
-        sets = ((_LM_BATCH_ENV, "8192"),),
-    ),
     _PinOptIn(
         "LLAMA_Q35_ORDER",
         "UNSLOTH_Q35_ORDER",
@@ -17080,6 +17086,29 @@ _PIN_OPT_INS = (
         drops = ((_SHARE_COMPUTE_BUFFERS_ENV, "1"),),
         sets = ((_SHARE_COMPUTE_BUFFERS_ENV, "0"),),
         markers = (_KV_LEND_FREE_KEEP_MARKER,),
+    ),
+    # unslothai/llama.cpp#779: -ub 1536 under -b 2048 uploads the uncached experts twice per batch; this uploads them once
+    # per 8192 tokens at the same micro-batches. Windows only: the Linux plan keeps 978 MiB free, not 2048, and is unmeasured.
+    _PinOptIn(
+        "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+        "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _NEMOCHONK_ARCHS,
+        when = _uneven_prompt_batch,
+        host = lambda: sys.platform == "win32",
+        free_mib = _NEMOCHONK_PROMPT_GROUPS_FREE_MIB,
+        sets = ((_LM_BATCH_ENV, "8192"),),
+    ),
+    # Behind the lending rows: without lending and its reserve a prompt that fills the context left 134 MiB.
+    _PinOptIn(
+        "LLAMA_MOE_LAYER_MAJOR_STRIDE",
+        "UNSLOTH_MOE_PROMPT_GROUP_STRIDE",
+        _LLAMA_COMMON_LIB_GLOBS,
+        _GEMMA4_ARCHS,
+        when = _gemma4_12gb_prompt_groups,
+        value = "all",  # llama.cpp takes "1" for NemoChonk only
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = ((_LM_BATCH_ENV, "4096"), ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "288")),
     ),
     # Measured a win on ROCm Gemma 4 only: Qwen4 was slower (cheap refill), CUDA unmeasured (#24831).
     _PinOptIn(
