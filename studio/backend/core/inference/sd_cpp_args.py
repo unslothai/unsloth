@@ -1131,10 +1131,16 @@ VAE_TILE_PIXELS_HELP = "tile size for vae encode and decode in image pixels"
 # of one whole decode on an L4; FLUX VAEs grow faster than area past 1536 px, so nothing past 2048 is extrapolated.
 _FLUX2_VAE_WHOLE_MIB = ((2048, 17040), (1536, 6336))
 _FLUX1_VAE_WHOLE_MIB = ((2048, 17028), (1536, 6336))
+# Up to 1024 px the ladder below prices Qwen-Image 2.1's decoder; the FLUX ones need at most 3315 MiB per 1024 px tile on
+# a card and 2818 MiB on the CPU, so a card or PC with that much room decodes 1024 px whole. Metal needs up to 6656 MiB.
+_FLUX_VAE_SMALL_MIB = ((1024, 3315), (768, 1865), (512, 829))
+_FLUX_VAE_SMALL_MIB_CPU = ((1024, 2818), (768, 1586), (512, 705))
 _QWEN21_VAE_WHOLE_MIB = ((2048, 15552), (1536, 8748))
 WHOLE_VAE_DECODE_MIB: dict[str, tuple[tuple[int, int], ...]] = {
     "flux.2-klein": _FLUX2_VAE_WHOLE_MIB,
     "flux.2-dev": _FLUX2_VAE_WHOLE_MIB,
+    "flux.3-klein": _FLUX2_VAE_WHOLE_MIB,
+    "flux.3-klein-base": _FLUX2_VAE_WHOLE_MIB,
     "z-image": _FLUX1_VAE_WHOLE_MIB,
     "flux.1": _FLUX1_VAE_WHOLE_MIB,
     "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB,
@@ -1158,6 +1164,8 @@ WHOLE_VAE_DECODE_MIB_CHUNKED: dict[str, tuple[tuple[int, int], ...]] = {
     **WHOLE_VAE_DECODE_MIB,
     "flux.2-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
     "flux.2-dev": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.3-klein": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
+    "flux.3-klein-base": _FLUX2_VAE_WHOLE_MIB_CHUNKED,
     "z-image": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
     "flux.1": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
     "flux.1-kontext": _FLUX1_VAE_WHOLE_MIB_CHUNKED,
@@ -1167,7 +1175,11 @@ _VULKAN_FLUX2_VAE_WHOLE_MIB = {
     "linux": ((2048, 18440), (1536, 8181)),
     "win32": ((2048, 18440), (1536, 11061)),
 }
-VULKAN_WHOLE_VAE_FAMILIES = frozenset({"flux.2-klein", "flux.2-dev"})
+VULKAN_WHOLE_VAE_FAMILIES = frozenset(
+    {"flux.2-klein", "flux.2-dev", "flux.3-klein", "flux.3-klein-base"}
+)
+# Decoders with group normalization: the FLUX.1 and FLUX.2 VAEs.
+GROUP_NORM_VAE_FAMILIES = frozenset(WHOLE_VAE_DECODE_MIB) - {"qwen-image-2.1"}
 # Margin on the measured buffer: the card retries a failed allocation with halved tiles, the CPU has no retry.
 GPU_WHOLE_VAE_MARGIN = 1.15
 CPU_WHOLE_VAE_MARGIN = 1.3
@@ -1185,16 +1197,20 @@ def whole_vae_tiles(
     binary: Optional[str] = None,
     platform: Optional[str] = None,
 ) -> tuple[tuple[int, int], ...]:
-    """(tile edge px, measured MiB) pairs above the per-tile ladder for ``family``, largest first; () if unmeasured."""
+    """(tile edge px, MiB) pairs to try before the per-tile ladder for ``family``, largest first; () if unmeasured."""
     import sys
 
     name = (family or "").strip().lower()
     chunked = vae_attn_chunked(binary)
-    if (backend or "").strip().lower() == "vulkan":
+    where = (backend or "").strip().lower()
+    small: tuple[tuple[int, int], ...] = ()
+    if name in GROUP_NORM_VAE_FAMILIES and where != "metal":
+        small = _FLUX_VAE_SMALL_MIB_CPU if where == "cpu" else _FLUX_VAE_SMALL_MIB
+    if where == "vulkan":
         if not chunked or name not in VULKAN_WHOLE_VAE_FAMILIES:
-            return ()
-        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ())
-    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ())
+            return small
+        return _VULKAN_FLUX2_VAE_WHOLE_MIB.get(platform or sys.platform, ()) + small
+    return (WHOLE_VAE_DECODE_MIB_CHUNKED if chunked else WHOLE_VAE_DECODE_MIB).get(name, ()) + small
 
 
 def cpu_vae_tile_size(
@@ -1326,6 +1342,41 @@ def _vae_tile_pixels_in_help(binary: str, size: int, mtime_ns: int) -> bool:
     from core.inference.sd_cpp_backend import _sd_cpp_probe_output
     text = _sd_cpp_probe_output(binary, "--help")
     return text is not None and VAE_TILE_PIXELS_HELP in " ".join(text.split())
+
+
+def vae_tile_for_picture(
+    flags: Sequence[str], family: Optional[str], binary: Optional[str], width: int, height: int
+) -> Optional[tuple[int, int]]:
+    """(w, h) px of the VAE tile for one picture, None = the tile of the load's ``flags``. That tile is a square, so
+    what it says is how many pixels fit at once: a picture with no more of them (1536x640 in a 1024 px tile) is decoded
+    whole."""
+    flags, name = list(flags or ()), (family or "").strip().lower()
+    if "--vae-tiling" not in flags or name not in WHOLE_VAE_DECODE_MIB:
+        return None
+    if not sd_cpp_vae_tile_size_in_pixels(binary):
+        return None
+    try:
+        tile = int(flags[flags.index("--vae-tile-size") + 1]) if "--vae-tile-size" in flags else 0
+    except (ValueError, IndexError):
+        return None
+    tile = tile or 256
+    width, height = int(width), int(height)
+    if width <= tile and height <= tile:
+        return None
+    # The engine rounds a tile down to whole latents (8 or 16 px).
+    width, height = -(-width // 16) * 16, -(-height // 16) * 16
+    return (width, height) if width * height <= tile * tile else None
+
+
+def with_vae_tile(flags: Sequence[str], tile: Optional[tuple[int, int]]) -> list[str]:
+    """``flags`` with their VAE tile replaced by ``tile`` (``vae_tile_for_picture``)."""
+    out = list(flags or ())
+    if tile is None:
+        return out
+    if "--vae-tile-size" in out:
+        at = out.index("--vae-tile-size")
+        del out[at : at + 2]
+    return out + ["--vae-tile-size", f"{tile[0]}x{tile[1]}"]
 
 
 def offload_flags(
@@ -1739,6 +1790,7 @@ def build_img_gen_request(
     hires: Optional[dict] = None,
     extra_sample_args: Optional[str] = None,
     ref_image_args: Optional[str] = None,
+    vae_tile: Optional[tuple[int, int]] = None,
 ) -> dict:
     """Guidance is split: FLUX distilled values go to distilled_guidance, real CFG scales to txt_cfg."""
     if not str(prompt).strip():
@@ -1791,6 +1843,12 @@ def build_img_gen_request(
         req["qwen_image_layers"] = int(qwen_image_layers)
     if hires:
         req["hires"] = dict(hires)
+    if vae_tile:
+        req["vae_tiling_params"] = {
+            "enabled": True,
+            "tile_size_w": int(vae_tile[0]),
+            "tile_size_h": int(vae_tile[1]),
+        }
     return req
 
 
