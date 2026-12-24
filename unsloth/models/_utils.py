@@ -15541,12 +15541,7 @@ def _give_back_after_oom(trainer, planner, marks):
         or not _drop_partial_grads(trainer.model, marks)
     ):
         return None
-    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
-    if zoo_gc is not None:
-        # The aborted graph is gone: the next checkpointed layer is the first of a new one.
-        zoo_gc.CURRENT_GC_INDEX = 0
-        zoo_gc.BACKWARD_PASS = True
-        _AutoCheckpointSkip._recount_offload()
+    _checkpoint_calls_start_over(recount = True)
     again = kept and planner.checkpoint_all()
     if cached:
         cache.clear_dequant_cache(oom = True)
@@ -15556,24 +15551,59 @@ def _give_back_after_oom(trainer, planner, marks):
     return "less" if again else "kept" if kept else "cached"
 
 
-def _rows_alone_after_oom(trainer, marks):
+def _checkpoint_calls_start_over(recount):
+    """The aborted graph is gone: the next checkpointed layer is the first of a new one."""
+    import sys
+
+    zoo_gc = sys.modules.get("unsloth_zoo.gradient_checkpointing")
+    if zoo_gc is not None:
+        zoo_gc.CURRENT_GC_INDEX = 0
+        zoo_gc.BACKWARD_PASS = True
+        # An unfinished count is wrong; a finished one stays right for the batches that still run together.
+        if recount or getattr(zoo_gc, "FIRST_PASS", True):
+            _AutoCheckpointSkip._recount_offload()
+
+
+def _step_draws_random(trainer, state):
+    """Dropout: rows alone draw other masks than the batch, so loss and random state would differ."""
+    _, cpu, cuda, _ = state
+    if not torch.equal(cpu, torch.get_rng_state()):
+        return True
+    if cuda is not None and any(
+        not torch.equal(a, b) for a, b in zip(cuda, torch.cuda.get_rng_state_all())
+    ):
+        return True
+    for m in trainer.model.modules():
+        p = m.p if isinstance(m, torch.nn.modules.dropout._DropoutNd) else None
+        p = getattr(m, "attention_dropout", None) if p is None else p
+        if m.training and isinstance(p, (int, float)) and p > 0:
+            return True
+    return False
+
+
+def _rows_alone_after_oom(trainer, marks, state):
     """DPO, ORPO, CPO, KTO: "rows" when the batch that did not fit ran with its rows together (varlen_pack.py). Batches of
     that size run one row at a time from now on. None (nothing changed) otherwise."""
     import sys
 
     varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
-    last = None if varlen_pack is None else trainer.__dict__.pop(varlen_pack.TOGETHER, None)
+    held = trainer.__dict__
+    last = None if varlen_pack is None else held.pop(varlen_pack.TOGETHER, None)
+    if last is None:
+        return None
+    # KTO: the forward that holds the activations, not a shorter one without gradients after it.
+    failed = last[1] or last[0]
     if (
-        last is None
-        or varlen_pack.rows_alone_mode() == "off"
+        failed >= held.get(varlen_pack.ALONE_FROM, math.inf)  # its rows cannot run alone
+        or varlen_pack.rows_alone_mode() != "auto"
         or marks is None
         or _step_runs_once(trainer)
+        or _step_draws_random(trainer, state)
         or not _drop_partial_grads(trainer.model, marks)
     ):
         return None
-    # A batch a little shorter would fail too, and every failure costs a step.
-    alone_from = trainer.__dict__.get(varlen_pack.ALONE_FROM, last[0])
-    trainer.__dict__[varlen_pack.ALONE_FROM] = min(alone_from, last[0] * 9 // 10)
+    _checkpoint_calls_start_over(recount = False)
+    held[varlen_pack.ALONE_FROM] = failed
     return "rows"
 
 
@@ -15598,8 +15628,8 @@ def _before_oom_retry(trainer, state, freed):
             return
         trainer.__dict__["_unsloth_rows_alone_said"] = True
         note = (
-            "Out of memory with all answers of the batch in one forward. Retrying this step one answer at a time, as "
-            "for every batch of this size from now on: same loss and gradients, less memory. "
+            "Out of memory with all answers of the batch in one forward. Retrying this step one answer at a time, "
+            "as for every batch of this size or longer from now on: same loss and gradients, less memory. "
             "UNSLOTH_PREFERENCE_ROWS_ALONE = 1 always does this, 0 never."
         )
     elif freed == "cached":
@@ -15640,29 +15670,32 @@ def _retry_step_on_oom(training_step):
             marks = {}
         else:
             marks = None if planner is None else planner.grad_marks()
-        state = _step_state(self)
-        # varlen_pack.py: once gradients are held, a step that fails halfway cannot be run again.
-        self.__dict__["_unsloth_step_adds_to_grads"] = marks != {}
+        state, freed = _step_state(self), None
         varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
         if varlen_pack is not None:
+            adds = marks != {} and not _step_runs_once(self)
+            self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
             varlen_pack.step_starts(self)
         try:
-            return training_step(self, *args, **kwargs)
-        except torch.cuda.OutOfMemoryError:
-            freed = _give_back_after_oom(self, planner, marks) or _rows_alone_after_oom(self, marks)
-            if freed is None:
-                raise
-        # Outside the handler: the traceback, and with it the aborted graph, is gone.
-        _before_oom_retry(self, state, freed)
-        if freed != "rows":
-            try:
-                return training_step(self, *args, **kwargs)
-            except torch.cuda.OutOfMemoryError:
-                freed = _rows_alone_after_oom(self, marks)
-                if freed is None:
-                    raise
-            _before_oom_retry(self, state, freed)
-        return training_step(self, *args, **kwargs)
+            while True:
+                try:
+                    return training_step(self, *args, **kwargs)
+                except torch.cuda.OutOfMemoryError:
+                    if varlen_pack is not None:
+                        marks = varlen_pack.restore_held_grads(self, marks)
+                    if freed == "rows":
+                        raise
+                    freed = None if freed else _give_back_after_oom(self, planner, marks)
+                    freed = freed or _rows_alone_after_oom(self, marks, state)
+                    if freed is None:
+                        raise
+                # Outside the handler: the traceback, and with it the aborted graph, is gone.
+                _before_oom_retry(self, state, freed)
+                state = _step_state(self)  # the retry writes into the metrics just restored
+        finally:
+            if varlen_pack is not None:
+                self.__dict__.pop(varlen_pack.HELD_GRADS, None)
+                self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
 
     return _unsloth_training_step_retrying_oom
 

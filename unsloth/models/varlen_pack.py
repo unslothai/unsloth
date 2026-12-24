@@ -42,6 +42,7 @@ class VarlenLayout:
     rows: int
     L: int
     pad_fraction: float
+    real: int  # tokens without padding
 
 
 def build_varlen_layout(
@@ -95,6 +96,7 @@ def build_varlen_layout(
         rows = rows,
         L = L,
         pad_fraction = 1.0 - real / float(rows * L),
+        real = real,
     )
 
 
@@ -169,15 +171,16 @@ def packed_kwargs(kwargs, layout):
 ALONE_COUNT = 0
 # [rows, L] tensors beside input_ids that are cut with it.
 PER_ROW_KWARGS = ("token_type_ids", "mm_token_type_ids")
-# On the trainer, in tokens: a batch this long ran out of memory with its rows together; (last, longest with gradients)
-# of the forwards of this step that ran so; the longest one that worked.
+# On the trainer, in tokens. ALONE_FROM: a batch this long ran out of memory with its rows together. TOGETHER: (last,
+# longest with gradients) of this step's forwards that ran so. LONGEST_TOGETHER: the longest one that worked.
 ALONE_FROM = "_unsloth_rows_alone_from"
 TOGETHER, LONGEST_TOGETHER = "_unsloth_rows_together", "_unsloth_rows_longest_together"
-_SAID = "_unsloth_rows_alone_said"
+ADDS_TO_GRADS, HELD_GRADS = "_unsloth_step_adds_to_grads", "_unsloth_rows_held_grads"
+HELD_GRADS_MAX_BYTES = 2 << 30
 
 
 def rows_alone_mode() -> str:
-    """UNSLOTH_PREFERENCE_ROWS_ALONE: "auto" for batches whose rows do not fit together, "1" always, "0" never."""
+    """UNSLOTH_PREFERENCE_ROWS_ALONE: "auto" once a batch did not fit together, "1" always, "0" never."""
     value = os.environ.get("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto").strip().lower()
     if value in ("0", "false", "no", "off"):
         return "off"
@@ -202,39 +205,51 @@ def step_starts(trainer):
         trainer.__dict__[LONGEST_TOGETHER] = max(longest, trainer.__dict__.get(LONGEST_TOGETHER, 0))
 
 
-def rows_alone_wanted(
-    layout,
-    packs,
-    trainer = None,
-    fits = lambda tokens: True,
-) -> bool:
-    """`packs`: the alternative is one packed forward, else the padded batch."""
+def rows_alone_wanted(tokens, trainer = None) -> bool:
+    """`tokens`: what the forward with all rows together would run, padding included if it pads."""
     mode = rows_alone_mode()
     if mode != "auto":
         return mode == "on"
-    held = getattr(trainer, "__dict__", {})
-    tokens = layout.real if packs else layout.padded
-    if tokens >= held.get(ALONE_FROM, math.inf):
-        return True
+    if not getattr(getattr(trainer, "model", None), "training", True):
+        return False  # evaluation keeps no activations
+    return tokens >= getattr(trainer, "__dict__", {}).get(ALONE_FROM, math.inf)
+
+
+def rows_run_together(trainer, tokens, fits):
+    if trainer is None or rows_alone_mode() != "auto":
+        return
+    held = trainer.__dict__
     grads = torch.is_grad_enabled()
-    # Out of memory in the first micro-batch of a step is retried with the rows alone (_retry_step_on_oom). A later
-    # one cannot be: a batch longer than all that worked runs alone unless it fits by the estimate and nothing failed.
-    alone = (
+    held[TOGETHER] = (tokens, max(tokens if grads else 0, held.get(TOGETHER, (0, 0))[1]))
+    if (
         grads
-        and held.get("_unsloth_step_adds_to_grads", False)
+        and held.get(ADDS_TO_GRADS, False)
+        and HELD_GRADS not in held
         and tokens > held.get(LONGEST_TOGETHER, 0)
         and (ALONE_FROM in held or not fits(tokens))
-    )
-    if not alone and trainer is not None:
-        held[TOGETHER] = (tokens, max(tokens if grads else 0, held.get(TOGETHER, (0, 0))[1]))
-    elif alone and _SAID not in held:  # the retry after a failure says it too
-        held[_SAID] = True
-        print(
-            f"Unsloth: A batch of {tokens} tokens may not fit into the free GPU memory in one forward. Running such "
-            "batches one answer at a time: same loss and gradients, less memory. UNSLOTH_PREFERENCE_ROWS_ALONE = 1 "
-            "always does this, 0 never."
-        )
-    return alone
+    ):
+        _copy_held_grads(trainer)
+
+
+def _copy_held_grads(trainer):
+    """A later micro-batch that runs out of memory halfway has added to the gradients of the ones before it."""
+    grads = [(p, p.grad) for p in trainer.model.parameters() if p.grad is not None]
+    if sum(g.numel() * g.element_size() for _, g in grads) <= HELD_GRADS_MAX_BYTES:
+        trainer.__dict__[HELD_GRADS] = [(p, g, g.detach().to("cpu", copy = True)) for p, g in grads]
+
+
+def restore_held_grads(trainer, marks):
+    """The gradients before the failed micro-batch, as planner.grad_marks() describes them; `marks` without a copy."""
+    copies = trainer.__dict__.pop(HELD_GRADS, None)
+    if copies is None:
+        return marks
+    for p in trainer.model.parameters():
+        if p.requires_grad:
+            p.grad = None
+    with torch.no_grad():
+        for p, grad, copy in copies:
+            p.grad = grad.copy_(copy)
+    return {id(p): (grad, grad._version) for p, grad, _ in copies}
 
 
 @dataclass
@@ -242,9 +257,6 @@ class RowsLayout:
     ids: list  # [1, n] per row
     ranks: list  # [L] per row: the column of the unpadded row each padded column reads
     spans: list  # (start, stop) of each row's real tokens
-    kept: tuple  # the caller's tensors, so no id is reused
-    real: int  # tokens without padding
-    padded: int
 
 
 def build_rows_layout(input_ids, attention_mask):
@@ -266,9 +278,6 @@ def build_rows_layout(input_ids, attention_mask):
         ids = [input_ids[r : r + 1, s : s + c] for r, (s, c) in enumerate(zip(starts, counts))],
         ranks = [(ar - s).clamp(0, c - 1) for s, c in zip(starts, counts)],
         spans = [(s, s + c) for s, c in zip(starts, counts)],
-        kept = (input_ids, attention_mask),
-        real = sum(counts),
-        padded = input_ids.numel(),
     )
 
 

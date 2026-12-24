@@ -557,7 +557,6 @@ class _HookState:
     ):
         self.causal_lm = causal_lm
         self.rows_alone = rows_alone
-        self.rows_layouts = {}
         self.trainer = trainer
         self.count_padding = count_padding
         self.pair_share = pair_share
@@ -568,6 +567,7 @@ class _HookState:
         # By the ids of (input_ids, attention_mask); the tensors are kept, so no id is reused while this loss runs.
         self.shared_layouts = {}
         self.packed_layouts = {}
+        self.rows_layouts = {}
 
 
 def _neftune_active(causal_lm):
@@ -717,28 +717,33 @@ def _packed_bucket():
         return None
 
 
-def _rows_alone_pre(module, state, kwargs):
+def _rows_alone_pre(
+    module,
+    state,
+    kwargs,
+    packed = None,
+):
     """Every row but the last runs here, the last one in the hooked forward. Backward then works through the last
     row's layers before the row before it, so one row's activations are alive at a time."""
     if kwargs.get("output_hidden_states"):
         return None
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
+    tokens = input_ids.numel() if packed is None else packed.real
     # One decision per loss: the policy and the reference pass take the same path.
     if key not in state.rows_layouts:
-        layout = _varlen_pack.build_rows_layout(input_ids, attention_mask)
-        packs = state.varlen and not getattr(module, _varlen_pack._UNSAFE, False)
-        lm = state.causal_lm
-        if layout is not None and not _varlen_pack.rows_alone_wanted(
-            layout,
-            packs,
-            state.trainer,
-            lambda tokens: _varlen_pack.together_fits(lm, tokens, _decoder_device(lm)),
-        ):
-            layout = None
-        state.rows_layouts[key] = layout
-    layout = state.rows_layouts[key]
+        layout = None
+        if _varlen_pack.rows_alone_wanted(tokens, state.trainer):
+            layout = _varlen_pack.build_rows_layout(input_ids, attention_mask)
+        state.rows_layouts[key] = (layout, input_ids, attention_mask)
+    layout = state.rows_layouts[key][0]
     if layout is None:
+        lm = state.causal_lm
+        _varlen_pack.rows_run_together(
+            state.trainer,
+            tokens,
+            lambda n: _varlen_pack.together_fits(lm, n, _decoder_device(lm)),
+        )
         return None
     setattr(module, _STATE, None)
     try:
@@ -753,18 +758,12 @@ def _rows_alone_pre(module, state, kwargs):
 
 
 def _varlen_pre(module, state, kwargs):
-    if state.rows_alone:
-        alone = _rows_alone_pre(module, state, kwargs)
-        if alone is not None:
-            return alone
-    if not state.varlen:
-        return None
     input_ids, attention_mask = kwargs["input_ids"], kwargs["attention_mask"]
     key = (id(input_ids), id(attention_mask))
     layout = None
     if key in state.packed_layouts:
         layout = state.packed_layouts[key][0]
-    elif state.bucket is not None:
+    elif state.varlen and state.bucket is not None:
         try:
             layout = _varlen_pack.build_varlen_layout(
                 input_ids,
@@ -776,7 +775,13 @@ def _varlen_pre(module, state, kwargs):
             _log(f"varlen layout failed ({exc!r}); padded forward")
     if state.varlen:
         state.packed_layouts[key] = (layout, input_ids, attention_mask)
-    if layout is None or getattr(module, _varlen_pack._UNSAFE, False):
+    if getattr(module, _varlen_pack._UNSAFE, False):
+        layout = None
+    if state.rows_alone:
+        alone = _rows_alone_pre(module, state, kwargs, layout)
+        if alone is not None:
+            return alone
+    if layout is None:
         return None
     state.pending.append(("varlen", layout, kwargs))
     return (), _varlen_pack.packed_kwargs(kwargs, layout)

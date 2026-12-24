@@ -33,6 +33,8 @@ NAMES = (
     "_retry_step_on_oom",
     "_give_back_after_oom",
     "_rows_alone_after_oom",
+    "_checkpoint_calls_start_over",
+    "_step_draws_random",
     "_before_oom_retry",
     "_drop_partial_grads",
     "_oom_retry_covers",

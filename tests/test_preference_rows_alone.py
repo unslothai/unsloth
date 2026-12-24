@@ -127,8 +127,12 @@ def test_auto_keeps_a_batch_that_fits_together(monkeypatch):
     assert _run(model, ids, mask, True)[2] == together
     monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto")
     assert _run(model, ids, mask, True)[2] == together
-    layout = vp.build_rows_layout(ids, mask)
-    assert not vp.rows_alone_wanted(layout, False) and not vp.rows_alone_wanted(layout, True)
+    # A batch that fits reads nothing back from the GPU for this.
+    monkeypatch.setattr(
+        vp, "build_rows_layout", lambda *a: pytest.fail("built for a batch that fits")
+    )
+    assert _run(model, ids, mask, True)[2] == together
+    monkeypatch.undo()
     mask[0, 3] = 0  # a gap inside a row
     assert vp.build_rows_layout(ids, mask) is None
 
@@ -187,8 +191,8 @@ def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
     try:
         got = grads(step, trainer)
         alone = [(1, n) for n in LENGTHS]
-        first = micro_batches == 1  # only then has nothing been added to earlier gradients
-        assert trainer.shapes == [(4, 3)] * (micro_batches - 1) + [(4, WIDTH)] * first + alone
+        assert trainer.shapes == [(4, 3)] * (micro_batches - 1) + [(4, WIDTH)] + alone
+        assert vp.HELD_GRADS not in trainer.__dict__
         assert capsys.readouterr().out.count("one answer at a time") == 1
         trainer.shapes.clear()
         trainer.state.global_step = 1
@@ -205,26 +209,104 @@ def test_a_step_that_runs_out_of_memory_is_run_again_one_row_at_a_time(
         torch.testing.assert_close(got[name], grad, rtol = 1e-9, atol = 1e-10)
 
 
-def test_a_batch_fits_only_once_its_step_is_done(monkeypatch):
-    """TRL 0.22 runs the reference pass between the policy's forward and its backward."""
+class _Trainer:
+    """Its step: one forward per (tokens, with gradients) in `forwards`, then `body`."""
+
+    def __init__(
+        self,
+        forwards,
+        body = lambda: None,
+        model = None,
+    ):
+        self.model = model or torch.nn.Linear(2, 2)
+        self.state = types.SimpleNamespace(global_step = 0)
+        self.args = types.SimpleNamespace(optim = "adamw_torch")
+        self._metrics = {"train": {"loss": []}}
+        self.forwards, self.body, self.fits, self.ran = forwards, body, True, []
+
+    def training_step(self):
+        for tokens, grads in self.forwards:
+            with torch.set_grad_enabled(grads):
+                alone = vp.rows_alone_wanted(tokens, self)
+                self.ran.append((tokens, alone))
+                if not alone:
+                    vp.rows_run_together(self, tokens, lambda n: self.fits)
+        self._metrics["train"]["loss"].append(1)
+        return self.body()
+
+
+@pytest.fixture
+def retrying(monkeypatch):
+    import test_gc_skip_auto as skip
+
+    ns, _ = skip._load()
+    monkeypatch.setitem(sys.modules, "unsloth.models.varlen_pack", vp)
     monkeypatch.setenv("UNSLOTH_PREFERENCE_ROWS_ALONE", "auto")
-    trainer = types.SimpleNamespace()
+    return ns, ns["_retry_step_on_oom"](_Trainer.training_step)
 
-    def alone(tokens, first):
-        trainer._unsloth_step_adds_to_grads = not first
-        vp.step_starts(trainer)
-        layout = types.SimpleNamespace(real = tokens, padded = tokens)
-        policy = vp.rows_alone_wanted(layout, True, trainer)
-        with torch.no_grad():
-            vp.rows_alone_wanted(layout, True, trainer)
-        return policy
 
-    assert not alone(56, first = True)
-    last, _ = trainer.__dict__.pop(vp.TOGETHER)  # its backward ran out of memory
-    trainer.__dict__[vp.ALONE_FROM] = last * 9 // 10
-    assert alone(56, first = True)
-    assert alone(44, first = False)  # a failure here could not be repeated
-    assert not alone(44, first = True) and not alone(44, first = False)
+def _fails(times):
+    left = [times]
+
+    def body():
+        left[0] -= 1
+        if left[0] >= 0:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory.")
+
+    return body
+
+
+def test_only_batches_as_long_as_the_failed_one_run_alone(retrying):
+    _, step = retrying
+    # KTO: a shorter forward without gradients comes last; the policy's is the one that failed.
+    trainer = _Trainer([(56, True), (20, False)], _fails(1))
+    step(trainer)
+    assert trainer.ran == [(56, False), (20, False), (56, True), (20, False)]
+    trainer.ran.clear()
+    trainer.forwards = [(55, True), (57, True)]
+    step(trainer)
+    assert trainer.ran == [(55, False), (57, True)]
+    trainer.model.eval()
+    assert not vp.rows_alone_wanted(57, trainer)
+
+
+def test_dropout_is_not_run_again_with_other_masks(retrying):
+    _, step = retrying
+    # Fails before or after the first mask is drawn.
+    for draws in (False, True):
+        model = torch.nn.Sequential(torch.nn.Linear(2, 2), torch.nn.Dropout(0.5))
+        fail = _fails(1)
+        trainer = _Trainer([(56, True)], lambda: (draws and model(torch.ones(1, 2)), fail()), model)
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            step(trainer)
+        assert vp.ALONE_FROM not in trainer.__dict__
+
+
+def test_two_retries_leave_metrics_and_random_state_of_one_step(retrying, monkeypatch):
+    ns, step = retrying
+    give_back = iter(["kept", None])
+    monkeypatch.setitem(ns, "_give_back_after_oom", lambda *a: next(give_back))
+    zoo_gc = types.SimpleNamespace(CURRENT_GC_INDEX = 5, BACKWARD_PASS = False, FIRST_PASS = False)
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", zoo_gc)
+    trainer = _Trainer([(56, True)], _fails(2))
+    before = torch.get_rng_state()
+    step(trainer)
+    assert [alone for _, alone in trainer.ran] == [False, False, True]
+    assert trainer._metrics["train"]["loss"] == [1]
+    assert torch.equal(torch.get_rng_state(), before)
+    assert zoo_gc.CURRENT_GC_INDEX == 0 and zoo_gc.BACKWARD_PASS
+
+
+def test_held_gradients_are_copied_only_for_a_batch_at_risk(retrying, monkeypatch):
+    _, step = retrying
+    copied = []
+    monkeypatch.setattr(vp, "_copy_held_grads", lambda trainer: copied.append(trainer.ran[-1][0]))
+    trainer = _Trainer([(56, True)])
+    step(trainer)
+    for tokens, fits in [(56, False), (90, True), (90, False), (91, False)]:
+        trainer.forwards, trainer.fits = [(tokens, True)], fits
+        step(trainer)
+    assert copied == [91]
 
 
 def test_the_length_dependent_rope_keeps_the_padded_batch():
