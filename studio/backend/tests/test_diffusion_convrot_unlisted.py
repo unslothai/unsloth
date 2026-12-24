@@ -474,3 +474,16 @@ def test_a_card_the_latency_check_rejects_is_checked_again(monkeypatch, _saved):
 def test_a_saved_unlisted_result_is_no_dense_tile(monkeypatch, _saved):
     _start(monkeypatch)
     assert cq._verdict_load(0) is None and cq._unlisted_verdict(0)["unlisted_h16"] == "ieee"
+
+
+@pytest.mark.parametrize(
+    "name", ["diffusion_convrot_quant.py", "diffusion_convrot.py", "diffusion_int8_fused.py"]
+)
+def test_a_changed_kernel_file_is_another_key(monkeypatch, tmp_path, name):
+    """``diffusion_int8_fused.py`` holds the act quant kernel the latency check compares against."""
+    for source in cq._VERDICT_SOURCES:
+        (tmp_path / source).write_text("a")
+    monkeypatch.setattr(cq, "__file__", str(tmp_path / "diffusion_convrot_quant.py"))
+    before = cq._verdict_sources.__wrapped__()
+    (tmp_path / name).write_text("b")
+    assert cq._verdict_sources.__wrapped__() != before
