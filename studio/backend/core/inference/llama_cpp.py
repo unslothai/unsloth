@@ -69282,7 +69282,6 @@ class LlamaCppBackend:
                 call_id = _auto["messages"][1]["tool_call_id"]
             # By id: the final pass fits copies.
             copy = next((m for m in messages if call_id and m.get("tool_call_id") == call_id), None)
-            # An answer in short is the last resort: the file's passages come first.
             trims_reply = copy is not None and fit.pop("trims_reply", False)
             fitted, truncation = _fit_with_instruction_pins(messages, **fit)
             kept = any(m.get("tool_call_id") == call_id for m in fitted)
@@ -69300,11 +69299,15 @@ class LlamaCppBackend:
             excerpt = _initial_searches_sent and document_excerpt(whole, _request_branch, rag_scope)
             if excerpt:
                 copy["content"] = excerpt
-                refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
+            # An answer in short is the last resort: the file's passages come first.
+            for trims in (False, True) if trims_reply else (False,) if excerpt else ():
+                refitted = _fit_with_instruction_pins(
+                    messages, anchor_ids = anchors, trims_reply = trims, **fit
+                )
                 if not refitted[1] or refitted[1].get("fits"):
-                    _document_shortened = True
+                    _document_shortened = _document_shortened or bool(excerpt)
                     return refitted
-                copy["content"] = whole
+            copy["content"] = whole
             if trims_reply:
                 return _fit_with_instruction_pins(messages, trims_reply = True, **fit)
             return fitted, truncation
