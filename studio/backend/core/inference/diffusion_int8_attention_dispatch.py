@@ -688,7 +688,7 @@ def _race_wins(
             stored = I8.persisted().get(card, stored_key)
         except Exception:  # noqa: BLE001
             stored = None
-    from .diffusion_race_timing import expired, keep_until, noisy_win, settle
+    from .diffusion_race_timing import contradict, expired, keep_until, noisy_win, settle
 
     if isinstance(stored, dict) and not expired(stored.get("until")):
         stored = stored.get("won")
@@ -712,7 +712,11 @@ def _race_wins(
                     "incumbent": lambda: incumbent(q, k, v),
                     "int8": lambda: I8.int8_attention(q, k, v),
                 }
-                ms = settle(lambda first: I8._race_ms(fns, burst = first), beats)
+                ms = settle(
+                    lambda first: I8._race_ms(fns, burst = first),
+                    beats,
+                    clash = lambda tries: contradict(tries, "int8", "incumbent", I8.RACE_MARGIN),
+                )
             won, timed, settled = beats(ms), True, ms.settled
             sure = None if settled else noisy_win(ms.tries, "int8", "incumbent", I8.RACE_MARGIN)
             if sure is not None:

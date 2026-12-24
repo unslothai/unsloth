@@ -109,7 +109,7 @@ def time_arms(
     while passes < 2 or (awake() < burst_s and time.perf_counter() < limit):
         now = {name: once(name, 1) for name in fns}
         passes += 1
-    waited, slept = awake() >= burst_s, False
+    waited, dozed, slept = awake() >= burst_s, slept, False
     calls = {
         name: max(1, min(MAX_REPS, math.ceil(MIN_SAMPLE_MS / max(ms, 1e-6))))
         for name, ms in now.items()
@@ -122,7 +122,7 @@ def time_arms(
             half[name] = min(half.get(name, math.inf), once(name, calls[name]))
     out = Times({name: min(halves[0][name], halves[1][name]) for name in names})
     out.steady, out.awake_s = waited and not slept and _agree(*halves), awake()
-    out.slept = slept
+    out.slept = slept or dozed
     return out
 
 
@@ -130,17 +130,18 @@ def settle(
     measure: Callable[[bool], dict],
     wins: Callable[[dict], bool],
     plausible: Callable[[dict], bool] = lambda ms: True,
+    clash: Callable[[tuple], bool] = lambda tries: False,
 ) -> Times:
     """Repeat ``measure(first)`` (flat ``{arm: ms}``) until its verdict may be stored, keeping each arm's best.
 
     One steady race is enough when the new kernel wins everywhere (``wins``): low clocks slow it down more. A loss
     counts once the card has worked for ``AWAKE_S``. A result that is still implausible or unsteady after ``DOUBT_S``
     of work, or ``LIMIT_S`` of wall clock, is not settled: it decides for this process only, unless its ``tries``
-    agree (``noisy_win``)."""
+    agree (``noisy_win``). ``clash``: the tries so far already contradict each other, so more of them are a waste."""
     best, begin = Times(), time.perf_counter()
     limit = begin + LIMIT_S
     tries: list = []
-    worked = 0.0
+    worked = _WORK.get(_card(), (0.0, 0.0))[0]
     while True:
         # one race of a slow kernel can use up DOUBT_S while the clocks still rise: it gets a second try
         again = bool(best)
@@ -157,7 +158,12 @@ def settle(
         )
         now = time.perf_counter()
         # a race right after another one starts with ``DOUBT_S`` of work behind it: it still gets its own tries
-        enough = len(tries) >= NOISY_TRIES or not plausible(best) or now - begin >= DOUBT_S
+        enough = (
+            len(tries) >= NOISY_TRIES
+            or not plausible(best)
+            or now - begin >= DOUBT_S
+            or clash(tuple(tries))
+        )
         if best.settled or (again and awake >= DOUBT_S and enough) or now >= limit:
             if not best.settled and awake >= DOUBT_S and plausible(best):
                 best.tries = tuple(tries)
@@ -176,6 +182,11 @@ def noisy_win(tries: tuple, new: Any, old: Any, margin: float) -> Optional[bool]
     return False if not any(won) or max(a, b) <= STEADY * min(a, b) else None
 
 
+def contradict(tries: tuple, new: Any, old: Any, margin: float) -> bool:
+    """The races so far name different winners and are no tie."""
+    return bool(tries) and noisy_win(tries * NOISY_TRIES, new, old, margin) is None
+
+
 def keep_until() -> float:
     """When a decision from noisy times ends: a wrong one must not slow down every later start."""
     return time.time() + NOISY_KEEP_S
@@ -190,4 +201,12 @@ def expired(until: Any) -> bool:
     return not 0.0 < until - time.time() <= NOISY_KEEP_S
 
 
-__all__: list[Any] = ["Times", "expired", "keep_until", "noisy_win", "settle", "time_arms"]
+__all__: list[Any] = [
+    "Times",
+    "contradict",
+    "expired",
+    "keep_until",
+    "noisy_win",
+    "settle",
+    "time_arms",
+]

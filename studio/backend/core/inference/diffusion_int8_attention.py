@@ -2286,7 +2286,7 @@ def _check(
             out["long"] = long
     if not out["ok"] or not timed:
         return out
-    from .diffusion_race_timing import Times, keep_until, noisy_win, settle
+    from .diffusion_race_timing import Times, contradict, keep_until, noisy_win, settle
 
     def arms(q: Any, k: Any, v: Any) -> dict:
         return {
@@ -2328,6 +2328,10 @@ def _check(
             measure,
             lambda got: all(beats(row) for row in rows(got).values()),
             lambda got: not _implausible(rows(got)),
+            lambda tries: any(
+                contradict(tries, (tokens, "int8"), (tokens, "incumbent"), RACE_MARGIN)
+                for tokens in RACE_TOKENS
+            ),
         )
     except torch.OutOfMemoryError:
         raise

@@ -609,3 +609,48 @@ def test_noisy_win():
     assert of((1.0, 1.1), (1.2, 1.1), (1.05, 1.1)) is False  # a tie keeps the old kernel
     assert of((1.0, 2.0), (1.0, 2.0), (3.0, 2.0)) is None
     assert of((1.0, 2.0), (1.0, 2.0)) is None  # too few races
+
+
+def _races_on_an_awake_card(monkeypatch, cost):
+    T = _never_steady(monkeypatch)
+    monkeypatch.setattr(T, "_WORK", {-1: (2.0 * T.DOUBT_S, 0.0)})
+    card, races = Card(monkeypatch, cost), []
+    race_ms = I._race_ms
+    monkeypatch.setattr(I, "_race_ms", lambda *a, **k: races.append(1) or race_ms(*a, **k))
+    D._race_wins(*KEY, lambda q, k, v: card.run("incumbent", q), NAME, 2048)
+    return len(races)
+
+
+def test_races_that_contradict_each_other_add_no_time_to_a_start(monkeypatch, disk):
+    """An awake card had two races before unsteady results could be stored; a third only helps one that can be stored."""
+    calls = [0]
+
+    def cost(name, tokens, now):
+        calls[0] += 1
+        if calls[0] <= 12:
+            return 2.0 if name == "int8" else 1.0
+        return 0.5 if name == "int8" else 2.0
+
+    assert _races_on_an_awake_card(monkeypatch, cost) == 2
+
+
+def test_an_awake_card_needs_one_more_race_to_store_an_unsteady_result(monkeypatch, disk):
+    assert (
+        _races_on_an_awake_card(monkeypatch, lambda name, *_: 1.0 if name == "int8" else 2.0) == 3
+    )
+
+
+def test_a_card_that_idles_before_the_timed_rounds_has_slept(monkeypatch):
+    from core.inference import diffusion_race_timing as T
+
+    monkeypatch.setattr(T, "_WORK", {-1: (2.0 * T.AWAKE_S, 0.0)})
+    card = Card(monkeypatch, lambda *_: 100.0)
+    x = torch.zeros(1, 4096)
+
+    def check():
+        if card.calls == 1:
+            card.now += 5000.0
+
+    fns = {name: (lambda name = name: card.run(name, x)) for name in ("incumbent", "int8")}
+    assert T.time_arms(fns, 0.0, check = check).slept
+    assert not T.time_arms(fns, 0.0).slept
