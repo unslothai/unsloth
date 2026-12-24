@@ -111,6 +111,10 @@ test("command, order, value, and intentional empty argument changes require enco
   }
 });
 
+test("a saved server is only taken off sign-in when the form showed it on", () => {
+  assert.match(SERVER_FORM, /server\.use_oauth \? \{ useOauth: false \} : \{\}/);
+});
+
 test("the helper never parses, splits, joins, trims, or quotes commands", () => {
   const helper = readSrc("features/chat/mcp-server-form.ts");
   assert.doesNotMatch(helper, /\.(?:split|join|trim)\s*\(/);
