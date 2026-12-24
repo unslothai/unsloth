@@ -187,6 +187,10 @@ class EmbeddingModelDownloadRequiredError(RuntimeError):
 DOWNLOAD_REQUIRED_HINT = "Finish its Settings download before indexing documents."
 
 
+class EmbedderTimeoutError(RuntimeError):
+    """The embed server left a request unanswered twice, the second time freshly started."""
+
+
 def download_required_message(name: str) -> str:
     return f"Embedding model {name!r} is not downloaded yet. {DOWNLOAD_REQUIRED_HINT}"
 

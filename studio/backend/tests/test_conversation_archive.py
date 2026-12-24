@@ -2137,6 +2137,70 @@ def test_an_interrupted_gap_requeues_what_it_did_not_finish(conn, monkeypatch):
     assert queued == ["requeue-a", "requeue-b"]
 
 
+def _timing_out_embedder(monkeypatch):
+    """Records every encode; each one fails as a hung embed server does while ``hung[0]`` is set."""
+    from core.rag import embeddings
+
+    monkeypatch.setattr(conversation_archive, "_rest_s", 0.0)
+    monkeypatch.setattr(conversation_archive, "_rest_until", 0.0)
+    calls, hung = [], [True]
+    real = embeddings.encode_with_identity
+
+    def encode(texts, **kwargs):
+        calls.append(len(texts))
+        if hung[0]:
+            raise embeddings.EmbedderTimeoutError("failed after retry")
+        return real(texts, **kwargs)
+
+    monkeypatch.setattr(embeddings, "encode_with_identity", encode)
+    return calls, hung
+
+
+def test_a_background_timeout_is_not_repeated_after_every_reply(conn, monkeypatch, caplog):
+    calls, hung = _timing_out_embedder(monkeypatch)
+    chats = {name: _gap_thread(name, 2, tag = name) for name in ("rest-a", "rest-b")}
+
+    def reply():
+        for name, turns in chats.items():
+            conversation_archive.note_branch(name, turns)
+        _run_gap()
+
+    with caplog.at_level("WARNING", logger = conversation_archive.logger.name):
+        reply()
+        reply()
+    assert len(calls) == 1
+    assert caplog.text.count("embedder_resting") == 1
+    assert not conversation_archive._noted_branches
+
+    first = conversation_archive._rest_s
+    conversation_archive._rest_until = 0.0
+    reply()
+    assert len(calls) == 2 and conversation_archive._rest_s == 2 * first
+
+    hung[0] = False
+    conversation_archive._rest_until = 0.0
+    reply()
+    assert len(calls) == 4 and conversation_archive._rest_s == 0.0
+
+
+def test_a_reply_does_not_wait_for_a_resting_embedder(conn, monkeypatch):
+    """Its evicted turns get keyword copies at once; unloading the embedder ends the rest."""
+    from core.rag import embeddings
+
+    calls, hung = _timing_out_embedder(monkeypatch)
+    turns = _gap_thread("resting", 3, tag = "resting")
+    conversation_archive.note_branch("resting", turns)
+    _run_gap()
+    calls.clear()
+    assert conversation_archive.archive_turns("resting", turns) == 3
+    assert calls == []
+
+    hung[0] = False
+    monkeypatch.setattr(embeddings, "_backend", object())
+    assert conversation_archive.archive_turns("resting", turns) == 3
+    assert calls
+
+
 def test_a_direct_llama_call_holds_the_gap_closed(conn, monkeypatch):
     """Caption / OCR during ingestion and TTS post to llama-server directly, outside the chat paths."""
     import threading

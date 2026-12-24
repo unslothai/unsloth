@@ -39,6 +39,9 @@ _PREWARM_MAX_CHUNKS = 2048
 _VECTOR_CACHE_MAX = 8192
 _NOTED_MAX = 8
 _PAUSE_JOIN_S = 10.0
+# How long archiving leaves the embedder alone after a background timeout, doubling until a batch succeeds.
+_REST_S = 15 * 60.0
+_REST_MAX_S = 4 * 3600.0
 
 # Skip system roles: an archived prompt quoted back would read as user-authored text.
 _SKIP_ROLES = frozenset({"system", "developer"})
@@ -557,6 +560,26 @@ _inference_depth = 0
 _noted_branches: dict = {}
 _prewarm_worker: Optional[threading.Thread] = None
 _prewarm_stop = threading.Event()
+_rest_s = 0.0
+_rest_until = 0.0
+_rested_embedder: Optional[tuple] = None
+
+
+def _embedder_in_use() -> tuple:
+    return embeddings._backend, config.effective_embedding_model()
+
+
+def _resting() -> bool:
+    """Unloading the embedder, or changing its model or device, ends the rest."""
+    return time.monotonic() < _rest_until and _rested_embedder == _embedder_in_use()
+
+
+def _rest_embedder(exc: Exception) -> None:
+    global _rest_s, _rest_until, _rested_embedder
+    _rest_s = min(max(_REST_S, _rest_s * 2), _REST_MAX_S)
+    _rested_embedder = _embedder_in_use()
+    _rest_until = time.monotonic() + _rest_s
+    logger.warning("conversation_archive.embedder_resting minutes=%d reason=%s", _rest_s / 60, exc)
 
 
 def note_branch(
@@ -650,6 +673,10 @@ def _start_prewarm() -> None:
     with _gap:
         if _inference_depth or not _noted_branches:
             return
+        if _resting():
+            # Each note holds a whole transcript; the chat's next reply leaves a new one.
+            _noted_branches.clear()
+            return
         if _prewarm_worker is not None and _prewarm_worker.is_alive():
             return
         jobs = list(_noted_branches.values())
@@ -713,6 +740,10 @@ def _prewarm_jobs(jobs: list) -> None:
             continue
         try:
             run_as(account, _prewarm_thread, thread_id, messages, stopped)
+        except embeddings.EmbedderTimeoutError as exc:
+            # The same turns would time out again after every reply.
+            _rest_embedder(exc)
+            return
         except Exception:  # noqa: BLE001 -- a cache warm-up is never worth a log storm
             logger.debug(
                 "conversation_archive.prewarm_failed thread_id=%s", thread_id, exc_info = True
@@ -775,6 +806,10 @@ class _GapClosed(Exception):
     pass
 
 
+class _EmbedderResting(Exception):
+    pass
+
+
 def _yielding(count: Callable[[str], int]) -> Callable[[str], int]:
     def call(text: str) -> int:
         if not _embedder_free():
@@ -807,6 +842,7 @@ def _embedder_free() -> bool:
 
 
 def _prewarm_batch(model: str, identity: str, texts: list[str]) -> int:
+    global _rest_s
     if not _embedder_free():
         return 0
     vectors, got = embeddings.encode_with_identity(texts, model_name = model, normalize = True)
@@ -814,6 +850,7 @@ def _prewarm_batch(model: str, identity: str, texts: list[str]) -> int:
         # The embedder changed under us; the next request's archive re-embeds in the new space.
         _prewarm_stop.set()
         return 0
+    _rest_s = 0.0
     _remember_vectors(got, texts, vectors)
     return len(texts)
 
@@ -977,6 +1014,8 @@ def _archive_groups(
     try:
         if cancel_check is not None and cancel_check():
             return 0
+        if _resting():
+            raise _EmbedderResting
         count = embeddings.token_counter(model)
         chunk_limit = None
         conn = rag_db.get_connection()
@@ -1235,6 +1274,10 @@ def _archive_groups(
         globals()["_INGEST_FAILED"] = True
         dense_failed = True
         _log_embedder_pending(model, exc)
+    except _EmbedderResting:
+        # Keyword copies for now: the reply would otherwise wait out the same timeouts.
+        globals()["_INGEST_FAILED"] = True
+        dense_failed = True
     except Exception as exc:
         # Failing to archive must not raise; what was written before the failure stays searchable.
         globals()["_INGEST_FAILED"] = True

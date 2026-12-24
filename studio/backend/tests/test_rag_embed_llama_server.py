@@ -829,6 +829,92 @@ def test_repeated_timeouts_on_a_live_gpu_server_do_not_move_it_to_cpu(monkeypatc
     assert b._force_cpu is False
 
 
+_STUB_EMBED_SERVER = """
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+mode = sys.argv[1]
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if mode == "hung" or (mode == "slow" and body["input"] == ["a long document"]):
+            time.sleep(60)
+        out = json.dumps({"data": [{"index": 0, "embedding": [1.0, 0.0]}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *args):
+        pass
+
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+print(server.server_port, flush=True)
+server.serve_forever()
+"""
+
+
+@pytest.fixture
+def stub_embed_server(monkeypatch):
+    """A backend whose spawns are real child processes, one per mode in turn."""
+    import httpx
+    from utils.llama_cpp_path_settings import custom_llama_cpp_path_revision
+
+    monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
+    monkeypatch.setattr(mod, "_HUNG_PROBE_TIMEOUT_S", 1.0, raising = False)
+    b = LlamaServerBackend()
+    b._client = httpx.Client(timeout = 1.0, trust_env = False)
+    modes, procs = [], []
+
+    def spawn_once(use_gpu, model_name = None):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _STUB_EMBED_SERVER, modes[len(procs)]],
+            stdout = subprocess.PIPE,
+            text = True,
+        )
+        procs.append(proc)
+        b._process, b._port = proc, int(proc.stdout.readline())
+        b._model_repo = config.effective_gguf_repo_for_embedding_model(
+            config.effective_embedding_model()
+        )
+        b._binary_path_revision = custom_llama_cpp_path_revision()
+
+    monkeypatch.setattr(b, "_spawn_once", spawn_once)
+    yield b, modes, procs
+    for proc in procs:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def test_a_server_that_hangs_twice_is_stopped_and_the_next_request_starts_a_new_one(
+    stub_embed_server, caplog
+):
+    """Left running, it kept the GPU at 100% until the user unloaded the embedding model."""
+    b, modes, procs = stub_embed_server
+    modes += ["hung", "hung", "ok"]
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        with pytest.raises(RuntimeError, match = "failed after retry"):
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert [proc.poll() is None for proc in procs] == [False, False]
+    assert caplog.text.count("stopped responding") == 1
+    out = b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert out["data"][0]["embedding"] == [1.0, 0.0]
+    assert len(procs) == 3
+
+
+def test_a_slow_server_that_times_out_twice_keeps_running(stub_embed_server, caplog):
+    b, modes, procs = stub_embed_server
+    modes += ["slow", "slow"]
+    with caplog.at_level("WARNING", logger = mod.logger.name):
+        with pytest.raises(RuntimeError, match = "failed after retry"):
+            b._post("/v1/embeddings", {"input": ["a long document"]})
+    assert "stopped responding" not in caplog.text
+    b._post("/v1/embeddings", {"input": ["short"]})
+    assert len(procs) == 2 and procs[1].poll() is None
+
+
 def test_a_cpu_server_crashing_twice_raises_without_a_third_spawn(monkeypatch):
     monkeypatch.setattr(config, "EMBED_DEVICE", "cpu")
     b = LlamaServerBackend()
