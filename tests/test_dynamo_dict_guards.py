@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A compiled layer that reads its own `__dict__` runs the branch that is true now, not the one of an earlier call."""
-
 import json
 import os
 import subprocess
@@ -128,7 +126,6 @@ def test_own_dict_reads_are_guarded():
     assert found["installed"] == [True, True]
     for name, (values, graphs) in found["after"].items():
         assert values == [2.0, 2.0, 3.0, 3.0, 2.0], name
-        # One graph per answer, reused when the answer comes back.
         assert graphs == 2, name
     assert found["sets"] == [[2.0, 3.0, 3.0, 3.0], 2]
 

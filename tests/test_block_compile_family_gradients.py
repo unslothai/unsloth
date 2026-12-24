@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Compiled and checkpointed blocks give the plain model's gradients. Loss alone would not show a stale graph."""
+"""Compares gradients, not loss: loss alone would not show a stale graph."""
 
 import json
 import os

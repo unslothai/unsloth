@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Dynamo does not guard `obj.__dict__.get("name")` or `"name" in obj.__dict__`: a layer can run the branch of an
-earlier answer, with right shapes and wrong gradients. `install()` adds those guards."""
+"""Dynamo does not guard `obj.__dict__` lookups, so a layer can run a stale branch. `install()` adds the guards."""
 
 import functools
 import os
