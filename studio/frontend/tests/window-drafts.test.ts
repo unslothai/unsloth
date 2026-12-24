@@ -420,6 +420,52 @@ for (const [what, saveElsewhere] of Object.entries(SAVE_ELSEWHERE)) {
   });
 }
 
+// These show the saved value live, so it can change under an open window.
+const LIVE: Record<string, { save: (text: string) => void; show: () => Promise<View> }> = {
+  "connected model settings": { save: (text) => remember("a", text), show: () => CASES["connected model settings"].show("a") },
+  "chat template": {
+    save: (text) => { template = text; },
+    show: () => show(world.ChatTemplateEditorDialog, (close) => ({ open: true, modelKey: "a", value: template, defaultTemplate: "", onOpenChange: close, onSave: () => {} }), "save"),
+  },
+};
+let template = "saved";
+
+for (const [what, { save, show }] of Object.entries(LIVE)) {
+  test(`${what}: an edit of a value that arrived after opening is kept, and never covers a later one`, async () => {
+    template = "saved";
+    let view = await show();
+    save("arrived");
+    await view.settle();
+    assert.equal(view.box().value, "arrived");
+    await view.type("arrived, edited");
+    await view.type("arrived, edited twice");
+    await view.esc();
+    view = await show();
+    assert.equal(view.box().value, "arrived, edited twice");
+    save("later");
+    await view.settle();
+    await view.type("arrived, edited three times");
+    await view.esc();
+    assert.equal((await show()).box().value, "later");
+  });
+}
+
+test("a scheduled task's text typed over the old one is dropped when a newer one was saved meanwhile", async () => {
+  const { show } = CASES["scheduled task"];
+  let view = await show("7");
+  world.tasks[7] = { ...TASK, prompt: "newer" };
+  await view.settle();
+  assert.equal(view.box().value, "saved", "this window shows what it opened with");
+  await view.type("saved, edited");
+  await view.esc();
+  view = await show("7");
+  assert.equal(view.box().value, "newer");
+  view.find("Input", { id: view.find("Input")[0].props.id })[0].props.onChange({ target: { value: "Renamed" } });
+  await view.settle();
+  await view.save();
+  assert.deepEqual(writes, [{ id: "7", title: "Renamed" }], "the dropped text does not come back with another edit");
+});
+
 const control = (view: View, id: string) =>
   [...view.find("Select"), ...view.find("Switch")].find((e) =>
     new RegExp(`-${id}(?![\\w-])`).test(JSON.stringify([e.props.id, e.props.children ?? ""])))!.props;

@@ -38,9 +38,10 @@ export function useWindowDraft<T extends object>(key: string): T | null {
   return useWindowDraftsStore((drafts) => (drafts[key] as T | undefined) ?? null);
 }
 
-// What the kept fields were typed over.
+// What each kept field was typed over, and the form of the window that wrote the draft.
 const OVER = Symbol("over");
-type Kept<T> = Partial<T> & { [OVER]?: Partial<T> };
+const BY = Symbol("by");
+type Kept<T> = Partial<T> & { [OVER]?: Partial<T>; [BY]?: T };
 
 const isGroup = (value: unknown): value is object =>
   value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
@@ -70,15 +71,14 @@ export function useWindowForm<T extends object>(
   saved: () => T,
   // Groups whose settings stand on their own; any other group is kept as it was on screen.
   loose: readonly (keyof T)[] = [],
-  // The values now, where `saved` only marks a field untouched.
-  current: () => Partial<T> = saved,
+  // The values now, where `saved` only marks a field untouched and the window shows them live.
+  current?: () => Partial<T>,
 ) {
-  const kept = (over: Partial<T>) =>
-    stillOver(key === null ? null : readWindowDraft<Kept<T>>(key), over);
-  const open = () => {
-    const over = current();
-    return { key, saved: saved(), over, changes: kept(over) };
-  };
+  const open = () => ({
+    key,
+    saved: saved(),
+    changes: stillOver(key === null ? null : readWindowDraft<Kept<T>>(key), (current ?? saved)()),
+  });
   const [seen, setForm] = useState(open);
   let form = seen;
   if (seen.key !== key) {
@@ -89,13 +89,18 @@ export function useWindowForm<T extends object>(
 
   function set<K extends keyof T>(name: K, next: SetStateAction<T[K]>): void {
     if (key === null) return;
-    const changes = kept(form.over);
-    const current = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
-    const value =
-      typeof next === "function" ? (next as (current: T[K]) => T[K])(current) : next;
+    const draft = readWindowDraft<Kept<T>>(key);
+    // Another window's draft may still hold what this one dropped on opening.
+    const changes = { ...(draft && draft[BY] !== form.saved ? form.changes : draft) } as Kept<T>;
+    const now = name in changes ? onto(form.saved[name], changes[name] as T[K]) : form.saved[name];
+    const value = typeof next === "function" ? (next as (now: T[K]) => T[K])(now) : next;
+    // Taken at the first edit: a value shown live may have changed since the window opened.
+    if (!(name in changes)) {
+      changes[OVER] = { ...changes[OVER], [name]: (current?.() ?? form.saved)[name] } as Partial<T>;
+    }
     if (same(value, form.saved[name])) delete changes[name];
     else changes[name] = loose.includes(name) ? changedIn(form.saved[name], value) : value;
-    changes[OVER] = form.over;
+    changes[BY] = form.saved;
     setWindowDraft(key, Object.keys(changes).length > 0 ? changes : null);
     setForm({ ...form, changes });
   }
