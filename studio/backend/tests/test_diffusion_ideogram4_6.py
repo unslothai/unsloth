@@ -1054,7 +1054,11 @@ def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     reference = Image.new("RGB", (256, 256), "red")
     padded = (
         (["a red cube", "a red cube on the sky blue"], {}),
-        (["a red cube", "a red cube"], {"reference_images": [[reference], []]}),
+        # snapback needs OpenCV, which the tests do not require.
+        (
+            ["a red cube", "a red cube"],
+            {"reference_images": [[reference], []], "snapback": False},
+        ),
     )
     for prompts, extra in padded:
         seen.clear()

@@ -969,6 +969,8 @@ def test_other_families_keep_their_rocm_auto_tables():
     assert sorted(dtq._FAMILY_RDNA_AUTO_W8A8) == [
         "flux.3-klein",
         "krea-2",
+        "moss-image",
+        "moss-image-base",
         "qwen-image",
         "qwen-image-2.1",
         "z-image",

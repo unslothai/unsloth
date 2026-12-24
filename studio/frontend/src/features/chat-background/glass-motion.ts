@@ -47,6 +47,7 @@ export const INTERACTION_EVENTS = ["keydown", "input"] as const;
 
 export const GLASS_MOVING_ATTR = "data-glass-moving";
 export const GLASS_SETTLING_ATTR = "data-glass-settling";
+export const STATIC_GLASS_ATTR = "data-glass-static";
 /** How long transitions stay off after the blur returns: a few frames, so its style is resolved without one. */
 export const SETTLING_MS = 100;
 /** How long a surface must be still before its blur comes back. */
@@ -62,6 +63,7 @@ export interface GlassMotion {
   /** Mark `el` moving for `ms` from now (extends a hold already running). Idempotent. */
   hold(el: Element, ms: number): void;
   holdMotion(el: Element, ms: number, pageMs?: number): void;
+  resumeStanding(): void;
   /** Surfaces a scroll of `scroller` moves: the surface holding it and the glass floating over it (null: typing). */
   scrollTargets(scroller: Element): Element[] | null;
   stop(): void;
@@ -72,6 +74,10 @@ let active: GlassMotion | null = null;
 /** Pause `el` for `ms` and, unless it is a tooltip or hover card, the standing glass for `pageMs` (only ever lengthened). */
 export function holdGlassMotion(el: Element | null, ms: number, pageMs = ms): void {
   if (el && active) active.holdMotion(el, ms, pageMs);
+}
+
+export function resumeStandingGlass(): void {
+  active?.resumeStanding();
 }
 
 function isElement(node: unknown): node is Element {
@@ -130,11 +136,20 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     for (const name of PAGE_CLASSES) for (const el of doc.getElementsByClassName(name)) page.push(el);
     return page;
   };
+  // A still copy has no blur to pause; flagging it would re-rasterise that blur on every hold and release.
+  const isStill = (el: Element) =>
+    el.hasAttribute(STATIC_GLASS_ATTR) || el.closest(PAGE_FRAME)?.hasAttribute(STATIC_GLASS_ATTR) === true;
+  let standingUntil = Number.NEGATIVE_INFINITY;
   /** Pauses el for ms, and page glass for pageMs unless a tooltip; page glass is only extended. */
   const holdMotion = (el: Element | null, ms: number, pageMs = ms) => {
     if (el) hold(el, ms);
     if (el && el.matches(LOCAL_ONLY)) return;
-    for (const still of pageGlass()) if (still !== el) hold(still, pageMs, true);
+    standingUntil = Math.max(standingUntil, performance.now() + pageMs);
+    for (const standing of pageGlass()) if (standing !== el && !isStill(standing)) hold(standing, pageMs, true);
+  };
+  const resumeStanding = () => {
+    const left = standingUntil - performance.now();
+    if (left > 0) holdMotion(null, left);
   };
 
   const scrollTargets = (scroller: Element): Element[] | null => {
@@ -243,7 +258,7 @@ export function startGlassMotion(doc: Document = document): GlassMotion {
     lastTargets = null;
     page = [];
   };
-  const controller: GlassMotion = { hold, holdMotion, scrollTargets, stop };
+  const controller: GlassMotion = { hold, holdMotion, resumeStanding, scrollTargets, stop };
   active = controller;
   return controller;
 }

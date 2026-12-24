@@ -25,6 +25,7 @@ import os
 import shutil
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,17 @@ hidden_gpu_guard.install()
 from torch_config_guard import install_monkeypatch_fix  # noqa: E402
 
 install_monkeypatch_fix()
+
+# psutil picks its platform at import: first imported inside a test that sets sys.platform to win32, it stays broken
+# for the rest of the process, and transformers and diffusers with it.
+try:
+    import psutil  # noqa: E402,F401
+except ImportError:
+    pass
+
+from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
+
+_settle_mkl_vector_math()
 
 if os.environ.get("UNSLOTH_BACKEND_READS"):
     pytest_plugins = ("backend_reads",)
@@ -194,6 +206,19 @@ def _unsloth_zoo_installed() -> bool:
     return True
 
 
+@pytest.hookimpl(wrapper = True)
+def pytest_make_collect_report(collector):
+    """Drop a fake unsloth a test file leaves behind when it is imported: collection imports every file before the
+    first test runs, and find_spec("unsloth") raises on a fake, so later tests could not find the real package."""
+    report = yield
+    if isinstance(collector, pytest.Module):
+        fake = sys.modules.get("unsloth")
+        if fake is not None and getattr(fake, "__spec__", None) is None:
+            for name in [n for n in sys.modules if n == "unsloth" or n.startswith("unsloth.")]:
+                del sys.modules[name]
+    return report
+
+
 @pytest.fixture(autouse = True)
 def _muon_stand_in_without_unsloth():
     """trainer.py builds every TrainingArguments through unsloth.optimizers.muon. Without unsloth_zoo
@@ -265,12 +290,25 @@ def _no_leaked_missing_patch_helpers():
 
 
 @pytest.fixture
+def tool_clock(monkeypatch):
+    """The clock tool calls are timed with; a fake tool moves ``tool_clock[0]`` to be slow."""
+    from types import SimpleNamespace
+
+    from core.inference import tool_loop_controller
+
+    now = [0.0]
+    monkeypatch.setattr(tool_loop_controller, "time", SimpleNamespace(perf_counter = lambda: now[0]))
+    return now
+
+
+@pytest.fixture
 def safe_torch_swap():
     """Import the real torch first and stop compile prewarm, so the swap never leaves a half-imported torch."""
     try:
-        import torch  # noqa: F401
+        import torch as real
     except Exception:  # noqa: BLE001 - the backend shards run without torch
-        pass
+        real = None
+    before = set(sys.modules)
     # Its own patch: some tests call monkeypatch.undo().
     with pytest.MonkeyPatch.context() as mp:
         for name, start in (
@@ -288,6 +326,18 @@ def safe_torch_swap():
             diffusion_sdpa_pin, "_KNOWN", dict.fromkeys(diffusion_sdpa_pin._OPERATORS, False)
         )
         yield
+    # What was first imported here bound the fake torch for good: later tests import it again.
+    new = [n for n in set(sys.modules) - before if n.startswith(("transformers.", "diffusers."))]
+    if any(getattr(sys.modules[n], "__dict__", {}).get("torch", real) is not real for n in new):
+        dropped = {name: sys.modules.pop(name) for name in new}
+        # The lazy packages that stay keep each name they resolved: forget those from a dropped module.
+        for package in list(sys.modules.values()):
+            if "_class_to_module" not in getattr(package, "__dict__", ()):
+                continue
+            for attr, value in list(vars(package).items()):
+                source = value.__name__ if isinstance(value, types.ModuleType) else None
+                if (source or getattr(value, "__module__", None)) in dropped:
+                    delattr(package, attr)
 
 
 @pytest.fixture(autouse = True)
@@ -482,6 +532,23 @@ def _forget_hub_gguf_listings():
 
 
 @pytest.fixture(autouse = True)
+def _forget_provider_connections():
+    # Pooled connections from a finished test's event loop fail later requests ("Event loop is closed").
+    # Setup, not teardown: a client built while a test's patches are active would keep them.
+    provider = sys.modules.get("core.inference.external_provider")
+    if provider is None:
+        return
+    for name, create in (
+        ("_http_client", lambda: provider._create_shared_http_client()),
+        ("_loopback_http_client", lambda: provider.httpx.AsyncClient(trust_env = False)),
+    ):
+        transport = getattr(getattr(provider, name, None), "_transport", None)
+        if getattr(getattr(transport, "_pool", None), "connections", None):
+            setattr(provider, name, create())
+    getattr(provider, "_managed_clients", {}).clear()
+
+
+@pytest.fixture(autouse = True)
 def _forget_mcp_discovery_state():
     # Discovery caches key on server id reused as s1 by tests; leftovers make later ones skip.
     def _forget():
@@ -601,6 +668,23 @@ def _forget_load_budget_snapshots():
         for name, module in list(sys.modules.items()):
             if name.endswith("core.inference.diffusion_memory"):
                 getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+
+    _forget()
+    yield
+    _forget()
+
+
+@pytest.fixture(autouse = True)
+def _forget_wsl2_pin_switches():
+    """A video load, or a refused pin, keeps WSL2's streamed weights pageable until the next load."""
+
+    def _forget():
+        for name, module in list(sys.modules.items()):
+            if name.endswith("core.inference.diffusion_memory"):
+                for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
+                    event = getattr(module, switch, None)
+                    if event is not None:
+                        event.clear()
 
     _forget()
     yield
@@ -899,6 +983,12 @@ def _isolate_xet_health_state():
     hf_xet_health.clear_xet_health()
     yield
     hf_xet_health.clear_xet_health()
+
+
+@pytest.fixture(autouse = True)
+def _no_background_whisper_install(monkeypatch):
+    from utils import whisper_cpp_update
+    monkeypatch.setattr(whisper_cpp_update, "_heal_not_before", float("inf"), raising = False)
 
 
 @pytest.fixture(autouse = True)

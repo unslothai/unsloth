@@ -4,9 +4,13 @@
 """Per-chat file history: what python, terminal and edit_file change is recorded per turn, and
 /rewind puts back exactly this chat's changes."""
 
+import itertools
 import os
+import stat
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -123,6 +127,39 @@ def test_a_rewind_can_be_undone(chat):
     undo = _rewind(history, [report.undo_turn_id])
     assert undo.restored == ["a.txt"]
     assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
+
+
+def _same_time_write(path, data):
+    before = path.stat()
+    path.write_bytes(data)
+    os.utime(path, ns = (before.st_atime_ns, before.st_mtime_ns))
+    assert path.stat().st_mtime_ns == before.st_mtime_ns and path.stat().st_size == before.st_size
+
+
+def test_a_same_size_edit_within_one_file_time_step_is_seen(chat):
+    workdir, history = chat
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.txt", "", "one\n")
+    _same_time_write(workdir / "a.txt", b"two\n")
+    assert _rewind(history, ["u1"]).conflicts == ["a.txt"]
+    assert (workdir / "a.txt").read_text(encoding = "utf-8") == "two\n"
+
+
+def test_only_a_freshly_written_file_is_read_again(chat, monkeypatch):
+    workdir, history = chat
+    root = os.path.realpath(workdir)
+    (workdir / "new.txt").write_text("new\n", encoding = "utf-8")
+    (workdir / "old.txt").write_text("old\n", encoding = "utf-8")
+    past = (workdir / "old.txt").stat().st_mtime_ns - 2 * file_history.FRESH_NS
+    os.utime(workdir / "old.txt", ns = (past, past))
+    history._walk_sync(root, _walk)
+    read = []
+    capture = history._capture
+    monkeypatch.setattr(
+        history, "_capture", lambda wd, rel, *rest: read.append(rel) or capture(wd, rel, *rest)
+    )
+    assert history._walk_sync(root, _walk) == {}
+    assert read == ["new.txt"]
 
 
 def test_nothing_is_recorded_outside_a_chat_turn(chat):
@@ -495,6 +532,124 @@ def test_a_call_after_the_handoff_leaves_what_ran_before_it_restorable(chat):
     assert task.done.wait(30)
     assert _rewind(history, ["u1"]).deleted == ["built.txt"]
     assert not (workdir / "built.txt").exists()
+
+
+def _serve(chat_id = "chat-1"):
+    from core.inference import tool_tasks
+
+    execute_tool(
+        "terminal",
+        {"command": f'"{sys.executable}" -c "import time; time.sleep(60)"', "background": True},
+        session_id = "s",
+        thread_id = chat_id,
+        timeout = 60,
+        background_tasks = True,
+    )
+    [task] = [t for t in tool_tasks.thread_tasks(chat_id) if t.running()]
+
+    def stop():
+        task.stop("user")
+        assert task.done.wait(30)
+
+    return stop
+
+
+@pytest.mark.parametrize("by_hand", ["", "by hand\n"])
+def test_edits_beside_the_chats_own_server_are_rewound(chat, by_hand):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    page.write_text("<h1>Hello</h1>\n" + by_hand, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("index.html", "Hello", "Goodbye")
+    _edit("style.css", "", "h1{color:red}\n")
+    stop()
+
+    report = _rewind(history, ["u2"])
+    assert (report.restored, report.deleted, report.conflicts) == (
+        ["index.html"],
+        ["style.css"],
+        [],
+    )
+    assert page.read_text(encoding = "utf-8") == "<h1>Hello</h1>\n" + by_hand
+    undo = _rewind(history, [report.undo_turn_id])
+    assert (undo.restored, undo.recreated) == (["index.html"], ["style.css"])
+
+
+def test_text_saved_after_an_edit_beside_a_server_is_kept(chat):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    file_history.set_turn("chat-1", "u2")
+    _edit("index.html", "Hello", "Goodbye")
+    page.write_text("<h1>Goodbye</h1>\nby hand\n", encoding = "utf-8")
+    stop()
+
+    assert _rewind(history, ["u2"]).conflicts == ["index.html"]
+    assert page.read_text(encoding = "utf-8") == "<h1>Goodbye</h1>\nby hand\n"
+
+
+def test_edits_beside_another_chats_server_are_left_alone(chat):
+    workdir, history = chat
+    (workdir / "index.html").write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-2", "v1")
+    stop = _serve("chat-2")
+    file_history.set_turn("chat-1", "u1")
+    _edit("index.html", "Hello", "Goodbye")
+    stop()
+
+    assert _rewind(history, ["u1"]).conflicts == ["index.html"]
+
+
+@pytest.mark.parametrize("their_paths", [None, {"index.html"}])
+def test_every_call_that_overlaps_another_chats_is_flagged(chat, their_paths):
+    workdir, history = chat
+    calls = {
+        "server": ("chat-1", None),
+        "edit": ("chat-1", {"index.html"}),
+        "theirs": ("chat-2", their_paths),
+    }
+    for order in sorted(set(itertools.permutations([*calls] * 2))):
+        tokens, met = {}, {name: set() for name in calls}
+        active = []
+        for name in order:
+            chat_id, paths = calls[name]
+            if name in tokens:
+                active.remove(name)
+                history.end(tokens[name], {}, paths)
+                continue
+            tokens[name] = history.begin(chat_id, str(workdir), "u1", {}, paths)
+            for other in active:
+                met[name].add(other)
+                met[other].add(name)
+            active.append(name)
+        for name, others in met.items():
+            if any(calls[other][0] != calls[name][0] for other in others):
+                assert tokens[name].ambiguous, (order, name)
+        if met["edit"] == {"server"} and order.index("server") < order.index("edit"):
+            assert not tokens["edit"].ambiguous, order
+
+
+def test_text_another_chat_adds_during_an_edit_beside_a_server_is_kept(chat):
+    workdir, history = chat
+    page = workdir / "index.html"
+    page.write_text("<h1>Hello</h1>\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    stop = _serve()
+    file_history.set_turn("chat-1", "u2")
+    edit = tools._history_begin_file("s", str(page))
+    theirs = history.begin("chat-2", str(workdir), "v1", _walk(workdir)[0])
+    page.write_text("<h1>Goodbye</h1>\ntheirs\n", encoding = "utf-8")
+    tools._history_end_file(edit)
+    history.end(theirs, _walk(workdir)[0])
+    stop()
+
+    assert _rewind(history, ["u2"]).conflicts == ["index.html"]
+    assert page.read_text(encoding = "utf-8") == "<h1>Goodbye</h1>\ntheirs\n"
 
 
 def _route_rewind(monkeypatch, turn_ids, **body):
@@ -1116,6 +1271,222 @@ def test_a_folder_the_chat_replaced_with_a_file_comes_back(chat, monkeypatch, na
     report = _rewind(history, ["u1"])
     assert report.errors == [] and report.recreated == ["config/settings.json"]
     assert (workdir / "config" / "settings.json").read_text(encoding = "utf-8") == "{}\n"
+
+
+def test_a_file_that_replaced_a_folder_comes_back_on_undo(chat):
+    workdir, history = chat
+    (workdir / "config" / "deep").mkdir(parents = True)
+    (workdir / "config" / "s.json").write_text("{}\n", encoding = "utf-8")
+    (workdir / "config" / "deep" / "t.json").write_text("[]\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = "import shutil; shutil.rmtree('config'); open('config', 'w').write('new')"
+    execute_tool("python", {"code": code}, session_id = "s")
+
+    report = _rewind(history, ["u1"])
+    undo = _rewind(history, [report.undo_turn_id])
+    assert undo.errors == [] and undo.conflicts == []
+    assert (workdir / "config").read_text(encoding = "utf-8") == "new"
+    again = _rewind(history, [undo.undo_turn_id])
+    assert again.errors == [] and again.conflicts == []
+    assert (workdir / "config" / "deep" / "t.json").read_text(encoding = "utf-8") == "[]\n"
+
+
+@pytest.mark.parametrize("inside", ["", "open('config/a/b.txt', 'w').write('two')"])
+def test_a_file_the_chat_replaced_with_a_folder_comes_back(chat, inside):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = f"import os; os.remove('config'); os.makedirs('config/a'); {inside}"
+    execute_tool("python", {"code": code}, session_id = "s")
+
+    preview = _rewind(history, ["u1"], dry_run = True)
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.conflicts == [] and report.recreated == ["config"]
+    assert preview.recreated == report.recreated and preview.deleted == report.deleted
+    assert (workdir / "config").read_text(encoding = "utf-8") == "mine\n"
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_folder_that_has_to_stay_keeps_all_its_files(chat, damaged):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    if damaged:
+        for blob in Path(history.objects).glob("??/*"):
+            blob.write_bytes(b"R" + b"garbage")
+    else:
+        (workdir / "config" / "by-hand.txt").write_text("mine too\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert report.conflicts == ["a.md", "config", "config/b.txt"] and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.skipif(os.name != "posix", reason = "uses a symlink")
+def test_a_folder_whose_file_became_a_link_keeps_its_other_files(chat, tmp_path):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config');"
+        " open('config/a.txt', 'w').write('one'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("theirs\n", encoding = "utf-8")
+    (workdir / "config" / "b.txt").unlink()
+    (workdir / "config" / "b.txt").symlink_to(outside)
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "a.txt").read_text(encoding = "utf-8") == "one"
+    assert (workdir / "config" / "b.txt").is_symlink()
+    assert outside.read_text(encoding = "utf-8") == "theirs\n"
+
+
+def _config_became_a_folder(workdir, *files):
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = "import os; os.remove('config'); os.makedirs('config/sub')"
+    code += "".join(f"; open('config/{name}', 'w').write('two')" for name in files)
+    execute_tool("python", {"code": code}, session_id = "s")
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs folder permissions that bind"
+)
+@pytest.mark.parametrize("mode", [0o000, 0o555])
+def test_a_folder_with_a_closed_subfolder_keeps_all_its_files(chat, mode):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt", "sub/c.txt")
+    closed = workdir / "config" / "sub"
+    if mode == 0:
+        (closed / "c.txt").unlink()
+        (closed / "by-hand.txt").write_text("mine too\n", encoding = "utf-8")
+    closed.chmod(mode)
+    try:
+        report = _rewind(history, ["u1"])
+    finally:
+        closed.chmod(0o755)
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs folder permissions that bind"
+)
+def test_a_folder_whose_place_cannot_be_written_keeps_its_files(chat):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt")
+    workdir.chmod(0o555)
+    try:
+        report = _rewind(history, ["u1"])
+    finally:
+        workdir.chmod(0o755)
+    assert "config" in report.conflicts
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_a_file_spelled_in_another_case_keeps_the_folder(chat, linked):
+    workdir, history = chat
+    _config_became_a_folder(workdir, "b.txt")
+    by_hand = workdir / "config" / "B.txt"
+    if by_hand.exists():
+        pytest.skip("this file system ignores case")
+    if linked:
+        by_hand.symlink_to("b.txt")
+    else:
+        by_hand.write_text("mine too\n", encoding = "utf-8")
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+    assert by_hand.read_text(encoding = "utf-8") == ("two" if linked else "mine too\n")
+
+
+def test_a_folder_listed_in_another_case_can_go(chat):
+    workdir, history = chat
+    (workdir / "Config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('Config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    if not (workdir / "Config").exists():
+        # Stands in for a file system that ignores case: both spellings lead to one file.
+        (workdir / "Config").mkdir()
+        os.link(workdir / "config" / "b.txt", workdir / "Config" / "b.txt")
+        [blob] = history._db.execute(
+            "SELECT before_blob FROM file_versions WHERE rel_path='Config'"
+        ).fetchone()
+        leaving = {"config/b.txt": ["config/b.txt"]}
+        assert not history._folder_stays(str(workdir), "Config", ("blob", blob), leaving)
+        return
+
+    report = _rewind(history, ["u1"])
+    assert report.errors == [] and report.conflicts == []
+    assert (workdir / "Config").read_text(encoding = "utf-8") == "mine\n"
+
+
+def _junction(monkeypatch, link, target):
+    """A real junction on Windows; elsewhere a link that looks like one to lstat and islink."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)], check = True)
+        return
+    link.symlink_to(target, target_is_directory = True)
+    lstat, islink = os.lstat, os.path.islink
+
+    def fake_lstat(path, **kwargs):
+        if str(path) != str(link):
+            return lstat(path, **kwargs)
+        return SimpleNamespace(st_mode = stat.S_IFDIR | 0o777, st_file_attributes = 0x400)
+
+    monkeypatch.setattr(file_history, "DIR_FD_WALK", False)
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+    monkeypatch.setattr(os.path, "islink", lambda path: str(path) != str(link) and islink(path))
+
+
+@pytest.mark.parametrize("name", ["config", "config/linked"])
+def test_a_folder_with_a_junction_is_left_alone(chat, monkeypatch, tmp_path, name):
+    workdir, history = chat
+    (workdir / "config").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("a.md", "", "x\n")
+    code = (
+        "import os; os.remove('config'); os.mkdir('config'); open('config/b.txt', 'w').write('two')"
+    )
+    execute_tool("python", {"code": code}, session_id = "s")
+    outside = tmp_path / "outside"
+    (outside / "empty").mkdir(parents = True)
+    if name == "config":
+        (workdir / "config" / "b.txt").unlink()
+        (workdir / "config").rmdir()
+    _junction(monkeypatch, workdir / name, outside)
+
+    report = _rewind(history, ["u1"])
+    assert "config" in report.conflicts and report.errors == []
+    assert (outside / "empty").is_dir()
+    if name != "config":
+        assert (workdir / "config" / "b.txt").read_text(encoding = "utf-8") == "two"
+
+
+def test_removing_an_empty_folder_never_enters_a_junction(monkeypatch, tmp_path):
+    (tmp_path / "outside" / "empty").mkdir(parents = True)
+    _junction(monkeypatch, tmp_path / "config", tmp_path / "outside")
+    with pytest.raises(OSError, match = "no longer a plain folder"):
+        file_history._remove_empty_folder(str(tmp_path / "config"), None)
+    assert (tmp_path / "outside" / "empty").is_dir()
 
 
 def test_an_original_line_moved_out_of_a_skipped_file_is_kept(chat):

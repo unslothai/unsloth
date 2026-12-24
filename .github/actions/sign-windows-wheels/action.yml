@@ -1,0 +1,89 @@
+name: Sign the Windows libraries inside wheels
+description: >-
+  Authenticode sign every unsigned .pyd and .dll inside the wheels of a folder, in place. Smart App Control judges those
+  files, not the wheel. x64 Windows runner; the caller checks out this action, sign_wheel_binaries.py and
+  sign-with-trusted-signing.ps1.
+
+inputs:
+  wheels:
+    description: Folder that holds the wheels
+    required: true
+  azure-client-id:
+    description: release-signing secret
+    required: true
+  azure-client-secret:
+    description: release-signing secret
+    required: true
+  azure-tenant-id:
+    description: release-signing secret
+    required: true
+  azure-account-name:
+    description: release-signing secret
+    required: true
+  azure-profile-name:
+    description: release-signing secret
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # Same digest pin as release-desktop.yml; bump URL and digest together.
+    - name: Install trusted-signing-cli
+      shell: pwsh
+      env:
+        TRUSTED_SIGNING_CLI_URL: "https://github.com/Levminer/artifact-signing-cli/releases/download/0.10.0/trusted-signing-cli.exe"
+        TRUSTED_SIGNING_CLI_SHA256: "8c9d750ca582891a7433925dcf302d5d3761fbed757b46c4bf5b417562dccb0e"
+      run: |
+        $ErrorActionPreference = "Stop"
+        $dir = Join-Path $env:RUNNER_TEMP "trusted-signing-cli"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $dest = Join-Path $dir "trusted-signing-cli.exe"
+        Invoke-WebRequest -Uri $env:TRUSTED_SIGNING_CLI_URL -OutFile $dest -MaximumRetryCount 3 -RetryIntervalSec 5
+        $actual = (Get-FileHash -Path $dest -Algorithm SHA256).Hash.ToLower()
+        if ($actual -ne $env:TRUSTED_SIGNING_CLI_SHA256) {
+          Remove-Item -Force $dest
+          throw "trusted-signing-cli digest mismatch: expected $env:TRUSTED_SIGNING_CLI_SHA256, got $actual"
+        }
+        $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Sign
+      shell: pwsh
+      env:
+        WHEELS: ${{ inputs.wheels }}
+        AZURE_CLIENT_ID: ${{ inputs.azure-client-id }}
+        AZURE_CLIENT_SECRET: ${{ inputs.azure-client-secret }}
+        AZURE_TENANT_ID: ${{ inputs.azure-tenant-id }}
+        AZURE_TRUSTED_SIGNING_ACCOUNT_NAME: ${{ inputs.azure-account-name }}
+        AZURE_CERTIFICATE_PROFILE_NAME: ${{ inputs.azure-profile-name }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        # Signing resolves the bare name, so PATH must resolve to the digest-checked copy.
+        $cli = (Get-Command trusted-signing-cli).Source
+        $checked = Join-Path (Join-Path $env:RUNNER_TEMP "trusted-signing-cli") "trusted-signing-cli.exe"
+        if ([IO.Path]::GetFullPath($cli) -ne [IO.Path]::GetFullPath($checked)) { throw "trusted-signing-cli resolved to $cli" }
+        $signed = Join-Path $env:RUNNER_TEMP "signed-wheels"
+        python .github/scripts/sign_wheel_binaries.py (Get-ChildItem "$env:WHEELS/*.whl" | ForEach-Object { $_.FullName }) `
+          --out $signed --expect-machine any `
+          --signer "pwsh -NoProfile -File studio/src-tauri/windows/sign-with-trusted-signing.ps1 -Path"
+        if ($LASTEXITCODE -ne 0) { throw "signing failed" }
+        Move-Item -Force "$signed/*.whl" $env:WHEELS
+
+    - name: Windows accepts every signature
+      shell: pwsh
+      env:
+        WHEELS: ${{ inputs.wheels }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $ours = 0; $bad = 0
+        foreach ($wheel in Get-ChildItem "$env:WHEELS/*.whl") {
+          $dir = Join-Path $env:RUNNER_TEMP ("check-" + [guid]::NewGuid().ToString("N"))
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [IO.Compression.ZipFile]::ExtractToDirectory($wheel.FullName, $dir)
+          foreach ($file in Get-ChildItem $dir -Recurse -Include *.pyd, *.dll, *.exe) {
+            $sig = Get-AuthenticodeSignature $file.FullName
+            Write-Output "$($wheel.Name) :: $($file.Name) $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne "Valid") { $bad++ } elseif ($sig.SignerCertificate.Subject -match "Unsloth") { $ours++ }
+          }
+          Remove-Item -Recurse -Force $dir
+        }
+        if ($bad -or -not $ours) { throw "$bad invalid signatures, $ours by us" }

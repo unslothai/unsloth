@@ -2610,7 +2610,11 @@ def _install_to_dir(pkg: str, target_dir: str) -> bool:
     digests = _install_hashes.get(pkg)
     source = _install_source(pkg)
     if not digests or source != pkg:
-        return _install_args_to_dir([source], [source], source, target_dir)
+        args = [source]
+        if sys.platform == "win32" and source == pkg and _sidecar_package_is_optional(pkg):
+            # Smart App Control blocks the unsigned programs a source build makes.
+            args += ["--only-binary", pkg]
+        return _install_args_to_dir(args, args, source, target_dir)
     # A hash-pinned requirement file: uv and pip both refuse a download whose sha256 differs.
     req_dir = tempfile.mkdtemp(prefix = "unsloth_req_")
     try:

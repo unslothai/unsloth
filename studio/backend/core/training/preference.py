@@ -13,6 +13,7 @@ import json
 import math
 import re
 from contextlib import contextmanager
+from os.path import commonprefix
 from typing import Any, Iterable, Optional
 
 from .grpo import (
@@ -24,6 +25,9 @@ from .grpo import (
     _row_system_prompt,
     _turn_keys,
     map_rows,
+    row_tools_kwargs,
+    text_token_count,
+    tools_cell,
     turn_features,
 )
 
@@ -250,7 +254,10 @@ def _check_pairs_render_apart(dataset, render) -> None:
         if not pair or pair[0] == pair[1] or not only_call_turns_differ(*pair):
             continue
         try:
-            texts = [render(row["prompt"] + reply, tokenize = False) for reply in pair]
+            texts = [
+                render(row["prompt"] + reply, tokenize = False, **row_tools_kwargs(row))
+                for reply in pair
+            ]
         except PreferenceConfigError:
             raise
         except Exception:
@@ -262,18 +269,61 @@ def _check_pairs_render_apart(dataset, render) -> None:
             )
 
 
+def text_tokenizer(tokenizer):
+    """The tokenizer inside a vision model's processor, with the processor's chat template; else the tokenizer itself."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not callable(inner):
+        return tokenizer
+    if getattr(tokenizer, "chat_template", None):
+        inner.chat_template = tokenizer.chat_template
+    return inner
+
+
+def _typed_text(turns):
+    """One chat or a batch with plain text content written as [{"type": "text", "text": ...}]."""
+    if turns and isinstance(turns[0], list):
+        return [_typed_text(chat) for chat in turns]
+    return [
+        {**turn, "content": [{"type": "text", "text": turn["content"]}]}
+        if isinstance(turn.get("content"), str)
+        else turn
+        for turn in turns
+    ]
+
+
+def _typed_text_render(tokenizer):
+    """The renderer for a vision model whose chat template skips plain text content (LLaVA, Granite Vision), else None."""
+    if "type" not in str(getattr(tokenizer, "chat_template", None)):
+        return None
+    render = tokenizer.apply_chat_template
+
+    def typed(conversation, *args, **kwargs):
+        return render(_typed_text(conversation), *args, **kwargs)
+
+    def shows_text(form):
+        try:
+            return "probe" in form([{"role": "user", "content": "probe"}], tokenize = False)
+        except Exception:
+            return False
+
+    return typed if not shows_text(render) and shows_text(typed) else None
+
+
 @contextmanager
 def tool_call_rendering(tokenizer, *datasets):
-    """Adapt the tool calls to the chat template while TRL renders the pairs, or one or a batch of GRPO prompts."""
+    """Adapt the tool calls and the text content to the chat template while TRL renders the pairs, or one or a batch
+    of GRPO prompts."""
     from utils.datasets.chat_templates import _drop_none_values
 
     features = str([getattr(dataset, "features", None) for dataset in datasets])
-    if not any(f"'{key}'" in features for key in _TOOL_FIELDS):
+    has_tools = any(f"'{key}'" in features for key in _TOOL_FIELDS)
+    typed = _typed_text_render(tokenizer)
+    if not has_tools and typed is None:
         yield
         return
     own = vars(tokenizer).get("apply_chat_template")
-    render = tokenizer.apply_chat_template
-    form = _tool_call_form(render)
+    render = typed or tokenizer.apply_chat_template
+    form = _tool_call_form(render) if has_tools else None
 
     def apply_chat_template(conversation, *args, **kwargs):
         if conversation and isinstance(conversation[0], list):
@@ -294,11 +344,11 @@ def tool_call_rendering(tokenizer, *datasets):
             )
         return _without_tool_calls(turns)
 
-    for dataset in datasets:
+    for dataset in datasets if has_tools else ():
         columns = getattr(dataset, "column_names", ("chosen",))
         if dataset is not None and {"chosen", "completion"} & set(columns):
             _check_pairs_render_apart(dataset, apply_chat_template)
-    tokenizer.apply_chat_template = apply_chat_template
+    tokenizer.apply_chat_template = apply_chat_template if has_tools else typed
     try:
         yield
     finally:
@@ -557,6 +607,8 @@ def build_preference_dataset(
 ):
     """Map a Hugging Face Dataset to TRL's conversational preference layout:
     DPO / ORPO prompt, chosen, rejected; KTO prompt, completion, label. Returns (dataset, columns)."""
+    from datasets import Value
+
     settings = settings or {}
     if method not in METHODS:
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
@@ -590,7 +642,62 @@ def build_preference_dataset(
         ]
 
     features = _row_features(dataset, cols, method)
-    return map_rows(dataset, _rows, features, EmptyRowError, desc), cols
+    if "tools" not in columns or "tools" in cols.values():
+        return map_rows(dataset, _rows, features, EmptyRowError, desc), cols
+
+    def _rows_with_tools(example):
+        tools = tools_cell(example)
+        return [{**row, "tools": tools} for row in _rows(example)]
+
+    features["tools"] = Value("string")
+    mapped = map_rows(dataset, _rows_with_tools, features, EmptyRowError, desc)
+    return mapped, {**cols, "tools": "tools"}
+
+
+def fit_rows_with_tools(
+    dataset,
+    tokenizer,
+    config: dict,
+    max_prompt_length: Optional[int] = None,
+):
+    """Drops rows overflowing the context with their functions. Older TRL halves the context; `config`'s limits grow."""
+    limit = config["max_length"]
+    longest = {"max_prompt_length": 0, "max_completion_length": 0}
+    kept = []
+    for index, row in enumerate(dataset):
+        if not row["tools"]:
+            kept.append(index)
+            continue
+
+        def render(turns, **kwargs):
+            return tokenizer.apply_chat_template(
+                turns, tokenize = False, **row_tools_kwargs(row), **kwargs
+            )
+
+        ends_on_reply = row["prompt"][-1]["role"] == "assistant"
+        prompt_text = render(row["prompt"], add_generation_prompt = not ends_on_reply)
+        # One token of room at each end: older TRL adds a BOS and an EOS.
+        prompt, answer = text_token_count(tokenizer, prompt_text) + 1, 0
+        for key in ("chosen", "rejected", "completion"):
+            if row.get(key):
+                text = render(row["prompt"] + row[key])
+                start = len(commonprefix([prompt_text, text]))
+                answer = max(answer, text_token_count(tokenizer, text[start:]) + 1)
+        if prompt + answer > limit or prompt > (max_prompt_length or limit):
+            continue
+        kept.append(index)
+        longest["max_prompt_length"] = max(longest["max_prompt_length"], prompt)
+        longest["max_completion_length"] = max(longest["max_completion_length"], answer)
+    if not kept:
+        raise PreferenceConfigError(
+            f"In every row the tools, the prompt and the answer are longer than the context length ({limit:,} "
+            "tokens). Raise the context length, or shorten the tool descriptions."
+        )
+    for key, tokens in longest.items():
+        if config.get(key) is not None:
+            config[key] = max(config[key], tokens)
+    dropped = len(dataset) - len(kept)
+    return (dataset.select(kept) if dropped else dataset), dropped
 
 
 def skipped_rows(dataset, mapped, method: str, columns: dict) -> int:

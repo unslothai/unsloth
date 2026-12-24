@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import json
 import math
 import os
 import sys
@@ -153,6 +154,21 @@ def test_packed_per_expert_checkpoint_is_admitted_and_priced_as_stored(clean, ki
     assert "ep" in probe, probe.get("ep_why")
     assert probe["ep"]["size"] == 2
     assert local == L * (E // 2) * _KEPT[fmt] + _WORKSPACE, (local, L * (E // 2) * _KEPT[fmt])
+
+
+def test_modelopt_format_declared_only_in_hf_quant_config(clean, tmp_path):
+    mp, _, auto = clean
+    real_config = auto._config
+    header = _setup(mp, auto, "modelopt")
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3_moe"}))
+    block = {"quant_algo": "NVFP4", "kv_cache_quant_algo": "FP8", "group_size": 16}
+    (tmp_path / "hf_quant_config.json").write_text(
+        json.dumps({"producer": {"name": "modelopt"}, "quantization": block})
+    )
+    mp.setattr(auto, "_config", lambda name, call, rev: real_config(str(tmp_path), call, rev))
+    assert auto._checkpoint_quant_method(QWEN, {}, None) == "modelopt"
+    probe, _ = _probe(auto, header)
+    assert "ep" in probe, probe.get("ep_why")
 
 
 def test_block_fp8_checkpoint_is_admitted_and_priced_as_stored(clean):

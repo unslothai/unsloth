@@ -937,20 +937,65 @@ def _read_raw_config_json(
     revision: Optional[str] = None,
 ) -> Optional[dict]:
     """config.json as a dict, read without executing any repo code; None when the repo publishes none.
+    On MLX, a Mistral 5 release that ships params.json instead reads as its converted config.
     Raises on read errors: callers decide what an unreadable config means."""
+    from huggingface_hub.errors import EntryNotFoundError
+
+    args = (model_name, hf_token, local_files_only, revision)
+    try:
+        path = _repo_json_path("config.json", *args)
+        if path is not None:
+            return json.loads(path.read_text(encoding = "utf-8-sig"))
+    except (FileNotFoundError, EntryNotFoundError):  # absent on disk, or a 404 the probe missed
+        if release := read_mistral_release_config(*args):
+            return release
+        raise
+    return read_mistral_release_config(*args)
+
+
+def read_mistral_release_config(
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> Optional[dict]:
+    """The converted config of a folder or repo that is a Mistral 5 release this host can load, else None."""
+    from huggingface_hub.errors import EntryNotFoundError
+    from utils import checkpoint_config
+
+    if not checkpoint_config.reads_mistral_releases():
+        return None
+    try:
+        path = _repo_json_path(
+            checkpoint_config.RELEASE_PARAMS, model_name, hf_token, local_files_only, revision
+        )
+    except (FileNotFoundError, EntryNotFoundError):
+        return None
+    return (path and checkpoint_config.mistral_release_config(path.parent)) or None
+
+
+def _repo_json_path(
+    filename: str,
+    model_name: str,
+    hf_token: Optional[str] = None,
+    local_files_only: bool = False,
+    revision: Optional[str] = None,
+) -> Optional[Path]:
+    """Where a root JSON file of a folder or repo is on disk, downloaded if need be; None when the repo
+    publishes none or this caller may not read the cached one."""
     current = (
         None
         if revision is not None
         else _current_cached_snapshot(model_name, hf_token, local_files_only)
     )
     if is_local_path(model_name):
-        config_path = Path(normalize_path(model_name)).expanduser() / "config.json"
-    elif current is not None and (current[0] / "config.json").is_file():
+        return Path(normalize_path(model_name)).expanduser() / filename
+    elif current is not None and (current[0] / filename).is_file():
         # The current commit's own copy: skips the absence probe and the freshness check.
-        config_path = current[0] / "config.json"
-    elif current is not None and "config.json" not in current[1]:
+        return current[0] / filename
+    elif current is not None and filename not in current[1]:
         # The document just said the repo publishes none; the probe below re-asks.
-        logger.debug("'%s' has no config.json on the Hub", model_name)
+        logger.debug("'%s' has no %s on the Hub", model_name, filename)
         return None
     else:
         from huggingface_hub import hf_hub_download
@@ -959,15 +1004,15 @@ def _read_raw_config_json(
         # Avoid caching the expected 404 for GGUF repos without config.json.
         if not local_files_only and hf_file_definitely_absent(
             model_name,
-            "config.json",
+            filename,
             revision = revision,
             token = hf_token,
         ):
-            logger.debug("'%s' has no config.json on the Hub", model_name)
+            logger.debug("'%s' has no %s on the Hub", model_name, filename)
             return None
         download_kwargs = {
             "repo_id": model_name,
-            "filename": "config.json",
+            "filename": filename,
             "token": hf_token,
             "local_files_only": local_files_only,
             "cache_dir": active_hf_hub_cache(),
@@ -980,16 +1025,15 @@ def _read_raw_config_json(
         if cached_read_refused(
             hf_token,
             repo_id = model_name,
-            is_cached = lambda: _config_json_already_cached(model_name, revision),
+            is_cached = lambda: _config_json_already_cached(model_name, revision, filename),
         ):
             return None
-        config_path = Path(
+        return Path(
             call_with_anonymous_retry(
                 lambda token: hf_hub_download(**{**download_kwargs, "token": token}),
                 hf_token,
             )
         )
-    return json.loads(config_path.read_text(encoding = "utf-8-sig"))
 
 
 def _raw_config_has_vision_config(
@@ -1037,13 +1081,17 @@ def _offline_cache_read_refused(hf_token, model_name: str, repo_id: str, offline
     )
 
 
-def _config_json_already_cached(model_name: str, revision: Optional[str] = None) -> bool:
-    """True if this repo's config.json is on disk, so an unauthorized read could be served it."""
+def _config_json_already_cached(
+    model_name: str,
+    revision: Optional[str] = None,
+    filename: str = "config.json",
+) -> bool:
+    """True if this repo's root JSON file is on disk, so an unauthorized read could be served it."""
     try:
         from huggingface_hub import try_to_load_from_cache
         hit = try_to_load_from_cache(
             repo_id = model_name,
-            filename = "config.json",
+            filename = filename,
             revision = revision,
             cache_dir = active_hf_hub_cache(),
         )
@@ -1051,8 +1099,26 @@ def _config_json_already_cached(model_name: str, revision: Optional[str] = None)
         return isinstance(hit, str)
     except Exception as exc:
         # Never let the guard's own failure open the path it guards.
-        logger.debug("Could not check cached config.json for '%s': %s", model_name, exc)
+        logger.debug("Could not check cached %s for '%s': %s", filename, model_name, exc)
         return True
+
+
+def _offline_metadata_target(model_name: str, hf_token = None) -> str:
+    """What to read ``model_name``'s config and tokenizer from offline: itself, or the snapshot folder of the
+    downloaded copy Unsloth loads in its place (either load mode) when this caller may read that copy."""
+    if is_local_path(model_name) or _config_json_already_cached(model_name):
+        return model_name
+    try:
+        from utils.models.unsloth_mirror import cached_mirror_snapshot
+        found = cached_mirror_snapshot(model_name, True) or cached_mirror_snapshot(
+            model_name, False
+        )
+    except Exception as exc:
+        logger.debug("Could not look for a downloaded copy of '%s': %s", model_name, exc)
+        return model_name
+    if not found or _offline_cache_read_refused(hf_token, found[0], found[0], True):
+        return model_name
+    return found[1]
 
 
 def _build_vision_check_inline_helpers() -> str:
@@ -1477,6 +1543,9 @@ def _is_vision_model_or_none(
         resolved_name = model_name
     # Key on effective offline (kwarg OR env) so an offline probe can't poison a later lookup.
     effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        resolved_name = _offline_metadata_target(resolved_name, hf_token)
+        model_name = resolved_name
     # Uncached, so use is_vision_model(); None marks a transient failure the caller must not cache, and the code-free raw-config reader runs first.
     if _offline_cache_read_refused(hf_token, model_name, resolved_name, effective_offline):
         return False
@@ -1764,6 +1833,8 @@ def detect_audio_type_checked(
 
     # Key on effective offline (kwarg OR env) so an offline negative can't poison a later probe.
     effective_offline = bool(local_files_only or hf_env_offline())
+    if hf_env_offline() and revision is None:
+        model_name = _offline_metadata_target(model_name, hf_token)
     audio_cpp_type = _audio_cpp_repo_audio_type(str(model_name), hf_token, effective_offline)
     if audio_cpp_type is not None:
         return audio_cpp_type or None, True
@@ -2159,7 +2230,10 @@ def mmproj_matches_model_family(model_path: str, mmproj_path: str) -> bool:
 
 
 # MiMo-VL's F16 projector overflows to NaN on GPU: every image, then the rest of the chat, answers "!!!!".
-_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl", _re.IGNORECASE)
+# NemoChonk's does in its last vision layer, and the reply ends in "corrupted output".
+_F16_UNSAFE_MMPROJ_RE = _re.compile(r"mimo[-_ ]?vl|nemochonk", _re.IGNORECASE)
+# From this llama.cpp build on, NemoChonk's F16 works on CUDA/ROCm; Vulkan and Metal overflow on some images.
+_NEMOCHONK_F16_CUDA_BUILD = 13559
 _MMPROJ_PRECISION_RE = _re.compile(r"[-_.](bf16|f16|f32)(?:[-_.]mmproj)?\.gguf$", _re.IGNORECASE)
 _NAME_DELIMS = "-_. "
 _MMPROJ_PRECISION_TAIL_RE = _re.compile(r"(?:[-_.](?:bf16|f16|f32))?(?:[-_.]mmproj)?$")
@@ -2170,6 +2244,38 @@ MMPROJ_ORDER_NO_F16 = ("bf16", "f32", None, "f16")
 
 def mmproj_f16_unsafe(name: Optional[str]) -> bool:
     return bool(name) and _F16_UNSAFE_MMPROJ_RE.search(str(name)) is not None
+
+
+def nemochonk_mmproj(name: Optional[str]) -> bool:
+    return "nemochonk" in str(name or "").lower()
+
+
+def _llama_backend() -> Optional[str]:
+    try:
+        from utils.hardware.hardware import _installed_llama_backend
+        return _installed_llama_backend()
+    except Exception as e:
+        logger.debug(f"llama.cpp backend lookup failed: {e}")
+        return None
+
+
+def cached_f16_mmproj_unsafe(name: Optional[str], vision_on_cpu: bool = False) -> bool:
+    if not mmproj_f16_unsafe(name):
+        return False
+    if not nemochonk_mmproj(name):
+        return True
+    if vision_on_cpu:
+        return False
+    backend = _llama_backend()
+    if backend == "cpu":
+        return False
+    if backend in ("cuda", "rocm"):
+        try:
+            from core.inference.llama_cpp import LlamaCppBackend
+            return (LlamaCppBackend.probe_build_number() or 0) < _NEMOCHONK_F16_CUDA_BUILD
+        except Exception as e:
+            logger.debug(f"cached_f16_mmproj_unsafe probe failed: {e}")
+    return True
 
 
 @functools.lru_cache(maxsize = 1)
@@ -2193,9 +2299,13 @@ def device_mmproj_precision() -> str:
     return "f16"
 
 
-def mmproj_order(*model_names: Optional[str]) -> Optional[tuple]:
+def mmproj_order(*model_names: Optional[str], vision_on_cpu: bool = False) -> Optional[tuple]:
     """None keeps the F16-first default."""
-    if any(mmproj_f16_unsafe(n) for n in model_names):
+    unsafe = [n for n in model_names if mmproj_f16_unsafe(n)]
+    # On CPU, activations stay in F32, so NemoChonk's F16 cannot overflow there and is more exact.
+    if unsafe and not (
+        all(map(nemochonk_mmproj, unsafe)) and (vision_on_cpu or _llama_backend() == "cpu")
+    ):
         return MMPROJ_ORDER_NO_F16
     return MMPROJ_ORDER_BF16 if device_mmproj_precision() == "bf16" else None
 
@@ -2543,7 +2653,7 @@ def detect_mmproj_file(
         return None
 
     # Score, longest shared prefix past mmproj- (else all tie at zero), then shorter stem.
-    order = mmproj_order(str(p))
+    order = mmproj_order(str(p), (weight_meta or {}).get("general.architecture"))
     best = max(
         scored,
         key = lambda sc: (

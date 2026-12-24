@@ -527,7 +527,7 @@ class _CapturingPrefetcher:
         self.capturing = capturing
         self.ended = 0
 
-    def end(self):
+    def end(self, aborted = False):
         self.ended += 1
         self.capturing = False
 

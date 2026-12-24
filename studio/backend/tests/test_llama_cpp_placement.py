@@ -3081,18 +3081,18 @@ _UNMAPPED_IDS = ["no-mmap", "load-mode-none", "load-mode-none-equals", "no-direc
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_an_oversized_unmapped_load_is_remapped_instead_of_refused(
+def test_an_oversized_unmapped_load_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """Launch with pageable argv and a warning naming the override, not a silent undo."""
+    """#25647: the mode is the user's choice, so it launches as asked and the warning says so."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
 
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the child still loads unmapped: {cmd}"
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert _unmapped_tokens(cmd) == list(extra_args), f"the load lost the mode it asked for: {cmd}"
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -3134,13 +3134,13 @@ def test_the_override_reaches_the_env_twin_llama_cpp_reads_first(tmp_path, monke
     """llama.cpp reads LLAMA_ARG_* before argv, so the env twin of the override must be set too."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.delenv("UNSLOTH_ALLOW_HOST_OFFLOAD", raising = False)
-    monkeypatch.setenv("LLAMA_ARG_NO_MMAP", "1")
+    monkeypatch.setenv("LLAMA_ARG_MLOCK", "1")
 
     launched = _launch(backend, gguf)
 
     assert launched["cmd"], "the unmapped oversized load never spawned llama-server"
-    assert "LLAMA_ARG_NO_MMAP" not in launched["env"]
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert "LLAMA_ARG_MLOCK" not in launched["env"]
+    assert "without the lock" in (backend.last_load_warning or "")
 
 
 def _override_log(monkeypatch):
@@ -3157,10 +3157,8 @@ def _override_log(monkeypatch):
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_the_warning_opt_out_never_disables_the_pageable_override(
-    tmp_path, monkeypatch, extra_args
-):
-    """UNSLOTH_ALLOW_HOST_OFFLOAD only silences the warning; the pageable override must still apply."""
+def test_the_warning_opt_out_keeps_the_mode_and_only_logs(tmp_path, monkeypatch, extra_args):
+    """UNSLOTH_ALLOW_HOST_OFFLOAD only silences the warning; the chosen mode stays and is logged."""
     backend, gguf = _offload_backend_std(tmp_path, monkeypatch = monkeypatch)
     monkeypatch.setenv("UNSLOTH_ALLOW_HOST_OFFLOAD", "1")
     logged = _override_log(monkeypatch)
@@ -3168,9 +3166,9 @@ def test_the_warning_opt_out_never_disables_the_pageable_override(
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the opt-out left the child loading unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert backend.last_load_warning is None
-    assert [line for line in logged if "Overriding the unmapped load mode" in line], logged
+    assert [line for line in logged if "keeping the unmapped load mode" in line], logged
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -3254,7 +3252,7 @@ _W96 = dict(carve_gb = 96, pal_pool_gb = 107.87)
 
 
 @pytest.mark.parametrize(
-    "setup, extra_args, keeps_none",
+    "setup, extra_args, fits",
     [
         (dict(_W96, model_gb = 97.12, ple_gb = 36.4), ["-lzm", "on-direct", "-ngl", "49"], True),
         (dict(_W96, model_gb = 97.12, ple_gb = 36.4), ["-lzm", "on", "-ngl", "49"], True),
@@ -3286,7 +3284,7 @@ _W96 = dict(carve_gb = 96, pal_pool_gb = 107.87)
     ],
 )
 def test_windows_rocm_apu_full_offload_prices_the_carve_out_apart_from_ram(
-    tmp_path, monkeypatch, setup, extra_args, keeps_none
+    tmp_path, monkeypatch, setup, extra_args, fits
 ):
     """#17605: weights in a Strix Halo carve-out are not Windows RAM, so --load-mode none stays."""
     backend, gguf = _windows_apu_backend(tmp_path, monkeypatch, **setup)
@@ -3295,8 +3293,9 @@ def test_windows_rocm_apu_full_offload_prices_the_carve_out_apart_from_ram(
         "cmd"
     ]
 
-    assert (_unmapped_tokens(cmd) == ["--load-mode", "none"]) is keeps_none, cmd
-    assert ("unified-memory APU" in (backend.last_load_warning or "")) is not keeps_none
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert ("unified-memory APU" in (backend.last_load_warning or "")) is not fits
+    assert ("kept the load mode you chose" in (backend.last_load_warning or "")) is not fits
 
 
 @pytest.mark.parametrize(
@@ -3331,16 +3330,17 @@ def test_windows_rocm_apu_managed_memory_gets_no_carve_out_credit(tmp_path, monk
         "cmd"
     ]
 
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 @pytest.mark.parametrize(
-    "gpu_layers, n_cpu_moe, keeps_none",
+    "gpu_layers, n_cpu_moe, fits",
     [(99, 0, True), (-1, 0, False), (99, 48, False)],
     ids = ["manual_all", "manual_auto_is_fitter", "manual_cpu_moe"],
 )
 def test_windows_rocm_apu_manual_placement_matches_the_launch(
-    tmp_path, monkeypatch, gpu_layers, n_cpu_moe, keeps_none
+    tmp_path, monkeypatch, gpu_layers, n_cpu_moe, fits
 ):
     """Manual -1 is the fitter's call and CPU experts stay in RAM, so neither earns the credit."""
     backend, gguf = _windows_apu_backend(tmp_path, monkeypatch, **_W96, model_gb = 62, ple_gb = 0)
@@ -3358,14 +3358,15 @@ def test_windows_rocm_apu_manual_placement_matches_the_launch(
         n_cpu_moe = n_cpu_moe,
     )["cmd"]
 
-    assert (_unmapped_tokens(cmd) == ["--load-mode", "none"]) is keeps_none, cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert ("kept the load mode you chose" in (backend.last_load_warning or "")) is not fits
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_an_oversized_unmapped_apu_load_is_paged_before_it_launches(
+def test_an_oversized_unmapped_apu_load_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """The APU shortfall is the condition that drives the override, not whichever guard worded it first."""
+    """The APU shortfall carries the note, whichever guard worded it first."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -3373,9 +3374,9 @@ def test_an_oversized_unmapped_apu_load_is_paged_before_it_launches(
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized APU load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the APU child still loads unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -3438,8 +3439,8 @@ from core.inference.llama_server_args import resolve_effective_load_state  # noq
     [(["--no-mmap"], {}), ([], {"LLAMA_ARG_NO_MMAP": "1"}), (["--load-mode=none"], {})],
     ids = ["no-mmap", "env-no-mmap", "load-mode-none-equals"],
 )
-def test_every_unmapped_selector_on_an_igpu_ends_up_mapped(tmp_path, monkeypatch, extra_args, env):
-    """Removing the selector is not enough there: the mode the child resolves must be pageable."""
+def test_every_unmapped_selector_on_an_igpu_is_kept(tmp_path, monkeypatch, extra_args, env):
+    """Flag and environment spellings alike: the mode the child resolves is the one asked for."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -3448,9 +3449,9 @@ def test_every_unmapped_selector_on_an_igpu_ends_up_mapped(tmp_path, monkeypatch
 
     assert (
         resolve_effective_load_state(launched["cmd"], launched["env"], auto_unmapped = True)[1]
-        is False
+        is True
     )
-    assert "was set to load without memory mapping" in (backend.last_load_warning or "")
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def _modes(cmd, flag):
@@ -4173,17 +4174,16 @@ def test_an_igpu_model_without_a_table_is_only_mapped(tmp_path, monkeypatch):
 
 
 def test_an_explicit_none_on_an_igpu_also_streams_the_table(tmp_path, monkeypatch):
-    """The rewrite of a user's none keeps its wording and gains the lazy read on an iGPU."""
+    """A user's none stays and gains the lazy read on an iGPU: the lazy mode was left on auto."""
     backend, gguf = _igpu_backend(tmp_path, monkeypatch, avail_mib = 17 * 1024)
 
     launched = _launch(backend, gguf, extra_args = ["--load-mode", "none"])
     cmd = launched["cmd"]
 
-    assert not _unmapped_tokens(cmd), cmd
-    assert _modes(cmd, "--load-mode")[-1:] == ["mmap"], cmd
-    assert resolve_effective_load_state(cmd, launched["env"], auto_unmapped = True)[1] is False
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
+    assert resolve_effective_load_state(cmd, launched["env"], auto_unmapped = True)[1] is True
     assert _modes(cmd, "--lazy-mode") == ["on"], cmd
-    assert "was set to load without memory mapping" in (backend.last_load_warning or "")
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def _unmapped_tokens(cmd):
@@ -4779,11 +4779,10 @@ def test_tensor_mode_keeps_an_inherited_quantized_kv_env(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_override(
+def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_mode(
     tmp_path, monkeypatch, extra_args
 ):
-    """The opt-out drops the APU advisory, not the pageable rewrite; the verdict is read before the
-    opt-out, so only the recording is suppressed."""
+    """The opt-out drops the APU advisory only; the mode stays as chosen and is logged."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -4793,12 +4792,12 @@ def test_the_opt_out_silences_the_apu_advisory_and_keeps_the_override(
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized APU load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the opt-out left the APU child unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert backend.last_load_warning is None, (
         "UNSLOTH_ALLOW_HOST_OFFLOAD is documented as silencing the warning, but the "
         f"APU advisory came back: {backend.last_load_warning}"
     )
-    assert [line for line in logged if "Overriding the unmapped load mode" in line], logged
+    assert [line for line in logged if "keeping the unmapped load mode" in line], logged
 
 
 def test_the_opt_out_leaves_a_fitting_apu_load_alone(tmp_path, monkeypatch):
@@ -4844,21 +4843,23 @@ def _host_guard_spy(backend):
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_the_override_note_reaches_the_warning_the_route_returns(tmp_path, monkeypatch, extra_args):
-    """Append the override note to the first recorded warning; _record_load_warning drops later ones."""
+def test_the_load_mode_note_reaches_the_warning_the_route_returns(
+    tmp_path, monkeypatch, extra_args
+):
+    """Append the load-mode note to the first recorded warning; _record_load_warning drops later ones."""
     backend, gguf = _apu_and_discrete_shortfall_backend(tmp_path, monkeypatch, avail_mib = 10_000)
     seen = _host_guard_spy(backend)
 
     cmd = _launch(backend, gguf, extra_args = extra_args)["cmd"]
 
     assert cmd, "the unmapped oversized load never spawned llama-server"
-    assert not _unmapped_tokens(cmd), f"the child still loads unmapped: {cmd}"
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
     assert any(msg and "does not fit in GPU memory" in msg for msg in seen), seen
     warning = backend.last_load_warning or ""
     assert "unified-memory APU" in warning, warning
     assert (
-        "memory mapping instead" in warning
-    ), f"the override never reached the warning the route returns: {warning}"
+        "kept the load mode you chose" in warning
+    ), f"the note never reached the warning the route returns: {warning}"
 
 
 def test_the_note_is_appended_once_when_only_the_launch_guard_warned(tmp_path, monkeypatch):
@@ -4870,7 +4871,7 @@ def test_the_note_is_appended_once_when_only_the_launch_guard_warned(tmp_path, m
 
     warning = backend.last_load_warning or ""
     assert "does not fit in GPU memory" in warning
-    assert warning.count("memory mapping instead") == 1, warning
+    assert warning.count("kept the load mode you chose") == 1, warning
 
 
 # The APU preflight charges the CPU-pinned projector; the text-only retry must drop that charge.
@@ -4951,10 +4952,19 @@ def test_the_text_only_fallback_reprices_the_projector_it_dropped(tmp_path, monk
     assert (
         "unified-memory APU" not in warning
     ), f"the response still warns about a shortfall the resident model does not have: {warning}"
+    assert backend.last_load_warning is None, warning
     if unmapped:
-        assert "memory mapping instead" in warning, warning
-    else:
-        assert backend.last_load_warning is None, warning
+        assert "--no-mmap" in captured["cmds"][-1], captured["cmds"][-1]
+
+
+def _ram_falls_once_a_server_starts(backend, monkeypatch, before_mib, after_mib):
+    started = []
+    backend._record_server_pid = started.append
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_available_system_memory_mib",
+        staticmethod(lambda: after_mib if started else before_mib),
+    )
 
 
 def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_in(
@@ -4964,13 +4974,7 @@ def test_the_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_i
     backend, gguf = _apu_pinned_projector_backend(
         tmp_path, monkeypatch, gguf_gb = 40.0, mmproj_gb = 8.0, avail_mib = 46 * 1024
     )
-    # Only the preflight's 46 GB reading is repriced; resident weights leave 6 GB later.
-    readings = iter([46 * 1024])
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_available_system_memory_mib",
-        staticmethod(lambda: next(readings, 6 * 1024)),
-    )
+    _ram_falls_once_a_server_starts(backend, monkeypatch, 46 * 1024, 6 * 1024)
 
     _launch_with_text_only_fallback(backend, gguf, extra_args = ["--no-mmproj-offload"])
 
@@ -5170,10 +5174,8 @@ def test_a_vulkan_load_that_never_falls_back_keeps_its_own_advisory(tmp_path, mo
     assert "About 20 GB" not in warning, warning
 
 
-def test_the_cpu_reprice_carries_the_pageable_override_note_it_did_not_revert(
-    tmp_path, monkeypatch
-):
-    """The CPU replay is built from the remapped argv and env, so the pageable override note stays true."""
+def test_the_cpu_reprice_carries_the_load_mode_note_once(tmp_path, monkeypatch):
+    """The CPU replay keeps the chosen mode as well, and the note is not repeated."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 8 * 1024, avail_mib = 13 * 1024
     )
@@ -5181,17 +5183,17 @@ def test_the_cpu_reprice_carries_the_pageable_override_note_it_did_not_revert(
     captured = _launch_with_vulkan_cpu_replay(backend, gguf, extra_args = ["--no-mmap"])
 
     replay = captured["cmds"][-1]
-    assert not _unmapped_tokens(replay), f"the CPU child loads unmapped: {replay}"
+    assert _unmapped_tokens(replay) == ["--no-mmap"], replay
     warning = backend.last_load_warning or ""
     assert "About 20 GB" in warning, warning
-    assert warning.count("memory mapping instead") == 1, warning
+    assert warning.count("kept the load mode you chose") == 1, warning
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
-def test_a_replay_that_loses_its_vram_is_repaged_before_it_spawns(
+def test_a_replay_that_loses_its_vram_keeps_the_mode_with_a_warning(
     tmp_path, monkeypatch, extra_args
 ):
-    """A replay that loses its VRAM is priced and repaged before spawn, since unmapped it would OOM-kill."""
+    """A replay that loses its VRAM is priced again: the mode stays and the warning names it."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -5202,13 +5204,11 @@ def test_a_replay_that_loses_its_vram_is_repaged_before_it_spawns(
     assert _unmapped_tokens(gpu_attempt) == list(
         extra_args
     ), f"the fitting GPU launch lost the mode it asked for: {gpu_attempt}"
-    assert not _unmapped_tokens(
-        replay
-    ), f"the CPU replay holds the whole model in host RAM unmapped: {replay}"
+    assert _unmapped_tokens(replay) == list(extra_args), replay
     warning = backend.last_load_warning or ""
     assert "About 20 GB" in warning, warning
-    assert warning.count("memory mapping instead") == 1, warning
-    assert backend._memory_state == (False, False), backend._memory_state
+    assert warning.count("kept the load mode you chose") == 1, warning
+    assert backend._memory_state == (False, True), backend._memory_state
 
 
 @pytest.mark.parametrize("extra_args", _UNMAPPED_ARGV, ids = _UNMAPPED_IDS)
@@ -5229,10 +5229,9 @@ def test_a_replay_the_host_can_actually_hold_keeps_the_mode_it_was_asked_for(
     assert backend.last_load_warning is None, backend.last_load_warning
 
 
-def test_the_opt_out_silences_the_replay_warning_without_licensing_the_oom(tmp_path, monkeypatch):
+def test_the_opt_out_silences_the_replay_warning(tmp_path, monkeypatch):
     """UNSLOTH_ALLOW_HOST_OFFLOAD is warning-scoped, the same contract the main launch
-    path holds it to: it hides the message, it does not hand the child a load it cannot
-    complete. So the replay is still repaged and the override is still logged."""
+    path holds it to: it hides the message and leaves the load mode alone."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -5240,7 +5239,7 @@ def test_the_opt_out_silences_the_replay_warning_without_licensing_the_oom(tmp_p
 
     captured = _launch_with_vulkan_cpu_replay(backend, gguf, extra_args = ["--no-mmap"])
 
-    assert not _unmapped_tokens(captured["cmds"][-1]), captured["cmds"][-1]
+    assert _unmapped_tokens(captured["cmds"][-1]) == ["--no-mmap"], captured["cmds"][-1]
     assert backend.last_load_warning is None, backend.last_load_warning
 
 
@@ -5268,9 +5267,8 @@ def test_an_effective_lock_on_the_replay_override_maps_unlocked_unless_kept(
 
 
 def test_a_shadowed_lock_is_not_resurrected_by_the_replay_override(tmp_path, monkeypatch):
-    """The other half of that rule. "--mlock --no-mmap" already runs unlocked, so
-    dropping only the selector would page-lock the whole oversized mapping into the RAM
-    this override exists to keep pageable."""
+    """The other half of that rule. "--mlock --no-mmap" already runs unlocked, and
+    the kept pair must stay unlocked."""
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 12 * 1024
     )
@@ -5278,8 +5276,8 @@ def test_a_shadowed_lock_is_not_resurrected_by_the_replay_override(tmp_path, mon
     captured = _launch_with_vulkan_cpu_replay(backend, gguf, extra_args = ["--mlock", "--no-mmap"])
 
     replay = captured["cmds"][-1]
-    assert not _unmapped_tokens(replay), replay
-    assert "--mlock" not in replay and "mmap+mlock" not in replay, replay
+    assert resolve_effective_load_state(replay, {})[:2] == (False, True), replay
+    assert "mmap+mlock" not in replay, replay
 
 
 def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_is_in(
@@ -5289,13 +5287,7 @@ def test_the_cpu_reprice_reads_the_pool_the_preflight_saw_not_the_one_the_model_
     backend, gguf = _vulkan_cpu_replay_backend(
         tmp_path, monkeypatch, gguf_gb = 20.0, free_mib = 24 * 1024, avail_mib = 24 * 1024
     )
-    # 24 GB free at the preflight, 4 GB once the 20 GB of weights are resident.
-    readings = iter([24 * 1024])
-    monkeypatch.setattr(
-        LlamaCppBackend,
-        "_available_system_memory_mib",
-        staticmethod(lambda: next(readings, 4 * 1024)),
-    )
+    _ram_falls_once_a_server_starts(backend, monkeypatch, 24 * 1024, 4 * 1024)
 
     _launch_with_vulkan_cpu_replay(backend, gguf)
 
@@ -5325,10 +5317,8 @@ def test_an_unmapped_load_is_priced_against_the_cards_the_pin_left_it(
     cmd = result["cmd"]
 
     assert cmd, "the pinned unmapped load never spawned llama-server"
-    assert not _unmapped_tokens(
-        cmd
-    ), f"the child still loads unmapped, priced against a card the pin hid: {cmd}"
-    assert "memory mapping instead" in (backend.last_load_warning or "")
+    assert _unmapped_tokens(cmd) == list(extra_args), cmd
+    assert "kept the load mode you chose" in (backend.last_load_warning or "")
 
 
 def test_a_pinned_load_that_fits_the_card_it_got_keeps_its_mode(tmp_path, monkeypatch):
@@ -7623,7 +7613,7 @@ def test_the_apu_guard_reads_the_childs_device_list(tmp_path, monkeypatch):
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", "--device", "ROCm0"])["cmd"]
 
     assert "unified-memory APU" in (backend.last_load_warning or ""), backend.last_load_warning
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
 
 
 def test_the_arch_crash_retry_prices_ram_against_its_own_mask():
@@ -7689,8 +7679,8 @@ def test_a_mixed_tensor_launch_prices_the_lazy_table(tmp_path, _moe_cache_host, 
     assert backend.last_load_warning is None, backend.last_load_warning
     backend, cmd = _mixed_cuda_launch(tmp_path, tensor_parallel = True, **kwargs)
     assert cmd[cmd.index("--split-mode") + 1] == "tensor", cmd
-    assert _load_mode(cmd) is None, cmd
-    assert backend.last_load_warning, cmd
+    assert _load_mode(cmd) == "none", cmd
+    assert "kept the load mode you chose" in (backend.last_load_warning or ""), cmd
 
 
 _VK_ROWS_STRIX_HALO = [
@@ -7800,7 +7790,7 @@ def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     assert off(**dict(kw, extra_args = ["--device", "Vulkan0"]), integrated_gpu_ids = {1}) is False
     src = inspect.getsource(LlamaCppBackend.load_model)
     assert src.index("_vulkan_igpu_ids = (") < src.index("_gpu_mem = self._vulkan_auto_gpu_memory(")
-    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 10
+    assert src.count("integrated_gpu_ids = _vulkan_igpu_ids") == 11
 
 
 def test_the_oversized_readings_share_their_preflights_ram_snapshot():
@@ -7821,7 +7811,7 @@ def test_the_oversized_readings_share_their_preflights_ram_snapshot():
 def test_the_apu_guard_prices_only_resident_weights(tmp_path, monkeypatch, lazy_args, warned):
     """A 64.6 GiB model with a 26.82 GiB table on an APU with 46 GiB of RAM. "-lzm on"
     leaves the table on disk, so the unmapped load fits; auto is off on an APU, so the
-    whole file loads and the guard still warns and remaps."""
+    whole file loads and the guard still warns. The mode is the user's either way."""
     backend, gguf = _apu_backend(
         tmp_path, gguf_gb = 64.6, avail_mib = 46 * 1024, monkeypatch = monkeypatch
     )
@@ -7838,7 +7828,7 @@ def test_the_apu_guard_prices_only_resident_weights(tmp_path, monkeypatch, lazy_
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none", *lazy_args])["cmd"]
 
     assert ("unified-memory APU" in (backend.last_load_warning or "")) is warned
-    assert bool(_unmapped_tokens(cmd)) is not warned, cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
 
 
 @pytest.mark.parametrize("memory", [[(0, 60_000, 60_000)], []], ids = ["probed", "failed_probe"])
@@ -7849,7 +7839,7 @@ def test_a_failed_gpu_probe_keeps_the_apu_guard_pricing_the_table(tmp_path, monk
     cmd = _launch(backend, gguf, extra_args = ["--load-mode", "none"])["cmd"]
 
     assert "unified-memory APU" in (backend.last_load_warning or "")
-    assert not _unmapped_tokens(cmd), cmd
+    assert _unmapped_tokens(cmd) == ["--load-mode", "none"], cmd
 
 
 @pytest.mark.parametrize(

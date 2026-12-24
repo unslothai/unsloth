@@ -84,6 +84,15 @@ if sys.platform == "win32":
                 pass
     del _win_stream
 
+    # Before torch and bitsandbytes load their DLLs.
+    from utils.subprocess_compat import (
+        survive_refused_windows_libraries,
+        turn_windows_loader_error_boxes_off,
+    )
+
+    turn_windows_loader_error_boxes_off()
+    survive_refused_windows_libraries()
+
 _SYSTEM_GPU_CACHE_TTL_SECONDS = 10.0
 _system_gpu_cache_lock = threading.Lock()
 _system_gpu_cache: Optional[tuple[float, tuple[dict[str, Any], dict[str, Any]]]] = None
@@ -972,6 +981,12 @@ async def lifespan(app: FastAPI):
     import time as _time
 
     global _startup_ml_warmup_features, _hardware_detection_requested
+    # Before anything below opens studio.db.
+    from storage.db_repair import repair_if_damaged
+    from utils.paths import studio_db_path
+
+    repair_if_damaged(studio_db_path())
+
     from utils.ml_warmup_settings import get_startup_ml_warmup_features
 
     _startup_ml_warmup_features = get_startup_ml_warmup_features()
@@ -1070,6 +1085,8 @@ async def lifespan(app: FastAPI):
         _reconcile_accounts = [_owner_account]
 
     for _account in _reconcile_accounts:
+        if not _account.is_owner:
+            repair_if_damaged(_run_as(_account, studio_db_path))
         try:
             from storage.studio_db import cleanup_orphaned_runs
             _run_as(_account, cleanup_orphaned_runs)
@@ -3287,15 +3304,29 @@ def _nvidia_backend() -> bool:
         return False
 
 
-def _diffusers_offload_tiers() -> dict:
+def _diffusers_offload_tiers(gpu_info = None) -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
+    nvidia = _nvidia_backend()
+    found: dict = {}
+    # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers(nvidia = _nvidia_backend())
-    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
-        return {}
-    return {"minimaxai/minimax-h3": tiers} if tiers else {}
+
+        names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
+        tiers = h3_diffusers_fit_tiers(
+            nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
+        )
+        if tiers:
+            found["minimaxai/minimax-h3"] = tiers
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import measured_fit_tiers
+        found.update(measured_fit_tiers(nvidia = nvidia))
+    except Exception:  # noqa: BLE001
+        pass
+    return found
 
 
 def _nvfp4_diffusion_enabled() -> bool:
@@ -3486,6 +3517,13 @@ def get_system_info(
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
 
+    # What Studio unloads before an image or video load: the media lists judge by free RAM plus this, as the load does.
+    from core.inference.gpu_residency import media_load_frees_host_mib
+
+    media_load_frees = min(
+        media_load_frees_host_mib() * 1024**2, max(0, memory_total - memory_available)
+    )
+
     swap_gb = _swap_usage_gb()
 
     # Corrects psutil's 1000x-too-small Apple Silicon M4+ reading (issue #8519).
@@ -3543,6 +3581,7 @@ def get_system_info(
         "memory": {
             "total_gb": round(memory_total / 1024**3, 2),
             "available_gb": round(memory_available / 1024**3, 2),
+            "media_load_frees_gb": round(media_load_frees / 1024**3, 2),
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
@@ -3568,7 +3607,7 @@ def get_system_info(
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
-        "diffusers_offload_tiers": _diffusers_offload_tiers(),
+        "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         # Prequantized FP8 / NVFP4 LLM checkpoints this host runs natively. Additive key.
