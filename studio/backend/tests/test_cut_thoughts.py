@@ -178,7 +178,8 @@ def test_it_goes_on_through_many_cuts_in_a_small_window(ask, path):
     assert len(replies) == 13 and len(asked) == 12
     for n, payload in enumerate(replies[1:]):
         _goes_on(payload, f"p{n}")
-        assert payload["messages"][:-2] == replies[0]["messages"] == asked[n]["messages"][:-1]
+        assert payload["messages"][:-2] == replies[0]["messages"]
+        assert asked[n]["messages"][:-1] == replies[n]["messages"]
         assert _count(payload["messages"], None, payload.get("tools")) < 4096 * 3 // 4
         used = _count(asked[n]["messages"], None, asked[n].get("tools"))
         assert used + asked[n]["max_tokens"] <= 4096
@@ -342,7 +343,7 @@ def test_its_last_part_goes_first_once_the_model_went_on(monkeypatch, ask, windo
 
 @_SAVED
 def test_the_prompt_only_grows_until_it_is_over_the_line(monkeypatch, ask, thread):
-    monkeypatch.setattr(tools, "execute_tool", lambda _name, call, **_: f"{call['command']} " * 200)
+    monkeypatch.setattr(tools, "execute_tool", lambda _name, call, **_: f"{call['command']} " * 400)
     streams = [*_cut("one", 460), *map(_call, range(7)), _ANSWER]
     payloads, _, _ = ask("loop", streams, 8192, thread_id = thread)
     rewritten = 0
