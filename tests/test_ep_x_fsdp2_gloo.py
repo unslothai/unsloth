@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from _rendezvous_port import free_port
 import transformers
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -134,9 +134,7 @@ def _run(
     resume = "-",
     mode = "plain",
 ):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
     env.update(
         CUDA_VISIBLE_DEVICES = "",
