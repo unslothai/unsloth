@@ -1623,7 +1623,10 @@ function MarkdownTextRenderer({
   const projectId = useChatProjectScope();
   const highlightCode = useContext(CodeHighlightModeContext) === "all";
   // A bare link names a file in the folder the reply ran in, even after the chat moved.
-  const repliedIn = useAuiState(({ message }) => replySandboxSession(message));
+  const inMessage = useAui().message.source !== null;
+  const repliedIn = useAuiState((state) =>
+    inMessage ? replySandboxSession(state.message) : undefined,
+  );
   // Streamdown's memo comparator ignores rehypePlugins.
   const sandboxSession =
     repliedIn ?? sandboxSessionIdFor(remoteId ?? activeThreadId ?? undefined, projectId);
