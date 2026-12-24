@@ -81,6 +81,18 @@ def test_the_install_step_is_gated_on_the_request():
     assert '"$OS" = "linux"' in gate and '"$OS" = "wsl"' in gate, gate
 
 
+def test_the_second_venv_is_built_after_the_main_one_can_no_longer_roll_back():
+    """Built earlier, a failed setup restored the old main venv beside the new second one."""
+    lines = _INSTALL_SH.read_text(encoding = "utf-8").splitlines()
+    step = next(i for i, l in enumerate(lines) if l.startswith("    _install_second_vendor_torch "))
+    assert lines.index("    _commit_studio_venv_replacement") < step
+    assert (
+        lines.index('    exit "$_SETUP_EXIT"')
+        < step
+        < lines.index('if [ "$TAURI_MODE" = true ]; then', step)
+    )
+
+
 _LEAF_DEFS = "\n".join(
     [
         _fn("_torch_index_url_leaf"),

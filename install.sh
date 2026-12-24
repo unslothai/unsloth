@@ -8924,11 +8924,6 @@ os.replace(tmp, out)
     substep "recorded in $_svt_record"
 }
 
-# ── Opt-in: the other vendor's torch in its own venv (mixed NVIDIA+AMD hosts, #12248) ──
-if [ "$SKIP_TORCH" = false ] && { [ "$OS" = "linux" ] || [ "$OS" = "wsl" ]; } && _second_vendor_torch_requested; then
-    _install_second_vendor_torch "$_VENV_PY" "$TORCH_INDEX_URL"
-fi
-
 # ── Run studio setup ──
 tauri_log "STEP" "Running Unsloth setup"
 SETUP_SH=""
@@ -9288,6 +9283,12 @@ if [ "$_SETUP_EXIT" -ne 0 ]; then
     _DISK_FULL_REPORTED=true
     echo ""
     exit "$_SETUP_EXIT"
+fi
+
+# ── Opt-in: the other vendor's torch in its own venv (mixed NVIDIA+AMD hosts, #12248) ──
+# After the main venv is committed: a rollback restores only that one, not the second venv it was paired with.
+if [ "$SKIP_TORCH" = false ] && { [ "$OS" = "linux" ] || [ "$OS" = "wsl" ]; } && _second_vendor_torch_requested; then
+    _install_second_vendor_torch "$_VENV_PY" "$TORCH_INDEX_URL"
 fi
 
 # ── Tauri mode: done, skip shortcuts and auto-launch ──
