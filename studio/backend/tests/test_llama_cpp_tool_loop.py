@@ -8555,6 +8555,57 @@ def test_a_long_answer_beside_the_document_does_not_block_a_later_fit(rag_conn, 
     assert first[1] == tools._DOCUMENT_ABOVE_NOTE
 
 
+@pytest.mark.parametrize("final_pass", [False, True])
+def test_a_continued_answer_keeps_the_document_its_turn_points_to(
+    rag_conn, monkeypatch, final_pass
+):
+    from core.inference import tools
+
+    from .test_rag_whole_document import _add_orders, _passages
+
+    lines = _add_orders(rag_conn, 215)
+    _passages(monkeypatch)
+    whole = tools.build_rag_autoinject(
+        [{"role": "user", "content": "How many orders are there?"}],
+        {"thread_id": "t1", "context_length": 32_768},
+        prompt_room = lambda messages: 24_576 - len(json.dumps(messages)) // 3,
+    )
+    partial = " ".join(f"item {i * 7919 % 100_003}" for i in range(4600))
+    backend, payloads = _backend_and_payloads(
+        monkeypatch,
+        [
+            [_sse({"content": partial}), _finish("length"), _done()],
+            [_sse({"content": "OK"}), _done()],
+        ],
+    )
+    backend._effective_context_length = 32_768
+    monkeypatch.setattr(
+        backend,
+        "count_chat_tokens",
+        lambda messages, *_a, **_kw: int(len(json.dumps(messages)) / 3.5),
+    )
+    _run_tool_loop(
+        backend,
+        [
+            {"role": "user", "content": "How many orders are there?"},
+            *whole["messages"],
+            {"role": "assistant", "content": "long " * 9500},
+            {"role": "user", "content": "List them all"},
+        ],
+        [{"type": "function", "function": {"name": "search_knowledge_base"}}],
+        max_tool_iterations = 0 if final_pass else 5,
+        context_overflow = "truncate_oldest",
+        context_policy = "rolling",
+        rag_scope = {"thread_id": "t1", "context_length": 32_768},
+    )
+    opening, continued = (payload["messages"] for payload in payloads)
+    found = [m["content"] for m in opening if m["role"] == "tool"]
+    assert lines[-1] in found[0] and found[1] == tools._DOCUMENT_ABOVE_NOTE
+    assert continued[0]["content"] == "List them all"
+    assert continued[-1]["content"].startswith(partial[:1000])
+    assert [lines[-1] in m["content"] for m in continued if m["role"] == "tool"] == [True]
+
+
 @pytest.mark.parametrize("policy", ["checkpoint", "rolling"])
 @pytest.mark.parametrize("taken_by", [None, "mcp", "tools", "thoughts", "auto_compact"])
 def test_a_long_document_that_does_not_fit_the_request_leaves_its_passages(

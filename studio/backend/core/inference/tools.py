@@ -17285,24 +17285,36 @@ _DOCUMENT_ABOVE_NOTE = (
 _DOCUMENT_GONE_NOTE = "The attached files no longer fit in this chat. Use search_knowledge_base to read parts of them."
 
 
+def holds_document(exchange: dict, messages: list[dict]) -> bool:
+    """By id and length: some callers fit copies, and a pointer shares its id with the copy it becomes."""
+    call_id = exchange["document_holder"].get("tool_call_id")
+    return any(
+        message.get("tool_call_id") == call_id
+        and len(str(message.get("content"))) >= len(exchange["document"])
+        for message in messages
+        if message.get("role") == "tool"
+    )
+
+
 def carry_document(
     exchange: dict,
     messages: list[dict],
     fits: bool = True,
 ) -> dict | None:
     """Puts the file a turn points to into that turn, in place so the fit's ids hold."""
-    note, document = _DOCUMENT_ABOVE_NOTE, exchange["document"]
-    if not fits:
-        note, document = document, _DOCUMENT_GONE_NOTE
+    document = exchange["document"]
+    old = (_DOCUMENT_ABOVE_NOTE, _DOCUMENT_GONE_NOTE) if fits else (document,)
+    new = document if fits else _DOCUMENT_GONE_NOTE
+
+    def put(text: str) -> str:
+        return next((new + text[len(o) :] for o in old if text.startswith(o)), text)
+
     end = next(event for event in exchange["events"] if event["type"] == "tool_end")
-    end["result"] = end["result"].replace(note, document, 1)
-    carrier = next(
-        (m for m in messages if m.get("tool_call_id") == end["tool_call_id"]),
-        None,
-    )
+    end["result"] = put(end["result"])
+    carrier = next((m for m in messages if m.get("tool_call_id") == end["tool_call_id"]), None)
     if carrier is not None:
-        carrier["content"] = carrier["content"].replace(note, document, 1)
-    exchange["document_holder"] = carrier if fits else None
+        carrier["content"] = put(carrier["content"])
+        exchange["document_holder"] = carrier
     return carrier
 
 

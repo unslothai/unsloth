@@ -67078,6 +67078,7 @@ class LlamaCppBackend:
             build_rag_autoinject,
             carry_document,
             compaction_receipt_field,
+            holds_document,
             execute_tool,
             result_reader_for,
             PythonCallAnalyses,
@@ -67282,17 +67283,14 @@ class LlamaCppBackend:
 
         def _fit_with_document(messages, **fit):
             fitted, truncation = _fit_with_instruction_pins(messages, **fit)
-            holder = (_auto or {}).get("document_holder")
-            if holder is None or any(message is holder for message in fitted):
+            if not (_auto and _auto.get("document_holder")) or holds_document(_auto, fitted):
                 return fitted, truncation
             # The fit took the file: this turn carries it, and older results make room instead.
             carried = carry_document(_auto, messages)
             anchors = {*(fit.pop("anchor_ids", None) or ()), id(carried)}
             fit.pop("on_compacting", None)
             refitted = _fit_with_instruction_pins(messages, anchor_ids = anchors, **fit)
-            if (refitted[1] or {"fits": True}).get("fits") and any(
-                message is carried for message in refitted[0]
-            ):
+            if (refitted[1] or {"fits": True}).get("fits") and holds_document(_auto, refitted[0]):
                 return refitted
             carry_document(_auto, messages, fits = False)
             return fitted, truncation
@@ -67660,7 +67658,7 @@ class LlamaCppBackend:
             if context_overflow != "truncate_oldest" or not self._effective_context_length:
                 return None
             try:
-                _fitted, _truncation = _fit_with_instruction_pins(
+                _fitted, _truncation = _fit_with_document(
                     list(candidate),
                     continue_final_message = continue_flag,
                     keeps_boundary = continue_flag and _keeps_compaction_boundary(thread_id),
