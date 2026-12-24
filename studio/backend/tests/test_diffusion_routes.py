@@ -274,7 +274,6 @@ def _post_download_plan(client, **body):
 
 @pytest.mark.parametrize("post", [_post_download_plan, _post_load])
 def test_engine_prediction_runs_off_the_event_loop(client, monkeypatch, post):
-    # Looking for the native engine can run its binary (up to 20 s); every other request would wait for it.
     import asyncio
 
     import core.inference.diffusion_engine_router as engine_router
