@@ -8242,6 +8242,8 @@ def _ltx25_denoise_price_mib(
 VIDEO_WAN_TI2V_DENOISE_PRICE_ENV = "UNSLOTH_VIDEO_WAN_TI2V_DENOISE_PRICE"
 # Measured on a T4 at 1280x704x121 (27,280 tokens), above the floor: one branch per call 2,859 MiB, a paired CFG step 5,456 MiB.
 _WAN_TI2V_BRANCH_KIB_PER_TOKEN = 98.0
+# Of those, the timestep table and embedding (7 x 3072 numbers a token), gone with video_wan_time_rows.
+_WAN_TI2V_TIMESTEP_KIB_PER_TOKEN = 42.0
 _WAN_TI2V_FIXED_MIB = 256
 _WAN_TI2V_PRICE_MARGIN = 1.15
 
@@ -8267,11 +8269,15 @@ def wan_ti2v_denoise_mib(
     tokens: int,
     branches: str = "plain",
     compute_bytes: int = 2,
+    frame_rows: bool = False,
 ) -> int:
     import math
 
     held = 1 if branches == "plain" else 2
-    per_branch = _WAN_TI2V_BRANCH_KIB_PER_TOKEN * int(tokens) / 1024.0
+    per_token = _WAN_TI2V_BRANCH_KIB_PER_TOKEN
+    if frame_rows:
+        per_token -= _WAN_TI2V_TIMESTEP_KIB_PER_TOKEN
+    per_branch = per_token * int(tokens) / 1024.0
     widen = max(1.0, int(compute_bytes or 2) / 2.0)
     return int(math.ceil(held * per_branch * widen * _WAN_TI2V_PRICE_MARGIN)) + _WAN_TI2V_FIXED_MIB
 
@@ -8316,10 +8322,11 @@ def _wan_ti2v_request_plan(
             if armed
             else "plain"
         )
-        plain_mib = wan_ti2v_denoise_mib(tokens = tokens, compute_bytes = compute_bytes)
-        guided_mib = wan_ti2v_denoise_mib(
-            tokens = tokens, branches = guided, compute_bytes = compute_bytes
-        )
+        from .video_wan_time_rows import holds_frame_rows
+
+        price = dict(tokens = tokens, compute_bytes = compute_bytes, frame_rows = holds_frame_rows(pipe))
+        plain_mib = wan_ti2v_denoise_mib(**price)
+        guided_mib = wan_ti2v_denoise_mib(branches = guided, **price)
         # Not the recorded peak: a plain render's one-branch peak under this key would wave the next pair through.
         plain_cfg = guided != "plain" and int(floor_mib) + guided_mib > int(available_mib)
         return {
