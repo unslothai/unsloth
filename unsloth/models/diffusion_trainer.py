@@ -10,6 +10,7 @@ from typing import Optional
 import torch
 from trl import SFTConfig
 
+from ..context_parallel import _cp_requested
 from ..trainer import UnslothTrainer
 from .diffusion_loss import compile_backbone_layers, diffusion_compile_mode
 from .diffusion_profiles import resolve_diffusion_profile, unwrap_diffusion_model
@@ -109,6 +110,12 @@ class DiffusionTrainer(UnslothTrainer):
             raise ValueError(
                 "Unsloth: DiffusionTrainer needs a text-diffusion model. "
                 f"Got model_type={getattr(_unwrap_config(model), 'model_type', None)!r}."
+            )
+        if _cp_requested(kwargs) or (getattr(args, "context_parallel_size", 1) or 1) > 1:
+            raise NotImplementedError(
+                "Unsloth: DiffusionTrainer does not support context parallelism: every token attends to the whole "
+                "row, which is split over the GPUs. Unset UNSLOTH_CP_SIZE / context_parallel_size (or cp in "
+                "UNSLOTH_PARALLEL) and train with DDP, UNSLOTH_FSDP2=1 or UNSLOTH_TP_SIZE."
             )
         self.diffusion_profile = profile
         self._diffusion_metrics = defaultdict(list)
