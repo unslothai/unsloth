@@ -267,3 +267,10 @@ test("a row's menus are built when they open, not with every row drawn", () => {
     assert.ok(APP_SIDEBAR.includes(`{() => ${items}, DROPDOWN_ROW_MENU)}`), items);
   }
 });
+
+test("a page change redraws the sidebar once per address, not on every router step", () => {
+  // The router compares by identity, so a select that builds an object needs structural sharing.
+  const select = /useRouterState\(\{\s*select: \(s\) => \(\{[\s\S]*?\}\),([\s\S]*?)\}\);/.exec(APP_SIDEBAR);
+  assert.ok(select, "the sidebar follows the address through one select");
+  assert.match(select[1], /structuralSharing: true/);
+});

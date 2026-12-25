@@ -1457,6 +1457,8 @@ export function AppSidebar() {
       // Pathname and search as one string: a dep follows it without a fresh object per render.
       href: s.location.href,
     }),
+    // Without it the new object redraws the sidebar on every step of a page change, not once per address.
+    structuralSharing: true,
   });
   // A page can gate its tour behind a capability check, so route alone is not enough.
   const routeTourId = getTourId(pathname);
