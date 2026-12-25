@@ -496,6 +496,71 @@ def test_chats_that_take_turns_are_served_as_often_as_before(kind, rewritten, tu
             assert not step or served == count, (chats, step)
 
 
+def _long_chat(turn, backend, chat, rewrites):
+    """[(turn, prompt, reused)] of one chat: four turns with a tool round, a regenerate, an edit of
+    the second message and a new first message. ``rewrites``: every reply loses its beginning."""
+    turns = []
+
+    def ask(name, prompt):
+        reply, cached = turn(backend, prompt)
+        turns.append((name, prompt, cached))
+        return prompt + (reply[-3:] if rewrites else reply)
+
+    def user(i, n = 40):
+        return _ids(n, 100 + 10 * chat + i)
+
+    first = history = ask("1", _ids(1500, chat))
+    history = ask("2", history + user(1))
+    history = ask("3", history + user(2))
+    if not rewrites:
+        history = history[:-12] + user(9, 12)  # The template writes the tool call its own way.
+    history = ask("tool", history + user(3)) + user(4)
+    ask("4", history)
+    ask("4 again", history)
+    ask("edited next", ask("edited", first + user(5)) + user(6))
+    ask("new", _ids(1500, 50 + chat))
+    return turns
+
+
+def test_an_edit_reuses_what_whole_caches_did(turn, monkeypatch):
+    """Room for six large states, as for Granite 4 H Micro. ``before`` is what the six whole caches
+    kept without snapshots reused."""
+    backend = _backend("lfm2")
+    cold = mlx_cache.make_prompt_cache(backend._model)
+    backend._model(mx.array([_ids(500, 0)]), cache = cold)
+    state = cache_entries_nbytes([e for e in cold if type(e) is not mlx_cache.KVCache])
+    monkeypatch.setattr(mlx_inference, "PROMPT_SNAPSHOT_STATE_BYTES", 7 * state - 1)
+    before = [0, 1512, 1564, 1564, 1668, 1668, 1512, 1564, 0]
+    for chat in range(2):
+        for (name, _prompt, cached), least in zip(_long_chat(turn, backend, chat, False), before):
+            assert cached >= least, (chat, name)
+
+
+@pytest.mark.parametrize("kind", ["gpt_oss", "gemma3"])
+def test_a_long_chat_leaves_no_copy_of_its_rows_per_turn(kind, turn, monkeypatch):
+    """Where the window slides nothing was kept before, so what stays between turns is bounded: the
+    last chat, and beside it ``PROMPT_SNAPSHOT_STATE_BYTES`` with its KV rows."""
+    backend = _backend(kind)
+    turn(backend, _ids(1600, 0))
+    history = backend._prompt_cache_history
+    one_chat = history._snapshots.nbytes
+    share = 2 * one_chat
+    monkeypatch.setattr(mlx_inference, "PROMPT_SNAPSHOT_STATE_BYTES", share)
+    held, insert = [], history.insert
+
+    def inserted(*args, **kwargs):
+        insert(*args, **kwargs)
+        held.append(history._snapshots.nbytes)
+
+    monkeypatch.setattr(history, "insert", inserted)
+    for chat in range(1, 3):
+        turns = _long_chat(turn, backend, chat, True)
+        for name, prompt, cached in turns:
+            # All but what is new since the prompt it goes on from.
+            assert cached >= (0 if name in ("1", "new") else len(prompt) - 45), (chat, name)
+    assert max(held) <= share + 1.2 * one_chat
+
+
 def test_a_saved_chat_restores_its_turn_and_a_prompt_boundary(tmp_path):
     from core.inference.mlx_inference import load_resume_cache, save_resume_cache
     for kind in STUCK:

@@ -1188,20 +1188,9 @@ class VLMPromptSnapshotStore:
             self.discard(other)
         self.release_held()
 
-    def thin(self, count, chats):
-        """Down to ``count``. Of ``chats``, (key, tokens) newest first, each keeps its longest
-        snapshot, then its second, and so on; what none of them continues goes first."""
-        if len(self._entries) <= count:
-            return
-        kept = {}
-        for age, (key, token_ids) in enumerate(chats):
-            lengths = [n for n, _ in self.prefixes_of(key, token_ids)]
-            for depth, n in enumerate(lengths):
-                item = (key, tuple(token_ids[:n]))
-                kept[item] = min(kept.get(item, (depth, age)), (depth, age))
-        # ``sorted`` is stable: among equals the oldest goes first.
-        worst = sorted(self._entries, key = lambda item: kept.get(item, (math.inf, 0)), reverse = True)
-        for item in worst[: len(self._entries) - count]:
+    def drop(self, items):
+        """Discard ``items``, but not the shorter snapshots that read their rows."""
+        for item in items:
             self._hand_down(item, refresh = False)
             self.discard(item)
 
@@ -4652,6 +4641,7 @@ PROMPT_CACHE_FALLBACK_BYTES = 2 * 1024**3
 PROMPT_SNAPSHOT_ENTRIES = 24
 # Recurrent state and slid windows are copied for each snapshot (about 80 MB for Granite 4 H, 3 MB
 # for gpt-oss 20B): keep as many as fit here, but the last turn of every chat answered at once.
+# Where a window slides, also the most that chats beside those may hold, KV rows included.
 PROMPT_SNAPSHOT_STATE_BYTES = 512 * 1024**2
 # Longer than what a template appends to open the reply ("<|im_start|>assistant\n<think>\n").
 GENERATION_PROMPT_TOKENS = 64
@@ -4731,6 +4721,8 @@ class _PromptBoundaries:
         self._history, self._cached = history, cached
         self._keeps = functools.partial(_owner_eligible, rows = rows, converts = False)
         self._last = 0
+        # Where the last token of the prompt starts, once known.
+        self.prompt_n = 0
         self.banked = []
         self.nbytes = 0
 
@@ -4761,6 +4753,54 @@ class _PromptBoundaries:
         return banked
 
 
+class _SnapshotChat:
+    """The snapshots of one chat: up to three of its last turn (the whole turn, its prompt, the
+    prompt clear of what opened the reply) and the one that served each turn before it."""
+
+    def __init__(self, key, tokens, lengths, prompt_n, turn):
+        self._key, self._tokens, self._prompt_n, self._turn = key, tokens, prompt_n, turn
+        self._last = [(key, tuple(tokens[:n])) for n in lengths]
+        self._before = {}
+        # Which of its last turn's snapshots this chat's next turn is known to continue.
+        self._continues = None
+
+    def continued_by(self, key, tokens):
+        """Whether ``tokens`` repeat the last prompt, but for what opened the reply."""
+        n = max(self._prompt_n - GENERATION_PROMPT_TOKENS, self._prompt_n // 2)
+        return key == self._key and tokens[:n] == self._tokens[:n]
+
+    def _kind(self, item):
+        """0 for the whole turn, 1 for its prompt, 2 for a shorter one."""
+        n = len(item[1])
+        return 0 if n > self._prompt_n else 1 if n == self._prompt_n else 2
+
+    def follow(self, last):
+        self._before, self._continues = dict(last._before), last._continues
+        if self._prompt_n == last._prompt_n:
+            # Regenerated: says nothing about how the reply is rendered, and read no prompt anew.
+            self._last += [
+                i for i in last._last if len(i[1]) <= self._prompt_n and i not in self._last
+            ]
+            return
+        used = next((i for i in last._last if tuple(self._tokens[: len(i[1])]) == i[1]), None)
+        if used is not None:
+            self._continues = last._kind(used)
+            self._before[used] = (2 if self._continues else 0, -last._turn)
+
+    def ranks(self, live = False):
+        """{snapshot: (how soon it may go, age)}, lowest last. Whole turns were all that was kept
+        before, so they come first, with the prompt a ``live`` chat is known to continue."""
+        ranks = dict(self._before)
+        for item in self._last:
+            kind = self._kind(item)
+            ranks[item] = (kind + (kind > 0 and self._continues is not None), -self._turn)
+        # Where the last turn left no such snapshot, an earlier one serves.
+        needed = [i for i in self._last if self._kind(i) == self._continues] or [*self._before][-1:]
+        if self._continues and needed:
+            ranks[needed[0]] = (0 if live else 1, -self._turn)
+        return ranks
+
+
 class _MLXPromptCacheHistory:
     def __init__(
         self,
@@ -4787,8 +4827,9 @@ class _MLXPromptCacheHistory:
         self._snapshots = VLMPromptSnapshotStore(max_bytes, PROMPT_SNAPSHOT_ENTRIES)
         self._recording = weakref.WeakSet()
         self._most_at_once = 1
-        # The last turn of each chat the snapshots serve, oldest first: (key, tokens, prompt tokens).
-        self._chats = []
+        self._max_entries = max_entries
+        # One for each chat the snapshots serve, the last answered at the end.
+        self._chats, self._turns = [], 0
 
     def coverage(self, cache):
         """As ``_kv_prefix_coverage``, past the model's own windows: a cold prefill slides those
@@ -4837,13 +4878,46 @@ class _MLXPromptCacheHistory:
             if over > 0:
                 store.trim_to(n_bytes = max(store.nbytes - over, 0))
 
-    @staticmethod
-    def _continues(key, tokens, chat_key, chat_tokens, prompt_n):
-        """Whether the turn repeats the chat's last prompt, but for what opened the reply."""
-        n = max(prompt_n - GENERATION_PROMPT_TOKENS, prompt_n // 2)
-        return key == chat_key and tokens[:n] == chat_tokens[:n]
+    def _remember(self, key, tokens, lengths, prompt_n):
+        """Note the turn whose snapshots, longest first, are ``lengths``, as its chat's last one."""
+        self._turns += 1
+        chat = _SnapshotChat(key, tokens, lengths, prompt_n, self._turns)
+        for last in reversed(self._chats):
+            if last.continued_by(key, tokens):
+                chat.follow(last)
+                self._chats.remove(last)
+                break
+        self._chats.append(chat)
 
-    def _insert_snapshots(self, key, tokens, cache, banked):
+    def _thin(self, count, slides):
+        """Down to ``count`` snapshots, then to as many whole caches as the LRU keeps, and where a
+        window ``slides`` (nothing was kept before) to the bytes the chats not answered now may hold."""
+        store = self._snapshots
+        idle, live = self._chats[: -self._most_at_once], self._chats[-self._most_at_once :]
+        ranks = {}
+        for chat in self._chats:
+            for item, rank in chat.ranks(chat in live).items():
+                ranks[item] = min(rank, ranks.get(item, rank))
+        # What no chat continues has no rank and goes first.
+        worst = sorted(store._entries, key = lambda i: ranks.get(i, (9, 0)), reverse = True)
+        store.drop(worst[: max(len(worst) - count, 0)])
+
+        live = {item for chat in live for item in chat.ranks()}
+        spare = [[item] for item in list(store._entries) if item not in ranks]
+        spare += [[item for item in chat.ranks() if item not in live] for chat in idle]
+        for items in spare:
+            beside = sum(nbytes for item, (_, nbytes) in store._entries.items() if item not in live)
+            whole = len(store) - len(store._bases)
+            if whole <= max(self._max_entries, self._most_at_once) and not (
+                slides and beside > PROMPT_SNAPSHOT_STATE_BYTES
+            ):
+                break
+            store.drop([item for item in items if item in store._entries])
+        self._chats = [
+            chat for chat in self._chats if any(item in store._entries for item in chat.ranks())
+        ]
+
+    def _insert_snapshots(self, key, tokens, cache, banked, prompt_n):
         compact_sliding_windows(cache)
         covered = self.coverage(cache)
         classes = _kv_classes()
@@ -4884,21 +4958,23 @@ class _MLXPromptCacheHistory:
             logger.debug("MLX prompt cache: skipping cache with unverifiable prefix coverage")
             return
         moves = {id(b[1]): [i for i, e in enumerate(b[1]) if _moved(e)] for b in banked}
-        prompt_n = max((n for n, entries, _ in banked if entries is not final), default = 0)
+        prompt_n = prompt_n or max(
+            (n for n, entries, _ in banked if entries is not final), default = 0
+        )
         banked = publish_skeletons(banked, cache)
         if not banked:
             return
         self._newest = (key, tokens[: max(item[0] for item in banked)], prompt_n)
         self._oversized = None
         _store_published(self._snapshots, key, tokens, banked, moves)
-        self._chats = [chat for chat in self._chats if not self._continues(key, tokens, *chat)]
-        self._chats.append((key, tokens, prompt_n or len(tokens)))
-        # Up to three a turn, beside the one it continued.
-        self._snapshots.thin(
-            max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
-            [chat[:2] for chat in reversed(self._chats)],
+        self._remember(
+            key, tokens, sorted({n for n, _, _ in banked}, reverse = True), prompt_n or len(tokens)
         )
-        del self._chats[:-PROMPT_SNAPSHOT_ENTRIES]
+        # Up to three a turn, beside the one it continued.
+        self._thin(
+            max(4 * self._most_at_once, PROMPT_SNAPSHOT_STATE_BYTES // max(state, 1)),
+            slides = any(getattr(e, "max_size", None) for e in _flatten_kv_entries(cache)),
+        )
         self._fit(self._lru, self._snapshots)
 
     def _lend(self, key, tokens):
@@ -5048,7 +5124,8 @@ class _MLXPromptCacheHistory:
         # By what the cache holds, so a restored one lands here too. Not the LRU: it trims what it
         # holds, and its copies of one chat share no rows.
         if covered is not None and self._stuck(cache, covered):
-            self._insert_snapshots(key, list(tokens), cache, banked)
+            prompt_n = boundaries.prompt_n if boundaries is not None else 0
+            self._insert_snapshots(key, list(tokens), cache, banked, prompt_n)
             return
         sizes = [_kv_entry_nbytes(entry) for entry in cache]
         if any(size is None for size in sizes):
@@ -7524,7 +7601,10 @@ class MLXInferenceBackend:
         if history is None or key is None or not tokens or not isinstance(cache, list):
             return None
         try:
-            return history.record(cache, cached, len(tokens) + int(max_new_tokens or 0))
+            boundaries = history.record(cache, cached, len(tokens) + int(max_new_tokens or 0))
+            if boundaries is not None:
+                boundaries.prompt_n = len(tokens) - 1
+            return boundaries
         except Exception as exc:
             logger.debug("MLX prompt cache: prompt boundaries not recorded (%s)", exc)
             return None
