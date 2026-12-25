@@ -3890,6 +3890,9 @@ def apply_pipeline_parallel(
             "Unsloth: apply_pipeline_parallel cannot split an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with pipeline parallel is not supported."
         )
+    if isinstance(model, nn.Module):
+        from .layout_offload import refuse_swapped
+        refuse_swapped(model, "pipeline parallel")
     _check_torch_pipelining()
     config = config or PPConfig()
     spec = schedule_spec(schedule)
