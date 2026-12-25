@@ -154,13 +154,37 @@ def test_checkpoints_name_the_original_and_resume(tmp_path):
     _check(tmp_path / "out" / "checkpoint-2", copy)
 
 
-def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatch):
+@pytest.fixture
+def no_hub(monkeypatch):
+    """A push that is not faked completely would create a repository as the user who runs the tests: no login, offline, an
+    address nobody answers, and every connection is refused and counted."""
+    import socket
+
+    import huggingface_hub
+
+    for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_TOKEN_PATH", os.devnull)
+    monkeypatch.setattr(huggingface_hub.constants, "ENDPOINT", "http://127.0.0.1:9")
+    calls = []
+
+    def refuse(_socket, address, *_args):
+        calls.append(address)
+        raise OSError(f"this test may not connect to {address}")
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *address, **_k: refuse(None, address[:2]))
+    return calls
+
+
+def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatch, no_hub):
     import huggingface_hub
     import transformers.utils.hub as hub
 
     copy, sent = _copy(tmp_path), {}
-    # Nothing here may reach the Hub, whatever route this Transformers takes.
-    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", True)
     created = lambda *_a, **_k: types.SimpleNamespace(repo_id = "some-org/lora")
     monkeypatch.setattr(huggingface_hub.HfApi, "create_repo", created)
     monkeypatch.setattr(hub, "create_repo", created, raising = False)
@@ -176,6 +200,7 @@ def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatc
     model = _lora(copy)
     monkeypatch.setattr(type(model), "_upload_modified_files", upload)
     model.push_to_hub("some-org/lora")
+    assert no_hub == [], "the push reached the network"
     assert fp8.ADAPTER_BASE_RECORD in sent
     assert json.loads(sent["adapter_config.json"])["base_model_name_or_path"] == "org/tiny"
     assert not [name for name, text in sent.items() if copy in text]
