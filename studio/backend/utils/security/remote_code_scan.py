@@ -141,23 +141,30 @@ def hub_config_path(
 ) -> Optional[str]:
     """Hub config path, None when absent, raises on other failures; probes first so 404s aren't cached.
     One ``commits`` list per repo pass: an answer names its commit and proves read access."""
-    from huggingface_hub import hf_hub_download, try_to_load_from_cache
+    from huggingface_hub import hf_hub_download
     from huggingface_hub.errors import LocalEntryNotFoundError
+    from huggingface_hub.file_download import (
+        _cache_commit_hash_for_specific_revision,
+        repo_folder_name,
+    )
     from huggingface_hub.utils import EntryNotFoundError
     from hub.utils.hf_tokens import anonymous_retrying
     from utils.hf_probe import hf_file_definitely_absent
     from utils.models.model_config import commit_listing
 
     def on_disk() -> Optional[str]:
-        if not commits or not commits[-1]:
+        commit = commits[-1] if commits else None
+        if not commit:
             return None
-        found = try_to_load_from_cache(
-            model_name, cfg_name, cache_dir = active_hf_hub_cache(), revision = commits[-1]
-        )
-        # A branch may be named like a commit, and the cache follows its ref first.
-        return (
-            found if isinstance(found, str) and commits[-1] in pathlib.Path(found).parts else None
-        )
+        repo = repo_folder_name(repo_id = model_name, repo_type = "model")
+        folder = os.path.join(active_hf_hub_cache(), repo)
+        path = os.path.join(folder, "snapshots", commit, *cfg_name.split("/"))
+        if not os.path.isfile(path):
+            return None
+        # As hf_hub_download does: a load that finds the Hub gone reads the commit this ref names.
+        with contextlib.suppress(OSError):
+            _cache_commit_hash_for_specific_revision(folder, "main", commit)
+        return path
 
     hf_hub_download = anonymous_retrying(hf_hub_download)
     reads = _CONFIG_READS.get()
@@ -187,6 +194,9 @@ def hub_config_path(
             if isinstance(exc, LocalEntryNotFoundError):
                 return None
             path = None
+        # The download asked again: unless it got the commit named before, the next config asks, too.
+        if commits and (path is None or commits[-1] not in pathlib.Path(path).parts):
+            commits.clear()
     if key is not None:
         reads[key] = path
     return path

@@ -339,6 +339,33 @@ def test_a_commit_pushed_during_a_check_is_read_from_then_on(hub):
     assert _files(asked)[:2] == ["config.json", "tokenizer_config.json"]
 
 
+def test_a_download_that_lands_on_a_newer_commit_ends_the_reads_from_the_older_one(hub):
+    snapshot = _publish(hub, "org/repo", {**TEXT, "preprocessor_config.json": "{}"})
+    (snapshot / "tokenizer_config.json").unlink()
+
+    def push(number):
+        if number == 3:
+            hub.repos["org/repo"]["preprocessor_config.json"] = CODE
+
+    hub.before_answer = push
+    verdict, asked = hub.requests(lambda: _verdict("org/repo"))
+    assert verdict is True
+    assert _files(asked)[:3] == ["config.json", "tokenizer_config.json", "tokenizer_config.json"]
+
+
+def test_the_commit_judged_online_is_the_one_an_offline_load_reads(hub, monkeypatch):
+    _publish(hub, "org/repo", {**TEXT, "config.json": CODE})
+    refs = hub.cache / "models--org--repo" / "refs" / "main"
+    older = refs.read_text(encoding = "utf-8")
+    _publish(hub, "org/repo", TEXT)
+    refs.write_text(older, encoding = "utf-8")
+    assert _verdict("org/repo") is False
+    assert refs.read_text(encoding = "utf-8") == hub.commit("org/repo")
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(hf_constants, "HF_HUB_OFFLINE", True)
+    assert _verdict("org/repo") is False
+
+
 def test_a_listing_the_hub_cut_short_does_not_prove_a_file_absent(hub):
     _publish(hub, "org/repo", TEXT)
     hub.repos["org/repo"]["processor_config.json"] = CODE
