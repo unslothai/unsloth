@@ -211,8 +211,6 @@ def test_restored_mistral_call_keeps_system_in_the_last_instruction(monkeypatch)
 
 
 class _NineCharIdTokenizer(_CallTokenizer):
-    """As Mistral v0.3 and Nemo: every call and result needs an id of nine characters, and the override has no tools."""
-
     limit = 0
 
     def __init__(self):

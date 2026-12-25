@@ -428,8 +428,7 @@ def _render_with_empty_call_content(tokenizer, messages, tools_kwargs):
 
 
 def _nine_char_call_ids(tokenizer, conversation):
-    """Mistral v0.3 and Nemo refuse a row unless each call and its result share an id of nine alphanumerics.
-    Datasets have OpenAI ids ("call_...") or none: number the calls of such a row. An empty list is no call."""
+    """Mistral v0.3 and Nemo refuse a row unless each call and its result share a nine-alphanumeric id; an empty tool_calls list is no call."""
     from core.inference.chat_template_helpers import _NINE_CHAR_ID, _NINE_CHAR_ID_CHECK
 
     def calls_of(message):
@@ -514,8 +513,7 @@ def _render_messages(tokenizer, conversation, tools = None, fallback_without_too
 
 
 def _call_probe(conversation):
-    # A function name may also appear in a user message or in the tools catalog.
-    # Change it only on the assistant turn, once per call, in a probe copy.
+    # Mark names only on assistant calls: a name may also appear in user text or the tools catalog.
     if not isinstance(conversation, list):
         return conversation, []
     probe = list(conversation)
@@ -562,8 +560,7 @@ def _template_render_stats(tokenizer, rows):
 
 
 def _first_call_row(dataset, column):
-    # Only inspect the nested list offsets. Decoding every conversation just
-    # to find a sparse call is expensive, especially on long-context datasets.
+    # Find the first call from Arrow list lengths: decoding every conversation is slow on long contexts.
     import pyarrow as pa
     import pyarrow.compute as pc
 
@@ -719,8 +716,7 @@ def _with_system_turn(convo, system):
 
 
 def _system_in_last_user_turn(tokenizer, turns):
-    """Mistral v0.3 and Nemo write the system text only when the chat ends in a user turn, so a training row lost it.
-    Put it where they do for a reply: in front of the last user text."""
+    """Mistral v0.3 and Nemo write the system text only when the chat ends in a user turn: otherwise prepend it to the last user text."""
     template = getattr(tokenizer, "chat_template", None)
     if not (isinstance(template, str) and "loop.last and system_message is defined" in template):
         return turns
@@ -731,7 +727,6 @@ def _system_in_last_user_turn(tokenizer, turns):
     for index in range(len(turns) - 1, 0, -1):
         user = turns[index]
         if isinstance(user, dict) and user.get("role") == "user":
-            # A chat that ends here keeps its system turn: the template writes it itself.
             if index == len(turns) - 1 or not isinstance(user.get("content"), str):
                 return turns
             merged = {**user, "content": text + "\n\n" + user["content"]}
