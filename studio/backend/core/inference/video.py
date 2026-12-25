@@ -2841,6 +2841,22 @@ def _assert_local_ltx_header_matches(
         )
 
 
+def _ltx_dev_gguf(
+    fam: Any,
+    gguf_filename: Optional[str],
+    repo_id: Optional[str],
+    display_repo_id: Optional[str] = None,
+    variant_id: Optional[str] = None,
+) -> bool:
+    """Whether a GGUF is an LTX-2, 2.3 or 2.5 dev file: the INT8 multiply was compared on distilled ones only.
+    ``variant_id``: what the weights of an LTX-2.3 file say, before any name."""
+    if getattr(fam, "name", None) != "ltx-2":
+        return _ltx25_dev_load(fam, "gguf", gguf_filename, repo_id, display_repo_id)
+    from .video_ltx2 import ltx2_distilled_ids
+
+    return not ltx2_distilled_ids(variant_id, gguf_filename, display_repo_id, repo_id)
+
+
 def _ltx25_dev_load(
     fam: Any,
     kind: str,
@@ -9800,7 +9816,11 @@ class VideoBackend:
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
             from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+
             hand_media_imports_to_load("video load", logger)
+            from . import page_read_ahead
+
+            page_read_ahead.speed_chosen(kwargs.get("speed_mode"))
             gate_torch_stack_import("video load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
@@ -14846,7 +14866,7 @@ class VideoBackend:
             _load_token is not None
             and kind == "gguf"
             and str(speed_mode or "").strip().lower() not in (SPEED_OFF, SPEED_MAX)
-            and not _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+            and not _ltx_dev_gguf(fam, gguf_filename, repo_id, display_repo_id, variant_id)
         ):
             from . import diffusion_gguf_w8a8
             self._start_int8_check_builds(
@@ -16439,7 +16459,7 @@ class VideoBackend:
         if (
             kind == "gguf"
             and "compiled_dequant" in speed_optims
-            and not _ltx25_dev_load(fam, kind, gguf_filename, repo_id, display_repo_id)
+            and not _ltx_dev_gguf(fam, gguf_filename, repo_id, display_repo_id, variant_id)
         ):
             from . import diffusion_gguf_w8a8
             if diffusion_gguf_w8a8.install(

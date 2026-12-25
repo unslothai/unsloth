@@ -17555,7 +17555,7 @@ _PIN_OPT_INS = (
         gpu_only = True,
         hip_archs = frozenset({"gfx1201"}),
     ),
-    # Prompts of Gemma 4 26B and 12B on Strix Halo: the global attention layers use the matrix instructions. Measured on Linux only.
+    # Prompts of Gemma 4 26B and 12B on Strix Halo: the global attention layers use the matrix instructions.
     _PinOptIn(
         "GGML_HIP_FA_WMMA_512",
         "UNSLOTH_HIP_FA_WMMA_512",
@@ -17563,8 +17563,7 @@ _PIN_OPT_INS = (
         _GEMMA4_ARCHS,
         backends = frozenset({"rocm", "unified"}),
         # not gpu_only: a chat-only install plans this APU without a GPU count
-        when = lambda cmd, env: sys.platform.startswith("linux")
-        and not _args_keep_target_on_cpu(cmd, env),
+        when = lambda cmd, env: not _args_keep_target_on_cpu(cmd, env),
         markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
         hip_archs = frozenset({"gfx1151"}),
     ),

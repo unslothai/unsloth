@@ -4112,6 +4112,9 @@ def apply_pipeline_parallel(
     if moe is not None:
         # This stage's routers report their logits into the context while its forward runs.
         pp_stage.ctx.moe = moe
+        from ._block_compile import ROUTER_COLLECTORS
+
+        ROUTER_COLLECTORS.add(pp_stage.ctx)
         for i in owned:
             for module in layers[i].modules():
                 if isinstance(module, moe.router_class):
