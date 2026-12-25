@@ -2602,7 +2602,8 @@ async def _stream_with_studio_tools(
         # A listing released in this round still owes the model the declared tools.
         elif not (held and controller.release_mcp_listing) and not controller.retrying_wrong_name:
             fruitless_turns += 1
-            if fruitless_turns >= _MAX_FRUITLESS_TURNS:
+            # A model that was just told to answer gets the pass for it.
+            if fruitless_turns >= _MAX_FRUITLESS_TURNS + controller.force_final_answer:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
                 break
         out_of_turns = provider_turns == max_provider_turns - 1
