@@ -4,6 +4,7 @@
 const KEPT =
   /^(?:p|h[1-6]|blockquote|ul|ol|li|table|thead|tbody|tr|th|td|code|strong|b|em|i|del|s|sup|sub)$/;
 const AROUND = /^(?:ul|ol|table|thead|tbody|tr)$/;
+const PIECES = ["data-reasoning-list-continuation", "data-table-continuation"];
 const BLOCK_START = /^<(?:div|p|h[1-6r]|blockquote|[uo]l|table|pre)\b/;
 
 const escape = (text: string) =>
@@ -36,7 +37,8 @@ export function selectionHtml(range: Range, text: string): string {
   }
   if (!top) return "";
   let words = "";
-  let splitCode = false;
+  // Long reasoning is drawn in pieces, which would be pasted as separate blocks, steps and headers.
+  let split = false;
 
   const link = (element: Element, inner: string): string => {
     const href = element.getAttribute("href") ?? "";
@@ -45,8 +47,7 @@ export function selectionHtml(range: Range, text: string): string {
 
   const codeBlock = (pre: Element, cut: boolean): string => {
     const frame = pre.parentElement;
-    // Long reasoning code is drawn in several pieces, which would be pasted as separate blocks.
-    if (pre.tagName !== "PRE" && !/\baui-reasoning-code-first\b/.test(frame?.className ?? "")) splitCode = true;
+    if (pre.tagName !== "PRE" && !/\baui-reasoning-code-first\b/.test(frame?.className ?? "")) split = true;
     // Each line is drawn as its own block, with no line break in the page.
     const lines = Array.from(pre.querySelectorAll("code > .block"));
     let code = "";
@@ -61,6 +62,8 @@ export function selectionHtml(range: Range, text: string): string {
       }
       code += data.endsWith("\n") ? data : `${data}\n`;
     }
+    // The selection only touches the block at its edge.
+    if (cut && !code.trim()) return "";
     words += code;
     const language = /(?:^|\s)(language-[\w+#-]+)/.exec(
       `${pre.className} language-${frame?.getAttribute("data-language") ?? ""}`,
@@ -122,6 +125,7 @@ export function selectionHtml(range: Range, text: string): string {
     // A diagram brings its own style sheet.
     if (display === "none" || tag === "style") return "";
     if (tag === "br" || tag === "hr") return `<${tag}>`;
+    if (PIECES.some((piece) => element.hasAttribute(piece))) split = true;
     if (isCodeBlock(element)) return codeBlock(element, cutStart || cutEnd);
     if (tag === "img") {
       const alt = isCopied(getComputedStyle(element)) ? (element.getAttribute("alt") ?? "") : "";
@@ -163,5 +167,5 @@ export function selectionHtml(range: Range, text: string): string {
   }
   if (around) html = link(around, html);
   const structured = /<(?!\/?(?:p|div|br|span)\b)/.test(html);
-  return structured && !splitCode && letters(words) === letters(text) ? html : "";
+  return structured && !split && letters(words) === letters(text) ? html : "";
 }

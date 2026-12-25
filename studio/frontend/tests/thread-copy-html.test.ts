@@ -42,6 +42,9 @@ class FakeNode {
   getAttribute(name: string): string | null {
     return this.attributes[name] ?? null;
   }
+  hasAttribute(name: string): boolean {
+    return name in this.attributes;
+  }
   contains(node: FakeNode | null): boolean {
     return node === this || (node !== null && this.contains(node.parentElement));
   }
@@ -267,6 +270,22 @@ test("code in the reasoning is copied as a code block", () => {
   assert.deepEqual(Object.keys(copy(code, { from: "def", to: "pass" })), ["text/plain"]);
   // The rest of a long block, drawn apart.
   assert.deepEqual(Object.keys(copy(list + code + reasoningCode("<span>f()</span>", ""))), ["text/plain"]);
+});
+
+test("a list or table that long reasoning draws in pieces is copied as plain text only", () => {
+  const steps = (mark: string) => `<div><ol><li>Mix.</li></ol></div><div><ol><li${mark}>Wait.</li><li>Bake.</li></ol></div>`;
+  const table = "<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>";
+  assert.deepEqual(Object.keys(copy(steps(' data-reasoning-list-continuation=""'))), ["text/plain"]);
+  assert.deepEqual(Object.keys(copy(`${table}<div data-table-continuation="true">${table}</div>`)), ["text/plain"]);
+  assert.ok(copy(steps(""))["text/html"]);
+});
+
+test("a code block the selection only touches leaves no empty block", () => {
+  const code = '<pre><code><span class="block">a = 1</span><span class="block">b = 2</span></code></pre>';
+  const list = "<ul><li>one</li><li>two</li></ul>";
+  assert.equal(copy(code + list, { after: "b = 2", to: "two" })["text/html"], list);
+  assert.equal(copy(list + code, { from: "one", before: "a = 1" })["text/html"], list);
+  assert.deepEqual(Object.keys(copy(`<p>one</p>${code}`, { from: "one", before: "a = 1" })), ["text/plain"]);
 });
 
 test("part of a table keeps each value under its own column", () => {
