@@ -1315,7 +1315,7 @@ def _mlp_output_linear(module, hidden):
 
 
 def _nothing_compiles():
-    # Never imported here: importing it hooks DDP, and a rank that alone does so waits for the others forever.
+    # Never import _block_compile here: importing it hooks DDP, and one rank doing so alone hangs the rest.
     blocks = sys.modules.get(f"{__package__}._block_compile")
     if blocks is not None:
         return blocks.graphs_quiet(stock = True)
@@ -1335,7 +1335,7 @@ def _probe_first_token(model):
     if _parallel_layout_requested() or any(
         hasattr(p, "placements") or p.is_meta for p in model.parameters()
     ):
-        return None  # a rank holds only a part of the model, or accelerate streams it in
+        return None
     ids = _first_token_ids(model, embedding.weight.shape[0])
     names = {id(module): name for name, module in model.named_modules()}
     blocks, writers, peaks, hooks = model.get_submodule(prefix), {}, {}, []
@@ -1366,7 +1366,7 @@ def _probe_first_token(model):
                     hooks.append(child.register_forward_hook(watch(i)))
         if not writers:
             return {}
-        # Eval: no dropout, no gradient checkpointing (its offload buffers expect a backward).
+        # No gradient checkpointing: its offload buffers expect a backward.
         for module in training:
             module.training = False
         with (
@@ -1390,7 +1390,7 @@ def _probe_first_token(model):
 
 
 def int8_exact_linears(model):
-    """ids of Linears to keep out of int8: those writing the first token's huge activation (Qwen3-1.7B: 1.2% loss if rounded)."""
+    """ids of Linears to keep out of int8: MLP outputs writing the first token's huge activation, or all 16-bit MLP outputs when the probe can't run (Qwen3-1.7B: 1.2% loss if rounded)."""
     if os.environ.get("UNSLOTH_INT8_LORA_EXACT", "1").strip().lower() in (
         "0",
         "false",
