@@ -217,11 +217,16 @@ def fits_host_ram(width: int, height: int) -> bool:
 
 
 def release() -> None:
-    """Drop the cached decoder (model unload): its fp32 weights would otherwise stay in host RAM."""
+    """Drop the cached decoder (model unload, or a render without room for it) and give its memory back to the OS:
+    freed fp32 weights would otherwise stay with this process."""
     with _LOCK:
         _EPOCH[0] += 1
+        held = bool(_CACHE)
         _CACHE.clear()
         _FAILED.clear()
+    if held:
+        from core.inference.diffusion_memory import reclaim_host_memory
+        reclaim_host_memory(logger = logger)
 
 
 def check(vae_path: str) -> None:

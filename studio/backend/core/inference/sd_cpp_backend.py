@@ -6217,10 +6217,11 @@ class SdCppDiffusionBackend:
         total = max(1, int(batch_size))
         # CPU-only FLUX.2 renders: the server returns the final latent and torch decodes it (sd_cpp_torch_vae).
         out_w, out_h = hires_plan.target if hires_plan is not None else (int(width), int(height))
-        torch_vae = {
-            "on": sd_cpp_torch_vae.applies(state, layers = layers)
-            and sd_cpp_torch_vae.fits_host_ram(out_w, out_h)
-        }
+        torch_vae = {"on": sd_cpp_torch_vae.applies(state, layers = layers)}
+        if torch_vae["on"] and not sd_cpp_torch_vae.fits_host_ram(out_w, out_h):
+            # Short of RAM: the decoder of an earlier, smaller picture would take page cache from the model files.
+            sd_cpp_torch_vae.release()
+            torch_vae["on"] = False
 
         def _torch_decoder_ready() -> bool:
             # A bad file must not cost a re-render: its header is read before asking for a latent.

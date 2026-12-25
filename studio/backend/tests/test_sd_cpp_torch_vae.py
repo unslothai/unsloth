@@ -550,6 +550,22 @@ def test_a_host_without_room_for_the_decode_keeps_the_server_decode(tmp_path, mo
     assert tv.fits_host_ram(1 << 20, 1 << 20), "unknown host RAM is not a refusal"
 
 
+def test_a_render_without_room_gives_the_decoder_back(tmp_path, monkeypatch):
+    from core.inference import diffusion_memory
+
+    trims = []
+    monkeypatch.setattr(diffusion_memory, "reclaim_host_memory", lambda **_kw: trims.append(1))
+    server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
+    b, state = _backend(tmp_path, server)
+    b._generate_server(state, **_kwargs())
+    assert server.calls == ["latent"] and tv._CACHE and not trims
+    monkeypatch.setattr(tv, "fits_host_ram", lambda *_a: False)
+    b._generate_server(state, **_kwargs())
+    assert server.calls == ["latent", "png"] and not tv._CACHE and trims == [1]
+    b._generate_server(state, **_kwargs())
+    assert trims == [1], "nothing held, nothing to give back"
+
+
 def test_a_batched_latent_decodes_one_image_at_a_time(tmp_path, monkeypatch):
     _vae, path = _tiny_vae_file(tmp_path)
     torch.manual_seed(2)
