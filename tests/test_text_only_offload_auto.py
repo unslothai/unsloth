@@ -5,8 +5,10 @@
 
 import ast
 import copy
+import importlib
 import inspect
 import os
+import sys
 import textwrap
 from types import SimpleNamespace
 
@@ -48,6 +50,9 @@ def repo(tmp_path):
 
 @pytest.fixture
 def one_card(monkeypatch):
+    # Another test file leaves a stand-in planner in sys.modules.
+    monkeypatch.delitem(sys.modules, "unsloth_zoo.device_map_planner", raising = False)
+    importlib.import_module("unsloth_zoo.device_map_planner")
     monkeypatch.setattr(lu, "DEVICE_TYPE_TORCH", "cuda", raising = False)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
