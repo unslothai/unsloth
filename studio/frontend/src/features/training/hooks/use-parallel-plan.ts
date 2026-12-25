@@ -54,6 +54,7 @@ export function buildParallelPlanRequest(
   request.offload_layers = offloadForLayout(
     request.offload_layers as number | "auto",
     fields,
+    capabilities,
   );
   return { ...request, ...fields };
 }

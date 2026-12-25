@@ -35,12 +35,13 @@ if torchao_utils is not None:
             )
 
             config = (
-                Int8WeightOnlyConfig()
+                Int8WeightOnlyConfig(set_inductor_config = False)
                 if torchao_config == "int8wo"
-                else Float8WeightOnlyConfig()
+                else Float8WeightOnlyConfig(set_inductor_config = False)
                 if torchao_config == "fp8wo"
                 else Int4WeightOnlyConfig(
                     group_size = 32,
+                    set_inductor_config = False,
                     int4_packing_format = Int4PackingFormat.TILE_PACKED_TO_4D,
                     int4_choose_qparams_algorithm = Int4ChooseQParamsAlgorithm.HQQ,
                 )
