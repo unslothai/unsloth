@@ -118,8 +118,10 @@ test("a PDF that is never finished gives its worker to the next one once removed
   await new Promise((done) => setTimeout(done, 20));
   assert.deepEqual(made.map(({ jobs, ended }) => [jobs, ended]), [[1, false], [1, false]]);
   const started = made;
-  installWorker("runs");
   removals[2]!.abort();
+  await reads[2];
+  assert.deepEqual(started.map(({ ended }) => ended), [false, false]);
+  installWorker("runs");
   const next = extractPdfAttachmentText(pdf("Sales"));
   removals[0]!.abort();
   assert.equal(await next, text("Sales"));

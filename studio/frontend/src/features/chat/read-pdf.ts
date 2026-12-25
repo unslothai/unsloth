@@ -55,8 +55,18 @@ const waiting: (() => void)[] = [];
 
 /** Reads in a worker of its own, since PDF.js never finishes some damaged files; reads here if none starts. */
 export async function readPdf(file: Blob, password?: string, signal?: AbortSignal): Promise<PdfText> {
+  signal?.throwIfAborted();
   if (reading < MAX_WORKERS) reading++;
-  else await new Promise<void>((next) => waiting.push(next));
+  else
+    await new Promise<void>((next, stop) => {
+      waiting.push(next);
+      signal?.addEventListener("abort", () => {
+        const at = waiting.indexOf(next);
+        if (at < 0) return;
+        waiting.splice(at, 1);
+        stop(signal.reason);
+      });
+    });
   try {
     signal?.throwIfAborted();
     return await readInWorker(file, password, signal);
