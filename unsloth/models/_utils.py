@@ -8022,7 +8022,12 @@ def score_kept_eval_rows(inputs, kept, rows):
     inputs = dict(inputs)
     for key in ("labels", "shift_labels"):
         targets = inputs.get(key)
-        if not isinstance(targets, torch.Tensor) or targets.dim() < 2:
+        # Floats are multi-label targets, whose loss has no ignore index.
+        if (
+            not isinstance(targets, torch.Tensor)
+            or targets.dim() < 2
+            or targets.is_floating_point()
+        ):
             continue
         if kept == 0 or targets.shape[0] == rows:
             inputs[key] = targets.clone()

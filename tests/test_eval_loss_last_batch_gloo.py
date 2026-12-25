@@ -111,3 +111,16 @@ def test_full_batches_equal_one_process(tmp_path):
     one = _evaluate(tmp_path, lengths, world = 1, batch = 4)
     assert two["loss"] == pytest.approx(one["loss"], rel = 1e-5)
     assert two["loss"] == pytest.approx(_token_mean(two, 4), rel = 1e-5)
+
+
+def test_only_token_targets_are_ignored():
+    import torch
+    from unsloth.models._utils import score_kept_eval_rows
+
+    tokens, multi_label = torch.ones(2, 3, dtype = torch.long), torch.ones(2, 3)
+    assert score_kept_eval_rows({"labels": tokens}, 1, 2)["labels"].tolist() == [
+        [1] * 3,
+        [-100] * 3,
+    ]
+    assert tokens.eq(1).all()
+    assert score_kept_eval_rows({"labels": multi_label}, 1, 2)["labels"] is multi_label
