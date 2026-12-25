@@ -7864,6 +7864,28 @@ def _rebind_hooked_instances(model, cls, before):
     return rebound
 
 
+# A device_map over several cards puts a hook on every module inside a layer, and accelerate's hook looks for `.to` on
+# every keyword argument. Dynamo cannot trace that for a number that changes per batch (the longest document of a packed
+# row): the layer's compile stops there, and its pieces and the hooks themselves are compiled again and again instead.
+_HOOK_SKIPPED_NUMBERS = ("max_length_q", "max_length_k")
+
+
+def _hooks_leave_packed_numbers(layers):
+    """Accelerate's hooks inside `layers` pass the packed rows' plain numbers on without looking at them."""
+    for layer in layers:
+        for module in layer.modules():
+            hook = module.__dict__.get("_hf_hook")
+            if type(hook).__name__ != "AlignDevicesHook":
+                continue
+            keys = (
+                [hook.skip_keys] if isinstance(hook.skip_keys, str) else [*(hook.skip_keys or ())]
+            )
+            missing = [key for key in _HOOK_SKIPPED_NUMBERS if key not in keys]
+            if missing:
+                # A new list: accelerate gives all hooks of a model the same one.
+                hook.skip_keys = keys + missing
+
+
 def disable_block_compile(model):
     """Run every wrapped block of `model` eager, as UNSLOTH_BLOCK_COMPILE=0 at load would. Returns how many."""
     count = 0
@@ -7998,6 +8020,7 @@ def patch_block_compile(model):
         if nf4 is not None:
             # Hooked Linear4bit layers inside blocks (dispatch_model) hold the forward _nf4_in_blocks replaced.
             _rebind_hooked_instances(model, nf4, before)
+    _hooks_leave_packed_numbers(compiled_layers)
     kinds, mixes = {}, {}
     for layer in compiled_layers:
         kinds.setdefault(type(layer), set()).add(_layer_kind(layer))
