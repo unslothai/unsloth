@@ -2630,9 +2630,13 @@ def decode_step(
         with _BACKEND.device(index):
             return decode_step(model, forward, kwargs, eager_regions)
 
-    from ._decode_promote import cached_experts
+    from ._decode_promote import cached_experts, streams_layers
 
     experts = state.experts = cached_experts(model)
+    if experts is None and streams_layers(model):
+        # A recording cannot hold the copies: do not try, and do not ask again in this call.
+        state.call_eager = "offload_layers streams layers from host RAM in this step"
+        return _refusal(state, state.call_eager)
     if experts is not None and not hasattr(experts, "cut"):
         return _refusal(state, "this unsloth_zoo cannot cut a graph where it copies experts")
     if experts is not None and experts.many(int(ids.shape[0])):

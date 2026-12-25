@@ -556,6 +556,18 @@ def test_capture_failure_falls_back_for_the_key(host, llama):
     assert s["eager_steps"] == 8, s
 
 
+def test_layers_streamed_from_host_ram_are_not_recorded(host, llama, monkeypatch):
+    from unsloth.models import _decode_promote
+
+    asked = []
+    monkeypatch.setattr(_decode_promote, "streams_layers", lambda model: asked.append(1) or True)
+    s = _both(llama, *_ids(llama))
+    reason = "offload_layers streams layers from host RAM in this step"
+    assert s["captures"] == 0 and s["capture_errors"] == [] and not host.graphs, s
+    # Asked once per call, and each step runs eagerly.
+    assert len(asked) == 1 and s["refusals"] == {reason: 9} and s["eager_steps"] == 9, s
+
+
 def test_capture_failure_is_not_retried_after_invalidate(host, llama, monkeypatch):
     resets = []
     monkeypatch.setattr(G, "_reset_rng_capture_flag", lambda device: resets.append(device))

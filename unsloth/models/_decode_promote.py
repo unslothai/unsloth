@@ -86,6 +86,14 @@ def cached_experts(model):
     return getattr(_live_swap(model), "_experts", None)
 
 
+def streams_layers(model):
+    """offload_layers copies whole layers to the card in each step of the running generate."""
+    swapper = _live_swap(model)
+    if swapper is None or _lifted(swapper) or _caches_experts(swapper):
+        return False
+    return any(not b.in_vram() for b in getattr(swapper, "blocks", ()) if hasattr(b, "in_vram"))
+
+
 def layers_lifted(model):
     """Whether every offload_layers layer of `model` is in GPU memory for the running generate."""
     swapper = _live_swap(model)
@@ -129,6 +137,20 @@ def _input_ids(args, kwargs):
 
 def _on_cuda(tensor):
     return tensor.is_cuda
+
+
+def _generate_card(ids, swapper):
+    """The card this generate runs on, else None. generate() also takes ids in host RAM, as the tokenizer returns them:
+    they run on the card of the offloaded layers."""
+    if _on_cuda(ids):
+        return ids.device
+    if ids.device.type != "cpu":
+        return None
+    for block in getattr(swapper, "blocks", ()):
+        home = getattr(block, "home", None)
+        if home is not None and torch.device(home).type == "cuda":
+            return torch.device(home)
+    return None
 
 
 def _max_new_tokens(model, kwargs, prompt_len):
@@ -569,7 +591,8 @@ def generate_with_decode_promote(generate, for_training = None):
             return generate(self, *args, **kwargs)
         ids = _input_ids(args, kwargs) if _enabled() else None
         batch = prompt_len = new_tokens = None
-        if ids is not None and _on_cuda(ids):
+        device = None if ids is None else _generate_card(ids, swapper)
+        if device is not None:
             batch, prompt_len = int(ids.shape[0]), int(ids.shape[-1])
             new_tokens = _max_new_tokens(self, kwargs, prompt_len)
         if new_tokens is None or new_tokens < _MIN_NEW_TOKENS:
@@ -577,7 +600,6 @@ def generate_with_decode_promote(generate, for_training = None):
             return generate(self, *args, **kwargs)
         rows = _rows(self, kwargs, batch)
         key = (rows, _bucket(prompt_len))
-        device = ids.device
         working = _working_set(self, key, _floor_bytes(swapper))
         # A disk tier keeps its estimate: its layers cannot come back during a generate.
         grows = None
