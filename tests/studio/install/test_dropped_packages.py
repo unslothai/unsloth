@@ -15,7 +15,8 @@ sys.path.insert(0, str(REPO / "studio"))
 import install_manifest as im  # noqa: E402
 
 LAST_PASS = 2_000_000_000.0
-BEFORE, AFTER = LAST_PASS - 60, LAST_PASS + 60
+BEFORE, AFTER = LAST_PASS - 600, LAST_PASS + 600
+STUDIO = ("fastapi", "uvicorn", "pydantic", "pandas", "jinja2", "httpx")
 
 
 @pytest.fixture
@@ -47,7 +48,8 @@ def venv(tmp_path, monkeypatch):
             lines = [f"Name: {name}", "Version: 1.0", *(f"Requires-Dist: {r}" for r in requires)]
             (info / "METADATA").write_text("Metadata-Version: 2.1\n" + "\n".join(lines) + "\n")
             (info / "INSTALLER").write_text(installer + "\n")
-            (info / "RECORD").touch()
+            (site / f"{name}.pyd").touch()
+            (info / "RECORD").write_text(f"{name}.pyd,,\n")
             os.utime(info / "RECORD", (when, when))
             return info
 
@@ -56,8 +58,9 @@ def venv(tmp_path, monkeypatch):
             remove, settled = im.dropped_packages(last_pass and last_pass * 1000, files)
             return sorted(remove), set(settled)
 
-    (files / "studio.txt").write_text("fastapi\n")
-    Venv.add("fastapi")
+    (files / "studio.txt").write_text("\n".join(STUDIO))
+    for number, name in enumerate(STUDIO):
+        Venv.add(name, when = BEFORE + (-1 if number < 3 else 1))
     return Venv
 
 
@@ -153,14 +156,15 @@ def stack(monkeypatch):
 
 def test_the_pass_removes_reports_and_remembers(venv, stack, monkeypatch, capsys):
     venv.add("jiwer")
-    venv.add("mammoth")
+    venv.add("mammoth", "cobble")
+    venv.add("cobble")
     asked = []
     monkeypatch.setattr(stack, "REQ_ROOT", venv.requirements)
     monkeypatch.setattr(
         stack, "_uninstall_distribution", lambda name: asked.append(name) or name == "jiwer"
     )
     stack._remove_dropped_packages(LAST_PASS * 1000)
-    assert sorted(asked) == ["jiwer", "mammoth"]
+    assert asked == ["jiwer", "mammoth"], "cobble stays, because mammoth does"
     said = capsys.readouterr().out
     assert "jiwer" in said and "mammoth" not in said
     settled = im.settled_dropped_packages()
@@ -208,7 +212,7 @@ def test_no_requirement_file_asks_for_an_extra():
 
 def test_a_package_somebody_added_long_ago_stays(venv):
     venv.add("scipy", when = BEFORE - 7 * 86400)
-    venv.add("jiwer", when = BEFORE - 60)
+    venv.add("jiwer")
     remove, settled = venv.ask()
     assert remove == ["jiwer"] and "scipy" in settled
 
@@ -227,3 +231,121 @@ def test_an_update_of_an_update_changes_nothing(venv):
         assert venv.ask() == ([], set())
         im.settle_dropped_packages([])
     assert record.read_bytes() == before
+
+
+@pytest.mark.parametrize("seconds", [-30, 30])
+def test_a_package_added_right_after_an_install_or_right_before_an_update_stays(venv, seconds):
+    """Every later pass ends after it, so only the packages around it tell whose it is."""
+    venv.add("scipy", when = BEFORE + seconds)
+    remove, settled = venv.ask()
+    assert remove == [] and "scipy" in settled
+
+
+def test_an_upgrade_by_the_user_that_moved_some_of_studios_packages_stays(venv):
+    day = BEFORE - 86400
+    moved = ("requests", "urllib3", "rich", "pygments")
+    with (venv.requirements / "studio.txt").open("a") as file:
+        file.write("\n" + "\n".join(moved))
+    for number, name in enumerate(moved):
+        venv.add(name, when = day + (-1 if number < 2 else 1))
+    venv.add("librosa", when = day)
+    assert venv.ask()[0] == []
+
+
+def test_two_records_of_a_package_are_not_studios(venv, monkeypatch):
+    venv.add("scipy", installer = "pip")
+    venv.add("jiwer")
+    other = venv.add("scipy-again")
+    (other / "METADATA").write_text("Metadata-Version: 2.1\nName: scipy\nVersion: 2.0\n")
+    assert venv.ask()[0] == ["jiwer"]
+
+
+def test_an_extra_that_the_user_asked_for_keeps_its_packages(venv):
+    """`uv pip install markitdown[docx]` finds Studio's mammoth and records nothing about the extra."""
+    venv.add("mammoth", "cobble")
+    venv.add("cobble")
+    venv.add("jiwer")
+    venv.add("lxml")
+    lines = [f'{name}; extra == "docx"' for name in ("mammoth", "lxml")]
+    venv.add("markitdown", *lines, 'markitdown[docx]; extra == "all"', when = AFTER)
+    assert venv.ask()[0] == ["jiwer"]
+
+
+def test_an_extra_that_is_not_all_there_or_of_a_package_of_studios_keeps_nothing(venv):
+    lines = ('mammoth; extra == "docx"', 'lxml; extra == "docx"')
+    venv.add("mammoth")
+    info = venv.add("markitdown", *lines, when = AFTER)
+    assert venv.ask()[0] == ["mammoth"], "lxml is not there"
+    venv.add("lxml")
+    assert venv.ask()[0] == []
+    os.utime(info / "RECORD", (BEFORE, BEFORE))
+    assert venv.ask()[0] == ["mammoth"], "Studio installed markitdown, and without the extra"
+
+
+def test_a_package_in_use_stays_whole_with_what_it_requires(venv, monkeypatch):
+    """Windows: uv would delete the metadata, fail at the loaded file, and leave a scikit-learn that cannot be
+    imported, removed or installed again."""
+    venv.add("scikit-learn", "scipy", "joblib")
+    venv.add("scipy")
+    venv.add("joblib")
+    venv.add("jiwer")
+    in_use = ["scikit-learn.pyd"]
+
+    def open_file(path, *args, **kwargs):
+        if Path(path).name in in_use:
+            raise PermissionError(13, "in use")
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(im.sys, "platform", "win32")
+    monkeypatch.setattr(im, "open", open_file, raising = False)
+    remove, settled = venv.ask()
+    assert remove == ["jiwer"]
+    assert not settled & {"scikit-learn", "scipy", "joblib"}, "asked again by the next update"
+    in_use.clear()
+    assert venv.ask()[0] == ["jiwer", "joblib", "scikit-learn", "scipy"]
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason = "needs a folder that this user may not change"
+)
+def test_a_package_in_a_folder_that_may_not_be_changed_stays_whole(venv):
+    info = venv.add("jiwer")
+    folder = info.parent / "jiwer"
+    folder.mkdir()
+    (folder / "a.py").touch()
+    (info / "RECORD").write_text("jiwer/a.py,,\n")
+    os.utime(info / "RECORD", (BEFORE, BEFORE))
+    folder.chmod(0o555)
+    try:
+        assert venv.ask()[0] == []
+    finally:
+        folder.chmod(0o755)
+    assert venv.ask()[0] == ["jiwer"]
+
+
+def test_a_package_comes_before_what_it_requires(venv):
+    venv.add("cobble")
+    venv.add("scikit-learn", "scipy")
+    venv.add("scipy")
+    venv.add("mammoth", "cobble")
+    names, _ = im.dropped_packages(LAST_PASS * 1000, venv.requirements)
+    assert names.index("scikit-learn") < names.index("scipy")
+    assert names.index("mammoth") < names.index("cobble")
+
+
+def test_an_installer_that_replaces_itself_hands_the_time_on(venv, stack, monkeypatch):
+    """`unsloth studio update` runs the old copy first, which drops the manifest before the new one starts."""
+    started = []
+
+    class Done:
+        returncode = 0
+
+    monkeypatch.setattr(stack.subprocess, "run", lambda *a, env, **k: started.append(env) or Done)
+    monkeypatch.setattr(stack, "_LAST_PASS_MS", 7.0)
+    stack._rerun_replaced_installer()
+    monkeypatch.setattr(stack.os, "environ", started[0])
+    assert stack._last_pass_end_ms() == 7.0
+    del started[0][stack._LAST_PASS_ENV]
+    assert stack._last_pass_end_ms() is None, "an older installer started this one"
+    started[0][stack._LAST_PASS_ENV] = str(None)
+    assert stack._last_pass_end_ms() is None, "a first installation"

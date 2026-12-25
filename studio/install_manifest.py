@@ -1063,33 +1063,110 @@ def settle_dropped_packages(names, root: Optional[Path] = None) -> None:
         pass
 
 
-# A pass installs many packages at once. One without any of Studio's this near in time was somebody else's idea.
-_SAME_PASS_S = 3600
+# A pass installs a package between many others of Studio's (real PCs: 80 to 250 in 2 to 10 seconds). What the user, or a
+# script right after the installer, added comes after all of them, and an upgrade by the user brings only a few along.
+_SAME_PASS_S = 60
+_SAME_PASS_NEIGHBOURS = 3
 
 
 def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
-    """Installed by uv, before the end of Studio's last pass, and together with packages Studio asks for."""
+    """Installed by uv, before the end of Studio's last pass, and with packages Studio asks for before and after it."""
+    from bisect import bisect_left, bisect_right
     from importlib.metadata import distributions
 
     times: Dict[str, float] = {}
+    foreign: set = set()
     for dist in distributions(path = _metadata_scan_paths()):
-        folder = Path(dist._path)
-        if (
-            _is_pip_backup(dist)
-            or (dist.read_text("INSTALLER") or "").strip() != "uv"
-            or (folder / "direct_url.json").exists()
-        ):
+        if _is_pip_backup(dist):
             continue
         try:
-            times[_canonical(dist.metadata["Name"])] = (folder / "RECORD").stat().st_mtime
-        except (OSError, TypeError):
+            name = _canonical(dist.metadata["Name"])
+            folder = Path(dist._path)
+            if (
+                (dist.read_text("INSTALLER") or "").strip() != "uv"
+                or (folder / "direct_url.json").exists()
+                or name in times  # two records of one package: either may be the user's
+            ):
+                foreign.add(name)
+            times[name] = (folder / "RECORD").stat().st_mtime
+        except Exception:  # noqa: BLE001 - unreadable, so not known to be ours
             continue
-    ours = [when for name, when in times.items() if name in wanted]
+    ours = sorted(when for name, when in times.items() if name in wanted and name not in foreign)
+
+    def among_ours(when: float) -> bool:
+        before = bisect_right(ours, when) - bisect_left(ours, when - _SAME_PASS_S)
+        after = bisect_right(ours, when + _SAME_PASS_S) - bisect_left(ours, when)
+        return min(before, after) >= _SAME_PASS_NEIGHBOURS
+
     return {
         name
         for name, when in times.items()
-        if when * 1000 <= last_pass_ms and any(abs(when - other) <= _SAME_PASS_S for other in ours)
+        if name not in foreign and when * 1000 <= last_pass_ms and among_ours(when)
     }
+
+
+def _would_be_half_removed(name: str) -> bool:
+    """uv deletes a package's metadata first. If it then meets a file that is in use (Windows) or a folder it may not
+    change, the rest stays, cannot be imported, and uv can neither remove it nor install the package again."""
+    from importlib.metadata import distributions
+
+    folders: set = set()
+    for dist in distributions(name = name, path = _metadata_scan_paths()):
+        for file in dist.files or ():
+            path = Path(dist.locate_file(file))
+            folders.add(path.parent)
+            if sys.platform == "win32" and path.suffix.lower() in (".pyd", ".dll", ".exe"):
+                try:
+                    # Windows refuses to open a loaded library for writing.
+                    with open(path, "r+b"):
+                        pass
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return True
+    return any(folder.is_dir() and not os.access(folder, os.W_OK) for folder in folders)
+
+
+def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set) -> Dict[str, set]:
+    """Package -> the installed packages that require it, without what those in *alone* declare. *studio*: what Studio
+    asks for or installed."""
+    from packaging.requirements import Requirement
+
+    def applies(requirement, extra: str = "") -> bool:
+        return requirement.marker is None or requirement.marker.evaluate({"extra": extra})
+
+    rows = {
+        key: [Requirement(line) for line in requires]
+        for key, (_, requires) in index.items()
+        if key not in alone
+    }
+    # An extra counts once something that counts asks for it.
+    extras: Dict[str, set] = {key: {""} for key in rows}
+    # Nothing records that the user asked for markitdown[docx]. An extra of a package that only the user can have asked
+    # for counts if all that it names is installed.
+    others = {_canonical(row.name) for each in rows.values() for row in each if applies(row)}
+    for key in rows.keys() - others - studio:
+        optional = [row for row in rows[key] if not applies(row) and _canonical(row.name) != key]
+        for extra in re.findall(r'"([^"]+)"', " ".join(str(row.marker) for row in optional)):
+            brings = [_canonical(row.name) for row in optional if applies(row, extra)]
+            if brings and index.keys() >= set(brings):
+                extras[key].add(extra)
+
+    needed_by: Dict[str, set] = {}
+    waiting = [(key, row) for key, each in rows.items() for row in each]
+    found = True
+    while found:
+        found, rest = False, []
+        for key, row in waiting:
+            if not any(applies(row, extra) for extra in extras[key]):
+                rest.append((key, row))
+                continue
+            found = True
+            name = _canonical(row.name)
+            needed_by.setdefault(name, set()).add(key)
+            extras.setdefault(name, {""}).update(row.extras)
+        waiting = rest
+    return needed_by
 
 
 def dropped_packages(
@@ -1097,10 +1174,9 @@ def dropped_packages(
     req_root: Path,
     root: Optional[Path] = None,
 ) -> Tuple[List[str], List[str]]:
-    """(to remove, settled without removing) among DROPPED_PACKAGES. A package that is still required is in
-    neither. *last_pass_ms* is when Studio's last pass ended; without it nobody can tell whose a package is."""
-    from packaging.requirements import Requirement
-
+    """(to remove, settled without removing) among DROPPED_PACKAGES. A package that is still required, or that cannot
+    be removed now, is in neither. The first list names a package before what it requires. *last_pass_ms* is when
+    Studio's last pass ended; without it nobody can tell whose a package is."""
     # Colab and a user's own environment hold packages that Studio never installed.
     if not ((root or venv_root()) / SIDECAR_OWNED_MARKER).is_file():
         return [], []
@@ -1113,51 +1189,31 @@ def dropped_packages(
         return {_canonical(row[0]) for row in rows if row and _marker_applies(row[1])}
 
     wanted = set().union(*map(named, TRACKED_REQUIREMENT_FILES))
-    alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
-    waiting = [
-        (key, Requirement(line))
-        for key, (_, requires) in index.items()
-        if key not in alone
-        for line in requires
-    ]
-    # An extra counts once something that counts asks for it.
-    extras: Dict[str, set] = {}
-    needed_by: Dict[str, set] = {}
-    found = True
-    while found:
-        found, rest = False, []
-        for key, requirement in waiting:
-            marker = requirement.marker
-            asked = extras.get(key, {""})
-            if marker is not None and not any(marker.evaluate({"extra": e}) for e in asked):
-                rest.append((key, requirement))
-                continue
-            found = True
-            name = _canonical(requirement.name)
-            needed_by.setdefault(name, set()).add(key)
-            extras.setdefault(name, {""}).update(requirement.extras)
-        waiting = rest
-
     settled = settled_dropped_packages(root)
     names = [name for name in DROPPED_PACKAGES if name not in settled | wanted]
     gone = [name for name in names if name not in index]
     left = [name for name in names if name in index]
-    if last_pass_ms is None:
+    if last_pass_ms is None or not left:
         return [], gone
     studio = _installed_by_studio(last_pass_ms, wanted)
     theirs = [name for name in left if name not in studio]
+    alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
+    needed_by = _needed_by(index, wanted | studio, alone)
     remove: List[str] = []
+    stuck: set = set()
     while True:
         free = [
             name
             for name in left
             if name not in theirs
+            and name not in stuck
             and name not in remove
             and needed_by.get(name, set()).issubset(remove)
         ]
         if not free:
             return remove, gone + theirs
-        remove += free
+        stuck.update(filter(_would_be_half_removed, free))
+        remove += [name for name in free if name not in stuck]
 
 
 def unsatisfied_closure_requirement(

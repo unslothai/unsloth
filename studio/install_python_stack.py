@@ -5365,6 +5365,12 @@ def _uninstall_distribution(name: str) -> bool:
 
 
 def _last_pass_end_ms() -> "float | None":
+    if os.environ.get(_INSTALLER_RERUN_ENV) == "1":
+        # The installer that started this one has already dropped the manifest. An older one does not hand the time on.
+        try:
+            return float(os.environ[_LAST_PASS_ENV])
+        except (KeyError, ValueError):
+            return None
     manifest = install_manifest.read_manifest() or install_manifest.read_previous_manifest() or {}
     ended = manifest.get("completed_at_ms")
     return ended if isinstance(ended, (int, float)) else None
@@ -5377,7 +5383,11 @@ def _remove_dropped_packages(last_pass_ms: "float | None") -> None:
     try:
         importlib.invalidate_caches()
         names, settled = install_manifest.dropped_packages(last_pass_ms, REQ_ROOT)
-        removed = [name for name in names if _uninstall_distribution(name)]
+        removed = []
+        for name in names:
+            if not _uninstall_distribution(name):
+                break  # it stays, so what it requires, later in the list, has to stay too
+            removed.append(name)
         install_manifest.settle_dropped_packages([*settled, *removed])
     except Exception as exc:  # noqa: BLE001
         if VERBOSE:
@@ -12327,6 +12337,8 @@ def _read_own_source() -> "bytes | None":
 _INSTALLER_SOURCE_AT_START = _read_own_source()
 # Set on the rerun, so a second replacement cannot loop.
 _INSTALLER_RERUN_ENV = "UNSLOTH_INSTALLER_RERUN"
+_LAST_PASS_ENV = "UNSLOTH_INSTALLER_LAST_PASS_MS"
+_LAST_PASS_MS: "float | None" = None
 
 
 class _InstallerReplaced(Exception):
@@ -12352,6 +12364,7 @@ def _rerun_replaced_installer() -> int:
         pass
     env = dict(os.environ)
     env[_INSTALLER_RERUN_ENV] = "1"
+    env[_LAST_PASS_ENV] = str(_LAST_PASS_MS)
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
         env = env,
@@ -12375,7 +12388,7 @@ def _under_pass_lock(func):
 def install_python_stack() -> int:
     global USE_UV, _STEP, _TOTAL, _PROGRESS_LINE_ACTIVE
     global _INSTALL_ACTIONS, _PASS_EVIDENCE, _CONSTRAINTS_CACHE, _CLOSURE_INDEX_CACHE
-    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET
+    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET, _LAST_PASS_MS
     _STEP = 0
     # Module state reset, so a second call in one process (the tests) starts fresh.
     _INSTALL_ACTIONS = 0
@@ -12424,7 +12437,7 @@ def install_python_stack() -> int:
     _TOTAL = base_total - int(skip_base and base_requirements is None)
 
     # Before the manifest goes: it is the only record of the last run.
-    _last_pass_ms = _last_pass_end_ms()
+    _LAST_PASS_MS = _last_pass_end_ms()
     _PASS_EVIDENCE = _plan_pass(package_name, local_repo, ci_source_overlay)
 
     # Drop the manifest up front: its absence tells the CLI, setup.sh and preflight a run was interrupted.
@@ -13093,7 +13106,7 @@ def install_python_stack() -> int:
 
     # 14. Packages of older versions go. Then the final check (silent; third-party conflicts are expected), only when
     # this pass installed something or the last run had no clean answer.
-    _remove_dropped_packages(_last_pass_ms)
+    _remove_dropped_packages(_LAST_PASS_MS)
     _pip_check_ok = (_PASS_EVIDENCE or {}).get("pip_check_ok")
     if _INSTALL_ACTIONS > 0 or _pip_check_ok is not True:
         _pip_check_ok = (
