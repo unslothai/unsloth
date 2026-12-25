@@ -50,7 +50,9 @@ def test_4bit(tensors, monkeypatch):
     monkeypatch.setattr(BNB, "_eligible", lambda *args: True)
     monkeypatch.setattr(BNB, "_BNB_FUSED", False)
     layer = types.SimpleNamespace(
-        weight = types.SimpleNamespace(quant_state = types.SimpleNamespace(dtype = BF16)),
+        weight = types.SimpleNamespace(
+            quant_state = types.SimpleNamespace(dtype = BF16), device = x.device
+        ),
         compute_type_is_set = True,
     )
     _check(lambda x, delta: BNB._nf4_lora_add(layer, x)(delta), w, x, delta, exact, dy)

@@ -308,6 +308,7 @@ def _nf4_lora_add(self, x):
     compiling = torch.compiler.is_compiling()
     if (
         not self.compute_type_is_set
+        or weight.device != x.device
         or (compiling and not (_TRACE and _CACHEABLE))
         or not _eligible(self, x, weight, quant_state)
         or quant_state.dtype is not x.dtype
