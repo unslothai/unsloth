@@ -206,13 +206,21 @@ def _env_dgrad():
     return {"e4m3": E4M3, "e5m2": E5M2}.get(value, "auto")
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        raw = (os.environ.get(name) or "").strip()
+        return int(raw) if raw else default
+    except ValueError:
+        return default
+
+
 _DGRAD_DTYPE = _env_dgrad()
 _FWD_FAST_ACCUM = os.environ.get("UNSLOTH_FP8_LORA_FWD_FAST_ACCUM", "1") != "0"
 _DGRAD_FAST_ACCUM = os.environ.get("UNSLOTH_FP8_LORA_DGRAD_FAST_ACCUM", "0") == "1"
 _CACHE_T = os.environ.get("UNSLOTH_FP8_LORA_CACHE_T", "0") == "1"
 _OFFLOAD_MASTER = os.environ.get("UNSLOTH_FP8_LORA_OFFLOAD_MASTER", "1") != "0"
 _OFFLOAD_CPU_WEIGHTS = False
-_MIN_ROWS = int(os.environ.get("UNSLOTH_FP8_LORA_MIN_ROWS", "16"))
+_MIN_ROWS = _env_int("UNSLOTH_FP8_LORA_MIN_ROWS", 16)
 
 try:
     import triton
