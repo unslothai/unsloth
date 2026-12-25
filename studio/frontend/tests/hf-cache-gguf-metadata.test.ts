@@ -39,3 +39,28 @@ test("a cold metadata lookup preserves GGUF parameters and caches the result", a
   assert.equal(cached.gguf?.total, total);
   assert.equal(requests, 1);
 });
+
+test("fifteen pinned models are looked up eight at a time, each once", async () => {
+  let active = 0;
+  let most = 0;
+  const seen: string[] = [];
+  const fetchInfo: typeof fetch = async (input) => {
+    const id = String(input).split("/api/models/")[1].split(/\/revision|\?/)[0];
+    seen.push(id);
+    most = Math.max(most, ++active);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    active--;
+    return Response.json({
+      _id: id,
+      id,
+      lastModified: "2026-09-01T00:00:00Z",
+    });
+  };
+  const names = Array.from({ length: 15 }, (_, i) => `test/pinned-${i}`);
+  const rows = await Promise.all(
+    names.map((name) => cachedModelInfo({ name, fetch: fetchInfo })),
+  );
+  assert.deepEqual(rows.map((row) => row.name), names);
+  assert.deepEqual(seen, names);
+  assert.equal(most, 8);
+});
