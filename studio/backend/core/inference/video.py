@@ -21527,6 +21527,7 @@ class VideoBackend:
                 if fam.name == "ltx-2":
                     from .video_ltx2 import (
                         ensure_recompile_limit,
+                        ltx2_dev_guidance_kwargs,
                         ltx2_distilled_guidance_kwargs,
                         ltx2_distilled_ids,
                     )
@@ -21536,6 +21537,8 @@ class VideoBackend:
                         state.variant_id, state.gguf_filename, state.repo_id, state.base_repo
                     ):
                         kwargs.update(ltx2_distilled_guidance_kwargs(call_params, guidance))
+                    else:
+                        kwargs.update(ltx2_dev_guidance_kwargs(call_params, guidance))
                     # The render thread copies this thread's context, so raise the recompile limit here.
                     ensure_recompile_limit()
                 if not fam.supports_cfg:
