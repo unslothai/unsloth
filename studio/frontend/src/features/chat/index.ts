@@ -484,6 +484,10 @@ export {
   type AttachmentFileKind,
 } from "./lib/attachment-file-kind";
 export {
+  isServerDocumentAttachmentName,
+  isToolOnlyAttachmentName,
+} from "./open-document-accept";
+export {
   COMPOSER_ATTACHMENT_MAX_ROWS,
   SENT_ATTACHMENT_LIST_MAX,
   composerAttachmentsOverflow,
@@ -585,6 +589,7 @@ export {
   markThreadIncognito,
   readBackendChatThread,
 } from "./utils/chat-history-storage";
+export { withProjectPlace } from "./utils/project-files";
 export { allRecordedSandboxSessionIds } from "./utils/recorded-sandbox-session";
 export {
   markChatThreadDeleted,
@@ -728,6 +733,7 @@ export {
   SttModelNotDownloadedError,
   cancelSttDownload,
   fetchSttStatus,
+  fetchSttStatusLight,
   loadSttModel,
   startSttDownload,
   sttEngineFor,

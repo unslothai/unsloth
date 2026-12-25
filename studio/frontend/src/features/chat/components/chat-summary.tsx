@@ -22,7 +22,7 @@ import { openExternalLink, openLink } from "@/lib/open-link";
 import { MenuTickIcon } from "@/lib/tick-icon";
 import { titleWhenCut } from "@/lib/title-when-cut";
 import { cn } from "@/lib/utils";
-import { useAuiState } from "@assistant-ui/react";
+import { useAui, useAuiState } from "@assistant-ui/react";
 import {
   Attachment01Icon,
   CheckListIcon,
@@ -133,7 +133,15 @@ export function useChatHasMessages(): boolean {
   return useSummaryStore((state) => state.hasMessages);
 }
 
+let composerFiles: () => readonly File[] = () => [];
+
+/** The browser overlay renders outside the chat's runtime provider, so it cannot ask `useAui`. */
+export function unsentChatFiles(): readonly File[] {
+  return chatHasMessages() ? [] : composerFiles();
+}
+
 export function SummaryBridge() {
+  const aui = useAui();
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
   const shownId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? null);
@@ -163,6 +171,13 @@ export function SummaryBridge() {
       useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null }),
     [],
   );
+  useEffect(() => {
+    if (!shown) return;
+    composerFiles = () => aui.composer().getState().attachments.flatMap(({ file }) => file ?? []);
+    return () => {
+      composerFiles = () => [];
+    };
+  }, [aui, shown]);
   return null;
 }
 
@@ -613,7 +628,7 @@ const CHECKS_DOT = {
 };
 
 const PULL_GROUP =
-  "flex h-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-stretch overflow-hidden rounded-[calc(8px*var(--ui-space-scale,1))] bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)] text-ui-13 font-medium text-nav-fg";
+  "flex h-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-stretch overflow-hidden rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)] text-ui-13 font-medium text-nav-fg";
 const PULL_BUTTON =
   "cursor-pointer transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-open:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]";
 
@@ -637,7 +652,7 @@ function CreatePullButton({ git, onClose }: { git: ProjectGit; onClose: () => vo
             type="button"
             aria-disabled={waiting}
             onClick={() => !waiting && start()}
-            className={cn(PULL_BUTTON, "px-2", waiting && "cursor-default")}
+            className={cn(PULL_BUTTON, "px-2.5 pt-[0.2em]", waiting && "cursor-default")}
           >
             {t(PULL_KIND_LABEL[kind])}
           </button>

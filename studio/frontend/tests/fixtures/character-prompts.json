@@ -1,0 +1,392 @@
+{
+  "cases": [
+    {
+      "name": "an assistant with every placeholder of the editor's hint, a reply language and a context limit",
+      "character": {
+        "name": "Family meals",
+        "description": "You are {{char}} and plan dinners for {{user}} with {{model}}. Browser language: {{language}}. Chat opened {{date}} at {{time}} ({{datetime}}).\nNever suggest nuts.",
+        "personality": "",
+        "scenario": "",
+        "mesExample": "",
+        "systemPrompt": "",
+        "postHistoryInstructions": "Today is {{date}}, {{time}}.",
+        "depthPrompt": null,
+        "extensions": {
+          "unsloth_assistant": {
+            "emoji": "",
+            "starters": [],
+            "replyLanguage": "Spanish",
+            "contextMessages": 3
+          }
+        }
+      },
+      "persona": {
+        "name": "Pat",
+        "description": ""
+      },
+      "scene": {},
+      "turns": [
+        {
+          "role": "user",
+          "text": "[Start a new chat]",
+          "kind": "opening"
+        },
+        {
+          "role": "user",
+          "text": "Hi! What can you do?"
+        },
+        {
+          "role": "assistant",
+          "text": "I plan dinners."
+        },
+        {
+          "role": "user",
+          "text": "And lunches?"
+        },
+        {
+          "role": "assistant",
+          "text": "Those too."
+        },
+        {
+          "role": "user",
+          "text": "Plan tonight's dinner."
+        }
+      ],
+      "seed": "thread-1",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Family meals, an AI assistant helping Pat. Follow the role and instructions below. Be helpful, accurate and honest: say so when you are unsure, and ask a short question when a request is unclear. Use Markdown where it makes an answer easier to read. Always reply in Spanish.\n\n## Family meals\nYou are Family meals and plan dinners for Pat with Qwen3.5-0.8B-GGUF. Browser language: fr-CA. Chat opened December 3, 2025 at 9:05 AM (December 3, 2025 9:05 AM).\nNever suggest nuts.",
+        "turns": [
+          null,
+          null,
+          null,
+          "And lunches?",
+          "Those too.",
+          "Plan tonight's dinner.\n\nToday is December 24, 2025, 2:05 PM."
+        ],
+        "stop": []
+      }
+    },
+    {
+      "name": "an assistant whose user is called the same",
+      "character": {
+        "name": "Pat",
+        "description": "Help {{user}}.",
+        "personality": "",
+        "scenario": "",
+        "mesExample": "",
+        "systemPrompt": "",
+        "postHistoryInstructions": "",
+        "depthPrompt": null,
+        "extensions": {
+          "unsloth_assistant": {
+            "emoji": "",
+            "starters": []
+          }
+        }
+      },
+      "persona": {
+        "name": "pat",
+        "description": "{{user}} likes tea with {{char}}."
+      },
+      "scene": {},
+      "turns": [
+        {
+          "role": "user",
+          "text": "Hello {{char}}, I am {{ User }}. Vec<char> is not <USER>."
+        }
+      ],
+      "seed": "thread-1",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Pat, an AI assistant helping pat (you). Follow the role and instructions below. Be helpful, accurate and honest: say so when you are unsure, and ask a short question when a request is unclear. Use Markdown where it makes an answer easier to read.\n\n## Pat\nHelp pat (you).\n\n## pat (you)\npat (you) likes tea with Pat.",
+        "turns": [
+          "Hello Pat, I am pat. Vec<char> is not pat."
+        ],
+        "stop": []
+      }
+    },
+    {
+      "name": "a character with its own system prompt, examples, extra note, final instructions and a persona",
+      "character": {
+        "name": "Leo",
+        "description": "{{char}} teaches languages.",
+        "personality": "patient, curious",
+        "scenario": "A lesson with {{user}}.",
+        "mesExample": "<START>\r\n{{user}}: Hola!\r\n{{char}}: ¡Hola!\n<start>\n{{user}}: Adios\n{{char}}: ¡Adiós!\n",
+        "systemPrompt": "  {{original}} You are {{char}}, a tutor. Opened on {{weekday}} {{isodate}} {{isotime}}.  ",
+        "postHistoryInstructions": "[{{char}}: teach {{user}}. {{original}}]",
+        "depthPrompt": {
+          "prompt": "Reuse three earlier words. It is {{time}}.",
+          "depth": 2,
+          "role": "system"
+        },
+        "extensions": {}
+      },
+      "persona": {
+        "name": "Sam",
+        "description": "{{user}} is a nurse."
+      },
+      "scene": {},
+      "turns": [
+        {
+          "role": "user",
+          "text": "[Start a new chat]",
+          "kind": "opening"
+        },
+        {
+          "role": "assistant",
+          "text": "Which language?",
+          "kind": "reply"
+        },
+        {
+          "role": "user",
+          "text": "Spanish please"
+        },
+        {
+          "role": "assistant",
+          "text": "¡Muy bien!",
+          "kind": "reply"
+        },
+        {
+          "role": "user",
+          "text": "Give me today's practice."
+        }
+      ],
+      "seed": "thread-1",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Leo in an ongoing roleplay with Sam. Write Leo's next reply only. Stay in character and keep the scene alive: react to what just happened, act, and bring in your own ideas, feelings and small surprises instead of only asking Sam questions. Leave Sam's words, thoughts and actions to Sam. You are Leo, a tutor. Opened on Wednesday 2025-12-03 09:05.\n\n## Leo\nLeo teaches languages.\n\nLeo's personality: patient, curious\n\n## Sam (you)\nSam is a nurse.\n\n## Scenario\nA lesson with Sam.\n\n## Example dialogue\nThese examples show how Leo speaks. They are not part of the story.\n\nSam: Hola!\nLeo: ¡Hola!\n\n---\n\nSam: Adios\nLeo: ¡Adiós!",
+        "turns": [
+          "[Start a new chat]",
+          "Which language?",
+          "Spanish please\n\n[Reuse three earlier words. It is 2:05 PM.]",
+          "¡Muy bien!",
+          "Give me today's practice.\n\n[Leo: teach Sam. ]"
+        ],
+        "stop": [
+          "\nSam:"
+        ]
+      }
+    },
+    {
+      "name": "a chat scenario and an author's note replace and join the card's",
+      "character": {
+        "name": "Mira",
+        "description": "Keeps a greenhouse.",
+        "personality": "",
+        "scenario": "Dusk.",
+        "mesExample": "",
+        "systemPrompt": "",
+        "postHistoryInstructions": "",
+        "depthPrompt": null,
+        "extensions": {}
+      },
+      "persona": {
+        "name": "Pat",
+        "description": ""
+      },
+      "scene": {
+        "scenario": "  Midnight with {{char}}.  ",
+        "authorsNote": {
+          "text": "[Keep it short on {{date}}.]"
+        }
+      },
+      "turns": [
+        {
+          "role": "user",
+          "text": "[Start a new chat]",
+          "kind": "opening"
+        },
+        {
+          "role": "user",
+          "text": "Hello"
+        },
+        {
+          "role": "assistant",
+          "text": "Hi."
+        },
+        {
+          "role": "user",
+          "text": "Tell me more"
+        }
+      ],
+      "seed": "thread-1",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Mira in an ongoing roleplay with Pat. Write Mira's next reply only. Stay in character and keep the scene alive: react to what just happened, act, and bring in your own ideas, feelings and small surprises instead of only asking Pat questions. Leave Pat's words, thoughts and actions to Pat.\n\n## Mira\nKeeps a greenhouse.\n\n## Scenario\nMidnight with Mira.",
+        "turns": [
+          null,
+          "Hello\n\n[Keep it short on December 24, 2025.]",
+          "Hi.",
+          "Tell me more"
+        ],
+        "stop": [
+          "\nPat:"
+        ]
+      }
+    },
+    {
+      "name": "a note deeper than the chat lands on its first message",
+      "character": {
+        "name": "Mira",
+        "description": "",
+        "personality": "",
+        "scenario": "",
+        "mesExample": "",
+        "systemPrompt": "",
+        "postHistoryInstructions": "",
+        "depthPrompt": {
+          "prompt": "Mira hides a secret.",
+          "depth": 50,
+          "role": "system"
+        },
+        "extensions": {}
+      },
+      "persona": {
+        "name": "Pat",
+        "description": ""
+      },
+      "scene": {
+        "authorsNote": {
+          "text": "Whisper.",
+          "depth": 0
+        }
+      },
+      "turns": [
+        {
+          "role": "user",
+          "text": "Hello"
+        },
+        {
+          "role": "assistant",
+          "text": "Hi."
+        },
+        {
+          "role": "user",
+          "text": "Go on"
+        }
+      ],
+      "seed": "thread-1",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Mira in an ongoing roleplay with Pat. Write Mira's next reply only. Stay in character and keep the scene alive: react to what just happened, act, and bring in your own ideas, feelings and small surprises instead of only asking Pat questions. Leave Pat's words, thoughts and actions to Pat.",
+        "turns": [
+          "Hello\n\n[Mira hides a secret.]",
+          "Hi.",
+          "Go on\n\n[Whisper.]"
+        ],
+        "stop": [
+          "\nPat:"
+        ]
+      }
+    },
+    {
+      "name": "dice, picks, nesting, comments and unknown placeholders",
+      "character": {
+        "name": "Dé 🎲",
+        "description": "{{random:red,green\\, dark,blue}} {{random::a, b::{{char}}::c}} {{pick:x,y,z}} {{roll:2d6+1}} {{roll:20}} {{roll:d8 - 2}} {{roll:none}}.",
+        "personality": "{{reverse:Hello 🎈}} {{// hidden}}{{comment: note}}{{hidden_key: k}}{{noop}}{{unknown}} {{ }} {{{char}}} {{unclosed {{user}}",
+        "scenario": "line\n  {{trim}}\n next{{newline}}{{random:{{pick:p,q}},{{roll:{{random:4,6}}}}}} <BOT> <char> <Group> <CHARIFNOTGROUP> {{group}} {{charifnotgroup}} {{username}} {{model_name}}",
+        "mesExample": "",
+        "systemPrompt": "",
+        "postHistoryInstructions": "{{pick:one,two,three}} {{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{char}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}} }} end",
+        "depthPrompt": null,
+        "extensions": {}
+      },
+      "persona": {
+        "name": "Pat",
+        "description": ""
+      },
+      "scene": {},
+      "turns": [
+        {
+          "role": "user",
+          "text": "Hi 🎲"
+        },
+        {
+          "role": "assistant",
+          "text": "Ok"
+        },
+        {
+          "role": "user",
+          "text": "Again"
+        }
+      ],
+      "seed": "thread-🎲",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Dé 🎲 in an ongoing roleplay with Pat. Write Dé 🎲's next reply only. Stay in character and keep the scene alive: react to what just happened, act, and bring in your own ideas, feelings and small surprises instead of only asking Pat questions. Leave Pat's words, thoughts and actions to Pat.\n\n## Dé 🎲\nred a, b x 10 19 3 none.\n\nDé 🎲's personality: 🎈 olleH {{unknown}} {{ }} {Dé 🎲} {{unclosed Pat\n\n## Scenario\nlinenext\n1 Dé 🎲 Dé 🎲 Dé 🎲 Dé 🎲 Dé 🎲 Dé 🎲 Pat Qwen3.5-0.8B-GGUF",
+        "turns": [
+          "Hi 🎲",
+          "Ok",
+          "Again\n\nthree {{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{Dé 🎲}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}} }} end"
+        ],
+        "stop": [
+          "\nPat:"
+        ]
+      }
+    },
+    {
+      "name": "a character whose example dialogue is turned off in Settings",
+      "character": {
+        "name": "Pat",
+        "description": "A patient guide.",
+        "personality": "",
+        "scenario": "",
+        "mesExample": "<START>\n{{user}}: Hi\n{{char}}: Hello!",
+        "systemPrompt": "",
+        "postHistoryInstructions": "",
+        "depthPrompt": null,
+        "extensions": {
+          "unsloth_assistant": {
+            "emoji": "",
+            "starters": []
+          }
+        }
+      },
+      "persona": {
+        "name": "pat",
+        "description": "{{user}} likes tea with {{char}}."
+      },
+      "scene": {},
+      "turns": [
+        {
+          "role": "user",
+          "text": "Hello {{char}}, I am {{ User }}. Vec<char> is not <USER>."
+        }
+      ],
+      "seed": "thread-1",
+      "startedAt": 1764752700000,
+      "now": 1766585100000,
+      "model": "Qwen3.5-0.8B-GGUF",
+      "language": "fr-CA",
+      "sent": {
+        "system": "You are Pat, an AI assistant helping pat (you). Follow the role and instructions below. Be helpful, accurate and honest: say so when you are unsure, and ask a short question when a request is unclear. Use Markdown where it makes an answer easier to read.\n\n## Pat\nA patient guide.\n\n## pat (you)\npat (you) likes tea with Pat.",
+        "turns": [
+          "Hello Pat, I am pat. Vec<char> is not pat."
+        ],
+        "stop": []
+      },
+      "examples": "never"
+    }
+  ]
+}

@@ -135,12 +135,13 @@ export function MissingProjectFolder({ project }: { project: ProjectRecord }) {
   );
 }
 
-/** Keeps an unsent chat's files when its composer moves it to a project. */
-function keepDraftForProject(id: string): void {
+/** Keeps an unsent chat's files when its composer moves it to a project, and tells whether it did. */
+function keepDraftForProject(id: string): boolean {
   const here = new URLSearchParams(window.location.search);
-  if (chatHasMessages() || here.has("thread")) return;
-  if (here.get("project") === id && !here.has("new")) return;
+  if (chatHasMessages() || here.has("thread")) return false;
+  if (here.get("project") === id && !here.has("new")) return false;
   carryDraftToProject(id);
+  return true;
 }
 
 /** The chat a project is picked for, so a slow pick cannot land on another chat. */
@@ -159,10 +160,14 @@ export function chatOnScreen() {
 const unsentMoves = new Map<string, Promise<string | null>>();
 
 /** Moves the chat on screen when it was saved unsent, so its documents and question go with it. */
-function useMoveUnsentChat(): (projectId: string, threadId: string | null) => Promise<boolean> {
+function useMoveUnsentChat(): (
+  projectId: string,
+  threadId: string | null,
+  onMoved?: () => void,
+) => Promise<boolean> {
   const navigate = useNavigate();
   const detached = useInDetachedChat();
-  return async (projectId, threadId) => {
+  return async (projectId, threadId, onMoved) => {
     const runtime = useChatRuntimeStore.getState();
     if (!threadId || detached || runtime.incognito) return false;
     const route = () => {
@@ -178,6 +183,7 @@ function useMoveUnsentChat(): (projectId: string, threadId: string | null) => Pr
       if (!latest() || shownChatId() !== threadId) return movedTo;
       try {
         await moveChatItemToProject({ type: "single", id: threadId }, projectId);
+        onMoved?.();
         return projectId;
       } catch (error) {
         if (latest()) {
@@ -211,16 +217,17 @@ function useMoveUnsentChat(): (projectId: string, threadId: string | null) => Pr
 export function useStartInProject(): (
   id: string | null,
   chat?: ReturnType<typeof chatOnScreen>,
+  onUnsentMoved?: () => void,
 ) => Promise<void> {
   const navigate = useNavigate();
   const moveUnsentChat = useMoveUnsentChat();
-  return async (id, chat = chatOnScreen()) => {
+  return async (id, chat = chatOnScreen(), onUnsentMoved) => {
     if (!chat.onScreen()) return;
-    if (id && (await moveUnsentChat(id, chat.unsentId()))) return;
+    if (id && (await moveUnsentChat(id, chat.unsentId(), onUnsentMoved))) return;
     // A link's prompt is filed under its nonce, so its unsent chat stays the same chat.
     const here = new URLSearchParams(window.location.search);
     const keepsNonce = isQueryDraftId(here.get("new")) && !chatHasMessages();
-    if (id && !keepsNonce) keepDraftForProject(id);
+    if (id && (keepsNonce || keepDraftForProject(id))) onUnsentMoved?.();
     const runtime = useChatRuntimeStore.getState();
     runtime.setActiveThreadId(null);
     runtime.setActiveProjectId(id);
