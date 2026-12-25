@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Smart App Control refuses the native files of some releases, so Windows installs one it was seen to accept."""
+"""Pins Windows to native builds Smart App Control was seen to accept."""
 
 import re
 from pathlib import Path
@@ -32,7 +32,7 @@ def _pins(file, name, platform, machine, python):
         ("win32", "AMD64", "3.13", ["==2.0.2"]),
         ("win32", "AMD64", "3.10", ["==2.0.2"]),
         ("win32", "ARM64", "3.13", ["==2.0.2"]),
-        # primp 2 needs Python 3.10, and only Windows has Smart App Control.
+        # primp 2 needs Python 3.10; only Windows has Smart App Control.
         ("win32", "AMD64", "3.9", []),
         ("linux", "x86_64", "3.13", []),
         ("darwin", "arm64", "3.13", []),
