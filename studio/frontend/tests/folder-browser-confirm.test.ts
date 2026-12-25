@@ -10,6 +10,7 @@ const names = new Proxy({}, { get: (_target, name) => name });
 const TREE: Record<string, string[]> = {
   "/home/me/code": ["blog", "shop-app", "todo-app"],
   "C:\\code": ["blog", "todo-app"],
+  "/models": [],
 };
 const { FolderBrowser } = loadWithStubs<{ FolderBrowser: (props: Props) => unknown }>(
   new URL("../src/features/model-picker/components/model-selector/folder-browser.tsx", import.meta.url),
@@ -25,7 +26,7 @@ const { FolderBrowser } = loadWithStubs<{ FolderBrowser: (props: Props) => unkno
     "@/features/chat": {
       browseFolders: async (path: string) => {
         const current = path.replace(/\/$/, "");
-        return { current, parent: null, entries: TREE[current].map((name) => ({ name })), suggestions: [], model_files_here: 2 };
+        return { current, parent: null, entries: TREE[current].map((name) => ({ name })), suggestions: [], model_files_here: current === "/models" ? 5 : 2 };
       },
     },
     "@/hooks/use-scroll-fades": { useScrollFades: () => ({}) },
@@ -94,9 +95,11 @@ test("an empty box and a typed path pick as before", async () => {
 test("the model files line speaks only of the folder the button uses", async () => {
   const shown = async (text: string) => {
     const { view } = await typed(text);
-    return JSON.stringify(view.find("div").map(({ props }) => props.children)).includes("folderBrowser.modelFileOther");
+    const page = JSON.stringify(view.find("div").map(({ props }) => props.children));
+    return ["folderBrowser.modelFileOther", "folderBrowser.empty"].filter((key) => page.includes(key)).join();
   };
-  assert.equal(await shown(""), true);
-  assert.equal(await shown("todo"), false);
-  assert.equal(await shown("zzz"), false);
+  assert.equal(await shown(""), "folderBrowser.modelFileOther");
+  assert.equal(await shown("todo"), "");
+  assert.equal(await shown("zzz"), "");
+  assert.equal(await shown("/models/"), "folderBrowser.modelFileOther");
 });

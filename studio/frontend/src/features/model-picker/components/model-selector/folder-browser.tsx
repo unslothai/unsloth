@@ -286,7 +286,8 @@ export function FolderBrowser({
     onOpenChange(false);
   }, [confirming, onSelect, onOpenChange, target]);
   const shownFolder = typedData?.current ?? current;
-  const showModelFiles = showModelHints && target === current;
+  const modelFiles =
+    showModelHints && !newFolderName ? (listing?.model_files_here ?? 0) : 0;
   const crumbs = useMemo(
     () => collapseCrumbs(shownFolder ? splitBreadcrumb(shownFolder) : []),
     [shownFolder],
@@ -725,10 +726,7 @@ export function FolderBrowser({
                     )}
                   >
                     {visible.length === 0 &&
-                      (!showModelFiles ||
-                        !(
-                          data.model_files_here && data.model_files_here > 0
-                        )) && (
+                      modelFiles === 0 && (
                         <div className="px-2.5 py-6 text-center text-ui-13 text-muted-foreground">
                           {!listing
                             ? t("folderBrowser.pressEnter")
@@ -766,25 +764,23 @@ export function FolderBrowser({
                           ) : null}
                         </div>
                       )}
-                    {showModelFiles &&
-                      data.model_files_here !== undefined &&
-                      data.model_files_here > 0 && (
-                        <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground">
-                          {t(
-                            data.model_files_here === 1
-                              ? "folderBrowser.modelFileOne"
-                              : "folderBrowser.modelFileOther",
-                            {
-                              count: data.model_files_here,
-                              action: confirmLabel,
-                            },
-                          )}
-                        </div>
-                      )}
-                    {data.truncated === true && (
+                    {modelFiles > 0 && (
+                      <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground">
+                        {t(
+                          modelFiles === 1
+                            ? "folderBrowser.modelFileOne"
+                            : "folderBrowser.modelFileOther",
+                          {
+                            count: modelFiles,
+                            action: confirmLabel,
+                          },
+                        )}
+                      </div>
+                    )}
+                    {listing?.truncated === true && (
                       <div className="px-2.5 py-1.5 text-ui-12 text-muted-foreground/80">
                         {t("folderBrowser.firstFolders", {
-                          count: data.entries.length,
+                          count: listing.entries.length,
                         })}
                       </div>
                     )}
