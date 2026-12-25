@@ -173,6 +173,7 @@ jobs:
               tests/python/test_fused_linear_dpo_compute_loss.py
               tests/python/test_fused_linear_grpo_scorer_parity.py
               tests/python/test_fused_linear_kto_compute_loss.py
+              tests/python/test_kto_rows_shuffled_once.py
               tests/python/test_fused_linear_online_dpo.py
               tests/python/test_fused_linear_trl_routes.py
               tests/python/test_fused_linear_xpo_nash_md.py
