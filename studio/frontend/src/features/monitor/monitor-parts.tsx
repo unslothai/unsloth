@@ -250,7 +250,11 @@ export function CardChart({
       ariaLabel={label}
       className="min-h-14 w-full flex-1 @max-5xl/monitor:min-h-8"
       times={samples.map((sample) => sample.t)}
-      series={series}
+      breaks={samples.map((sample) => !!sample.breakBefore)}
+      series={series.map((line) => line.sensor ? {
+        ...line,
+        breaks: samples.map((s) => !!s.breakBefore || !!s.seriesBreaks?.includes(line.sensor!)),
+      } : line)}
       windowMs={windowMs}
       max={max}
       formatValue={formatValue}

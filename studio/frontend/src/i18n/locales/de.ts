@@ -3643,6 +3643,7 @@ export const de = {
         detailedView: "Detailansicht",
         detailedViewDescription:
           "Zeigt Last, Temperatur und Leistungsaufnahme jeder GPU im schwebenden Fenster.",
+        cpuLoad: "CPU-Last",
         gpuLoad: "GPU-Last",
         temperature: "Temperatur",
         power: "Leistung",

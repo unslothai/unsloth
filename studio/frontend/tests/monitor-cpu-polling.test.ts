@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test from "node:test";
+import { windowCpuWh, windowEnergy } from "../src/features/monitor/live-history.ts";
+
+test("polling drops late results and never bridges failures or hidden time", async (t) => {
+  let cleanup: () => void;
+  let tick: () => void;
+  let now = 1000, rollback = false, delay = 0;
+  let fail = false, setupDelay = 0;
+  let countersFail = false;
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  let requested = false;
+  const fixtures = {
+    useEffect(effect: () => () => void) { cleanup = effect(); },
+    async fetchSystemInfo(opts: { powerHistory?: boolean }) {
+      const stamp = now + 60000;
+      now += setupDelay;
+      if (rollback) now -= 3600000;
+      requested = opts.powerHistory === true;
+      if (fail) throw Error("offline");
+      return { cpu: { sampled_at_ms: setupDelay ? stamp : undefined, temperature_c: 41, power_draw_w: 100 },
+        gpu: {available:true,devices:[{index:0,power_draw_w:40}]},
+        gpu_power_history:Array.from({length:10},(_,i)=>[now+60000-3600+400*i,200]) };
+    },
+    async authFetch() {
+      if (fail || countersFail) throw Error("offline");
+      return { ok: true, json: () => ({ cpu: { temperature_c: 39 } }) };
+    },
+    async getApiMonitor() { return fail ? null : {entries:[],server_time:(now+60000)/1000}; },
+  };
+  Object.assign(globalThis, {
+    document: doc, fixtures,
+    window: {
+      setTimeout(fn: () => void, ms: number) { delay = ms; if (ms === 1000) tick = fn; return 1; },
+      clearTimeout() {},
+    },
+  });
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => rollback ? 100000 : now);
+  const stubs = new Set(["@/features/auth", "@/features/chat/api/chat-api",
+    "@/hooks/use-system", "./window-store", "react"]);
+  const source = `
+    export const { useEffect, fetchSystemInfo, authFetch, getApiMonitor } = globalThis.fixtures;
+    export const useCallback = null, useState = null, retainWindowMs = () => 60000;
+    export const useMonitorWindowStore = { getState: () => ({}) };
+  `;
+  const resolver = `
+    export function resolve(id, context, next) {
+      if (context.parentURL?.endsWith("/use-live-monitor.ts")) {
+        if (${JSON.stringify([...stubs])}.includes(id)) {
+          return { shortCircuit: true, url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(source))} };
+        }
+        if (id === "./live-history" || id === "./sensor-energy") return next(id + ".ts", context);
+      }
+      return next(id, context);
+    }
+  `;
+  register("data:text/javascript," + encodeURIComponent(resolver), import.meta.url);
+  t.after(() => {
+    cleanup?.();
+    for (const key of ["window", "document", "fixtures"]) Reflect.deleteProperty(globalThis, key);
+  });
+  const { useLiveMonitorPolling, useLiveMonitorStore } = await import("../src/features/monitor/use-live-monitor.ts");
+  const state = useLiveMonitorStore.getState;
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  useLiveMonitorPolling(1000, false);
+  await flush();
+  assert.equal(state().samples.at(-1)?.cpuTempC, 41);
+  now += 5000;
+  fail = true;
+  tick!();
+  await flush();
+  assert.equal(state().failures, 1);
+  assert.equal(state().counters, null);
+  assert.equal(state().samples.at(-1)?.cpuPowerW, null);
+  now += 5000;
+  fail = false;
+  countersFail = true;
+  tick!();
+  await flush();
+  assert.equal(windowCpuWh(state().samples), null);
+  assert.equal(state().samples.at(-1)?.cpuTempC, 41);
+  now += 3600;
+  tick!();
+  await flush();
+  assert.equal(windowCpuWh(state().samples), 0.1);
+  tick!();
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  doc.hidden = false;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  await flush();
+  assert.equal(state().samples.length, 4);
+  now += 3600;
+  tick!();
+  await flush();
+  assert.equal(windowCpuWh(state().samples), 0.1);
+  tick!();
+  cleanup!();
+  await flush();
+  assert.equal(state().samples.length, 5);
+  assert.ok(requested);
+  assert.ok(Math.abs(windowEnergy(state().samples, 0).energyTotals["0"]-0.2)<1e-10);
+  const {gpuKey} = await import("../src/features/monitor/use-live-monitor.ts");
+  await t.test("different physical GPUs do not share an ordinal history",()=>{
+    assert.notEqual(gpuKey({visible_ordinal:0,index:0,name:"A"},0),gpuKey({visible_ordinal:0,index:1,name:"B"},0));
+  });
+  await t.test("preparing system data does not inflate API clock latency",async()=>{
+    setupDelay = 1200;
+    const at = now;
+    useLiveMonitorPolling(1000,false);
+    await flush();
+    assert.equal(state().samples.at(-1)?.cpuTime,at);
+    cleanup!();
+    setupDelay = 0;
+  });
+  await t.test("wall rollback during fetch does not stall the timer",async()=>{
+    useLiveMonitorPolling(1000,false);
+    await flush();
+    rollback=true;
+    tick!();
+    await flush();
+    assert.ok(delay <= 1000);
+  });
+});

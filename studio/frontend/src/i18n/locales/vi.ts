@@ -3821,6 +3821,7 @@ export const vi = {
         detailedView: "Chế độ xem chi tiết",
         detailedViewDescription:
           "Hiển thị tải, nhiệt độ và công suất của từng GPU trong cửa sổ nổi.",
+        cpuLoad: "Tải CPU",
         gpuLoad: "Tải GPU",
         temperature: "Nhiệt độ",
         power: "Công suất",

@@ -43,6 +43,23 @@ function finite(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+export function cpuPower(
+  value: number | null | undefined,
+  enabled: boolean,
+  metrics: ReadonlySet<MonitorDetailMetric>,
+): number | null {
+  const watts = finite(value);
+  return enabled && metrics.has("power") && watts !== null && watts >= 0 ? watts : null;
+}
+
+export function cpuTemperature(
+  value: number | null | undefined,
+  enabled: boolean,
+  metrics: ReadonlySet<MonitorDetailMetric>,
+): number | null {
+  return enabled && metrics.has("temperature") ? finite(value) : null;
+}
+
 function telemetryRow(
   device: GpuDevice,
   position: number,
@@ -180,4 +197,20 @@ export function formatPower(drawW: number, limitW: number | null): string {
   return limitW !== null && limitW > 0
     ? `${watts(drawW)} / ${Math.round(limitW)} W`
     : `${watts(drawW)} W`;
+}
+
+/** Both the monitor page and the chat panel use the overview card. */
+export function cpuSensorLabel(
+  temperature: number | null | undefined,
+  power: number | null | undefined,
+  unit: TemperatureUnit,
+): string {
+  return [
+    temperature != null && Number.isFinite(temperature)
+      ? formatTemperature(temperature, unit)
+      : null,
+    power != null && Number.isFinite(power) && power >= 0
+      ? formatPower(power, null)
+      : null,
+  ].filter(Boolean).join(" · ");
 }

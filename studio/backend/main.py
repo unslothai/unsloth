@@ -543,7 +543,7 @@ from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
-from routes.system_live import router as system_live_router
+from routes.system_live import cpu_name, cpu_telemetry, router as system_live_router
 from routes.preview import router as preview_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
@@ -3445,6 +3445,8 @@ def get_system_info(
     refresh_memory: bool = False,
     gpu_max_age: Optional[float] = None,
     probe_media: bool = False,
+    gpu_power_history: bool = False,
+    cpu_power_history: bool = False,
 ):
     """Get system information.
 
@@ -3565,7 +3567,13 @@ def get_system_info(
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
 
+    history = {}
+    if gpu_power_history:
+        from utils import gpu_power
+        history["gpu_power_history"] = gpu_power.history(gpu_info)
+
     return {
+        **history,
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
         "python_version": platform.python_version(),
@@ -3576,6 +3584,7 @@ def get_system_info(
             "logical_count": psutil.cpu_count(logical = True),
             "physical_count": psutil.cpu_count(logical = False),
             "usage_percent": _cpu_usage_percent(),
+            **cpu_telemetry(history = cpu_power_history or gpu_power_history),
             "frequency_mhz": cpu_freq_mhz,
         },
         "memory": {

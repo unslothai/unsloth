@@ -10,7 +10,11 @@ import type {
 } from "../src/features/chat/types/api.ts";
 import {
   type MonitorSample,
-  accumulateEnergy,
+  samplesInWindow,
+  windowCpuWh,
+  windowEnergy,
+  sampleGpu,
+  thinSamples,
   appendSample,
   chartGapMs,
   contextFill,
@@ -60,6 +64,19 @@ function response(
     ...overrides,
   };
 }
+
+test("CPU power integrates independently of GPU readings and skips gaps", () => {
+  const a = { ...sample(0, 300), cpuPowerW: 50 };
+  const b = { ...sample(3600, 300), cpuPowerW: 150 };
+  assert.equal(windowCpuWh([a,b]), 0.1);
+  assert.equal(windowCpuWh([b]), null);
+  assert.equal(windowCpuWh([a, { ...b, t: 16000 }]), null);
+  assert.equal(windowCpuWh([b,a]), null);
+  for (const value of [null, undefined, NaN, -1]) {
+    assert.equal(windowCpuWh([a, { ...b, cpuPowerW: value }]), null);
+  }
+  assert.equal(windowCpuWh([sample(0, 300), sample(3600, 300)]), null);
+});
 
 function sample(t: number, powerW: number | null = null): MonitorSample {
   return {
@@ -358,22 +375,13 @@ test("a kept model's request never borrows the primary model's context size", ()
 });
 
 test("energy keeps a running total and skips long gaps", () => {
-  let totals = accumulateEnergy({}, undefined, sample(0, 100));
-  totals = accumulateEnergy(totals, sample(0, 100), sample(3600, 100));
-  totals = accumulateEnergy(totals, sample(3600, 100), sample(7200, 300));
+  const gpu = (s: MonitorSample[]) => windowEnergy(s, 0).energyTotals;
+  const totals = gpu([sample(0,100),sample(3600,100),sample(7200,300)]);
   assert.ok(Math.abs((totals["0"] ?? 0) - 0.3) < 1e-9);
-  let long: Record<string, number> = {};
-  for (let second = 1; second <= 1200; second += 1) {
-    long = accumulateEnergy(
-      long,
-      sample((second - 1) * 1000, 100),
-      sample(second * 1000, 100),
-    );
-  }
+  const long = gpu(Array.from({ length: 1201 }, (_,i) => sample(i*1000,100)));
   assert.ok(Math.abs((long["0"] ?? 0) - 100 / 3) < 1e-6);
-  const gap = accumulateEnergy({}, sample(0, 100), sample(3600, 100), 1000);
-  assert.deepEqual(gap, {});
-  assert.deepEqual(accumulateEnergy({}, sample(0), sample(1000)), {});
+  assert.deepEqual(gpu([sample(0,100),sample(16000,100)]), {});
+  assert.deepEqual(gpu([sample(0),sample(1000)]), {});
 });
 
 test("chart ceilings and rates read cleanly", () => {
@@ -520,4 +528,240 @@ test("chartGapMs flags a pause but not ordinary polling jitter", () => {
   const gap = chartGapMs([...steady, 64_100, 65_100]);
   assert.ok(gap > 1100 && gap < 60_000);
   assert.equal(chartGapMs([0, 60_000]), Number.POSITIVE_INFINITY);
+});
+
+test("failed polls break CPU integration even within the time threshold", () => {
+  const a = { ...sample(0, 0), cpuPowerW: 100 };
+  const failed = { ...a, t: 5000, cpuPowerW: null };
+  const b = { ...a, t: 10000 };
+  assert.equal(windowCpuWh([a,failed,b]), null);
+  assert.equal(windowCpuWh([b]), null);
+  assert.equal(windowCpuWh([a,failed,b,{ ...b, t: 13600 }]), 0.1);
+});
+
+test("CPU energy uses only observed intervals in the selected window", () => {
+  const raw = [0, 3600, 7200, 10800].map(t => ({ ...sample(t, 0), cpuPowerW: 100 }));
+  assert.equal(windowCpuWh(samplesInWindow(raw, 10800, 7200)), 0.2);
+  assert.equal(windowCpuWh(samplesInWindow(raw, 10800, 3600)), 0.1);
+  assert.equal(windowCpuWh([raw[0], { ...raw[1], breakBefore: true }]), null);
+  assert.equal(windowCpuWh([]), null);
+});
+
+test("clip the left edge for CPU and GPU without bridging a pause", () => {
+  const raw = [0, 5000, 10000].map(t => ({ ...sample(t, 100), cpuPowerW: 100 }));
+  const result = windowEnergy(raw, 2800);
+  assert.equal(result.cpuWh, 0.2);
+  assert.equal(Object.values(result.energyTotals)[0], 0.2);
+  assert.equal(windowEnergy([{ ...raw[0], cpuPowerW: 0 }, raw[1]], 2500).cpuWh, 75 * 2500 / 3600000);
+  assert.equal(windowEnergy([raw[0], { ...raw[1], breakBefore: true }], 100).cpuWh, null);
+  assert.equal(windowEnergy([raw[0], { ...raw[1], t: 20000 }], 19000).cpuWh, null);
+});
+
+test("chart preserves power extremes, breaks and the final reading", () => {
+  const raw = Array.from({length: 7200}, (_, i) => ({
+    ...sample(i * 1000, i === 409 ? 320 : 100),
+    cpuPowerW: i === 400 ? 400 : i === 405 ? 10 : 50, breakBefore: i === 402,
+  }));
+  const plot = thinSamples(raw, 900);
+  assert.ok(plot.length <= 900);
+  assert.ok(plot.some(s => s.cpuPowerW === 400));
+  assert.ok(plot.some(s => s.cpuPowerW === 10));
+  assert.ok(plot.some(s => s.gpus[0]?.powerW === 320));
+  assert.ok(plot.some(s => s.breakBefore));
+  assert.equal(plot.at(-1)?.t, raw.at(-1)?.t);
+});
+
+test("stale repeated package samples do not add a second interval", () => {
+  const raw = [0, 1000, 2000, 3000].map(t => ({
+    ...sample(t, 90), cpuPowerW: 90, cpuTime: t - t % 2000,
+  }));
+  const r = windowEnergy(raw, 0);
+  assert.equal(r.cpuWh, 0.05);
+  assert.ok(Math.abs(Object.values(r.energyTotals)[0] - 0.075) < 1e-10);
+});
+
+test("an older reply cannot move the CPU baseline backwards", () => {
+  const values = [50, 2400, 2050, 4050].map((cpuTime, i) => ({
+    ...sample([50,2400,3050,4050][i]), cpuTime, cpuPowerW: 100,
+  }));
+  assert.ok(Math.abs(windowEnergy(values, 0).cpuWh! - 1/9) < 1e-10);
+});
+
+test("CPU observations from before resume cannot extend the measured interval", () => {
+  const values = [0,3000,4000].map((t, i) => ({
+    ...sample(t), cpuTime: i === 1 ? 2000 : t, breakBefore: i === 1, cpuPowerW: 100,
+  }));
+  assert.equal(windowEnergy(values, 0).cpuWh, 100 / 3600);
+});
+
+test("chart retains peaks from disconnected devices and per-series holes", () => {
+  const data = Array.from({length: 7200}, (_, i) => ({
+    ...sample(i * 1000, i === 405 ? 400 : 50), cpuTempC: i === 610 ? null : 44,
+    cpuPowerW: 64,
+  }));
+  data[610].gpus[0].powerW = null;
+  data.at(-1)!.gpus = [];
+  const plot = thinSamples(data, 900);
+  assert.ok(plot.some(s => s.gpus[0]?.powerW === 400));
+  assert.ok(plot.some(s => s.seriesBreaks?.includes("cpuTempC")));
+  assert.ok(plot.some(s => s.seriesBreaks?.includes("powerW:0")));
+  assert.ok(!plot.some(s => s.breakBefore));
+  assert.ok(plot.length <= 900);
+});
+
+test("a GPU can change position without borrowing another card's reading", () => {
+  const x = sample(0,100), y = sample(3600,100);
+  x.gpus.push({...x.gpus[0],key:"1",powerW:200});
+  y.gpus.unshift({...y.gpus[0],key:"1",powerW:200});
+  assert.deepEqual(windowEnergy([x,y],0).energyTotals,{"0":0.1,"1":0.2});
+});
+
+test("sensor time cannot extend a measurement past the right edge of a window", () => {
+  const values = Array.from({length: 37}, (_, i) => ({
+    ...sample(i ? 10000 + 2000 * i : 11000), cpuTime: 11000 + 2000 * i,
+    cpuPowerW: 100, breakBefore: !i,
+  }));
+  assert.equal(windowCpuWh(values.slice(0, 2)), 100 / 3600);
+  assert.ok(Math.abs(windowEnergy(values, 22000).cpuWh! - 100 / 60) < 1e-10);
+  // Interpolate at both boundaries when the last sensor stamp is ahead.
+  assert.equal(windowEnergy([
+    {...sample(0), cpuTime: 0, cpuPowerW: 0},
+    {...sample(2000), cpuTime: 4000, cpuPowerW: 200},
+  ], 1000).cpuWh, 75 / 3600);
+});
+
+test("flat thermal readings leave room for load and memory peaks on every GPU", () => {
+  for (const n of [1, 8, 16]) {
+    const raw = Array.from({length:7200}, (_,i) => ({
+      ...sample(i*1000), cpu:i===40?100:10, ramUsedGb:i===67?60:4, cpuPowerW:70, cpuTempC:40,
+      gpus:Array.from({length:n}, (_,j) => ({key:String(j), powerW:50, temperatureC:50,
+        load:i===41+j ? 100:10, vramUsedGb:i===80+j?12:2})),
+    }));
+    const reduced = thinSamples(raw,900);
+    assert.ok(reduced.some(s=>s.cpu===100));
+    assert.ok(reduced.some(s=>s.ramUsedGb===60));
+    for (let j=0; j<n; j++) {
+      assert.ok(reduced.some(s=>s.gpus[j].load===100));
+      assert.ok(reduced.some(s=>s.gpus[j].vramUsedGb===12));
+    }
+    assert.equal(reduced.length,900);
+    assert.ok(reduced.every((s,i)=>!i || (s.t>reduced[i-1].t && s.t-reduced[i-1].t<=20000)));
+    assert.equal(reduced.at(-1)?.t,raw.at(-1)?.t);
+  }
+});
+
+test("chart lookups follow device keys across sparse and changing GPU lists", () => {
+  const row=sample(0,30);
+  const a={...row.gpus[0],key:"3"}, b={...row.gpus[0],key:"0",powerW:200};
+  assert.equal(sampleGpu({...row,gpus:[a,b]},"0")?.powerW,200);
+  assert.equal(sampleGpu({...row,gpus:[b,a]},"3")?.powerW,30);
+  assert.equal(sampleGpu({...row,gpus:[a]},"0"),undefined);
+  assert.equal(sampleGpu({...row,gpus:[]},"3"),undefined);
+});
+
+test("compressed CPU, RAM, GPU load and VRAM series keep independent breaks",async()=>{
+  const {readFileSync}=await import("node:fs");
+  const source=(file:string)=>readFileSync(new URL("../src/features/monitor/"+file,import.meta.url),"utf8");
+  const raw=Array.from({length:7200},(_,i)=>{
+    const row=sample(i*1000,100);
+    row.cpu=30; row.ramUsedGb=24;
+    if(i>=2541&&i<2545){
+      row.cpu=null; row.ramUsedGb=null;
+      row.gpus[0].load=null;row.gpus[0].vramUsedGb=null;
+    }
+    return row;
+  });
+  const reduced=thinSamples(raw,900);
+  for(const name of ["cpu","ramUsedGb","load:0","vramUsedGb:0"])
+    assert.ok(reduced.some(s=>s.seriesBreaks?.includes(name)&&!s.breakBefore));
+  const page=source("monitor-page.tsx");
+  for(const metric of ['"cpu"','"ramUsedGb"','"load:" + sampleKey','"vramUsedGb:" + sampleKey'])
+    assert.ok(page.includes("sensor: "+metric),metric);
+  assert.ok(source("monitor-detailed.tsx").includes('sensor: "vramUsedGb:" + key'));
+});
+
+test("a delayed first observation and faster replies do not lose package energy",async()=>{
+  const {sensorClock}=await import("../src/features/monitor/sensor-energy.ts");
+  let offset:number|undefined;
+  const rows=[0,3000,6000,9000].map((ms,i)=>{
+    const at=ms+(i?200:1000);
+    const clock=sensorClock(at,ms,0,offset);
+    offset=clock.offset;
+    return {...sample(at,100),cpuPowerW:100,cpuTime:clock.time,breakBefore:i===0};
+  });
+  assert.ok(Math.abs(windowEnergy(rows,1000).cpuWh!-820/3600)<1e-12);
+  assert.equal(sensorClock(10000,undefined,300,offset).time,9700);
+  assert.equal(sensorClock(10000,5,300,undefined).time,9700);
+});
+
+test("dashboard counts a sub-poll GPU pulse once, clips the window and defers the tail", () => {
+  const first: [number,number][] = [[0,40],[250,340],[750,340],[950.8,40]];
+  const more: [number,number][] = [...first,[1250,40],[1750,40],[2000,40]];
+  let rows = appendSample([sample(0,40)], sample(1000,40), 60000, first);
+  const close = (x: number, y: number) => assert.ok(Math.abs(x*3600-y)<1e-9, String(x));
+  const full = 2*40 + 300*(0.125+0.5+0.1004);
+  close(windowEnergy(rows,0).energyTotals["0"],full-40*1.05-300*0.0008**2/(2*0.2008));
+  rows = appendSample(rows, sample(2000,40), 60000, more);
+  close(windowEnergy(rows,0).energyTotals["0"], full);
+  close(windowEnergy(rows,500).energyTotals["0"], full-40*.5-300*.375);
+  close(windowEnergy(rows,975).energyTotals["0"], 41);
+  close(windowEnergy(rows,1500).energyTotals["0"], 20);
+  assert.equal(rows[1].gpus[0].powerW,40);
+  assert.equal(windowEnergy(rows,2000).energyTotals["0"], undefined);
+});
+
+test("dashboard never assigns a trace across a pause, failed poll or changed GPU", () => {
+  const trace: [number,number][] = [[0,400],[500,400],[1000,400]];
+  const a = sample(0,40);
+  const two = sample(1000,40);
+  two.gpus.push({...two.gpus[0],key:"1"});
+  for (const b of [{...sample(1000,40),breakBefore:true},sample(1000),sample(16000,40)]) {
+    assert.deepEqual(windowEnergy(appendSample([a],b,60000,trace),0).energyTotals,{});
+  }
+  const changed = sample(1000,40);
+  changed.gpus[0].key = "1";
+  assert.deepEqual(windowEnergy(appendSample([a],changed,60000,trace),0).energyTotals,{});
+  for (const b of [two, sample(1000,40)]) {
+    assert.equal(windowEnergy(appendSample([a],b,60000,b===two?trace:undefined),0).energyTotals["0"],40/3600);
+  }
+});
+
+test("an unavailable driver settles the previous GPU tail with the same fallback as the meter", () => {
+  let rows = appendSample([sample(0,40)],sample(1000,40),60000,[[0,100],[500,100],[900,100]]);
+  rows = appendSample(rows,sample(2000,40));
+  assert.ok(Math.abs(windowEnergy(rows,0).energyTotals["0"]*3600-137)<1e-10);
+});
+
+test("the dashboard integrates CPU publications skipped by a 5 second refresh", () => {
+  const a = {...sample(0), cpuPowerW: 40, cpuTime: 0};
+  const b = {...sample(5000), cpuPowerW: 40, cpuTime: 4000,
+    cpuTrace: [[0,40],[2000,140],[4000,40]] as [number,number][]};
+  assert.equal(windowEnergy([a,b],0).cpuWh, 0.1);
+  assert.ok(Math.abs(windowEnergy([a,b],1000).cpuWh! * 3600 - 295) < 1e-8);
+});
+test("wall clock corrections do not charge a fictitious interval", () => {
+  const a = {...sample(1000,40), cpuPowerW: 100, mono: 1000};
+  const z = {...sample(12000,40), cpuPowerW: 100, mono: 2000};
+  const totals = windowEnergy(appendSample([a], z),0);
+  assert.deepEqual(totals, {cpuWh:null, energyTotals:{}});
+  const small = {...z,t:4500,mono:4000};
+  const s = windowEnergy(appendSample([a],small),0);
+  assert.ok(Math.abs(s.cpuWh! * 3600 - 300) < 1e-8);
+  assert.ok(Math.abs(s.energyTotals["0"] * 3600 - 120) < 1e-8);
+});
+test("dense GPU intervals keep bounded numeric storage and exact fractional clipping", () => {
+  const trace = Array.from({length:51},(_,i):[number,number] => [20*i, 40+i]);
+  const rows = appendSample([sample(0,40)],sample(1000,90),60000,trace);
+  const points = rows[1].gpuEnergy!.points;
+  assert.ok(ArrayBuffer.isView(points) && points.byteLength <= trace.length * 16);
+  assert.ok(Math.abs(windowEnergy(rows,500).energyTotals["0"]*3600-38.75)<1e-8);
+});
+
+test("package chart includes interior peaks and respects pauses", async () => {
+  const { packageChart } = await import("../src/features/monitor/live-history.ts");
+  const x = {...sample(0,40),cpuTime:0,cpuPowerW:40};
+  const y = {...sample(4000,40),cpuTime:4000,cpuPowerW:40,
+    cpuTrace:[[2000,140]] as [number,number][]};
+  assert.deepEqual(packageChart([x,y]).map(s=>[s.t,s.cpuPowerW]),[[0,40],[2000,140],[4000,40]]);
+  assert.equal(packageChart([x,{...y,breakBefore:true}]).length,2);
 });

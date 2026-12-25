@@ -3,6 +3,7 @@
 
 // Pure, so it runs under `node --test`, which cannot resolve the "@/" alias.
 
+import { clippedWh, gpuInterval, integral, packagePoints, tail, type ClockSync, type Point } from "./sensor-energy.ts";
 import type { ApiMonitorEntry, ApiMonitorResponse } from "../chat/types/api.ts";
 
 export interface LiveCounters {
@@ -58,10 +59,29 @@ export interface GpuSample {
   powerW: number | null;
 }
 
+interface GpuEnergy {
+  key: string;
+  previous: number;
+  from: number;
+  through: number;
+  wh: number;
+  points: Float64Array;
+}
+
 export interface MonitorSample {
+  gpuEnergy?: GpuEnergy;
+  gpuOffset?: number;
+  sync?: ClockSync;
+  mono?: number;
+  cpuTrace?: [number, number][];
   t: number;
   cpu: number | null;
   cpuTempC: number | null;
+  breakBefore?: boolean;
+  cpuTime?: number;
+  cpuOffset?: number;
+  seriesBreaks?: string[];
+  cpuPowerW?: number | null;
   ramUsedGb: number | null;
   gpus: GpuSample[];
   decode: number | null;
@@ -86,13 +106,100 @@ export function appendSample(
   samples: readonly MonitorSample[],
   sample: MonitorSample,
   retainMs: number = RETAIN_MS,
+  trace?: [number, number][],
 ): MonitorSample[] {
   const cutoff = sample.t - retainMs;
-  const kept = samples.filter(
-    (entry) => entry.t >= cutoff && entry.t < sample.t,
-  );
-  kept.push(sample);
+  const end = samples.length && samples[samples.length-1].t >= sample.t
+    ? firstIndex(samples, sample.t) : samples.length;
+  const kept = samples.slice(firstIndex(samples, cutoff), end);
+  const previous = kept.at(-1);
+  if (previous && sample.mono != null && previous.mono != null &&
+      (sample.mono <= previous.mono || Math.abs(sample.t - previous.t - (sample.mono - previous.mono)) > 1000)) {
+    sample = { ...sample, breakBefore: true };
+  }
+  if (sample.cpuTrace) {
+    // The full ring overlaps consecutive polls. Keep only the knots that
+    // are not already represented by the two dashboard observations.
+    const lo = previous?.cpuTime, hi = sample.cpuTime;
+    const offset = sample.cpuOffset ?? 0;
+    const inner = !sample.breakBefore && lo != null && hi != null &&
+      Array.isArray(sample.cpuTrace) && sample.cpuTrace.length <= 32
+      ? sample.cpuTrace.filter(pair => Array.isArray(pair) && pair[0] + offset > lo && pair[0] + offset < hi)
+      : [];
+    sample = { ...sample, cpuTrace: inner.length ? inner : undefined };
+  }
+  const energy = previous && measureGpu(previous, sample, trace);
+  kept.push(energy ? { ...sample, gpuEnergy: energy } : sample);
   return kept;
+}
+
+// Only expand the clipped boundary and the unsettled tail. All full segments
+// use their cached integral. Two doubles per knot preserve the driver precision.
+function unpack(points: Float64Array, tailAt?: number): Point[] {
+  let i = points.length - 2;
+  if (tailAt == null) i = 0;
+  else while (i > 0 && points[i] > tailAt) i -= 2;
+  const result: Point[] = [];
+  for (; i < points.length; i += 2) result.push({ at: points[i], watts: points[i+1] });
+  return result;
+}
+
+function timeScale(a: MonitorSample, b: MonitorSample) {
+  if (a.mono == null || b.mono == null) return 1;
+  const wall = b.t - a.t;
+  const elapsed = b.mono - a.mono;
+  return wall > 0 && elapsed > 0 && Math.abs(wall - elapsed) > 2 ? elapsed / wall : 1;
+}
+
+// Cache only this interval, never the overlapping eight-second driver buffer.
+// A rolling window needs to re-integrate just its clipped leading interval.
+function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number][]): GpuEnergy | null {
+  if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000 ||
+      a.gpus.length !== 1 || b.gpus.length !== 1) return null;
+  const x = a.gpus[0], y = b.gpus[0];
+  if (x.key !== y.key || x.powerW == null || y.powerW == null ||
+      !Number.isFinite(x.powerW) || !Number.isFinite(y.powerW) || x.powerW < 0 || y.powerW < 0) return null;
+  const prev = a.gpuEnergy;
+  const pending = prev && prev.through < a.t ? prev : undefined;
+  if (!trace && !pending) return null;
+  const from = pending?.through ?? a.t;
+  const { points, through } = gpuInterval([
+    { t: a.t, gpu: x.powerW },
+    { t: b.t, gpu: y.powerW, gpuTrace: trace },
+  ], from, pending && tail(unpack(pending.points, from), from));
+  const wh = integral(points, from, through);
+  if (wh == null) return null;
+  const packed = new Float64Array(points.length * 2);
+  for (let i = 0; i < points.length; i++) {
+    packed[i*2] = points[i].at;
+    packed[i*2+1] = points[i].watts!;
+  }
+  return { key: y.key, previous: a.t, from, through, wh, points: packed };
+}
+
+// Keep the package chart on the same timeline as its integral. Only expand
+// the CPU series, so a package publication never creates a GPU or RAM sample.
+export function packageChart(samples: readonly MonitorSample[]): MonitorSample[] {
+  const points: MonitorSample[] = [];
+  const noDevices: GpuSample[] = [];
+  for (const row of samples) {
+    const at = row.cpuTime ?? row.t;
+    const seriesBreak = row.breakBefore || row.seriesBreaks?.includes("cpuPowerW");
+    const previous = points.at(-1);
+    if (!seriesBreak && previous && previous.cpuPowerW != null && row.cpuPowerW != null && row.cpuTrace?.length) {
+      const curve = packagePoints({at:previous.t,watts:previous.cpuPowerW},
+        {at,watts:row.cpuPowerW},row.cpuTrace,row.cpuOffset);
+      for (let i=1; i<curve.length-1; i++) {
+        points.push({...row, gpus:noDevices, t:curve[i].at, cpuPowerW:curve[i].watts});
+      }
+    }
+    if (previous && at <= previous.t) {
+      if (!seriesBreak && row.cpuPowerW != null && previous.cpuPowerW != null) continue;
+      while (points.length && points[points.length - 1].t >= at) points.pop();
+    }
+    points.push({...row, gpus:noDevices, t:at});
+  }
+  return points;
 }
 
 export function samplesInWindow(
@@ -100,7 +207,17 @@ export function samplesInWindow(
   now: number,
   windowMs: number,
 ): MonitorSample[] {
-  return samples.filter((sample) => sample.t >= now - windowMs);
+  return samples.slice(firstIndex(samples, now - windowMs));
+}
+
+function firstIndex(samples: readonly MonitorSample[], start: number) {
+  let lo = 0, hi = samples.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (samples[mid].t < start) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 /** Steps over 3x the median are a pause or hidden tab: charts break the line there. */
@@ -115,36 +232,113 @@ export function chartGapMs(times: readonly number[]): number {
   return 3 * steps[Math.floor(steps.length / 2)];
 }
 
-function maxOf(values: readonly (number | null)[]): number | null {
-  let best: number | null = null;
-  for (const value of values) {
-    if (value != null && (best == null || value > best)) {
-      best = value;
-    }
+// Arrays are immutable once published. Reuse an index across all charts in a row.
+const gpuIndices = new WeakMap<readonly GpuSample[], Map<string, GpuSample>>();
+export function sampleGpu(row: MonitorSample, key: string) {
+  const devices = row.gpus;
+  // Ordinals normally match array slots. Index only sparse/reordered lists.
+  const direct = devices[Number(key)];
+  if (direct?.key === key) return direct;
+  if (devices.length <= 1) return devices[0]?.key === key ? devices[0] : undefined;
+  let index = gpuIndices.get(devices);
+  if (!index) {
+    index = new Map(devices.map(device => [device.key, device]));
+    gpuIndices.set(devices, index);
   }
-  return best;
+  return index.get(key);
 }
 
-/** Buckets keep peak token rates so a short reply still shows. */
-export function thinSamples(
-  samples: readonly MonitorSample[],
-  limit: number,
-): MonitorSample[] {
-  if (samples.length <= limit) {
-    return [...samples];
+/** Keep real timestamps for extrema. Gaps affect only the interrupted sensor. */
+export function thinSamples(samples: readonly MonitorSample[], limit: number): MonitorSample[] {
+  if (limit <= 0) return [];
+  if (samples.length <= limit) return [...samples];
+  const metrics = ["cpuPowerW", "cpuTempC", "cpu", "ramUsedGb"];
+  const devices = new Map<string, number>();
+  const ordered: string[] = [];
+  for (const sample of samples) {
+    for (let j = 0; j < sample.gpus.length; j++) {
+      const key = sample.gpus[j].key;
+      if (key !== ordered[j] && !devices.has(key)) {
+        ordered.push(key);
+        devices.set(key, metrics.length);
+        metrics.push("powerW:" + key, "temperatureC:" + key, "load:" + key, "vramUsedGb:" + key);
+      }
+    }
   }
-  const size = Math.ceil(samples.length / limit);
-  const thinned: MonitorSample[] = [];
-  for (let end = samples.length; end > 0; end -= size) {
-    const bucket = samples.slice(Math.max(0, end - size), end);
-    const last = bucket[bucket.length - 1];
-    thinned.push({
-      ...last,
-      decode: maxOf(bucket.map((sample) => sample.decode)),
-      prefill: maxOf(bucket.map((sample) => sample.prefill)),
-    });
+  const capacity = 1 + metrics.length * 2;
+  const groups = Math.max(1, Math.floor(limit / capacity));
+  const size = Math.ceil(samples.length / groups);
+  const result: MonitorSample[] = [];
+  const last = metrics.map(() => -1);
+  const low = new Float64Array(metrics.length), high = low.slice();
+  const min = new Int32Array(metrics.length), max = min.slice();
+  const gaps: { at: number; name: string }[] = [];
+  function track(id: number, value: number | null | undefined, i: number) {
+    if (value == null || !Number.isFinite(value)) return;
+    if (last[id] >= 0 && last[id] < i - 1) gaps.push({ at: i, name: metrics[id] });
+    last[id] = i;
+    if (value < low[id]) { low[id] = value; min[id] = i; }
+    if (value > high[id]) { high[id] = value; max[id] = i; }
   }
-  return thinned.reverse();
+  const selected = new Uint8Array(samples.length);
+  let remaining = limit;
+  function keep(i: number) {
+    if (remaining && !selected[i]) {
+      selected[i] = 1;
+      remaining--;
+    }
+  }
+  keep(samples.length - 1);
+  for (let offset = 0; offset < samples.length; offset += size) {
+    const end = Math.min(offset + size, samples.length);
+    low.fill(Infinity);
+    high.fill(-Infinity);
+    for (let i = offset; i < end; i++) {
+      const row = samples[i];
+      track(0, row.cpuPowerW, i);
+      track(1, row.cpuTempC, i);
+      track(2, row.cpu, i);
+      track(3, row.ramUsedGb, i);
+      for (let j = 0; j < row.gpus.length; j++) {
+        const gpu = row.gpus[j];
+        const id = ordered[j] === gpu.key ? 4 + 4*j : devices.get(gpu.key)!;
+        track(id, gpu.powerW, i);
+        track(id + 1, gpu.temperatureC, i);
+        track(id + 2, gpu.load, i);
+        track(id + 3, gpu.vramUsedGb, i);
+      }
+    }
+    keep(end - 1);
+    for (let id = 0; id < metrics.length; id++) {
+      if (low[id] !== Infinity) { keep(max[id]); keep(min[id]); }
+    }
+  }
+  // Coincident extrema should not leave large blank stretches in flat series.
+  const available = samples.length - limit + remaining;
+  let credit = 0;
+  let decode: number | null = null, prefill: number | null = null, pause = false;
+  let gap = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const row = samples[i];
+    if (row.breakBefore || (i && row.t - samples[i-1].t > 15000)) pause = true;
+    if (row.decode != null && (decode == null || row.decode > decode)) decode = row.decode;
+    if (row.prefill != null && (prefill == null || row.prefill > prefill)) prefill = row.prefill;
+    if (!selected[i]) {
+      credit += remaining;
+      if (credit < available) continue;
+      credit -= available;
+    }
+    let seriesBreaks: string[] | undefined;
+    while (gap < gaps.length && gaps[gap].at <= i) {
+      const name = gaps[gap++].name;
+      if (!seriesBreaks?.includes(name)) (seriesBreaks ??= []).push(name);
+    }
+    result.push(!pause && !seriesBreaks && row.decode === decode && row.prefill === prefill
+      ? row : { ...row, breakBefore: pause, decode, prefill, seriesBreaks });
+    pause = false;
+    decode = prefill = null;
+  }
+  return result;
 }
 
 function isRequest(entry: ApiMonitorEntry): boolean {
@@ -379,31 +573,6 @@ export function contextFill(
   return null;
 }
 
-/** Per-GPU watt-hours; never integrates across a gap over `maxGapMs`. */
-export function accumulateEnergy(
-  totals: Readonly<Record<string, number>>,
-  before: MonitorSample | undefined,
-  after: MonitorSample,
-  maxGapMs = 15_000,
-): Record<string, number> {
-  const gapMs = before ? after.t - before.t : 0;
-  if (!before || gapMs <= 0 || gapMs > maxGapMs) {
-    return totals;
-  }
-  let next: Record<string, number> | null = null;
-  for (const gpu of after.gpus) {
-    const previous = before.gpus.find((entry) => entry.key === gpu.key)?.powerW;
-    if (gpu.powerW == null || previous == null) {
-      continue;
-    }
-    next ??= { ...totals };
-    next[gpu.key] =
-      (next[gpu.key] ?? 0) +
-      ((previous + gpu.powerW) / 2) * (gapMs / 3_600_000);
-  }
-  return next ?? totals;
-}
-
 export function niceCeiling(value: number, floor = 1): number {
   const target = Math.max(value, floor);
   const magnitude = 10 ** Math.floor(Math.log10(target));
@@ -572,4 +741,56 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
       };
     })
     .sort((a, b) => b.running - a.running || b.requests - a.requests);
+}
+
+/** Integrate raw observations before chart downsampling. */
+export function windowCpuWh(samples: readonly MonitorSample[]): number | null {
+  return windowEnergy(samples, -Infinity).cpuWh;
+}
+
+/** Integrate each sensor on its own time axis, clipping the first trapezoid. */
+export function windowEnergy(raw: readonly MonitorSample[], start: number) {
+  let cpuWh: number | null = null;
+  const energyTotals: Record<string, number> = {};
+  const end = raw.at(-1)?.t ?? start;
+  // Keep the leading trapezoid, including any repeated sensor readings.
+  const first = Math.max(0, firstIndex(raw, start - 15000) - 1);
+  let prior = raw[first];
+  let floor = prior?.breakBefore ? Math.max(start, prior.t) : start;
+
+  for (let i = first + 1; i < raw.length; i++) {
+    const a = raw[i - 1], b = raw[i];
+    if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000) {
+      prior = b;
+      floor = Math.max(start, b.t);
+      continue;
+    }
+    const at = b.cpuTime ?? b.t, pt = prior.cpuTime ?? prior.t;
+    if (b.cpuPowerW == null || prior.cpuPowerW == null) {
+      prior = b;
+      floor = Math.max(start, b.t);
+    } else if (at > pt) {
+      const wh = b.cpuTrace?.length && at - pt <= 15000
+        ? integral(packagePoints({at:pt, watts:prior.cpuPowerW}, {at, watts:b.cpuPowerW},
+            b.cpuTrace, b.cpuOffset), Math.max(pt,floor), Math.min(at,end))
+        : clippedWh(pt, at, prior.cpuPowerW, b.cpuPowerW, floor, end);
+      if (wh != null && at > floor && end > pt) cpuWh = (cpuWh ?? 0) + wh * timeScale(prior,b);
+      prior = b;
+    }
+    if (b.t <= start) continue;
+    const scale = timeScale(a,b);
+    let index: Map<string, number | null> | undefined;
+    for (let j = 0; j < b.gpus.length; j++) {
+      const gpu = b.gpus[j], same = a.gpus[j]?.key === gpu.key;
+      if (!same && !index) index = new Map(a.gpus.map(g => [g.key, g.powerW]));
+      const watts = same ? a.gpus[j].powerW : index?.get(gpu.key);
+      const segment = b.gpuEnergy;
+      const wh = segment?.key === gpu.key && segment.previous === a.t
+        ? start <= segment.from ? segment.wh : start >= segment.through ? null
+          : integral(unpack(segment.points), start, segment.through)
+        : clippedWh(a.t, b.t, watts, gpu.powerW, start);
+      if (wh != null) energyTotals[gpu.key] = (energyTotals[gpu.key] ?? 0) + wh * scale;
+    }
+  }
+  return { cpuWh, energyTotals };
 }

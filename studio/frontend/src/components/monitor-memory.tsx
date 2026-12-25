@@ -66,12 +66,14 @@ export function MeterRow({
         </span>
       </div>
       {percent !== undefined && (
-        <Progress
-          value={Math.max(0, Math.min(100, percent ?? 0))}
-          aria-label={label}
-          className={compact ? "h-1" : "h-1.5"}
-          indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
-        />
+        <div className="relative">
+          <Progress
+            value={Math.max(0, Math.min(100, percent ?? 0))}
+            aria-label={label}
+            className={compact ? "h-1" : "h-1.5"}
+            indicatorClassName={cn("rounded-full", LEVEL_FILL[level])}
+          />
+        </div>
       )}
       {children}
       {footer && (

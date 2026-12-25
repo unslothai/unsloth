@@ -202,6 +202,11 @@ test("a failed poll preserves the whole reading on screen, not just its status",
   const reading = { status: "ready", device_backend: "rocm" };
   assert.equal(onFailure(reading), reading, "the same object, so React does not re-render");
 
+  const measured = { ...reading, cpu: { temperature_c: 55, power_draw_w: 80, usage_percent: 5 } };
+  assert.deepEqual(onFailure(measured), {
+    ...reading, cpu: { temperature_c: null, power_draw_w: null, usage_percent: 5,
+      sample_age_ms: null, sampled_at_ms: null },
+  });
   const settled = onFailure({ ...DEFAULT_SYSTEM });
   assert.equal(settled.status, "unavailable", "a placeholder does move, once, off pending");
   assert.equal(onFailure(settled), settled, "and does not churn on every later failure");

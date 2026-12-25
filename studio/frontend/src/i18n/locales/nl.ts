@@ -3856,6 +3856,7 @@ export const nl = {
         detailedView: "Gedetailleerde weergave",
         detailedViewDescription:
           "Per GPU de belasting, temperatuur en het vermogen tonen in het zwevende venster.",
+        cpuLoad: "CPU-belasting",
         gpuLoad: "GPU-belasting",
         temperature: "Temperatuur",
         power: "Vermogen",

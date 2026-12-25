@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -216,7 +217,162 @@ def _linux_cpu_temperature(psutil: Any) -> Optional[float]:
     return None
 
 
+@functools.cache
+def _mapping_api():
+    import ctypes as c
+
+    dll = c.WinDLL("kernel32", use_last_error = True)
+    for name, result, args in (
+        ("OpenFileMappingW", c.c_void_p, [c.c_uint32, c.c_int, c.c_wchar_p]),
+        ("MapViewOfFile", c.c_void_p, [c.c_void_p, c.c_uint32, c.c_uint32, c.c_uint32, c.c_size_t]),
+        ("UnmapViewOfFile", c.c_int, [c.c_void_p]),
+        ("CloseHandle", c.c_int, [c.c_void_p]),
+    ):
+        fn = getattr(dll, name)
+        fn.restype, fn.argtypes = result, args
+    return dll
+
+
+def _read_cpu_map(version: int, size: int) -> Optional[bytes]:
+    import ctypes
+
+    api = _mapping_api()
+    read = 4  # FILE_MAP_READ. Never create a mapping in the consumer.
+    handle = api.OpenFileMappingW(read, False, rf"Local\UnslothLhmCpuV{version}")
+    if not handle:
+        return None
+    try:
+        addr = api.MapViewOfFile(handle, read, 0, 0, size)
+        if not addr:
+            raise OSError("Unreadable CPU mapping")
+        try:
+            stamp = ctypes.string_at(addr, 8)
+            data = ctypes.string_at(addr, size)
+            if stamp == data[:8] == ctypes.string_at(addr, 8):
+                return data
+            raise OSError("CPU update in progress")
+        finally:
+            api.UnmapViewOfFile(addr)
+    finally:
+        api.CloseHandle(handle)
+
+
+def _lhm_sample(with_age: bool = False):
+    import struct
+    try:
+        data = _read_cpu_map(4, 48)
+        if data is not None:
+            ms, temp, watts, count = struct.unpack("<qdd16xi4x", data)
+            stamp = ms / 1000
+        else:
+            data = _read_cpu_map(3, 32)
+            if data is None:
+                return None
+            stamp, temp, watts = struct.unpack("<qdd8x", data)
+            count = 1
+        age = time.time() - stamp
+        if not (0 <= age <= 8 and 1 <= count <= 256):
+            return None
+        values = (
+            round(temp, 1) if 0 < temp < 130 else None,
+            round(watts, 1) if 0 <= watts < 10000 * count else None,
+        )
+        return (*values, round(age * 1000), round(stamp * 1000)) if with_age else values
+    except (OSError, ValueError, struct.error):
+        return None
+
+
+class _PackageHistory:
+    # Preserve the intermediate two-second V3/V4 publications across UI polls.
+    # Only the existing shared memory mapping is read. No hardware probes here.
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.samples = deque(maxlen = 16)
+        self.running = False
+        self.expires = 0.0
+
+    def add(self, stamp, watts):
+        if self.samples and stamp < self.samples[-1][0]:
+            self.samples.clear()
+        if watts is None:
+            self.samples.clear()
+            return
+        if not self.samples or stamp > self.samples[-1][0]:
+            self.samples.append((stamp, watts))
+        while self.samples and self.samples[0][0] < stamp - 16000:
+            self.samples.popleft()
+
+    def snapshot(self, stamp, watts):
+        with self.lock:
+            self.expires = time.monotonic() + 10
+            # The cached UI snapshot can lag a background read by one publication.
+            if (
+                not self.samples
+                or stamp >= self.samples[-1][0]
+                or time.time() * 1000 < self.samples[-1][0]
+            ):
+                self.add(stamp, watts)
+            if not self.running:
+                self.running = True
+                try:
+                    threading.Thread(target = self.run, name = "cpu-power", daemon = True).start()
+                except RuntimeError:
+                    self.running = False
+            return [point for point in self.samples if point[0] <= stamp]
+
+    def run(self):
+        try:
+            while True:
+                with self.lock:
+                    if time.monotonic() >= self.expires:
+                        self.samples.clear()
+                        self.running = False
+                        return
+                time.sleep(0.5)
+                point = _lhm_sample(with_age = True)
+                if point:
+                    with self.lock:
+                        if not self.samples or point[3] > self.samples[-1][0]:
+                            self.add(point[3], point[1])
+        except (OSError, RuntimeError, ValueError):
+            with self.lock:
+                self.running = False
+                self.samples.clear()
+
+
+_package_history = _PackageHistory()
+
+
+def cpu_telemetry(history: bool = False) -> dict:
+    if sys.platform == "win32":
+        with _temperature_lock:
+            temp = _cached_cpu_temperature()
+            snapshot = _windows_snapshot
+        watts = None
+        if snapshot is not None:
+            temp, watts, _, sampled_at = snapshot
+            age = round(time.time() * 1000) - sampled_at
+            if not 0 <= age <= 8000:
+                return {"temperature_c": None, "power_draw_w": None}
+            values = {
+                "temperature_c": temp,
+                "power_draw_w": watts,
+                "sample_age_ms": age,
+                "sampled_at_ms": sampled_at,
+            }
+            if history and watts is not None:
+                values["power_history"] = _package_history.snapshot(sampled_at, watts)
+            return values
+    else:
+        temp, watts = _cached_cpu_temperature(), None
+    return {"temperature_c": temp, "power_draw_w": watts}
+
+
 def cpu_temperature_c() -> Optional[float]:
+    if sys.platform == "win32":
+        global _windows_snapshot
+        _windows_snapshot = _lhm_sample(True)
+        return _windows_snapshot[0] if _windows_snapshot else None
     try:
         if sys.platform == "darwin":
             from utils.hardware import apple
@@ -230,14 +386,31 @@ def cpu_temperature_c() -> Optional[float]:
 
 
 _temperature: Optional[tuple[float, Optional[float]]] = None
+_temperature_lock = threading.RLock()
+_windows_snapshot = None
 
 
 def _cached_cpu_temperature() -> Optional[float]:
     global _temperature
-    now = time.monotonic()
-    if _temperature is None or now - _temperature[0] >= TEMPERATURE_TTL_S:
-        _temperature = (now, cpu_temperature_c())
-    return _temperature[1]
+    with _temperature_lock:
+        now = time.monotonic()
+        # Anchor the cache to publication, not to whichever route read it last.
+        # A poll just before the next LHM update can still see the old stamp.
+        # Briefly coalesce those reads (also during startup) without renewing it.
+        windows = sys.platform == "win32"
+        if windows:
+            age_ms = _windows_snapshot[2] if _windows_snapshot else 2000
+            ttl = max(0.1, (2000 - age_ms) / 1000)
+        else:
+            ttl = TEMPERATURE_TTL_S
+        expired = (
+            windows
+            and _windows_snapshot is not None
+            and not (0 <= time.time() * 1000 - _windows_snapshot[3] <= 8000)
+        )
+        if _temperature is None or expired or not 0 <= now - _temperature[0] < ttl:
+            _temperature = (now, cpu_temperature_c())
+        return _temperature[1]
 
 
 @functools.cache

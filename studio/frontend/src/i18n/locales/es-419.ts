@@ -3861,6 +3861,7 @@ export const es419 = {
         detailedView: "Vista detallada",
         detailedViewDescription:
           "Muestra la carga, temperatura y consumo de cada GPU en la ventana flotante.",
+        cpuLoad: "Carga de CPU",
         gpuLoad: "Carga de GPU",
         temperature: "Temperatura",
         power: "Consumo",
