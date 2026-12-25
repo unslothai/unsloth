@@ -17,7 +17,8 @@ _HEAD_CHARS = 240
 _TAIL_CHARS = 480
 _TAIL_LINES = 8
 _LINES_AGAIN = 3
-# How much text has to stand there again, to be a circle and no table or list.
+# How much text has to stand there again, to be a circle and no table or list, or before a new start,
+# to be no short example that is shown twice.
 _CIRCLE_CHARS = 2_400
 # Cut between two values, a call is taken back over at most this many quotes: `", "key": "`.
 _QUOTES_BACK = 6
@@ -348,7 +349,7 @@ def _before_a_new_start(text: str) -> Optional[str]:
             elif block not in again:
                 began = began if again else at
                 again.append(block)
-            if len(again) == _LINES_AGAIN:
+            if len(again) >= _LINES_AGAIN and began >= _CIRCLE_CHARS:
                 # What a file opens with, as its imports, is written again with the rest.
                 once = text[:began].rstrip().split("\n")
                 while once[-1] in opening:

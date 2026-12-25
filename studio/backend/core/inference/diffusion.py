@@ -462,6 +462,7 @@ from . import diffusion_embeddings
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from . import diffusion_failed_load_cleanup as failed_load_cleanup
 from . import diffusion_gc_settle
+from . import diffusion_q21_host_prefix as q21_host_prefix
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
 from . import diffusion_vae_park as vae_park
@@ -559,7 +560,7 @@ from . import diffusion_lora_files as lora_files
 from .diffusion_lora import LORA_RELOAD_REMEDY, LoraReloadRequiredError, LoraSelectionError
 from .diffusion_lora_memory import price_attached_loras
 from . import diffusion_lora_quant_merge as lora_quant_merge
-from . import page_read_ahead
+from . import card_room_ahead, page_read_ahead
 from .diffusion_fast_load import _snapshot_dir as _load_snapshot_dir
 from .diffusion_fast_load import (
     start_load_prefetch,
@@ -1869,6 +1870,7 @@ def _encoder_layers(pipe: Any) -> list:
 def _release_prefix_kv(pipe: Any) -> None:
     """Drop the denoiser's prefix KV caches (and a CFG-parallel replica's copies) before VAE decode."""
     try:
+        q21_host_prefix.end_render(pipe)
         released = release_prefix_kv(getattr(pipe, "transformer", None))
         if released:
             release_cfg_prefix_kv(pipe)
@@ -3792,7 +3794,9 @@ def _untiled_encode_shortfall_mib(vae: Any, x: Any) -> Optional[int]:
         per_latent = encode_mib_per_latent(ratio, _fused(vae), type(vae).__name__)
         if per_latent is None or ratio <= 0:
             return None
-        free, total = torch.cuda.mem_get_info(x.device)
+        from .rocm_card_room import mem_get_info
+
+        free, total = mem_get_info(x.device)
         free += cuda_reusable_cache_bytes(x.device)
         free -= user_budget_reserve_bytes(x.device, total)
         elem = next(vae.encoder.parameters()).element_size()
@@ -5184,6 +5188,9 @@ def _record_peak_probe(
         if getattr(probe, "decode_released", False):
             # Decode streamed lent groups out: peak is net, so a sample under-sizes the bucket.
             return
+        if q21_host_prefix.active(state.pipe):
+            # the input pictures' store was in system memory: a sample would under-size the bucket
+            return
         if getattr(probe, "encoder_released", False):
             # encoders streamed out after the encode reading: a sample would under-size the bucket
             return
@@ -5592,6 +5599,11 @@ def _pipeline_quant_uncompilable_reason(
             "slower than the bf16 weights it replaces. Pick a compiling speed mode to combine the two"
         )
     if not compile_eligible(target, is_gguf = False, family = fam, probe = probe):
+        from .._triton_guard import precision_blocked_reason  # noqa: PLC0415
+
+        blocked = precision_blocked_reason()
+        if blocked is not None:
+            return blocked
         return (
             "this process cannot run a torch.compile (no Triton, TORCHDYNAMO_DISABLE, or a "
             "family/device that does not compile), and a quantised transformer that is not "
@@ -7039,7 +7051,7 @@ class DiffusionBackend:
         # a render lock held by an idle kernel check is not a request
         if (
             (self._generate_lock.locked() and current_stop() is None)
-            or self._loading is not None
+            or (self._loading is not None and getattr(self._loading, "error", None) is None)
             or getattr(self, "_prelaunch", None)
         ):
             return True
@@ -8608,6 +8620,7 @@ class DiffusionBackend:
     @_account_owned_load
     @pauses_background_embedding
     @vram_budget_scope("image", load = True)
+    @diffusion_gc_settle.quiet_load_request
     def begin_load(
         self,
         repo_id: str,
@@ -9117,6 +9130,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
     @cached_hosted_vae_scope()
+    @diffusion_gc_settle.quiet_load
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -9126,7 +9140,9 @@ class DiffusionBackend:
         # Before any download: unsloth_zoo enters the dynamo cycle from the inductor side, racing the warm.
         try:
             from utils.torch_warmup import gate_torch_stack_import, hand_media_imports_to_load
+
             hand_media_imports_to_load("image load", logger)
+            page_read_ahead.speed_chosen(kwargs.get("speed_mode"))
             gate_torch_stack_import("image load", logger)
         except Exception as exc:  # noqa: BLE001 - a safety net, never a new failure
             logger.debug("dynamo import gate skipped: %r", exc)
@@ -14436,6 +14452,25 @@ class DiffusionBackend:
                                     )
                                     else ()
                                 )
+                                _te_files = (
+                                    te_precast_files(
+                                        fam,
+                                        fetch_base,
+                                        text_encoder_quant,
+                                        target,
+                                        cache_dir = hub_cache_dir(),
+                                    )
+                                    if _te_replaced
+                                    else ()
+                                )
+                                # Unset is Auto. Speed off by hand keeps MIOpen's own solver tables: nothing opens
+                                # Studio's before it. Earlier it would hold up the imports instead of the card.
+                                if (
+                                    speed_mode is None
+                                    or normalize_speed_mode(speed_mode) != SPEED_OFF
+                                ):
+                                    from .diffusion_rocm_miopen_db import warm_ahead
+                                    warm_ahead(getattr(target, "device", None), logger)
                                 self._load_prefetch = start_load_prefetch(
                                     fam,
                                     _base_local_dir or fetch_base,
@@ -14455,17 +14490,10 @@ class DiffusionBackend:
                                     cache_dir = hub_cache_dir(),
                                     logger = logger,
                                     variant = _fp16_variant,
-                                )
-                                _te_files = (
-                                    te_precast_files(
-                                        fam,
-                                        fetch_base,
-                                        text_encoder_quant,
-                                        target,
-                                        cache_dir = hub_cache_dir(),
-                                    )
-                                    if _te_replaced
-                                    else ()
+                                    target = target,
+                                    resident_with = (
+                                        _te_files if plan.offload_policy == OFFLOAD_NONE else None
+                                    ),
                                 )
                                 page_read_ahead.note(_te_files)
                                 self._load_te_prefetch = start_te_prefetch(
@@ -14613,6 +14641,7 @@ class DiffusionBackend:
                                             seed_source, next(iter(seeded.values()), None)
                                         )
                                     else:
+                                        card_room_ahead.drop()  # taken for the file that was not read
                                         # The plan was priced on the seed landing, so re-plan at bf16 without it.
                                         from utils.native_path_leases import redact_native_paths
 
@@ -16347,8 +16376,19 @@ class DiffusionBackend:
                         install_ref_preprocess(pipe, logger = logger)
                     except Exception as exc:  # noqa: BLE001 - optional: stock CPU path stays
                         logger.warning("diffusion.ref_preprocess: not installed: %s", exc)
-                    # Apple MPS: a GGUF linear keeps the weight its first forward dequantised (bit-identical).
+                    gguf_fp16_engaged = False
                     if gguf_transformer:
+                        # Volta / Turing: the float32 blocks multiply in float16. After AdaLN moved the modulation
+                        # layers (it skips wrapped ones), before the offload hooks capture ``forward``.
+                        if speed_mode is None or normalize_speed_mode(speed_mode) != SPEED_OFF:
+                            from .diffusion_gguf_fp16 import install_gguf_fp16
+                            gguf_fp16_engaged = (
+                                install_gguf_fp16(
+                                    pipe, target.torch_device, logger = logger, attention = False
+                                )
+                                > 0
+                            )
+                        # Apple MPS: a GGUF linear keeps the weight its first forward dequantised (bit-identical).
                         try:
                             from . import diffusion_gguf_dense_cache as gguf_dense_cache
                             gguf_dense_cache.install(
@@ -16514,6 +16554,8 @@ class DiffusionBackend:
                         transformer_quant_decline = gguf_int8.reason(gguf_filename)
                     elif gguf_int8.waits_for_check(pipe):
                         transformer_quant_decline = gguf_int8.FIRST_START_REASON
+                    if gguf_fp16_engaged:
+                        speed_applied["gguf_fp16"] = True
                     if vae_fp16:
                         speed_applied["vae_fp16_decode"] = True
                     # After the speed layer, so it wraps the fused / single-frame _decode the layer installed.
@@ -16803,6 +16845,8 @@ class DiffusionBackend:
                     plan = _tp2_engage(pipe, plan, logger, loras = loras)
                     # streamed text encoders pin after the load returns, before or during the first encode
                     request_background_encoder_pins(pipe)
+                    if plan.offload_policy != OFFLOAD_NONE:
+                        card_room_ahead.drop()
                     # TP placement is atomic: a placement that cannot keep the shards resident uninstalls TP and
                     # places the unsplit denoiser with the plan it had before TP
                     (effective_policy, effective_tiling), plan = _tp2_place(
@@ -16866,6 +16910,17 @@ class DiffusionBackend:
                         or getattr(plan, "layer_split", None) is not None
                     ):
                         engage_pinned_denoisers(pipe, speed_applied, logger)
+                    if pinned_scales:
+                        from .diffusion_int8_lora_columns import install as _lora_columns
+
+                        # needs the pinned scales, the final placement and the merged Q / K / V; before any trace
+                        for _attr, _root in denoiser_modules(pipe):
+                            try:
+                                _lora_columns(_root, logger)
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    "diffusion.int8_lora_columns: not installed: %s", exc
+                                )
                     # Whole-forward graph holds only while no hook moves the denoiser; else, or if unsafe, per-block.
                     if not speed_deferred:
                         if _denoiser_hooked(pipe):
@@ -17208,6 +17263,7 @@ class DiffusionBackend:
                 finally:
                     self._stop_load_prefetch()
                     self._stop_te_prefetch()
+                    card_room_ahead.drop()
                     if pending_cache_write is not None:
                         try:
                             if state_committed:
@@ -20146,6 +20202,9 @@ class DiffusionBackend:
             if cancel.is_set():
                 del cn_model
                 raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            from .diffusion_fp16_attention import admit
+
+            admit(cn_model, logger)
             self._cn_models[resolved_cn.id] = cn_model
             self._cn_streams = streams
         key = (pipe_cls_name, resolved_cn.id)
@@ -20865,6 +20924,8 @@ class DiffusionBackend:
         )
         if getattr(getattr(state.pipe, "vae", None), "_unsloth_fp16_decode", False):
             speed_applied["vae_fp16_decode"] = True
+        if "gguf_fp16" in state.speed_optims:
+            speed_applied["gguf_fp16"] = True
         if "rocm_weight_pitch" in state.speed_optims:
             speed_applied["rocm_weight_pitch"] = True  # padded since picture 1
         object.__setattr__(state, "speed_mode", SPEED_DEFAULT)
@@ -21030,6 +21091,7 @@ class DiffusionBackend:
     @holds_inference
     @with_hires
     @vram_budget_scope("image")
+    @diffusion_gc_settle.quiet_first_render
     def generate(
         self,
         *,
@@ -21191,6 +21253,7 @@ class DiffusionBackend:
             applied_shift: Optional[float] = None
             restore_vae: Optional[Callable[[], None]] = None
             restore_vae_park: Optional[Callable[[], None]] = None
+            restore_host_prefix: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
             te_bg_left: Optional[Callable[[], None]] = None
             bg = None
@@ -22255,12 +22318,35 @@ class DiffusionBackend:
                                 guard_kwargs = _guard_kwargs()
                                 if guard_capture_gen is not None:
                                     guard_release_mib = solo_release_mib
-                    try:
-                        verdict = raise_on_image_activation_shortfall(**guard_kwargs)
-                    except ImageActivationShortfallError:
-                        if pictures_refusal is None:
-                            raise
-                        raise ImageActivationShortfallError(pictures_refusal) from None
+                    verdict = None
+                    if (
+                        fam.name == q21_host_prefix.FAMILY
+                        and guard_reference_pixels > 0
+                        and not (guard_batch > 1 and oom_split_blocked())
+                    ):
+                        # no room for the pictures' stored keys and values: keep those in system memory
+                        verdict, restore_host_prefix = q21_host_prefix.admit(
+                            state.pipe,
+                            guard_kwargs,
+                            reference_pixels = guard_reference_pixels,
+                            cfg = guard_cfg,
+                            itemsize = 4 if "32" in str(state.dtype) else 2,
+                            prompts = [p for p, _ in jobs]
+                            + ([kwargs.get("negative_prompt")] if guard_cfg is not False else []),
+                            pictures = [im.size for im in (init_pil, *ref_extra)],
+                            resolution = ref_resolution,
+                            logger = logger,
+                        )
+                    if verdict is None:
+                        try:
+                            verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                        except ImageActivationShortfallError:
+                            if pictures_refusal is None:
+                                raise
+                            raise ImageActivationShortfallError(pictures_refusal) from None
+                    elif any(len(chunk) > 1 for chunk in chunks):
+                        # sized for one picture at a time
+                        chunks = [[job] for chunk in chunks for job in chunk]
                     if _hires_pass is not None and _hires_pass.preflight is not None:
                         _hires_pass.preflight(guard_kwargs)
                     _guard_layer_cards(
@@ -22912,8 +22998,15 @@ class DiffusionBackend:
                                     logger = logger,
                                 ):
                                     graphs_held = True  # as much given back: a single image gets its retry too
-                            if oom and not cancel.is_set() and rocm_card_room.give_up(state.device):
-                                # Once more at the same size, on the whole card; then as before.
+                            less_kept = (
+                                oom
+                                and not cancel.is_set()
+                                and q21_host_prefix.give_up_room(state.pipe)
+                            )
+                            if less_kept or (
+                                oom and not cancel.is_set() and rocm_card_room.give_up(state.device)
+                            ):
+                                # Once more at the same size; then as before.
                                 from .image_request_batching import _drop_tracebacks
 
                                 _drop_tracebacks(exc)
@@ -22929,7 +23022,10 @@ class DiffusionBackend:
                                 steps_done[0] = max(steps_done[0], gen.step)
                                 note_rows = 0
                                 logger.warning(
-                                    "diffusion.rocm_room: out of memory; once more on the whole card"
+                                    "diffusion.host_prefix: out of memory; once more with all of the pictures' keys "
+                                    "and values in system memory"
+                                    if less_kept
+                                    else "diffusion.rocm_room: out of memory; once more on the whole card"
                                 )
                                 continue
                             if not cancel.is_set() and _retry_single_after_graph_oom(
@@ -22988,6 +23084,7 @@ class DiffusionBackend:
                             continue
                         finally:
                             _release_whole_denoiser()
+                            q21_host_prefix.end_render(state.pipe)
                             if bypass_graphs and state.cuda_graphs:
                                 # the eager retry is over: later calls (a background compile, the next render) see
                                 # the graphs as this load configures them
@@ -23173,6 +23270,8 @@ class DiffusionBackend:
                         reset_static_step_skip(static_skip_pipe, None)
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("diffusion.step_skip: reset failed: %s", exc)
+                if restore_host_prefix is not None:
+                    restore_host_prefix()
                 if restore_vae_park is not None:
                     try:
                         restore_vae_park()

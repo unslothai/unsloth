@@ -21,7 +21,8 @@ from typing import Any, Optional
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 # Families that take it by default: the whole renders were measured against bf16. A caller may pass its own set.
-FAMILIES = frozenset({"ltx-2.5"})
+FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
+_SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3: the same layers and widths, so the same cards
 # RX 9070 / 9070 XT / R9700; gfx1200 (RX 9060 XT) waits for whole clips. One GGUF layer on an R9700, 14080 rows, bf16
 # against INT8, unpacking included: 4096 -> 16384 wide 17.9 / 9.5 ms, 16384 -> 4096 27.8 / 11.2 ms, 4096 -> 4096 4.3 / 2.7 ms.
 # gfx1151 (Ryzen AI Max), 1280x704 clips of 121 frames on Linux, warm: 177 s in bf16, 144 s in INT8.
@@ -32,6 +33,9 @@ MIN_ROWS = 256
 _MARK = "_unsloth_gguf_w8a8"  # the fewest input rows this Linear takes the INT8 multiply for (0 / absent: never)
 _KEEP = "_unsloth_gguf_w8a8_keep"  # another Linear reads this one's input next (Q / K / V)
 _GELU = "_unsloth_gguf_w8a8_gelu"  # set around one call: put the tanh GELU in the multiply; "done" once it is
+_WHOLE = (
+    "_unsloth_gguf_w8a8_whole"  # on the denoiser: no Linear of the INT8 build is left in 16 bits
+)
 _STATE: dict = {"calls": 0, "shared": 0, "gelu": 0}
 # card index -> (GEMM tile, GELU in it) this route launches itself where compiled layers keep cuBLAS (RTX 30)
 _TILES: dict = {}
@@ -102,8 +106,9 @@ def _refusal(
             if arch in ROCM_ARCHS or forced
             else f"not on by default on {arch or 'this Radeon'}"
         )
+    name = getattr(family, "name", None)
     return auto_bf16_when_resident_cap_reason(
-        getattr(family, "name", None), tuple(torch.cuda.get_device_capability(index))
+        _SAME_DENOISER.get(name, name), tuple(torch.cuda.get_device_capability(index))
     )
 
 
@@ -219,7 +224,16 @@ def _marked(transformer: Any) -> list:
     return [m for m in transformer.modules() if getattr(m, _MARK, 0)]
 
 
+def whole(transformer: Any) -> bool:
+    """Whether every Linear the family's INT8 build quantises multiplies in INT8 here, with no LoRA beside it."""
+    from .video_lora import LORAS_BAKED_ATTR
+    return bool(getattr(transformer, _WHOLE, False)) and not getattr(
+        transformer, LORAS_BAKED_ATTR, False
+    )
+
+
 def unmark(transformer: Any) -> None:
+    setattr(transformer, _WHOLE, False)
     for module in _marked(transformer):
         setattr(module, _MARK, 0)
 
@@ -248,13 +262,14 @@ def mark(
     if group not in (0, _GROUP):
         return 0
     wanted = make_filter_fn(DEFAULT_MIN_LINEAR_FEATURES, exclude_tokens_for_scheme(TQ_INT8, family))
-    count = 0
+    count = left = 0
     # a family without a table entry (LTX-2.5) has every quantised Linear rotated
     listed = set(convrot_fqns(transformer, wanted, group, suffixes)) if group else None
     for fqn, module in transformer.named_modules():
+        if not (wanted(module, fqn) if listed is None else fqn in listed):
+            continue
         on = (
             isinstance(module, GGUFLinear)
-            and (wanted(module, fqn) if listed is None else fqn in listed)
             and _packed(module, types)
             and cuda_rotq.shape_ok(module.in_features, _GROUP)
             and cuda_rotq.gemm_shape_ok(module.in_features, module.out_features)
@@ -262,9 +277,12 @@ def mark(
         if on:
             setattr(module, _MARK, max(1, int(min_rows)))
             count += 1
+        else:
+            left += 1
     for module in transformer.modules():
         _mark_shared(module)
         _fold_gelu(module)
+    setattr(transformer, _WHOLE, bool(count) and not left)
     return count
 
 

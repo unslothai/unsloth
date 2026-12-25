@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { useInstructionsRequest, useRunSettingsDock } from "./stores/run-settings-dock";
 import "@/i18n/en/surfaces";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+import { useThreadScene } from "@/features/characters/chat/use-thread-scene";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
@@ -132,11 +132,10 @@ import {
 } from "./provider-capabilities";
 import {
   clearInheritedSystemPrompt,
-  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
-  useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
+import { inheritedSystemPrompt, useRunSettingsStore as useChatRuntimeStore } from "./stores/compare-settings-store";
 import {
   DEFAULT_INFERENCE_PARAMS,
   MAX_SAMPLING_SEED,
@@ -548,7 +547,8 @@ export function ChatSettingsPanel({
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
   const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
-  const characterChat = useIsCharacterChat(activeThreadId);
+  const threadScene = useThreadScene(activeThreadId);
+  const characterChat = threadScene !== null;
   const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
@@ -1646,10 +1646,13 @@ export function ChatSettingsPanel({
             </Tooltip>
           }
         >
-          {characterChat ? (
-            // Deep Research still reads this prompt, so show a note rather than hiding it.
+          {threadScene ? (
             <p className="text-ui-12 leading-snug text-nav-fg-muted" data-testid="character-chat-system-prompt-note">
-              {t("runSettings.systemPrompt.characterChat")}
+              {t(
+                threadScene.soloAssistant
+                  ? "runSettings.systemPrompt.assistantChat"
+                  : "runSettings.systemPrompt.characterChat",
+              )}
             </p>
           ) : (
           <div
@@ -1924,6 +1927,7 @@ export function ChatSettingsPanel({
       ref={asideRef}
       data-tour="chat-settings"
       data-slot="chat-settings-panel"
+      data-chat-settings-layout={dockSlot ? "popover" : "docked"}
       inert={!open}
       className={cn(
         "relative z-50 shrink-0 font-heading",

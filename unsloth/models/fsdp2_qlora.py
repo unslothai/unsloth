@@ -271,6 +271,11 @@ def _unread_meta(param):
     return param.device.type == "meta" and not param.__dict__.get("_unsloth_fsdp2_pending")
 
 
+def _own_experts(param):
+    """This rank's own 4-bit experts stay out of FSDP2 with their absmax: sharding would mix the ranks' scales."""
+    return getattr(param, "_unsloth_ep", None) is not None
+
+
 def params4bit_to_float_storage(model, dtype):
     """Reinterpret every uint8 Params4bit (a pre-quantized checkpoint) as `dtype` storage in place.
     The bytes, the QuantState and the Parameter object are unchanged; only the element type of the
@@ -284,6 +289,8 @@ def params4bit_to_float_storage(model, dtype):
     for module in model.modules():
         for name, param in list(module._parameters.items()):
             if param is None or not is_params4bit(param) or param.dtype != torch.uint8:
+                continue
+            if _own_experts(param):
                 continue
             nbytes = param.numel()
             if not param.is_contiguous() or nbytes % itemsize != 0 or _unread_meta(param):
@@ -790,7 +797,7 @@ def register_absmax_shards(model, world_size):
     states = set()
     for module in list(model.modules()):
         for name, param in list(module._parameters.items()):
-            if param is None or not is_params4bit(param):
+            if param is None or not is_params4bit(param) or _own_experts(param):
                 continue
             if absmax_shard_span(param, world_size) is None:
                 continue

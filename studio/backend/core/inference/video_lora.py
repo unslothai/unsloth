@@ -1080,6 +1080,17 @@ def side_branch_enabled(fam: Any = None) -> bool:
     )
 
 
+def side_branch_bytes(module: Any) -> int:
+    if not getattr(module, SIDE_BRANCH_ATTR, 0):
+        return 0
+    return sum(
+        layer[SIDE_BRANCH_ADAPTER].weight.numel() * layer[SIDE_BRANCH_ADAPTER].weight.element_size()
+        for m in module.modules()
+        for layer in (getattr(m, "lora_A", ()), getattr(m, "lora_B", ()))
+        if SIDE_BRANCH_ADAPTER in layer
+    )
+
+
 def _side_branch_factors(
     module: Any,
     files: Iterable[tuple[str, float]],
@@ -1087,15 +1098,14 @@ def _side_branch_factors(
     label: str,
     family: Optional[str],
     keep_zero: bool = False,
-) -> tuple[dict, set]:
-    """``({layer: (A, B)}, native int8 layer types)``, validated and stacked along the rank."""
+) -> dict:
+    """``{layer: (A, B)}``, validated and stacked along the rank."""
     import torch
 
     from .diffusion_native_quant import NATIVE_INT8, is_native_linear
 
     modules = dict(module.named_modules())
     deltas = {}
-    native_types: set = set()
     for m, terms in read_deltas(files, family = family, keep_zero = keep_zero).items():
         layer = modules.get(m)
         # a small-M int8 layer sits inside a row-padding wrapper (diffusion_quant_pad.PadToMinM): adapt its Linear
@@ -1116,8 +1126,6 @@ def _side_branch_factors(
         native = is_native_linear(layer) and getattr(layer, "scheme", None) == NATIVE_INT8
         if not isinstance(layer, torch.nn.Linear) and not native:
             raise ValueError(f"The {label} layer {m} is a {type(layer).__name__}, not a Linear.")
-        if native:
-            native_types.add(type(layer))
         want = (int(layer.out_features), int(layer.in_features))
         for a, b, _scale in terms:
             got = (int(b.shape[0]), int(a.shape[1]))
@@ -1128,7 +1136,7 @@ def _side_branch_factors(
         a = torch.cat([t[0].float() for t in terms], dim = 0)
         b = torch.cat([t[1].float() * float(t[2]) for t in terms], dim = 1)
         factors[m] = (a, b)
-    return factors, native_types
+    return factors
 
 
 def attach_side_branch_(
@@ -1146,7 +1154,11 @@ def attach_side_branch_(
     import torch
     from peft import LoraConfig, inject_adapter_in_model
 
-    factors, native_types = _side_branch_factors(module, files, label = label, family = family)
+    from .diffusion_int8_gemm import resolve_peft_forward
+    from .diffusion_lora_files import _native_layers_as_linears
+    from .diffusion_native_quant import is_native_linear
+
+    factors = _side_branch_factors(module, files, label = label, family = family)
     if not factors:
         return 0
     ranks = {m: int(a.shape[0]) for m, (a, _b) in factors.items()}
@@ -1164,17 +1176,17 @@ def attach_side_branch_(
     # merge requantizes the codes; the side branch never merges, so the base stays any Linear's own forward.
     from peft.tuners.lora.layer import Linear as LoraLinear
 
-    # Native W8A8 Linears (RDNA hosted int8) are not nn.Linear subclasses: same plain branch over their own forward.
-    config._register_custom_module(
-        {torch.nn.Linear: LoraLinear, **dict.fromkeys(native_types, LoraLinear)}
-    )
-    inject_adapter_in_model(config, module, adapter_name = SIDE_BRANCH_ADAPTER)
+    config._register_custom_module({torch.nn.Linear: LoraLinear})
+    # A native int8 Linear (RDNA) rebuilds its whole weight on every `.weight` read, and PEFT reads it about 20 times
+    # per layer (20 minutes for MiniMax-H3 on gfx1151): one-element stand-ins answer instead.
+    with _native_layers_as_linears(module):
+        inject_adapter_in_model(config, module, adapter_name = SIDE_BRANCH_ADAPTER)
     wrapped = dict(module.named_modules())
     with torch.no_grad():
         for m, (a, b) in factors.items():
             layer = wrapped[m]
             base = layer.get_base_layer()
-            weight = getattr(base, "weight", None)
+            weight = None if is_native_linear(base) else getattr(base, "weight", None)
             target = dtype or (
                 weight.dtype
                 if weight is not None and weight.dtype.is_floating_point
@@ -1187,6 +1199,8 @@ def attach_side_branch_(
                 )
             la.weight = torch.nn.Parameter(a.to(target).contiguous(), requires_grad = False)
             lb.weight = torch.nn.Parameter(b.to(target).contiguous(), requires_grad = False)
+    # Before any trace, which cannot import PEFT: unresolved, compiled code never looks through a LoRA that is off.
+    resolve_peft_forward()
     module.requires_grad_(False)
     setattr(module, SIDE_BRANCH_ATTR, len(factors))
     # Read by every cache writer keyed on the base's shards: an adapted denoiser must never be served as the base.
@@ -1195,8 +1209,11 @@ def attach_side_branch_(
 
 
 STRENGTH_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_STRENGTH_IN_PLACE"
+# 0: taking a LoRA out loads the model again, and one at 0 is still computed
+OFF_IN_PLACE_ENV = "UNSLOTH_VIDEO_LORA_OFF_IN_PLACE"
 # (what the load asked for, ((id, path, size, time), ...) in stacking order)
 SIDE_BRANCH_SOURCE_ATTR = "_unsloth_side_branch_source"
+SWITCHABLE_ATTR = "_unsloth_switchable_loras"
 
 
 def side_branch_source(request: tuple, specs: Any, paths: Iterable[str]) -> tuple:
@@ -1220,30 +1237,69 @@ def strength_in_place(pipe: Any) -> bool:
     )
 
 
+def lora_off_in_place() -> bool:
+    import os
+    switch = (os.environ.get(OFF_IN_PLACE_ENV) or "").strip().lower()
+    return switch not in ("0", "off", "false", "no")
+
+
+def side_branch_strengths(pipe: Any, loras: Any) -> Optional[list[float]]:
+    """The strength of every LoRA the resident build holds, 0 for one ``loras`` leaves out; None when it names another
+    one or another order."""
+    if not strength_in_place(pipe):
+        return None
+    held = [mark[0] for mark in getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]]
+    specs = normalize_specs(loras)
+    if held == [i for i, _w in specs]:
+        return [w for _i, w in specs]
+    if not lora_off_in_place():
+        return None
+    out = []
+    for lora_id in held:
+        out.append(specs.pop(0)[1] if specs and specs[0][0] == lora_id else 0.0)
+    return None if specs else out
+
+
+def switchable_loras(pipe: Any) -> list[str]:
+    """The LoRAs, in stacking order, that a load may leave out and bring back without a reload."""
+    if not (strength_in_place(pipe) and lora_off_in_place()):
+        return []
+    held = getattr(pipe, SWITCHABLE_ATTR, None)
+    if held is None:
+        marks = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
+        pinned = h3_curve_replaced_target(m[1] for m in marks) is not None
+        held = [] if pinned else [m[0] for m in marks]
+        setattr(pipe, SWITCHABLE_ATTR, held)  # the files are read once, not per status call
+    return list(held)
+
+
 def names_side_branch(pipe: Any, loras: Any) -> bool:
-    return strength_in_place(pipe) and [
-        mark[0] for mark in getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)[1]
-    ] == [i for i, _w in normalize_specs(loras)]
+    return side_branch_strengths(pipe, loras) is not None
 
 
 def strength_change_files(
     pipe: Any, request: Optional[tuple], loras: Any, baked: tuple
 ) -> Optional[list[tuple[str, float]]]:
-    """``[(path, new strength), ...]`` when only strengths differ from the resident build, else None. ``baked``: the
+    """``[(path, new strength), ...]`` when the resident build only needs other strengths, else None. ``baked``: the
     adapters above 0 as this load resolved them."""
+    strengths = side_branch_strengths(pipe, loras)
     specs = normalize_specs(loras)
-    if not names_side_branch(pipe, loras) or specs == getattr(pipe, SIDE_BRANCH_SPECS_ATTR, None):
+    if strengths is None or specs == getattr(pipe, SIDE_BRANCH_SPECS_ATTR, None):
         return None
     source = getattr(pipe, SIDE_BRANCH_SOURCE_ATTR)
     paths = [mark[1] for mark in source[1]]
-    if [str(e[1]) for e in baked] != [p for p, (_i, w) in zip(paths, specs) if w != 0]:
+    if [str(e[1]) for e in baked] != [p for p, w in zip(paths, strengths) if w != 0]:
+        return None
+    named = {i for i, _w in specs}
+    # A LoRA on the modulation runs on the released 16-bit denoiser; without it a load takes the hosted INT8 one.
+    if h3_curve_replaced_target(m[1] for m in source[1] if m[0] not in named) is not None:
         return None
     try:
-        if source != side_branch_source(request, [(i, 1.0) for i, _w in specs], paths):
+        if source != side_branch_source(request, [(m[0], 1.0) for m in source[1]], paths):
             return None
     except OSError:
         return None
-    return [(path, w) for path, (_i, w) in zip(paths, specs)]
+    return list(zip(paths, strengths))
 
 
 def rescale_side_branch_(
@@ -1260,9 +1316,7 @@ def rescale_side_branch_(
     from .diffusion_memory import _BG_PIN_ATTR, _offload_groups
     from .diffusion_offload_prefetch import module_prefetcher
 
-    factors, _native = _side_branch_factors(
-        module, files, label = label, family = family, keep_zero = True
-    )
+    factors = _side_branch_factors(module, files, label = label, family = family, keep_zero = True)
     if not factors or len(factors) != getattr(module, SIDE_BRANCH_ATTR, 0):
         raise ValueError(f"the {label}'s LoRA layers are not the ones of this selection")
     modules = dict(module.named_modules())
@@ -1294,6 +1348,20 @@ def rescale_side_branch_(
         if torch.cuda.is_available():
             torch.cuda.synchronize()
     return len(writes)
+
+
+def skip_side_branch_(module: Any, *, off: bool) -> bool:
+    """Skip the branch (PEFT's ``_disable_adapters``) or compute it again; True when that changed. Dynamo guards on the
+    flag, so each of the two is compiled once."""
+    changed = False
+    for layer in module.modules():
+        # Its own flag: a padding wrapper (PadToMinM) hands out the attributes of the LoRA layer inside it.
+        if "_disable_adapters" in layer.__dict__ and SIDE_BRANCH_ADAPTER in getattr(
+            layer, "lora_B", ()
+        ):
+            changed |= bool(layer.__dict__["_disable_adapters"]) != off
+            layer.__dict__["_disable_adapters"] = off
+    return changed
 
 
 def mark_baked(pipe: Any, baked: tuple, specs: Any) -> None:

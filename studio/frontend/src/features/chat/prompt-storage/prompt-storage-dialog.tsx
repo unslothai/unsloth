@@ -24,6 +24,7 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { authFetch } from "@/features/auth";
 import {
   SANDBOX_FILE_TOOLS,
+  folderSession,
   isSandboxToolResult,
   sandboxFilePath,
 } from "@/components/assistant-ui/sandbox-files";
@@ -93,10 +94,8 @@ import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapte
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
 import { replyModel } from "../model-switch";
-import {
-  settleThreadScopedSettingsForCopy,
-  threadScopedDefault,
-} from "../stores/chat-runtime-store";
+import { threadScopedDefault } from "../stores/chat-runtime-store";
+import { settleThreadScopedSettingsForCopy } from "../stores/compare-settings-store";
 import { usePlusMenuPrefsStore } from "../stores/plus-menu-prefs-store";
 import type { ThreadRecord, MessageRecord } from "../types";
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
@@ -691,11 +690,11 @@ async function withSandboxImages(content: unknown): Promise<unknown> {
       ) {
         return [part];
       }
-      const { sessionId, images } = result as { text: string; sessionId: string; images: unknown[] };
+      const { images } = result as typeof result & { images: unknown[] };
       const pictures = await Promise.all(
         images
           .filter((name): name is string => typeof name === "string" && name.length > 0)
-          .map((name) => sandboxImageMarkdown(sessionId, name)),
+          .map((name) => sandboxImageMarkdown(folderSession(result), name)),
       );
       return [part, ...pictures.map((text) => ({ type: "text", text }))];
     }),
