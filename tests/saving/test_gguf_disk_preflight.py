@@ -933,6 +933,8 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         staging.mkdir()
         # `tempfile.gettempdir()` caches its answer, so setting the env var alone is not enough.
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
+        # Elsewhere the merge is made beside the output.
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         free = {"staging": 0, "other": 1000 * GB}
         monkeypatch.setattr(S, "model_16bit_bytes", lambda model: self._STAGING)
         monkeypatch.setattr(S, "kaggle_tmp_redirect", lambda *a, **k: (a[0], None))
@@ -998,7 +1000,7 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         import inspect
 
         source = inspect.getsource(S._unsloth_save_torchao)
-        assert 'tempfile.mkdtemp(prefix = "unsloth-torchao-")' in source
+        assert 'tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = parent)' in source
         assert "save_pretrained_merged" in source or "merge" in source.lower()
 
 
@@ -1060,6 +1062,7 @@ class TestTheStagingWarningSurvivesAFreshDestination:
 
     def test_a_shared_filesystem_is_still_silent(self, fresh, capsys, monkeypatch):
         """Resolving the ancestor must not turn every fresh path into a warning."""
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         monkeypatch.setattr(S, "_filesystem_id", lambda path: 10)
         S._preflight_merge_disk(_FakeModel(), str(fresh / "model"), "torchao_fp8")
         assert capsys.readouterr().out == ""

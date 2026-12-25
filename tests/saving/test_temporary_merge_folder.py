@@ -1,0 +1,135 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""An FP8 / FP4 export goes on with the CPU when the card is too full, at the start or later on."""
+
+import ast
+import importlib.util
+import json
+import os
+import shutil
+import struct
+import subprocess
+import types
+from pathlib import Path
+
+"""Where a temporary 16-bit merge is made: not in RAM, and on Kaggle still on the large temp disk."""
+
+import io
+import os
+import tempfile
+
+import pytest
+
+import unsloth.save as S
+
+MOUNTS = """/dev/sda1 / ext4 rw 0 0
+tmpfs /tmp tmpfs rw,nosuid,nodev 0 0
+/dev/sdb1 /tmp/big xfs rw 0 0
+tmpfs /mnt/ram\\040disk tmpfs rw 0 0
+"""
+
+
+@pytest.fixture
+def mounts(monkeypatch):
+    monkeypatch.setattr(S, "open", lambda *a, **k: io.StringIO(MOUNTS), raising = False)
+    monkeypatch.setattr(S.os.path, "realpath", lambda path: path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Linux paths")
+@pytest.mark.parametrize(
+    "path, ram",
+    [
+        ("/tmp", True),
+        ("/tmp/x/y", True),
+        ("/tmp/big/x", False),
+        ("/tmpfile", False),
+        ("/home/me", False),
+        ("/mnt/ram disk/x", True),
+    ],
+)
+def test_which_folders_are_in_ram(mounts, path, ram):
+    assert S._in_ram(path) is ram
+
+
+def test_no_mount_table_means_not_in_ram(monkeypatch):
+    def missing(*args, **kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(S, "open", missing, raising = False)
+    assert S._in_ram(tempfile.gettempdir()) is False
+
+
+@pytest.fixture
+def folders(monkeypatch, tmp_path):
+    """The system's temp folder in RAM, the current folder on a disk."""
+    temp, here = tmp_path / "temp", tmp_path / "here"
+    temp.mkdir(), here.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    monkeypatch.chdir(here)
+    monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", False)
+    in_ram = {str(temp)}
+    monkeypatch.setattr(S, "_in_ram", lambda path: str(path) in in_ram)
+    return str(temp), os.getcwd(), in_ram
+
+
+def test_an_upload_leaves_a_temp_folder_in_ram(folders, monkeypatch):
+    temp, here, in_ram = folders
+    assert S._temporary_merge_parent() == here
+    in_ram.add(here)  # no better place
+    assert S._temporary_merge_parent() == temp
+    in_ram.clear()  # an ordinary temp folder is used as before
+    assert S._temporary_merge_parent() == temp
+    in_ram.add(temp)
+    monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
+    assert S._temporary_merge_parent() == S._temporary_merge_parent("out/model-fp8") == temp
+
+
+def test_a_folder_that_cannot_be_written_is_not_used(folders, monkeypatch):
+    temp, _, _ = folders
+    monkeypatch.setattr(S.os, "access", lambda path, mode: False)
+    assert S._temporary_merge_parent() == temp
+
+
+@pytest.mark.parametrize("push", [False, True])
+def test_a_torchao_export_merges_on_the_disk_and_cleans_up(folders, monkeypatch, push):
+    pytest.importorskip("torchao")
+    temp, here, _ = folders
+    seen = []
+
+    def merge(**kwargs):
+        seen.append(kwargs["save_directory"])
+        assert os.path.isdir(os.path.dirname(seen[0]))
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(S, "unsloth_generic_save", merge)
+    monkeypatch.setattr(S, "_attached_mtp_head", lambda model: None)
+    monkeypatch.setattr(S, "_source_tokenizer_class", lambda *a, **k: None)
+    monkeypatch.setattr(S, "_report_lora_quant_survival", lambda *a: None)
+    if push:
+        import huggingface_hub
+        import unsloth.models.quantized_base_export as Q
+
+        class Api:
+            def __init__(self, token = None):
+                pass
+
+            def create_repo(self, **kwargs):
+                pass
+
+        monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+        monkeypatch.setattr(Q, "refuse_packed_merge", lambda *a: None)
+        monkeypatch.setattr(S, "_refuse_private_push_to_public_repo", lambda *a, **k: None)
+    with pytest.raises(KeyboardInterrupt):
+        S._unsloth_save_torchao(
+            object(),
+            "me/model" if push else os.path.join("out", "model"),
+            None,
+            "fp8",
+            "torchao-fp8",
+            push_to_hub = push,
+            token = "x",
+        )
+    parent = here if push else os.path.join(here, "out")
+    assert os.path.dirname(os.path.dirname(seen[0])) == parent
+    assert os.listdir(parent) == [] and os.listdir(temp) == []
