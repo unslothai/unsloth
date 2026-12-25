@@ -515,7 +515,6 @@
 	--studio-chat-header-height: calc(44px * var(--ui-space-scale, 1));
 	--studio-chat-control-height: calc(30px * var(--ui-space-scale, 1));
 	--studio-chat-header-padding-top: calc(7px * var(--ui-space-scale, 1));
-	/* How far the thread's top fade runs on below the header. */
 	--chat-header-fade-tail: calc(28px * var(--ui-space-scale, 1));
 	--studio-top-bar-end: calc(10px + 2px * var(--ui-space-scale, 1));
 	--studio-media-header-left-inset: calc(0.5rem * var(--ui-space-scale, 1));
@@ -7942,7 +7941,7 @@ html[data-chat-compare] :is([data-wallpaper-workspace], [data-chat-content-root]
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] .aui-thread-viewport:has(> .aui-thread-welcome-root > .aui-thread-welcome-center) {
   background: transparent;
 }
-/* One top fade, twice: page colour painted over the thread, and its complement for the masks. */
+/* The mask stops below are this fade's complement: change both. */
 :is(.chat-header-fade, .thread-glass-cover) {
   --chat-header-fade-fill: linear-gradient(
     to bottom in oklab,
@@ -7956,7 +7955,6 @@ html[data-chat-compare] :is([data-wallpaper-workspace], [data-chat-content-root]
 }
 .aui-thread-viewport {
   --thread-fade-height: calc(var(--studio-chat-header-height, 48px) + var(--chat-header-fade-tail));
-  /* 0 where no header overlaps the thread, which puts every stop above it. */
   --thread-fade-end: calc(var(--thread-masked-header-offset, calc(-1 * var(--chat-header-fade-tail))) + var(--chat-header-fade-tail));
   --thread-header-mask-stops:
     transparent calc(var(--thread-fade-end) - .76 * var(--thread-fade-height)),
