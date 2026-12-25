@@ -621,6 +621,7 @@ import {
   clearTemporaryQueryDraft,
   temporaryQueryDraft,
 } from "@/features/chat/query-draft";
+import { useDraftReplaced } from "@/features/chat/hooks/use-draft-replaced";
 import { composerDraftClosed, isQueryDraftId } from "@/features/chat/utils/composer-draft";
 import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/project-file";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
@@ -4061,10 +4062,7 @@ const Composer: FC<{
     disabled,
     cancelQueuedSendRef,
   };
-  const hasMaterializingAudioAttachments = useNativeAttachmentDrain(
-    "Audio",
-    nativeDrop,
-  );
+  const drainingAudio = useNativeAttachmentDrain("Audio", nativeDrop);
   const hasMaterializingVideoAttachments = useNativeAttachmentDrain(
     "Video",
     nativeDrop,
@@ -4080,10 +4078,6 @@ const Composer: FC<{
   );
   const hasMaterializingImageAttachments =
     drainingImages || drainingOpenDocuments;
-  const hasMaterializingAttachments =
-    hasMaterializingImageAttachments ||
-    hasMaterializingAudioAttachments ||
-    hasMaterializingVideoAttachments;
   const threadIsRunning = useAuiState(({ thread }) => thread.isRunning);
   const threadListItemRemoteId = useAuiState(
     ({ threadListItem }) => threadListItem.remoteId,
@@ -4132,6 +4126,11 @@ const Composer: FC<{
     (file: File) => aui.composer().addAttachment(file),
     [aui],
   );
+  const cancelHeldSend = useCallback(() => cancelQueuedSendRef.current?.(), []);
+  // Unlike threadEmpty, still true while another chat was asked for but this draft is on screen.
+  const draftEmpty = useAuiState(({ thread }) => thread.isEmpty && !thread.isLoading);
+  const requestedThread =
+    threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
   const audioUpload = useChatAudioUpload({
     owner: composerIdentity,
@@ -4141,7 +4140,15 @@ const Composer: FC<{
     writeDraft: writeAudioUploadDraft,
     focusDraft: focusAudioUploadDraft,
     attachTranscript: attachRecordingTranscript,
+    onRecordingLost: draftEmpty ? cancelHeldSend : undefined,
   });
+  // The first message swaps this box for the docked one, which would stop the transcription.
+  const awaitingTranscript = draftEmpty && audioUpload.transcribingRecording;
+  const hasMaterializingAudioAttachments = drainingAudio || awaitingTranscript;
+  const hasMaterializingAttachments =
+    hasMaterializingImageAttachments ||
+    hasMaterializingAudioAttachments ||
+    hasMaterializingVideoAttachments;
   const cancelAudioUpload = audioUpload.cancelForSend;
   const openRecording = audioUpload.openRecording;
   const canOpenRecording = !(dictationEntryDisabled || audioUpload.busy);
@@ -4341,9 +4348,11 @@ const Composer: FC<{
       const composer = aui.composer();
       if (!composer.getState().isEditing) return;
       remoteDraftRef.current = text;
+      // Edited in Compare: a held send must not go out with it.
+      if (text !== composer.getState().text) cancelHeldSend();
       composer.setText(text);
     });
-  }, [draftScope, draftSource, shareDraft, aui]);
+  }, [draftScope, draftSource, shareDraft, aui, cancelHeldSend]);
   // The saved-prompt menu and the prompt storage dialog fill the composer
   // directly, bypassing the guard. Text appearing after the send was put there
   // deliberately, so retire. Read live, or a
@@ -5350,6 +5359,10 @@ const Composer: FC<{
     dismissWaitToast();
   }, [dismissWaitToast]);
   cancelQueuedSendRef.current = cancelQueuedSend;
+  useDraftReplaced(
+    { thread: requestedThread, nonce: newChatNonce, temporary: incognito, empty: draftEmpty },
+    cancelQueuedSend,
+  );
 
   // Cancel before removing a failed photo so a parked prompt cannot go out without it.
   useEffect(() => {
@@ -5397,7 +5410,7 @@ const Composer: FC<{
           : waitingOn === "images"
             ? translate("chatComposer.toast.waitingForImages")
             : waitingOn === "audio"
-              ? translate("chatComposer.toast.waitingForAudio")
+              ? translate(awaitingTranscript ? "settings.voice.dictation.audioUploadTranscribing" : "chatComposer.toast.waitingForAudio")
               : waitingOn === "video"
                 ? translate("chatComposer.toast.waitingForVideo")
                 : waitingOn === "settings"
@@ -5409,7 +5422,7 @@ const Composer: FC<{
         cancel: { label: translate("common.cancel"), onClick: cancelQueuedSend },
       });
     },
-    [cancelQueuedSend],
+    [awaitingTranscript, cancelQueuedSend],
   );
 
   // Consuming the intent makes one press cancel once.
