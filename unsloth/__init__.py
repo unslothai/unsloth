@@ -23,6 +23,12 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+# transformers reads all of its model files at import only to list their names: keep that list between starts.
+from ._import_transformers_index import install as _install_transformers_index
+
+_install_transformers_index()
+del _install_transformers_index
+
 from ._windows_refused_libraries import install as _survive_refused_libraries
 
 _survive_refused_libraries()
