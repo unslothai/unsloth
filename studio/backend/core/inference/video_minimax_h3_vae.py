@@ -50,7 +50,7 @@ _HIP_SKIPPED_LEVERS = frozenset(
 # ROCm: T = 1 causal Conv3d runs as Conv2d of its last tap (other taps see only zero pad; exact, not bitwise).
 LEVER_ROCM_SINGLE_FRAME_ENCODER = "rocm_single_frame_encoder"
 H3_ROCM_SINGLE_FRAME_ENV = "UNSLOTH_H3_ROCM_SINGLE_FRAME_ENCODER"
-# ROCm: a Conv3d over several frames of a reference video runs as one Conv2d with the kernel's frames as channels.
+# ROCm: a Conv3d over several frames of a reference video runs as Conv2d (_stacked_conv3d).
 LEVER_ROCM_STACKED_ENCODER = "rocm_stacked_encoder"
 H3_ROCM_STACKED_ENV = "UNSLOTH_H3_ROCM_STACKED_ENCODER"
 # Stacked input of one Conv2d call.
@@ -1963,10 +1963,8 @@ def _install_rocm_single_frame_encoder(vae: Any) -> int:
 
 
 def _stacked_conv3d(conv: Any, x: Any, stack_bytes: int) -> Any:
-    """The causal ``conv`` over ``x``: each output frame is one Conv2d over the ``kt`` input frames it reads, laid side
-    by side as channels. The same products and sum as the Conv3d, for which MIOpen has fast float32 kernels; its
-    float32 Conv3d unfolds the input first, 14.3 GiB for one 256 x 256 tile. Float32 on purpose: its error against a
-    float64 encode is not above the Conv3d's (1 to 3e-6), in float16 it is 1000 times larger."""
+    """The causal ``conv`` over ``x`` as Conv2d, the ``kt`` input frames of each output frame laid side by side as
+    channels: MIOpen's float32 Conv3d unfolds the whole input first. Not float16: its latents are 1000 times less exact."""
     import torch
     import torch.nn.functional as F
 
@@ -1983,7 +1981,7 @@ def _stacked_conv3d(conv: Any, x: Any, stack_bytes: int) -> Any:
         n = min(chunk, frames - t0)
         stack = x.new_zeros((B, n, kt, C, H, W))
         for k in range(kt):
-            # output frame j reads input frame j * st + k - front; the ones before the clip stay zero
+            # output frame j reads input frame j * st + k - front; those before the clip stay zero
             j = max(t0, -((k - front) // st))
             if j < t0 + n:
                 first = j * st + k - front
@@ -2017,8 +2015,10 @@ def _stacked_conv_forward(conv: Any, calls: dict) -> Any:
             or conv.groups != 1
             or hidden_states.shape[2] + conv.temporal_padding < conv.kernel_size[0]
             or _thread_compiling()
-            or torch.is_grad_enabled()
-            and (hidden_states.requires_grad or conv.weight.requires_grad)
+            or (
+                torch.is_grad_enabled()
+                and (hidden_states.requires_grad or conv.weight.requires_grad)
+            )
         ):
             return before(hidden_states)
         out = _stacked_conv3d(conv, hidden_states, _ROCM_STACK_BYTES)
@@ -2029,7 +2029,6 @@ def _stacked_conv_forward(conv: Any, calls: dict) -> Any:
 
 
 def _install_rocm_stacked_encoder(vae: Any) -> int:
-    """How many encoder convolutions run stacked."""
     encoder = getattr(vae, "encoder", None)
     if type(vae).__name__ != "AutoencoderKLMiniMaxH3" or _env(H3_ROCM_STACKED_ENV) in _FALSE:
         return 0
