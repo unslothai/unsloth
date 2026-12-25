@@ -11,6 +11,7 @@ import time
 import types
 from collections import Counter
 
+import httpx
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -212,6 +213,42 @@ def test_an_image_server_ended_during_a_job_opens_the_card(_windows_nvidia):
     gpu_stop.begin_work(child.pid)
     engine._kill_locked()
     assert child.poll() is not None and len(_windows_nvidia) == 1
+
+
+@pytest.mark.parametrize(
+    "submit, job, computes",
+    [
+        (httpx.ReadTimeout("slow"), None, True),
+        (httpx.Response(202, json = {"id": "j"}), httpx.Response(410), True),
+        (httpx.Response(429), None, False),
+        (
+            httpx.Response(202, json = {"id": "j"}),
+            httpx.Response(200, json = {"status": "failed"}),
+            False,
+        ),
+        (
+            httpx.Response(202, json = {"id": "j"}),
+            httpx.Response(200, json = {"status": "completed"}),
+            False,
+        ),
+    ],
+)
+def test_an_image_job_counts_until_the_server_says_it_ended(submit, job, computes):
+    from core.inference.sd_cpp_server import SdCppServer
+
+    def _post(*_args, **_kwargs):
+        if isinstance(submit, Exception):
+            raise submit
+        return submit
+
+    engine = SdCppServer("sd-server")
+    engine._process = types.SimpleNamespace(pid = 4242, poll = lambda: None)
+    engine._client = types.SimpleNamespace(post = _post, get = lambda *_a, **_k: job)
+    try:
+        engine._run_job("img_gen", "/x", {}, lambda _job: b"")
+    except RuntimeError:
+        pass
+    assert gpu_stop.any_working() is computes
 
 
 def test_system_shutdown_does_not_wait(monkeypatch):

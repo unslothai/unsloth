@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Windows + NVIDIA: a server ended by force mid-compute can leave the card busy, so the card is opened after such an end."""
+"""Windows + NVIDIA: a server ended by force mid-compute can leave the card busy (seen only without a visible console
+window, as the desktop app runs Studio), so the card is opened after such an end."""
 
 from __future__ import annotations
 
@@ -53,6 +54,7 @@ def card_can_stay_busy() -> bool:
 
 
 def closing_budget_s() -> float:
+    """Shared by every server one close ends."""
     global _closing_until
     if _closing_until is None:
         _closing_until = time.monotonic() + IDLE_BUDGET_S
