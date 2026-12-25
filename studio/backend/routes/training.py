@@ -3205,6 +3205,8 @@ def _parallel_plan_input(training_kwargs: dict, request) -> dict:
         "optim",
         "gpu_ids",
         "offload_layers",
+        "offload_vram_gb",
+        "offload_vram_gb_per_device",
         "packing",
         "is_dataset_image",
         "is_dataset_audio",

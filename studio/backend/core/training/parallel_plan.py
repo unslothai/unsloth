@@ -1880,13 +1880,18 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     # Auto streams only what does not fit, and FSDP2 can shard frozen weights instead of streaming them.
     # A GGUF has no sharded estimate, but one that fits whole has nothing to stream either.
     shard = (model.get("per_gpu_gb") or {}).get(sizes["dp"], need)
+    # The worker applies a VRAM budget only with Auto, so 0 would drop it.
+    budget = request.get("offload_vram_gb") or any(request.get("offload_vram_gb_per_device") or [])
     return _result(
         requested,
         gpus,
         f"{_LABEL[requested].capitalize()} on {world} GPUs, as requested.",
         spec,
         cpu_offload = offload_fit,
-        offload_off = offload == "auto" and bool(sizes.get("fsdp")) and _fits(shard, gpus),
+        offload_off = offload == "auto"
+        and not budget
+        and bool(sizes.get("fsdp"))
+        and _fits(shard, gpus),
     )
 
 

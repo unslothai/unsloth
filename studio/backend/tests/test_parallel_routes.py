@@ -138,6 +138,17 @@ def test_start_plan_step_sends_offload_layers(spoof, monkeypatch, need, mode, of
     assert kwargs["parallel"]["mode"] == mode and kwargs["offload_layers"] == sent, kwargs
 
 
+@pytest.mark.parametrize(
+    "budget", [{"offload_vram_gb": 6.0}, {"offload_vram_gb_per_device": [None, 6.0]}]
+)
+def test_start_plan_step_keeps_auto_with_a_vram_budget(spoof, monkeypatch, budget):
+    monkeypatch.setattr(parallel_plan, "offload_axes", lambda: ["dp", "fsdp"])
+    spoof["need"] = 20.0
+    kwargs = {**_kwargs(), "offload_layers": "auto", **budget}
+    asyncio.run(training_routes._plan_parallel_training(_request("fsdp2"), kwargs, None))
+    assert kwargs["offload_layers"] == "auto", kwargs
+
+
 def test_start_plan_step_refuses_with_400(spoof):
     spoof["host"] = _host(reason = "Windows has no NCCL ...")
     with pytest.raises(HTTPException) as err:
