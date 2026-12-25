@@ -184,7 +184,7 @@ def test_a_file_that_grew_during_the_first_scan_is_not_read_on_every_call(chat, 
         history, "_capture", lambda wd, rel, *rest: read.append(rel) or capture(wd, rel, *rest)
     )
     assert history._walk_sync(root, _walk) == {}
-    history._state.clear()  # as after a restart
+    history._state.clear()
     assert history._walk_sync(root, _walk) == {}
     assert read == []
 
@@ -1779,8 +1779,6 @@ def _compress_calls(monkeypatch):
 
 @pytest.fixture
 def first_call(tmp_path):
-    """The first tool call in a folder: ``first_call(files)`` returns the history that recorded it."""
-
     def run(files, history = None):
         workdir = tmp_path / "project"
         workdir.mkdir(exist_ok = True)
@@ -1813,7 +1811,6 @@ def test_a_file_the_probe_read_whole_is_compressed_once(first_call, monkeypatch,
 
 
 def _many_files(count = 300):
-    # Every tenth file has the text of the one before it, and a few do not compress.
     return {
         f"f{i:03}.txt": os.urandom(5000)
         if i % 50 == 7
@@ -1829,7 +1826,6 @@ def test_many_files_are_compressed_beside_the_calling_thread(first_call, monkeyp
     history = first_call(files)
     assert {thread for thread, _ in seen} - {threading.get_ident()}
     states = _states(history)
-    # The rows keep the order of the walk.
     assert list(states) == list(files)
     for name, data in files.items():
         assert states[name] == ("blob", hashlib.sha256(data).hexdigest())
@@ -1930,7 +1926,6 @@ def test_zstd_objects_are_not_shared_between_threads(tmp_path, monkeypatch):
         data = name.encode() * 1000
         return history._get_blob(history._put_blob(data)) == data
 
-    # One worker each: both threads live at once, as two accounts' tool calls do.
     with ThreadPoolExecutor(1) as first, ThreadPoolExecutor(1) as second:
         assert first.submit(account, "a").result()
         assert second.submit(account, "b").result()

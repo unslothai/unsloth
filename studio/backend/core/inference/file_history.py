@@ -47,8 +47,6 @@ CALL_BUDGET_BYTES = 256 << 20
 CHAT_CAP_CHECKPOINTS = 500
 GLOBAL_CAP_BYTES = 2 << 30
 GC_AFTER_BYTES = 128 << 20
-# What one thread hashes and compresses at a time (file by file, waking it costs more than it saves),
-# and how much may be read ahead of the file stored next.
 PACK_THREADS = 4
 PACK_FILES = 64
 PACK_BYTES = 1 << 20
@@ -294,7 +292,6 @@ class FileHistory:
         return state
 
     def _capture(self, workdir: str, rel: str, key: tuple, budget: Optional[list]) -> tuple:
-        """(entry whose blob is still to be stored, its data or None)."""
         mtime_ns, size, digest = key
         data, mode = None, None
         fresh = abs(time.time_ns() - mtime_ns) < FRESH_NS
@@ -316,12 +313,11 @@ class FileHistory:
         return _Entry(mtime_ns, size, digest, "blob", None, mode, fresh), data
 
     def _capture_all(self, workdir: str, files: list) -> list:
-        """Entries of (rel, key, budget) in order. Files are read, counted and stored on this thread, in that
-        order; when there are many, others hash and compress them in between."""
+        """Entries of (rel, key, budget) in order. Reads and stores stay on this thread; pool threads only pack."""
         entries: list = []
-        batch: list = []  # (entry, data)
+        batch: list = []
         size = ahead = 0
-        waiting: deque = deque()  # (entries, their size, future of the packed blobs)
+        waiting: deque = deque()
         placed: set = set()
         pool = None
 
@@ -345,7 +341,7 @@ class FileHistory:
             blobs = [data for _, data in batch]
             try:
                 packed = pool.submit(pack, blobs)
-            except RuntimeError:  # no thread to be had
+            except RuntimeError:
                 packed = Future()
                 packed.set_result(pack(blobs))
             waiting.append(([entry for entry, _ in batch], size, packed))
