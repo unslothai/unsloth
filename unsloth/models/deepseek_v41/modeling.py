@@ -2537,21 +2537,22 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
     def _row_multiple(self):
         """Rows as wide as whole compression groups in training: every compressing layer has other torch.compile guards
         for a width its ratio does not divide, so batches of odd and even lengths would build two sets of graphs."""
-        from unsloth.utils.packing import relayout_shares_graphs
+        from unsloth.utils.packing import _routing_replay_requested, relayout_shares_graphs
 
         if not (self.training and relayout_shares_graphs()):
             return 1
-        return math.lcm(*(ratio for ratio in self.config.compress_ratios if ratio))
+        # Both read a table of the caller's rows: replayed routes, and the pads expert parallel keeps off the wire.
+        if _routing_replay_requested() or self.__dict__.get("_unsloth_ep_pad_mask_hook"):
+            return 1
+        ratios = self.config.compress_ratios[: len(self.layers)]
+        return math.lcm(*(ratio for ratio in ratios if ratio))
 
     def _rows_to_widen(self, attention_mask, bsz, seqlen):
         """Segments of a plain training batch whose width _row_multiple does not divide, else None."""
-        from unsloth.utils.packing import _routing_replay_requested
-
         if (
             not torch.is_grad_enabled()
             or torch.compiler.is_compiling()
             or seqlen % self._row_multiple() == 0
-            or _routing_replay_requested()
         ):
             return None
         if attention_mask is not None and attention_mask.dim() == 2:

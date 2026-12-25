@@ -812,3 +812,34 @@ def test_widened_rows_change_no_number():
             # (also between two unpadded layouts). A padded token that reaches a real one changes far more.
             off = ((got[name] - p.grad).norm() / p.grad.norm().clamp_min(1e-12)).item()
             assert off < 1e-3, (name, off)
+
+
+@needs_native
+def test_rows_keep_their_width_where_a_table_follows_them(monkeypatch):
+    from unsloth.models import ep_native
+
+    model = _tiny_native().train()
+    ids = torch.randint(0, 512, (2, 23))
+    mask = torch.ones_like(ids)
+    mask[1, 18:] = 0
+    widths = []
+    model.model.layers[0].register_forward_pre_hook(lambda m, args: widths.append(args[0].shape[1]))
+
+    def width():
+        model(input_ids = ids, attention_mask = mask, use_cache = False)
+        return widths.pop()
+
+    assert width() == 24
+    with monkeypatch.context() as patch:
+        patch.setenv("UNSLOTH_GRPO_ROUTING_REPLAY", "1")
+        assert width() == 23
+    assert ep_native._install_padding_mask(model)
+    kept = []
+    model.model.layers[0].register_forward_pre_hook(
+        lambda m, args: kept.append(ep_native._kept_rows(ids.numel(), ids.device))
+    )
+    with torch.no_grad():
+        assert width() == 23
+    assert torch.equal(kept[0], mask.bool().flatten())
+    kept.clear()
+    assert width() == 23
