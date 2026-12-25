@@ -86,4 +86,7 @@ test("overlays: dead never fired, onset dead stopped, constant barely moves, nul
   };
   assert.deepEqual(at(4), [["0:0"], ["0:1"], ["0:2"]]);
   assert.deepEqual(at(2), [["0:0"], [], []]);
+
+  records.push(snapshot(5, [null, null, null, null, null]));
+  assert.deepEqual(at(5), [[], [], []], "a value missing now carries no overlay from older steps");
 });

@@ -37,10 +37,10 @@ export function computeOverlaySets(
     const numCh = firstRecord.layers[key]?.length ?? 0;
 
     for (let ci = 0; ci < numCh; ci++) {
-      const vals = slice
-        .map((r) => r.layers[key]?.[ci])
-        .filter(isSample);
-      if (vals.length === 0) continue;
+      const history = slice.map((r) => r.layers[key]?.[ci]);
+      // Older samples say nothing about a value missing now.
+      if (!isSample(history.at(-1))) continue;
+      const vals = history.filter(isSample);
       const firstVal = firstRecord.layers[key]?.[ci];
       const maxVal = Math.max(...vals);
       const id = `${key}:${ci}`;
