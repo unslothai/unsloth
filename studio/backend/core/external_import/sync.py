@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from core.external_import import ImportSummary, project_key, run_import, sources
+from core.external_import import ImportSummary, one_spelling, project_key, run_import, sources
 from loggers import get_logger
 from storage import studio_db
 
@@ -31,9 +31,11 @@ _state_lock = threading.Lock()
 
 def source_states() -> dict[str, dict]:
     states = studio_db.get_app_setting(SOURCES_KEY, {})
-    return (
-        {k: v for k, v in states.items() if isinstance(v, dict)} if isinstance(states, dict) else {}
-    )
+    return {
+        k: {**v, "excluded": sorted({one_spelling(str(e)) for e in v.get("excluded") or []})}
+        for k, v in (states.items() if isinstance(states, dict) else ())
+        if isinstance(v, dict)
+    }
 
 
 def auto_sync_enabled() -> bool:
@@ -74,7 +76,7 @@ def import_source(
 ) -> ImportSummary:
     """Imports one source; ``excluded`` None reuses the stored selection, a list replaces it.
 
-    ``automatic`` (background sync) never lifts deleted-chat tombstones: that needs a manual import.
+    ``automatic`` (background sync) skips unchanged sessions and never lifts deleted-chat tombstones.
     """
     with _lock:
         stored = (source_states().get(key) or {}).get("excluded") or []
@@ -84,6 +86,7 @@ def import_source(
             home = home,
             exclude = frozenset(use),
             lift_tombstones = not automatic,
+            skip_unchanged = automatic,
         )
         with _state_lock:
             entry = {**(source_states().get(key) or {}), "lastImportedAt": int(time.time() * 1000)}

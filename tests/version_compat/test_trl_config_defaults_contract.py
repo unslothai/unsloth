@@ -74,6 +74,15 @@ def _pristine(cls):
     return cls
 
 
+def _trl_config(cls, **kwargs):
+    """TRL's own config. It turns bf16 on by default, which transformers refuses on a host without such a GPU."""
+    from transformers.utils import is_torch_bf16_gpu_available
+
+    if not is_torch_bf16_gpu_available():
+        kwargs["use_cpu"] = True
+    return _pristine(cls)(output_dir = "unused", **kwargs)
+
+
 GRPO_TRL_FLOOR = "0.20.0"
 
 
@@ -125,11 +134,12 @@ def test_only_intended_defaults_differ_from_trl(name):
     pristine = _pristine(cls)
     if pristine is cls:
         pytest.skip(f"Unsloth does not patch {name} on this TRL")
-    ours, theirs = cls(output_dir = "unused"), pristine(output_dir = "unused")
+    ours, theirs = cls(output_dir = "unused"), _trl_config(cls)
     moved = {
         f.name: (getattr(ours, f.name, None), getattr(theirs, f.name, None))
         for f in dataclasses.fields(theirs)
         if f.name not in INTENDED
+        and not (f.name == "use_cpu" and theirs.use_cpu)  # only _trl_config sets it
         and not f.name.endswith("_dir")
         and not _same(getattr(ours, f.name, None), getattr(theirs, f.name, None))
     }
@@ -155,7 +165,7 @@ def test_top_k_default_is_trls(name):
     cls = _config_cls(name)
     if cls is None or not hasattr(_pristine(cls), "top_k"):
         pytest.skip(f"this TRL has no {name}.top_k")
-    assert cls(output_dir = "unused").top_k == _pristine(cls)(output_dir = "unused").top_k
+    assert cls(output_dir = "unused").top_k == _trl_config(cls).top_k
 
 
 def test_seed_default_does_not_leak_into_data_seed():
@@ -224,7 +234,7 @@ def test_default_loss_type_is_trls_dapo():
 def test_default_dapo_keeps_trl_clip_and_truncation():
     """Only an explicit loss_type="dapo" gets the paper's settings: masking truncated rows zeroes every update when all are."""
     _needs_loss_type("dapo")
-    trl_default = _pristine(_config_cls("GRPOConfig"))(output_dir = "unused")
+    trl_default = _trl_config(_config_cls("GRPOConfig"))
     cfg = _grpo()
     assert cfg.epsilon_high == trl_default.epsilon_high
     assert cfg.mask_truncated_completions is trl_default.mask_truncated_completions is False
@@ -258,9 +268,7 @@ def test_cispo_caps_the_is_weight_at_scalerl_epsilon_high():
 def test_other_loss_types_keep_trl_epsilon_high(loss_type):
     assert (
         _grpo(loss_type = loss_type).epsilon_high
-        == _pristine(_config_cls("GRPOConfig"))(
-            output_dir = "unused", loss_type = loss_type
-        ).epsilon_high
+        == _trl_config(_config_cls("GRPOConfig"), loss_type = loss_type).epsilon_high
     )
 
 

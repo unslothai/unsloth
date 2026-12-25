@@ -79,24 +79,57 @@ def test_other_rocm_launches_stay(cmd, env, arch):
     assert L._rocm_lend_fit_target_argv(cmd, env, arch) is None
 
 
+@pytest.mark.parametrize("have", ["512", "611"])
+def test_gemma_on_rocm_raises_the_target_once(have):
+    want = str(L._GEMMA_ROCM_FIT_TARGET_MIB)
+    assert L._gemma_rocm_fit_target_argv(_cmd(have), {}, "gemma4") == _cmd(want)
+    assert L._gemma_rocm_fit_target_argv(_cmd(want), {}, "gemma4") is None
+
+
+@pytest.mark.parametrize(
+    "cmd, arch",
+    [
+        (_cmd("1088"), "gemma4"),
+        (_cmd(spec = ()), "gemma4"),
+        (_cmd(cache = ()), "gemma4"),
+        (_cmd(fit = "off"), "gemma4"),
+        (_cmd(), "qwen4exp"),
+        (_cmd(), None),
+    ],
+)
+def test_other_launches_on_rocm_keep_their_target(cmd, arch):
+    assert L._gemma_rocm_fit_target_argv(cmd, {}, arch) is None
+
+
 QWEN4 = "cuda-linux|qwen4_35b_a3b_iq3xxs|v{}|g4|r32|auto"
 
 
 KEEP = {"LLAMA_KV_LEND": "8192", "LLAMA_KV_LEND_KEEP": "2"}
 
 
-@pytest.mark.parametrize("free", [(10241,), (11900,), (13312,)])
-def test_gemma_that_lends_on_12gb_raises_the_target_once(free):
-    want = str(L._GEMMA_12GB_FIT_TARGET_MIB)
+@pytest.mark.parametrize("free", [(8705,), (9872,), (10240,), (10241,), (11900,), (13312,)])
+def test_gemma_that_lends_on_10_or_12gb_raises_the_target_once(free):
+    want = str(L._GEMMA_10GB_FIT_TARGET_MIB if free[0] <= 10240 else L._GEMMA_12GB_FIT_TARGET_MIB)
     assert L._gemma_lend_fit_target_argv(_cmd(), KEEP, "gemma4", free) == _cmd(want)
     assert L._gemma_lend_fit_target_argv(_cmd(want), KEEP, "gemma4", free) is None
     assert L._gemma_lend_fit_target_argv(_cmd("1024"), KEEP, "gemma4", free) is None
 
 
+def test_gemma_with_grouped_prompts_on_12gb_keeps_more_free():
+    env = {**KEEP, "LLAMA_MOE_LAYER_MAJOR_STRIDE": "all"}
+    want = str(L._GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB)
+    assert L._gemma_lend_fit_target_argv(_cmd(), env, "gemma4", (11278,)) == _cmd(want)
+    assert L._gemma_lend_fit_target_argv(_cmd(want), env, "gemma4", (11278,)) is None
+    ten = _cmd(str(L._GEMMA_10GB_FIT_TARGET_MIB))
+    assert L._gemma_lend_fit_target_argv(_cmd(), env, "gemma4", (9872,)) == ten
+
+
 @pytest.mark.parametrize(
     "cmd, env, arch, free",
     [
-        (_cmd(), KEEP, "gemma4", (10240,)),
+        (_cmd(), KEEP, "gemma4", (8704,)),
+        (_cmd(), LEND, "gemma4", (9872,)),
+        (_cmd(), {}, "gemma4", (9872,)),
         (_cmd(), KEEP, "gemma4", (15900,)),
         (_cmd(), KEEP, "gemma4", (11900, 11900)),
         (_cmd(), KEEP, "gemma4", None),
@@ -178,3 +211,143 @@ def test_text_only_retry_is_raised_too(tmp_path):
     row = H.plan_variants(tmp_path, [([cell], {}, {"LAUNCH_PLAN_TEXTONLY_RETRY": "1"})])[0][cell][0]
     assert row["retry_via_start"]
     assert [H.flag(row[k], "--fit-target") for k in ("argv", "retry_argv")] == ["1024"] * 2
+
+
+FLOOR = "LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB"
+G16 = "gemma-4-26B-A4B-it-UD-Q4_K_XL.gguf"
+CARD16 = (16311,)
+
+
+def _g16(
+    model = G16,
+    ctx = "135680",
+    ubatch = "2048",
+    ft = "512",
+    spec = MTP,
+    cache = CACHE,
+    load = "none",
+):
+    argv = [
+        "llama-server",
+        "-m",
+        model,
+        "-c",
+        ctx,
+        "--ubatch-size",
+        ubatch,
+        "--fit",
+        "on",
+        "--fit-target",
+        ft,
+    ]
+    return [*argv, "--load-mode", load, *spec, *cache]
+
+
+@pytest.fixture
+def linux(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: True)
+
+
+def test_gemma_on_16gb_gets_its_reserve_and_the_floor(monkeypatch, linux):
+    row = L._measured_reserve(_g16(), KEEP, "gemma4", CARD16)
+    done = {**KEEP, FLOOR: str(row.grow_floor)}
+    want = _g16(ft = str(row.fit_target))
+    assert L._measured_reserve_argv(_g16(), done, "gemma4", CARD16) == want
+    assert L._measured_reserve_argv(want, done, "gemma4", CARD16) is None
+    assert L._measured_reserve_argv(_g16(), KEEP, "gemma4", CARD16) is None
+    assert L._measured_reserve_argv(_g16(), {**KEEP, FLOOR: "0"}, "gemma4", CARD16) is None
+    monkeypatch.setenv("UNSLOTH_MEASURED_RESERVE", "0")
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
+
+
+def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
+    monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
+    assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
+
+
+@pytest.mark.parametrize(
+    "cmd, env, arch, card",
+    [
+        (_g16(), KEEP, "gemma4", (12288,)),
+        (_g16(), KEEP, "gemma4", (24576,)),
+        (_g16(), KEEP, "gemma4", (0,)),
+        (_g16(), KEEP, "gemma4", CARD16 * 2),
+        (_g16(), KEEP, "gemma4", None),
+        (_g16(), KEEP, "qwen4exp", CARD16),
+        (_g16(), {}, "gemma4", CARD16),
+        (_g16(ft = "1024"), KEEP, "gemma4", CARD16),
+        (_g16(ctx = "65536"), KEEP, "gemma4", CARD16),
+        (_g16(ubatch = "1536"), KEEP, "gemma4", CARD16),
+        (_g16(spec = ()), KEEP, "gemma4", CARD16),
+        (_g16(cache = ()), KEEP, "gemma4", CARD16),
+        (_g16(load = "mmap"), KEEP, "gemma4", CARD16),
+        (_g16(model = G16.replace("Q4_K_XL", "Q3_K_XL")), KEEP, "gemma4", CARD16),
+    ],
+)
+def test_other_launches_keep_the_planned_reserve(linux, cmd, env, arch, card):
+    assert L._measured_reserve(cmd, env, arch, card) is None
+
+
+@pytest.mark.parametrize("reads, floor", [(True, "288"), (False, None)])
+def test_the_floor_needs_a_build_that_reads_it(monkeypatch, linux, reads, floor):
+    b = object.__new__(L.LlamaCppBackend)
+    b._architecture = "gemma4"
+    b._detected_gpu_total_mib = CARD16
+    monkeypatch.setattr(
+        L, "_pin_opt_in_env", lambda cmd, env, **kw: env.update(KEEP) or ["LLAMA_KV_LEND"]
+    )
+    monkeypatch.setattr(b, "_mtp_draft_gpu_backend", lambda binary: "cuda", raising = False)
+    monkeypatch.setattr(L, "_lib_reads_env", lambda *a: reads)
+    env = b._pin_opt_in_spawn_env(_g16(), {}, (0,))
+    assert env["LLAMA_KV_LEND"] == "8192" and env.get(FLOOR) == floor
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path):
+    def card(free, *extra, **env):
+        return dict(pin_oi_lib = True, free_mib = free, total_mib = 12178, extra_args = extra, env = env)
+
+    on, off = ("896", "all", "288"), ("832", None, None)
+    want = {
+        "ub1536": (card(11278), on),
+        "ub1120": (card(10778), on),
+        "ub2048": (card(11728), off),
+        "slots4": (card(11278, "--parallel", "4"), off),
+        "ft_arg": (card(11278, "--fit-target", "512"), ("512", None, None)),
+        "ft_env": (card(11278, LLAMA_ARG_FIT_TARGET = "512"), ("512", None, None)),
+        "ft_high": (card(11938, "--fit-target", "896"), on),
+        "ft_env_loses": (card(11278, LLAMA_ARG_FIT_TARGET = "896"), ("512", None, None)),
+        "ft_first_low": (card(11938, "--fit-target", "512,896"), ("512,896", None, None)),
+        "ft_first_high": (card(11938, "--fit-target", "896,512"), ("896,512", "all", "288")),
+    }
+    cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v12|g4|r32|"
+    profiles = {**H.PROFILES, **{p: v[0] for p, v in want.items()}}
+    plans = H.plan_variants(tmp_path, [([cell + p for p in want], {}, {})], profiles)[0]
+    rows = {p: plans[cell + p][0] for p in want}
+    got = {
+        p: (
+            H.flag(r["argv"], "--fit-target"),
+            r["env_added"].get("LLAMA_MOE_LAYER_MAJOR_STRIDE"),
+            r["env_added"].get(FLOOR),
+        )
+        for p, r in rows.items()
+    }
+    assert got == {p: v[1] for p, v in want.items()}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_users_fit_target_gets_no_floor(tmp_path):
+    lib = {"pin_oi_lib": True}
+    profiles = {
+        **H.PROFILES,
+        "ft_arg": {**lib, "extra_args": ["--fit-target", "512"]},
+        "ft_env": {**lib, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
+    }
+    cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
+    want = {"pin_oi_lib": ("576", "288"), "ft_arg": ("512", None), "ft_env": ("512", None)}
+    plans = H.plan_variants(tmp_path, [([cell + p for p in want], {}, {})], profiles)[0]
+    rows = {p: plans[cell + p][0] for p in want}
+    got = {
+        p: (H.flag(r["argv"], "--fit-target"), r["env_added"].get(FLOOR)) for p, r in rows.items()
+    }
+    assert got == want

@@ -25,6 +25,7 @@ import importlib.metadata  # noqa: E402
 import sys  # noqa: E402
 import tempfile  # noqa: E402
 import types  # noqa: E402
+from unittest import mock  # noqa: E402
 
 import pytest  # noqa: E402
 import torch  # noqa: E402
@@ -33,7 +34,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_tp_native_gloo import (  # noqa: E402
     _free_port,
     _import_checkout_unsloth,
-    _raised,
     _save_checkpoint,
 )
 
@@ -1139,8 +1139,14 @@ def _spawn(
             ctx.Process(target = _worker, args = (r, world, port, case, tmp, env, kwargs))
             for r in range(world)
         ]
-        for p in procs:
-            p.start()
+        with mock.patch.dict(os.environ):
+            if kwargs.get(
+                "compile"
+            ):  # another test file of the same run can have switched Dynamo off
+                os.environ.pop("TORCHDYNAMO_DISABLE", None)
+                os.environ.pop("TORCH_COMPILE_DISABLE", None)
+            for p in procs:
+                p.start()
         for p in procs:
             p.join(900)
         for p in procs:

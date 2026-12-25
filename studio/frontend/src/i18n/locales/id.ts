@@ -1640,6 +1640,11 @@ export const id = {
       failedToDeleteRun: "Gagal menghapus proses",
       failedToRenameChat: "Gagal mengganti nama chat",
       failedToRenameRun: "Gagal mengganti nama proses",
+      filesKept: "Tidak disalin: {names}",
+      filesKeptDescription: "File tetap di folder chat sebelumnya, dan model tidak bisa lagi membukanya di sana.",
+      filesKeptOwnFolder: "Proyek ini bekerja di folder Anda sendiri, jadi tidak ada yang ditambahkan ke sana. File tetap di folder chat sebelumnya, dan model tidak bisa lagi membukanya di sana.",
+      filesRenamed: "Disalin dengan nama baru: {names}",
+      filesRenamedDescription: "File lain sudah memakai nama lamanya.",
     },
   },
   settings: {
@@ -2044,7 +2049,6 @@ export const id = {
       fromAppsDescription:
         "Aplikasi berikut terdeteksi di komputer ini. Tinjau konten yang akan dibawa sebelum mengimpor.",
       lastImported: "Terakhir diimpor: {when}",
-      reviewFirst: "Tinjau item yang tersedia sebelum mengimpor",
       recents: "Chat di luar proyek",
       chatCount: "{count} chat",
       chatCountOne: "1 chat",
@@ -2080,7 +2084,28 @@ export const id = {
       addedInstructions: "Instruksi ditambahkan ke memori.",
       addedMcpServer: "1 server MCP ditambahkan dalam keadaan nonaktif.",
       addedMcpServers: "{count} server MCP ditambahkan dalam keadaan nonaktif.",
-      notFound: "Chat dari {source} tidak ditemukan di komputer ini.",
+      notFound:
+        "Tidak ada aplikasi lain dengan chat yang ditemukan di komputer ini.",
+      unreadable:
+        "{source} ada di sini, tetapi chatnya tidak dapat dibaca. Tutup lalu coba lagi.",
+      checkingApps: "Mencari aplikasi di komputer ini…",
+      llamaCppDescription:
+        "Chatnya tersimpan di browser Anda, jadi ekspor dulu",
+      llamaCppTitle: "Impor dari llama.cpp",
+      llamaCppIntro:
+        "llama.cpp menyimpan chat di browser tempat Anda memakainya, dan aplikasi lain tidak dapat membacanya di sana. Mengekspornya hanya sebentar.",
+      llamaCppOpen: "Buka llama.cpp di browser yang Anda pakai untuk chat.",
+      llamaCppExport:
+        "Buka Settings > Data, pilih Everything, lalu klik Export.",
+      llamaCppChoose:
+        "Pilih file yang diunduh di sini. Jika diulang nanti, hanya yang baru yang ditambahkan.",
+      chooseFile: "Pilih file…",
+      importAlreadyHere:
+        "Sudah ada di Unsloth dan tidak ada yang baru: {count}.",
+      importKnown:
+        "Sudah ada di Unsloth: {updated} mendapat pesan baru, {unchanged} tidak berubah.",
+      skippedChats:
+        "Dilewati: {count} tanpa pesan atau pernah dihapus dari Unsloth.",
       fromFileSection: "Impor dari file",
       importFiles: "File…",
       importFolder: "Folder…",
@@ -2724,6 +2749,16 @@ export const id = {
         sttLoaded: "Dimuat",
         sttUnavailable:
           "Tidak terinstal di server ini. Jalankan `unsloth studio update` untuk mengaktifkan dikte lokal.",
+        sttWhisperCppPending:
+          "whisper.cpp belum terinstal, jadi dikte memakai Transformers. Studio menginstalnya di latar belakang begitu ada versi yang cocok.",
+        sttWhisperCppMissing:
+          "whisper.cpp tidak terinstal, jadi dikte memakai Transformers.",
+        sttWhisperCppIncomplete:
+          "Ada berkas whisper.cpp yang hilang, jadi dikte memakai Transformers.",
+        sttWhisperCppRepair:
+          "Jalankan `unsloth studio update` untuk memperbaikinya.",
+        sttWhisperCppFailed:
+          "whisper.cpp gagal, jadi dikte memakai Transformers sampai Studio dimulai ulang.",
         sttRetry: "Coba lagi",
         sttDownloadChecking: "Memeriksa status unduhan…",
         sttNotDownloaded: "Belum diunduh",
@@ -5192,6 +5227,11 @@ export const id = {
         dockerUpdateCommand: "Perintah pembaruan Docker",
         dockerPullThenRecreate: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama. Volume menyimpan data Unsloth:",
         dockerPullCommand: "Perintah docker pull",
+        dockerDataNotKept: "Data Unsloth tidak berada di volume bernama atau folder host, sehingga akun, obrolan, proyek, dan model terlatih Anda akan hilang saat container ini dihapus.",
+        dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. File yang disimpan di folder lain dalam container tidak disalin. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
+        dockerCopyDataCommand: "Perintah salin Docker",
+        dockerPullThenAddVolume: "Lalu tarik image terbaru, hapus container dan jalankan lagi dengan perintah docker run yang sama, ditambah opsi volume di bawah ini:",
+        dockerVolumeOption: "Opsi volume docker run",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
           "Periksa apakah versi aplikasi desktop yang lebih baru tersedia.",
@@ -7966,19 +8006,11 @@ export const id = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Memperbarui backend...",
-    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend...",
-    downloadingApp: "Mengunduh pembaruan aplikasi...",
-    installing: "Menginstal pembaruan...",
+    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend",
+    installing: "Menginstal pembaruan",
+    restartWhenDone: "Unsloth akan dimulai ulang setelah pemasangan selesai.",
     failed: "Pembaruan gagal",
-    updating: "Memperbarui...",
-    updatingBackendDetail:
-      "Proses ini dapat memakan waktu beberapa menit. Jangan tutup aplikasi.",
-    percentDownloaded: "{percent}% diunduh",
-    restartShortly: "Aplikasi akan segera dimulai ulang.",
     failedDetail: "Terjadi kesalahan selama pembaruan.",
-    downloadingFile: "Mengunduh {file}",
-    downloadingAppLabel: "Mengunduh pembaruan aplikasi",
     skipRestart: "Lewati & Mulai Ulang",
     banner: {
       dismiss: "Tutup notifikasi pembaruan aplikasi",
@@ -8158,6 +8190,16 @@ export const id = {
       title: "Selamat datang di Unsloth",
       titleName: "Selamat datang, {name}",
       body: "Jalankan dan latih model terbuka, langsung di komputer Anda.",
+    },
+    import: {
+      title: "Bawa chat Anda",
+      body: "Ditemukan di komputer ini. Aslinya tetap di tempatnya.",
+      doneTitle: "Berhasil diimpor",
+      doneBody: "Chat Anda ada di sidebar",
+      failed:
+        "Tidak dapat mengimpor dari {sources}. Anda dapat mencoba lagi di Pengaturan.",
+      partial:
+        "Beberapa chat dari {sources} tidak dapat diimpor. Anda dapat mencoba lagi di Pengaturan.",
     },
     profile: {
       label: "Nama Anda",

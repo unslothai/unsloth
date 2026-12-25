@@ -13,9 +13,10 @@ matplotlib==3.10.9
 # Held at 2.3.3 rather than the 3.0.x line: single-env/constraints.txt pins
 # pandas==2.3.3, and 2.3.3 is also the newest release that still installs on
 # 3.9. Bump both together. Windows on ARM is the exception: win_arm64 pandas wheels
-# start at 3.0, and the 3.11 floor there is pandas 3's own requires-python.
+# start at 3.0, and the 3.11 floor there is pandas 3's own requires-python. Its row also
+# admits 2.3.3, which install_python_stack.py pins for x64 Python on such a PC.
 pandas==2.3.3; sys_platform != "win32" or platform_machine != "ARM64" or python_version < "3.11"
-pandas>=3.0,<4; sys_platform == "win32" and platform_machine == "ARM64" and python_version >= "3.11"
+pandas>=2.3.3,<4; sys_platform == "win32" and platform_machine == "ARM64" and python_version >= "3.11"
 nest_asyncio==1.6.0
 datasets==4.3.0
 pyjwt==2.15.1

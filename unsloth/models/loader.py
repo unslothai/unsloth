@@ -1842,11 +1842,18 @@ def _lora_dtype_peft(fn):
         from ..optimizers.bf16_stochastic_rounding import cast_lora_adapters_, resolve_lora_dtype
 
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
-        out = fn(model, *args, **kwargs)
+        from ._utils import LORA_CALL
+
+        call = {"dtype": lora_dtype}
+        token = LORA_CALL.set(call)
+        try:
+            out = fn(model, *args, **kwargs)
+        finally:
+            LORA_CALL.reset(token)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
         if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
             # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
-            if _auto_lora_dtype(model_out) is not None:
+            if call.get("planned_bf16") or _auto_lora_dtype(model_out) is not None:
                 from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
                 for name, p in model_out.named_parameters():
                     if (
@@ -3860,6 +3867,10 @@ class FastModel(FastBaseModel):
             # transformers has no causal LM class for a text-only merged GLM-5.3-Flash GGUF save.
             from .gguf_packed_archs import glm5_next_causal_lm
             glm5_next_causal_lm()
+        elif "muse_glimmer_text" in model_types or "muse_glimmer" in model_types:
+            # Neither for Muse Glimmer: GGUF saves and text_only = True need this one.
+            from .muse_glimmer import muse_glimmer_causal_lm
+            muse_glimmer_causal_lm()
         _maybe_advise_fla_install(model_types)
         _raise_if_modeling_ignores_config(model_config, model_types)
         _vllm_unsupported = _vllm_unsupported_model_types(model_types) if fast_inference else []

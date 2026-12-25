@@ -261,6 +261,7 @@ import {
   providerModelSupportsStudioTools,
   toExternalBackendProviderType,
 } from "./external-providers";
+import { checkHardwareOnTyping } from "./hardware-on-typing";
 import { useChatModelRuntime } from "./hooks/use-chat-model-runtime";
 import type { SelectedModelInput } from "./hooks/use-chat-model-runtime";
 import {
@@ -1725,6 +1726,7 @@ function GeneralCompareHeader({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       onPick: (id, meta) => {
         // A plain pick runs with the model's saved settings; Run settings' own config wins.
@@ -3759,6 +3761,7 @@ export function ChatPage({
     // Reruns once settings hydrate: this normalization reads the stored pills and clamps them to the
     // model, and hydration refreshes what it reads, so it has to be applied last.
   }, [externalProvidersForChat, inferenceCheckpoint, settingsHydrated]);
+  useEffect(() => checkHardwareOnTyping(), []);
   // Re-read media readiness on activation, load settle, eject, and after an image tool restores chat.
   useEffect(() => {
     let disposed = false;
@@ -3880,21 +3883,32 @@ export function ChatPage({
     return Boolean(inferenceCheckpoint) && !isExternalModel;
   }, [inferenceCheckpoint, isExternalModel]);
 
+  const leftChat = useRef<string | null>(null);
   useEffect(() => {
+    const chat = search.thread ?? search.compare ?? "";
+    if (!active) {
+      leftChat.current = chat;
+      return;
+    }
+    // Another chat opened from another page must not show the project left behind.
+    if (leftChat.current !== null && leftChat.current !== chat && !search.project) {
+      setCurrentProjectId(null);
+    }
+    leftChat.current = null;
     let canceled = false;
 
     async function resolveProjectId(): Promise<void> {
       if (search.project) {
         setCurrentProjectId(search.project);
         useChatRuntimeStore.getState().setActiveProjectId(search.project);
-        return;
       }
 
       if (search.thread) {
         const thread = await getStoredChatThread(search.thread).catch(
           () => null,
         );
-        if (!canceled) {
+        // Back can return to an address from before the chat moved.
+        if (!canceled && (thread || !search.project)) {
           const projectId = thread?.projectId ?? null;
           setCurrentProjectId(projectId);
           useChatRuntimeStore.getState().setActiveProjectId(projectId);
@@ -3907,7 +3921,7 @@ export function ChatPage({
           pairId: search.compare,
           includeArchived: true,
         }).catch(() => []);
-        if (!canceled) {
+        if (!canceled && (threads.length > 0 || !search.project)) {
           const projectId = threads[0]?.projectId ?? null;
           setCurrentProjectId(projectId);
           useChatRuntimeStore.getState().setActiveProjectId(projectId);
@@ -3915,6 +3929,7 @@ export function ChatPage({
         return;
       }
 
+      if (search.project) return;
       setCurrentProjectId(null);
       useChatRuntimeStore.getState().setActiveProjectId(null);
     }
@@ -3923,7 +3938,7 @@ export function ChatPage({
     return () => {
       canceled = true;
     };
-  }, [search.compare, search.project, search.thread]);
+  }, [active, search.compare, search.project, search.thread]);
 
   const chatSearch = useRef(search);
   chatSearch.current = search;
@@ -3932,6 +3947,7 @@ export function ChatPage({
       useChatRuntimeStore.subscribe((now, before) => {
         const { thread, compare, new: draft, project } = chatSearch.current;
         if (
+          !active ||
           now.activeProjectId === before.activeProjectId ||
           now.activeThreadId === null ||
           now.activeThreadId !== before.activeThreadId ||
@@ -3941,7 +3957,7 @@ export function ChatPage({
           return;
         }
         setCurrentProjectId(now.activeProjectId);
-        if (active && project && project !== now.activeProjectId) {
+        if (project && project !== now.activeProjectId) {
           void navigate({
             to: "/chat",
             search: { ...chatSearch.current, project: now.activeProjectId ?? undefined },
@@ -5356,6 +5372,7 @@ export function ChatPage({
     () => ({
       models,
       loraModels,
+      lorasFromChatStore: true,
       externalModels,
       onPick: handleModelPickerChange,
       eject: handleEject,
@@ -6163,6 +6180,7 @@ export function ChatPage({
 
       <ChatSettingsPanel
         open={runSettingsOpen}
+        chatKey={nativeAttachmentTargetKey}
         actionsBefore={actionsInSettings ? headerActions : null}
         actionsAfter={
           actionsInSettings ? (

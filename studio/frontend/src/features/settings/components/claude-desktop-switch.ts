@@ -7,6 +7,7 @@ export type ClaudeDesktopStatus = {
   running: boolean;
   model: string | null;
   local: boolean;
+  notice?: string | null;
 };
 
 export type DesktopIntent = "connect" | "disconnect" | "open";

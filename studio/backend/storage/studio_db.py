@@ -6353,6 +6353,21 @@ def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
         conn.close()
 
 
+def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> bool:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT 1 FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
+            WHERE t.project_id = ? AND t.id <> ? AND instr(m.attachments_json, ?) LIMIT 1
+            """,
+            (project_id, thread_id, sha256),
+        ).fetchone()
+        return row is not None
+    finally:
+        conn.close()
+
+
 def _blob_part_base64_len(part: dict) -> int:
     image = part.get("image")
     if isinstance(image, str) and image[:5].lower() == "data:":
@@ -7584,6 +7599,24 @@ def get_external_import_mark(source: str, session_id: str) -> Optional[tuple[int
             (source, session_id),
         ).fetchone()
         return None if row is None else (row["turns_imported"], row["revision"])
+    finally:
+        conn.close()
+
+
+def get_external_import_states(source: str) -> tuple[dict[str, int], dict[str, tuple[int, str]]]:
+    """Chat revisions and session marks; any write to a chat moves its revision."""
+    conn = get_connection()
+    try:
+        chats = conn.execute(
+            "SELECT t.id, COALESCE(r.revision, 0) FROM chat_threads AS t"
+            " LEFT JOIN chat_history_revisions AS r ON r.scope = t.id"
+        ).fetchall()
+        marks = conn.execute(
+            "SELECT session_id, turns_imported, revision FROM external_import_sessions"
+            " WHERE source = ?",
+            (source,),
+        ).fetchall()
+        return {row[0]: row[1] for row in chats}, {row[0]: (row[1], row[2]) for row in marks}
     finally:
         conn.close()
 

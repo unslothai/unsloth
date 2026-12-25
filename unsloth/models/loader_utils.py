@@ -1550,7 +1550,18 @@ def resolve_auto_block_swap(
     note = expert_lora_shortfall_note(plan)
     if note is not None:
         _LAST_AUTO_PLAN["expert_lora_note"] = note
-        print(f"Unsloth: offload_layers = 'auto': {note}")
+        shown = note
+        from ._utils import expert_lora_room_enabled
+
+        if not distributed and not multi and expert_lora_room_enabled():
+            shown = re.sub(
+                r"Adapters on the expert stacks as well will not fit at this sequence length\.( To train the expert "
+                r"stacks too at rank .*? before loading\.)?",
+                "With the expert stacks in target_modules, get_peft_model plans again for your rank: it moves more "
+                "layers to host RAM, or names the rank that fits.",
+                note,
+            )
+        print(f"Unsloth: offload_layers = 'auto': {shown}")
     rank = expert_lora_rank_cap(plan)
     if rank is not None:
         _LAST_AUTO_PLAN["expert_lora_rank"] = rank
@@ -2664,6 +2675,22 @@ def get_model_name(
     _note_16bit_redirect(model_name, new_model_name, load_in_4bit)
 
     if (
+        load_in_fp8 != False
+        and type(new_model_name) is str
+        and new_model_name.lower() != str(model_name).lower()
+        and (
+            os.path.isdir(model_name)
+            or (
+                (local_files_only or _env_says_offline())
+                and _complete_in_cache(model_name, cache_dir, revision)
+                and not _complete_in_cache(new_model_name, cache_dir)
+            )
+        )
+    ):
+        # A local folder of that name, or an offline machine that holds only the 16bit repo: convert those weights.
+        new_model_name = str(model_name)
+
+    if (
         load_in_4bit
         and type(new_model_name) is str
         and new_model_name.lower() in _BARE_4BIT_EXPERT_REPOS
@@ -3012,6 +3039,36 @@ def _private_fp8_cache_dir():
     return directory
 
 
+def _fp8_block_skips(auto_model, config, model_name, trust_remote_code, **hub_kwargs):
+    """Modules kept 16-bit in block FP8 (torchao needs 128-multiple widths), or None; includes Transformers' skips."""
+    from ._meta_init import init_empty_weights_no_alloc
+    from ._utils import resolve_remote_code_model_class
+
+    try:
+        from transformers.quantizers.base import get_keys_to_not_convert
+    except ImportError:
+        from transformers.integrations import get_keys_to_not_convert
+
+    # from_config cannot take a token or revision for remote code.
+    is_remote, remote_class = resolve_remote_code_model_class(
+        auto_model, config, model_name, trust_remote_code, **hub_kwargs
+    )
+    if is_remote and remote_class is None:
+        return None  # from_pretrained reports why
+    with init_empty_weights_no_alloc():
+        model = (
+            remote_class._from_config(config)
+            if is_remote
+            else auto_model.from_config(config, trust_remote_code = trust_remote_code)
+        )
+    odd = [
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and any(size % 128 for size in module.weight.shape)
+    ]
+    return sorted({*odd, *get_keys_to_not_convert(model)}) if odd else None
+
+
 def _offline_quantize_to_fp8(
     model_name: str,
     fp8_mode: str,
@@ -3078,8 +3135,6 @@ def _offline_quantize_to_fp8(
     if not os.path.isdir(new_model_name):
         from ._utils import _apply_text_only_key_mapping
 
-        qconfig = _get_torchao_fp8_config(fp8_mode)
-        qconfig = TorchAoConfig(qconfig)
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
         device_map = (
@@ -3090,7 +3145,6 @@ def _offline_quantize_to_fp8(
         load_kwargs = dict(
             torch_dtype = "auto",
             device_map = device_map,
-            quantization_config = qconfig,
             trust_remote_code = trust_remote_code,
         )
         if text_config is not None:
@@ -3098,6 +3152,16 @@ def _offline_quantize_to_fp8(
             config = text_config
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        skips = None
+        if fp8_mode == "block":
+            skips = _fp8_block_skips(
+                auto_model, config, model_name, trust_remote_code, revision = revision, token = token
+            )
+        qconfig = TorchAoConfig(
+            _get_torchao_fp8_config(fp8_mode),
+            **({"modules_to_not_convert": skips} if skips else {}),
+        )
+        load_kwargs["quantization_config"] = qconfig
         with sync_load_when_quantizing(qconfig, config):
             model = auto_model.from_pretrained(
                 model_name,
@@ -4262,7 +4326,7 @@ def _decode_packed_int8_embedding(module):
         if usable_cuda_bytes(device) < room:
             packed = packed.cpu()
             module._parameters.pop("weight_packed", None)
-            torch.cuda.empty_cache()
+            clean_gpu_cache()
     try:
         weight = torch.empty((rows, columns), dtype = dtype, device = device)
     except torch.cuda.OutOfMemoryError as error:
@@ -4437,6 +4501,10 @@ def _dequantize_routed_linear_(module):
     if isinstance(module, _UnslothNVFP4Linear):
         return module.dequantize_()
     if getattr(module, "_unsloth_compressed_tensors_fp8", False):
+        if "_unsloth_fp8_lora" in module.__dict__:
+            # As in _UnslothNVFP4Linear.dequantize_: the int8 base's master comes back before the layer goes dense.
+            from unsloth.kernels.fp8_lora import detach_fp8_lora_base
+            detach_fp8_lora_base(module)
         module.__dict__.pop("forward", None)
         module.__dict__.pop("_apply", None)
         module._unsloth_compressed_tensors_fp8 = False
@@ -5795,25 +5863,54 @@ _ASYNC_LOAD_ENV = "HF_DEACTIVATE_ASYNC_LOAD"
 @contextlib.contextmanager
 def sync_load_when_quantizing(quantization_config, model_config):
     """Sync-load on-the-fly quantization: transformers 5.0-5.3 worker threads put full-precision
-    tensors on the card faster than they are quantized (5.4+ already loads these synchronously)."""
+    tensors on the card faster than they are quantized."""
     if getattr(quantization_config, "_unsloth_gguf_packed", False):
         # `gguf_packed = True`: transformers' GGUF quantizer keeps blocks packed with Unsloth's kernels.
         from .gguf_packed import gguf_packed_load
         with gguf_packed_load():
             yield
         return
-    if (
-        quantization_config is None
-        or getattr(model_config, "quantization_config", None) is not None
-        or _ASYNC_LOAD_ENV in os.environ
-    ):
+    with keep_compile_settings():
+        if (
+            quantization_config is None
+            or getattr(model_config, "quantization_config", None) is not None
+            or _ASYNC_LOAD_ENV in os.environ
+        ):
+            yield
+            return
+        os.environ[_ASYNC_LOAD_ENV] = "1"
+        try:
+            yield
+        finally:
+            os.environ.pop(_ASYNC_LOAD_ENV, None)
+
+
+@contextlib.contextmanager
+def keep_compile_settings():
+    """Restore torch.compile settings torchao changes process-wide; left on, the first training step takes minutes."""
+    try:
+        from torch._inductor import config
+    except ImportError:
         yield
         return
-    os.environ[_ASYNC_LOAD_ENV] = "1"
+    names = (
+        "coordinate_descent_tuning",
+        "coordinate_descent_check_all_directions",
+        "force_fuse_int_mm_with_mul",
+        "fx_graph_cache",
+    )
+    before = {name: getattr(config, name) for name in names if hasattr(config, name)}
+    precision = (
+        torch.get_float32_matmul_precision()
+    )  # older torchao (0.16) lowers it to "high" as well
     try:
         yield
     finally:
-        os.environ.pop(_ASYNC_LOAD_ENV, None)
+        if torch.get_float32_matmul_precision() != precision:
+            torch.set_float32_matmul_precision(precision)
+        for name, value in before.items():
+            if getattr(config, name) != value:
+                setattr(config, name, value)
 
 
 def gptq_trainable_quantization_config(model_config, user_quantization_config):
@@ -6113,6 +6210,17 @@ def _bin_dtypes(path):
     return {k: str(v.dtype) for k, v in state_dict.items() if isinstance(v, torch.Tensor)}
 
 
+def _read_safetensors_header_dtypes(f):
+    import json
+    import struct
+
+    (size,) = struct.unpack("<Q", f.read(8))
+    if size > 100_000_000:  # safetensors' own header limit
+        raise ValueError("invalid safetensors header size")
+    header = json.loads(f.read(size))
+    return {k: v.get("dtype") for k, v in header.items() if k != "__metadata__"}
+
+
 def _hub_safetensors_header_dtypes(
     repo_id,
     filename,
@@ -6120,15 +6228,11 @@ def _hub_safetensors_header_dtypes(
     token = None,
 ):
     """Range-reads one safetensors header from the Hub (never the tensor bytes)."""
-    import json
-    import struct
     from huggingface_hub import HfFileSystem
 
     fs = HfFileSystem(token = token)
     with fs.open(f"{repo_id}/{filename}", "rb", revision = revision, block_size = 0) as f:
-        (size,) = struct.unpack("<Q", f.read(8))
-        header = json.loads(f.read(size))
-    return {k: v.get("dtype") for k, v in header.items() if k != "__metadata__"}
+        return _read_safetensors_header_dtypes(f)
 
 
 def _hub_live_commit(
@@ -6146,6 +6250,68 @@ def _hub_live_commit(
         return HfApi(token = token).model_info(repo_id, revision = revision).sha or None
     except Exception:
         return None
+
+
+def _load_commit(
+    model_name,
+    revision = None,
+    token = None,
+    cache_dir = None,
+):
+    memo = _LOAD_PROBE_MEMO.get()
+    if memo is None or _env_says_offline():
+        return None
+    resolved = _resolved_revision(model_name, revision, token, cache_dir = cache_dir)
+    if _ResolvedRevision is not None and isinstance(resolved, _ResolvedRevision):
+        return resolved.resolved
+    # transformers < 5.18 resolves no revision itself.
+    key = ("load_commit", model_name, revision, token)
+    if key not in memo:
+        commit = _hub_live_commit(model_name, revision, token)
+        if commit is None:
+            return None
+        memo[key] = commit
+    return memo[key]
+
+
+def _cached_safetensors_repo_dtypes(
+    model_name,
+    commit,
+    token = None,
+    cache_dir = None,
+):
+    from huggingface_hub import _CACHED_NO_EXIST, file_exists, try_to_load_from_cache
+
+    def cached(filename):
+        return try_to_load_from_cache(model_name, filename, cache_dir = cache_dir, revision = commit)
+
+    def header(path):
+        with open(path, "rb") as f:
+            return _read_safetensors_header_dtypes(f)
+
+    single = cached("model.safetensors")
+    if isinstance(single, str):
+        return header(single)
+    index = cached("model.safetensors.index.json")
+    if not isinstance(index, str):
+        return None
+    weight_map = _index_weight_map(index)
+    out = dict.fromkeys(weight_map)
+    shards = sorted(set(weight_map.values()))
+    # An index can name paths outside the snapshot.
+    if not shards or any(_explicit_weights_filename(shard) != shard for shard in shards):
+        return None
+    paths = [cached(shard) for shard in shards]
+    if not all(isinstance(path, str) for path in paths):
+        return None
+    # model.safetensors outranks its index: uncached is not absent.
+    if single is not _CACHED_NO_EXIST and file_exists(
+        model_name, "model.safetensors", revision = commit, token = token
+    ):
+        return None
+    for path in paths:
+        out.update(header(path))
+    return out
 
 
 _ESCAPING_WEIGHTS_FILENAME = object()
@@ -6251,6 +6417,7 @@ def _checkpoint_tensor_dtypes(
                     raise _UnreadableCheckpointNames(path)
             return None
 
+        commit = None if local_files_only else _load_commit(model_name, revision, token, cache_dir)
         if (
             not local_files_only
             and not subfolder
@@ -6258,24 +6425,40 @@ def _checkpoint_tensor_dtypes(
             and st_single
             and explicit is None
         ):
-            try:
-                from huggingface_hub import get_safetensors_metadata
+            memo = _LOAD_PROBE_MEMO.get()
+            memo_key = ("checkpoint_tensor_dtypes", model_name, commit)
+            out = None
+            if commit is not None:
+                if memo_key in memo:
+                    return dict(memo[memo_key])
+                try:
+                    out = _cached_safetensors_repo_dtypes(model_name, commit, token, cache_dir)
+                except Exception:
+                    out = None
+            if out is None:
+                try:
+                    from huggingface_hub import get_safetensors_metadata
 
-                metadata = get_safetensors_metadata(model_name, revision = revision, token = token)
-                out = dict.fromkeys(metadata.weight_map)
-                for file_metadata in metadata.files_metadata.values():
-                    for name, info in file_metadata.tensors.items():
-                        out[name] = info.dtype
+                    metadata = get_safetensors_metadata(
+                        model_name, revision = commit or revision, token = token
+                    )
+                    out = dict.fromkeys(metadata.weight_map)
+                    for file_metadata in metadata.files_metadata.values():
+                        for name, info in file_metadata.tensors.items():
+                            out[name] = info.dtype
+                except Exception:
+                    out = None
+            if out is not None:
+                if commit is not None:
+                    memo[memo_key] = dict(out)
                 return out
-            except Exception:
-                pass
         from huggingface_hub import hf_hub_download
 
         hub = dict(revision = revision, subfolder = subfolder, cache_dir = cache_dir, token = token)
         if not local_files_only and not _env_says_offline():
             # Cached files of a moved branch are stale: look them up under the commit it names now
             # (a miss falls through to the live header read), as transformers' online resolver does.
-            live_commit = _hub_live_commit(model_name, revision, token)
+            live_commit = commit or _hub_live_commit(model_name, revision, token)
             if live_commit is not None:
                 hub["revision"] = live_commit
 
