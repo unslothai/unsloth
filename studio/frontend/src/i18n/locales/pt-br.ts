@@ -8393,8 +8393,6 @@ export const ptBR = {
     loadingSelectedGguf: "Carregando o modelo GGUF local selecionado.",
     loadingDroppedGguf: "Carregando o modelo GGUF local solto.",
     replacingWithDroppedGguf: "Substituindo pelo modelo GGUF local solto.",
-    imageSnippet: "Imagem",
-    audioSnippet: "Áudio",
     project: {
       newChatIn: "Novo chat em {name}",
       chats: "Chats",

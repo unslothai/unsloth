@@ -41,13 +41,19 @@ def pc(monkeypatch):
     from routes import inference as routes
 
     patch = monkeypatch.setattr
-    host = types.SimpleNamespace(names = [], used = [], probes = 0)
+    host = types.SimpleNamespace(names = [], used = [], probes = 0, widths = {})
 
     def rows(_spec = None):
         return {
             "available": True,
             "devices": [
-                {"index": i, "vram_total_gb": float(CARDS[n][1]), "vram_used_gb": u}
+                {
+                    "index": i,
+                    "vram_total_gb": float(CARDS[n][1]),
+                    "vram_used_gb": u,
+                    "pcie_link_width": host.widths.get(n, 16),
+                    "pcie_link_gen": 5 if CARDS[n][0] >= (12, 0) else 4,
+                }
                 for i, (n, u) in enumerate(zip(host.names, host.used))
             ],
         }
@@ -204,6 +210,184 @@ def test_the_plan_and_the_load_size_the_same_klein(pc):
     }
     assert pc(pair, used, "flux.2-klein", **gguf) == "4070TiS"
     assert pc(pair, used, "flux.2-klein") == "5080"
+
+
+def _gguf(repo, name):
+    return {"model_path": f"unsloth/{repo}-GGUF", "gguf_filename": name}
+
+
+Q21_Q4 = _gguf("Qwen-Image-2.1", "qwen-image-2.1-Q4_K_M.gguf")
+KLEIN_Q4 = _gguf("flux-3-image-klein", "flux-3-image-klein-UD-Q4_K_XL.gguf")
+ZIMAGE_Q4 = _gguf("Z-Image-Turbo", "z-image-turbo-Q4_K_M.gguf")
+LTX_Q4 = _gguf("LTX-2.5", "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf")
+MID, SMALL, BIG = ("5060Ti+5080", (0.1, 0.9)), ("3060+5070", (0.1, 0.9)), ("3090+4090", (0.1, 1.5))
+
+
+@pytest.mark.parametrize(
+    "pair, model, pick, card",
+    [
+        (MID, "qwen-image-2.1", Q21_Q4, "5080"),
+        (MID, "qwen-image-2.1", _gguf("Qwen-Image-2.1", "qwen-image-2.1-Q8_0.gguf"), "5060Ti"),
+        (MID, "qwen-image-2.1", _gguf("Qwen-Image-2.1", "qwen-image-2.1-BF16.gguf"), "5060Ti"),
+        (MID, "qwen-image-2.1", _gguf("Qwen-Image-2.1", "qwen-image-2.1-mine.gguf"), "5060Ti"),
+        (MID, "qwen-image-2.1", {}, "5060Ti"),
+        # Cut over both cards: the planner has no measured working memory for its reference pictures.
+        (MID, "flux.2-klein", _gguf("FLUX.2-klein-9B", "flux-2-klein-9b-Q4_K_M.gguf"), "5060Ti"),
+        (SMALL, "flux.3-klein", KLEIN_Q4, "5070"),
+        (SMALL, "flux.3-klein", {}, "3060"),
+        # A name cannot tell how many layers stay dense: too close to call before the download.
+        (SMALL, "z-image", ZIMAGE_Q4, "3060"),
+        (SMALL, "z-image", _gguf("Z-Image-Turbo", "z-image-turbo-Q4_0.gguf"), "3060"),
+        (BIG, "ltx-2", _gguf("LTX-2.3", "distilled/ltx-2.3-22b-distilled-UD-Q2_K.gguf"), "3090"),
+        # With the RTX 5070 first the planner would stream it, on the RTX 3060 it stays resident.
+        (SMALL, "qwen-image-2.1", Q21_Q4, "3060"),
+        # Too large for both cards together: it streams on either.
+        (MID, "ltx-2.5", LTX_Q4, "5080"),
+        (SMALL, "ltx-2.5", LTX_Q4, "5070"),
+        (SMALL, "ltx-2.5", {}, "3060"),
+        # Cut over both cards, which the RTX 3090 has to lead.
+        (BIG, "ltx-2.5", LTX_Q4, "3090"),
+        (BIG, "qwen-image", _gguf("Qwen-Image-2512", "qwen-image-2512-Q4_K_M.gguf"), "3090"),
+        (BIG, "flux.2-dev", _gguf("FLUX.2-dev", "flux2-dev-Q4_K_M.gguf"), "3090"),
+    ],
+)
+def test_a_gguf_is_sized_by_its_bits_before_the_download(pc, pair, model, pick, card):
+    assert pc(*pair, model, **pick) == card
+
+
+def test_a_lora_keeps_a_tight_gguf_on_the_card_with_more_room(pc):
+    lora = {"loras": [types.SimpleNamespace(id = "x", weight = 1.0)]}
+    assert pc(*SMALL, "flux.3-klein", **KLEIN_Q4, **lora) == "3060"
+    assert pc(*SMALL, "ltx-2.5", **LTX_Q4, **lora) == "5070"  # streams either way
+
+
+def test_a_third_card_can_make_room_for_a_cut(pc):
+    assert pc("3060+5070", (0.1, 0.9), "ltx-2.5", **LTX_Q4) == "5070"
+    assert pc("3060+5070+3060", (0.1, 0.9, 0.1), "ltx-2.5", **LTX_Q4) == "3060"
+
+
+def _weigh(monkeypatch, file, size):
+    """``file`` reads as ``size`` bytes: a real one that large fills a Windows disk, which has no sparse truncate."""
+    from core.inference import diffusion_memory
+
+    file.touch()
+    monkeypatch.setattr(
+        diffusion_memory,
+        "file_size_mib",
+        lambda path: int(size) >> 20 if str(path) == str(file) else None,
+    )
+
+
+@pytest.mark.parametrize("where", ["folder", "file", "hub"])
+def test_a_gguf_on_disk_is_sized_by_its_file(pc, monkeypatch, tmp_path, where):
+    from core.inference import gpu_residency
+
+    file = tmp_path / Q21_Q4["gguf_filename"]
+    pick = {
+        "folder": {"model_path": str(tmp_path), "gguf_filename": file.name},
+        "file": {"model_path": str(file)},
+        "hub": Q21_Q4,
+    }[where]
+    if where == "hub":
+        monkeypatch.setattr(gpu_residency, "_cached_pick", lambda *_a: str(file))
+    for size, card in ((4.2e9, "5080"), (7.64e9, "5060Ti")):
+        _weigh(monkeypatch, file, size)
+        assert pc(*MID, "qwen-image-2.1", **pick) == card
+
+
+@pytest.mark.parametrize("name, size, card", [("Q4_K_M", 3.85e9, "5070"), ("Q4_0", 4.59e9, "3060")])
+def test_a_z_image_gguf_moves_once_its_file_is_known(pc, monkeypatch, tmp_path, name, size, card):
+    file = tmp_path / f"z-image-turbo-{name}.gguf"
+    _weigh(monkeypatch, file, size)
+    assert pc(*SMALL, "z-image", model_path = str(tmp_path), gguf_filename = file.name) == card
+
+
+# Real file sizes in GB beside their names.
+@pytest.mark.parametrize(
+    "fam, repo, name, size",
+    [
+        ("z-image", "Z-Image-Turbo", "z-image-turbo-Q3_K_S.gguf", 3.95),
+        ("z-image", "Z-Image-Turbo", "z-image-turbo-Q4_1.gguf", 4.85),
+        ("z-image", "Z-Image-Turbo", "z-image-turbo-BF16.gguf", 12.31),
+        ("flux.3-klein", "flux-3-image-klein", "flux-3-image-klein-UD-Q2_K_XL.gguf", 2.62),
+        ("flux.3-klein", "flux-3-image-klein", "flux-3-image-klein-UD-Q4_K_XL.gguf", 3.93),
+        ("qwen-image-2.1", "Qwen-Image-2.1", "qwen-image-2.1-Q3_K_S.gguf", 2.72),
+        ("qwen-image-2.1", "Qwen-Image-2.1", "qwen-image-2.1-Q5_K_S.gguf", 4.5),
+        ("qwen-image-2.1", "Qwen-Image-2.1", "qwen-image-2.1-Q6_K_XL.gguf", 6.72),
+        ("ltx-2", "LTX-2.3", "ltx-2.3-22b-dev-UD-Q2_K.gguf", 9.5),
+        ("flux.2-dev", "FLUX.2-dev", "flux2-dev-BF16.gguf", 64.45),
+    ],
+)
+def test_the_guess_from_a_name_brackets_the_real_file(monkeypatch, fam, repo, name, size):
+    from core.inference import diffusion_device, diffusion_memory, gpu_residency
+    from core.inference.diffusion_families import _FAMILIES
+    from core.inference.video_families import _FAMILIES as _VIDEO
+
+    family = next(f for f in (*_FAMILIES, *_VIDEO) if f.name == fam)
+    request = types.SimpleNamespace(**_gguf(repo, name))
+    monkeypatch.setattr(gpu_residency, "_cached_pick", lambda *_a: None)
+    guess = diffusion_device.card_rule(request, family)
+    monkeypatch.setattr(gpu_residency, "_cached_pick", lambda *_a: name)
+    monkeypatch.setattr(diffusion_memory, "file_size_mib", lambda _p: int(size * 1e9) >> 20)
+    real = diffusion_device.card_rule(request, family)
+    assert guess["need_mib"] >= real["need_mib"]
+    assert guess["split_mib"] <= real["split_mib"]
+
+
+def test_both_experts_of_a_wan_a14b_gguf_count(pc, monkeypatch, tmp_path):
+    file = tmp_path / "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
+    pick = {"model_path": str(tmp_path), "gguf_filename": file.name}
+    for size, card in ((4.0e9, "3060"), (9.65e9, "5070")):
+        _weigh(monkeypatch, file, size)
+        assert pc(*SMALL, "wan2.2-t2v-a14b", **pick) == card
+
+
+@pytest.mark.parametrize("model, pick", [("ltx-2.5", LTX_Q4), ("minimax-h3-image", {})])
+def test_a_streamed_model_does_not_move_to_a_slower_slot(pc, model, pick):
+    assert pc(*MID, model, **pick) == "5080"
+    pc.host.widths["5080"] = 4
+    assert pc(*MID, model, **pick) == "5060Ti"
+    assert pc(*MID, "qwen-image-2.1", **Q21_Q4) == "5080"  # resident
+
+
+@pytest.mark.parametrize("on, card", [("1", "5080"), ("0", "5060Ti")])
+def test_nvfp4_is_sized_as_4_bit(pc, monkeypatch, on, card):
+    monkeypatch.setenv("UNSLOTH_NVFP4_DIFFUSION", on)
+    used, model = (0.1, 1.2), "hunyuanvideo-1.5-720p"
+    assert pc("5060Ti+5080", used, model, transformer_quant = "nvfp4") == card
+    assert pc("5060Ti+5080", used, model) == "5060Ti"
+
+
+H3_GGUF = _gguf("MiniMax-H3", "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf")
+
+
+@pytest.mark.parametrize(
+    "names, used, model, pick, ram_gib, card",
+    [
+        ("5060Ti+5080", (0.1, 1.2), "minimax-h3-image", {}, 28, "5080"),
+        ("3060+3080Ti", (0.1, 0.9), "minimax-h3-image", {}, 28, "3080Ti"),
+        ("5060Ti+5080", (0.1, 1.2), "minimax-h3", H3_GGUF, 28, "5080"),
+        # An older second card is not used, so RAM must hold the text encoder.
+        ("3090+4090", (0.1, 1.5), "minimax-h3-image", {}, 52, "4090"),
+        ("3090+4090", (0.1, 1.5), "minimax-h3-image", {}, 28, "3090"),
+        ("3090+4090", (0.1, 1.5), "minimax-h3-image", {"transformer_quant": "none"}, 52, "3090"),
+        ("3090+4090", (0.1, 1.5), "minimax-h3", H3_GGUF, 52, "4090"),
+        ("3090+4090", (0.1, 1.5), "minimax-h3", H3_GGUF, 28, "3090"),
+        # The full video model is cut over both cards.
+        ("5060Ti+5080", (0.1, 1.2), "minimax-h3", {}, 52, "5060Ti"),
+        # Unchanged: equal cards, a busy card, too little room, 8 GB beside 24 GB.
+        ("3090+3090", (0.1, 1.5), "minimax-h3-image", {}, 52, "3090"),
+        ("3090+4090", (0.1, 8.0), "minimax-h3-image", {}, 52, "3090"),
+        ("3090+5080", (0.1, 0.1), "minimax-h3-image", {}, 52, "3090"),
+        ("4060+3090", (0.9, 0.1), "minimax-h3-image", {}, 28, "3090"),
+    ],
+)
+def test_a_loader_that_never_cuts_streams_on_the_faster_card(
+    pc, monkeypatch, names, used, model, pick, ram_gib, card
+):
+    from core.inference import diffusion_memory
+    monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: ram_gib * 1024)
+    assert pc(names, used, model, **pick) == card
 
 
 def test_the_first_download_check_of_a_switch_plans_for_that_card(pc, monkeypatch):

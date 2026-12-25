@@ -61,6 +61,8 @@ export interface DiffusionStatus {
   device: string | null;
   dtype: string | null;
   model_kind?: string | null;
+  // The size text-to-image starts at on this load when not the usual one (512x512 on the CPU).
+  default_size?: { width: number; height: number } | null;
   gguf_filename?: string | null;
   // Supplied text-encoder / VAE files: pipeline component -> basename.
   component_files?: Record<string, string> | null;

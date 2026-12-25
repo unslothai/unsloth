@@ -8290,8 +8290,6 @@ export const ko = {
     loadingSelectedGguf: "선택한 로컬 GGUF 모델을 로드하는 중입니다.",
     loadingDroppedGguf: "끌어다 놓은 로컬 GGUF 모델을 로드하는 중입니다.",
     replacingWithDroppedGguf: "끌어다 놓은 로컬 GGUF 모델로 교체하는 중입니다.",
-    imageSnippet: "이미지",
-    audioSnippet: "오디오",
     project: {
       newChatIn: "{name}에서 새 채팅",
       chats: "채팅",

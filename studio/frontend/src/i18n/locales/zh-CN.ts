@@ -8188,8 +8188,6 @@ export const zhCN = {
     loadingSelectedGguf: "正在加载所选的本地 GGUF 模型。",
     loadingDroppedGguf: "正在加载拖入的本地 GGUF 模型。",
     replacingWithDroppedGguf: "正在替换为拖入的本地 GGUF 模型。",
-    imageSnippet: "图片",
-    audioSnippet: "音频",
     project: {
       newChatIn: "在 {name} 中新建聊天",
       chats: "聊天",
