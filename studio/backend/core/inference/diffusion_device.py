@@ -568,14 +568,16 @@ def card_rule(request: Any, fam: Any) -> dict[str, Any]:
         rule["need_mib"] = int(sizes[0] * factor * _MIB_PER_GB) + work
         gguf = name.endswith(".gguf")
         if gguf:
-            # What the planner asks of a card on top: decoder, working memory and its two reserves.
-            measured = calibrated_image_activation(fam.name)
-            extra = (measured.headroom(tiled = True) if measured else work) + int(
-                sizes[2] * _MIB_PER_GB + 2 * DISCRETE_RESERVE_FLOOR_MIB
-            )
+            from .diffusion import _references_unpriced
+
+            # On top the planner asks for the decoder, two reserves and the measured working memory (FLUX.2 klein: not).
             least, most = _gguf_mib(request, fam, sizes[0])
-            rule["need_mib"] = min(rule["need_mib"], most + extra)
-            rule["split_mib"] = least + extra
+            beside = int(sizes[2] * _MIB_PER_GB) + 2 * DISCRETE_RESERVE_FLOOR_MIB
+            measured = calibrated_image_activation(fam.name)
+            low = measured.headroom(tiled = True) if measured else work
+            high = work if _references_unpriced(fam) else low
+            rule["need_mib"] = min(rule["need_mib"], most + beside + high)
+            rule["split_mib"] = least + beside + low
         if fam.name == ("minimax-h3" if gguf else "minimax-h3-image"):
             rule["split_mib"] = _NEVER_CUT_MIB
             rule["needs_helper"] = not _h3_encoder_fits_ram(request, small)

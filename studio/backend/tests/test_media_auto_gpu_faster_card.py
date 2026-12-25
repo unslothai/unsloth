@@ -230,7 +230,8 @@ MID, SMALL, BIG = ("5060Ti+5080", (0.1, 0.9)), ("3060+5070", (0.1, 0.9)), ("3090
         (MID, "qwen-image-2.1", _gguf("Qwen-Image-2.1", "qwen-image-2.1-BF16.gguf"), "5060Ti"),
         (MID, "qwen-image-2.1", _gguf("Qwen-Image-2.1", "qwen-image-2.1-mine.gguf"), "5060Ti"),
         (MID, "qwen-image-2.1", {}, "5060Ti"),
-        (MID, "flux.2-klein", _gguf("FLUX.2-klein-9B", "flux-2-klein-9b-Q4_K_M.gguf"), "5080"),
+        # Cut over both cards: the planner has no measured working memory for its reference pictures.
+        (MID, "flux.2-klein", _gguf("FLUX.2-klein-9B", "flux-2-klein-9b-Q4_K_M.gguf"), "5060Ti"),
         (SMALL, "flux.3-klein", KLEIN_Q4, "5070"),
         (SMALL, "flux.3-klein", {}, "3060"),
         (SMALL, "z-image", _gguf("Z-Image-Turbo", "z-image-turbo-Q4_K_M.gguf"), "5070"),
