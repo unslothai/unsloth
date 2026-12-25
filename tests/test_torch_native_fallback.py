@@ -166,6 +166,39 @@ def test_the_message_names_the_actual_cause(monkeypatch, tmp_path, cc, error, sa
     assert says in module._what_is_missing(error)
 
 
+@pytest.mark.parametrize(
+    "tool, user, compiler, header, command",
+    [
+        ("apt-get", 1000, False, True, "sudo apt update && sudo apt install gcc"),
+        ("apt-get", 0, False, True, "apt update && apt install gcc"),
+        ("apt-get", 1000, False, False, "sudo apt update && sudo apt install gcc python{}-dev"),
+        ("apt-get", 1000, True, False, "sudo apt update && sudo apt install python{}-dev"),
+        ("dnf", 1000, False, False, "sudo dnf install gcc python3-devel"),
+        ("zypper", 1000, False, True, "sudo zypper install gcc"),
+        ("pacman", 1000, False, True, "sudo pacman -S gcc"),
+        (None, 1000, False, True, "install gcc"),
+    ],
+)
+def test_one_line_has_the_command_of_this_linux(
+    setup, monkeypatch, caplog, tmp_path, tool, user, compiler, header, command
+):
+    there = {tool, "gcc" if compiler else None}
+    if header:
+        (tmp_path / "Python.h").touch()
+    module, _, driver, _ = setup(RuntimeError("Failed to find C compiler."))
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("CC", raising = False)
+    monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
+    monkeypatch.setattr(module.os, "geteuid", lambda: user, raising = False)
+    monkeypatch.setattr(module.shutil, "which", lambda name: name if name in there else None)
+    monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
+    with caplog.at_level(logging.WARNING):
+        assert [module._driver_ready() for _ in range(3)] == [False] * 3
+    (record,) = caplog.records
+    command = command.format(f"{sys.version_info[0]}.{sys.version_info[1]}")
+    assert f": {command}, then start again." in record.getMessage()
+
+
 def test_a_registry_of_another_shape_is_left_alone_and_never_raises(setup):
     """A nightly may change these private names."""
     for graphs in (None, {}, {"bmm": []}, {("bmm", "CUDA"): [object()]}):
