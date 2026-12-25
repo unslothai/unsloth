@@ -11,6 +11,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -24,6 +25,7 @@ from core.inference import (
     generate_video_tool,
     image_gallery,
     studio_tools_mcp,
+    temporary_media,
     transcript_gallery,
     video_gallery,
 )
@@ -67,9 +69,16 @@ def in_chat(
     return answer[0]
 
 
-def save_chat(chat = "chat-1"):
+def save_thread_row(chat):
     thread = chat_history.ChatThread(id = chat, title = "Kept", modelType = "base", createdAt = 1)
     chat_history.save_thread(thread, current_subject = "unsloth")
+
+
+def save_chat(chat = "chat-1"):
+    save_thread_row(chat)
+    message = {"id": f"{chat}-u1", "threadId": chat, "role": "user", "createdAt": 1}
+    payload = chat_history.ChatMessageSyncRequest(messages = [message])
+    chat_history.replace_thread_messages(chat, payload, current_subject = "unsloth")
 
 
 def listed(kind):
@@ -219,8 +228,6 @@ def test_audio_and_transcripts_of_a_temporary_chat_are_listed_once_it_is_saved(
 def test_a_day_later_the_picture_of_a_chat_nobody_saved_is_deleted(
     engine, server_loop, keepwarm, monkeypatch, tmp_path
 ):
-    from core.inference import temporary_media
-
     in_chat(monkeypatch, lambda: draw(tmp_path), chat = "left")
     monkeypatch.setattr(chat_history.temporary_media, "release", lambda chat_id: None)
     in_chat(monkeypatch, lambda: draw(tmp_path), chat = "kept")
@@ -235,3 +242,109 @@ def test_a_day_later_the_picture_of_a_chat_nobody_saved_is_deleted(
     monkeypatch.setattr(temporary_media.time, "time", lambda: now + 25 * 3600)
     temporary_media.sweep()
     assert [path.stem for path in folder.glob("*.png")] == [image_gallery.list_images()[0]["id"]]
+
+
+def test_a_failed_save_lists_nothing_until_the_retry_succeeds(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    in_chat(monkeypatch, lambda: draw(tmp_path))
+    save_thread_row("chat-1")
+    assert listed("image") == []
+    in_chat(monkeypatch, lambda: draw(tmp_path))
+    assert listed("image") == []
+    save_chat()
+    assert listed("image") == ["a private thing"] * 2
+
+
+def test_a_chat_saved_one_message_at_a_time_lists_its_media(
+    engine, server_loop, keepwarm, monkeypatch, tmp_path
+):
+    in_chat(monkeypatch, lambda: draw(tmp_path))
+    save_thread_row("chat-1")
+    message = chat_history.ChatMessage(
+        id = "chat-1-u1", threadId = "chat-1", role = "user", content = [], createdAt = 1
+    )
+    chat_history.save_thread_message("chat-1", message.id, message, current_subject = "unsloth")
+    assert listed("image") == ["a private thing"]
+
+
+GALLERIES = {
+    "image": (image_gallery, "png"),
+    "video": (video_gallery, "mp4"),
+    "audio": (audio_gallery, "wav"),
+    "transcript": (transcript_gallery, "json"),
+}
+
+
+def make(kind):
+    meta = {"prompt": "private", "model": "m", "created_at": "2026-01-01T00:00:00Z"}
+    if kind == "image":
+        meta.update(seed = 1, width = 8, height = 8, steps = 1, guidance = 0.0)
+        return image_gallery.save(Image.new("RGB", (8, 8)), meta)["id"]
+    if kind == "video":
+        meta.update(width = 8, height = 8, num_frames = 1, fps = 8, seed = 1, steps = 1)
+        meta.update(negative_prompt = None, guidance = 0.0, duration_s = 0.1, has_audio = False)
+        directory = video_gallery.gallery_dir()
+        video_id = os.urandom(16).hex()
+        temporary_media.hold(directory, video_id)
+        (directory / f"{video_id}.mp4").write_bytes(b"mp4")
+        (directory / f"{video_id}.json").write_text(json.dumps(meta))
+        return video_id
+    if kind == "audio":
+        meta.update(audio_type = "tts", duration_s = 1.0, sample_rate = 8000)
+        return audio_gallery.save(b"RIFF", meta)["id"]
+    return transcript_gallery.save({"text": "private", "model": "tiny"}, "call.wav")["id"]
+
+
+def on_page(kind):
+    if kind == "transcript":
+        return [row["id"] for row in transcript_gallery.list_transcripts()["transcripts"]]
+    list_them = {
+        "image": image_gallery.list_images,
+        "video": video_gallery.list_videos,
+        "audio": audio_gallery.list_audio,
+    }[kind]
+    return [record["id"] for record in list_them()]
+
+
+@pytest.mark.parametrize("kind", GALLERIES)
+def test_delete_all_keeps_what_the_page_does_not_show(isolated, monkeypatch, kind):
+    gallery, _ = GALLERIES[kind]
+    kept = in_chat(monkeypatch, lambda: make(kind))
+    shown = make(kind)
+    assert on_page(kind) == [shown]
+    assert gallery.clear() == 1
+    save_chat()
+    assert on_page(kind) == [kept]
+
+
+@pytest.mark.parametrize("kind", GALLERIES)
+def test_a_file_the_sweep_cannot_delete_stays_unlisted_and_is_retried(isolated, monkeypatch, kind):
+    gallery, suffix = GALLERIES[kind]
+    stuck, other = [in_chat(monkeypatch, lambda: make(kind)) for _ in range(2)]
+    now, unlink = time.time(), Path.unlink
+    monkeypatch.setattr(temporary_media.time, "time", lambda: now + 25 * 3600)
+
+    def in_use(path, *args, **kwargs):
+        if path.name == f"{stuck}.{suffix}":
+            raise PermissionError(13, "in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", in_use)
+        temporary_media.sweep()
+    assert on_page(kind) == []
+    files = {path.stem for path in gallery.gallery_dir().glob(f"*.{suffix}")}
+    assert stuck in files and other not in files
+
+    temporary_media.sweep()
+    assert not list(gallery.gallery_dir().glob(f"{stuck}.*"))
+
+
+def test_temporary_clips_count_towards_the_clip_cap(isolated, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "1")
+    for n in range(3):
+        clip = in_chat(monkeypatch, lambda: make("audio"))
+        os.utime(audio_gallery.audio_path(clip), (n + 1, n + 1))
+    assert [path.stem for path in audio_gallery.gallery_dir().glob("*.wav")] == [clip]
+    assert on_page("audio") == []

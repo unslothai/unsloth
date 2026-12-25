@@ -28,8 +28,9 @@ def _galleries() -> tuple:
 
 
 def _saved(chat_id: str) -> bool:
-    from storage.studio_db import get_chat_thread
-    return get_chat_thread(chat_id) is not None
+    # A save that failed can leave the thread row behind without its messages.
+    from storage.studio_db import chat_thread_has_messages
+    return chat_thread_has_messages(chat_id)
 
 
 def hold(directory: Path, item_id: str) -> None:
@@ -63,7 +64,14 @@ def sweep() -> None:
                 if _saved(held["chat"]):
                     gallery_flags.release(directory, held["chat"])
                 elif held["at"] < cutoff:
-                    gallery.delete(item_id)
+                    try:
+                        deleted = gallery.delete(item_id)
+                    except OSError as exc:
+                        logger.warning("temporary_media.delete_failed: %s", exc)
+                        continue
+                    # Still on disk: it stays unlisted and the next sweep retries.
+                    if not deleted and any(directory.glob(f"{item_id}.*")):
+                        continue
                     gallery_flags.forget(directory, [item_id])
                     if gallery is video_gallery:
                         gallery.forget_job(item_id)

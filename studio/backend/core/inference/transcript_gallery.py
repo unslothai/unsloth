@@ -363,7 +363,10 @@ def clear() -> int:
         flags = gallery_flags.read_trusted(directory)
         removed = []
         for path in directory.glob("*.json"):
-            if gallery_flags.is_archived(flags, path.stem) or _read(directory, path.stem) is None:
+            if (
+                not gallery_flags.on_shelf(flags, path.stem, False)
+                or _read(directory, path.stem) is None
+            ):
                 continue
             path.unlink()
             removed.append(path.stem)

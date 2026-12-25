@@ -257,8 +257,11 @@ def is_archived(items: dict[str, dict[str, Any]], item_id: str) -> bool:
 
 
 def on_shelf(items: dict[str, dict[str, Any]], item_id: str, archived: bool) -> bool:
-    entry = _entry(items, item_id)
-    return _HELD_KEY not in entry and bool(entry.get("archived")) == archived
+    return not is_held(items, item_id) and is_archived(items, item_id) == archived
+
+
+def is_held(items: dict[str, dict[str, Any]], item_id: str) -> bool:
+    return _HELD_KEY in _entry(items, item_id)
 
 
 def held(directory: Path) -> dict[str, dict[str, Any]]:

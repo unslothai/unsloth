@@ -643,7 +643,7 @@ def clear(include_archived: bool = False) -> int:
         for path in paths:
             if _read_meta(path) is None:
                 continue
-            if not include_archived and gallery_flags.is_archived(flags, path.stem):
+            if not include_archived and not gallery_flags.on_shelf(flags, path.stem, False):
                 continue
             try:
                 path.unlink()

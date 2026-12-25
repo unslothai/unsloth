@@ -82,6 +82,7 @@ from storage.studio_db import (
     chat_revision_probe,
     chat_revision_span,
     chat_settings_in_conn,
+    chat_thread_has_messages,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -1084,7 +1085,6 @@ def save_thread(
         write = payload.model_dump()
         with _files_follow(payload.id, write), chat_revision_probe(payload.id) as probe:
             saved = upsert_chat_thread(write, check_settings = _api_check(_check_api_thread_settings))
-        temporary_media.release(payload.id)
         _set_revision_header(response, probe)
         return thread_from_row(saved)
     except ChatThreadDeletedError as exc:
@@ -2540,6 +2540,7 @@ def save_thread_message(
         raise HTTPException(status_code = 400, detail = "Message id mismatch")
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    first_save = not chat_thread_has_messages(thread_id)
     try:
         with chat_revision_probe(thread_id) as probe:
             saved = upsert_chat_message(
@@ -2558,6 +2559,8 @@ def save_thread_message(
             log = logger,
             headers = _conflict_headers(exc),
         ) from exc
+    if first_save:
+        temporary_media.release(thread_id)
     chat_originals.sweep()
     _set_revision_header(response, probe)
     return ChatMessage(**saved)
@@ -2686,6 +2689,7 @@ def replace_thread_messages(
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     messages = [message.model_dump() for message in payload.messages]
+    first_save = not chat_thread_has_messages(thread_id)
     try:
         with chat_revision_probe(thread_id) as probe:
             synced = sync_chat_messages(
@@ -2713,6 +2717,8 @@ def replace_thread_messages(
             log = logger,
             headers = _conflict_headers(exc),
         ) from exc
+    if first_save:
+        temporary_media.release(thread_id)
     chat_originals.sweep()
     _set_revision_header(response, probe)
     return ChatMessageListResponse(messages = [ChatMessage(**m) for m in synced or ()])
