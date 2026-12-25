@@ -57321,10 +57321,12 @@ class LlamaCppBackend:
                     _preserve = _reasoning_preserve_from_args_or_env(extra_args, env)
                     if _preserve is not None:
                         self._preserve_thinking_default = _preserve
-                    reasoning_kw = {
-                        **(reasoning_kw or {}),
-                        "preserve_thinking": self._preserve_thinking_default,
-                    }
+                    # An always-on model is never told "off": left alone, llama.cpp keeps its thoughts.
+                    if reasoning_kw is not None or self._preserve_thinking_default:
+                        reasoning_kw = {
+                            **(reasoning_kw or {}),
+                            "preserve_thinking": self._preserve_thinking_default,
+                        }
                 if reasoning_kw is not None:
                     _reasoning_args = _build_launch_reasoning_args(server_caps, reasoning_kw)
                     cmd.extend(_reasoning_args)

@@ -554,6 +554,22 @@ class TestThePreserveThinkingLaunchDefault:
         }
         assert "--reasoning" not in cmd
 
+    def test_a_template_that_always_thinks_is_not_told_to_drop_thoughts(
+        self, tmp_path, monkeypatch
+    ):
+        """llama.cpp keeps them unless it is told not to, so a request without the field still has them."""
+        backend, cmd = _launched(
+            tmp_path,
+            monkeypatch,
+            os_label = "linux",
+            vendor = "nvidia",
+            modern = True,
+            template = None,
+            gguf_template = "<think></think>" + DROPS_TEMPLATE.replace("enable_thinking", "false"),
+        )
+        assert backend.reasoning_always_on and not backend.preserve_thinking_default
+        assert _reasoning_slice(cmd) == []
+
     def test_an_override_defaulting_off_turns_the_qwen38_default_off(self, tmp_path, monkeypatch):
         assert not self._preserve(tmp_path, monkeypatch, template = DROPS_TEMPLATE)
 
