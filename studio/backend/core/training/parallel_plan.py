@@ -1205,7 +1205,7 @@ def plain_training_error(text: str) -> str:
 
 _REASON_BELOW = "(its reason follows the layout below)"
 # Core's rule prefix ("Unsloth: pp x packing: ..."), dropped from the Train page message.
-_CORE_RULE_PREFIX = re.compile(r"^(?:Unsloth:\s*)?(?:[a-z0-9_]+(?: x [a-z0-9_]+)+:\s*)?")
+_CORE_RULE_PREFIX = re.compile(r"^(?:Unsloth:\s*)?(?:[a-z0-9_]+(?: [x/] [a-z0-9_]+)+:\s*)?")
 
 
 def _plain_core_message(message: str) -> str:
