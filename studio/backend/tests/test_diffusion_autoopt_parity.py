@@ -261,6 +261,7 @@ def legacy_entry(
         if type(getattr(pipe, "transformer", None)).__name__ in (
             "Krea2Transformer2DModel",
             "MOSSImageTransformer",
+            "QwenImageTransformer2DModel",
         ):
             from core.inference.diffusion_fp16_attention import install_image as moss_attn
             patches["moss_fp16_attn"] = _engaged(
