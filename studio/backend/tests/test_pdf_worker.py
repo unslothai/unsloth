@@ -416,6 +416,20 @@ def test_many_pages_are_rendered_in_parts(tmp_path, monkeypatch):
     assert parts == [{1, 2}, {3, 4}, {5}]
 
 
+def test_ocr_ends_after_three_pages_past_the_limit(monkeypatch):
+    asked = []
+
+    def ocr(path, number):
+        asked.append(number)
+        if number != 2:
+            raise pdf_worker.PdfStopped(number)
+        return "read"
+
+    monkeypatch.setattr(pdf_ocr, "_ocr_page", ocr)
+    assert pdf_ocr.ocr_pages("a.pdf", range(1, 9)) == {2: "read"}
+    assert asked == [1, 2, 3, 4]
+
+
 def test_ocr_of_a_page_runs_in_a_reader(tmp_path):
     path = _pdf(tmp_path / "a.pdf", b"")
     pdf_ocr.ocr_pages(path, [1])

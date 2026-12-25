@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import os
 
-from . import config
+from . import config, pdf_worker
 from .parsers import fitting_dpi, mupdf_isolated
 
 logger = logging.getLogger(__name__)
@@ -67,10 +67,16 @@ def ocr_pages(
 ) -> dict[int, str]:
     """OCR the requested pages; ``until(number, out)`` returning True stops before that page."""
     out: dict[int, str] = {}
+    left_out = 0
     for number in page_numbers:
-        if until is not None and until(number, out):
+        if left_out == 3 or (until is not None and until(number, out)):
             break
-        text = _ocr_page(path, number)
+        try:
+            text = _ocr_page(path, number)
+        except pdf_worker.PdfStopped as exc:
+            logger.warning("left out: %s", exc)
+            left_out += 1
+            continue
         if text is None:
             break
         if text:
@@ -78,7 +84,7 @@ def ocr_pages(
     return out
 
 
-@mupdf_isolated(lambda path, number: "", _MAX_OCR_SECONDS)
+@mupdf_isolated(seconds = _MAX_OCR_SECONDS)
 def _ocr_page(path: str, number: int) -> str | None:
     import pymupdf
     try:
