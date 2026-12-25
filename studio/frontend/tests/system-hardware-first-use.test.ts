@@ -66,7 +66,7 @@ for (const [name, health, initialChatOnly, backend] of [
     const info = await system.fetchSystemInfo();
     await settle();
     assert.equal(info?.device_backend, backend);
-    assert.deepEqual(urls, ["/api/system", "/api/health"]);
+    assert.deepEqual(urls, ["/api/system?probe_lora_precision=false", "/api/health"]);
     const state = usePlatformStore.getState();
     assert.equal(state.capabilitiesUnknown(), false);
     assert.equal(state.detectionDeferred, false);

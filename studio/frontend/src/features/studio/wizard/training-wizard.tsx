@@ -33,6 +33,7 @@ import {
   useTrainingConfigStore,
   effectiveTrainingObjective,
 } from "@/features/training";
+import { fetchSystemInfo } from "@/hooks/use-system";
 import { type TranslationKey, useT } from "@/i18n";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
@@ -46,7 +47,7 @@ import {
   Database02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { DatasetPanel } from "../sections/dataset-section";
 import { DatasetSourceToggleAction } from "../sections/dataset-source-toggle";
 import { FieldHint } from "../sections/field-hint";
@@ -413,6 +414,11 @@ export function TrainingWizard({
   onStepChange: (next: TrainingStep) => void;
 }) {
   const t = useT();
+  // Asked on entry, not when Memory opens: Core needs some seconds to say which LoRA precisions run here.
+  useEffect(() => {
+    void fetchSystemInfo({ probeLoraPrecision: true });
+  }, []);
+
   const objective = useTrainingConfigStore((s) =>
     effectiveTrainingObjective(s),
   );

@@ -403,6 +403,7 @@ export {
   userStopTargetCancelMode,
 } from "./utils/prompt-queue-user-stop";
 export { chatHistoryClearBoundary } from "./utils/chat-history-clear-boundary";
+export { setChatUploads } from "./utils/chat-uploads";
 export { rangeBetween, toggleSelected } from "./utils/row-selection";
 export {
   addQueuedChatRunSettingsThreadIds,
@@ -482,6 +483,10 @@ export {
   attachmentKindLabel,
   type AttachmentFileKind,
 } from "./lib/attachment-file-kind";
+export {
+  isServerDocumentAttachmentName,
+  isToolOnlyAttachmentName,
+} from "./open-document-accept";
 export {
   COMPOSER_ATTACHMENT_MAX_ROWS,
   SENT_ATTACHMENT_LIST_MAX,
@@ -735,8 +740,10 @@ export {
   type TranscriptSegment,
   unloadSttModel,
   validateSttModel,
+  whisperCppFallbackReason,
   type SttDownloadStatus,
   type SttEngine,
+  type WhisperCppProblem,
 } from "./adapters/studio-model-dictation-adapter";
 export {
   StudioSpeechSynthesisAdapter,

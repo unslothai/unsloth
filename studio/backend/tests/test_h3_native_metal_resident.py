@@ -127,6 +127,19 @@ def test_kill_switch_keeps_the_old_offloaded_mac_render(monkeypatch, tmp_path, v
     assert calls[0]["offload"] == list(MAC_AUTO_FLAGS)
 
 
+def test_resident_kill_switch_leaves_the_offloaded_budget(monkeypatch):
+    import types
+
+    import core.inference.video as video
+
+    _fake_mac(monkeypatch, ram_gib = 17, working_set_gib = 24)
+    monkeypatch.setenv("UNSLOTH_H3_NATIVE_METAL_RESIDENT", "0")
+    assert video._h3_metal_unified_free_bytes() is None
+    runtime = types.SimpleNamespace(fit_inputs = types.SimpleNamespace(accelerator = "metal"))
+    out = video._h3_budgeted_launch_flags(runtime, list(MAC_AUTO_FLAGS))
+    assert float(out[out.index("--max-vram") + 1]) == 12.0
+
+
 def test_explicit_balanced_on_a_mac_is_left_as_asked(monkeypatch, tmp_path):
     _fake_mac(monkeypatch, ram_gib = 100, working_set_gib = 96)
     calls: list = []
