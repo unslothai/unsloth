@@ -271,7 +271,13 @@ def _run_cases(rank, world_size, base, out):
         counted("m_second", second_adapter = True)
 
     def m_4bit():
-        counted("m_4bit", four_bit = True)
+        import unsloth_zoo.saving_utils
+
+        # An older unsloth_zoo cannot list a gathered 4-bit model at all.
+        if hasattr(unsloth_zoo.saving_utils, "_state_dict_tensors"):
+            counted("m_4bit", four_bit = True)
+        else:
+            result["m_4bit_gathered"] = None
 
     def m_broken():
         counted("m_broken", broken = True)
@@ -612,6 +618,8 @@ def test_merged_16bit_equals_one_process(runs):
 )
 def test_a_merged_save_leaves_the_base_it_reads_from_the_checkpoint_on_the_cards(runs, case):
     _no_raise(runs, case)
+    if runs["ranks"][0][f"{case}_gathered"] is None:
+        pytest.skip("needs a newer unsloth_zoo")
     _assert_same_files(str(runs["single_dir"] / case), str(runs["sharded_dir"] / case))
     writer, other = runs["ranks"][0], runs["ranks"][1]
     # The gather is collective: the same weights on both ranks.
