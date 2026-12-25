@@ -38,6 +38,8 @@ import types
 import torch
 import torch.nn as nn
 
+from .pp_pieces import plan_pieces, planned_pieces
+
 __all__ = [
     "pipeline_parallel_env_apply",
     "offload_kept",
@@ -203,7 +205,7 @@ def resolve_microbatches(
     """(n_microbatches, padded rows) for a batch of `batch_size` rows. UNSLOTH_PP_MICROBATCHES must divide it;
     the default (2 x pp) is lowered to the largest divisor of the batch. A schedule that needs at least pp
     micro-batches (1F1B; GPipe on torch 2.10) gets fully masked filler rows (labels -100: no loss, no gradient)
-    when the batch has fewer rows than that."""
+    when the batch has fewer rows than that. The default may be fewer (pp_pieces.py)."""
     layout = getattr(stage, "env_layout", None)
     explicit = layout.microbatches if layout is not None else None
     want = int(explicit or stage.n_microbatches)
@@ -216,6 +218,8 @@ def resolve_microbatches(
         train,
         auto = getattr(stage, "schedule_auto", False),
     )
+    if explicit is None and not pad:
+        m = planned_pieces(stage, batch_size, m)
     if m == want and not pad:
         return m, 0
     if train and not stage.__dict__.get("_unsloth_mb_note"):
@@ -267,119 +271,6 @@ def _plan_microbatches(
         pad = (floor - m) * (batch_size // m)
         m = floor
     return m, pad
-
-
-# Multiply-adds in one layer below which another micro-batch costs more than the stages gain by overlapping: each one
-# launches every layer again and unpacks its 4-bit weights again.
-PIECE_WORK = 4e10
-_PIECES = "_unsloth_pieces"
-
-
-def layer_work(layer, config):
-    """Multiply-adds per token of one decoder layer; of a mixture of experts, those a token visits."""
-    work, experts = 0, False
-    for name, module in layer.named_modules():
-        path = set(name.split("."))
-        experts = experts or "experts" in path
-        wide = getattr(module, "in_features", None), getattr(module, "out_features", None)
-        if all(isinstance(n, int) for n in wide) and not (
-            {"lora_A", "lora_B", "experts", "base_layer"} & path
-        ):
-            work += wide[0] * wide[1]
-    if experts:
-        names = ("num_experts_per_tok", "top_k_experts", "moe_k")
-        visits = next((v for v in (getattr(config, n, None) for n in names) if v), 1)
-        wide = getattr(config, "moe_intermediate_size", None) or config.intermediate_size
-        hidden = getattr(config, "moe_latent_size", None) or config.hidden_size
-        work += 3 * visits * hidden * wide
-    return work
-
-
-def pieces_worth(work, tokens, most):
-    """Micro-batches of a step with `tokens` tokens that take the least time: the count grows with the square root of
-    the work in one layer."""
-    return min(max(int((tokens * work / PIECE_WORK) ** 0.5), 1), most)
-
-
-def _measures_pieces(stage):
-    """Whether this stage may run fewer micro-batches than the default: nobody chose the count or the schedule, and
-    the pipeline stands alone (no data or tensor parallel replicas that would have to agree too)."""
-    layout = getattr(stage, "env_layout", None)
-    return (
-        layout is not None
-        and layout.microbatches is None
-        and getattr(stage, "schedule_auto", False)
-        and int(getattr(stage, "stages_per_rank", 1) or 1) == 1
-        and _dp_info(stage)[0] == 1
-        and getattr(stage, "tp_mesh", None) is None
-        and getattr(stage.device, "type", None) == "cuda"
-        and not _gpipe_needs_stage_count()
-    )
-
-
-def _fewer_pieces(stage, rows, length, m):
-    """At most `m` micro-batches for a batch of `rows` x `length`: as many as the work pays for, and enough that one
-    fits the memory the first step left free on every stage. That step itself runs with `m`."""
-    plan = stage.__dict__.get(_PIECES)
-    if not plan or m <= 1:
-        return m
-    worth = pieces_worth(plan["work"], rows * length, m)
-    return next(
-        d
-        for d in range(1, m + 1)
-        if d == m or (d >= worth and rows % d == 0 and rows // d * length <= plan["tokens"])
-    )
-
-
-class _measured_step:
-    """The first training step: what one token of a micro-batch takes on the fullest stage, and how many fit."""
-
-    def __init__(self, stage, rows, length, m):
-        self.stage = stage
-        self.on = _PIECES not in stage.__dict__ and m > 1 and _measures_pieces(stage)
-        self.piece = max(1, rows // m * length)
-
-    def __enter__(self):
-        if self.on:
-            self.before, self.earlier, _ = _stage_memory(self.stage.device)
-        return self
-
-    def __exit__(self, kind, *exc):
-        if not self.on or kind is not None:
-            return False
-        import torch.distributed as dist
-
-        stage = self.stage
-        held, peak, usable = _stage_memory(stage.device)
-        # A higher peak from loading the model hides this step's: forget it and measure the next step.
-        hidden = torch.tensor([int(peak <= self.earlier)], device = _comm_device(stage))
-        dist.all_reduce(hidden, op = dist.ReduceOp.MAX, group = stage.group)
-        if int(hidden) and not stage.__dict__.get("_unsloth_peak_reset"):
-            stage.__dict__["_unsloth_peak_reset"] = True
-            torch.cuda.reset_peak_memory_stats(stage.device)
-            return False
-        layers = stage.parts.layers[stage.start : stage.end]
-        config = getattr(stage.parts.decoder, "config", None)
-        work = max((layer_work(layer, config) for layer in layers), default = 0)
-        # Next step the gradients come back as part of its own share of the peak, and the optimizer has its state (two
-        # float32 values per weight). That share grows with the tokens of a micro-batch; a tenth stays free.
-        state = sum(8 * p.numel() for p in stage.module.parameters() if p.requires_grad)
-        free = usable + held - self.before - state
-        fits = 0.9 * free / max(1, peak - self.before) * self.piece
-        plan = torch.tensor([work, -fits], dtype = torch.float64, device = _comm_device(stage))
-        dist.all_reduce(plan, op = dist.ReduceOp.MAX, group = stage.group)  # one answer on every stage
-        stage.__dict__[_PIECES] = {"work": float(plan[0]), "tokens": -float(plan[1])}
-        return False
-
-
-def _stage_memory(device):
-    """(held, peak, usable) bytes of this process on `device`."""
-    from ._utils import usable_cuda_bytes
-    return (
-        torch.cuda.memory_allocated(device),
-        torch.cuda.max_memory_allocated(device),
-        usable_cuda_bytes(device),
-    )
 
 
 def _pad_rows(input_ids, labels, extra, pad):
@@ -1693,6 +1584,7 @@ def _window_rows(
             documents = int(most[0])
         layout = getattr(stage, "env_layout", None)
         m0 = int((layout.microbatches if layout is not None else None) or stage.n_microbatches)
+        m0 = planned_pieces(stage, None, m0)
         per_mb = -(-documents // m0)
     else:
         first = window[0][0].shape[0]
@@ -2221,6 +2113,7 @@ def _pp_training_step(
     # window's last batch. (The run's settings alone rule it out without a collective.)
     ga = int(getattr(self.args, "gradient_accumulation_steps", 1) or 1)
     start = window is None and ga > 1 and _fold_requested()
+    plan_pieces(self, stage, input_ids.shape[1], ga if start else 1)
     side = {} if documents is not None else extra
     if window is not None or (
         start and _dp_agree(stage, _foldable(self, stage, input_ids, side, n), 0)
@@ -2330,14 +2223,10 @@ def _pp_batch_step(self, model, stage, input_ids, labels, extra, n, documents, s
                 dist.all_reduce(count, group = mesh.get_group())
                 n = int(count[0])
         return _pp_window_step(self, model, stage, [documents], n, scaler, scale)
-    rows, length = input_ids.shape
-    m, pad = resolve_microbatches(stage, rows)
-    if not pad:
-        m = _fewer_pieces(stage, rows, length, m)
+    m, pad = resolve_microbatches(stage, input_ids.shape[0])
     with (
         _pp_step_context(self, model, stage, n) as run,
-        _whole_batch_router_aux(stage, rows),
-        _measured_step(stage, rows, length, m),
+        _whole_batch_router_aux(stage, input_ids.shape[0]),
     ):
         _refuse_split_router_aux(stage, m)
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
@@ -2443,8 +2332,6 @@ def _pp_prediction_step(
             return (loss.detach().to(self.args.device), None, None)
         # Forward only: a split batch's router aux loss is formed over the whole batch on any schedule.
         m, pad = resolve_microbatches(stage, input_ids.shape[0], train = False)
-        if not pad:
-            m = _fewer_pieces(stage, *input_ids.shape, m)
         rows = input_ids.shape[0]
         input_ids, labels, extra = _pad_rows(input_ids, labels, extra, pad)
         # TRL's prediction step passes no num_items_in_batch: the aux term is added once per batch.
