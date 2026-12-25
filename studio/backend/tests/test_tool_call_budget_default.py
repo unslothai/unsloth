@@ -164,6 +164,30 @@ def test_ten_refusals_in_a_row_without_a_question_end_a_run():
     assert controller.force_final_answer
 
 
+@pytest.mark.parametrize("refused_first", [True, False])
+def test_something_new_beside_the_tenth_refusal_starts_the_count_again(refused_first):
+    controller = ToolLoopController(tools = None)
+    for _ in range(9):
+        _refused(controller, DECISION_UNATTENDED)
+    call = {"id": "c", "function": {"name": "web_search", "arguments": {"query": "q"}}}
+    controller.begin_batch()
+    steps = [
+        lambda: controller.record_refusal(DECISION_UNATTENDED),
+        lambda: controller.record_result(controller.prepare_call(call), "page"),
+    ]
+    for step in steps if refused_first else reversed(steps):
+        step()
+    assert not controller.force_final_answer
+    for _ in range(10):
+        _refused(controller, DECISION_UNATTENDED)
+    assert controller.force_final_answer
+    # The end stays: a call sent without tools cannot bring them back.
+    controller.begin_batch()
+    call["function"]["arguments"] = {"query": "other"}
+    controller.record_result(controller.prepare_call(call), "another page")
+    assert controller.force_final_answer
+
+
 @pytest.mark.parametrize("reason", [DECISION_ANSWERED, DECISION_EXPIRED, DECISION_CANCELLED, None])
 def test_an_approval_somebody_was_asked_for_is_not_counted(reason):
     controller = ToolLoopController(tools = None)
