@@ -65,7 +65,7 @@ test("short replies are rated on the tokens after the first", () => {
 });
 
 test("a reply written in several parts counts by its own rate", () => {
-  // Three tool rounds of 5 tokens: 12 tokens after a first one, in 120 ms.
+  // Three tool rounds of 5 tokens.
   const stats = computeStats([
     queuedEntry({ completion_tokens: 15, decode_ms: 120, tok_per_sec: 100 }),
   ]);

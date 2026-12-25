@@ -1600,7 +1600,6 @@ def _turn(
     }
     stats = {"usage": usage}
     if timings:
-        # 10 ms for each token after the first, which comes from the prompt.
         stats["timings"] = {"predicted_ms": (completion - 1) * 10.0, "predicted_n": completion}
     return stats
 

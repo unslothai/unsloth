@@ -70041,7 +70041,7 @@ class LlamaCppBackend:
 
         _accumulated_completion_tokens = 0
         _loop_reasoning: list[str] = []
-        _prior_passes: list[dict] = []  # Timings of the reply's earlier llama-server passes
+        _prior_passes: list[dict] = []
         _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None

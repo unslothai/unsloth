@@ -3317,9 +3317,7 @@ def _build_generation_stats(
 ):
     """Map mlx stream stats onto the usage/timings shape llama-server emits, plus the reason
     generation ended. ``drafts`` is a speculative reply's (drafted, accepted) token counts.
-
-    ``gen_tps`` is mlx's: all tokens over the time after the first one. ``decode_steps`` is how many
-    of them that time really covers: all but the first, unless given."""
+    ``gen_tps`` is mlx's, all tokens over the time after the first; ``decode_steps`` are those really in it."""
     prompt_n = int(prompt_n or 0)
     gen_n = int(gen_n or 0)
     cached_n = int(cached_n or 0)
@@ -10760,7 +10758,7 @@ class MLXInferenceBackend:
                             drafts = None
                             if draft is None
                             else (draft.draft_n, draft.draft_n_accepted),
-                            # Diffusion writes every token after the prompt, the first one too.
+                            # Diffusion writes its first token inside the timed part too.
                             decode_steps = getattr(final_response, "generation_tokens", 0)
                             if _vlm_generation_is_diffusion(self._model)
                             else None,

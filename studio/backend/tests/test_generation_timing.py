@@ -121,7 +121,6 @@ def test_timings_carry_llama_server_field_names_and_rates():
 
 @pytest.mark.parametrize("tokens", [1, 2, 5, 100])
 def test_decode_rate_counts_the_tokens_after_the_first(tokens):
-    """At 10 ms a token the rate is 100 tok/s for every length; one token has no decode step to rate."""
     timings = build_generation_timings(
         prompt_n = 10,
         predicted_n = tokens,
@@ -157,11 +156,9 @@ def test_a_tool_loop_keeps_the_decode_rate_of_its_turns():
     assert total["timings"]["predicted_per_second"] == pytest.approx(100.0, rel = 0.001)
     assert total["timings"]["predicted_per_token_ms"] == pytest.approx(10.0, rel = 0.001)
 
-    # Slow turns weigh by their time: 10 steps in 100 ms, then 10 in 400 ms.
     mixed = _summed_tool_loop_stats(turn(11, 10.0), turn(11, 40.0))
     assert mixed["timings"]["predicted_per_second"] == pytest.approx(40.0)
 
-    # Counts without a rate follow the same definition; a turn with a rate keeps it.
     counts = {"timings": {"predicted_n": 9, "predicted_ms": 80.0}}
     rated = {"timings": {"predicted_n": 9, "predicted_ms": 80.0, "predicted_per_second": 50.0}}
     assert _summed_tool_loop_stats(counts, counts)["timings"][
@@ -174,7 +171,6 @@ def test_a_tool_loop_keeps_the_decode_rate_of_its_turns():
 
 @pytest.mark.parametrize("tokens", [1, 2, 5, 100])
 def test_mlx_rates_the_tokens_after_the_first(tokens):
-    """mlx divides all tokens by the time after the first; the shown rate leaves the first one out."""
     from core.inference.mlx_inference import _build_generation_stats
 
     seconds = (tokens - 1) * 0.01 or 1e-5
@@ -184,7 +180,6 @@ def test_mlx_rates_the_tokens_after_the_first(tokens):
     assert timings["predicted_per_second"] == pytest.approx(100.0 if tokens > 1 else 0.0)
     assert timings["predicted_per_token_ms"] == pytest.approx(10.0 if tokens > 1 else 0.0)
 
-    # Diffusion writes the first token inside the timed part, so every token counts.
     whole = _build_generation_stats(10, 100.0, tokens, 50.0, decode_steps = tokens)["timings"]
     assert whole["predicted_per_second"] == pytest.approx(50.0)
 

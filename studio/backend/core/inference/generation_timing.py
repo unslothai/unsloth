@@ -90,9 +90,7 @@ def build_generation_timings(
     cached_n = 0,
 ):
     """A rate is omitted, not zero, when its window or token count is empty, so no speed is invented.
-
-    Like llama-server, the decode rate counts the tokens after the first: that one comes from the prefill
-    logits, before ``predicted_ms`` starts."""
+    As in llama-server, the first token is not rated: it comes from the prefill logits."""
     if prompt_ms is None or predicted_ms is None:
         return None
     prompt_n = int(prompt_n or 0)

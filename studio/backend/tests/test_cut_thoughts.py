@@ -570,8 +570,6 @@ def test_the_notes_stay_with_what_followed_them_and_are_no_users_turn():
 
 
 def test_the_speed_of_a_reply_read_on_covers_all_its_parts():
-    """Each part's first token comes from its prompt, before the part's decode time starts."""
-
     def part(finish, tokens, step_ms):
         timings = {
             "predicted_n": tokens,
@@ -591,6 +589,5 @@ def test_the_speed_of_a_reply_read_on_covers_all_its_parts():
     timings = [cut_thought.stream_event(line).get("timings") for line in lines]
     last = [t for t in timings if t][-1]
     assert (last["predicted_n"], last["predicted_ms"]) == (22, 500.0)
-    # 10 tokens in 100 ms, then 10 in 400 ms.
     assert last["predicted_per_second"] == pytest.approx(40.0)
     assert last["predicted_per_token_ms"] == pytest.approx(25.0)
