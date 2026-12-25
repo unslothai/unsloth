@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Audio page asks /audio/stt/status without the Transformers check, which imports torch and transformers."""
-
 import os
 import subprocess
 import sys
@@ -88,7 +86,6 @@ def test_only_the_flag_leaves_the_check_out(monkeypatch, works, model):
 
     light = client.get(_ROUTE, params = {**params, "check_transformers": "false"}).json()
     assert asked == [model, model]
-    # Nothing but the unchecked value differs: downloads, residency and the other engines are the same.
     expected = full.json()
     expected["available"] = expected["transformers"]["available"] = None
     assert light == expected

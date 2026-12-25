@@ -59,7 +59,6 @@ async function readInferenceStatus(
 async function readSttStatus(
   signal?: AbortSignal,
 ): Promise<SttStatusResponse | null> {
-  // Only residency is read, so the server need not import Transformers to check it.
   const response = await authFetch(
     "/api/inference/audio/stt/status?check_transformers=false",
     { signal },

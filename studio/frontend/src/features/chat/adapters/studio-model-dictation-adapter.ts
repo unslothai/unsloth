@@ -299,7 +299,7 @@ export type WhisperCppProblem =
   | "failed";
 
 export interface SttEngineStatus {
-  /** Null when the read left the Transformers check out. */
+  /** Null when the Transformers check was skipped. */
   available: boolean | null;
   unavailable_reason?: WhisperCppProblem | null;
   loaded_model: string | null;
@@ -361,10 +361,7 @@ export async function fetchSttStatus(
   return (await response.json()) as SttStatus;
 }
 
-/**
- * For callers that read what is loaded or downloaded, not whether Transformers works: that check
- * makes the server import PyTorch and Transformers, which takes seconds and hundreds of MB.
- */
+/** Residency only: skips the Transformers check, which imports PyTorch and Transformers. */
 export function fetchSttStatusLight(model?: string): Promise<SttStatus> {
   return fetchSttStatus(undefined, model, undefined, false);
 }

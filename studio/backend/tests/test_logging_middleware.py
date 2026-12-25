@@ -483,7 +483,6 @@ def test_the_light_speech_poll_shares_the_liveness_bucket(logs, monkeypatch):
         _run(mw(scope, _noop_receive, _drop))
     assert len(_paths_logged(logs)) == 1, _paths_logged(logs)
 
-    # A named model stays its own line, with or without the flag.
     scope = _http_scope("/api/inference/audio/stt/status")
     scope["query_string"] = b"model=acme%2Fwhisper-custom&check_transformers=false"
     _run(mw(scope, _noop_receive, _drop))

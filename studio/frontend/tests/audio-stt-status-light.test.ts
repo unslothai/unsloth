@@ -62,7 +62,7 @@ test("the Audio page and the download rows never ask for the check", () => {
     const source = readSrc(file);
     assert.match(source, /await fetchSttStatusLight\(/, file);
     assert.doesNotMatch(source, /fetchSttStatus\b/, file);
-    // What the light read leaves out must not be used here.
+    // Light reads leave `available` null: never read it here.
     assert.doesNotMatch(source, /(?:status|stt|engineStatus|block|Block)\??\.available/, file);
   }
 });

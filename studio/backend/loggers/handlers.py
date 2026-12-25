@@ -74,7 +74,7 @@ _LIVENESS_POLL_PATHS = frozenset(
         "/api/inference/audio/stt/status",
     }
 )
-# The loaded-models card's own speech poll: this query names no model, so it is still the plain poll.
+# Loaded-models card's speech poll: names no model, so it is plain too.
 _LIVENESS_POLL_QUERIES = frozenset({b"", b"check_transformers=false"})
 # Watchdog probe is out of _QUIET_POLL_PATHS: that window is narrower than the poll interval.
 _WATCHDOG_POLL_PATHS = {"/api/liveness"}
