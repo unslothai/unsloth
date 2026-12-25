@@ -1075,10 +1075,15 @@ def _router_statistics(
 
 
 def _load_balancing_from_statistics(stats, num_experts):
+    """The loss from `_router_statistics`, with a gradient that survives bfloat16: a token's router probabilities sum
+    to 1, so a constant in every expert's share changes no gradient, but the bfloat16 softmax backward subtracts it
+    badly (19% off on a Radeon with 40 layers). The mean share is taken out first."""
     counts, probs, rows = stats[:num_experts], stats[num_experts : 2 * num_experts], stats[-1]
     # An all-masked micro-batch has no routed rows (counts and probs are 0 too): 0, not 0 / 0 = NaN.
     rows = rows.clamp_min(1)
-    return torch.sum((counts / rows) * (probs / rows)) * num_experts
+    share, probs = counts / rows, probs / rows
+    mean = share.mean()
+    return (torch.sum((share - mean) * probs) + (mean * probs.sum()).detach()) * num_experts
 
 
 class _CarriedRouterAux:
@@ -1130,7 +1135,8 @@ class _CarriedRouterAux:
             weight = self.weight()
             if torch.is_tensor(weight):
                 weight = weight.to(device = stats.device, dtype = stats.dtype)
-            grad[E : 2 * E] = weight * E * stats[:E] / (rows * rows)
+            # Without the mean count, as in _load_balancing_from_statistics.
+            grad[E : 2 * E] = weight * E * (stats[:E] - stats[:E].mean()) / (rows * rows)
             self._grad = grad
         return self._grad.to(device = like.device)
 

@@ -28,19 +28,8 @@ def _enabled() -> bool:
     return os.environ.get("UNSLOTH_MOE_AUX_STATISTICS", "1") != "0"
 
 
-def _balancing_loss(stats, num_experts):
-    """pp_native._load_balancing_from_statistics with the same value and a gradient that survives bfloat16. The router
-    probabilities of a token sum to 1, so a constant added to every expert's share changes no gradient, but in
-    bfloat16 the softmax backward subtracts it badly (19% off on a Radeon with 40 layers). Take the mean share out first."""
-    counts, probs, rows = stats[:num_experts], stats[num_experts : 2 * num_experts], stats[-1]
-    rows = rows.clamp_min(1)  # an all-masked batch gives 0, not 0 / 0
-    share, probs = counts / rows, probs / rows
-    mean = share.mean()
-    return (torch.sum((share - mean) * probs) + (mean * probs.sum()).detach()) * num_experts
-
-
 def _statistics_load_balancing_loss(original):
-    from .pp_native import _router_statistics
+    from .pp_native import _load_balancing_from_statistics, _router_statistics
 
     @functools.wraps(original)
     def load_balancing_loss_func(
@@ -69,7 +58,7 @@ def _statistics_load_balancing_loss(original):
         if torch.compiler.is_compiling() or gate_logits[0].shape[-1] != num_experts:
             return original(gate_logits, num_experts, top_k, attention_mask)
         stats = _router_statistics(gate_logits, num_experts, top_k, attention_mask)
-        return _balancing_loss(stats, num_experts)
+        return _load_balancing_from_statistics(stats, num_experts)
 
     load_balancing_loss_func._unsloth_statistics_original = original
     return load_balancing_loss_func
