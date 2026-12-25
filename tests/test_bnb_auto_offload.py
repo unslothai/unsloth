@@ -26,11 +26,7 @@ def card(monkeypatch):
         monkeypatch.delenv(name, raising = False)
 
 
-def loader(
-    fits = False,
-    all_cpu = False,
-    auto_works = True,
-):
+def loader(fits = False, auto_works = True):
     """A from_pretrained whose weights fit only with offload_layers, and the list of its calls."""
     calls = []
 
@@ -52,10 +48,6 @@ def loader(
             return "offloaded"
         if fits:
             return "resident"
-        if all_cpu:
-            if ao.will_retry_with_offload():
-                raise ao.BnbDoesNotFit("m does not fit", all_cpu = True)
-            return "on the CPU"
         try:
             raise ValueError(SPILL)
         except ValueError as error:
@@ -72,10 +64,11 @@ def test_a_model_that_does_not_fit_loads_with_offloading(card, capsys):
     assert load("m") == "offloaded"
     assert calls == [None, "auto"]
     assert "offload_layers = 0" in capsys.readouterr().out
-    assert not ao.will_retry_with_offload()
+    assert not ao._LOADING.get()
 
 
-def test_a_model_that_fits_loads_once(card, capsys):
+def test_a_model_that_fits_loads_once(card, monkeypatch, capsys):
+    monkeypatch.setattr(ao, "_may_offload", lambda options: pytest.fail("asked before a failure"))
     load, calls = loader(fits = True)
     assert load("m") == "resident" and calls == [None]
     assert not capsys.readouterr().out
@@ -112,14 +105,6 @@ def test_switch_and_several_processes_keep_the_error(card, monkeypatch):
         assert len(calls) == 1
 
 
-def test_all_on_the_cpu_is_offloaded_too_and_kept_when_that_fails(card, capsys):
-    load, calls = loader(all_cpu = True)
-    assert load("m") == "offloaded" and calls == [None, "auto"]
-    load, calls = loader(all_cpu = True, auto_works = False)
-    assert load("m") == "on the CPU" and calls == [None, "auto", None]
-    assert "not enough host RAM" in capsys.readouterr().out
-
-
 def test_a_failed_retry_reports_its_own_reason(card):
     load, calls = loader(auto_works = False)
     with pytest.raises(RuntimeError, match = "not enough host RAM"):
@@ -152,25 +137,34 @@ def test_other_errors_and_wrong_arguments_pass_through(card):
         load("m", no_such_option = 1)
 
 
-def test_all_cpu_note_raises_only_while_a_retry_waits(monkeypatch):
+def test_a_load_transformers_puts_on_the_cpu_as_a_whole_is_kept(card, monkeypatch):
     transformers = pytest.importorskip("transformers")
-    config = transformers.LlamaConfig(
-        vocab_size = 32,
-        hidden_size = 8,
-        intermediate_size = 16,
-        num_hidden_layers = 1,
-        num_attention_heads = 2,
-    )
-    model = transformers.LlamaForCausalLM(config)
-    model.is_loaded_in_4bit = True
     monkeypatch.setattr(lu, "DEVICE_TYPE_TORCH", "cuda")
-    token = ao._WILL_RETRY.set(True)
-    try:
-        with pytest.raises(ao.BnbDoesNotFit) as error:
-            lu.note_all_cpu_bnb_load(model, "m", device_map = "sequential")
-    finally:
-        ao._WILL_RETRY.reset(token)
-    assert error.value.all_cpu
+    monkeypatch.setattr(lu, "_check_models_of_new_trainers", lambda: None)
+    model = transformers.LlamaForCausalLM(
+        transformers.LlamaConfig(
+            vocab_size = 32,
+            hidden_size = 8,
+            intermediate_size = 16,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+        )
+    )
+    model.is_loaded_in_4bit = True
+    calls = []
+
+    @ao.offload_4bit_that_does_not_fit
+    def load(
+        model_name = "m",
+        load_in_4bit = True,
+        **kwargs,
+    ):
+        calls.append(kwargs)
+        lu.note_all_cpu_bnb_load(model, model_name, device_map = "sequential")
+        return model
+
+    assert load("m") is model and calls == [{}]
+    assert "all of it is on the CPU" in model._unsloth_all_cpu_load
 
 
 @pytest.mark.parametrize("name", ["FastLanguageModel", "FastModel"])

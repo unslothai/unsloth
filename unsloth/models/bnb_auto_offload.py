@@ -14,24 +14,12 @@ __all__ = ["AUTO_OFFLOAD_4BIT_ENV", "BnbDoesNotFit", "offload_4bit_that_does_not
 
 AUTO_OFFLOAD_4BIT_ENV = "UNSLOTH_4BIT_AUTO_OFFLOAD"
 _OFF = ("0", "false", "no", "off", "none")
-# True while a load runs that will be repeated with offload_layers = "auto" when its weights do not fit.
-_WILL_RETRY = contextvars.ContextVar("unsloth_bnb_auto_offload", default = False)
+# True inside a load, so that a nested from_pretrained leaves the retry to the outermost one.
+_LOADING = contextvars.ContextVar("unsloth_bnb_auto_offload", default = False)
 
 
 class BnbDoesNotFit(ValueError):
-    """The 4-bit weights do not fit on the GPU. `all_cpu`: transformers put all of them on the CPU, which loads."""
-
-    def __init__(
-        self,
-        message,
-        all_cpu = False,
-    ):
-        super().__init__(message)
-        self.all_cpu = all_cpu
-
-
-def will_retry_with_offload():
-    return _WILL_RETRY.get()
+    """The 4-bit or 8-bit weights do not fit on the GPU."""
 
 
 def _may_offload(options):
@@ -94,24 +82,21 @@ def _options(signature, args, kwargs):
 
 
 def offload_4bit_that_does_not_fit(load):
-    """Decorates from_pretrained: only a load that fails today is repeated, so nothing that fits gets slower."""
+    """Decorates from_pretrained: only a load that failed is looked at and repeated, every other one runs as before."""
     signature = inspect.signature(load)
 
     @functools.wraps(load)
     def from_pretrained(*args, **kwargs):
-        try:
-            retry = not _WILL_RETRY.get() and _may_offload(_options(signature, args, kwargs))
-        except TypeError:  # wrong arguments: the load itself names them
-            retry = False
-        if not retry:
+        if _LOADING.get():
             return load(*args, **kwargs)
-        token = _WILL_RETRY.set(True)
+        token = _LOADING.set(True)
         try:
             return load(*args, **kwargs)
-        except BnbDoesNotFit as error:
-            all_cpu = error.all_cpu
+        except BnbDoesNotFit:
+            if not _may_offload(_options(signature, args, kwargs)):
+                raise
         finally:
-            _WILL_RETRY.reset(token)
+            _LOADING.reset(token)
         # Outside the except block: the error's traceback held what the first try had loaded.
         gc.collect()
         torch.cuda.empty_cache()
@@ -120,16 +105,6 @@ def offload_4bit_that_does_not_fit(load):
             f"GPU cannot hold stream from host RAM, which is slower). Pass offload_layers = 0 or set "
             f"{AUTO_OFFLOAD_4BIT_ENV}=0 to turn this off."
         )
-        try:
-            return load(*args, **{**kwargs, "offload_layers": "auto"})
-        except Exception as error:
-            if not all_cpu:
-                raise
-            print(
-                f"Unsloth: offload_layers = 'auto' did not work here ({error}). Loading on the CPU instead."
-            )
-        gc.collect()
-        torch.cuda.empty_cache()
-        return load(*args, **kwargs)
+        return load(*args, **{**kwargs, "offload_layers": "auto"})
 
     return from_pretrained
