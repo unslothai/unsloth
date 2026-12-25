@@ -839,6 +839,15 @@ def _remerge_quant_loras(state: Any, pipe: Any, updated: tuple) -> bool:
     return True
 
 
+def _raise_lora_of_another_model(exc: Exception, name: str, family: Any) -> None:
+    # PEFT's words when none of the file's layers exist here
+    if "not found in the base model" in str(exc):
+        raise LoraSelectionError(
+            f"The LoRA {name} was made for another model than {family}. "
+            "Remove it or pick a LoRA for this model."
+        ) from exc
+
+
 def _refuse_weight_change_on_streamed_graph(state: Any) -> None:
     """Recapturing a block-streamed graph after a LoRA weight change fails, and the eager fallback then fails every
     later generate, so such a load keeps its baked weights until a reload."""
@@ -20480,12 +20489,7 @@ class DiffusionBackend:
             invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
             if isinstance(exc, LoraSelectionError):
                 raise  # the caller's to fix (400), not a failed load (500)
-            # PEFT's words when none of the file's layers exist here
-            if "not found in the base model" in str(exc):
-                raise LoraSelectionError(
-                    f"The LoRA {name} was made for another model than {state.family.name}. "
-                    "Remove it or pick a LoRA for this model."
-                ) from exc
+            _raise_lora_of_another_model(exc, name, state.family.name)
             raise ValueError(f"Failed to apply LoRA: {exc}") from exc
         pipe._unsloth_loras = desired
         setattr(pipe, _LORA_FILE_SIGS_ATTR, file_sigs)
@@ -20625,9 +20629,17 @@ class DiffusionBackend:
             for (name, path, _w) in current
         )
         if any(wanted.values()):
+            if self._replace_merged_loras(state, pipe, specs, desired, cancel):
+                return
             raise LoraReloadRequiredError(
                 f"The LoRA selection adds adapters this {_quant_build_label(state)} build was not loaded with, and "
                 "a quantized transformer takes adapters only when it loads. " + LORA_RELOAD_REMEDY
+            )
+        if lora_quant_merge.merged(pipe):
+            # in the request's order, as a load merges them; the ones switched off last
+            paths = [path for (_n, path, _w) in desired]
+            updated = tuple(
+                sorted(updated, key = lambda e: paths.index(e[1]) if e[2] else len(paths))
             )
         if updated == current:
             return
@@ -20650,6 +20662,62 @@ class DiffusionBackend:
         pipe._unsloth_loras = updated
         cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
         invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
+
+    def _replace_merged_loras(
+        self,
+        state: Any,
+        pipe: Any,
+        specs: list[tuple[str, float]],
+        desired: tuple,
+        cancel: threading.Event,
+    ) -> bool:
+        """Other adapters on a single file whose adapters are merged into its weights: the kept originals come back and
+        the new set is merged in place, bit-equal to a reload with it. False, with the old set merged: reload."""
+        if (
+            not lora_quant_merge.merged(pipe)
+            or getattr(state, "offload_policy", OFFLOAD_NONE) != OFFLOAD_NONE
+        ):
+            return False
+        _refuse_weight_change_on_streamed_graph(state)
+        family = getattr(state.family, "name", None)
+
+        def attach() -> None:
+            for name, path, _weight in desired:
+                if cancel.is_set():
+                    raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+                try:
+                    lora_files.load_adapter(pipe, path, name, family)
+                except Exception as exc:
+                    _raise_lora_of_another_model(exc, name, family)
+                    raise
+
+        started = time.perf_counter()
+        weights = {n: w for (n, _p, w) in desired}
+        try:
+            if not lora_quant_merge.replace(pipe, _lora_fuse_dits(pipe), weights, attach):
+                return False
+        except Exception as exc:  # noqa: BLE001 - the old set is back, a reload takes the new one
+            left = lora_quant_merge.merged_weights(pipe)
+            pipe._unsloth_loras = tuple(
+                (n, p, left.get(n, 0.0)) for (n, p, _w) in getattr(pipe, "_unsloth_loras", ())
+            )
+            if cancel.is_set() or isinstance(exc, LoraSelectionError):
+                raise
+            logger.warning("diffusion.lora_merge: the new set needs a reload: %s", exc)
+            return False
+        else:
+            pipe._unsloth_loras = desired
+            _record_baked_lora_specs(pipe, specs)
+            logger.info(
+                "diffusion.lora_merge: %d adapter(s) replaced the merged set in %.1f s, without a reload",
+                len(desired),
+                time.perf_counter() - started,
+            )
+            return True
+        finally:
+            clear_gpu_cache()
+            cuda_graph.reset_all(getattr(state, "cuda_graphs", ()))
+            invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
 
     @staticmethod
     def _reset_step_cache(pipe: Any) -> None:

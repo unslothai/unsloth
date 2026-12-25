@@ -6,6 +6,7 @@ and restored into the same tensors on a weight change, so compiled code and grap
 
 from __future__ import annotations
 
+import itertools
 import os
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -53,6 +54,9 @@ class _Term:
     b: Any  # B (out, r) or w2
     scale: float
     rows: Optional[tuple[int, int]] = None
+    order: int = (
+        0  # place in the walk that found it: module order for "lora", attach order for "lokr"
+    )
 
 
 @dataclass
@@ -228,8 +232,13 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
     layer outside the denoisers, a non-Linear or DoRA layer, or a weight format with no requantizer here."""
     from . import diffusion_lora_files as lora_files
 
-    ids = {id(m): n.replace("_orig_mod.", "") for d in denoisers for n, m in d.named_modules()}
+    ids = {
+        id(m): n.replace("_orig_mod.", "").replace(".base_layer", "")
+        for d in denoisers
+        for n, m in d.named_modules()
+    }
     layers: dict[int, _Layer] = {}
+    order = itertools.count()
     for component in (getattr(pipe, "components", None) or {}).values():
         modules = getattr(component, "modules", None)
         if not callable(modules):
@@ -245,6 +254,9 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
                     continue
                 base = m.get_base_layer()
                 entry = layers.setdefault(id(base), _Layer(base, _group(base), ids[id(base)]))
+                place = next(order)
+                for term in terms:
+                    term.order = place
                 entry.terms.extend(terms)
     for adapter_name, adapters in pipe.__dict__.get(lora_files.KRON_ATTR, {}).items():
         for adapter in adapters:
@@ -256,7 +268,15 @@ def plan(pipe: Any, denoisers: list) -> Optional[list]:
             rows = next((r for p, r in adapter.wrapper.slots if p == adapter.prefix), None)
             entry = layers.setdefault(id(base), _Layer(base, _group(base), ids[id(base)]))
             entry.terms.append(
-                _Term(adapter_name, "lokr", w1.cpu(), w2.cpu(), float(adapter.alpha_scale), rows)
+                _Term(
+                    adapter_name,
+                    "lokr",
+                    w1.cpu(),
+                    w2.cpu(),
+                    float(adapter.alpha_scale),
+                    rows,
+                    next(order),
+                )
             )
     if not layers:
         return None
@@ -281,13 +301,25 @@ def _host_room(layers: list) -> bool:
     return (int(available) << 20) - nbytes >= _HOST_RESERVE
 
 
-def _apply(
-    layers: list,
-    weights: dict,
-    device: Any,
-    only: Optional[set] = None,
-) -> None:
-    """``only``: layer indices to merge; seeds stay full-list indices, so a subset matches a full re-merge."""
+def _live(layers: list, weights: dict) -> dict:
+    """``{layer index: (seed, terms)}`` as a load of just the non-zero adapters, in the order of ``weights``, merges
+    them: the seed is the layer's place among the adapted ones, so the codes match that load's bit for bit."""
+    rank = {n: i for i, (n, w) in enumerate((n, w) for n, w in weights.items() if w)}
+    found = []
+    for index, entry in enumerate(layers):
+        terms = [t for t in entry.terms if t.adapter in rank]
+        if terms:
+            terms.sort(key = lambda t: (t.kind != "lora", rank[t.adapter]))
+            place = min(
+                (t.kind != "lora", t.kind != "lora" and rank[t.adapter], t.order) for t in terms
+            )
+            found.append((place, index, terms))
+    found.sort(key = lambda f: f[:2])
+    return {index: (seed, terms) for seed, (_place, index, terms) in enumerate(found)}
+
+
+def _apply(layers: list, weights: dict, device: Any, live: dict) -> None:
+    """Merges the layers ``live`` names (``_live``, or a part of it)."""
     import torch
 
     # No TF32: the same weights must merge to the same codes before and after a speed profile engages.
@@ -301,24 +333,27 @@ def _apply(
     setattr(matmul, name, off)
     try:
         with torch.no_grad():
-            for index, entry in enumerate(layers):
-                if only is not None and index not in only:
-                    continue
+            for index, (seed, terms) in live.items():
+                entry = layers[index]
                 module = entry.module
                 kind = _weight_kind(module.weight)
-                live = [t for t in entry.terms if weights.get(t.adapter, 0.0)]
-                if not live:
-                    continue
                 w = _dequant(module, kind, entry.group, device)
-                for term in live:
+                for term in terms:
                     w.add_(_delta(term, device), alpha = term.scale * float(weights[term.adapter]))
-                _requant_(module, kind, entry.group, w, seed = index, name = entry.name)
+                # the layer's name inside its adapter wrappers seeds a dense layer's rounding
+                wrapped = entry.name + ".base_layer" * len({t.kind for t in terms})
+                _requant_(module, kind, entry.group, w, seed = seed, name = wrapped)
                 del w
     finally:
         setattr(matmul, name, tf32)
 
 
-def _restore(layers: list, only: Optional[set] = None) -> None:
+def _restore(
+    layers: list,
+    only: Optional[set] = None,
+    merging: Any = (),
+) -> None:
+    """``merging``: layer indices merged next, which start from the file's exact codes (a shift drops low bits)."""
     import torch
     with torch.no_grad():
         for index, entry in enumerate(layers):
@@ -327,9 +362,27 @@ def _restore(layers: list, only: Optional[set] = None) -> None:
             kind = _weight_kind(entry.module.weight)
             for key, live in _tensors(entry.module.weight, kind).items():
                 live.copy_(entry.backup[key])
-            if kind == "fp8":
+            if kind == "fp8" and index not in merging:
                 from .diffusion_fp8_triton_gemm import weight_written
                 weight_written(entry.module.weight)
+
+
+def _back_up(entry: _Layer) -> None:
+    entry.backup = {
+        k: t.detach().to("cpu", copy = True)
+        for k, t in _tensors(entry.module.weight, _weight_kind(entry.module.weight)).items()
+    }
+
+
+def _linears(denoisers: list) -> dict:
+    """``{(denoiser, name): layer}``: what an adapter file's keys are matched against."""
+    import torch
+    return {
+        (i, n): m
+        for i, d in enumerate(denoisers)
+        for n, m in d.named_modules()
+        if isinstance(m, torch.nn.Linear)
+    }
 
 
 def merge(
@@ -355,12 +408,8 @@ def merge(
         return False
     try:
         for entry in layers:
-            kind = _weight_kind(entry.module.weight)
-            entry.backup = {
-                k: t.detach().to("cpu", copy = True)
-                for k, t in _tensors(entry.module.weight, kind).items()
-            }
-        _apply(layers, weights, device)
+            _back_up(entry)
+        _apply(layers, weights, device, _live(layers, weights))
     except Exception as exc:  # noqa: BLE001 - put the weights back, keep the adapters
         # A failed backup allocation leaves later layers without one, and their weights untouched.
         _restore([e for e in layers if e.backup])
@@ -372,7 +421,16 @@ def merge(
             )
         return False
     lora_files.unload_adapters(pipe)
-    setattr(pipe, _MERGED_ATTR, {"layers": layers, "weights": dict(weights), "device": device})
+    setattr(
+        pipe,
+        _MERGED_ATTR,
+        {
+            "layers": layers,
+            "weights": dict(weights),
+            "device": device,
+            "linears": _linears(denoisers),
+        },
+    )
     if logger is not None:
         logger.info(
             "diffusion.lora_merge: %d adapter(s) merged into %d quantized layer(s); the adapter layers are removed",
@@ -420,7 +478,7 @@ def merge_parts_(parts: dict, deltas: dict, groups: dict, device: Any, home: Any
         # clone first: a card copy straight from the private file mapping turns its pages into process memory
         part.qdata = part.qdata.clone().to(device)
         part.scale = part.scale.clone().to(device, torch.float32).reshape(-1, 1)
-        _apply(layers, {"": 1.0}, device, only = {index})
+        _apply(layers, {"": 1.0}, device, {index: (index, entry.terms)})
         part.qdata, part.scale = part.qdata.to(home), part.scale.to(home)
     return len(layers)
 
@@ -452,8 +510,16 @@ def merge_deltas_(root: Any, deltas: dict, device: Any) -> int:
         weight = entry.module.weight
         if weight.device.type == "cpu":  # may be a read-only mapping of the file
             weight.qdata, weight.scale = weight.qdata.clone(), weight.scale.clone()
-    _apply(layers, {"": 1.0}, device)
+    _apply(layers, {"": 1.0}, device, {i: (i, e.terms) for i, e in enumerate(layers)})
     return len(layers)
+
+
+def _live_device(state: dict) -> Any:
+    for entry in state["layers"]:
+        live = next(iter(_tensors(entry.module.weight, _weight_kind(entry.module.weight)).values()))
+        if live.device.type != "meta":
+            return live.device
+    return state["device"]
 
 
 def set_weights(pipe: Any, weights: dict) -> bool:
@@ -462,21 +528,24 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     if state is None:
         return False
     layers = state["layers"]
-    device = state["device"]
-    for entry in layers:
-        live = next(iter(_tensors(entry.module.weight, _weight_kind(entry.module.weight)).values()))
-        if live.device.type != "meta":
-            device = live.device
-            break
+    device = _live_device(state)
+    live = _live(layers, weights)
     only = None
     if _incremental():
-        # a layer's codes depend only on its own adapters' weights
+        # a layer's codes depend only on its seed and on its own adapters' weights, in their order
         old = state["weights"]
-        changed = {n for n in set(old) | set(weights) if old.get(n, 0.0) != weights.get(n, 0.0)}
-        only = {i for i, e in enumerate(layers) if any(t.adapter in changed for t in e.terms)}
-    _restore(layers, only)
+
+        def codes(found: dict, at: dict) -> dict:
+            return {
+                i: (s, [(id(t), at[t.adapter]) for t in terms]) for i, (s, terms) in found.items()
+            }
+
+        before, after = codes(_live(layers, old), old), codes(live, weights)
+        only = {i for i in {*before, *after} if before.get(i) != after.get(i)}
+        live = {i: v for i, v in live.items() if i in only}
+    _restore(layers, only, live)
     try:
-        _apply(layers, weights, device, only)
+        _apply(layers, weights, device, live)
     except Exception:
         # Never leave half the layers merged: the base weights, then the error.
         _restore(layers)
@@ -484,3 +553,76 @@ def set_weights(pipe: Any, weights: dict) -> bool:
         raise
     state["weights"] = dict(weights)
     return True
+
+
+def _original(entry: _Layer, device: Any) -> bool:
+    """Whether a layer no adapter was merged into still holds the file's codes, in memory a merge can write."""
+    kind = _weight_kind(entry.module.weight)
+    live = next(iter(_tensors(entry.module.weight, kind).values()))
+    if live.device.type != str(device).split(":", 1)[0]:
+        return False
+    if kind != "fp8":
+        return True
+    # a row shifted for short sums can have lost its lowest bits
+    from .diffusion_fp8_triton_gemm import _known
+
+    return not _known(live)
+
+
+def replace(pipe: Any, denoisers: list, weights: dict, attach: Any) -> bool:
+    """Trades the merged adapters for the ones ``attach()`` loads onto ``pipe`` (``weights``: name -> weight), written
+    into the same tensors, bit-equal to a load with that set. False, with nothing touched, when the model is no longer
+    built as at its load; an error leaves the old adapters merged (or, when that fails too, none: ``merged_weights``)."""
+    state = getattr(pipe, _MERGED_ATTR, None)
+    if state is None or _linears(denoisers) != state["linears"]:
+        return False
+    from . import diffusion_lora_files as lora_files
+
+    old, device, layers = state["layers"], _live_device(state), []
+    try:
+        # first: a loader may compare the file with the base weights
+        _restore(old, merging = range(len(old)))
+        attach()
+        lora_files.set_adapter_weights(pipe, list(weights), [1.0] * len(weights))
+        layers = plan(pipe, denoisers) or []
+        backups = {id(e.module): e.backup for e in old}
+        added = [e for e in layers if id(e.module) not in backups]
+        if not layers or not all(_original(e, device) for e in added):
+            raise LoraMergeError(
+                "these adapters need layers whose original weights are not at hand"
+            )
+        if added and not _host_room(added):
+            raise LoraMergeError("no RAM for the original weights of the layers these adapters add")
+        lora_files.unload_adapters(pipe)  # before the merge: their card memory is free again
+        for entry in layers:
+            entry.backup = backups.get(id(entry.module)) or {}
+            if not entry.backup:
+                _back_up(entry)
+        _apply(layers, weights, device, _live(layers, weights))
+        merged_now = {id(e.module) for e in layers}
+        _restore([e for e in old if id(e.module) not in merged_now])
+    except BaseException:
+        try:
+            lora_files.unload_adapters(pipe)
+        finally:
+            for (i, name), module in state["linears"].items():
+                parent, _, leaf = name.rpartition(".")
+                parent = denoisers[i].get_submodule(parent)
+                if getattr(parent, leaf) is not module:
+                    setattr(parent, leaf, module)
+            _restore([e for e in layers if e.backup])
+            live = _live(old, state["weights"])
+            _restore(old, merging = live)
+            try:
+                _apply(old, state["weights"], device, live)
+            except Exception:  # noqa: BLE001 - the base weights then, never half the layers
+                _restore(old)
+                state["weights"] = {}
+        raise
+    state.update(layers = layers, weights = dict(weights), device = device)
+    return True
+
+
+def merged_weights(pipe: Any) -> dict:
+    """name -> weight of what is merged now."""
+    return dict((getattr(pipe, _MERGED_ATTR, None) or {}).get("weights") or {})
