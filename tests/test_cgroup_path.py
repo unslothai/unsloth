@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The readers of a container's limits find its group when /sys/fs/cgroup is not mounted from the top of the tree, or
-shows the host's tree (docker run -v /sys/fs/cgroup:/sys/fs/cgroup)."""
-
 import ast
 import builtins
 import importlib.util
@@ -29,7 +26,6 @@ def _load(monkeypatch, name):
 
 @pytest.fixture
 def tree(tmp_path, monkeypatch):
-    """A group with 8 GiB (6 used) and 2 CPUs. ``tree(kind)`` returns its /proc/self/cgroup and mounted root."""
     # The package itself is not imported: its start would patch transformers for the tests after this one.
     monkeypatch.setitem(sys.modules, "unsloth", types.ModuleType("unsloth"))
     helper = _load(monkeypatch, "unsloth._cgroup_path")
@@ -80,7 +76,6 @@ def test_cuda_build_threads(tree, monkeypatch, kind):
 
 
 def test_fsdp2_merged_save_room(tree, monkeypatch):
-    """This reader has fixed paths, so its files are read through ``open`` of the module."""
     module = _load(monkeypatch, "unsloth.models.fsdp2_save")
     proc, root = tree("part of the tree")
     info = Path(proc).with_name("mountinfo")

@@ -532,7 +532,6 @@ def _mounted(
     base,
     point = "",
 ):
-    """A /proc/self/mountinfo that shows ``base`` of the hierarchy at the fake cgroup root (plus ``point``)."""
     info = fake_cgroup.root.parent / "mountinfo"
     target = os.path.realpath(fake_cgroup.root) + point
     _write(
@@ -552,7 +551,6 @@ def _mounted(
 def test_limit_below_a_mount_that_starts_inside_the_tree(
     fake_cgroup, host, monkeypatch, name, escaped
 ):
-    """/proc/self/cgroup counts from the top of the tree, the mount shows only what is below ``name``."""
     from utils.cpu_threads import _cgroup_v2_cpu_quota
 
     fake_cgroup.membership(f"0::/{name}/job\n")
@@ -575,7 +573,6 @@ def test_limit_below_a_mount_that_starts_inside_the_tree(
 @posix_mounts
 @pytest.mark.parametrize("relative", ["/", "/job"])
 def test_limit_of_a_container_that_sees_the_hosts_tree(fake_cgroup, host, monkeypatch, relative):
-    """docker run -v /sys/fs/cgroup:/sys/fs/cgroup: the container calls its own group "/", the mount shows the host's."""
     from utils.cpu_threads import _cgroup_v2_cpu_quota
 
     fake_cgroup.membership(f"0::{relative}\n")
@@ -589,7 +586,6 @@ def test_limit_of_a_container_that_sees_the_hosts_tree(fake_cgroup, host, monkey
     assert host_memory.cgroup_limit_mib() == 16 * 1024
     assert host_memory.usable_host_ram_mib() == 12 * 1024
     assert _cgroup_v2_cpu_quota(str(fake_cgroup.root), host_memory.PROC_SELF_CGROUP) == 4.0
-    # Not found (cgroup.procs unreadable): as before, only the mount itself is read.
     _write(ours / relative.strip("/") / "cgroup.procs", "0\n")
     assert host_memory.cgroup_limit_mib() == 16 * 1024  # the tree is searched once
     host_memory.cgroup_path_in_mount.cache_clear()

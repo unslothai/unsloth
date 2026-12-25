@@ -82,12 +82,9 @@ def _reclaimable_file_bytes(
     return inactive + max(active - mapped - dirty - writeback, 0)
 
 
-# Cached: finding the group in a host's tree reads hundreds of files, and a moved process gets another ``relative``.
 @functools.lru_cache(maxsize = 64)
 def cgroup_path_in_mount(root: str, relative: str) -> str:
-    """``relative``, a path from /proc/self/cgroup, as the mount at ``root`` shows it. They differ when the mount starts
-    inside the tree (a group bound over /sys/fs/cgroup) or above this cgroup namespace (docker run -v
-    /sys/fs/cgroup:/sys/fs/cgroup); ``relative`` itself when they agree or nothing better is known."""
+    """``relative`` as the mount at ``root`` shows it; the mount may start inside the tree or above this cgroup namespace."""
     base = "/"
     try:
         point = os.path.realpath(root)

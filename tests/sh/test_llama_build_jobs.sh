@@ -296,7 +296,6 @@ printf '%s\n' "74 30 0:64 /slice $_TMPD/esc/trail\\012 rw - cgroup2 cgroup2 rw" 
 assert_eq "a trailing newline is not eaten" "1024" \
     "$(run_cgroup "$_TMPD/esc" "$_TMPD/esctrail.proc" "$_TMPD/esctrail.mnt")"
 
-# docker run -v /sys/fs/cgroup:/sys/fs/cgroup: our group is "/", the mount is the host's tree.
 run_host_tree() {
     bash -c '. "$1"; mkdir -p "$2/x.slice/ours$3"; echo $$ > "$2/x.slice/ours$3/cgroup.procs"
         _cgroup_free_mb "$2" "$2.proc" "$2.mnt"' _ "$_CG_FILE" "$1" "$2"

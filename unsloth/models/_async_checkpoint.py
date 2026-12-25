@@ -10,7 +10,7 @@ import torch
 
 if __name__.startswith("unsloth."):
     from unsloth._cgroup_path import cgroup_path_in_mount
-else:  # this file loaded on its own
+else:
 
     def cgroup_path_in_mount(root, relative):
         return relative

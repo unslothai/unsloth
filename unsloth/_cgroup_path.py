@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Where this process's cgroup is below /sys/fs/cgroup. Copy of cgroup_path_in_mount in Studio's utils/host_memory.py:
-Studio's backend and this package cannot import each other."""
+"""Copy of cgroup_path_in_mount in Studio's utils/host_memory.py: Studio's backend and this package cannot import each other."""
 
 import functools
 import glob
@@ -12,12 +11,9 @@ import re
 PROC_SELF_MOUNTINFO = "/proc/self/mountinfo"
 
 
-# Cached: finding the group in a host's tree reads hundreds of files, and a moved process gets another ``relative``.
 @functools.lru_cache(maxsize = 64)
 def cgroup_path_in_mount(root: str, relative: str) -> str:
-    """``relative``, a path from /proc/self/cgroup, as the mount at ``root`` shows it. They differ when the mount starts
-    inside the tree (a group bound over /sys/fs/cgroup) or above this cgroup namespace (docker run -v
-    /sys/fs/cgroup:/sys/fs/cgroup); ``relative`` itself when they agree or nothing better is known."""
+    """``relative`` as the mount at ``root`` shows it; the mount may start inside the tree or above this cgroup namespace."""
     base = "/"
     try:
         point = os.path.realpath(root)
