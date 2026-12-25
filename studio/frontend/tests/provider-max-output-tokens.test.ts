@@ -34,7 +34,7 @@ test("all max-output cap callers pass the selected connection override", () => {
   // re-gating this on the UI provider type makes the feature a no-op on the next sync
   assert.match(
     source("sync-external-providers.ts"),
-    /maxOutputTokens: config\.max_output_tokens \?\? undefined,/,
+    /\.\.\.savedConnectionFields\(config\),/,
   );
 });
 
