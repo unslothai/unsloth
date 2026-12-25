@@ -110,6 +110,7 @@ from .loader_utils import (
     _memo_config_probe,
     _resolved_revision,
     _cached_missing_adapter_error,
+    _probed_adapter_commit,
     _restore_load_scoped_env,
     _resolve_checkpoint_tokenizer_name,
     _is_offline_related_error,
@@ -1670,6 +1671,10 @@ def _reattach_saved_mtp_head(
     if not os.path.isfile(os.path.join(adapter_dir, "mtp_head.safetensors")):
         if os.path.isdir(adapter_dir):
             return
+        from .loader_utils import _cached_as_missing
+
+        if _cached_as_missing(adapter_dir, "mtp_head.safetensors", revision, cache_dir):
+            return
         try:
             from huggingface_hub import hf_hub_download
             path = hf_hub_download(
@@ -2633,6 +2638,12 @@ class FastLanguageModel(FastLlamaModel):
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
+        adapter_commit = revision
+        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
+        if peft_config is not None and model_name == old_model_name:
+            adapter_commit = adapter_revision = _probed_adapter_commit(
+                old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
         _model_type_config = peft_config if peft_config is not None else model_config
         if peft_config is not None and isinstance(token, str) and token:
             _model_type_config = _memo_config_probe(
@@ -3038,7 +3049,7 @@ class FastLanguageModel(FastLlamaModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 **peft_load_kwargs,
             )
@@ -3050,7 +3061,7 @@ class FastLanguageModel(FastLlamaModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
@@ -3059,7 +3070,7 @@ class FastLanguageModel(FastLlamaModel):
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
@@ -3078,7 +3089,7 @@ class FastLanguageModel(FastLlamaModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     is_trainable = True,
                     trust_remote_code = trust_remote_code,
@@ -3091,7 +3102,7 @@ class FastLanguageModel(FastLlamaModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
@@ -3852,6 +3863,12 @@ class FastModel(FastBaseModel):
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
+        adapter_commit = revision
+        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
+        if peft_config is not None and model_name == old_model_name:
+            adapter_commit = adapter_revision = _probed_adapter_commit(
+                old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
         _model_type_config = peft_config if peft_config is not None else model_config
         if peft_config is not None and isinstance(token, str) and token:
             _model_type_config = _memo_config_probe(
@@ -4044,6 +4061,7 @@ class FastModel(FastBaseModel):
             ):
                 _set_partial_compile_disable()
         elif "nemochonk," in model_types_all:
+            # Block compile recompiled 666 times in 26 steps (3.4 s per step, not 0.5); fused_steps.py fuses instead.
             _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
@@ -4843,7 +4861,7 @@ class FastModel(FastBaseModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 **peft_load_kwargs,
             )
@@ -4855,7 +4873,7 @@ class FastModel(FastBaseModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
@@ -4863,7 +4881,7 @@ class FastModel(FastBaseModel):
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
@@ -4882,7 +4900,7 @@ class FastModel(FastBaseModel):
                         model,
                         old_model_name,
                         token = token,
-                        revision = revision,
+                        revision = adapter_commit,
                         local_files_only = local_files_only,
                         **peft_load_kwargs,
                     )
@@ -4905,7 +4923,7 @@ class FastModel(FastBaseModel):
                         model,
                         old_model_name,
                         token = token,
-                        revision = revision,
+                        revision = adapter_commit,
                         local_files_only = local_files_only,
                         is_trainable = True,
                         trust_remote_code = trust_remote_code,
@@ -4926,7 +4944,7 @@ class FastModel(FastBaseModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )

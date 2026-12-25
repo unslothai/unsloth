@@ -1472,13 +1472,6 @@ def materialize_streamed_encoder_(module: Any, cancel_check: Any = None) -> int:
     return -(-copied // _MIB)
 
 
-def module_dtype_ok(module: Any, compute_dtype: Any) -> bool:
-    try:
-        return getattr(module, "dtype", compute_dtype) == compute_dtype
-    except Exception:  # noqa: BLE001
-        return True
-
-
 def mark(pipe: Any, info: dict) -> None:
     try:
         setattr(pipe, SMALL_HOST_ATTR, dict(info))
