@@ -137,7 +137,9 @@ def _fma(a, b, c, EXACT: tl.constexpr):  # EXACT: bnb-exact PTX rounding
             pack = 1,
         )
     else:
-        return a * b + c
+        # explicit: `a * b + c * d` left to LLVM may fuse either product, and the all-weights and per-weight kernels
+        # then round a float32 weight's decay + step differently
+        return tl.fma(a, b, c)
 
 
 @triton.jit
