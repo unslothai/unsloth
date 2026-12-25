@@ -15324,9 +15324,8 @@ def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -
     return dict(_KV_LEND_KEEP_SETS)
 
 
-# llama.cpp reads a long prompt in groups. Each needs more memory than the last, and the two buffers their experts are staged
-# in are not part of its check: an RTX 3090 held to 12 GB fell to 5 MiB free in a prompt that filled the context, with these
-# values 317. The CUDA graphs it records leave as much free, else they take the room of the groups.
+# llama.cpp does not count the two staging buffers of a prompt group: an RTX 3090 held to 12 GB fell to 5 MiB free, with these
+# values 317. The recorded CUDA graphs must leave as much, else they take the room of the groups.
 _QWEN4_PROMPT_ROOM = {
     "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
     "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
