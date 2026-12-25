@@ -151,7 +151,8 @@ def stop_between_blocks(
     check_cancel: Any,
     record_event: Optional[Any] = None,
 ):
-    """Check a Stop before each block of a denoiser step, which takes a minute on a small card.
+    """Check a Stop before each block of a denoiser step, which takes a minute on a small card. A step that a Stop or an
+    error such as out of memory cut short leaves no block on the card, or the next clip is refused for lack of room.
 
     The check sits in the loop over the blocks, not in a hook on them: a hook would be traced into a compiled block and
     turns some fused paths off. A denoiser compiled as a whole keeps its steps in one piece."""
@@ -160,25 +161,28 @@ def stop_between_blocks(
     before_block = paced_check(check_cancel, record_event, long_call_s = 0.5, short_call_s = 0.05)
     thread = threading.get_ident()
     swapped: list = []
-    stopped: list = []
+    running: dict = {}  # id of a denoiser inside its loop -> its prefetch order before this step
 
     def watch(blocks: Any, denoiser: Any) -> None:
         kind = type(blocks)
 
         def __iter__(self: Any) -> Any:
+            mine = threading.get_ident() == thread
+            if mine:
+                prefetcher = module_prefetcher(denoiser)
+                running[id(denoiser)] = list(getattr(prefetcher, "order", None) or ())
             for block in kind.__iter__(self):
-                if threading.get_ident() == thread:
-                    try:
-                        before_block()
-                    except StopRequested:
-                        prefetcher = module_prefetcher(denoiser)
-                        stopped.append((denoiser, list(getattr(prefetcher, "order", None) or ())))
-                        raise
+                if mine:
+                    before_block()
                 yield block
+            if mine:
+                running.pop(id(denoiser), None)
 
         blocks.__class__ = type(kind.__name__, (kind,), {"__iter__": __iter__})
         swapped.append((blocks, kind))
 
+    denoisers = list(denoisers)
+    failed = True
     try:
         import torch
 
@@ -191,11 +195,12 @@ def stop_between_blocks(
                 if isinstance(blocks, block_list):
                     watch(blocks, denoiser)
         yield
+        failed = False
     finally:
         for blocks, kind in swapped:
             blocks.__class__ = kind
-        for denoiser, order in stopped:
-            _settle_cut_step(denoiser, order)
+        for denoiser in denoisers if failed else ():
+            _settle_cut_step(denoiser, running.get(id(denoiser)))
 
 
 _export_stopped: contextvars.ContextVar = contextvars.ContextVar("export_stopped", default = None)

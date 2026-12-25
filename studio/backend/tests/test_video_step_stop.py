@@ -202,7 +202,74 @@ def test_other_threads_and_whole_compiled_denoisers_are_left_alone():
     assert type(plain.blocks) is torch.nn.ModuleList
 
 
-def test_a_cut_step_does_not_shorten_the_prefetch_order(monkeypatch):
+@pytest.mark.parametrize("error", [stop_pacing.StopRequested, torch.OutOfMemoryError])
+def test_a_cut_step_leaves_no_block_on_the_card(monkeypatch, error):
+    """A MiniMax-H3 denoiser streamed by diffusers: what stays on the card counts as used when the next clip is checked."""
+    pytest.importorskip("diffusers", minversion = "0.42")
+    import contextlib
+
+    import test_h3_forward as h3
+    from core.inference import diffusion_memory as dm
+    from core.inference.video_minimax_h3_residency import _group_tensors
+    from diffusers.hooks import group_offloading as go
+    from test_h3_te_stop import _FakeBackend, _FakeStream
+
+    denoiser = h3._model()
+    denoiser.transformer_blocks.extend(h3._model().transformer_blocks)
+    denoiser.requires_grad_(False)
+
+    @contextlib.contextmanager
+    def upload(self):
+        yield {param: tensor.clone() for param, tensor in self.cpu_param_dict.items()}
+
+    dm.install_group_offload_buffer_restore()
+    monkeypatch.setattr(go.ModuleGroup, "_pinned_memory_tensors", upload)
+    stream = _FakeStream()
+    monkeypatch.setattr(go, "TorchDeviceBackend", lambda _device: _FakeBackend(stream))
+    go._apply_group_offloading(
+        denoiser,
+        go.GroupOffloadingConfig(
+            onload_device = torch.device("cpu"),
+            offload_device = torch.device("cpu"),
+            offload_type = go.GroupOffloadingType.BLOCK_LEVEL,
+            num_blocks_per_group = 1,
+            non_blocking = True,
+            record_stream = False,
+            low_cpu_mem_usage = True,
+            stream = stream,
+        ),
+    )
+    groups = dm._offload_groups(denoiser)
+
+    def on_card():
+        return [
+            group
+            for group in groups
+            if any(
+                tensor.data_ptr() != group.cpu_param_dict[tensor].data_ptr()
+                for tensor in _group_tensors(group)
+                if tensor in group.cpu_param_dict
+            )
+        ]
+
+    # Outside the loop's own check, so both errors come from inside a block.
+    def fail(*_):
+        assert on_card()
+        raise error("no room")
+
+    expected = h3._run(denoiser, h3._enc(), steps = 1)
+    assert not on_card()
+    handle = denoiser.transformer_blocks[1].register_forward_hook(fail)
+    with pytest.raises(error), stop_pacing.stop_between_blocks([denoiser], lambda: None):
+        h3._run(denoiser, h3._enc(), steps = 1)
+    handle.remove()
+    assert not on_card()
+    again = h3._run(denoiser, h3._enc(), steps = 1)
+    h3._assert_same(expected, again)
+
+
+@pytest.mark.parametrize("error", [stop_pacing.StopRequested, torch.OutOfMemoryError])
+def test_a_cut_step_does_not_shorten_the_prefetch_order(monkeypatch, error):
     from core.inference import diffusion_offload_prefetch as prefetch
 
     denoiser = _Denoiser()
@@ -213,7 +280,7 @@ def test_a_cut_step_does_not_shorten_the_prefetch_order(monkeypatch):
 
     def check():
         if len(ran) == 2:
-            raise stop_pacing.StopRequested()
+            raise error("cut")
 
     def end(_module, _args, _out):
         fetcher.order = order[: len(ran)]  # what the prefetcher keeps of a pass: the blocks it saw
@@ -221,7 +288,7 @@ def test_a_cut_step_does_not_shorten_the_prefetch_order(monkeypatch):
     denoiser.register_forward_hook(end, always_call = True)
     for block in denoiser.blocks:
         block.register_forward_hook(lambda *_: ran.append(1))
-    with pytest.raises(stop_pacing.StopRequested):
+    with pytest.raises(error):
         with stop_pacing.stop_between_blocks([denoiser], check):
             denoiser(torch.zeros(1))
     assert len(ran) == 2 and fetcher.order == order
