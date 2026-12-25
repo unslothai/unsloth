@@ -133,8 +133,9 @@ ROCM_AUTO_DITS: dict = {
 # steps keep the incumbent.
 LTX2_DIT = "LTX2VideoTransformer3DModel"
 LTX2_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1201", "linux")})
-# Its GGUF, once every layer of the INT8 build multiplies in INT8 (``diffusion_gguf_w8a8``): the cards measured with it.
-LTX2_GGUF_ROCM_CARDS = frozenset({("gfx1151", "linux")})
+# Its GGUF, once every layer of the INT8 build multiplies in INT8 (``diffusion_gguf_w8a8``), on these cards. RX 9060 XT
+# (gfx1200): 14,080 rows take 121 ms per call in flash; 4096 rows 13.7 ms, 4.6 ms with the INT8 kernel.
+LTX2_GGUF_ROCM_CARDS = frozenset({("gfx1151", "linux"), ("gfx1200", "linux"), ("gfx1201", "linux")})
 LTX2_ROCM_ENV = "UNSLOTH_LTX25_INT8_ATTENTION_ROCM"
 LTX2_MIN_TOKENS = 8192
 # (heads, head dim) of the DiTs whose first start builds the check's kernels while the weights are read
@@ -938,12 +939,12 @@ def rocm_auto_dits(index: int) -> frozenset:
 
 
 def _rocm_dispatch_dits(index: int) -> frozenset:
-    """``rocm_auto_dits`` plus LTX-2.5 on its cards."""
+    """``rocm_auto_dits`` plus LTX-2.5 on its cards (``_ltx2_int8``: with which weights)."""
     from . import diffusion_int8_attention as I8
 
     dits = rocm_auto_dits(index)
     try:
-        listed = (I8._gfx_arch(index), sys.platform) in LTX2_ROCM_CARDS
+        listed = (I8._gfx_arch(index), sys.platform) in LTX2_ROCM_CARDS | LTX2_GGUF_ROCM_CARDS
     except Exception:  # noqa: BLE001 -- an unreadable arch keeps the incumbent
         return dits
     return dits | {LTX2_DIT} if listed else dits
@@ -955,16 +956,14 @@ def _native_int8(dit: Any) -> bool:
 
 
 def _ltx2_int8(dit: Any, index: int) -> bool:
-    """Whether this LTX-2.5 denoiser multiplies in INT8: the hosted INT8 build, or its GGUF on a card measured with it."""
-    if _native_int8(dit):
-        return True
+    """Whether this LTX-2.5 denoiser multiplies in INT8, as the hosted INT8 build or as its GGUF, on a card listed for it."""
     from . import diffusion_gguf_w8a8
     from . import diffusion_int8_attention as I8
 
-    return (
-        diffusion_gguf_w8a8.whole(dit)
-        and (I8._gfx_arch(index), sys.platform) in LTX2_GGUF_ROCM_CARDS
-    )
+    card = (I8._gfx_arch(index), sys.platform)
+    if _native_int8(dit):
+        return card in LTX2_ROCM_CARDS
+    return card in LTX2_GGUF_ROCM_CARDS and diffusion_gguf_w8a8.whole(dit)
 
 
 def install_ltx2_gguf(
