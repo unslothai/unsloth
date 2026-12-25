@@ -20364,6 +20364,7 @@ class LlamaCppBackend:
         self._reasoning_effort_levels: list = []
         self._supports_preserve_thinking: bool = False
         self._preserve_thinking_default: bool = False
+        # On by Studio alone: neither the user, the template nor llama.cpp would keep them.
         self._adds_earlier_thoughts: bool = False
         self._reasoning_effort_default: Optional[str] = None
         self._supports_tools: bool = False
@@ -57529,7 +57530,8 @@ class LlamaCppBackend:
                         not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                 self._adds_earlier_thoughts = False
-                # An explicit --[no-]reasoning-preserve beats the kwarg, applied later by llama.cpp (#15115).
+                # An explicit --[no-]reasoning-preserve beats the template: llama.cpp applies this kwarg after
+                # that flag, so it would otherwise undo it (#15115).
                 if self._supports_preserve_thinking:
                     # Studio's own --chat-template-file beats the env, the extras beat both.
                     _user_template = _user_chat_template(
