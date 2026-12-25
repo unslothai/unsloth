@@ -600,8 +600,10 @@ def raise_if_bnb_cpu_spill(
     # On transformers 4.x an all-CPU map raises this too unless bitsandbytes' multi-backend is on.
     if isinstance(device_map, dict) or str(device_map).split(":")[0] in ("cpu", "disk"):
         return
+    from .bnb_auto_offload import BnbDoesNotFit
+
     free, hint = _free_and_what_helps(offload_layers, load_in_8bit, quantization_config, max_memory)
-    raise ValueError(
+    raise BnbDoesNotFit(
         f"Unsloth: {model_name} does not fit in GPU memory{free}, so transformers placed "
         f"part of it on the CPU, which bitsandbytes cannot quantize. {hint}"
     ) from error
@@ -1387,6 +1389,23 @@ def expert_lora_rank_cap(plan):
 
 def auto_plan_expert_lora_rank():
     return _LAST_AUTO_PLAN["expert_lora_rank"]
+
+
+def planner_takes_config():
+    """Whether this unsloth_zoo's single GPU offload planner can size a model from a config instead of the repo."""
+    try:
+        from unsloth_zoo.device_map_planner import build_meta_model
+        return "config" in inspect.signature(build_meta_model).parameters
+    except Exception:
+        return False
+
+
+def planner_text_config(config, model_name):
+    """A copy of a text_only decoder's config for the planner, which may write to it. A nested config has no repo name, and the planner needs one to find a decoder class in the repo's code."""
+    config = copy.deepcopy(config)
+    if not getattr(config, "_name_or_path", None):
+        config._name_or_path = model_name
+    return config
 
 
 def auto_block_swap_last_plan():

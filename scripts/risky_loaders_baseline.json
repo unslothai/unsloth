@@ -648,7 +648,7 @@
       "sink": "spec_from_file_location",
       "digest": "7d7dcd79ba4f71c1",
       "count": 1,
-      "reason": "Loads two installed files of our own package by constant names (unsloth/_windows_refused_libraries.py and _windows_without_scipy.py, located via find_spec), without importing unsloth."
+      "reason": "Loads installed files of our own package by constant names (unsloth/_windows_refused_libraries.py, _windows_without_scipy.py, _onednn_amx_env.py and _windows_hub_refs.py, located via find_spec), without importing unsloth."
     },
     {
       "file": "studio/backend/utils/third_party_source.py",

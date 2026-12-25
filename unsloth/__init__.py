@@ -57,6 +57,11 @@ from ._fsspec_reference_guard import install as _guard_fsspec_references
 _guard_fsspec_references()
 del _guard_fsspec_references
 
+from ._windows_hub_refs import install as _let_hub_refs_be_replaced
+
+_let_hub_refs_be_replaced()
+del _let_hub_refs_be_replaced
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
