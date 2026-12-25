@@ -9750,16 +9750,14 @@ _AUTO_DFLASH_SPILL_KV_FLOOR_BYTES = 1 << 30
 # Spill ratio = predicted GPU bytes / free VRAM. Measured 12-11: DFlash2 won or tied at 1.05, lost at 0.80, 1.59.
 # Not a measured edge: ratios between 1.05 and 1.59, and 20 GB-class cards, are untested.
 _AUTO_DFLASH_MAX_SPILL_RATIO = 1.25
-# Where Qwen4 is whole on one NVIDIA card and Auto's context takes the rest, its 4-bit DFlash2 file still fits into the 3%
-# of the card that Auto keeps free, so the drafter costs no context. RTX 5060 Ti 16 GB, UD-IQ2_M, 33,536 tokens, 4 slots:
-# writing 1.27x to 1.32x, prompts 0.97x, lowest free memory 336 MiB instead of 504.
+# A Qwen4 that is whole on one NVIDIA card keeps its context: the 4-bit DFlash2 file goes into the 3% Auto keeps free.
 _DFLASH_BESIDE_ENV = "UNSLOTH_DFLASH_BESIDE_MODEL"
 # Elsewhere the 4-bit file is priced like the 8-bit one: no plan changes, and what it saves goes to the expert cache.
 _QWEN4_DFLASH_PRICED_BYTES = 431_124_544
 _DFLASH_BESIDE_MIN_FREE_MIB = 256
-# Windows does not fail an allocation past the card, it pages: a desktop program would slow every token.
+# Windows pages past the card instead of failing.
 _DFLASH_BESIDE_MIN_FREE_WINDOWS_MIB = 512
-# The drafter keeps the target's layer inputs of one whole batch: 80 MiB with llama.cpp's 2,048, 20 MiB with 512.
+# The drafter's layer-input buffer holds one whole batch, so llama.cpp's 2,048 costs four times the memory.
 _DFLASH_BESIDE_BATCH = 512
 # Muse Glimmer 1.5 30B: DFlash2 beat ngram-mod on RTX 5090 and M5 Max; default on for measured archs only.
 _AUTO_DFLASH_ONLY_DRAFTER_DEFAULT = True
@@ -44771,7 +44769,6 @@ class LlamaCppBackend:
                 _vulkan_available_ordinals: list[int] = []
                 # Drafter dropped when only the target fit; bound before try, launch reads it.
                 _spec_dropped_no_vram = False
-                # A drafter dropped for the context, but small enough for the memory the plan keeps free.
                 _draft_beside = False
                 _unused_head_bytes = 0
                 _dsv41_expert_first = False
@@ -52920,7 +52917,6 @@ class LlamaCppBackend:
                         and self._is_qwen4_model(model_path)
                         and self._dflash_draft_gpu_backend(binary) == "cuda"
                         and _moe_switch(_DFLASH_BESIDE_ENV) != "off"
-                        # An OOM recovery keeps its memory free.
                         and not _oom_headroom_mib
                     ):
                         _beside_batch = n_batch
