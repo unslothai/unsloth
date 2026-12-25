@@ -6,6 +6,7 @@ registry so no picker misroutes; GGUF is DiT-only, needs a base repo"""
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 from dataclasses import dataclass, field
@@ -1426,6 +1427,32 @@ def pipeline_available_video_families(*, device: Optional[str] = None) -> tuple[
         for fam in _FAMILIES
         if family_selectable(fam) and not (device == "mps" and fam.modular_workflow)
     )
+
+
+@functools.cache
+def video_family_capabilities(
+    *, detect_device: bool = True
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    # Cache provisional and measured catalogs separately: idle status must not import torch,
+    # and on Metal the actual device probe allocates and syncs, so later polls reuse its answer.
+    from .diffusion_device import resolve_diffusion_device_target
+
+    device = resolve_diffusion_device_target().device if detect_device else None
+    available = pipeline_available_video_families(device = device)
+    return (
+        tuple(fam.name for fam in available),
+        tuple(fam.name for fam in available if fam.modular_workflow),
+    )
+
+
+def unloaded_video_status() -> dict:
+    """VideoBackend.status() with nothing loaded, less the fields that equal the response defaults."""
+    from utils.hardware import hardware as hw
+
+    supported, modular = video_family_capabilities(
+        detect_device = hw.DEVICE is not None and hw.DETECTION_COMPLETE.is_set()
+    )
+    return {"supported_families": list(supported), "modular_families": list(modular)}
 
 
 def resolve_video_base_repo(

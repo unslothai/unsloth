@@ -275,6 +275,7 @@ jobs:
               --ignore-glob=tests/test_ada*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
+              --ignore=tests/test_cgroup_path.py
               --ignore=tests/test_ci_backend_pytest_shards.py
               --ignore=tests/test_cli_chat_compare_precision.py
               --ignore=tests/test_cli_chat_keeps_prompt_whitespace.py
@@ -338,7 +339,7 @@ jobs:
               --deselect tests/test_studio_shutdown_thread_wait.py
               --deselect tests/test_unsloth_home_root_agreement.py
           # File roots only: pytest merges a file root into an overlapping directory root, where --ignore-glob
-          # drops it. test_lor*[!o] skips the test_lor*_gloo.py files, which distributed-cpu-ci.yml runs.
+          # drops it. test_lor*[!o] and test_off*[!o] skip their *_gloo.py files, which distributed-cpu-ci.yml runs.
           - shard: rest-4
             selection: >-
               tests/test_mu*.py
@@ -346,7 +347,7 @@ jobs:
               tests/test_bnb*.py
               tests/test_qat*.py
               tests/test_fle*.py
-              tests/test_off*.py
+              tests/test_off*[!o].py
               tests/test_pef*.py
               tests/test_lor*[!o].py
               tests/test_gc_skip_auto_dist_c*.py

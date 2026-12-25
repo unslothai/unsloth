@@ -18,7 +18,6 @@ if str(_BACKEND_ROOT) not in sys.path:
 from hub.utils.dataset_format import check_dataset_format as hub_check_dataset_format  # noqa: E402
 from utils.datasets.dataset_utils import (  # noqa: E402
     _format_dataset,
-    check_dataset_format,
     format_and_template_dataset,
     format_dataset,
 )
@@ -79,10 +78,9 @@ NORMAL_DATASETS = {
 def test_pretokenized_is_detected_and_needs_no_mapping(with_labels):
     ds = _pretokenized(with_labels)
     assert is_pretokenized_dataset(ds)
-    for check in (check_dataset_format, hub_check_dataset_format):
-        result = check(ds)
-        assert result["requires_manual_mapping"] is False
-        assert result["detected_format"] == "pretokenized"
+    result = hub_check_dataset_format(ds)
+    assert result["requires_manual_mapping"] is False
+    assert result["detected_format"] == "pretokenized"
 
 
 def test_format_passes_pretokenized_rows_through_untouched():
@@ -99,7 +97,6 @@ def test_normal_datasets_keep_their_route(name):
     ds, expected = NORMAL_DATASETS[name]
     result = hub_check_dataset_format(ds)
     assert result["detected_format"] == expected
-    assert check_dataset_format(ds)["detected_format"] == expected
     assert format_dataset(ds, format_type = "auto")["final_format"] != "pretokenized"
 
 

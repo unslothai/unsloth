@@ -654,6 +654,28 @@ def test_mlx_image_engine_skipped_off_the_wheel_floor(monkeypatch):
     assert _run_to_extras.engine_calls == []
 
 
+@pytest.mark.skipif(sys.version_info < (3, 11), reason = "Pillow 13 needs Python 3.11")
+def test_an_update_raises_an_old_pillow_once(monkeypatch):
+    installed = {"mflux": stack._MFLUX_PIN.partition("==")[2], "pillow": "12.3.0"}
+    installed |= {"piexif": "1.1.3", "platformdirs": "4.3.8", "toml": "0.10.2"}
+    monkeypatch.setattr(stack, "_installed_distribution_version", installed.get)
+    monkeypatch.setattr(
+        stack,
+        "_exact_distribution_spec_is_installed",
+        lambda spec: installed.get(spec.partition("==")[0]) == spec.partition("==")[2],
+    )
+    monkeypatch.setattr(stack, "_full_deps_requested", lambda: False)
+    install = Mock(side_effect = lambda *a, **k: installed.update(pillow = "13.0.0"))
+    monkeypatch.setattr(stack, "pip_install", install)
+    stack._install_mlx_diffusion_engine()
+    (call,) = install.call_args_list
+    assert "--no-deps" in call.args
+    (spec,) = [Requirement(a) for a in call.args if str(a).startswith("pillow")]
+    assert spec.specifier.contains("13.0.0") and not spec.specifier.contains("12.3.0")
+    stack._install_mlx_diffusion_engine()
+    assert install.call_count == 1
+
+
 def test_satisfied_mlx_image_engine_is_not_reinstalled(monkeypatch):
     monkeypatch.setattr(stack, "_mlx_diffusion_engine_is_current", lambda: True)
     monkeypatch.setattr(stack, "_full_deps_requested", lambda: False)

@@ -232,6 +232,17 @@ def test_a_symbol_version_refusal_never_replaces_the_working_one(tmp_path, monke
     assert sdmod.read_install_record(root).get("accelerator") == "vulkan"
 
 
+@pytest.mark.skipif(_WIN, reason = "glibc loader message")
+@pytest.mark.parametrize("missing, named", [(b"libgomp.so.1", True), (b"libcurl.so.4", False)])
+def test_a_refusal_for_a_missing_libgomp_names_the_package(tmp_path, monkeypatch, missing, named):
+    root = _managed_root(tmp_path, monkeypatch)
+    refused = _refused_binary().replace(b"libhipblas.so.3", missing)
+    _stub_release(monkeypatch, {"vulkan": _bundle(refused)})
+    with pytest.raises(sdmod.UnrunnableBuildError, match = missing.decode()) as info:
+        sdmod.install(install_dir = root, accelerator = "vulkan")
+    assert str(info.value).endswith(sdmod._core.LIBGOMP_INSTALL_HINT) == named
+
+
 def test_the_refusal_names_what_was_asked_for(tmp_path, monkeypatch):
     root = _managed_root(tmp_path, monkeypatch)
     _stub_release(monkeypatch, {"rocm": _bundle(_refused_binary())})

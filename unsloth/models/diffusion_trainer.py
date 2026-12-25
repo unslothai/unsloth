@@ -10,7 +10,6 @@ from typing import Optional
 import torch
 from trl import SFTConfig
 
-from ..context_parallel import _cp_requested
 from ..trainer import UnslothTrainer
 from .diffusion_loss import compile_backbone_layers, diffusion_compile_mode
 from .diffusion_profiles import resolve_diffusion_profile, unwrap_diffusion_model
@@ -111,6 +110,9 @@ class DiffusionTrainer(UnslothTrainer):
                 "Unsloth: DiffusionTrainer needs a text-diffusion model. "
                 f"Got model_type={getattr(_unwrap_config(model), 'model_type', None)!r}."
             )
+        # Not at module level: context_parallel imports unsloth.models before it defines this.
+        from ..context_parallel import _cp_requested
+
         if _cp_requested(kwargs) or (getattr(args, "context_parallel_size", 1) or 1) > 1:
             raise NotImplementedError(
                 "Unsloth: DiffusionTrainer does not support context parallelism: every token attends to the whole "
@@ -192,6 +194,18 @@ class DiffusionTrainer(UnslothTrainer):
             self._diffusion_metrics[f"{mode}/{key}"].append(value)
         return (loss, outputs) if return_outputs else loss
 
+    def evaluation_loop(self, *args, **kwargs):
+        # A new noise draw moves the loss more than training does between two evaluations, so always score the same one.
+        # manual_seed reseeds every card: fork each one the model uses, or training's own noise changes.
+        devices = {self.args.device, *(p.device for p in self.model.parameters())}
+        if self.args.n_gpu > 1:  # DataParallel replicas draw their dropout on their own cards
+            devices.update(torch.device(self.args.device.type, i) for i in range(self.args.n_gpu))
+        devices = [d for d in devices if d.type in ("cuda", "xpu", "npu", "mps")]
+        with torch.random.fork_rng(devices, device_type = devices[0].type if devices else "cpu"):
+            torch.manual_seed(self.args.seed)
+            self._reseed_eval_noise = True
+            return super().evaluation_loop(*args, **kwargs)
+
     def prediction_step(
         self,
         model,
@@ -200,6 +214,10 @@ class DiffusionTrainer(UnslothTrainer):
         ignore_keys = None,
     ):
         inputs = self._prepare_inputs(inputs)
+        if getattr(self, "_reseed_eval_noise", False):
+            # The loader has drawn its worker seed by now, which persistent workers do in the first evaluation only.
+            self._reseed_eval_noise = False
+            torch.manual_seed(self.args.seed)
         with torch.no_grad(), self.compute_loss_context_manager():
             loss = self.compute_loss(model, inputs)
         return (loss.detach(), None, None)
