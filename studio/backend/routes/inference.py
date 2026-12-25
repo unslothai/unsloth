@@ -8195,7 +8195,9 @@ def _pending_opener_cut(text: str, end: int) -> int:
 
 
 def _pending_mention_cut(text: str, enabled_tool_names = None) -> int:
-    """Cut point holding back an open backticked tag, rehearsal, or trailing call opener (else -1); keeps backticks so display matches the full strip."""
+    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal, or a call opener with nothing
+    behind it yet, is held back, else -1. The cut keeps the backticks, so for a tag the strip would remove anyway the
+    held display equals the full strip."""
     cut = _pending_tag_cut(text)
     if cut < 0:
         cut = _pending_inline_rehearsal_cut(text, enabled_tool_names)
