@@ -8094,6 +8094,12 @@ def _make_seq2seq_aware_get_batch_samples(original):
     return _unsloth_get_batch_samples_dispatch
 
 
+def trainer_source_namespace(module_globals):
+    # Exec in a copy: exec'd into this module, Trainer's `logger` would replace ours.
+    names = vars(transformers.trainer).items()
+    return module_globals | {name: value for name, value in names if not name.startswith("__")}
+
+
 def patch_gradient_accumulation_fix(Trainer):
     # Fixes "Output 0 of UnslothFusedLossBackward is a view and is being modified inplace" and gradient accumulation.
     import inspect
@@ -8129,28 +8135,15 @@ def patch_gradient_accumulation_fix(Trainer):
                     function = function.split("\n")
                     function = "\n".join(x[where:] for x in function)
 
-                    import transformers.trainer
-
-                    items_in_trainer = dir(transformers.trainer)
-                    good_items = []
-                    for item in items_in_trainer:
-                        if item in function:
-                            good_items.append(item)
-                    exec(
-                        "from transformers.trainer import ("
-                        + ", ".join(x for x in good_items)
-                        + ")",
-                        globals(),
-                    )
-
                     # Replace loss *= with loss = loss *, and fix when num_items_in_batch is nothing (huggingface/transformers#35207).
                     function = re.sub(
                         r"loss[\s]{0,}\*\=",
                         "loss = loss *",
                         function,
                     )
-                    exec(function, globals())
-                    Trainer.compute_loss = compute_loss
+                    namespace = trainer_source_namespace(globals())
+                    exec(function, namespace)
+                    Trainer.compute_loss = namespace["compute_loss"]
                 Trainer._old_compute_loss = Trainer.compute_loss
                 Trainer.compute_loss = _unsloth_pre_compute_loss
                 _install_bucket_dataloader_hook(Trainer)
@@ -8170,18 +8163,6 @@ def patch_gradient_accumulation_fix(Trainer):
         where = function.find("def")
         function = function.split("\n")
         function = "\n".join(x[where:] for x in function)
-
-        import transformers.trainer
-
-        items_in_trainer = dir(transformers.trainer)
-        good_items = []
-        for item in items_in_trainer:
-            if item in function:
-                good_items.append(item)
-        exec(
-            "from transformers.trainer import (" + ", ".join(x for x in good_items) + ")",
-            globals(),
-        )
 
         # Accelerate divides by args.gradient_accumulation_steps internally, so a sum already divided here has to be negated.
         function = function.replace(
@@ -8211,8 +8192,9 @@ def patch_gradient_accumulation_fix(Trainer):
             function,
         )
 
-        exec(function, globals())
-        Trainer.training_step = _unsloth_training_step
+        namespace = trainer_source_namespace(globals())
+        exec(function, namespace)
+        Trainer.training_step = namespace["_unsloth_training_step"]
 
     # Settle any deferred compile-mode switch at the start of every step: on recompile-limit exhaustion unsloth_zoo defers the switch to eager rather than flipping mid-call, since non-reentrant checkpointing packs the forward compiled and would recompute it eagerly, aborting the backward. Between steps nothing is half-packed.
     if not getattr(Trainer, "_unsloth_settles_eager_fallbacks", False):

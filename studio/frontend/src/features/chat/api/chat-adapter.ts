@@ -7,6 +7,7 @@ import {
   prepareCharacterCountRun,
   prepareCharacterRun,
   resolveCharacterTurn,
+  type CharacterRun,
 } from "@/features/characters/chat-runtime";
 import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
@@ -125,6 +126,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
 import {
   type McpUiToolResult,
@@ -378,6 +380,7 @@ import {
   flushPendingChatSettings,
   codeToolsOn,
   withChatOwnedSettings,
+  withDeepResearchSpent,
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
@@ -741,6 +744,7 @@ interface ResponseDetailsMetadata {
   finishedAt: number;
   durationMs: number;
   sessionId?: string;
+  folder?: number;
   cancelId: string;
   toolCalls: string[];
   tools: {
@@ -5008,6 +5012,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
 async function deepResearchRunSettings(
   runtime: ChatRuntimeState,
   threadId: string,
+  characterRun: Pick<CharacterRun, "assistant" | "researchSystem"> | null,
   readThreadRecord?: ThreadRecordReader,
 ): Promise<
   Omit<
@@ -5086,13 +5091,15 @@ async function deepResearchRunSettings(
   const projectRagEnabled = researchProjectId
     ? await projectHasSources(researchProjectId)
     : false;
-  const researchInstructions = await resolveChatInstructions(
-    threadId,
-    params.systemPrompt,
-    params.systemVariables,
-    readThreadRecord,
-    { agentsMd: true },
-  );
+  const researchInstructions = characterRun?.assistant
+    ? await withProjectInstructions(threadId, characterRun.researchSystem, readThreadRecord, { agentsMd: true })
+    : await resolveChatInstructions(
+        threadId,
+        params.systemPrompt,
+        params.systemVariables,
+        readThreadRecord,
+        { agentsMd: true },
+      );
   const ragScope =
     runtime.ragEnabled || projectRagEnabled
       ? {
@@ -5268,7 +5275,8 @@ export function createOpenAIStreamAdapter(
       );
       if (runtime.deepResearchEnabled && threadAlreadyResearched) {
         if (queuedRunSettings) {
-          runtime = { ...runtime, deepResearchEnabled: false };
+          Object.assign(queuedRunSettings, withDeepResearchSpent(queuedRunSettings));
+          runtime = { ...runtime, ...queuedRunSettings };
         } else {
           runtime.setDeepResearchEnabled(false, { remember: false });
           runtime = useChatRuntimeStore.getState();
@@ -5377,6 +5385,7 @@ export function createOpenAIStreamAdapter(
         const researchSettings = await deepResearchRunSettings(
           runtime,
           resolvedThreadId,
+          characterRun,
           readThreadRecord,
         );
         if (transitionSignal.aborted) return;
@@ -5762,6 +5771,12 @@ export function createOpenAIStreamAdapter(
       const projectRagEnabled = ragProjectId
         ? await projectHasSources(ragProjectId)
         : false;
+      const projectFolder = ragProjectId
+        ? await getStoredChatProject(ragProjectId, { requireWorkspace: false }).then(
+            (project) => project?.folder,
+            () => undefined,
+          )
+        : undefined;
       const externalSelection = parseExternalModelId(params.checkpoint);
       const isExternalRequest = externalSelection !== null;
       const externalRouting = resolveExternalRouting(params.checkpoint);
@@ -5909,6 +5924,7 @@ export function createOpenAIStreamAdapter(
       const webFetchEnabledForThisTurn = Boolean(
         externalProvider &&
           webFetchToolsEnabled &&
+          !deepResearchArmed &&
           providerSupportsBuiltinWebFetch(externalProvider.providerType),
       );
       const providerShipsWebFetch = Boolean(
@@ -7351,6 +7367,10 @@ export function createOpenAIStreamAdapter(
         // Override the provisional reason so a deliberate Stop persists as cancelled.
         incompleteReason = "cancelled";
         noteStoppedByUser(unstable_assistantMessageId);
+        const { toolConfirmations } = useChatRuntimeStore.getState();
+        for (const { toolCallId, toolApprovalId } of toolCallParts) {
+          if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
@@ -7438,6 +7458,7 @@ export function createOpenAIStreamAdapter(
             finishedAt -
             streamStartTime,
           ...(sandboxSessionId ? { sessionId: sandboxSessionId } : {}),
+          ...(projectFolder === undefined ? {} : { folder: projectFolder }),
           cancelId,
           toolCalls: Array.from(
             new Set(
@@ -8046,7 +8067,7 @@ export function createOpenAIStreamAdapter(
                         requestPayload,
                         ...(deepResearchArmed
                           ? { researchSettings: await deepResearchRunSettings(
-                              runtime, resolvedThreadId!, readThreadRecord,
+                              runtime, resolvedThreadId!, characterRun, readThreadRecord,
                             ) }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
@@ -8828,7 +8849,7 @@ export function createOpenAIStreamAdapter(
                   if (idx !== -1) {
                     const rawEvent = (toolEvent.result as string) ?? "";
                     // Extracted before __IMAGES__, and only for tools that emit it; elsewhere the line is content.
-                    const { text: withUi, files: createdFiles } =
+                    const { text: withUi, files: createdFiles, ...ran } =
                       SANDBOX_FILE_TOOLS.has(toolCallParts[idx].toolName ?? "")
                         ? extractCreatedFiles(rawEvent)
                         : { text: rawEvent, files: [] as SandboxFile[] };
@@ -8857,6 +8878,7 @@ export function createOpenAIStreamAdapter(
                           images: string[];
                           sessionId: string;
                           files?: SandboxFile[];
+                          folder?: number;
                         }
                       | McpImageToolResult
                       | McpUiToolResult
@@ -8905,6 +8927,7 @@ export function createOpenAIStreamAdapter(
                           images,
                           sessionId,
                           files: createdFiles,
+                          ...ran,
                         };
                       } catch {
                         parsedResult = rawResult;
@@ -8920,6 +8943,7 @@ export function createOpenAIStreamAdapter(
                         images: [],
                         sessionId: sandboxSessionId || "_default",
                         files: createdFiles,
+                        ...ran,
                       };
                     } else if (webImages.length > 0) {
                       parsedResult = { text: searchText, webImages };
