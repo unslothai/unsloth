@@ -1951,20 +1951,19 @@ _GEMMA4_TOOL_ARGUMENTS_PATCH_FLAG = "_unsloth_patched_gemma4_tool_arguments"
 
 
 def _object_arguments(function):
-    """A call's JSON-object string arguments as a dict; any others as they are."""
     arguments = function.get("arguments")
     if not isinstance(arguments, str):
         return arguments
     try:
         parsed = json.loads(arguments)
-    # RecursionError: deeply nested input; keep the string as before.
+    # RecursionError: deeply nested input.
     except (ValueError, RecursionError):
         return arguments
     return parsed if isinstance(parsed, dict) else arguments
 
 
 def _with_arguments(conversations, convert):
-    """Every call with convert(function) as its arguments; returns the input itself when none changes."""
+    """Returns the input itself when convert changes no call's arguments."""
     changed = False
     result = []
     for conversation in conversations:
@@ -2046,8 +2045,7 @@ def _template_misreads_string_arguments(chat_template, render):
 
 
 def _without_null_keys(schema, names = False):
-    """Keeps a null default or const, which the author may have written. names: the keys are parameter names,
-    not schema keywords."""
+    """Keeps a null default or const the author may have written. names: keys are parameter names."""
     if isinstance(schema, dict):
         return {
             key: _without_null_keys(value, not names and key == "properties")
@@ -2058,7 +2056,7 @@ def _without_null_keys(schema, names = False):
 
 
 def _with_clean_parameters(tool):
-    """A definition without the parameters that are None. Its other fields stay: a template may need them."""
+    """Drops the None parameters; the other fields stay, as a template may read them."""
     if not isinstance(tool, dict):
         return tool
     if isinstance(tool.get("function"), dict):
@@ -2069,7 +2067,6 @@ def _with_clean_parameters(tool):
 
 
 def _without_left_out(value, schema):
-    """A call's value without the Nones that its JSON schema does not require."""
     schema = schema if isinstance(schema, dict) else {}
     if any(schema.get(key) for key in ("$ref", "anyOf", "oneOf", "allOf")):
         return value  # what it requires is written elsewhere
@@ -2098,9 +2095,7 @@ def _function_and_properties(tool):
 
 
 def _without_dataset_nulls(conversations, tools):
-    """datasets gives each row the parameters of all its tools, None where the author wrote nothing. Cleans the
-    definitions when a parameter in them is None, and a call with None for a parameter its tool lacks. Other Nones
-    stay: the author may mean them."""
+    """Drops the Nones datasets adds to tools and calls. Other Nones stay: the author may mean them."""
     schemas, declared = {}, {}
 
     def convert(function):
@@ -2220,8 +2215,6 @@ def _decode_tool_schemas(tools):
 
 
 def fix_gemma4_string_tool_arguments():
-    # Before any chat template renders: drop the nulls a dataset adds, decode JSON-string arguments
-    # for templates that need a mapping, and copy reasoning to the field names the template reads.
     try:
         from jinja2.exceptions import UndefinedError
         from transformers.utils import chat_template_utils
