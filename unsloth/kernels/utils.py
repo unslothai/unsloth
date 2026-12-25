@@ -866,7 +866,7 @@ elif torch.version.cuda is not None:
 # Our own NF4 kernel on NVIDIA: LoRA first, then the base onto it (_nf4_onto_lora). Calls that took it.
 _LORA_FIRST_DECODE = torch.version.cuda is not None and not _is_rocm_torch(torch)
 LORA_FIRST_STATS = {"calls": 0}
-_NF4_LORA_ROWS = 16
+_NF4_LORA_ROWS = 32
 _INT8_DECODE = False
 try:
     from . import int8_decode as _int8_decode_mod

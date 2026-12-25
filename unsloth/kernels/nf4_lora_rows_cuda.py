@@ -19,7 +19,7 @@ from . import cuda_runtime as C
 
 __all__ = ["nf4_lora_rows", "nf4_lora_linear", "most_rows", "MAX_ROWS", "STATS"]
 
-MAX_ROWS = 8
+MAX_ROWS = 32
 MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
@@ -32,7 +32,7 @@ _TAKES = {}
 
 _BODY = r"""
 #define LEVEL (BF16 ? 1.4367135f : 1.3661925f)
-struct Loaded { uint2 w[WN][2]; float s[WN][2]; uint4 x[2]; uint4 l[RT + 1][2][2]; };
+struct Loaded { uint2 w[WN][2]; float s[WN][2]; uint4 x[MT][2]; uint4 l[RT + 1][2][2]; };
 
 __device__ __forceinline__ u32 word(const uint4* v, int j) {
   const uint4 q = v[j >> 2];
@@ -41,7 +41,7 @@ __device__ __forceinline__ u32 word(const uint4* v, int j) {
 }
 
 // A warp owns 16 rows of N per tile and one share of K in blocks of 64: lane 4 g + t takes rows g and g + 8 and the 16
-// of K from 16 t, the same 16 of row g of X. The order of K within a product does not matter to its sum.
+// of K from 16 t, the same 16 of the rows g, g + 8, ... (MT of them) of X. The order of K within a product does not matter to its sum.
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     const u16* __restrict__ X, const u8* __restrict__ W, const void* __restrict__ absmax,
     const float* __restrict__ code2, const float* __restrict__ absmax2, const float* __restrict__ offset,
@@ -50,9 +50,9 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
     int M, int N, int K, int nested, int R, int stride, int step) {
   __shared__ u32 lut[256];
   __shared__ float scale2[256];
-  __shared__ float part[SPLIT][WN * 16][8];
+  __shared__ float part[SPLIT][WN * 16][MT * 8];
 #if RT > 0
-  __shared__ float rank[SPLIT][RT * 16][8];
+  __shared__ float rank[SPLIT][RT * 16][MT * 8];
 #endif
   const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, g = lane >> 2, t = lane & 3;
   for (int i = threadIdx.x; i < 256; i += SPLIT * 32) {
@@ -61,7 +61,9 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
   }
   const float off = nested ? *offset : 0.0f;
   const int bn = blockIdx.x * WN * 16, units = K / 64, first = blockIdx.x % units;
-  const u16* x = X + (size_t)min(g, M - 1) * step + 16 * t;
+  const u16* x[MT];
+#pragma unroll
+  for (int e = 0; e < MT; e++) x[e] = X + (size_t)min(8 * e + g, M - 1) * step + 16 * t;
   __syncthreads();
 
   auto load = [&](int i, Loaded& v) {
@@ -76,8 +78,11 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
         if (nested) v.s[n][h] = scale2[((const u8*)absmax)[block]] * absmax2[block >> 8] + off;
         else v.s[n][h] = ((const float*)absmax)[block];
       }
-    v.x[0] = *(const uint4*)(x + 64 * u);
-    v.x[1] = *(const uint4*)(x + 64 * u + 8);
+#pragma unroll
+    for (int e = 0; e < MT; e++) {
+      v.x[e][0] = *(const uint4*)(x[e] + 64 * u);
+      v.x[e][1] = *(const uint4*)(x[e] + 64 * u + 8);
+    }
 #pragma unroll
     for (int r = 0; r < RT; r++)
 #pragma unroll
@@ -88,13 +93,13 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
       }
   };
 
-  float acc[WN][4], low[RT + 1][4];
+  float acc[WN][MT][4], low[RT + 1][MT][4];
 #pragma unroll
-  for (int j = 0; j < 4; j++) {
+  for (int j = 0; j < 4 * MT; j++) {
 #pragma unroll
-    for (int n = 0; n < WN; n++) acc[n][j] = 0.0f;
+    for (int n = 0; n < WN; n++) acc[n][j >> 2][j & 3] = 0.0f;
 #pragma unroll
-    for (int r = 0; r < RT; r++) low[r][j] = 0.0f;
+    for (int r = 0; r < RT; r++) low[r][j >> 2][j & 3] = 0.0f;
   }
   const int rounds = (units - wave + SPLIT - 1) / SPLIT;
   Loaded now, next;
@@ -105,25 +110,29 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 #endif
 #pragma unroll
     for (int n = 0; n < WN; n++) {
-      float sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
       const u32 lo[2] = {now.w[n][0].x, now.w[n][0].y}, hi[2] = {now.w[n][1].x, now.w[n][1].y};
+      float sum[MT][4];
+#pragma unroll
+      for (int j = 0; j < 4 * MT; j++) sum[j >> 2][j & 3] = 0.0f;
 #pragma unroll
       for (int j = 0; j < 8; j += 2) {
         const int q = j >> 2, s = 8 * (j & 3);
-        product(sum, lut[(lo[q] >> s) & 255], lut[(hi[q] >> s) & 255], lut[(lo[q] >> (s + 8)) & 255],
-                lut[(hi[q] >> (s + 8)) & 255], word(now.x, j), word(now.x, j + 1));
+        const u32 w0 = lut[(lo[q] >> s) & 255], w1 = lut[(hi[q] >> s) & 255];
+        const u32 w2 = lut[(lo[q] >> (s + 8)) & 255], w3 = lut[(hi[q] >> (s + 8)) & 255];
+#pragma unroll
+        for (int e = 0; e < MT; e++) product(sum[e], w0, w1, w2, w3, word(now.x[e], j), word(now.x[e], j + 1));
       }
-      acc[n][0] += sum[0] * now.s[n][0];
-      acc[n][1] += sum[1] * now.s[n][0];
-      acc[n][2] += sum[2] * now.s[n][1];
-      acc[n][3] += sum[3] * now.s[n][1];
+#pragma unroll
+      for (int j = 0; j < 4 * MT; j++) acc[n][j >> 2][j & 3] += sum[j >> 2][j & 3] * now.s[n][(j & 3) >> 1];
     }
 #pragma unroll
     for (int r = 0; r < RT; r++)
 #pragma unroll
       for (int j = 0; j < 8; j += 2)
-        product(low[r], word(now.l[r][0], j), word(now.l[r][1], j), word(now.l[r][0], j + 1), word(now.l[r][1], j + 1),
-                word(now.x, j), word(now.x, j + 1));
+#pragma unroll
+        for (int e = 0; e < MT; e++)
+          product(low[r][e], word(now.l[r][0], j), word(now.l[r][1], j), word(now.l[r][0], j + 1),
+                  word(now.l[r][1], j + 1), word(now.x[e], j), word(now.x[e], j + 1));
 #if AHEAD
     now = next;
 #else
@@ -134,28 +143,30 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 #pragma unroll
   for (int n = 0; n < WN; n++) {
 #pragma unroll
-    for (int j = 0; j < 4; j++) part[wave][16 * n + g + 8 * (j >> 1)][2 * t + (j & 1)] = acc[n][j];
+    for (int j = 0; j < 4 * MT; j++)
+      part[wave][16 * n + g + 8 * ((j & 3) >> 1)][8 * (j >> 2) + 2 * t + (j & 1)] = acc[n][j >> 2][j & 3];
   }
 #if RT > 0
 #pragma unroll
   for (int r = 0; r < RT; r++) {
 #pragma unroll
-    for (int j = 0; j < 4; j++) rank[wave][16 * r + g + 8 * (j >> 1)][2 * t + (j & 1)] = low[r][j];
+    for (int j = 0; j < 4 * MT; j++)
+      rank[wave][16 * r + g + 8 * ((j & 3) >> 1)][8 * (j >> 2) + 2 * t + (j & 1)] = low[r][j >> 2][j & 3];
   }
 #endif
   __syncthreads();
 #if RT > 0
   // X @ A over all of K, into the first warp's copy.
-  for (int o = threadIdx.x; o < RT * 128; o += SPLIT * 32) {
+  for (int o = threadIdx.x; o < RT * 128 * MT; o += SPLIT * 32) {
     float sum = 0.0f;
 #pragma unroll
-    for (int w = 0; w < SPLIT; w++) sum += rank[w][o >> 3][o & 7];
-    rank[0][o >> 3][o & 7] = sum;
+    for (int w = 0; w < SPLIT; w++) sum += rank[w][o / (8 * MT)][o % (8 * MT)];
+    rank[0][o / (8 * MT)][o % (8 * MT)] = sum;
   }
   __syncthreads();
 #endif
-  for (int o = threadIdx.x; o < WN * 128; o += SPLIT * 32) {
-    const int n = o >> 3, m = o & 7, c = bn + n;
+  for (int o = threadIdx.x; o < WN * 128 * MT; o += SPLIT * 32) {
+    const int n = o / (8 * MT), m = o % (8 * MT), c = bn + n;
     if (m >= M || c >= N) continue;
     float sum = 0.0f;
 #pragma unroll
@@ -169,7 +180,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 #elif PRE
     float lora = 0.0f;
     const u16* b = B + (size_t)c * R;
-    for (int q = 0; q < R; q++) lora += low_rank[8 * q + m] * widen(b[q]);
+    for (int q = 0; q < R; q++) lora += low_rank[8 * MT * q + m] * widen(b[q]);
     sum += alpha * lora;
 #endif
     if (bias) sum += widen(bias[c]);
@@ -178,33 +189,42 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_rows(
 }
 
 #if PRE
-// low_rank [R, 8] = (X @ A.T).T, 16 of R per block.
+// low_rank [R, 8 MT] = (X @ A.T).T, 16 of R per block.
 extern "C" __global__ void __launch_bounds__(SPLIT * 32) nf4_lora_low(
     const u16* __restrict__ X, const u16* __restrict__ A, float* __restrict__ low_rank, int M, int K, int R, int step) {
-  __shared__ float rank[SPLIT][16][8];
+  __shared__ float rank[SPLIT][16][MT * 8];
   const int lane = threadIdx.x & 31, wave = threadIdx.x >> 5, g = lane >> 2, t = lane & 3, units = K / 64;
-  const u16* x = X + (size_t)min(g, M - 1) * step + 16 * t;
   const u16* a = A + (size_t)min(16 * (int)blockIdx.x + g, R - 1) * K + 16 * t;
   const u16* b = A + (size_t)min(16 * (int)blockIdx.x + g + 8, R - 1) * K + 16 * t;
-  float low[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+  const u16* x[MT];
+  float low[MT][4];
+#pragma unroll
+  for (int e = 0; e < MT; e++) {
+    x[e] = X + (size_t)min(8 * e + g, M - 1) * step + 16 * t;
+#pragma unroll
+    for (int j = 0; j < 4; j++) low[e][j] = 0.0f;
+  }
   for (int u = wave; u < units; u += SPLIT) {
-    const uint4 v[2] = {*(const uint4*)(x + 64 * u), *(const uint4*)(x + 64 * u + 8)};
     const uint4 p[2] = {*(const uint4*)(a + 64 * u), *(const uint4*)(a + 64 * u + 8)};
     const uint4 q[2] = {*(const uint4*)(b + 64 * u), *(const uint4*)(b + 64 * u + 8)};
 #pragma unroll
-    for (int j = 0; j < 8; j += 2)
-      product(low, word(p, j), word(q, j), word(p, j + 1), word(q, j + 1), word(v, j), word(v, j + 1));
+    for (int e = 0; e < MT; e++) {
+      const uint4 v[2] = {*(const uint4*)(x[e] + 64 * u), *(const uint4*)(x[e] + 64 * u + 8)};
+#pragma unroll
+      for (int j = 0; j < 8; j += 2)
+        product(low[e], word(p, j), word(q, j), word(p, j + 1), word(q, j + 1), word(v, j), word(v, j + 1));
+    }
   }
 #pragma unroll
-  for (int j = 0; j < 4; j++) rank[wave][g + 8 * (j >> 1)][2 * t + (j & 1)] = low[j];
+  for (int j = 0; j < 4 * MT; j++) rank[wave][g + 8 * ((j & 3) >> 1)][8 * (j >> 2) + 2 * t + (j & 1)] = low[j >> 2][j & 3];
   __syncthreads();
-  for (int o = threadIdx.x; o < 128; o += SPLIT * 32) {
-    const int r = 16 * blockIdx.x + (o >> 3);
+  for (int o = threadIdx.x; o < 128 * MT; o += SPLIT * 32) {
+    const int q = o / (8 * MT), m = o % (8 * MT), r = 16 * blockIdx.x + q;
     if (r >= R) continue;
     float sum = 0.0f;
 #pragma unroll
-    for (int w = 0; w < SPLIT; w++) sum += rank[w][o >> 3][o & 7];
-    low_rank[8 * r + (o & 7)] = sum;
+    for (int w = 0; w < SPLIT; w++) sum += rank[w][q][m];
+    low_rank[8 * MT * r + m] = sum;
   }
 }
 #endif
@@ -248,27 +268,41 @@ def _pays(M, N, K, capability):
     return M == 2 and not (N * K >= 1 << 24 and (K % 4096 == 0 or N * K >= 1 << 25))
 
 
-def _function(name, index, bf16, config, rank_tiles):
-    wn, split, ahead, before = config
+def _function(name, index, bf16, config, rank_tiles, row_tiles):
     return C.function(
         _KERNELS,
-        (name, index, bf16, config, rank_tiles),
+        (name, index, bf16, config, rank_tiles, row_tiles),
         index,
         name,
         C.MATRIX_OPS + _BODY,
-        _defines(bf16, config, rank_tiles),
+        _defines(bf16, config, rank_tiles, row_tiles),
     )
 
 
-def _defines(bf16, config, rank_tiles):
+def _fitted(config, rank_tiles, row_tiles):
+    """config with as many splits of K as leave the partial sums within the 48 KB a kernel may declare."""
     wn, split, ahead, before = config
     before = int(before and rank_tiles > 0)
+    tiles = wn if before else wn + rank_tiles
+    while split > 1 and split * tiles * row_tiles * 512 > 44 << 10:
+        split //= 2
+    return wn, split, ahead, before
+
+
+def _defines(
+    bf16,
+    config,
+    rank_tiles,
+    row_tiles = 1,
+):
+    wn, split, ahead, before = _fitted(config, rank_tiles, row_tiles)
     return {
         "BF16": bf16,
         "WN": wn,
         "SPLIT": split,
         "AHEAD": ahead,
         "PRE": before,
+        "MT": row_tiles,
         "RT": 0 if before else rank_tiles,
     }
 
@@ -323,18 +357,19 @@ def _address(t):
 
 def _prepare(index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, A, B, scale, bias):
     R = 0 if A is None else A.shape[0]
-    config, tiles = _config(N, K, C.arch(index)), -(R // -16)
+    tiles, row_tiles = -(R // -16), -(M // -8)
+    config = _fitted(_config(N, K, C.arch(index)), tiles, row_tiles)
     pointer, number = ctypes.c_void_p, ctypes.c_int
     low = scratch = None
     with torch.cuda.device(index):
-        function = _function("nf4_lora_rows", index, bf16, config, tiles)
+        function = _function("nf4_lora_rows", index, bf16, config, tiles, row_tiles)
         if config[3] and R:
             with torch.inference_mode(False):
-                scratch = torch.empty((R, 8), dtype = torch.float32, device = A.device)
+                scratch = torch.empty((R, 8 * row_tiles), dtype = torch.float32, device = A.device)
             values = [pointer(None), pointer(A.data_ptr()), pointer(scratch.data_ptr())]
             values += [number(n) for n in (M, K, R, 0)]
             low = _Arguments(
-                _function("nf4_lora_low", index, bf16, config, tiles),
+                _function("nf4_lora_low", index, bf16, config, tiles, row_tiles),
                 tiles,
                 32 * config[1],
                 values,
