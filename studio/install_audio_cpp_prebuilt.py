@@ -709,7 +709,7 @@ def resolve_for_request(
     supply_runtime: bool = True,
 ) -> tuple[str, str, Optional[dict], Optional[str]]:
     """``(accelerator, repo, release, asset)``. An auto-detected GPU the published bundles do not
-    cover (an older driver, Linux arm64) falls back to the CPU build, which still runs every model;
+    cover (an older driver) falls back to the CPU build, which still runs every model;
     an explicit request is never downgraded."""
     accel = detected if requested == "auto" and detected else requested
     repo, release, chosen = resolve(accel, token, tag)
@@ -1147,10 +1147,10 @@ _LINUX_CUDA_RUNTIME_WHEELS = {
 
 
 def _cuda_runtime_wheels_installable() -> bool:
-    """Linux x86_64 without torch: the only hosts where the CUDA runtime comes from these wheels."""
+    """Linux x86_64 or arm64 without torch: the only hosts where the CUDA runtime comes from these wheels."""
     return (
         sys.platform.startswith("linux")
-        and platform.machine().lower() in ("x86_64", "amd64")
+        and platform.machine().lower() in ("x86_64", "amd64", "aarch64", "arm64")
         and torch_cuda_major() is None
     )
 

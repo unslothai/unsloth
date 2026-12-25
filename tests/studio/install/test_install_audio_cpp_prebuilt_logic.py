@@ -2006,6 +2006,7 @@ _FORK_ASSETS = [
         "macos-arm64-metal.tar.gz",
         "macos-x64-metal.tar.gz",
         "ubuntu-arm64-cpu.tar.gz",
+        "ubuntu-arm64-cuda13.tar.gz",
         "ubuntu-x64-cpu-portable.tar.gz",
         "ubuntu-x64-cpu.tar.gz",
         "ubuntu-x64-cuda12.tar.gz",
@@ -2030,7 +2031,8 @@ _FORK_ASSETS = [
         ("Linux", "x86_64", "cuda", (12, 4), None, "ubuntu-x64-cuda12.tar.gz", None),
         ("Linux", "x86_64", "cuda", (11, 8), None, None, None),
         ("Linux", "aarch64", "cpu", None, None, "ubuntu-arm64-cpu.tar.gz", None),
-        ("Linux", "aarch64", "cuda", (13, 0), 13, None, None),
+        ("Linux", "aarch64", "cuda", (13, 0), 13, "ubuntu-arm64-cuda13.tar.gz", None),
+        ("Linux", "aarch64", "cuda", (12, 9), 12, None, None),
         ("Windows", "AMD64", "cpu", None, None, "windows-x64-cpu-portable.zip", None),
         ("Windows", "AMD64", "vulkan", None, None, "windows-x64-vulkan.zip", None),
         ("Windows", "AMD64", "cuda", (13, 2), None, "windows-x64-cuda13.zip", "cuda13"),
@@ -2781,12 +2783,13 @@ def test_runtime_wheel_install_is_a_no_op_off_chat_only_linux(monkeypatch, insta
     [
         ("linux", "x86_64", None, True),
         ("linux", "x86_64", 12, False),
-        ("linux", "aarch64", None, False),
+        ("linux", "aarch64", None, True),
+        ("linux", "aarch64", 13, False),
         ("win32", "AMD64", None, False),
         ("darwin", "arm64", None, False),
     ],
 )
-def test_wheels_installable_only_on_linux_x86_64_without_torch(
+def test_wheels_installable_only_on_linux_without_torch(
     monkeypatch, platform_name, machine, torch_major, installable
 ):
     monkeypatch.undo()
