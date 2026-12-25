@@ -34,6 +34,7 @@ from core.inference.sd_cpp_engine import (
     iter_sd_cpp_records,
     runtime_env,
 )
+from core.inference.sd_cpp_lora_copies import KeptLoraCopies, sweep_leftovers
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.process_lifetime import (
     adopt_pid,
@@ -198,6 +199,7 @@ class SdCppServer:
         # trust_env=False: loopback-only client must not route through HTTP(S)_PROXY.
         self._client = httpx.Client(timeout = 30.0, trust_env = False)
         self._scratch_dir: Optional[str] = None
+        self.lora_copies = KeptLoraCopies()
         self._vid_gen_features: Optional[dict] = None
         self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
@@ -290,6 +292,7 @@ class SdCppServer:
             port = self._find_free_port()
             # empty scratch dir for sd-server's LoRA/upscaler/embeddings scans (errors if missing)
             self._scratch_dir = tempfile.mkdtemp(prefix = "sdcpp_dirs_")
+            sweep_leftovers()
             cmd = build_sd_cpp_server_command(
                 self.binary,
                 files,
@@ -384,6 +387,8 @@ class SdCppServer:
                     proc.wait(timeout = 5)
                 except Exception:  # noqa: BLE001
                     pass
+                # Nobody stops a server that exited by itself.
+                self.lora_copies.close()
 
             self._stdout_thread = threading.Thread(
                 target = _own_process, daemon = True, name = "sd-server-owner"
@@ -600,6 +605,7 @@ class SdCppServer:
         if self._scratch_dir:
             shutil.rmtree(self._scratch_dir, ignore_errors = True)
             self._scratch_dir = None
+        self.lora_copies.close()
 
     def _kill_locked(self) -> None:
         proc = self._process
