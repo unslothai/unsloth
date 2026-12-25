@@ -46,6 +46,12 @@ DNS_FAILURE = FakeDDGSException(
     "> DNS error: error response: Server Failure')"
 )
 
+WINDOWS_DNS = (
+    "DNSError: DNSError('error sending request for url (https://x/) > error resolving DNS "
+    "> %s (os error %d)')"
+)
+WINDOWS_DNS_FAILURE = FakeDDGSException(WINDOWS_DNS % ("a temporary error", 11002))
+
 
 def _install_fake_ddgs(monkeypatch, primp_response):
     """Fake ddgs modules whose client ``request`` raises ``state["error"]`` when set."""
@@ -148,7 +154,11 @@ def fake_ddgs(monkeypatch, request):
     return fake
 
 
-@pytest.mark.parametrize("error", [RESET, DNS_FAILURE], ids = ["connection-reset", "dns"])
+@pytest.mark.parametrize(
+    "error",
+    [RESET, DNS_FAILURE, WINDOWS_DNS_FAILURE],
+    ids = ["connection-reset", "dns", "windows-dns"],
+)
 def test_web_search_returns_results_after_a_transport_error(monkeypatch, error):
     fake = _install_fake_ddgs(monkeypatch, WrappingResponse)
     fake.state["error"] = error
@@ -161,6 +171,12 @@ def test_web_search_returns_results_after_a_transport_error(monkeypatch, error):
     assert "Search failed" not in out
     assert "https://example.com/weather" in out
     assert len(fake.replays) == 1
+
+
+def test_a_failed_windows_lookup_points_at_dns_and_an_unknown_host_does_not():
+    assert "VPN DNS settings" in tools._search_failure_message(WINDOWS_DNS_FAILURE, 5)
+    unknown = FakeDDGSException(WINDOWS_DNS % ("No such host is known.", 11001))
+    assert tools._search_failure_message(unknown, 5) == f"Search failed: {unknown}"
 
 
 def test_reset_detection():

@@ -115,15 +115,6 @@ function blockedHost(uri: string): string | null {
   }
 }
 
-export type ArtifactViewMode = "preview" | "source";
-export const ARTIFACT_VIEW_MODES: readonly ArtifactViewMode[] = [
-  "preview",
-  "source",
-];
-
-export function isArtifactViewMode(value: string): value is ArtifactViewMode {
-  return (ARTIFACT_VIEW_MODES as readonly string[]).includes(value);
-}
 
 export function buildArtifactSrcDoc(code: string): string {
   const resizeScript = `<script>(()=>{const post=()=>parent.postMessage({chatArtifactHeight:document.documentElement.scrollHeight},"*");new ResizeObserver(post).observe(document.documentElement);window.addEventListener("load",post);post();})();</script>`;

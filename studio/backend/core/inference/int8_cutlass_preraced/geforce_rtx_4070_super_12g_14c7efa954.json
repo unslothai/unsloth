@@ -1,0 +1,45 @@
+{
+ "card": {
+  "capability": "8.9",
+  "driver": "cuda13020,nvrm580.178.04",
+  "mem_gib": 12,
+  "name": "NVIDIA GeForce RTX 4070 SUPER",
+  "power_w": "220"
+ },
+ "format": 1,
+ "key": "NVIDIA GeForce RTX 4070 SUPER|8.9|mem_gib=12|2.14.1+cu130|13.0|3.8.0|||sustained=large|paired=True|cutlass=auto|quick=True|fill_ties=True|today=(256, 128, 128, 8, 8, 3)+()+fix=True|9c9621df2de3f0f72149",
+ "key_code": "ec4c944e598dcdb84b6e",
+ "library": "1.0.2",
+ "race": {
+  "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 12,
+   "512": 12
+  },
+  "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 10,
+   "512": 6
+  },
+  "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
+   "16384": null,
+   "4096": 1,
+   "512": 2
+  },
+  "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 1,
+   "512": 2
+  },
+  "(7168, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 1,
+   "512": 8
+  }
+ },
+ "race_code": "9b5ac5a50c6ba015be40",
+ "rows": {},
+ "source": {
+  "note": "Vast RTX 4070 SUPER (220 W, driver 580.178.04), 2026-12-24: MiniMax-H3 video layer sizes raced with random weights, scripts/r18v_kit/kern.py"
+ }
+}

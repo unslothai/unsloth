@@ -22,7 +22,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import {
-  ContextMenu,
+  RowContextMenu,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuLabel,
@@ -1457,6 +1457,8 @@ export function AppSidebar() {
       // Pathname and search as one string: a dep follows it without a fresh object per render.
       href: s.location.href,
     }),
+    // Without it the new object redraws the sidebar on every step of a page change, not once per address.
+    structuralSharing: true,
   });
   // A page can gate its tour behind a capability check, so route alone is not enough.
   const routeTourId = getTourId(pathname);
@@ -3934,8 +3936,10 @@ export function AppSidebar() {
     useChatRuntimeStore.getState().setActiveProjectId(projectId);
     const incognito = !projectId && newChatsStartTemporary();
     useChatRuntimeStore.getState().setIncognito(incognito);
-    const plain = () => navigate({ to: "/chat", search: chatSearchForProject(projectId) });
-    if (!(!projectId && !incognito && newChatAsDefaultAssistant((thread) => navigate({ to: "/chat", search: { thread } }), plain))) {
+    const plain = (ignoreBlocker = false) =>
+      navigate({ to: "/chat", search: chatSearchForProject(projectId), ignoreBlocker });
+    const openThread = (thread: string) => navigate({ to: "/chat", search: { thread }, ignoreBlocker: true });
+    if (!(!projectId && !incognito && newChatAsDefaultAssistant(router.history, openThread, () => plain(true)))) {
       plain();
     }
     closeMobileIfOpen();
@@ -6098,7 +6102,7 @@ export function AppSidebar() {
     );
 
     return (
-      <ContextMenu key={item.id}>
+      <RowContextMenu key={item.id} menu={() => renderChatContextMenu(item)}>
         <ContextMenuTrigger asChild>
           <SidebarMenuItem
             className={cn(
@@ -6305,12 +6309,11 @@ export function AppSidebar() {
                 </button>
               )}
             >
-              {renderChatRowMenuItems(item, DROPDOWN_ROW_MENU)}
+              {() => renderChatRowMenuItems(item, DROPDOWN_ROW_MENU)}
             </NonModalDropdownMenu>
           </SidebarMenuItem>
         </ContextMenuTrigger>
-        {renderChatContextMenu(item)}
-      </ContextMenu>
+      </RowContextMenu>
     );
   }
 
@@ -6402,7 +6405,7 @@ export function AppSidebar() {
         : { scope: order.scope, id: project.id };
     return (
     <Fragment key={project.id}>
-    <ContextMenu>
+    <RowContextMenu menu={() => renderProjectContextMenu(project)}>
       <ContextMenuTrigger asChild>
         <SidebarMenuItem
           className={cn(
@@ -6506,12 +6509,11 @@ export function AppSidebar() {
               </button>
             )}
           >
-            {renderProjectRowMenuItems(project, DROPDOWN_ROW_MENU)}
+            {() => renderProjectRowMenuItems(project, DROPDOWN_ROW_MENU)}
           </NonModalDropdownMenu>
         </SidebarMenuItem>
       </ContextMenuTrigger>
-      {renderProjectContextMenu(project)}
-    </ContextMenu>
+    </RowContextMenu>
     <MountedFolder id={project.id} onChange={setFolderMounted} />
     {expanded && (
       <ProgressiveRows

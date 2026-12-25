@@ -17,6 +17,7 @@ import torch
 import contextlib
 import math
 import functools
+import weakref
 from typing import Optional, Tuple, List, Union
 
 from ._accelerate_onload import (
@@ -31,10 +32,12 @@ from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
+from ._host_inputs import _inputs_to_model_card
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
     generate_with_decode_promote,
@@ -363,6 +366,30 @@ def output_head_weight(lm_head_module):
     return weight, weight
 
 
+@functools.lru_cache(maxsize = None)
+def _head_as_gemm(device):
+    """The Radeon 8060S (gfx1151): rocBLAS multiplies the output head with one vector 2 to 7 times slower than with a
+    one-row matrix, on Linux and Windows. Other cards are not measured. UNSLOTH_ROCM_HEAD_GEMM=0 keeps the vector."""
+    if device.type != "cuda" or torch.version.hip is None:
+        return False
+    if os.environ.get("UNSLOTH_ROCM_HEAD_GEMM", "1") == "0":
+        return False
+    try:
+        from ..kernels.hip_runtime import arch
+        index = torch.cuda.current_device() if device.index is None else device.index
+        return arch(index) == "gfx1151"
+    except Exception:
+        return False
+
+
+def one_token_logits(lm_head, hidden_states):
+    """[1, 1, vocab] logits of one hidden state through a plain output head weight."""
+    x = hidden_states.ravel()
+    if _head_as_gemm(lm_head.device):
+        return torch.mm(x.unsqueeze(0), lm_head.t()).unsqueeze(0)
+    return torch.mv(lm_head, x).unsqueeze(0).unsqueeze(0)
+
+
 def output_head_device(lm_head_meta, hidden_states):
     """Where the head runs; accelerate moves the inputs of an offloaded head itself."""
     device = lm_head_meta.device
@@ -443,6 +470,7 @@ def _offload_frozen_module_for_training(
 
 
 def _cast_inputs_to_weight_dtype(module, args):
+    module.__dict__["_unsloth_input_dtype"] = None
     if not args or torch.is_autocast_enabled():
         return None
     x, weight = args[0], next(module.parameters(), None)
@@ -454,7 +482,20 @@ def _cast_inputs_to_weight_dtype(module, args):
         or x.dtype == weight.dtype
     ):
         return None
+    module.__dict__["_unsloth_input_dtype"] = x.dtype
     return (x.to(weight.dtype), *args[1:])
+
+
+def _cast_output_to_input_dtype(module, args, output):
+    dtype = module.__dict__.get("_unsloth_input_dtype")
+    return output.to(dtype) if dtype is not None and isinstance(output, torch.Tensor) else None
+
+
+def _keep_input_dtype(module) -> None:
+    if _cast_inputs_to_weight_dtype not in module._forward_pre_hooks.values():
+        module.register_forward_pre_hook(_cast_inputs_to_weight_dtype)
+    if _cast_output_to_input_dtype not in module._forward_hooks.values():
+        module.register_forward_hook(_cast_output_to_input_dtype)
 
 
 def _match_promoted_copies(model) -> None:
@@ -595,6 +636,12 @@ def _fast_prepare_inputs_for_generation(
         past_key_values = cache
     if past_key_values is not None:
         kwargs["past_key_values"] = past_key_values
+    input_ids, attention_mask, inputs_embeds = _inputs_to_model_card(
+        self, input_ids, attention_mask, inputs_embeds
+    )
+    for name in ("position_ids", "cache_position"):
+        if kwargs.get(name) is not None:
+            (kwargs[name],) = _inputs_to_model_card(self, kwargs[name])
     original_attention_mask = attention_mask
 
     # Only use inputs_embeds on the first step (no cache); fixes #3798.
@@ -2435,7 +2482,7 @@ def _decode_logits(self, hidden_states):
         and type(self.lm_head) is torch.nn.Linear
         and self.lm_head.bias is None
     ):
-        logits = torch.mv(lm_head, hidden_states.ravel().to(dtype)).unsqueeze(0).unsqueeze(0)
+        logits = one_token_logits(lm_head, hidden_states.to(dtype))
     else:
         logits = self.lm_head(hidden_states.to(dtype))
     logits = logits.to(_get_dtype(dtype_from_config(self.config)))
@@ -2595,8 +2642,7 @@ def CausalLM_fast_forward(fast_forward_inference):
             and self.lm_head.bias is None
             and not getattr(self.lm_head, "_unsloth_vocab_parallel", False)
         ):
-            logits = torch.mv(lm_head, hidden_states.ravel().to(dtype))
-            logits = logits.unsqueeze(0).unsqueeze(0)
+            logits = one_token_logits(lm_head, hidden_states.to(dtype))
         elif num_logits_to_keep != 0:
             logits = self.lm_head(hidden_states[:, -num_logits_to_keep:, :].to(dtype))
         else:
@@ -4032,14 +4078,21 @@ def running_forward(module, name = "forward"):
     return method
 
 
+_FAST_PATH_MODELS = weakref.WeakSet()
+
+
 def mark_unsloth_fast_path(model):
     """Opt every module of an Unsloth-loaded model into the patched forwards."""
+    _FAST_PATH_MODELS.add(model)
     for module in model.modules():
         module._unsloth_fast_path = True
 
 
 def restore_transformers_family(model_types):
-    """Undo pre_patch before FastModel compiles a family: the compiler copies whatever forwards the classes hold."""
+    """Undo pre_patch before FastModel compiles a family: the compiler copies whatever forwards the classes hold.
+
+    Returns the gated methods it took off."""
+    removed = {}
     for model_type in model_types:
         modeling = sys.modules.get(f"transformers.models.{model_type}.modeling_{model_type}")
         record = (
@@ -4051,11 +4104,29 @@ def restore_transformers_family(model_types):
         for name, value in changed_globals.items():
             setattr(modeling, name, value)
         for (cls, name), value in changed_attrs.items():
+            if getattr(vars(cls).get(name), "_unsloth_gated", False):
+                removed[cls, name] = vars(cls)[name]
             if value is _MISSING:
                 if name in vars(cls):
                     delattr(cls, name)
             else:
                 setattr(cls, name, value)
+    return removed
+
+
+@contextlib.contextmanager
+def stock_transformers_family(model_types):
+    """transformers' own classes while FastModel compiles a family; then the gated methods return if a loaded model uses them."""
+    removed = restore_transformers_family(model_types)
+    try:
+        yield
+    finally:
+        if removed:
+            loaded = [module for model in list(_FAST_PATH_MODELS) for module in model.modules()]
+            in_use = {type(module) for module in loaded}
+            for (cls, name), method in removed.items():
+                if any(issubclass(kind, cls) for kind in in_use):
+                    setattr(cls, name, method)
 
 
 def _base_weight_dtype(proj):
@@ -5253,6 +5324,7 @@ class FastLlamaModel:
             **_tokenizer_cache_kwargs,
         )
 
+        _mark_new_model_path(model, False)
         mark_unsloth_fast_path(model)
         model, tokenizer = patch_tokenizer(model, tokenizer)
         model, tokenizer = model_patcher.post_patch(model, tokenizer, correct_dtype = dtype)
@@ -5331,18 +5403,6 @@ class FastLlamaModel:
         except:
             raise RuntimeError("Unsloth: Unsuccessfully patched inner_training_loop")
 
-        import transformers.trainer
-
-        items_in_trainer = dir(transformers.trainer)
-        good_items = []
-        for item in items_in_trainer:
-            if item in inner_training_loop:
-                good_items.append(item)
-        exec(
-            "from transformers.trainer import (" + ", ".join(x for x in good_items) + ")",
-            globals(),
-        )
-
         start = re.search(r"logger\.info\([\"\'].+?Running training", inner_training_loop).span(0)[
             0
         ]
@@ -5417,8 +5477,9 @@ class FastLlamaModel:
             "    except Exception: pass",
             1,
         )
-        exec(inner_training_loop, globals())
-        Trainer._inner_training_loop = _fast_inner_training_loop
+        namespace = trainer_source_namespace(globals())
+        exec(inner_training_loop, namespace)
+        Trainer._inner_training_loop = namespace["_fast_inner_training_loop"]
 
         model.max_seq_length = max_seq_length
         m = model
@@ -5454,7 +5515,7 @@ class FastLlamaModel:
         patch_saving_functions(model)
         # The GGUF export keeps its converter to this consent, as FastBaseModel's stamp does.
         model._unsloth_trust_remote_code = trust_remote_code
-        Trainer._inner_training_loop = _fast_inner_training_loop
+        Trainer._inner_training_loop = namespace["_fast_inner_training_loop"]
 
         # Fix gradient accumulation; see #4982.
         apply_accepts_loss_kwargs_fix(model)
@@ -5600,13 +5661,12 @@ class FastLlamaModel:
         # PEFT < 0.21 drops a scalar layer 0 with layers_pattern.
         if isinstance(layers_to_transform, int) and not isinstance(layers_to_transform, bool):
             layers_to_transform = [layers_to_transform]
-        # The flag reflects the LAST load, not this model.
         _text_seq2seq = _is_text_seq2seq_config(getattr(model, "config", None))
         # Read from the class so an already wrapped PeftModel keeps the legacy path.
         _has_lora_remap = callable(getattr(type(model), "unsloth_lora_target_modules", None))
         if target_modules is _DEFAULT_TARGET_MODULES and not (_text_seq2seq or _has_lora_remap):
             target_modules = _default_lora_target_modules(model)
-        if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _text_seq2seq or _has_lora_remap:
+        if _is_new_model_path(model) or _text_seq2seq or _has_lora_remap:
             for peft_arg, flag in (
                 ("finetune_vision_layers", False),
                 ("finetune_language_layers", True),
@@ -6339,9 +6399,7 @@ class FastLlamaModel:
         # it to False, which would silently disable it at train time.
         model._unsloth_gradient_checkpointing = use_gradient_checkpointing
         reject_alora(model)
-        if os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1" or _is_text_seq2seq_config(
-            getattr(model, "config", None)
-        ):
+        if _is_new_model_path(model) or _is_text_seq2seq_config(getattr(model, "config", None)):
             return FastBaseModel.patch_peft_model(
                 model = model,
                 use_gradient_checkpointing = use_gradient_checkpointing,
@@ -6709,4 +6767,4 @@ try:
 except Exception:
     pass
 
-PatchFastRL(FastLanguageModel = FastLlamaModel)
+PatchFastRL(FastLanguageModel = FastLlamaModel, trainers_when_asked = True)

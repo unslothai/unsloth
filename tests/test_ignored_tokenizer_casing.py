@@ -52,3 +52,12 @@ def test_ignored_tokenizer_name_matched_case_insensitively():
 if __name__ == "__main__":
     test_ignored_tokenizer_name_matched_case_insensitively()
     print("ok")
+
+
+def test_sft_trainer_and_config_import_from_tokenizer_utils():
+    # Public notebooks do `from unsloth.tokenizer_utils import SFTTrainer`.
+    from unsloth.tokenizer_utils import SFTConfig, SFTTrainer
+
+    # Unsloth may have swapped in its own subclasses, so compare by name.
+    assert SFTConfig.__name__.endswith("SFTConfig")
+    assert SFTTrainer.__name__.endswith("SFTTrainer")
