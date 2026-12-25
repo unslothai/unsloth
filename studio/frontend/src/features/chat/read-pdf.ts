@@ -48,7 +48,6 @@ function readInWorker(file: Blob, password?: string, signal?: AbortSignal): Prom
   });
 }
 
-// Every worker holds its own images, so a folder of PDFs is not read all at once.
 const MAX_WORKERS = 2;
 let reading = 0;
 const waiting: (() => void)[] = [];

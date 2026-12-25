@@ -11,7 +11,6 @@ registerStoreStubResolver();
 type Reply = (data: unknown) => void;
 type Start = "runs" | "fails" | "refused" | "lacks PDF.js" | "never finishes";
 
-// The worker's module talks through `self`: give it one, and keep the handler it installs.
 const page = globalThis as unknown as Record<string, unknown>;
 let reply: Reply = () => {};
 const scope = { location: { href: "http://localhost/assets/worker.js" }, postMessage: (data: unknown) => reply(data) };
@@ -41,7 +40,6 @@ function installWorker(start: Start): void {
       this.#log.jobs++;
       if (start === "never finishes") return;
       const job = structuredClone(data);
-      // One `self` for every worker, so one job at a time.
       last = last.then(async () => {
         reply = (answer) => this.onmessage?.({ data: structuredClone(answer) });
         await onJob({ data: job });
@@ -59,7 +57,6 @@ test.afterEach(() => {
 
 const LOCKED = `/Filter /Standard /V 1 /R 2 /P -4 /O <${"41".repeat(32)}> /U <${"42".repeat(32)}>`;
 
-/** One 200 by 200 page with a ruled 2 by 2 table whose last cell is empty. */
 function pdf(title: string, encrypt = ""): File {
   const words = [[20, 150, title], [25, 105, "Region"], [105, 105, "Total"], [25, 85, "North"]] as const;
   const content = [

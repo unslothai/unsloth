@@ -8,7 +8,6 @@ export function commentLine(kind: string, author: string, on: string, text: stri
   return `[${kind}${author && ` by ${author}`}${quote && ` on "${quote}"`}: ${text}]`;
 }
 
-/** collapses extractor spacing while keeping source line breaks. */
 export function normalizeExtractedText(text: string): string {
   return text
     .replace(/[^\S\n]+/g, " ")
