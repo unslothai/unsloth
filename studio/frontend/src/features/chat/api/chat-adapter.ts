@@ -5008,7 +5008,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
 async function deepResearchRunSettings(
   runtime: ChatRuntimeState,
   threadId: string,
-  characterRun: Pick<CharacterRun, "assistant" | "system"> | null,
+  characterRun: Pick<CharacterRun, "assistant" | "researchSystem"> | null,
   readThreadRecord?: ThreadRecordReader,
 ): Promise<
   Omit<
@@ -5088,7 +5088,7 @@ async function deepResearchRunSettings(
     ? await projectHasSources(researchProjectId)
     : false;
   const researchInstructions = characterRun?.assistant
-    ? await withProjectInstructions(threadId, characterRun.system, readThreadRecord, { agentsMd: true })
+    ? await withProjectInstructions(threadId, characterRun.researchSystem, readThreadRecord, { agentsMd: true })
     : await resolveChatInstructions(
         threadId,
         params.systemPrompt,
