@@ -14,7 +14,10 @@ import tempfile
 
 import pytest
 import torch
-from real_accelerator import has_real_cuda
+
+# The ranks run this file as a script, where no conftest puts tests/_shared on sys.path.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
+from real_accelerator import has_real_cuda  # noqa: E402
 
 LAYOUTS = {
     "dp": "dp=2",
