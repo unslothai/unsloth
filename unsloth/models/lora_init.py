@@ -439,10 +439,12 @@ def adapter_used_fast_pissa(path, **hub_kwargs):
         return os.path.isfile(sidecar) and _marker_matches(sidecar, _adapter_weights(path))
     from huggingface_hub import constants, hf_hub_download
     from huggingface_hub.utils import EntryNotFoundError, HFValidationError, LocalEntryNotFoundError
-    from unsloth.models.loader_utils import _cached_as_missing
+    from unsloth._gguf_load import _gpu_loader_utils
 
     hub_kwargs = {k: v for k, v in hub_kwargs.items() if v is not None}
-    if _cached_as_missing(path, SIDECAR, hub_kwargs.get("revision"), hub_kwargs.get("cache_dir")):
+    utils = _gpu_loader_utils()
+    where = hub_kwargs.get("revision"), hub_kwargs.get("cache_dir")
+    if utils is not None and utils._cached_as_missing(path, SIDECAR, *where):
         return False
     try:
         sidecar = hf_hub_download(path, SIDECAR, **hub_kwargs)

@@ -5338,11 +5338,12 @@ def _gguf_model_paths(model_name, gguf_file, hub_kwargs):
 
 
 def _pinned_hub_kwargs(model_name, hub_kwargs):
-    from .loader_utils import _confirmed_revision
+    from .._gguf_load import _gpu_loader_utils
 
     options = {k: v for k, v in hub_kwargs.items() if v is not None}
     where = [options.get(k) for k in ("revision", "token", "local_files_only", "cache_dir")]
-    revision = _confirmed_revision(model_name, *where)
+    utils = _gpu_loader_utils()
+    revision = None if utils is None else utils._confirmed_revision(model_name, *where)
     return options if revision is None else {**options, "revision": revision}
 
 

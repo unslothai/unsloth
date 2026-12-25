@@ -4424,8 +4424,13 @@ def _fetch_repo_siblings(
 ):
     """Repo file listing from the load's one model_info call, or None on any failure."""
     try:
-        from .loader_utils import _load_model_info
-        return _load_model_info(model_name, revision, token).siblings
+        from huggingface_hub import HfApi
+
+        from .._gguf_load import _gpu_loader_utils
+
+        utils = _gpu_loader_utils()
+        ask = HfApi().model_info if utils is None else utils._load_model_info
+        return ask(model_name, revision = revision, token = token).siblings
     except Exception:
         return None
 
@@ -4459,9 +4464,10 @@ def _st_weighted_subfolder_paths(
         from huggingface_hub import hf_hub_download
 
         from unsloth_zoo.hf_cache_state import _ST_WEIGHTED_MODULE_TYPES
-        from .loader_utils import _cached_as_missing
+        from .._gguf_load import _gpu_loader_utils
 
-        if _cached_as_missing(model_name, "modules.json", revision, cache_dir):
+        utils = _gpu_loader_utils()
+        if utils and utils._cached_as_missing(model_name, "modules.json", revision, cache_dir):
             return ()
         path = hf_hub_download(
             model_name,
@@ -4772,12 +4778,12 @@ def maybe_prefetch_hf_snapshot(
     if fast_inference and not return_path:  # vLLM has its own download path
         return False
     # Every file of a load comes from the commit its config was read at. The ref is recorded in this cache too.
-    from unsloth.models.loader_utils import _pinned_commit, _confirmed_revision
+    from unsloth._gguf_load import _gpu_loader_utils
 
-    revision = (
-        _pinned_commit(_confirmed_revision(model_name, revision, token, cache_dir = cache_dir))
-        or revision
-    )
+    utils = _gpu_loader_utils()
+    if utils is not None:
+        confirmed = utils._confirmed_revision(model_name, revision, token, cache_dir = cache_dir)
+        revision = utils._pinned_commit(confirmed) or revision
 
     # A sentence-transformers repo can hold weights at the root AND in declared module subfolders. Probed once and shared, since the subdir prune and the format prune both span "/" and would drop those weights.
     st_module_paths = ()
