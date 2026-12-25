@@ -68999,6 +68999,8 @@ class LlamaCppBackend:
         from core.inference.studio_tool_loop import _WEB_FETCH_CONCURRENCY, _web_fetch_host
         from core.inference.tools import (
             _PAGE_CONTEXT_SHARE,
+            ROOM_FOR_MOST,
+            LaterRoom,
             StartedUrlRead,
             build_rag_autoinject,
             document_excerpt,
@@ -73176,18 +73178,29 @@ class LlamaCppBackend:
                                 if _result_budget < int(
                                     self._effective_context_length * _PAGE_CONTEXT_SHARE
                                 ):
-                                    _price = _after_next_fit(_size_probe)
-                                    if _price is not None:
-                                        _spent = min(_spent, _price)
-                                        _result_budget = max(
-                                            _result_budget,
-                                            tool_result_budget(
-                                                self._effective_context_length,
-                                                _iteration_max_tokens,
-                                                _spent + _pending_args,
-                                            )
-                                            // (len(_pending) + 1),
+
+                                    @functools.cache
+                                    def _price_after(spent = _spent):
+                                        price = _after_next_fit(_size_probe)
+                                        return spent if price is None else min(spent, price)
+
+                                    def _grown(budget = _result_budget):
+                                        return max(
+                                            budget, _room(_iteration_max_tokens, _price_after())
                                         )
+
+                                    # The recall tools read the price itself.
+                                    if (
+                                        _result_budget >= ROOM_FOR_MOST
+                                        and decision.tool_name
+                                        not in (
+                                            "search_conversation",
+                                            "search_knowledge_base",
+                                        )
+                                    ):
+                                        _result_budget = LaterRoom(_result_budget, _grown)
+                                    else:
+                                        _result_budget, _spent = _grown(), _price_after()
                                 if (
                                     _result_budget < _SHORT_RESULT_TOKENS
                                     and decision.tool_call_id
