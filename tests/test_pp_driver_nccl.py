@@ -8,13 +8,12 @@ import os
 import sys
 
 import pytest
-import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pp_gloo_train import MOE, checkpoint, same_training, train  # noqa: E402
+from pp_gloo_train import MOE, checkpoint, same_training, train, two_cards  # noqa: E402
 
 needs_two_gpus = pytest.mark.skipif(
-    not torch.cuda.is_available() or torch.cuda.device_count() < 2,
+    two_cards() is None,
     reason = "two pipeline stages over NCCL need two CUDA GPUs",
 )
 GRPO = dict(
@@ -49,7 +48,7 @@ def test_pp2_default_run_matches_one_gpu(case, family, tmp_path):
     args = dict(args, router_aux_loss_coef = 0.001 if family in MOE and trainer != "grpo" else 0.0)
     kw = dict(trainer = trainer, args = args, rows = 80, gc = "default", max_seq_length = 1024)
     [one] = train(str(tmp_path), "one", path, gpus = "0", **kw)
-    two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = "0,1", **kw)
+    two = train(str(tmp_path), "two", path, "pp=2", 2, gpus = two_cards(), **kw)
     for rank, res in enumerate(two):
         assert f"stage {rank}" in res["stage"], res["stage"]
     if trainer == "sft" and "padding_free" in args or "packing" in args:

@@ -297,6 +297,16 @@ if torch.distributed.is_available() and torch.distributed.is_initialized():
 """
 
 
+def two_cards():
+    """What CUDA_VISIBLE_DEVICES two pipeline ranks get, or None: two GPUs, or one that both share when
+    PP_TEST_SHARE_GPU=1 says so (NCCL_MULTI_RANK_GPU_ENABLE)."""
+    if not torch.cuda.is_available():
+        return None
+    if torch.cuda.device_count() >= 2:
+        return "0,1"
+    return "0" if os.environ.get("PP_TEST_SHARE_GPU") == "1" else None
+
+
 def checkpoint(
     family,
     path,
@@ -405,8 +415,12 @@ def train(
         }
     )
     logs, procs = [], []
+    share = world > 1 and gpus and "," not in gpus
+    if share:  # both ranks on one card: correctness only
+        full.update(NCCL_MULTI_RANK_GPU_ENABLE = "1", LOCAL_WORLD_SIZE = "1")
     for rank in range(world):
-        ranked = dict(full, RANK = str(rank), LOCAL_RANK = str(rank)) if world > 1 else full
+        local = "0" if share else str(rank)
+        ranked = dict(full, RANK = str(rank), LOCAL_RANK = local) if world > 1 else full
         logs.append(open(f"{out}.{rank}.log", "w+"))
         procs.append(
             subprocess.Popen(
