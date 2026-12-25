@@ -31,6 +31,9 @@ ENABLED = None
 FULL = os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_FULL", "0") == "1"
 # Larger batches stay segmented (bit-exact); batched whole-step 9-15% slower on T4: GPU bound.
 FULL_MAX_BSZ = int(os.environ.get("UNSLOTH_DECODE_FULL_GRAPH_MAX_BSZ", "1"))
+# Padded batches: attention runs inside the graph too, in a kernel that reads the cache length and the padding on the
+# GPU (kernels/decode_attention.py), so one graph fits every length. 0: masked from Python, once per layer and token.
+PADDED_GRAPH = os.environ.get("UNSLOTH_DECODE_PADDED_GRAPH", "1") != "0"
 # KV-cache rows are allocated in multiples of this with graphs on.
 BUCKET = 256
 # Rows the Llama-family decode path adds to the KV cache past the prompt, and grows it by.
@@ -108,8 +111,8 @@ def enabled():
 
 
 def _default_ok():
-    # RL default is NVIDIA CUDA and gfx1151 ROCm with skinny linear on (measured token-equal and
-    # faster); other HIP archs unverified (=1 still forces); XPU, MPS, CPU never use graphs.
+    # RL default is NVIDIA CUDA and the ROCm cards where a one-launch decode linear is on (measured
+    # token-equal and faster); others unverified (=1 still forces); XPU, MPS, CPU never use graphs.
     try:
         if not torch.cuda.is_available():
             return False
@@ -121,16 +124,26 @@ def _default_ok():
 
 
 def _rocm_default_ok():
+    # One card is enough: a Ryzen's own graphics is often visible too. default_covers() checks the model's cards.
+    return any(_rocm_16bit_ok(i) or _rocm_nf4_ok(i) for i in range(torch.cuda.device_count()))
+
+
+def _rocm_nf4_ok(index):
+    try:
+        from ..kernels import nf4_lora_rows_hip
+        return nf4_lora_rows_hip.runs_on(index)
+    except Exception:
+        return False
+
+
+def _rocm_16bit_ok(index):
     if os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") == "0":
         return False
-    from ..kernels import rocm_skinny_linear
-
-    if rocm_skinny_linear.triton is None:
+    try:
+        from ..kernels import rocm_skinny_linear
+        return rocm_skinny_linear.skinny_linear_supported(torch.device("cuda", index))
+    except Exception:
         return False
-    # Every visible GPU must be a measured arch (decode may use any), else the eager default.
-    count = torch.cuda.device_count()
-    archs = [torch.cuda.get_device_properties(i).gcnArchName.split(":")[0] for i in range(count)]
-    return count > 0 and all(arch in rocm_skinny_linear._ARCHS for arch in archs)
 
 
 _DEFAULT_OK = _default_ok()
@@ -173,10 +186,10 @@ def _fma_gguf_experts(model):
 
 
 def default_covers(model):
-    """Whether graph decode chosen by the unset default was measured for this model. On ROCm (gfx1151) it was
-    measured with 16-bit projection weights only, the ones the skinny decode linear takes: a 4-bit / 8-bit /
-    fp8 model there decodes eagerly unless UNSLOTH_DECODE_CUDA_GRAPHS=1. On NVIDIA CUDA a packed GGUF MoE below
-    sm80 decodes eagerly too (_fma_gguf_experts)."""
+    """Whether graph decode chosen by the unset default was measured for this model. On ROCm that is a model whose
+    projections run as one launch each: 16-bit weights (rocm_skinny_linear), or NF4 weights with LoRA, where a few
+    layers may be 16-bit (nf4_lora_rows_hip). The rest decodes eagerly there unless UNSLOTH_DECODE_CUDA_GRAPHS=1.
+    On NVIDIA CUDA a packed GGUF MoE below sm80 decodes eagerly too (_fma_gguf_experts)."""
     if ENABLED is not None:
         return True
     if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS", "") == "1":
@@ -186,32 +199,53 @@ def default_covers(model):
     d = getattr(model, "__dict__", None)
     if d is None:
         return True
-    ok = d.get(_MEASURED_WEIGHTS)
-    if ok is None:
-        ok = d[_MEASURED_WEIGHTS] = _plain_16bit_projections(model)
-    return ok
+    first = next(_projections(model), None)
+    kind, cards = d.get(_MEASURED_WEIGHTS) or (None, ())
+    if kind is None or (first is not None and _card(first) not in (None, *cards)):
+        kind, cards = d[_MEASURED_WEIGHTS] = (
+            _projection_kind(model),
+            {_card(m) for m in _projections(model)} - {None},
+        )
+    ok = {"16bit": _rocm_16bit_ok, "nf4": _rocm_nf4_ok}.get(kind)
+    if ok is None or (kind == "nf4" and not hasattr(first, "base_layer")):
+        return False
+    return bool(cards) and all(ok(index) for index in cards)
 
 
-def _plain_16bit_projections(model):
-    for name, module in model.named_modules():
-        if name.rsplit(".", 1)[-1] not in _PROJ_NAMES:
-            continue
-        base = module
+def _card(proj):
+    """Index of the card a projection's weight is on, None for a weight in RAM (it runs on one of the other's cards)."""
+    while hasattr(proj, "base_layer"):
+        proj = proj.base_layer
+    weight = next(proj.parameters(recurse = False), None)  # not .weight: packed layers compute that
+    return weight.device.index if weight is not None and weight.device.type == "cuda" else None
+
+
+def _projections(model):
+    return (m for name, m in model.named_modules() if name.rsplit(".", 1)[-1] in _PROJ_NAMES)
+
+
+def _projection_kind(model):
+    """ "16bit": all projections hold plain 16-bit weights, "nf4": bitsandbytes NF4 ones too, "other": anything else."""
+    kind = "16bit"
+    for base in _projections(model):
         while hasattr(base, "base_layer"):
             base = base.base_layer
         # Packed / computed `weight` decodes the whole matrix per read into a plain 16-bit tensor: classify by class.
         if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or isinstance(
             getattr(type(base), "weight", None), property
         ):
-            return False
+            return "other"
         weight = getattr(base, "weight", None)
-        if (
+        state = getattr(weight, "quant_state", None)
+        if state is not None and getattr(state, "quant_type", None) == "nf4":
+            kind = "nf4"
+        elif (
             type(weight) not in (torch.Tensor, torch.nn.Parameter)
             or weight.dtype not in (torch.float16, torch.bfloat16)
-            or getattr(weight, "quant_state", None) is not None
+            or state is not None
         ):
-            return False
-    return True
+            return "other"
+    return kind
 
 
 class rl_generation:
@@ -923,7 +957,8 @@ class _StepStatics:
         # Whole-step cache rows read; bool keep [bsz, 1, 1, rows] refilled before every replay.
         self.span = span
         self.keep = keep
-        self.drop = drop  # ~keep, so the graph does not invert it once per layer
+        # ~keep, so the graph does not invert it once per layer; None: kernels/decode_attention.py attends.
+        self.drop = drop
         self.embeds = embeds
 
 
@@ -1242,6 +1277,9 @@ class _ModelGraphs:
         # K._OPTIMIZER_STEPS when training last took the decode memory back (keep_for_training).
         self.released_at = None
         self.host_embedding = None
+        # Padded batches: why their graph is off, and (generate() call, buffer, length) of the padding on the GPU.
+        self.padded_off = None
+        self.padding = None
 
     def clear(self):
         self.graphs.clear()
@@ -1644,6 +1682,47 @@ def _fill_keep(state, s, mask, bsz, kv_len, cap, device):
     return keep
 
 
+def _padded_step(state, model, paged, attention_mask, kv_len):
+    """Whether this is a step of a padded batch inside generate() whose attention can run inside the graph."""
+    rows, _, bsz, n_kv_heads, head_dim = paged.shape
+    if not PADDED_GRAPH or bsz == 1 or state.padded_off is not None:
+        return False
+    # full_mask() has looked at this call's mask: new tokens only add ones.
+    if getattr(attention_mask, "_unsloth_full", None) is not False or attention_mask.shape != (
+        bsz,
+        kv_len,
+    ):
+        return False
+    sliding_window = getattr(model.config, "sliding_window", None)
+    if sliding_window is not None and rows > sliding_window:
+        return False
+    from ..kernels.decode_attention import supported
+
+    return supported(paged.device, model.config.num_attention_heads, n_kv_heads, head_dim)
+
+
+def _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device):
+    """The static bool buffer [bsz, cap] of the cache rows to attend to. Rows past the length are True but not read, so
+    one write per generate() call is enough: every new token is attended to."""
+    keep = s.get("attend")
+    if keep is None or keep.shape != (bsz, cap):
+        if keep is not None:
+            # Graphs captured against the old buffer would read freed memory.
+            state.clear()
+        with _no_inference_tensors():
+            keep = s["attend"] = torch.ones((bsz, cap), dtype = torch.bool, device = device)
+        state.padding = None
+    call = getattr(_TLS, "call", None)
+    last = state.padding
+    if (
+        last is None or call is None or last[0] is not call or last[1] is not keep
+        or last[2] + 1 != kv_len
+    ):  # fmt: skip
+        keep[:, :kv_len] = attention_mask != 0
+        keep[:, kv_len:] = True
+    state.padding = (call, keep, kv_len)
+
+
 def _static_inputs(state, bsz, device, dtype, hidden_size):
     key = (bsz, device)
     s = state.statics.get(key)
@@ -1824,15 +1903,18 @@ def decode_step(
     s["pos"].copy_(last.view(bsz, 1))
     s["slot"].fill_(seq_len)
 
-    span = _full_span(model, kv_len, cap, bsz)
-    if span is not None:
+    padded = _padded_step(state, model, paged, attention_mask, kv_len)
+    span = cap if padded else _full_span(model, kv_len, cap, bsz)
+    if padded:
+        _padding_on_gpu(state, s, attention_mask, bsz, kv_len, cap, device)
+    elif span is not None:
         mask = mask_fn(model, attention_mask, bsz, 1, s["like"], seq_len)
         if mask is not None and mask.shape[-2] != 1:
             return None
         _fill_keep(state, s, mask, bsz, kv_len, cap, device)
 
     autocast = _autocast_state()
-    key = (bsz, device, autocast, torch.is_inference_mode_enabled(), span)
+    key = (bsz, device, autocast, torch.is_inference_mode_enabled(), span, padded)
     step = state.graphs.get(key)
     if step is None and not worth_capturing(kv_len):
         state.eager_steps += 1
@@ -1845,12 +1927,18 @@ def decode_step(
         try:
             step = _capture(
                 state, model, fast_forward_inference, logits_fn, mask_fn, s, rope_len,
-                past_key_values, autocast, attention_mask, seq_len, span,
+                past_key_values, autocast, attention_mask, seq_len, span, padded,
             )  # fmt: skip
             # The warmup may have built LoRA cast caches or RoPE rows the graph now reads.
             state.fingerprint = _fingerprint(model, layers, rope_len)
         except Exception as error:
-            state.disabled = f"capture failed: {type(error).__name__}: {error}"
+            reason = f"capture failed: {type(error).__name__}: {error}"
+            if padded:
+                # Only this graph: the next step captures the one that masks from Python.
+                state.padded_off = reason
+                state.eager_steps += 1
+            else:
+                state.disabled = reason
             state.clear()
             _reset_rng_capture_flag(device)
             if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
@@ -1901,14 +1989,17 @@ def _capture(
     attention_mask,
     seq_len,
     span = None,
+    padded = False,
 ):
     if state.stream is not None and state.stream.device.index != torch.cuda.current_device():
         state.pool = None
     if state.pool is None:
         state.pool = torch.cuda.graph_pool_handle()
+    keep = drop = None
+    if span is not None:
+        keep, drop = (s["attend"], None) if padded else (s.get("keep"), s.get("drop"))
     st = _StepStatics(
-        rope_len, s["slot"], span,
-        s.get("keep") if span is not None else None, s.get("drop") if span is not None else None,
+        rope_len, s["slot"], span, keep, drop,
         s["embeds"] if state.host_embedding is not None else None,
     )  # fmt: skip
     step = _Step(st)
@@ -2027,4 +2118,5 @@ def stats(model):
         "eager_steps": state.eager_steps,
         "short_skips": state.short_skips,
         "disabled": state.disabled,
+        "padded_off": state.padded_off,
     }

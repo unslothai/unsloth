@@ -114,71 +114,84 @@ def _plain_adapters(layer: Any, x: Any) -> Any:
     return active
 
 
+def _active(layer: Any, x: Any) -> Any:
+    """The active adapters when the epilogue path takes this call, else None (PEFT's forward)."""
+    import torch
+
+    # autograd (training, or a grad-mode call) keeps PEFT's graph
+    if not _enabled_now() or x.dim() < 2 or torch.is_grad_enabled():
+        return None
+    device_type = x.device.type
+    if _autocast_on(device_type) and torch.get_autocast_dtype(device_type) != x.dtype:
+        # autocast would also recast the base output (a bf16 base overflows under fp16); defer to PEFT
+        return None
+    return _plain_adapters(layer, x)
+
+
+def _add(layer: Any, x: Any, result: Any, active: list) -> Any:
+    """``result`` (the base layer's output) plus the ``active`` adapters."""
+    import torch
+
+    if not active:
+        return result
+    if (
+        type(result) is not torch.Tensor
+        or result.dtype != x.dtype
+        or result.requires_grad
+        or result.shape[:-1] != x.shape[:-1]
+    ):
+        # Rare base layers (a subclass output, another dtype): PEFT's own sum on the output already computed.
+        # PEFT casts its sum back to the base output's dtype.
+        _count(1)
+        result_dtype = result.dtype
+        for a in active:
+            result = result + layer.lora_B[a](layer.lora_A[a](x)) * layer.scaling[a]
+        return result.to(result_dtype)
+    _count(0)
+    x2 = x.reshape(-1, x.shape[-1])
+    out = result.reshape(-1, result.shape[-1])
+    first = active[0]
+    if len(active) == 1 and not isinstance(layer.scaling[first], torch.Tensor):
+        h = x2 @ layer.lora_A[first].weight.t()
+        out = torch.addmm(out, h, layer.lora_B[first].weight.t(), alpha = float(layer.scaling[first]))
+        return out.view(result.shape)
+    # a tensor scale is read at run time, so a weight change neither recompiles nor recaptures
+    if len(active) == 1:
+        a_cat, b_cat = layer.lora_A[first].weight, layer.lora_B[first].weight
+    else:
+        a_cat = torch.cat([layer.lora_A[a].weight for a in active])
+        b_cat = torch.cat([layer.lora_B[a].weight for a in active], dim = 1)
+    scales = []
+    for a in active:
+        s = layer.scaling[a]
+        rank = layer.lora_A[a].weight.shape[0]
+        if isinstance(s, torch.Tensor):
+            scales.append(s.to(torch.float32).reshape(1).expand(rank))
+        else:
+            scales.append(torch.full((rank,), float(s), dtype = torch.float32, device = x.device))
+    scale = scales[0] if len(scales) == 1 else torch.cat(scales)
+    h = x2 @ a_cat.t()
+    if h.dtype == torch.float16:
+        # h * scale can pass fp16's 65504 where PEFT's scaled delta does not: fold the scale into B instead
+        out = torch.addmm(out, h, (b_cat.float() * scale).to(h.dtype).t())
+    else:
+        out = torch.addmm(out, (h.float() * scale).to(h.dtype), b_cat.t())
+    return out.view(result.shape)
+
+
+def add_adapters(layer: Any, x: Any, result: Any) -> Any:
+    """What the patched forward returns for ``x`` when its base layer gave ``result``; None: PEFT's own sum."""
+    active = _active(layer, x)
+    return None if active is None else _add(layer, x, result, active)
+
+
 def _forward(original: Any) -> Any:
     def forward(self: Any, x: Any, *args: Any, **kwargs: Any) -> Any:
-        import torch
-
-        # autograd (training, or a grad-mode call) keeps PEFT's graph
-        if args or kwargs or not _enabled_now() or x.dim() < 2 or torch.is_grad_enabled():
-            _count(1)
-            return original(self, x, *args, **kwargs)
-        device_type = x.device.type
-        if _autocast_on(device_type) and torch.get_autocast_dtype(device_type) != x.dtype:
-            # autocast would also recast the base output (a bf16 base overflows under fp16); defer to PEFT
-            _count(1)
-            return original(self, x, *args, **kwargs)
-        active = _plain_adapters(self, x)
+        active = None if args or kwargs else _active(self, x)
         if active is None:
             _count(1)
             return original(self, x, *args, **kwargs)
-        result = self.base_layer(x)
-        if not active:
-            return result
-        if (
-            type(result) is not torch.Tensor
-            or result.dtype != x.dtype
-            or result.requires_grad
-            or result.shape[:-1] != x.shape[:-1]
-        ):
-            # Rare base layers (a subclass output, another dtype): PEFT's own sum on the output already computed.
-            # PEFT casts its sum back to the base output's dtype.
-            _count(1)
-            result_dtype = result.dtype
-            for a in active:
-                result = result + self.lora_B[a](self.lora_A[a](x)) * self.scaling[a]
-            return result.to(result_dtype)
-        _count(0)
-        x2 = x.reshape(-1, x.shape[-1])
-        out = result.reshape(-1, result.shape[-1])
-        first = active[0]
-        if len(active) == 1 and not isinstance(self.scaling[first], torch.Tensor):
-            h = x2 @ self.lora_A[first].weight.t()
-            out = torch.addmm(
-                out, h, self.lora_B[first].weight.t(), alpha = float(self.scaling[first])
-            )
-            return out.view(result.shape)
-        # a tensor scale is read at run time, so a weight change neither recompiles nor recaptures
-        if len(active) == 1:
-            a_cat, b_cat = self.lora_A[first].weight, self.lora_B[first].weight
-        else:
-            a_cat = torch.cat([self.lora_A[a].weight for a in active])
-            b_cat = torch.cat([self.lora_B[a].weight for a in active], dim = 1)
-        scales = []
-        for a in active:
-            s = self.scaling[a]
-            rank = self.lora_A[a].weight.shape[0]
-            if isinstance(s, torch.Tensor):
-                scales.append(s.to(torch.float32).reshape(1).expand(rank))
-            else:
-                scales.append(torch.full((rank,), float(s), dtype = torch.float32, device = x.device))
-        scale = scales[0] if len(scales) == 1 else torch.cat(scales)
-        h = x2 @ a_cat.t()
-        if h.dtype == torch.float16:
-            # h * scale can pass fp16's 65504 where PEFT's scaled delta does not: fold the scale into B instead
-            out = torch.addmm(out, h, (b_cat.float() * scale).to(h.dtype).t())
-        else:
-            out = torch.addmm(out, (h.float() * scale).to(h.dtype), b_cat.t())
-        return out.view(result.shape)
+        return _add(self, x, self.base_layer(x), active)
 
     setattr(forward, _PATCHED, True)
     forward._unsloth_original = original

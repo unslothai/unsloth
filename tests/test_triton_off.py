@@ -66,6 +66,8 @@ if %(installed)r:
             spec.loader.exec_module = exec_module
             return spec
     sys.meta_path.insert(0, Finder())
+if %(gptqmodel)r:
+    import gptqmodel.kernels
 import unsloth
 from unsloth import _triton_off, torch_native_fallback
 from unsloth.kernels import cross_entropy_loss, fast_lora
@@ -79,7 +81,8 @@ large_heads = vision._patch_large_head_attention(None)  # the Gemma loader calls
 print("R " + json.dumps({"off": _triton_off.IS_OFF, "from": sorted({k.__module__ for k in kernels}),
     "hidden": sys.modules["triton"] is None, "zoo": fused_linear._HAS_TRITON,
     "torch": torch_triton.has_triton_package(), "large_heads": large_heads,
-    "told": os.environ.get("UNSLOTH_TRITON_REFUSED")}))
+    "told": os.environ.get("UNSLOTH_TRITON_REFUSED"),
+    **({"gptqmodel": gptqmodel.kernels.answers()} if %(gptqmodel)r else {})}))
 """
 
 
@@ -88,6 +91,7 @@ def _import(
     works,
     refused = "",
     before = False,
+    gptqmodel = False,
 ):
     env = {k: v for k, v in os.environ.items() if k not in off._SWITCHES}
     env.update(
@@ -110,7 +114,13 @@ def _import(
         [
             sys.executable,
             "-c",
-            IMPORT % {"works": works, "refused": refused, "installed": bool(refused)},
+            IMPORT
+            % {
+                "works": works,
+                "refused": refused,
+                "installed": bool(refused),
+                "gptqmodel": gptqmodel,
+            },
         ],
         env = env,
         capture_output = True,
@@ -144,6 +154,27 @@ def test_import_without_a_compiler(tmp_path):
         "told": None,
     }
     assert warnings == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "CC is only read on Linux")
+@pytest.mark.parametrize("works", [False, True])
+def test_gptqmodel_imported_first_hears_of_it(tmp_path, works):
+    """It notes at import whether Triton works, under these names, and crashed at the first forward."""
+    pytest.importorskip("triton")
+    (tmp_path / "gptqmodel").mkdir()
+    (tmp_path / "gptqmodel" / "__init__.py").write_text("")
+    (tmp_path / "gptqmodel" / "kernels.py").write_text(
+        "import triton\n"
+        "_TRITON_DEQUANT_AVAILABLE = TRITON_AVAILABLE = _STE_TRITON_AVAILABLE = triton_available = True\n"
+        "_NPU_AVAILABLE = PARO_TRITON_AUTOTUNE = True\n"
+        "def triton_mxfp4_available(): return TRITON_AVAILABLE\n"
+        "def answers():\n"
+        "    off = [_TRITON_DEQUANT_AVAILABLE, TRITON_AVAILABLE, _STE_TRITON_AVAILABLE, triton_available]\n"
+        "    return [*off, triton_mxfp4_available(), _NPU_AVAILABLE, PARO_TRITON_AUTOTUNE]\n"
+    )
+    state, _ = _import(tmp_path, works = works, gptqmodel = True)
+    assert state["off"] is not works
+    assert state["gptqmodel"] == [works] * 5 + [True, True]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "the refusal is simulated")

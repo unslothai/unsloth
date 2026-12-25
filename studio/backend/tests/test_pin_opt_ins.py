@@ -993,7 +993,7 @@ def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypa
     assert groups() == groups(extra = ["-b", "2048"]) == ("all", "4096", "288")
     none = (None, None, None)
     assert groups(ub = "2048") == groups(extra = ["-b", "3072"]) == none
-    assert groups(ub = "1120", free = (11100,)) == none
+    assert groups(ub = "1120", free = (11100,)) == groups()
     assert groups(extra = ["--parallel", "4"]) == groups(extra = ["--fit", "off"]) == none
     assert groups(env = {}) == groups(env = {**lent, "LLAMA_KV_LEND_KEEP": "0"}) == none
     assert groups(model = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf") == none

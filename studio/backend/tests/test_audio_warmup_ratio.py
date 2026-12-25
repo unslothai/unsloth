@@ -85,6 +85,7 @@ CASES = [
 def test_audio_warmup(
     trainer, tmp_path, monkeypatch, args_cls, steps, ratio, want_steps, want_ratio
 ):
+    import transformers.training_args  # noqa: F401 - its first load replaces sys.modules["transformers"]
     import transformers
 
     monkeypatch.setattr(transformers, "TrainingArguments", args_cls)
