@@ -2734,6 +2734,8 @@ def fast_linear_forward(
             if out is None:
                 out = flat.view(bsz, 1, -1)
             lora_added = True
+        elif isinstance(W, Float8Tensor) and (block := float8_block_linear(X, W)) is not None:
+            out = block
         else:
             out = torch_matmul(X, W.t(), out = out)
     elif type(W_quant) is NVFP4QuantState:
