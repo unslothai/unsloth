@@ -2584,6 +2584,16 @@ export const hi = {
         sttLoaded: "लोड है",
         sttUnavailable:
           "इस सर्वर पर इंस्टॉल नहीं है। लोकल डिक्टेशन चालू करने के लिए `unsloth studio update` चलाएँ।",
+        sttWhisperCppPending:
+          "whisper.cpp अभी इंस्टॉल नहीं है, इसलिए डिक्टेशन Transformers से चल रहा है। उपयुक्त संस्करण मिलते ही Studio इसे बैकग्राउंड में इंस्टॉल कर देगा।",
+        sttWhisperCppMissing:
+          "whisper.cpp इंस्टॉल नहीं है, इसलिए डिक्टेशन Transformers से चल रहा है।",
+        sttWhisperCppIncomplete:
+          "whisper.cpp की कुछ फ़ाइलें नहीं हैं, इसलिए डिक्टेशन Transformers से चल रहा है।",
+        sttWhisperCppRepair:
+          "इसे ठीक करने के लिए `unsloth studio update` चलाएँ।",
+        sttWhisperCppFailed:
+          "whisper.cpp विफल हो गया, इसलिए Studio के फिर शुरू होने तक डिक्टेशन Transformers से चलेगा।",
         sttRetry: "फिर कोशिश करें",
         sttDownloadChecking: "डाउनलोड स्थिति जाँची जा रही है…",
         sttNotDownloaded: "डाउनलोड नहीं हुआ",

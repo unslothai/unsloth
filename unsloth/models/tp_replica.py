@@ -310,7 +310,7 @@ class _Replica:
         self.attrs = []  # (module __dict__, key, previous value or _MISSING)
         self.hooks = []
         self.streamed = (
-            None  # tp_streamed_replica.Streamed: offload_layers' layers, whole, in host RAM
+            None  # tp_streamed_replica.Streamed: the offloaded layers, whole, in host RAM
         )
 
     def set(self, obj, key, value):
@@ -421,31 +421,35 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
-    streamed = None
+    replica = _Replica(select, None)
     if select == "all":
         from . import tp_streamed_replica
         from .layout_offload import bring_back
 
         if keep and what in ("generate", "for_inference"):
-            streamed = tp_streamed_replica.start(root, group)
-        if streamed is None:
+            replica.streamed = tp_streamed_replica.start(root, group)
+        if replica.streamed is None:
             bring_back(root, group, what)
+    try:
+        return _gather(root, replica, group, tp, keep, what, allow_cpu)
+    except BaseException:
+        # No room for the replica: the shards return, and offload_layers takes its layers off the GPU again.
+        root.__dict__[_REPLICA] = replica
+        release_replica(root)
+        raise
+
+
+def _gather(root, replica, group, tp, keep, what, allow_cpu):
+    select, streamed = replica.select, replica.streamed
     # generate / for_inference: the LoRA shards go through the coalesced gather too.
     generation_lora = []
     if select == "all" and not allow_cpu and what in ("generate", "for_inference"):
         generation_lora = [
             p for name, p in root.named_parameters() if "lora_" in name and tpn._is_dtensor(p)
         ]
-    try:
-        items, device, coalesce = _plan(
-            root, select, keep, what, allow_cpu, generation_lora, streamed
-        )
-    except BaseException:
-        if streamed is not None:
-            streamed.stop()
-        raise
+    items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora, streamed)
     layouts = tpn._param_layouts(root)
-    replica = _Replica(select, device) if keep else None
+    replica.device = device
     with torch.no_grad():
         pre = {}
         if coalesce:  # one all_gather per bucket instead of one per tensor
@@ -486,12 +490,7 @@ def gather_replica(
         _switch_to_one_gpu(root, replica)
     root.__dict__[_REPLICA] = replica
     if streamed is not None:
-        replica.streamed = streamed
-        try:
-            streamed.attach(replica)
-        except BaseException:
-            release_replica(root)
-            raise
+        streamed.attach(replica)
     return replica
 
 

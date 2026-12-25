@@ -10,7 +10,7 @@ it goes first and the swap second: from_pretrained / get_peft_model under such a
 - pipeline parallel: in Trainer.__init__ after the split; offload_layers = N names the same N layers one process
   would swap, and each stage swaps those it owns ("auto": each stage plans for itself). A checkpoint larger than the
   GPU is read per stage (models/pp_load.py), and then `StageHost` puts those layers in host RAM as they are read, so a
-  stage may be larger than its GPU too;
+  stage may be larger than its GPU too (not with FSDP2, which shards the loaded stage before the swap);
 - native FSDP2: it shards the trained weights only, and each rank swaps its whole frozen layers after shard_model. On
   2x RTX 3090 (2.6B parameters, 16 of 32 layers) that took 0.87 s per step and 3.5 GB, FSDP2's own CPU offload 2.06 s
   and 6.4 GB. Its own offload, which also moves trained weights and keeps one host copy over all ranks, still takes the
@@ -83,6 +83,23 @@ def take(kwargs):
         return None
     _check_zoo_keeps_shards()
     return count, depth
+
+
+def refuse_trained_layers(request):
+    """full_finetuning = True: only FSDP2's own CPU offload moves trained weights, the swap would freeze them. Raises
+    for a count; "auto" keeps every layer on the GPU, as on one GPU."""
+    if request is None:
+        return None
+    from ._utils import refuse_block_swap_load
+    from .tp_env import env_layout
+
+    layout = env_layout()
+    if layout_cuts() == "fsdp2" and (layout is None or layout.tp * layout.pp == 1):
+        return request
+    refuse_block_swap_load(
+        request[0], "streams frozen layers only, and full_finetuning = True trains them all."
+    )
+    return None
 
 
 def _check_zoo_keeps_shards():
@@ -195,6 +212,11 @@ def install(model):
     from .pp_native import _gradient_checkpointing_on
 
     count, depth = request
+    if getattr(model, "vllm_engine", None) is not None:
+        raise ValueError(
+            "Unsloth: offload_layers cannot be combined with fast_inference = True: vLLM holds the same weights on "
+            "the GPU, so moving them to host RAM frees nothing."
+        )
     if _utils.BlockSwap is None:
         _utils._check_block_swap(model)
     if not _gradient_checkpointing_on(model):
@@ -202,6 +224,9 @@ def install(model):
             "Unsloth: offload_layers needs use_gradient_checkpointing. Without it every swapped block stays on the "
             "card until backward, so there is nothing to save."
         )
+    existing = _swapper(model)
+    if existing is not None and existing.indices:
+        return existing  # a stage read into host RAM; get_peft_model asking again keeps it, as on one GPU
     if count == "auto":
         # The Trainer grows an automatic plan for its real batch on each rank alone, as under DDP.
         _utils.mark_auto_offload_for_ddp(model, True)
@@ -212,10 +237,27 @@ def install(model):
         _utils._check_block_swap(model)
         swapper = _utils._attach_block_swap(model, count, depth)
         model.__dict__[INSTALLED] = True
+        _keep_unswapped_layers(model)
         return _report(model, swapper)
     swapper = _utils.install_block_swap(model, "auto", prefetch_depth = depth)
     model.__dict__[INSTALLED] = True
+    _keep_unswapped_layers(model)
     return _report(model, swapper)
+
+
+def _keep_unswapped_layers(model):
+    """checkpoint_skip_layers = K chose its layers before the swap. A swapped layer must recompute in backward, else
+    its weights stay on the card: choose as many again among the layers that stay."""
+    from . import _utils
+
+    kept = getattr(model, "_unsloth_kept_layers", None)
+    if not kept:
+        return
+    layers = _utils.find_decoder_layers(model)
+    mine = [i for i in kept if not _utils._pipeline_stand_in(layers[i])]
+    for i in mine:
+        layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
+    model._unsloth_kept_layers = list(_utils._mark_checkpoint_skips(model, len(mine)))
 
 
 def _report(model, swapper):
@@ -261,13 +303,13 @@ def bring_back(model, group, what):
         return  # the same answer on every rank
     import torch.distributed as dist
 
-    from ._utils import capped_cuda_free_bytes
+    from ._utils import usable_cuda_bytes
 
     swapper = _swapper(model)
     held = swapper is not None and bool(swapper.indices)
     device = torch.device("cuda", torch.cuda.current_device())
     need = swapper.host_bytes() - swapper.pool_bytes() if held else 0
-    short = torch.tensor([max(0, need - capped_cuda_free_bytes(device))], device = device)
+    short = torch.tensor([max(0, need - usable_cuda_bytes(device))], device = device)
     dist.all_reduce(short, op = dist.ReduceOp.MAX, group = group)
     if short.item() > 0:
         raise RuntimeError(
@@ -400,6 +442,8 @@ def stage_host(layers, owned, load_bytes, device, config):
     """The StageHost of the load in progress, or None. load_bytes: a callable with the whole checkpoint's size."""
     if not _LOADING or _LOADING[-1][0] is None or device.type != "cuda":
         return None
+    if layout_cuts() == "fsdp2":
+        return None  # FSDP2 shards the stage first and refuses swapped layers: `install` follows it
     entry = _LOADING[-1]
     entry[2] = StageHost(
         entry[0], layers, owned, max(1, load_bytes() // len(layers)), device, config, entry[1]

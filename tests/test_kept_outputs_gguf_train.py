@@ -11,6 +11,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import os
+import sys
 import types
 
 import pytest
@@ -18,6 +20,7 @@ import torch
 from torch.utils.checkpoint import checkpoint
 
 pytest.importorskip("unsloth_zoo.kept_outputs")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_gguf_packed_expert_shared_graph import _load, _supported
 
 from unsloth.kernels import dequant_cache

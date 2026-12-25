@@ -180,11 +180,16 @@ def tensor_parallel_env_load(fn):
             resolve_for_load(fn, args, kwargs)
         if not _DEPTH["load"]:
             from . import layout_offload
-            request = layout_offload.take(kwargs)
+
+            values = _bound(fn, args, kwargs)
+            # Under vLLM the loader itself refuses a count and turns "auto" off, as on one GPU.
+            request = None if values.get("fast_inference") else layout_offload.take(kwargs)
+            if values.get("full_finetuning"):
+                request = layout_offload.refuse_trained_layers(request)
             if request is not None:
                 # The layout cuts the model first; the layers it leaves on this rank are swapped after that. A stage
                 # read on its own (larger than the GPU) puts them in host RAM as they come.
-                seq_len = _bound(fn, args, kwargs).get("max_seq_length")
+                seq_len = values.get("max_seq_length")
                 with layout_offload.stage_loading(request, seq_len) as entry:
                     out = from_pretrained(*args, **kwargs)
                 if entry[2] is not None:
