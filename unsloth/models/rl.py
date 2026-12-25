@@ -49,6 +49,7 @@ except ImportError:  # unsloth_zoo predates the scope
 
 from ..device_type import DEVICE_COUNT, DEVICE_TYPE, clean_gpu_cache
 from . import _decode_graphs
+from ._method_to_wrap import method_to_wrap
 from .rl_replacements import (
     _EXPERIMENTAL_FAST_GENERATE,
     _class_source,
@@ -239,7 +240,7 @@ def _maybe_prepare_vllm_for_resume(trainer):
 
 
 def _patch_resume_from_checkpoint_memory(trainer_class):
-    original_train = getattr(trainer_class, "train", None)
+    original_train = method_to_wrap(trainer_class, "train")
     if original_train is None:
         return
     if getattr(original_train, "_unsloth_resume_guard", False):
@@ -321,7 +322,7 @@ def _loss_only_eval_keeps_nothing(trainer, prediction_loss_only) -> bool:
 
 def _patch_loss_only_eval_flush(trainer_class) -> None:
     """Skip the eval_accumulation_steps empty_cache() flush for loss-only eval (nothing to offload)."""
-    original = getattr(trainer_class, "evaluation_loop", None)
+    original = method_to_wrap(trainer_class, "evaluation_loop")
     if original is None or getattr(original, "_unsloth_loss_only_no_flush", False):
         return
     try:
@@ -1066,7 +1067,7 @@ def _place_for_full_eval(model, device):
 def _wrap_full_eval_keeps_trainable_dtype(trainer_cls):
     """Transformers casts the whole model on standalone full eval and never casts back; flags restored in ``finally``."""
     for loop_name in ("evaluation_loop", "prediction_loop"):
-        original = getattr(trainer_cls, loop_name, None)
+        original = method_to_wrap(trainer_cls, loop_name)
         if original is None or getattr(original, "_unsloth_full_eval_wrapped", False):
             continue
 
@@ -1134,7 +1135,7 @@ def _ppo_padding_mask_modules(trainer):
 def _wrap_ppo_train(trainer_cls):
     if not hasattr(trainer_cls, "train"):
         return
-    original = trainer_cls.train
+    original = method_to_wrap(trainer_cls, "train")
     if getattr(original, "_unsloth_ppo_train_wrapped", False):
         return
 
@@ -1156,7 +1157,7 @@ def _wrap_ppo_train(trainer_cls):
 def _wrap_nonfinite_loss_log(trainer_cls):
     """transformers clears its running loss with `tr_loss -= tr_loss`, which keeps a NaN: clear it for real, and
     make train_loss the mean of the finite windows (NaN if the last one is not). UNSLOTH_CLEAR_NAN_LOSS=0: off."""
-    original = getattr(trainer_cls, "_maybe_log_save_evaluate", None)
+    original = method_to_wrap(trainer_cls, "_maybe_log_save_evaluate")
     if (
         original is None
         or getattr(original, "_unsloth_nonfinite_loss_log", False)
@@ -1395,7 +1396,7 @@ def _wrap_grpo_vllm_lora_rounding(trainer_cls, always = False):
     the previous order comes back afterwards (a later SFT keeps the fused one)."""
     from ..kernels.utils import vllm_lora_rounding
     for name in ("train", "evaluate", "predict"):
-        original = getattr(trainer_cls, name, None)
+        original = method_to_wrap(trainer_cls, name)
         if original is None or getattr(original, "_unsloth_vllm_lora_rounding", False):
             continue
 
@@ -2157,7 +2158,7 @@ def _wrap_lr_groups_optimizer(trainer_cls):
     """LoRA+ (``loraplus_lr_ratio``) and ``embedding_learning_rate`` on every patched TRL trainer, not only
     ``UnslothTrainer``: the config accepts both, so build the optimizer through ``UnslothTrainer.create_optimizer``
     (its own parameter groups) whenever either is set. Without them the trainer's own create_optimizer runs."""
-    original = trainer_cls.create_optimizer
+    original = method_to_wrap(trainer_cls, "create_optimizer")
     if getattr(original, "_unsloth_lr_groups", False):
         return
 
@@ -2441,7 +2442,7 @@ def _wrap_sft_evaluate_cap(trainer_cls):
         ("get_eval_dataloader", "eval_dataset", True, False),
         ("get_test_dataloader", "test_dataset", False, False),
     ):
-        original = getattr(trainer_cls, name, None)
+        original = method_to_wrap(trainer_cls, name)
         if original is None or getattr(original, "_unsloth_eval_cap_wrapped", False):
             continue
         setattr(trainer_cls, name, _make(original, keyword, drop_unsupervised, packs_late))
@@ -2994,7 +2995,7 @@ def _unsloth_average_gradients(ddp, bucket_bytes = 64 << 20):
 
 def _wrap_grpo_ddp_gradient_sync(trainer_cls):
     """zoo's grpo_accumulated_loss runs the unwrapped model, so DDP never all-reduces: average grads where DDP would have."""
-    original_training_step = trainer_cls.training_step
+    original_training_step = method_to_wrap(trainer_cls, "training_step")
     if getattr(original_training_step, "_unsloth_grpo_ddp_sync_wrapped", False):
         return
 
@@ -8093,7 +8094,7 @@ def patch_trl_async_grpo():
     if callable(original_sync) and not getattr(original_sync, "_unsloth_tensor_sync", False):
         trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(original_sync)
     original_init = trainer_class.__init__
-    original_train = getattr(trainer_class, "train", None)
+    original_train = method_to_wrap(trainer_class, "train")
 
     @functools.wraps(original_init)
     def __init__(
