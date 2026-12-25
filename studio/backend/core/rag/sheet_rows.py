@@ -159,13 +159,11 @@ class _Sheet:
         table, cells = self.table_at(offset), _cells(line, self.delimiter)
         if self.delimiter:
             return cells if len(cells) == len(table.names) else []
-        joined = len(cells)
-        while joined < table.width and self.starts[i] > table.body:
-            i -= 1
-            joined += len(self._row(i)) - 1
-            if joined == table.width:
-                return []
-        return cells
+        most = max(table.width, len(table.names))
+        above = len(self._row(i - 1)) if self.starts[i] > table.body else most
+        # A line break in a cell leaves two short lines; " | " in one adds a column.
+        part = len(cells) < most and above < table.width and above + len(cells) - 1 <= most
+        return [] if part or len(cells) > most else cells
 
 
 def _sheet(conn, page: tuple, filename: str, last: int) -> _Sheet | None:

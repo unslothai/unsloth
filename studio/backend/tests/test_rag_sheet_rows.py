@@ -205,11 +205,33 @@ def test_a_quote_never_closed_does_not_stop_the_search(passage_with):
     assert "\nshop9000,ok,9000" in passage_with("shop9000", "shop9000", "shops.csv", text)
 
 
-def test_a_line_break_in_a_cell_does_not_shift_the_names(passage_with):
+@pytest.mark.parametrize(
+    "row",
+    [
+        "Blue Garage | Moved from\nRed Garage, last month | 7 | 8 | 9",
+        "Blue Garage | Moved from\nRed Garage, last month | 7 | 8",
+        "Blue Garage | Moved from\nthe old\nRed Garage, last month | 7 | 8",
+        "Red Garage | North | East | 7 | 8 | 9",
+    ],
+)
+def test_marks_inside_a_cell_do_not_shift_the_names(passage_with, row):
     fill = "\n".join(f"shop{i} | fine | {i} | {i + 1} | {i + 2}" for i in range(100))
-    broken = "Blue Garage | Moved from\nRed Garage, last month | 7 | 8 | 9"
-    text = f"Sheet: Week\nShop | Note | Mon | Tue | Wed\n{fill}\n{broken}"
-    assert broken in passage_with("Red Garage", "Red Garage on Monday?", "week.xlsx", text)
+    text = f"Sheet: Week\nShop | Note | Mon | Tue | Wed\n{fill}\n{row}\n{fill}"
+    assert row in passage_with("Red Garage", "Red Garage on Monday?", "week.xlsx", text)
+
+
+def test_blank_last_columns_do_not_hide_the_names(passage_with):
+    rows = "\n".join(f"shop{i} | {i} | {i + 1}" for i in range(200))
+    text = f"Sheet: Year\nShop | Jan | Feb | Mar | Apr\n{rows}"
+    passage = passage_with("shop150", "shop150 in January?", "year.xlsx", text)
+    assert "Shop: shop150; Jan: 150; Feb: 151" in passage
+
+
+def test_a_last_column_without_a_name_does_not_hide_the_others(passage_with):
+    rows = "\n".join(f"shop{i} | {i} | {i + 1} | fine" for i in range(200))
+    text = f"Sheet: Shops\nShop | Orders | Returns\n{rows}"
+    passage = passage_with("shop150", "Orders of shop150?", "shops.xlsx", text)
+    assert "Shop: shop150; Orders: 150; Returns: 151; fine" in passage
 
 
 def test_a_table_further_down_uses_its_own_column_names(passage_with):
