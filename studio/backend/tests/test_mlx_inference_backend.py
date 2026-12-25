@@ -14736,6 +14736,44 @@ def test_an_allowed_vlm_reasoning_block_keeps_its_opener_when_the_closer_is_spec
     assert snapshots[-1] == '<think>\nx</think>{"a":1}'
 
 
+def test_a_document_keeps_text_that_spells_a_block_end(monkeypatch):
+    pytest.importorskip("llguidance")
+    wrapper = pytest.importorskip("mlx_lm.tokenizer_utils").TokenizerWrapper
+    from test_mlx_incremental_decode import _byte_level, _Resp, _text_backend
+
+    tokenizer = _byte_level()
+    framing = ["<|start|>", "<|message|>", "<|eom|>", "<|eot|>"]
+    tokenizer.add_special_tokens({"additional_special_tokens": framing})
+    document = '{"value":"a <|eom|> b <|eot|>"}'
+    ids = tokenizer.encode(" to=user<|message|>", add_special_tokens = False)
+    ids += tokenizer.encode(document, add_special_tokens = False, split_special_tokens = True)
+    backend = _text_backend(monkeypatch, tokenizer, ids)
+    backend._tokenizer = wrapper(tokenizer)
+    rendered = SimpleNamespace(
+        prompt = "<|start|>assistant", reasoning_channel_markers = ("self", "user")
+    )
+    monkeypatch.setattr(backend, "_render_text_prompt", lambda *_a, **_k: rendered)
+    messages = [{"role": "user", "content": "Return the requested value."}]
+    options = dict(
+        temperature = 0.0,
+        top_p = 1.0,
+        top_k = 0,
+        min_p = 0.0,
+        max_new_tokens = len(ids),
+        repetition_penalty = 1.0,
+        response_format = {"type": "json_object"},
+    )
+    single = list(backend._generate_text(messages, cancel_event = None, **options))
+    plan = backend._plan_text_row(messages, **options)
+    batch = [
+        snapshot
+        for token in ids
+        for snapshot in plan.stream.feed(token = token, text = plan.streamed.feed(_Resp("", token)))
+    ]
+    batch += plan.stream.flush(plan.streamed.finish(plan.stream.sampled))
+    assert single[-1] == batch[-1] == document
+
+
 @pytest.mark.parametrize("batched", [False, True])
 def test_a_vlm_document_keeps_text_that_spells_a_block_end(monkeypatch, batched):
     document = ['{"a":"b <|e', 'om|> c <|eot|>"}']

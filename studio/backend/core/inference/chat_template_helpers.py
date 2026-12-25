@@ -2563,7 +2563,7 @@ class RecipientChannelNormalizer:
             elif recipient == self._reply_recipient:
                 output.append(self._buffer[: match.start()])
                 self._buffer = self._buffer[match.end() :]
-                self._in_reply = not self._guided
+                self._in_reply = True
                 self._passthrough = self._guided
             else:
                 output.append(self._buffer[: match.start()])
