@@ -965,13 +965,15 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
             seen = 0
             if not fresh(cache):
                 # Its own count is on the card; generate says how many tokens are new.
-                new = kwargs.get("next_sequence_length")
-                seen = int(cache.get_seq_length()) if new is None else input_ids.shape[1] - new
+                count = kwargs.get("next_sequence_length")
+                seen = int(cache.get_seq_length()) if count is None else input_ids.shape[1] - count
                 attention_mask = full_width(cache, attention_mask)
         else:
             seen = cache.get_seq_length() if cache is not None else 0
         # After an inputs_embeds prompt, input_ids holds only the generated tokens.
-        inputs = {"input_ids": input_ids[:, seen if input_ids.shape[1] > seen else -1 :]}
+        new = input_ids[:, seen if input_ids.shape[1] > seen else -1 :]
+        # A copy: a slice keeps the stride of all tokens so far, which no two decode steps share.
+        inputs = {"input_ids": new.clone(memory_format = torch.contiguous_format)}
         if inputs_embeds is not None and seen == 0:
             inputs = {"inputs_embeds": inputs_embeds}
         return {

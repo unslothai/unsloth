@@ -772,3 +772,41 @@ def test_generate_over_a_fixed_cache_with_padded_rows(checkpoint):
             assert len(seen) == 12 and len({tuple(s.items()) for s in seen[1:]}) == 1
             assert ("attention_mask" in seen[1]) == (not hides.all())
             seen.clear()
+
+
+@pytest.mark.parametrize("padded", [False, True])
+def test_decode_steps_are_recorded_once_and_replayed(checkpoint, monkeypatch, padded):
+    from unsloth.models.nemochonk.static_cache import static_supported
+
+    if not static_supported():
+        pytest.skip("this transformers has no fixed linear attention cache")
+    from test_generic_decode_graphs import _Host
+    from unsloth.models import _generic_decode_graphs as GG, vision
+
+    monkeypatch.setattr(GG, "_BACKEND", type("Host", (_Host,), {"graphs": []}))
+    # The torch path for packed experts, which only the CPU takes, builds a table that no real recording builds.
+    from unsloth_zoo import mxfp4_dequant
+
+    decode, tensor = mxfp4_dequant._mxfp4_dequantize_torch, torch.tensor
+
+    def decoded(*args, **kwargs):
+        with monkeypatch.context() as patched:
+            patched.setattr(torch, "tensor", tensor)
+            return decode(*args, **kwargs)
+
+    monkeypatch.setattr(mxfp4_dequant, "_mxfp4_dequantize_torch", decoded)
+    _, converted, ids, _ = checkpoint
+    model = load(converted, torch.float32)
+    rows = torch.cat([ids[:, :20], ids[:, 5:25]])
+    mask = torch.ones_like(rows)
+    if padded:
+        rows[1, :7], mask[1, :7] = 0, 0
+    kwargs = dict(attention_mask = mask, max_new_tokens = 30, do_sample = False)
+    kwargs.update(eos_token_id = None, pad_token_id = 0, disable_compile = True)
+    with torch.no_grad():
+        want = model.generate(rows, **kwargs)
+        with vision._GraphDecodeSteps(model, {"attention_mask": mask}):
+            got = model.generate(rows, cache_implementation = "static", **kwargs)
+            stats = GG.stats(model)
+    assert torch.equal(got, want)
+    assert not stats["refusals"] and stats["captures"] == 1 and stats["replays"] == 28
