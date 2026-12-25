@@ -42,7 +42,7 @@ async function act(action: Record<string, unknown>, answers: ("allow" | "always"
   sent = [];
   const asked: string[] = [];
   const texts: (string | undefined)[] = [];
-  let last = "";
+  let last: number | null = null;
   const timer = setInterval(() => {
     const question = agentChat("new").question;
     if (!question || question.id === last) return;

@@ -1388,7 +1388,15 @@ def _graphs_off(reason, message):
     """Every block runs its graphs-off copy from now on; the pool is released at a later call."""
     if _CUDAGRAPH_STATE["off"] is None:
         _CUDAGRAPH_STATE["off"] = reason
+        _CUDAGRAPH_STATE["auto"].pop("pending", None)
         _rank0_note("off", message)
+
+
+def _note_first_graph():
+    """The "graphs on" line, held back from the decision until a graph really was recorded."""
+    message = _CUDAGRAPH_STATE["auto"].pop("pending", None)
+    if message is not None:
+        _rank0_note("auto", message)
 
 
 def _tree_manager(device):
@@ -2406,6 +2414,22 @@ def _graphs_unsafe_moe(layer, note = True):
     return True
 
 
+def _graphs_unsafe_tensor_parallel(layer, note = True):
+    """Their gradients live in graph memory the next replay reuses: the optimizer step raised "accessing gradient
+    tensor output of CUDAGraphs that has been overwritten"."""
+    split = layer.__dict__.get("_unsloth_block_graphs_tp")
+    if split is None:
+        split = any("_unsloth_tp_kind" in m.__dict__ for m in layer.modules())
+        layer.__dict__["_unsloth_block_graphs_tp"] = split
+    if split and note:
+        _rank0_note(
+            "tensor_parallel",
+            "Unsloth: block CUDA graphs do not support tensor parallel layers (UNSLOTH_BLOCK_CUDAGRAPHS=1 is "
+            "ignored); they run compiled without graphs.",
+        )
+    return split
+
+
 def _graphs_unsafe_int8(layer, note = True):
     """bitsandbytes LLM.int8 layers (load_in_8bit = "bnb") run eagerly behind a graph break (unsloth_zoo
     disables dynamo for them) and reassign weight.data every call. That once broke capture ("storage
@@ -2726,7 +2750,10 @@ def _watch_graph_captures():
             def wrapper(*args, **kwargs):
                 t = time.perf_counter()
                 try:
-                    return method(*args, **kwargs)
+                    out = method(*args, **kwargs)
+                    if captured:
+                        _note_first_graph()
+                    return out
                 finally:
                     _GRAPH_COSTS["seconds"] += time.perf_counter() - t
                     _GRAPH_COSTS["graphs"] += captured
@@ -2935,7 +2962,7 @@ def _run_pays_for_graphs():
 
 def _auto_restart_probe(auto):
     """Probe again from the first pass, without the timings, verdict and shapes seen so far."""
-    for key in ("detail", "saving", "launch", "careful", "shapes", "note", "late", "collated"):
+    for key in "detail saving launch careful shapes note pending late collated".split():
         auto.pop(key, None)
     auto.update(first = None, shape = None, device = None, passes = 0, decision = None)
     auto["host"].clear()
@@ -2960,6 +2987,7 @@ def _auto_off(auto, why):
     auto["phase"] = "off"
     auto["why"] = why
     auto["first"] = None
+    auto.pop("pending", None)
     _auto_note(f"Unsloth: block CUDA graphs stay off ({why}).")
 
 
@@ -3336,10 +3364,9 @@ def _auto_ddp_agree(auto, session, ddp, live):
             if session.get("keep") is not None:
                 session["kept"] = True
                 session["keep"](True)
-            _rank0_note(
-                "auto",
+            auto["pending"] = (
                 auto.get("note", "Unsloth: block CUDA graphs on.")
-                + f" (every {session.get('kind', 'DDP')} rank agreed)",
+                + f" (every {session.get('kind', 'DDP')} rank agreed)"
             )
         session["next"] = count + session["interval"]
         session["interval"] = min(session["interval"] * 2, max(1, _AUTO_DDP_RECHECK))
@@ -3644,6 +3671,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return why
     if _graphs_unsafe_int8(layer, note = False):
         return "8-bit layer"
+    if _graphs_unsafe_tensor_parallel(layer, note = False):
+        return "tensor parallel"
     if (
         _flex_block_mask_call(args, kwargs, note = False)
         and not _hf_packed_graphable(kwargs)
@@ -3823,7 +3852,7 @@ def _auto_settle(auto):
         "UNSLOTH_BLOCK_CUDAGRAPHS=0 keeps them off."
     )
     if not auto["ddp"]:
-        _rank0_note("auto", auto["note"])  # DDP: noted once every rank agreed
+        auto["pending"] = auto["note"]  # DDP: once every rank agreed
 
 
 def _auto_time(call, device):
@@ -6796,6 +6825,7 @@ def _wrap(
                     or _nonreentrant_refuses(self)
                     or _graphs_unsafe_moe(self)
                     or _graphs_unsafe_int8(self)
+                    or _graphs_unsafe_tensor_parallel(self)
                     or flex
                     or side
                     or (_MIXED_GRAPHS != "off" and _mixed_keep_plain(self))
