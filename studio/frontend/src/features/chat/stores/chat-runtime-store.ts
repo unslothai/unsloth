@@ -1147,7 +1147,7 @@ export function threadScopedDefault<K extends ThreadScopedSettingKey>(
     }
     return (pairingWindowDefaults ?? globalThreadScopedDefaults)?.[key];
   }
-  return globalThreadScopedDefaults?.[key];
+  return defaultsUnderOpenChat(useChatRuntimeStore.getState())?.[key];
 }
 
 /** Only a paired chat displaying its inherited default may offer to clear that default. */
@@ -1232,7 +1232,7 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
       }
     }
   }
-  if (threadScopedDefault("systemPrompt") === prompt) {
+  if (globalThreadScopedDefaults?.systemPrompt === prompt || threadScopedDefault("systemPrompt") === prompt) {
     noteThreadScopedDefaults({ systemPrompt: "" });
     if (state.activeThreadId === null && state.params.systemPrompt === prompt) {
       useChatRuntimeStore.setState({ params: { ...state.params, systemPrompt: "" } });
@@ -1568,6 +1568,22 @@ function firstSetThreadScopedValue(...values: unknown[]): unknown {
 
 /** The model-derived params the latest restore laid the open chat's values over. */
 let paramsUnderChatValues: InferenceParams | null = null;
+
+/** The defaults captured on entering the open chat, under the loaded model's memory: a load or save
+ * made inside the chat postdates them. */
+function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | null {
+  const { checkpoint } = state.params;
+  const memory = state.paramsByModel[checkpoint];
+  if (!memory || !state.rememberParamsPerModel || paramsUnderChatValues?.checkpoint !== checkpoint) {
+    return globalThreadScopedDefaults;
+  }
+  const own = getReplayedParams(true, state.paramsByModel, paramsUnderChatValues, checkpoint, true);
+  const remembered = THREAD_SCOPED_PARAM_KEYS.filter((key) => memory[key] !== undefined);
+  return {
+    ...globalThreadScopedDefaults,
+    ...Object.fromEntries(remembered.map((key) => [key, own[key]])),
+  };
+}
 
 function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   paramsUnderChatValues = params;
@@ -6668,6 +6684,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
           else captured.reasoningEffort = onRecord;
         }
         globalThreadScopedDefaults = captured as ThreadScopedSettings;
+      } else {
+        globalThreadScopedDefaults = defaultsUnderOpenChat(state);
       }
       threadScopedSettingsThreadId = threadId;
       explicitlyEditedThreadFields.clear();
@@ -6683,23 +6701,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};
       const paramsPatch: Record<string, unknown> = {};
-      // Leaving a chat: memory saved inside it postdates the defaults captured on entry.
-      const checkpoint = state.params.checkpoint;
-      const modelMemory = state.paramsByModel[checkpoint];
-      const modelDefaults =
-        threadId === null &&
-        state.rememberParamsPerModel &&
-        paramsUnderChatValues?.checkpoint === checkpoint
-          ? getReplayedParams(
-              true,
-              state.paramsByModel,
-              paramsUnderChatValues,
-              checkpoint,
-              true,
-              loadedContextFor(checkpoint) ??
-                (isExternalModelId(checkpoint) ? externalDisplayCap(checkpoint) ?? undefined : state.loadedContextLength ?? undefined),
-            )
-          : null;
+      const { checkpoint } = state.params;
       const unpickedEffort =
         !globalReasoningEffortSaved && isExternalModelId(checkpoint) ? state.reasoningEffortDefault : null;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
@@ -6749,15 +6751,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         const value =
           key === "reasoningEffort" && stored?.[key] === undefined && unpickedEffort
             ? unpickedEffort
-            : modelDefaults &&
-            (isRecommendedSamplingKey(key) || key === "minPMode" || key === "repetitionPenalty") &&
-            modelMemory?.[key] !== undefined
-              ? modelDefaults[key]
-              : firstSetThreadScopedValue(
-                  stored?.[key],
-                  npuPillDefault(state.params.checkpoint, key),
-                  globalThreadScopedDefaults?.[key],
-                );
+            : firstSetThreadScopedValue(
+                stored?.[key],
+                npuPillDefault(checkpoint, key),
+                globalThreadScopedDefaults?.[key],
+              );
         if (value === undefined) continue;
         applied[key] = value;
         if (isClampedPillKey(key)) {
