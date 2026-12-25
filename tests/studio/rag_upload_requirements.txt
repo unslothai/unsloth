@@ -12,10 +12,10 @@ certifi==2026.10.18
 cffi==2.1.1
 charset-normalizer==3.5.1
 click==8.5.0
-cryptography==50.0.1
+cryptography==51.0.1
 fastapi==0.141.1
 filelock==4.3.0
-fsspec==2026.7.0
+fsspec==2026.9.0
 h11==0.16.0
 hf-xet==1.6.0
 httpcore==1.0.9

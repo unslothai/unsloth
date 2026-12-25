@@ -4,7 +4,7 @@ anyascii<1,>=0.3.3
 chardet<6,>=3.0.2
 duckdb<2,>=1.5.0
 faker<21,>=20.1.0
-fsspec<2026,>=2025.3.0
+fsspec>=2026.9.0,<2027
 httpx<1,>=0.27.2
 httpx-retries<1,>=0.4.2
 json-repair<1,>=0.48.0
@@ -18,7 +18,7 @@ networkx<4,>=3.0
 python-json-logger>=3,<4
 ruff<1,>=0.14.10
 scipy<2,>=1.11.0; sys_platform != "win32"  # Windows: see ../extras.txt
-sqlfluff<4,>=3.2.0
+sqlfluff>=4.6.1,<5
 tiktoken<1,>=0.8.0
 # Local seed plugin deps (plugins installed with --no-deps)
 requests>=2.31
