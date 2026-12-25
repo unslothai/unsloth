@@ -29,6 +29,7 @@ from utils.process_lifetime import (
 )
 from utils import binary_scan
 from utils.native_path_leases import child_env_without_native_path_secret
+from utils.rocm_blas_env import strip_torch_blas_env
 from utils.subprocess_compat import (
     windows_hidden_subprocess_kwargs,
     windows_loader_error_boxes_suppressed,
@@ -296,6 +297,7 @@ def _lib_path_var() -> str:
 def runtime_env(binary: str, base_env: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Child env with the binary dir on the library path for bundled libs; also strips the native-path lease secret so the child cannot mint grants."""
     env = child_env_without_native_path_secret(os.environ if base_env is None else base_env)
+    strip_torch_blas_env(env)
     var = _lib_path_var()
     bindir = str(Path(binary).resolve().parent)
     dirs = [bindir]
