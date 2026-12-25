@@ -13,16 +13,20 @@ import tokenize
 import importlib.util
 import os
 import itertools
+import json
 import pathlib
 import re
 import stat
+import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 from loggers import get_logger
 from utils.hf_cache_settings import active_hf_hub_cache
 from utils.paths.path_utils import is_appledouble_metadata
+from utils.process_lifetime import child_popen_kwargs
+from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 
 logger = get_logger(__name__)
 
@@ -212,7 +216,7 @@ _FALLBACK_PATTERNS: tuple[tuple[re.Pattern, str, str], ...] = (
         CRITICAL,
     ),
     (
-        re.compile(r"/tmp/\S+.*(?:subprocess|os\.system|os\.popen|Popen|chmod.*\+x)", re.DOTALL),
+        re.compile(r"/tmp/\S.*(?:subprocess|os\.system|os\.popen|Popen|chmod.*\+x)", re.DOTALL),
         "tmp-staged-dropper",
         CRITICAL,
     ),
@@ -473,13 +477,55 @@ def _scan_content(content: str, filename: str) -> list[Finding]:
     return findings
 
 
+# Where the patterns begin to read on to the end of the file. Places times length bounds their work.
+_SCAN_STARTS_RE = re.compile(
+    r"(?i:/tmp/|/bin/|hkey_|os\.environ|open|path|read_|compile|array|chr|decode|rsa|service|secret|token"
+    r"|password|api_key|private_key|\.add|\.write|virtualbox|vmware|txt|resolver|glob|exec|eval|import_"
+    r"|mnemonic|while|chmod|browser)|\s{99}|\d{99}"
+)
+_MAX_WORK_HERE = 10_000_000
+# Their patterns also read on from a second place, which the product above does not count.
+_SCAN_IN_CHILD_RE = re.compile(r"socket|-----BEGIN|sleep\s*\(|rotate\s*=")
+_MAX_WORKER_SECONDS = 60
+
+
+def _scan_is_short(content: str) -> bool:
+    starts = sum(1 for _ in _SCAN_STARTS_RE.finditer(content))
+    return starts * len(content) <= _MAX_WORK_HERE and not _SCAN_IN_CHILD_RE.search(content)
+
+
+def _scan_files(files: dict[str, str]) -> list[Finding]:
+    return [f for name, content in files.items() for f in _scan_content(content, name)]
+
+
+def _scan_in_child(files: dict[str, str]) -> list[Finding]:
+    """The same scan in a child process: `re` holds the interpreter lock, so here one long file would stop every other
+    request. Files it cannot finish are reported as a finding nobody can approve, never as clean."""
+    try:
+        child = subprocess.run(
+            [sys.executable, "-m", "utils.security.remote_code_scan"],
+            input = json.dumps(files).encode(),
+            stdout = subprocess.PIPE,
+            stderr = subprocess.DEVNULL,
+            cwd = pathlib.Path(__file__).parents[2],
+            timeout = _MAX_WORKER_SECONDS,
+            check = True,
+            **child_popen_kwargs(),
+            **windows_hidden_subprocess_kwargs(),
+        )
+        # The last line: a log handler may write to stdout, too.
+        return [Finding(**f) for f in json.loads(child.stdout.splitlines()[-1])]
+    except Exception as exc:  # no answer of any kind may read as clean
+        logger.warning("Could not finish the scan of %s: %s", ", ".join(files), type(exc).__name__)
+        return [Finding(CRITICAL, name, "could-not-be-scanned") for name in files]
+
+
 def scan_remote_code_files(files: dict[str, str]) -> ScanResult:
     """Scan a mapping of {filename: content} and return aggregated findings."""
     result = ScanResult(fingerprint = remote_code_fingerprint(files))
-    for name, content in files.items():
-        if not name.endswith(".py"):
-            continue
-        result.findings.extend(_scan_content(content or "", name))
+    python = {name: content or "" for name, content in files.items() if name.endswith(".py")}
+    short = all(map(_scan_is_short, python.values()))
+    result.findings = (_scan_files if short else _scan_in_child)(python)
     return result
 
 
@@ -881,3 +927,7 @@ def _add_external_refs(files: dict, refs, hf_token, model_name: str) -> bool:
             if isinstance(files, RemoteCodeFiles):
                 files.external[f"{repo}--{fn}"] = (repo, fn)
     return True
+
+
+if __name__ == "__main__":
+    print("\n" + json.dumps([asdict(f) for f in _scan_files(json.load(sys.stdin.buffer))]))
