@@ -180,9 +180,7 @@ type BatchOptions = {
   annotate?: (text: string, source: string) => string;
 };
 
-/** Texts go out in numbered batches; a batch whose reply does not number every text goes again one by one.
- *  `onBatch` sees the translations so far (null = not yet) and how many texts lead up to the batch's end;
- *  with `overlap` some later texts can be there already. */
+/** `onBatch` sees the translations so far (null = not yet) and the count through the batch's end; with `overlap`, later ones may be filled. */
 export async function translateTexts(
   sources: readonly string[],
   complete: Complete,

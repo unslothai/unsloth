@@ -296,7 +296,7 @@ test("an unmount that detaches, or a non-resumable stream, sends no stream id or
 for (const [name, error, status, retryAfter] of [
   ["an HTTP 429", { message: "Slow down", code: "429", retry_after: "7" }, 429, "7"],
   ["an overloaded provider", { message: "Overloaded", code: "529" }, 529, undefined],
-  // As the backend sends them; `code` stays 502 because the chat tool loop retries that.
+  // As the backend sends them: `code` stays 502, which the chat tool loop retries.
   [
     "OpenAI's limit in an open stream",
     { message: "Try again in 1.2s. (rate_limit_exceeded)", type: "provider_error", code: "502" },

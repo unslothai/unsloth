@@ -76,7 +76,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-// Until the last overlapped run would have ended one at a time, its requests still count for the next run.
+// Overlapped requests count for the next run until one at a time would have ended.
 let lastRun = { key: "", until: 0 };
 
 type Part<T> = {
@@ -167,7 +167,7 @@ export function runParts<T>(options: {
           fail(part);
           throw error;
         }
-        // Again once, alone, and no sooner than one at a time would have sent it.
+        // Again once, alone; a 429 waits until one at a time would have sent it.
         alone = true;
         wait = refusal;
       } finally {
@@ -178,7 +178,7 @@ export function runParts<T>(options: {
           lastRun = { key, until };
         }
         active -= 1;
-        // After a refused part has queued again, so it keeps its place.
+        // After the refused part queues again, so it keeps its place.
         queueMicrotask(admit);
       }
     }
@@ -196,7 +196,7 @@ export function runParts<T>(options: {
       };
       running.set(part, own);
       own.result = start(part, (send) => request(part, own, send));
-      // Its turn may come later, and the error belongs there.
+      // Only stops later parts; the error is thrown on this part's own turn.
       own.result.catch(() => fail(part));
     }
   };

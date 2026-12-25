@@ -435,7 +435,6 @@ type Complete = (
   request?: Partial<PartRequest> & { names?: readonly NameSpelling[] },
 ) => Promise<string>;
 
-/** Local models take one part at a time: their slots share one context window. */
 function connectionOverlap(requestModel: string): OverlapOptions | undefined {
   const routing = resolveExternalRouting(requestModel);
   if (routing.kind !== "external") return undefined;

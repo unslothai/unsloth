@@ -135,7 +135,7 @@ function setup(
       },
       modelId: "custom" as never,
       custom: {
-        // The pace is remembered per model, so unrelated runs get their own.
+        // Pace is kept per model, so each run gets its own id.
         id: options.model ?? `external::${Math.random()}::${models}`,
         name: "m",
       } as never,
