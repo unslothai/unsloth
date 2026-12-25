@@ -365,9 +365,10 @@ def test_auto_starts_only_when_steps_wait(make, monkeypatch):
         # Measured waits. RTX 3090 with a slow CPU: the thread made these steps up to 5% slower ...
         ([0.0095] * 20, 1, 0.381, False),
         ([0.0184] * 20, 1, 0.388, False),
-        # ... and these up to 26% faster, as on an RTX 5060 Ti and, with 4 batches a step, on a T4.
+        ([0.0159] * 20, 1, 0.2315, False),
+        # ... and these up to 26% faster, as with 4 batches a step on an RTX 5060 Ti and on a T4.
         ([0.0625] * 20, 1, 0.297, True),
-        ([0.134] * 20, 1, 1.122, True),
+        ([0.134] * 20, 4, 1.122, True),
         ([0.285] * 20, 4, 6.311, True),
         # Less than 1% of the step, and single slow reads.
         ([0.13] * 20, 4, 14.4, False),
