@@ -69853,6 +69853,10 @@ class LlamaCppBackend:
                     chain = strip_llama3_leading_sentinels(chain[end + 1 :].lstrip()).lstrip(
                         " \t\n\r;"
                     )
+                if not chain and _answer_is_call_only(answer):
+                    return None
+            if at_end and _answer_is_call_only(answer):
+                return cleaned[: len(cleaned) - len(answer)]
             # Inside the first container after ordinary scalars no call key is possible
             # yet. The closing chunk, later fields, chains and final flush use the full strip.
             if (
@@ -69885,14 +69889,14 @@ class LlamaCppBackend:
             if not has_tool_signal(lead) and not (
                 gate
                 and (
-                    strip_leading_bare_json_call(lead, gate) != lead
+                    strip_leading_bare_json_call(lead, gate, blocked_too = True) != lead
                     or leading_bare_gemma_call_is_promotable(lead, gate)
                 )
             ):
                 return False
             kept = _LEAD_RAW_THINK_RE.sub("", _strip_tool_markup(answer, final = True), count = 1)
             if gate:
-                kept = strip_leading_bare_json_call(kept.lstrip(), gate)
+                kept = strip_leading_bare_json_call(kept.lstrip(), gate, blocked_too = True)
             return not kept.strip()
 
         def _strip_tool_markup_streaming(text: str, *, force: bool = False) -> str:
