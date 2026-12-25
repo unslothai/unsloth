@@ -237,15 +237,24 @@ function namesAnotherFile(line: string, { start, end }: Placed, attached: Placed
   return !nextIsAttached && isFileName(next) && (!word || attached.length === 0);
 }
 
-const placesOf = (line: string, files: TextFile[]) =>
-  files.flatMap((file) =>
-    [...line.matchAll(new RegExp(file.mention(), "gu"))].map(({ 0: text, index }) => ({ file, start: index, end: index + text.length })),
-  );
+// "my app.py" does not also name app.py, so the longest name wins.
+function placesOf(text: string, files: TextFile[]) {
+  let covered = 0;
+  return files
+    .flatMap((file) =>
+      [...text.matchAll(new RegExp(file.mention(), "gu"))].map(({ 0: name, index }) => ({ file, start: index, end: index + name.length })),
+    )
+    .sort((a, b) => a.start - b.start || b.end - a.end)
+    .filter(({ start, end }) => start >= covered && (covered = end));
+}
+
+// main.py:90, main.py(90,5), main.py#L12-L40
+const SHORTHAND = new RegExp(`(?::|\\(|[\\s,:#]*l)(${NUMBER})(?:-l?(${NUMBER}))?`, "uy");
 
 // "line 3 of a.py with line 4 of b.py": files and mentions that take turns pair up in order, else each mention means every file.
 function filesOf(mentions: Mention[], named: (Placed & { file: TextFile })[], files: TextFile[]): Map<Mention, TextFile[]> {
   const items: (Placed & { file?: TextFile; mention?: Mention })[] = [
-    ...named.filter((a) => !named.some((b) => b !== a && b.start <= a.start && a.end <= b.end && b.end - b.start > a.end - a.start)),
+    ...named,
     ...mentions.map((mention) => ({ mention, start: mention.start, end: mention.end })),
   ].sort((a, b) => a.start - b.start);
   const fileRuns: TextFile[][] = [];
@@ -274,13 +283,12 @@ function namedLines(typed: string, files: TextFile[], current: TextFile[]): Map<
       }
     }
   };
-  const named = files.filter((file) => new RegExp(file.mention(), "u").test(text));
-  for (const file of named) {
-    // main.py:90, main.py(90,5), main.py#L12-L40
-    for (const [, first, last] of text.matchAll(new RegExp(`${file.mention()}(?::|\\(|[\\s,:#]*l)(${NUMBER})(?:-l?(${NUMBER}))?`, "gu"))) {
-      want([file], [[Number(first), Number(last ?? first)]]);
-    }
+  const places = placesOf(text, files);
+  for (const { file, end } of places) {
+    const [, first, last = first] = matchesAt(SHORTHAND, text, end) ?? [];
+    if (first) want([file], [[Number(first), Number(last)]]);
   }
+  const named = [...new Set(places.map(({ file }) => file))];
   for (const line of text.split("\n")) {
     const mentions = [...linesAfterWord(line), ...linesBeforeWord(line)];
     if (mentions.length === 0) continue;

@@ -190,6 +190,9 @@ test("with several files, the line comes from the file the question names, else 
     ["my app.py", row(3, "mine")],
     ["util.py", row(4, "util")],
   ]);
+  for (const question of ["my app.py:3", "What is line 3 of my app.py?", "my app.py#L3?\nwhy"]) {
+    assert.deepEqual(added(user(question, code, mine)), [["my app.py", row(3, "mine")]], question);
+  }
   const pasted = file("Traceback.txt", rows("trace", 200), true);
   assert.deepEqual(added(user("What is line 90?", code, pasted)), lines(row(90)));
   assert.deepEqual(added(user("What is line 90?", pasted)), [["Traceback.txt", row(90, "trace")]]);
