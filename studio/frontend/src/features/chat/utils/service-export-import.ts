@@ -177,7 +177,10 @@ function withSourceLinks(text: string, references: unknown): string {
       const line = read.slice(read.lastIndexOf("\n", at - 1) + 1, at);
       // The page drops what follows a row's last bar.
       const closesRow = bar && /^[ \t>]*\|/.test(line) && /^[ \t]*(?:\n|$)/.test(read.slice(end));
-      const gap = /(?:^|\s)$/.test(closesRow ? line : line + bar) ? "" : " ";
+      // Text on a closing fence's line would keep the formula open.
+      const gap = /^[ \t>]*\$\$[ \t]*$/.test(line + bar)
+        ? `\n\n${/^[ \t>]*/.exec(line)?.[0]}`
+        : /(?:^|\s)$/.test(closesRow ? line : line + bar) ? "" : " ";
       return closesRow ? `${gap}${sources} ${bar}` : `${bar}${gap}${sources}`;
     },
   );

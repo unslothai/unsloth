@@ -222,6 +222,7 @@ test("a ChatGPT web answer keeps its links where it cited them", () => {
 test("a ChatGPT link never lands inside code or another link", () => {
   const answer = (text: string) => chatGPTAnswer(text, sources);
   const mark = cite("turn0search1");
+  assert.equal(answer(`$$\nx = 2\n$$ ${mark}\nDone.`), `$$\nx = 2\n$$ \n\n(${corner})\nDone.`);
   assert.equal(answer(`\`\`\`bash\nnpm i ${mark}\n\`\`\`\nDone.`), `\`\`\`bash\nnpm i \n\`\`\`\n\n(${corner})\nDone.`);
   assert.equal(
     answer(`1. Run:\n   ~~~\n   npm i\n   ~~~ ${mark}\n2. Then:\n   ~~~\n   npm t${cite("turn1view0")}\n   ~~~\n3. Done.`),
