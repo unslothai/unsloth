@@ -200,6 +200,36 @@ def test_vllm_keeps_the_refusal(launch, monkeypatch):
     assert seen == [2, None]  # the loader sees it and refuses, as on one GPU
 
 
+def test_full_finetuning_is_refused_except_under_fsdp2_alone(launch, monkeypatch):
+    from unsloth.models import tp_env
+
+    seen = []
+
+    @tp_env.tensor_parallel_env_load
+    def from_pretrained(model_name, **kwargs):
+        seen.append(kwargs.get("offload_layers"))
+        return Model()
+
+    def load(count):
+        model = from_pretrained("m", full_finetuning = True, offload_layers = count)
+        return layout_offload.asked(model)
+
+    launch("fsdp2")
+    assert load(2) == (2, 2)
+    for cut in ("pp", "tp", "ep"):
+        launch(cut)
+        seen.clear()
+        with pytest.raises(ValueError, match = "full_finetuning"):
+            load(2)
+        assert seen == []  # before anything loads
+        assert load("auto") is None and seen == [None]
+    launch("fsdp2")
+    for sizes in (dict(tp = 2, pp = 1), dict(tp = 1, pp = 2)):
+        monkeypatch.setattr(tp_env, "env_layout", lambda: types.SimpleNamespace(**sizes))
+        with pytest.raises(ValueError, match = "full_finetuning"):
+            layout_offload.refuse_trained_layers((2, 2))
+
+
 def test_fsdp2_leaves_frozen_layers_to_the_swap_or_takes_the_count_itself(monkeypatch):
     from unsloth.models.fsdp2_native import FSDP2Config
 

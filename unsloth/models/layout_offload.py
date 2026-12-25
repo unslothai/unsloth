@@ -85,6 +85,23 @@ def take(kwargs):
     return count, depth
 
 
+def refuse_trained_layers(request):
+    """full_finetuning = True: only FSDP2's own CPU offload moves trained weights, the swap would freeze them. Raises
+    for a count; "auto" keeps every layer on the GPU, as on one GPU."""
+    if request is None:
+        return None
+    from ._utils import refuse_block_swap_load
+    from .tp_env import env_layout
+
+    layout = env_layout()
+    if layout_cuts() == "fsdp2" and (layout is None or layout.tp * layout.pp == 1):
+        return request
+    refuse_block_swap_load(
+        request[0], "streams frozen layers only, and full_finetuning = True trains them all."
+    )
+    return None
+
+
 def _check_zoo_keeps_shards():
     """unsloth_zoo 2026.12.13 and older lose a tensor parallel shard when Trainer.train() moves the model."""
     from .tp_env import env_layout
