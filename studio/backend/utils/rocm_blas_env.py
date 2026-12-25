@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``HIPBLASLT_TENSILE_LIBPATH`` files only fit the build they came with, so engines with their own hipBLASLt must not get PyTorch's.
-Also tells an RX 9000 hipBLASLt with wrong 16-bit products from a fixed one."""
+"""``HIPBLASLT_TENSILE_LIBPATH`` files only fit the build they came with, so engines with their own hipBLASLt must not get PyTorch's."""
 
 from __future__ import annotations
 
@@ -16,8 +15,8 @@ def strip_torch_blas_env(env: MutableMapping[str, str]) -> None:
     env.pop(HIPBLASLT_LIBPATH_ENV, None)
 
 
-# AMD's hipBLASLt puts register waits into its RX 9000 kernels since rocm-libraries#16097. Older kernels sometimes return
-# wrong 16-bit products (rocm-libraries#17314). This small file shows which build it is: 57 waits in a new one, 0 before.
+# hipBLASLt from before rocm-libraries#16097 may return wrong 16-bit products on RX 9000 (rocm-libraries#17314).
+# That change added register waits; they date the build (57 in this small file, 0 before) and are not known to be the cure.
 _RX9000_ARCHS = ("gfx1200", "gfx1201")
 _S_WAIT_ALU = b"\x88\xbf"
 

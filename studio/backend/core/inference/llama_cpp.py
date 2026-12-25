@@ -41449,8 +41449,8 @@ class LlamaCppBackend:
         """True when system ROCm hides GPUs the bundle sees; the prepend crash-proofs bundled
         ROCR/amdkfd mismatches (#7208), but HIP init fails silently on a mismatched system copy
         (#14906); with no crash there is no load_model retry, so the binary is probed once per
-        build. Also true when the system hipBLASLt is the older one with wrong 16-bit products on
-        RX 9000 and the bundle lists as many GPUs; else the prepend stays."""
+        build. Also true when the system hipBLASLt is older than the bundle's on RX 9000 and the
+        bundle lists as many GPUs; else the prepend stays."""
         resolved = _resolve_llama_binary(binary)
         key = str(resolved.parent)
         revision = LlamaCppBackend._binary_stamp(resolved)
@@ -41476,18 +41476,17 @@ class LlamaCppBackend:
                 return False
             if older_blas:
                 logger.warning(
-                    "The system ROCm (%s) has an older hipBLASLt that can return wrong 16-bit matrix "
+                    "The system ROCm (%s) has an older hipBLASLt that may return wrong 16-bit matrix "
                     "products on RX 9000 cards; using the bundled ROCm runtime.",
                     ":".join(system_dirs),
                 )
-                LlamaCppBackend._remember_bundle_only_rocm(binary)
-                return True
-            logger.warning(
-                "llama-server lists no GPU with the system ROCm libraries (%s) ahead of its "
-                "bundled runtime, but lists %s without them; using the bundled ROCm runtime.",
-                ":".join(system_dirs),
-                ", ".join(bundled),
-            )
+            else:
+                logger.warning(
+                    "llama-server lists no GPU with the system ROCm libraries (%s) ahead of its "
+                    "bundled runtime, but lists %s without them; using the bundled ROCm runtime.",
+                    ":".join(system_dirs),
+                    ", ".join(bundled),
+                )
             LlamaCppBackend._remember_bundle_only_rocm(binary)
             return True
 
