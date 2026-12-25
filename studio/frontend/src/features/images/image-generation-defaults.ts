@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { modelPathIdentity } from "../../lib/model-path-identity.ts";
 import { explicitFamily } from "../model-picker/components/model-selector/family-override.ts";
 
 export const DEFAULT_GEN = { steps: 9, guidance: 0 };
@@ -117,7 +118,7 @@ export function defaultsFor(repoId: string): {
 } {
   // Mirrors the backend's name_key_in, so both tables resolve one spelling alike.
   const fold = (text: string) => text.replace(/[-_.\s]+/g, "-");
-  const id = repoId.toLowerCase();
+  const id = modelPathIdentity(repoId).toLowerCase();
   const folded = fold(id);
   const matched = MODEL_DEFAULTS.find(
     (entry) => id.includes(entry.match) || folded.includes(fold(entry.match)),
@@ -136,7 +137,7 @@ const DEFAULT_SIZES: ReadonlyArray<{ match: string; width: number; height: numbe
 /** The text-to-image size a pick of this key starts at, or null to keep the current size. */
 export function defaultSizeFor(repoId: string): { width: number; height: number } | null {
   const fold = (text: string) => text.replace(/[-_.\s]+/g, "-");
-  const id = repoId.toLowerCase();
+  const id = modelPathIdentity(repoId).toLowerCase();
   const hit = DEFAULT_SIZES.find((entry) => id.includes(entry.match) || fold(id).includes(fold(entry.match)));
   return hit ? { width: hit.width, height: hit.height } : null;
 }
@@ -156,7 +157,7 @@ const DISTILLED_CHECKPOINT_FAMILY: Readonly<Record<string, string>> = {
 
 function fileNamesOtherCheckpoint(repoId: string, ggufFilename: string): boolean {
   const fold = (text: string) => text.replace(/[-_.\s]+/g, "-");
-  const id = repoId.toLowerCase();
+  const id = modelPathIdentity(repoId).toLowerCase();
   const hit = MODEL_DEFAULTS.find((entry) => id.includes(entry.match) || fold(id).includes(fold(entry.match)));
   const family = hit ? DISTILLED_CHECKPOINT_FAMILY[hit.match] : undefined;
   const file = ggufFilename.split(/[\\/]/).pop()?.toLowerCase() ?? "";
@@ -242,7 +243,7 @@ export function resolutionFor(
 ): { width: number; height: number } {
   const fold = (text: string) => text.toLowerCase().replace(/[-_.\s]+/g, "-");
   const native = NATIVE_CANVAS.find((entry) =>
-    fold(repoId).includes(fold(entry.match)),
+    fold(modelPathIdentity(repoId)).includes(fold(entry.match)),
   );
   if (native) {
     return { width: native.width, height: native.height };
@@ -264,7 +265,7 @@ export function resolutionFor(
   if ((build.transformerQuantSource ?? "").toLowerCase() === "auto") {
     return DEFAULT_RESOLUTION;
   }
-  const id = repoId.toLowerCase();
+  const id = modelPathIdentity(repoId).toLowerCase();
   const matched = QUANTISED_CANVAS.find(
     (entry) => id.includes(entry.match) && entry.schemes.includes(scheme),
   );

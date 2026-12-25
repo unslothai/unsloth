@@ -196,3 +196,62 @@ def test_the_transformers_and_mlx_render_takes_the_chat():
 
     prompt = apply_chat_template_for_generation(_Tokenizer(), _CHATS["opens with two"])
     assert "A1\n\nA2" in prompt and prompt.index("A2") < prompt.index("Q1")
+
+
+_RUN = [_user("Q1"), _reply("", tool_calls = _CALLS), _RESULT]
+_REFUSED = {
+    "after a tool result": ("Ministral-3-3B-Instruct-2512", "mistral-7b-instruct-v0.3"),
+    "after a question without a reply": _STRICT,
+    "after a notice": ("Ministral-3-3B-Instruct-2512", "mistral-7b-instruct-v0.3"),
+}
+_ASKED = {
+    "after a tool result": [*_RUN, _user("Q2")],
+    "after a question without a reply": [_user("Q1"), _reply("A1"), _user("NOTE"), _user("Q2")],
+    "after a notice": [*_RUN, _user("NOTE"), _user("Q2")],
+}
+
+
+@pytest.mark.parametrize("chat", _ASKED)
+@pytest.mark.parametrize("family", _FAMILIES)
+def test_a_user_turn_that_follows_no_reply(family, chat):
+    template, messages = _FAMILIES[family], _ASKED[chat]
+    sent = turns_the_template_takes(messages, template)
+    if family not in _REFUSED[chat]:
+        assert sent is messages
+        return
+    with pytest.raises(ValueError, match = "(?i)alternate"):
+        _render(template, messages)
+    prompt = _render(template, sent)
+    places = [prompt.index(m["content"]) for m in messages if m["content"]]
+    assert places == sorted(places)
+    assert turns_the_template_takes(sent, template) is sent
+
+
+@pytest.mark.parametrize("run", [_RUN, [_user("Q1"), _reply("A1"), _reply("A2"), *_RUN[1:]]])
+@pytest.mark.parametrize("family", _REFUSED["after a tool result"])
+def test_a_tool_run_goes_on_from_the_same_prompt(family, run):
+    template = _FAMILIES[family]
+    before, prompt, after = (
+        _render(template, turns_the_template_takes(messages, template))
+        for messages in (run, [*run, _user("NOTE")], [*run, _user("NOTE"), *_RUN[1:]])
+    )
+    assert prompt.startswith(before) and after.startswith(prompt)
+
+
+@pytest.mark.parametrize("chat", _ASKED)
+def test_the_transformers_and_mlx_render_takes_a_user_turn_that_follows_no_reply(chat):
+    class _Tokenizer:
+        chat_template = _FAMILIES["Ministral-3-3B-Instruct-2512"]
+
+        def apply_chat_template(
+            self,
+            messages,
+            tools = None,
+            tokenize = False,
+            add_generation_prompt = True,
+        ):
+            return _render(self.chat_template, messages)
+
+    tools = [{"type": "function", "function": {"name": "look", "parameters": {}}}]
+    prompt = apply_chat_template_for_generation(_Tokenizer(), _ASKED[chat], tools = tools)
+    assert prompt.index("Q1") < prompt.index("Q2")

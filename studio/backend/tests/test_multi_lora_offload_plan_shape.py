@@ -14,6 +14,8 @@ import pytest
 
 from core.training import multi_lora_trainer as mlt
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 def _config(optim = None, members = ()):
     config = {"batch_size": 2, "lora_r": 16}
@@ -235,6 +237,9 @@ def test_unset_and_bad_values_fall_back_to_defaults():
 def test_a_member_whose_dataset_failed_is_not_reloaded_on_the_retry(monkeypatch):
     import sys
     import types
+
+    with stubbed_unsloth():
+        import core.training.trainer  # noqa: F401 - run_multi_lora_training imports it
 
     config = _batch_config(model_name = "m")
     formatted = []

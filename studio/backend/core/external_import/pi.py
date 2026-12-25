@@ -16,6 +16,7 @@ from core.external_import import (
     Transcript,
     clean_text,
     fenced,
+    file_stamp,
     file_times_ms,
     folder_projects,
     iso_ms,
@@ -214,5 +215,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
     session_key = lambda path: path.stem.rsplit("_", 1)[-1],
 )

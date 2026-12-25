@@ -303,8 +303,12 @@ def test_the_callers_output_limit_still_ends_it(ask, path, cap, requests):
     assert events[-1]["usage"]["completion_tokens"] <= cap
 
 
-@_PATHS
-def test_a_limit_above_the_window_is_kept_over_all_parts(ask, path):
+@pytest.mark.parametrize(
+    "path, resumes",
+    [("loop", True), ("final", True), ("plain", True), ("loop", False), ("final", False)],
+)
+def test_a_limit_above_the_window_is_kept_over_all_parts(monkeypatch, ask, path, resumes):
+    monkeypatch.setattr(llama_cpp.LlamaCppBackend, "_resumes_thoughts", resumes)
     streams = [_told(f"p{n}", tokens)[1] for n, tokens in enumerate((3000, 2000))]
     payloads, events, _ = ask(path, [*streams, _ANSWER], max_tokens = 5000)
     assert [payload["max_tokens"] for payload in payloads] == [5000, 2000]

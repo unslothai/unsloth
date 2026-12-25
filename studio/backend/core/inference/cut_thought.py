@@ -275,6 +275,15 @@ class CutThought:
         return f"{notes.strip()}{_LAST_PART}{self._last(self._room // 4)}"
 
 
+def half_the_room(
+    carried: int, *, written: int, spent: int, prompt_tokens: int, window: int
+) -> int:
+    """Characters filling half a cut reply's room, at ``written`` characters per ``spent`` tokens."""
+    per_token = max(1, written) / max(1, spent)
+    room = window - max(0, prompt_tokens - int(carried / per_token))
+    return int(max(room, window // 4) // 2 * per_token)
+
+
 def notes_alone(text: str) -> str:
     return text.partition(_LAST_PART)[0]
 
