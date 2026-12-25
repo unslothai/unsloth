@@ -2596,6 +2596,16 @@ export const fr = {
         sttLoaded: "Chargé",
         sttUnavailable:
           "Non installé sur ce serveur. Exécutez `unsloth studio update` pour activer la dictée locale.",
+        sttWhisperCppPending:
+          "whisper.cpp n'est pas encore installé, la dictée utilise donc Transformers. Studio l'installe en arrière-plan dès qu'une version compatible est disponible.",
+        sttWhisperCppMissing:
+          "whisper.cpp n'est pas installé, la dictée utilise donc Transformers.",
+        sttWhisperCppIncomplete:
+          "Il manque des fichiers à whisper.cpp, la dictée utilise donc Transformers.",
+        sttWhisperCppRepair:
+          "Exécutez `unsloth studio update` pour le réparer.",
+        sttWhisperCppFailed:
+          "whisper.cpp a échoué, la dictée utilise donc Transformers jusqu'au redémarrage de Studio.",
         sttRetry: "Réessayer",
         sttDownloadChecking: "Vérification de l'état du téléchargement…",
         sttNotDownloaded: "Non téléchargé",

@@ -64,6 +64,10 @@ class _AutoReference(str):
     """An automatic `ground_truth` column: only a cell with one answer counts, as in reward_model."""
 
 
+class _AutoCompletion(str):
+    """A prompt-completion pair supplies one reply, never a whole dialogue."""
+
+
 def _single_answer(value: Any) -> Any:
     """A scalar answer, also as the only item of a list or of {"target": ...}; None for several or none."""
     if isinstance(value, dict):
@@ -99,6 +103,8 @@ def _holds_json_dicts(answer: Any) -> bool:
 
 def _answer_text(value: Any, column: Any = None) -> str:
     """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
+        return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
     if isinstance(value, dict) and "content" not in value:
@@ -684,6 +690,13 @@ def resolve_columns(
                 names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
+            # TRL prompt-completion data. A rollout next to a grading spec isn't a reference.
+            if (
+                prompt == "prompt"
+                and "completion" in columns
+                and not ("ground_truth" in columns or "reward_model" in columns)
+            ):
+                names.append(_AutoCompletion("completion"))
         answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
