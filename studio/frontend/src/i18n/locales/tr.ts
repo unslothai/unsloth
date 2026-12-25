@@ -4307,6 +4307,9 @@ export const tr = {
         showMemoryBar: "VRAM kullanım çubuğu",
         showMemoryBarDescription:
           "Model ağırlıkları, bağlam ve spekülatif kod çözme için tahmini VRAM'i gösterin.",
+        showModelSizes: "Model boyutu ve parametreleri",
+        showModelSizesDescription:
+          "Model seçicide her modelin satırında boyutunu ve parametre sayısını gösterir. Bilinmiyorsa boş kalır.",
         fitOnDeviceOnly: "Yalnızca sığan modelleri göster",
         fitOnDeviceOnlyDescription:
           "Model seçicide ve Hub'da bu cihazın GPU belleği ve RAM'i için çok büyük modelleri gizleyin. İndirilen modeller görünür kalır.",
@@ -9543,6 +9546,8 @@ export const tr = {
       ramOffloadingHint: "RAM'e aktarmayla daha yavaş olabilir.",
       streamed: "Sığıyor (arama tabloları diskten akıtılır)",
       streamedHint: "Arama tabloları diskten akıtılarak sığar; bu, llama.cpp'nin bu tablolar için varsayılanıdır. Ön doldurma ve kod çözme daha yavaş olabilir ve disk hızına göre değişebilir.",
+      needsMemory: "~{need} bellek gerekiyor (GPU: {gpu})",
+      nearLimit: "~{need} bellek, bu cihazın sınırına yakın (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Model silinemedi",

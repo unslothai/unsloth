@@ -440,10 +440,10 @@ test("each fit verdict is an info mark that explains itself", () => {
     "Estimated memory exceeds this device's usable capacity. Try a smaller model or free memory.",
   );
   assert.ok(PICKERS_AND_VERDICTS.includes("aria-label={verdict.label}"));
-  assert.ok(
-    PICKERS_AND_VERDICTS.includes(
-      "`Needs ~${formatGiB(vramEst)} memory (GPU: ${formatGiB(gpuGb)})`",
-    ),
+  assert.ok(PICKERS_AND_VERDICTS.includes('t("composerModelPicker.fit.needsMemory", {'));
+  assert.equal(
+    enText("composerModelPicker.fit.needsMemory"),
+    "Needs ~{need} memory (GPU: {gpu})",
   );
   assert.ok(
     !PICKERS_AND_VERDICTS.includes("VRAM (GPU:"),

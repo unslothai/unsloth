@@ -4355,6 +4355,9 @@ export const es419 = {
         showMemoryBar: "Barra de uso de VRAM",
         showMemoryBarDescription:
           "Muestra la VRAM estimada para los pesos del modelo, el contexto y la decodificación especulativa.",
+        showModelSizes: "Tamaño y parámetros del modelo",
+        showModelSizesDescription:
+          "Muestra el tamaño y la cantidad de parámetros de cada modelo en su fila del selector de modelos. Queda en blanco si no se conocen.",
         fitOnDeviceOnly: "Mostrar solo modelos que caben",
         fitOnDeviceOnlyDescription:
           "Oculta en el selector de modelos y en el Hub los modelos demasiado grandes para la memoria de GPU y la RAM de este dispositivo. Los modelos descargados siguen visibles.",
@@ -9650,6 +9653,8 @@ export const es419 = {
       ramOffloadingHint: "Puede ir más lento al descargar parte en la RAM.",
       streamed: "Cabe (tablas de consulta leídas del disco)",
       streamedHint: "Cabe leyendo sus tablas de consulta desde el disco, el comportamiento predeterminado de llama.cpp para ellas. El prellenado y la decodificación pueden ser más lentos y variar con la velocidad del disco.",
+      needsMemory: "Necesita ~{need} de memoria (GPU: {gpu})",
+      nearLimit: "~{need} de memoria, cerca del límite de este dispositivo (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "No se pudo eliminar el modelo",

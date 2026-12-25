@@ -4226,6 +4226,9 @@ export const sv = {
         showMemoryBar: "Stapel för VRAM-användning",
         showMemoryBarDescription:
           "Visa uppskattat VRAM för modellvikter, kontext och spekulativ avkodning.",
+        showModelSizes: "Modellstorlek och parametrar",
+        showModelSizesDescription:
+          "Visa varje modells storlek och antal parametrar på dess rad i modellväljaren. Tomt när det är okänt.",
         fitOnDeviceOnly: "Visa bara modeller som får plats",
         fitOnDeviceOnlyDescription:
           "Döljer modeller som är för stora för enhetens GPU-minne och RAM i modellväljaren och Hub. Hämtade modeller visas fortfarande.",
@@ -9394,6 +9397,8 @@ export const sv = {
       ramOffloadingHint: "Kan bli långsammare med RAM-avlastning.",
       streamed: "Får plats (uppslagstabeller strömmas från disk)",
       streamedHint: "Får plats genom att uppslagstabellerna strömmas från disk, vilket är llama.cpp:s standard för dem. Prefill och avkodning kan bli långsammare och variera med diskens hastighet.",
+      needsMemory: "Behöver ~{need} minne (GPU: {gpu})",
+      nearLimit: "~{need} minne, nära gränsen för den här enheten (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Det gick inte att ta bort modellen",

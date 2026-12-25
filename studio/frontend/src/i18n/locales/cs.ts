@@ -4326,6 +4326,9 @@ export const cs = {
         showMemoryBar: "Ukazatel využití VRAM",
         showMemoryBarDescription:
           "Zobrazovat odhad VRAM pro váhy modelu, kontext a spekulativní dekódování.",
+        showModelSizes: "Velikost a parametry modelu",
+        showModelSizesDescription:
+          "Zobrazovat u každého modelu ve výběru modelů jeho velikost a počet parametrů. Prázdné, když nejsou známé.",
         fitOnDeviceOnly: "Zobrazovat jen modely, které se vejdou",
         fitOnDeviceOnlyDescription:
           "Ve výběru modelu a v centru modelů skrýt modely, které jsou pro paměť GPU a RAM tohoto zařízení příliš velké. Stažené modely zůstanou viditelné.",
@@ -9568,6 +9571,8 @@ export const cs = {
       ramOffloadingHint: "S odkládáním do RAM může být pomalejší.",
       streamed: "Vejde se (vyhledávací tabulky se streamují z disku)",
       streamedHint: "Vejde se, když se jeho vyhledávací tabulky streamují z disku, což je pro ně výchozí chování llama.cpp. Předvyplnění i dekódování mohou být pomalejší a závisí na rychlosti disku.",
+      needsMemory: "Potřebuje ~{need} paměti (GPU: {gpu})",
+      nearLimit: "~{need} paměti, blízko limitu tohoto zařízení (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Model se nepodařilo smazat",

@@ -4000,6 +4000,9 @@ export const zhCN = {
         showMemoryBar: "显示显存占用条",
         showMemoryBarDescription:
           "在每个已下载模型的行下方显示预计显存占用：权重、按实际加载的上下文长度计算的 KV 缓存，以及推测解码草稿所需的预留。",
+        showModelSizes: "模型大小和参数量",
+        showModelSizesDescription:
+          "在模型选择器的每一行显示模型大小和参数量。未知时留空。",
         fitOnDeviceOnly: "仅显示可运行的模型",
         fitOnDeviceOnlyDescription:
           "在模型选择器和 Hub 中隐藏超出本设备显存和内存容量的模型。已下载的模型仍会显示。",
@@ -8976,6 +8979,8 @@ export const zhCN = {
       ramOffloadingHint: "卸载到 RAM 可能会变慢。",
       streamed: "可运行（查找表从磁盘流式读取）",
       streamedHint: "查找表从磁盘流式读取即可运行，这是 llama.cpp 对它们的默认做法。预填充和解码可能变慢，并随磁盘速度而变化。",
+      needsMemory: "需要约 {need} 内存（GPU：{gpu}）",
+      nearLimit: "约 {need} 内存，接近此设备的上限（GPU：{gpu}）",
     },
     rowMenu: {
       deleteFailed: "删除模型失败",

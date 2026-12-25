@@ -4310,6 +4310,9 @@ export const id = {
         showMemoryBar: "Bilah penggunaan VRAM",
         showMemoryBarDescription:
           "Tampilkan perkiraan VRAM untuk bobot model, konteks, dan decoding spekulatif.",
+        showModelSizes: "Ukuran dan parameter model",
+        showModelSizesDescription:
+          "Tampilkan ukuran dan jumlah parameter setiap model di barisnya pada pemilih model. Kosong jika tidak diketahui.",
         fitOnDeviceOnly: "Hanya tampilkan model yang muat",
         fitOnDeviceOnlyDescription:
           "Sembunyikan model yang terlalu besar untuk memori GPU dan RAM perangkat ini di pemilih model dan Hub. Model yang sudah diunduh tetap terlihat.",
@@ -9554,6 +9557,8 @@ export const id = {
       ramOffloadingHint: "Mungkin lebih lambat dengan offload ke RAM.",
       streamed: "Muat (tabel lookup dialirkan dari disk)",
       streamedHint: "Muat dengan tabel lookup dialirkan dari disk, default llama.cpp untuk tabel tersebut. Prefill dan dekode bisa lebih lambat dan bervariasi tergantung kecepatan disk.",
+      needsMemory: "Membutuhkan ~{need} memori (GPU: {gpu})",
+      nearLimit: "~{need} memori, mendekati batas perangkat ini (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Gagal menghapus model",

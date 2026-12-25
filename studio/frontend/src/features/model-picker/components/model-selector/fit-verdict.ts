@@ -3,6 +3,8 @@
 
 import "../../../../i18n/en/surfaces.ts";
 import type { TranslationKey } from "../../../../i18n/messages.ts";
+import { formatGiB } from "../../../../lib/memory/format.ts";
+import type { InterpolationValues } from "../../../../i18n/types.ts";
 import type { PickerFitStatus } from "./media-picker-fit";
 
 export interface FitVerdict {
@@ -84,4 +86,46 @@ export function isOverBudget(status?: PickerFitStatus | null): boolean {
     status === "oom" ||
     status === "exceeds"
   );
+}
+
+/** A fit mark's tooltip with its numbers; null when the estimate or the GPU is unknown. */
+export function fitMemoryText(
+  t: (key: TranslationKey, values?: InterpolationValues) => string,
+  status: PickerFitStatus | null | undefined,
+  estGb: number | null | undefined,
+  gpuGb: number | null | undefined,
+  /** Free RAM a measured offload tier asks for; replaces the estimate. */
+  offloadRamGb?: number,
+): string | null {
+  if (!status || !estGb || estGb <= 0 || !gpuGb || gpuGb <= 0) {
+    return null;
+  }
+  if (isOverBudget(status)) {
+    // "memory", not "VRAM": a `partial` GGUF splits across VRAM and RAM.
+    return t("composerModelPicker.fit.needsMemory", {
+      need: formatGiB(estGb),
+      gpu: formatGiB(gpuGb),
+    });
+  }
+  if (status === "offload") {
+    const need = offloadRamGb
+      ? `Needs ~${formatGiB(offloadRamGb)} of free RAM`
+      : `~${formatGiB(estGb)} memory`;
+    return `${need}. Might be slower with RAM offloading.`;
+  }
+  // Over the VRAM Budget, or over Apple's unified load budget: either way, near the limit.
+  if (status === "marginal") {
+    return t("composerModelPicker.fit.nearLimit", {
+      need: formatGiB(estGb),
+      gpu: formatGiB(gpuGb),
+    });
+  }
+  if (status === "tight") {
+    return `~${formatGiB(estGb)} VRAM (tight fit on ${formatGiB(gpuGb)})`;
+  }
+  // The estimate counts the lookup tables that stay on disk.
+  if (status === "streamed") {
+    return t("composerModelPicker.fit.streamedHint");
+  }
+  return `~${formatGiB(estGb)} VRAM`;
 }

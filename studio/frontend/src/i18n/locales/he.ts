@@ -4135,6 +4135,9 @@ export const he = {
         showMemoryBar: "הצג סרגל שימוש ב-VRAM",
         showMemoryBarDescription:
           "הצג את ה-VRAM המוערך עבור משקולות המודל, ההקשר ופענוח ספקולטיבי.",
+        showModelSizes: "גודל ופרמטרים של המודל",
+        showModelSizesDescription:
+          "הצג את הגודל ומספר הפרמטרים של כל מודל בשורה שלו בבורר המודלים. ריק כשהם לא ידועים.",
         fitOnDeviceOnly: "הצג רק מודלים שמתאימים",
         fitOnDeviceOnlyDescription:
           "הסתר בבורר המודלים וב-Hub מודלים גדולים מדי לזיכרון ה-GPU וה-RAM של מכשיר זה. מודלים שהורדו נשארים גלויים.",
@@ -9216,6 +9219,8 @@ export const he = {
       ramOffloadingHint: "עשוי להיות איטי יותר עם העברה ל-RAM.",
       streamed: "נכנס (טבלאות חיפוש מוזרמות מהדיסק)",
       streamedHint: "נכנס כשטבלאות החיפוש שלו מוזרמות מהדיסק, ברירת המחדל של llama.cpp עבורן. מילוי ההנחיה והפענוח עשויים להיות איטיים יותר ולהשתנות לפי מהירות הדיסק.",
+      needsMemory: "דורש כ-{need} זיכרון (GPU: {gpu})",
+      nearLimit: "כ-{need} זיכרון, קרוב למגבלה של המכשיר הזה (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "מחיקת המודל נכשלה",

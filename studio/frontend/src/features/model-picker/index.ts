@@ -141,6 +141,7 @@ export {
   paramsFromId,
 } from "./components/model-selector/recommended-fit";
 export {
+  fitMemoryText,
   fitVerdict,
   isOverBudget,
 } from "./components/model-selector/fit-verdict";

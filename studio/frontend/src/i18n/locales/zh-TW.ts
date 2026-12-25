@@ -4134,6 +4134,9 @@ export const zhTW = {
         showMemoryBar: "VRAM 用量列",
         showMemoryBarDescription:
           "顯示模型權重、上下文和推測解碼的估計 VRAM 用量。",
+        showModelSizes: "模型大小與參數量",
+        showModelSizesDescription:
+          "在模型選擇器的每一列顯示模型大小與參數量。未知時留白。",
         fitOnDeviceOnly: "僅顯示放得下的模型",
         fitOnDeviceOnlyDescription:
           "在模型選擇器和模型中心中，隱藏超出此裝置 GPU 記憶體和 RAM 的模型。已下載的模型仍會顯示。",
@@ -9150,6 +9153,8 @@ export const zhTW = {
       ramOffloadingHint: "卸載到 RAM 可能會變慢。",
       streamed: "放得下（查找表從磁碟串流讀取）",
       streamedHint: "查找表從磁碟串流讀取即可放得下，這是 llama.cpp 對它們的預設做法。預填和解碼可能會變慢，並隨磁碟速度而異。",
+      needsMemory: "需要約 {need} 記憶體（GPU：{gpu}）",
+      nearLimit: "約 {need} 記憶體，接近此裝置的上限（GPU：{gpu}）",
     },
     rowMenu: {
       deleteFailed: "無法刪除模型",

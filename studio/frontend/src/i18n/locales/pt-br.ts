@@ -4083,6 +4083,9 @@ export const ptBR = {
         showMemoryBar: "Mostrar barra de uso de VRAM",
         showMemoryBarDescription:
           "Mostra abaixo da linha de cada modelo baixado o uso estimado de VRAM: pesos, cache KV no comprimento de contexto com que será carregado e qualquer reserva de rascunho especulativo.",
+        showModelSizes: "Tamanho e parâmetros do modelo",
+        showModelSizesDescription:
+          "Mostra o tamanho e a quantidade de parâmetros de cada modelo na linha dele no seletor de modelos. Fica em branco quando não se sabe.",
         fitOnDeviceOnly: "Mostrar apenas modelos que cabem",
         fitOnDeviceOnlyDescription:
           "Oculta no seletor de modelos e no Hub os modelos grandes demais para a memória da GPU e a RAM deste dispositivo. Os modelos baixados continuam visíveis.",
@@ -9186,6 +9189,8 @@ export const ptBR = {
       ramOffloadingHint: "Pode ficar mais lento com o descarregamento na RAM.",
       streamed: "Cabe (tabelas de consulta lidas do disco)",
       streamedHint: "Cabe com as tabelas de consulta lidas do disco, o padrão do llama.cpp para elas. O prefill e a decodificação podem ficar mais lentos e variar com a velocidade do disco.",
+      needsMemory: "Precisa de ~{need} de memória (GPU: {gpu})",
+      nearLimit: "~{need} de memória, perto do limite deste dispositivo (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Falha ao excluir o modelo",

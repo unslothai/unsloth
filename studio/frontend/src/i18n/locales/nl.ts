@@ -4350,6 +4350,9 @@ export const nl = {
         showMemoryBar: "VRAM-gebruiksbalk",
         showMemoryBarDescription:
           "Geschat VRAM tonen voor modelgewichten, context en speculatieve decodering.",
+        showModelSizes: "Modelgrootte en parameters",
+        showModelSizesDescription:
+          "Toon de grootte en het aantal parameters van elk model op de rij in de modelkiezer. Leeg als onbekend.",
         fitOnDeviceOnly: "Alleen modellen tonen die passen",
         fitOnDeviceOnlyDescription:
           "Modellen die te groot zijn voor het GPU-geheugen en RAM van dit apparaat verbergen in de modelkiezer en de Hub. Gedownloade modellen blijven zichtbaar.",
@@ -9622,6 +9625,8 @@ export const nl = {
       ramOffloadingHint: "Kan trager zijn door RAM-offloading.",
       streamed: "Past (opzoektabellen gestreamd vanaf schijf)",
       streamedHint: "Past doordat de opzoektabellen vanaf schijf worden gestreamd, de standaard van llama.cpp daarvoor. Prefill en decodering kunnen trager zijn en variëren met de schijfsnelheid.",
+      needsMemory: "Heeft ~{need} geheugen nodig (GPU: {gpu})",
+      nearLimit: "~{need} geheugen, dicht bij de limiet van dit apparaat (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Kan model niet verwijderen",

@@ -4083,6 +4083,9 @@ export const en = {
         showMemoryBar: "VRAM usage bar",
         showMemoryBarDescription:
           "Show estimated VRAM for model weights, context, and speculative decoding.",
+        showModelSizes: "Model size and parameters",
+        showModelSizesDescription:
+          "Show each model's parameter count and size on disk in the model picker, all downloaded quants together. Hub search results show the Hub's estimate. Blank when unknown.",
         fitOnDeviceOnly: "Only show models that fit",
         fitOnDeviceOnlyDescription:
           "Hide models too large for this device's GPU memory and RAM in the model picker and Hub. Downloaded models stay visible.",
@@ -9608,6 +9611,8 @@ export const en = {
       ramOffloadingHint: "Might be slower with RAM offloading.",
       streamed: "Fits (lookup tables streamed from disk)",
       streamedHint: "Fits with its lookup tables streamed from disk, llama.cpp's default for them. Prefill and decode can be slower and vary with disk speed.",
+      needsMemory: "Needs ~{need} memory (GPU: {gpu})",
+      nearLimit: "~{need} memory, near this device's limit (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Failed to delete model",

@@ -125,6 +125,7 @@ import {
   curatedAudioInventoryTask,
   describeVariantListingError,
   exportVariantLabels,
+  fitMemoryText,
   ggufVariantPickerLabel,
   isMediaCatalogRepo,
   isOverBudget,
@@ -199,7 +200,11 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { richText } from "@/lib/rich-text";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
-import { classifyVariantFitOnCard } from "@/lib/gguf-fit";
+import {
+  classifyVariantFitOnCard,
+  ggufVariantJudgedBytes,
+  requiredGgufMemoryGb,
+} from "@/lib/gguf-fit";
 import { extractParamLabel } from "@/lib/model-size";
 import { scheduleIdleTask } from "@/lib/schedule-idle-task";
 import { RefreshGlyph } from "@/lib/refresh-icon";
@@ -299,9 +304,12 @@ import {
   pickerSide,
   expandQuantFavorites,
   favoritePinKey,
+  quantsOnDiskBytes,
   quantUpdateCachePath,
   readBounded,
   repoSection,
+  rowOwnBytes,
+  rowSizeMeta,
   sectionsHaveRows,
   sortConnectedRows,
   sortDeviceRows,
@@ -858,6 +866,21 @@ const OPTICAL_SCALE: Readonly<Record<string, number>> = {
 // ~IQ1_M, the smallest quant Unsloth uploads.
 const SMALLEST_QUANT_BYTES_PER_PARAM = 0.3;
 
+/** A GGUF repo is judged by its smallest quant; the search's size is ~2 bytes a parameter. */
+function smallestQuantBytes(r: {
+  id: string;
+  totalParams?: number | null;
+  estimatedSizeBytes?: number | null;
+}): number | undefined {
+  const params = r.totalParams ?? paramsFromId(r.id);
+  if (params) {
+    return params * SMALLEST_QUANT_BYTES_PER_PARAM;
+  }
+  return r.estimatedSizeBytes
+    ? (r.estimatedSizeBytes / 2) * SMALLEST_QUANT_BYTES_PER_PARAM
+    : undefined;
+}
+
 function opticalStyle(id: string | undefined): CSSProperties | undefined {
   const k = id ? OPTICAL_SCALE[id] : undefined;
   return k ? { scale: String(k) } : undefined;
@@ -1175,11 +1198,15 @@ function TabButton({
 
 function FitBadge({
   status,
+  needGb,
+  gpuGb,
   revealOnHover = false,
   compact = false,
   unifiedPool = false,
 }: {
   status: PickerFitStatus | null | undefined;
+  needGb?: number | null;
+  gpuGb?: number;
   unifiedPool?: boolean;
   revealOnHover?: boolean;
   compact?: boolean;
@@ -1213,7 +1240,9 @@ function FitBadge({
         </span>
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
-        {t(verdict.hintKey)}
+        {(status === "oom" && unifiedPool
+          ? null
+          : fitMemoryText(t, status, needGb, gpuGb)) ?? t(verdict.hintKey)}
       </TooltipContent>
     </Tooltip>
   );
@@ -1277,6 +1306,35 @@ function ParamChip({ label }: { label: string }) {
       )}
     >
       {label}
+    </span>
+  );
+}
+
+/** Fixed widths so params and sizes line up down the list; an unknown leaves its slot blank. */
+function RowSizeColumns({
+  params,
+  size,
+  sizeSlot,
+  dimmed,
+}: {
+  params: string | null;
+  size: string | null;
+  sizeSlot: boolean;
+  dimmed: boolean;
+}) {
+  return (
+    <span
+      data-row-size=""
+      className={cn("flex shrink-0 items-center gap-1.5", dimmed && DIM_CLASS)}
+    >
+      <span className="flex w-[4.4em] shrink-0 justify-end text-ui-10">
+        {params ? <ParamChip label={params} /> : null}
+      </span>
+      {sizeSlot ? (
+        <span className="w-[5.2em] shrink-0 whitespace-nowrap text-right font-mono text-ui-10 text-muted-foreground tabular-nums">
+          {size}
+        </span>
+      ) : null}
     </span>
   );
 }
@@ -1638,6 +1696,7 @@ function modelFacts(
   row: Row,
   onDisk: readonly GgufVariantDetail[],
   known: ChatModelSummary | undefined,
+  sized: ReturnType<typeof rowSizeMeta>,
 ): [string, ReactNode][] {
   const facts: [string, ReactNode][] = [];
   const format =
@@ -1659,13 +1718,15 @@ function modelFacts(
   } else if (format) {
     facts.push([translate("composerModelPicker.facts.format"), format]);
   }
-  const size = onDisk.length === 1 ? quantBytes(onDisk[0]) : row.sizeBytes;
-  if (size && size > 0) {
-    facts.push([translate("composerModelPicker.facts.diskSpace"), formatBytes(size)]);
+  // The row's own size and params, so the two never disagree. Only a partial's row leaves size blank.
+  const size =
+    sized.size ??
+    (row.partial && row.sizeBytes ? formatBytes(row.sizeBytes) : null);
+  if (size) {
+    facts.push([translate("composerModelPicker.facts.diskSpace"), size]);
   }
-  const params = extractParamLabel(row.lora?.baseModel ?? row.id);
-  if (params) {
-    facts.push([translate("composerModelPicker.facts.parameters"), params]);
+  if (sized.params) {
+    facts.push([translate("composerModelPicker.facts.parameters"), sized.params]);
   }
   const task = row.gguf?.task ?? row.cached?.task ?? undefined;
   const id = row.lora?.baseModel ? `${row.lora.baseModel} ${row.id}` : row.id;
@@ -2284,6 +2345,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const fitOnDeviceOnly = useChatRuntimeStore((s) => s.fitOnDeviceOnly);
   const setFitOnDeviceOnly = useChatRuntimeStore((s) => s.setFitOnDeviceOnly);
   const showMemoryBar = useChatRuntimeStore((s) => s.showMemoryBar);
+  const showModelSizes = useChatRuntimeStore((s) => s.showModelSizes);
   const loadFreesResident =
     !keepModelsLoaded &&
     typeof checkpoint === "string" &&
@@ -2324,21 +2386,20 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         map.set(id, listedFits.get(id) ?? null);
         continue;
       }
-      // Judged by its smallest quant: a repo is flagged only when nothing in it could run. The
-      // search's size is the unquantized weights (~2 bytes a parameter), so it is scaled down too.
-      const params = r.totalParams ?? paramsFromId(r.id);
-      map.set(
-        id,
-        fitOf(
-          params
-            ? params * SMALLEST_QUANT_BYTES_PER_PARAM
-            : r.estimatedSizeBytes &&
-                (r.estimatedSizeBytes / 2) * SMALLEST_QUANT_BYTES_PER_PARAM,
-        ),
-      );
+      map.set(id, fitOf(smallestQuantBytes(r)));
     }
     return map;
   }, [hubResults, fitOf, listedFits]);
+  const hubNeedGb = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of hubResults) {
+      const bytes = r.isGguf ? smallestQuantBytes(r) : undefined;
+      if (bytes) {
+        map.set(r.id.toLowerCase(), requiredGgufMemoryGb(bytes));
+      }
+    }
+    return map;
+  }, [hubResults]);
   const noteListedFit = useCallback(
     (repoId: string, list: GgufVariantDetail[]) => {
       const id = repoId.toLowerCase();
@@ -3553,6 +3614,22 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     collapsedSections,
     foundRows,
   ]);
+  // As the header picker: Discover gives sizes a column only when a shown row can fill it.
+  const hubHasSizes = useMemo(
+    () =>
+      showModelSizes &&
+      shownRows.some(
+        (row) =>
+          row.kind === "hub" &&
+          rowSizeMeta({
+            kind: row.kind,
+            id: row.id,
+            format: row.format,
+            sizeBytes: hubSizeOf(row.id),
+          }).size !== null,
+      ),
+    [showModelSizes, shownRows, hubSizeOf],
+  );
   const customFolders = useCustomFolders({
     enabled: open && viewed === DEVICE_TAB,
     prefetch,
@@ -5050,14 +5127,15 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       : quiet && row.kind === "hub"
         ? (hubCheckpointFit.get(row.id.toLowerCase()) ?? null)
         : null;
+    // A checkpoint's verdict comes from a load estimate this row does not have: no number.
+    const needGb = offering ? hubNeedGb.get(row.id.toLowerCase()) : undefined;
     // No GPU: every load runs from RAM, so `ram` is no overage.
     const dimmed = isOverBudget(fit) && !(fit === "ram" && noGpu) && !isChosen;
     const offerOpen = offer?.key === row.key;
     const paramLabel =
       row.kind === "hub" ? (hubParams.get(row.id.toLowerCase()) ?? null) : null;
-    const sizeBytes =
-      row.kind === "hub" && sizeFilter ? hubSizeOf(row.id) : undefined;
-    const sizeLabel = sizeBytes ? formatBytes(sizeBytes) : null;
+    const hubBytes = row.kind === "hub" ? hubSizeOf(row.id) : undefined;
+    const sizeLabel = sizeFilter && hubBytes ? formatBytes(hubBytes) : null;
     const onDisk = deviceQuants.get(row.inventoryKey ?? row.key) ?? NO_QUANTS;
     const hubCached =
       row.kind === "hub" && row.onDevice && row.hub?.isGguf
@@ -5075,16 +5153,42 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     const manyQuants = onDisk.length + partials.length > 1;
     const wholeQuant = onDisk.length === 1 ? onDisk[0].quant : null;
     const soleQuant = row.favoriteQuant ?? (manyQuants ? null : wholeQuant);
+    const favoriteOnDisk = row.favoriteQuant
+      ? onDisk.find(
+          (v) => v.quant.toLowerCase() === row.favoriteQuant?.toLowerCase(),
+        )
+      : undefined;
     const savedVariant =
       row.kind !== "gguf"
         ? undefined
         : row.favoriteQuant
-          ? onDisk.find(
-              (v) => v.quant.toLowerCase() === row.favoriteQuant?.toLowerCase(),
-            )
+          ? favoriteOnDisk
           : onDisk.length === 1
             ? onDisk[0]
             : undefined;
+    const rowSize = rowSizeMeta({
+      kind: row.kind,
+      id: row.id,
+      format: row.format,
+      baseModel: row.lora?.baseModel,
+      partial: row.partial,
+      sizeBytes: rowOwnBytes(
+        row.favoriteQuant,
+        favoriteOnDisk ? quantBytes(favoriteOnDisk) : null,
+        // The repo total can count an interrupted quant at its full expected size.
+        onDisk.length === 1
+          ? quantBytes(onDisk[0])
+          : row.kind === "gguf"
+            ? quantsOnDiskBytes(onDisk)
+            : null,
+        row.kind === "hub"
+          ? hubBytes
+          : (row.sizeBytes ??
+              (row.lora?.source === "local" ? row.lora.sizeBytes : undefined)),
+      ),
+      hubParams: paramLabel,
+    });
+    const sizeMeta = showModelSizes ? rowSize : null;
     const favoriteFolder = onDeviceMlx(row)
       ? updateCandidates.find(
           (v) => v.quant === row.favoriteQuant?.toLowerCase(),
@@ -5137,7 +5241,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           resolving === row.key,
           npuProgress,
           fit,
+          needGb,
           noGpu,
+          inferenceGpu.memoryTotalGb,
           quantsOpen,
           viewed,
           source,
@@ -5148,6 +5254,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           row.npu ? npuCatalog : null,
           paramLabel,
           sizeLabel,
+          showModelSizes,
+          rowSize.params,
+          rowSize.size,
+          hubHasSizes,
           t,
         ]}
         render={() => (
@@ -5274,16 +5384,18 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   <FitBadge
                     unifiedPool={inferenceGpu.unifiedLoadBudgetGb != null}
                     status={fit}
+                    needGb={needGb}
+                    gpuGb={inferenceGpu.memoryTotalGb}
                     revealOnHover={!isChosen}
                     compact={true}
                   />
                 ) : null}
-                {paramLabel ? (
+                {paramLabel && !sizeMeta ? (
                   <span className={cn("flex", dimmed && DIM_CLASS)}>
                     <ParamChip label={paramLabel} />
                   </span>
                 ) : null}
-                {sizeLabel ? (
+                {sizeLabel && !sizeMeta ? (
                   <span
                     className={cn(
                       "min-w-[calc(40px*var(--ui-space-scale,1))] text-right font-mono text-ui-10 tabular-nums text-muted-foreground",
@@ -5309,6 +5421,18 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               </span>
             ) : row.kind === "npu" ? (
               <QuantPill quant={NPU_QUANT} />
+            ) : null}
+            {sizeMeta && row.kind !== "external" ? (
+              <RowSizeColumns
+                params={sizeMeta.params}
+                size={npuOffer || npuProgress ? null : sizeMeta.size}
+                sizeSlot={
+                  row.kind !== "hub" ||
+                  viewed !== RECOMMENDED_TAB ||
+                  hubHasSizes
+                }
+                dimmed={dimmed}
+              />
             ) : null}
             {isChosen && !row.loaded && row.kind !== "external" ? (
               <HugeiconsIcon
@@ -5350,6 +5474,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                                 m.id.toLowerCase() ===
                                 (row.loadedId ?? row.id).toLowerCase(),
                             ),
+                            rowSize,
                           )}
                         />
                       ) : undefined
@@ -5857,6 +5982,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           <span className="flex shrink-0 items-center gap-1.5">
             <FitBadge
               status={fit}
+              needGb={requiredGgufMemoryGb(ggufVariantJudgedBytes(variant, fit))}
+              gpuGb={inferenceGpu.memoryTotalGb}
               unifiedPool={inferenceGpu.unifiedLoadBudgetGb != null}
             />
             <span className="font-mono text-ui-10 tabular-nums text-muted-foreground">

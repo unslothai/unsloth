@@ -3865,6 +3865,9 @@ export const it = {
         showMemoryBar: "Mostra la barra di utilizzo della VRAM",
         showMemoryBarDescription:
           "Mostra sotto la riga di ogni modello scaricato il consumo stimato di VRAM: pesi, cache KV alla lunghezza di contesto con cui verrà caricato ed eventuale riserva per il draft speculativo.",
+        showModelSizes: "Dimensione e parametri del modello",
+        showModelSizesDescription:
+          "Mostra la dimensione e il numero di parametri di ogni modello nella sua riga del selettore modelli. Vuoto se non noti.",
         fitOnDeviceOnly: "Mostra solo i modelli compatibili",
         fitOnDeviceOnlyDescription:
           "Nasconde nel selettore dei modelli e nell'Hub i modelli troppo grandi per la memoria GPU e la RAM di questo dispositivo. I modelli scaricati restano visibili.",
@@ -9232,6 +9235,8 @@ export const it = {
       ramOffloadingHint: "Potrebbe essere più lento con l'offload in RAM.",
       streamed: "Entra (tabelle di lookup lette dal disco)",
       streamedHint: "Entra leggendo le tabelle di lookup dal disco, l'impostazione predefinita di llama.cpp per esse. Prefill e decodifica possono essere più lenti e variano con la velocità del disco.",
+      needsMemory: "Richiede ~{need} di memoria (GPU: {gpu})",
+      nearLimit: "~{need} di memoria, vicino al limite di questo dispositivo (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Impossibile eliminare il modello",

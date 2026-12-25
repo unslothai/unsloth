@@ -160,6 +160,15 @@ export function ggufVariantLookupTableBytes(variant: GgufVariantSizes): number {
   return Math.min(table, ggufVariantFitSizeBytes(variant));
 }
 
+/** The bytes `classifyGgufFitWithLookupTables` reached `fit` with: without the tables, unless nothing fits. */
+export function ggufVariantJudgedBytes(
+  variant: GgufVariantSizes,
+  fit: GgufFitClass,
+): number {
+  const size = ggufVariantFitSizeBytes(variant);
+  return fit === "oom" ? size : size - ggufVariantLookupTableBytes(variant);
+}
+
 export function classifyGgufFitWithLookupTables(
   fitOf: (sizeBytes: number) => GgufFitClass,
   variant: GgufVariantSizes,

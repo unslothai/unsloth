@@ -4307,6 +4307,9 @@ export const vi = {
         showMemoryBar: "Thanh mức dùng VRAM",
         showMemoryBarDescription:
           "Hiển thị VRAM ước tính cho trọng số mô hình, ngữ cảnh và giải mã suy đoán.",
+        showModelSizes: "Kích thước và tham số mô hình",
+        showModelSizesDescription:
+          "Hiển thị kích thước và số tham số của mỗi mô hình trên hàng của nó trong bộ chọn mô hình. Để trống khi không rõ.",
         fitOnDeviceOnly: "Chỉ hiện mô hình vừa với máy",
         fitOnDeviceOnlyDescription:
           "Ẩn các mô hình quá lớn so với bộ nhớ GPU và RAM của thiết bị này trong trình chọn mô hình và Hub. Mô hình đã tải xuống vẫn hiển thị.",
@@ -9547,6 +9550,8 @@ export const vi = {
       ramOffloadingHint: "Có thể chậm hơn khi chuyển tải sang RAM.",
       streamed: "Vừa (bảng tra cứu được đọc dần từ ổ đĩa)",
       streamedHint: "Vừa khi bảng tra cứu được đọc dần từ ổ đĩa, mặc định của llama.cpp cho chúng. Prefill và giải mã có thể chậm hơn và thay đổi theo tốc độ ổ đĩa.",
+      needsMemory: "Cần ~{need} bộ nhớ (GPU: {gpu})",
+      nearLimit: "~{need} bộ nhớ, gần giới hạn của thiết bị này (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Không thể xóa mô hình",

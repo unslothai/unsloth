@@ -4347,6 +4347,9 @@ export const pl = {
         showMemoryBar: "Pasek użycia VRAM",
         showMemoryBarDescription:
           "Pokazuj szacowaną VRAM dla wag modelu, kontekstu i dekodowania spekulatywnego.",
+        showModelSizes: "Rozmiar i parametry modelu",
+        showModelSizesDescription:
+          "Pokazuj rozmiar i liczbę parametrów każdego modelu w jego wierszu w wyborze modelu. Puste, gdy nieznane.",
         fitOnDeviceOnly: "Pokazuj tylko mieszczące się modele",
         fitOnDeviceOnlyDescription:
           "Ukrywaj w wyborze modelu i centrum modele zbyt duże dla pamięci GPU i RAM tego urządzenia. Pobrane modele pozostają widoczne.",
@@ -9606,6 +9609,8 @@ export const pl = {
       ramOffloadingHint: "Może działać wolniej z odciążaniem do RAM.",
       streamed: "Mieści się (tabele wyszukiwania strumieniowane z dysku)",
       streamedHint: "Mieści się dzięki strumieniowaniu tabel wyszukiwania z dysku, co jest domyślnym zachowaniem llama.cpp. Prefill i dekodowanie mogą być wolniejsze i zależeć od szybkości dysku.",
+      needsMemory: "Wymaga ~{need} pamięci (GPU: {gpu})",
+      nearLimit: "~{need} pamięci, blisko limitu tego urządzenia (GPU: {gpu})",
     },
     rowMenu: {
       deleteFailed: "Nie udało się usunąć modelu",

@@ -172,6 +172,17 @@ test("a GGUF directory without gguf in its name is still offered as GGUF", () =>
   assert.equal(plain?.isGguf, undefined);
 });
 
+test("a folder listed once per weights format sizes its row from the entry it keeps", () => {
+  const [option] = chatLocalModelOptions([
+    // biome-ignore lint/style/useNamingConvention: API schema
+    row({ model_format: "gguf", size_bytes: 9e9 }),
+    // biome-ignore lint/style/useNamingConvention: API schema
+    row({ model_format: "safetensors", size_bytes: 16e9 }),
+  ]);
+  assert.equal(option.isGguf, true);
+  assert.equal(option.sizeBytes, 9e9);
+});
+
 test("an oMLX folder with a plain name is an MLX row in the On Device picker", async () => {
   const { readFileSync } = await import("node:fs");
   const { localRowIsMlx } = await import("../src/features/hub/lib/format-filters.ts");
