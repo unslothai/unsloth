@@ -14,7 +14,9 @@ from unsloth.models import vision
 
 @pytest.mark.parametrize("bits", ["load_in_8bit", "load_in_4bit"])
 def test_quantization_settings_stay_json(bits, tmp_path, monkeypatch):
-    monkeypatch.delattr(BitsAndBytesConfig, "get_loading_attributes", raising = False)
+    # Set first, so the method the helper adds is removed again after the test.
+    monkeypatch.setattr(BitsAndBytesConfig, "get_loading_attributes", None, raising = False)
+    monkeypatch.delattr(BitsAndBytesConfig, "get_loading_attributes")
     settings = BitsAndBytesConfig(**{bits: True}, llm_int8_skip_modules = ["lm_head"])
     plain = settings.to_dict()
     vision._give_loading_attributes(type(settings))
@@ -26,7 +28,6 @@ def test_quantization_settings_stay_json(bits, tmp_path, monkeypatch):
     config.save_pretrained(tmp_path)
     saved = json.loads((tmp_path / "config.json").read_text())["quantization_config"]
     assert saved[bits] is True and "get_loading_attributes" not in saved
-    monkeypatch.delattr(BitsAndBytesConfig, "get_loading_attributes")
 
 
 def test_a_config_with_its_own_method_keeps_it():
