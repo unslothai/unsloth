@@ -264,20 +264,25 @@ export async function enhanceTyped(
       }),
     );
   }
-  const placeholders = pastes.map((_, index) => `[pasted text ${index + 1}]`);
-  const fill = (text: string) =>
-    text.replace(/\[pasted text (\d+)\]/g, (placeholder, number) => pastes[number - 1]?.text ?? placeholder);
+  // An earlier rewrite may have left such names in the typed text.
+  const taken = typed.flatMap(({ text }) => [...text.matchAll(/\[pasted text (\d+)\]/g)].map((match) => Number(match[1])));
+  const first = Math.max(0, ...taken) + 1;
+  const placeholders = pastes.map((_, index) => `[pasted text ${first + index}]`);
   const draft = parts.map((part) => (part.pasted ? placeholders[pastes.indexOf(part)] : part.text)).join("");
+  // An indent the model added would shift only the first line of a paste.
+  const fill = (text: string) =>
+    text.replace(/(^[^\S\n]+)?(\[pasted text \d+\])/gm, (found, indent = "", name) => {
+      const paste = pastes[placeholders.indexOf(name)];
+      return paste ? `${draft.includes(found) ? indent : ""}${paste.text}` : found;
+    });
   const rewrite = await enhancePrompt(draft, instruction, signal, (text) => onText(fill(text)), {
     note: `${PLACEHOLDER_NOTE}\n\n`,
   });
   const endsLine = (text: string, placeholder: string) => `${text}\n`.includes(`${placeholder}\n`);
-  // Dropped, repeated or moved into a sentence: the pastes follow under their names instead.
-  return placeholders.every(
-    (placeholder) =>
-      rewrite.split(placeholder).length === 2 &&
-      (endsLine(rewrite, placeholder) || !endsLine(draft, placeholder)),
-  )
+  const kept = (rewrite.match(/\[pasted text \d+\]/g) ?? []).filter((name) => placeholders.includes(name));
+  // Dropped, repeated, reordered or moved into a sentence: the pastes follow under their names instead.
+  return kept.join() === placeholders.join() &&
+    placeholders.every((placeholder) => endsLine(rewrite, placeholder) || !endsLine(draft, placeholder))
     ? fill(rewrite)
     : [rewrite, ...pastes.map(({ text }, index) => `${placeholders[index]}\n${text}`)].join("\n\n");
 }

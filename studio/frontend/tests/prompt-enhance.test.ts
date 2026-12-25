@@ -334,6 +334,26 @@ test("words around several pastes are rewritten with the pastes held out, whatev
   assert.equal(quoted.text, `Translate "${LETTER}" into French.`);
 });
 
+test("a paste never lands under another one's words, nor behind an indent the model added", async () => {
+  const code = "def total(prices):\n    return sum(prices) if prices else 0\n\nprint(total([1.5, 2.5, 4.0]))";
+  for (const paste of [RECIPE, LETTER, code]) pastedText.rememberInlinePaste?.(paste);
+  const swapped = "My recipe:\n[pasted text 2]\nThe letter:\n[pasted text 1]";
+  const labelled = await enhance(`my recipe:\n${RECIPE}\nthe letter:\n${LETTER}`, [swapped]);
+  assert.equal(labelled.text, `${swapped}\n\n[pasted text 1]\n${RECIPE}\n\n[pasted text 2]\n${LETTER}`);
+  const indented = await enhance(`explain\n${code}\nin short`, ["Explain:\n    [pasted text 1]\nBriefly."]);
+  assert.equal(indented.text, `Explain:\n${code}\nBriefly.`);
+  const typedIndent = await enhance(`explain\n  ${code}\nin short`, ["Explain:\n  [pasted text 1]\nBriefly."]);
+  assert.equal(typedIndent.text, `Explain:\n  ${code}\nBriefly.`);
+});
+
+test("a second rewrite does not mix up the names the first one left in the text", async () => {
+  for (const paste of [RECIPE, LETTER]) pastedText.rememberInlinePaste?.(paste);
+  const draft = `wich is longer\n\n[pasted text 1]\n${RECIPE}\n\n[pasted text 2]\n${LETTER}`;
+  const held = "\n\n[pasted text 1]\n[pasted text 3]\n\n[pasted text 2]\n[pasted text 4]";
+  const { requests, text } = await enhance(draft, [`Which is longer?${held}`]);
+  assert.deepEqual([requests[0].draft, text], [`wich is longer${held}`, draft.replace("wich is longer", "Which is longer?")]);
+});
+
 test("a paste alone, typed text alone and an own instruction still rewrite the whole draft", async () => {
   pastedText.rememberInlinePaste?.(RECIPE);
   const chip = "Meeting notes. ".repeat(300);
