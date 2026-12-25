@@ -1203,7 +1203,8 @@ _MOE_PP2_MORE_FAMILIES = (
     "gemma4",
     "nemochonk",
 )
-_MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES, *_MOE_PP2_MORE_FAMILIES)
+_MOE_CP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
+_MOE_PP2_FAMILIES = (*_MOE_CP2_FAMILIES, *_MOE_PP2_MORE_FAMILIES)
 # Kimi-Linear (remote code): KDA + MLA layers and the hub MoE block / gate under Unsloth's shim, right padded rows,
 # fp64 against one process, the idle-expert hook and one AdamW step. HF checkpointing only (no Unsloth checkpoint run).
 _KIMI_MOE = "tests/test_ulysses_kimi.py::test_kimi_moe_under_ulysses_matches_one_process"
@@ -1535,7 +1536,7 @@ def _moe_note(family, precision, aux, mode):
         if precision == "full":
             return "refused by the pp x mode rule (pipeline parallel trains LoRA adapters)"
     if mode == "pp" and family in _MOE_PP2_FAMILIES:
-        return f"proven over two stages only ({_MOE_PP2}); more stages have not run"
+        return f"proven over two stages only ({_MOE_PP2_MORE if family in _MOE_PP2_MORE_FAMILIES else _MOE_PP2}); more stages have not run"
     if precision == "qlora":
         # Measured on one G4 (2 NCCL ranks sharing the card): qwen3_moe QLoRA under DDP equals one process over the
         # same micro-batches (bitsandbytes 4-bit expert path engaged); cp / FSDP2 x QLoRA have not run.
@@ -1610,7 +1611,7 @@ def _moe_cells():
                     if (
                         mode == "cp"
                         and precision != "full"
-                        and family in _MOE_PP2_FAMILIES
+                        and family in _MOE_CP2_FAMILIES
                         and not (aux and family not in CP_ROUTER_AUX_FAMILIES)
                     ):
                         two = {

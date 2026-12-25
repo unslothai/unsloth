@@ -1204,7 +1204,7 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             assert caps.cell_status(q)[0] == "supported", (family, mode, caps.cell_status(q))
             caps.check(q)
             gc = dataclasses.replace(q, memory = "unsloth_offload")
-            if mode == "lora" and family in caps._MOE_PP2_FAMILIES:
+            if mode == "lora" and family in caps._MOE_CP2_FAMILIES:
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
                 gc = dataclasses.replace(gc, cp = 4)
             # The rest ran without checkpointing: Unsloth's checkpoint stays unadvertised there.
