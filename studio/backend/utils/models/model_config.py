@@ -1358,6 +1358,10 @@ _hub_model_info_scope: ContextVar[Optional[_HubModelInfoScope]] = ContextVar(
     "hub_model_info_scope", default = None
 )
 
+_commit_listings: ContextVar[Optional[Dict[tuple, frozenset]]] = ContextVar(
+    "hub_commit_listings", default = None
+)
+
 
 # Bound the Hub lookup so a DNS-dead session fails fast to the cache instead of hanging on retries.
 _HUB_MODEL_INFO_TIMEOUT = 15.0
@@ -1413,7 +1417,21 @@ def _hub_model_info(
 
     if scope is not None:
         scope[key] = (info, rejected)
+    listings, files = _commit_listings.get(), getattr(info, "siblings", None)
+    if listings is not None and files:
+        listings[(*key, getattr(info, "sha", None))] = frozenset(file.rfilename for file in files)
     return info
+
+
+def keep_commit_listings() -> None:
+    """From here on this request's listings answer ``commit_listing``. What a commit holds never changes;
+    which commit is current, and who may read it, is for the caller to ask."""
+    _commit_listings.set({})
+
+
+def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[frozenset]:
+    """The files of *commit*, if this request listed them with the same credential, else None."""
+    return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
 
 
 def read_hub_model_info_ahead(repo_id: str, hf_token: HfTokenArg) -> Optional[threading.Thread]:
