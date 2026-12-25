@@ -2120,6 +2120,7 @@ async def _stream_with_studio_tools(
         started_fetches.clear()
         # Read per batch: Ollama reports a window only once the first turn has loaded the model.
         window = await run.served_window() if run.served_window is not None else None
+        told_to_answer = controller.force_final_answer
         controller.begin_batch(calls)
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
@@ -2607,8 +2608,9 @@ async def _stream_with_studio_tools(
             and not controller.refused_unasked
         ):
             fruitless_turns += 1
-            # A model that was just told to answer gets the pass for it.
-            if fruitless_turns >= _MAX_FRUITLESS_TURNS + controller.force_final_answer:
+            # A model told only now to answer gets the pass for it.
+            told_now = controller.force_final_answer and not told_to_answer
+            if fruitless_turns >= _MAX_FRUITLESS_TURNS and not told_now:
                 # Stop once tools were requested twice with none runnable; another pass would only repeat it.
                 break
         out_of_turns = provider_turns == max_provider_turns - 1
