@@ -4,6 +4,8 @@
 """MoE load-balancing aux loss from per-expert statistics (pp_native's), not transformers < 5.16's one_hot over all
 layers' router logits ([layers * tokens, top_k, E] int64: 1.5 GiB for Qwen3-30B-A3B at 4096 tokens). Sums are float32:
 transformers' padded path divides by an int64 count that is inf in float16 past 65504 rows, giving 0.
+transformers >= 5.16 loops over the layers instead: compiled, that loop is one graph that grows with the model (15 s
+for 8 layers of Qwen4 on an RTX 4090) and runs once per step. So the statistics form replaces it too, uncompiled.
 UNSLOTH_MOE_AUX_STATISTICS=0 turns it off.
 
 Packed (padding-free) rows carry no attention_mask, so a pad_to_multiple_of filler tail after the last document
@@ -26,8 +28,72 @@ def _enabled() -> bool:
     return os.environ.get("UNSLOTH_MOE_AUX_STATISTICS", "1") != "0"
 
 
+# Router probabilities taken at once (64 MiB as float32): a short step handles all layers in a few operations.
+_CHUNK_ELEMENTS = 1 << 24
+
+
+def _layer_chunks(gates):
+    size = max(1, _CHUNK_ELEMENTS // max(gates[0].numel(), 1))
+    return [gates[i : i + size] for i in range(0, len(gates), size)]
+
+
+class _RouterStatistics(torch.autograd.Function):
+    """pp_native._router_statistics for router logits of one shape, layers stacked. Keeps no activation for the
+    backward but the router logits, which the layers hold anyway: the probabilities are computed again."""
+
+    @staticmethod
+    def forward(ctx, flat, num_experts, top_k, *gates):
+        ctx.num_experts = num_experts
+        ctx.save_for_backward(flat, *gates)
+        out = torch.zeros(2 * num_experts + 1, dtype = torch.float32, device = gates[0].device)
+        counts, probs = out[:num_experts], out[num_experts : 2 * num_experts]
+        for chunk in _layer_chunks(gates):
+            weights = torch.stack(chunk).softmax(dim = -1)
+            index = torch.topk(weights, top_k, dim = -1).indices
+            if flat is None:
+                ones = torch.ones((), dtype = torch.float32, device = out.device)
+                counts.scatter_add_(0, index.reshape(-1), ones.expand(index.numel()))
+                probs += weights.sum(dim = (0, 1), dtype = torch.float32)
+            else:
+                taken = flat.view(1, -1, 1).expand(index.shape)
+                counts.scatter_add_(0, index.reshape(-1), taken.reshape(-1))
+                # sum over the layers first: one tensor of [tokens, E] is weighted, not one per layer
+                probs += flat @ weights.sum(dim = 0, dtype = torch.float32)
+        out[-1] = len(gates) * gates[0].shape[0] if flat is None else len(gates) * flat.sum()
+        return out
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, grad):
+        flat, *gates = ctx.saved_tensors
+        slope = grad[
+            ctx.num_experts : 2 * ctx.num_experts
+        ]  # the counts and the row count carry no gradient
+        out = []
+        for chunk in _layer_chunks(gates):
+            weights = torch.stack(chunk).softmax(dim = -1).float()
+            weights *= slope - (weights @ slope).unsqueeze(-1)
+            if flat is not None:
+                weights *= flat.unsqueeze(-1)
+            out.extend(layer.to(gates[0].dtype) for layer in weights.unbind(0))
+        return None, None, None, *out
+
+
+def _fast_router_statistics(gates, num_experts, top_k, attention_mask):
+    first = gates[0]
+    if any(
+        g.shape != first.shape or g.dtype != first.dtype or g.device != first.device for g in gates
+    ):
+        from .pp_native import _router_statistics  # layers on several devices
+        return _router_statistics(gates, num_experts, top_k, attention_mask)
+    flat = None
+    if attention_mask is not None:
+        flat = attention_mask.reshape(-1).to(device = first.device, dtype = torch.float32)
+    return _RouterStatistics.apply(flat, num_experts, top_k, *gates)
+
+
 def _statistics_load_balancing_loss(original):
-    from .pp_native import _load_balancing_from_statistics, _router_statistics
+    from .pp_native import _load_balancing_from_statistics
 
     @functools.wraps(original)
     def load_balancing_loss_func(
@@ -53,7 +119,9 @@ def _statistics_load_balancing_loss(original):
         ):
             # Hybrid models hand a dict of masks, packed batches other shapes: keep transformers' handling.
             return original(gate_logits, num_experts, top_k, attention_mask)
-        stats = _router_statistics(gate_logits, num_experts, top_k, attention_mask)
+        if torch.compiler.is_compiling() or gate_logits[0].shape[-1] != num_experts:
+            return original(gate_logits, num_experts, top_k, attention_mask)
+        stats = _fast_router_statistics(gate_logits, num_experts, top_k, attention_mask)
         return _load_balancing_from_statistics(stats, num_experts)
 
     load_balancing_loss_func._unsloth_statistics_original = original
@@ -65,15 +133,25 @@ def _statistics_match(reference, num_experts, top_k) -> bool:
     return _statistics_match_transformers(None, num_experts, top_k, reference = reference)
 
 
+def _expert_setting(inner, *names):
+    config = getattr(inner, "config", None)
+    for source in (inner, getattr(config, "text_config", None), config):
+        for name in names:
+            value = getattr(source, name, None)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+    return None
+
+
 def install_statistics_load_balancing_loss(model) -> bool:
-    """Swap the CausalLM forward's one_hot load_balancing_loss_func for the statistics form when it gives the
-    same loss on this model's num_experts / top_k. True when installed (or already installed)."""
+    """Swap the CausalLM forward's load_balancing_loss_func for the statistics form when it gives the same loss
+    on this model's num_experts / top_k. True when installed (or already installed)."""
     if not _enabled():
         return False
     try:
-        from ..context_parallel import _causal_lm, _forward_globals
+        from ..context_parallel import _forward_globals
 
-        inner = _causal_lm(model)
+        inner = _router_loss_owner(model)
         if inner is None:
             return False
         scope = _forward_globals(inner)
@@ -88,15 +166,15 @@ def install_statistics_load_balancing_loss(model) -> bool:
             current = packed
         if getattr(current, "_unsloth_statistics_original", None) is not None:
             return True
-        code = getattr(getattr(current, "__func__", current), "__code__", None)
-        # transformers >= 5.16 already accumulates per layer; context parallel's wrapper owns its own path.
-        if code is None or "one_hot" not in code.co_names:
+        # Families with other arguments (Doge: num_keys) keep their own loss.
+        if not _takes_standard_arguments(current):
             return False
-        num_experts = getattr(inner, "num_experts", None)
-        top_k = getattr(inner, "num_experts_per_tok", None)
-        if not isinstance(num_experts, int) or not isinstance(top_k, int):
+        num_experts = _expert_setting(inner, "num_experts", "num_local_experts")
+        top_k = _expert_setting(inner, "num_experts_per_tok")
+        if num_experts is None or top_k is None:
             return False
-        if not _statistics_match(current, num_experts, top_k):
+        # The uncompiled function: Zoo's module holds it wrapped in torch.compile, which a check at load would start.
+        if not _statistics_match(inspect.unwrap(current), num_experts, top_k):
             return False
         replacement = _statistics_load_balancing_loss(current)
         if packed is not None:
