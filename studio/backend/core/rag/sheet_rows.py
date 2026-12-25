@@ -8,7 +8,7 @@ import os
 import re
 from bisect import bisect_right
 from collections import Counter
-from itertools import accumulate, pairwise, zip_longest
+from itertools import accumulate, zip_longest
 from statistics import median
 from typing import NamedTuple
 
@@ -47,7 +47,19 @@ class _Table(NamedTuple):
     width: int
 
 
-def _heading(lines: list[str], delimiter: str | None) -> tuple[int, list[str], int] | None:
+def _may_continue(rows: list[list[str]], i: int, width: int) -> bool:
+    """A line break in a cell leaves two short lines."""
+    cells = len(rows[i])
+    while i and len(rows[i - 1]) < 2:
+        i -= 1
+    if not i or cells >= width or any(map(_is_number, rows[i - 1])):
+        return False
+    return cells + len(rows[i - 1]) - 1 <= width
+
+
+def _heading(
+    lines: list[str], delimiter: str | None, above: list[list[str]]
+) -> tuple[int, list[str], int] | None:
     rows = [_cells(line, delimiter) for line in lines]
     filled = [[i for i, cell in enumerate(row) if cell] for row in rows]
     wide = median([columns[-1] for columns in filled if len(columns) > 1] or [0])
@@ -56,7 +68,7 @@ def _heading(lines: list[str], delimiter: str | None) -> tuple[int, list[str], i
     )
     if end is None or any(map(_is_number, rows[end - 1])):
         return None
-    names = rows[end - 1]
+    names, first = rows[end - 1], end - 1
     for row in rows[end:]:
         if any(map(_is_number, row)) or not any(
             cell and _is_number(value)
@@ -72,7 +84,16 @@ def _heading(lines: list[str], delimiter: str | None) -> tuple[int, list[str], i
         if not fills:
             break
         names, end = merged, end + 1
-    return end, names, int(median([len(row) for row in rows[end:]] or [len(names)]))
+    width = int(median([len(row) for row in rows[end:]] or [len(names)]))
+    if not delimiter:
+        halves = [len(row) for row in rows[max(0, first - 2) : first]]
+        worded = not any(_is_number(cell) for row in rows[end:] for cell in row)
+        # Two equal halves of a heading are both too short to be found: a row of words was.
+        if _may_continue([*above, *rows], len(above) + first, width) or (
+            worded and len(halves) == 2 and halves[0] == halves[1] and sum(halves) - 1 == width
+        ):
+            return None
+    return end, names, width
 
 
 def _shares_name(row: list[str], names: list[str]) -> bool:
@@ -82,7 +103,7 @@ def _shares_name(row: list[str], names: list[str]) -> bool:
 def _names_numbers(row: list[str], below: list[str], titled: bool) -> bool:
     named = [cell.lower() for cell, value in zip(row, below) if cell and _is_number(value)]
     years = [int(cell) for cell in named if _YEAR.fullmatch(cell)]
-    if len(years) < 2 or any(abs(a - b) != 1 for a, b in pairwise(years)):
+    if len(years) < 2 or any(abs(a - b) != 1 for a, b in zip(years, years[1:])):
         named = [cell for cell in named if not _YEAR.fullmatch(cell)]
     return (
         len(named) >= (1 if titled else 2)
@@ -99,13 +120,13 @@ class _Sheet:
         # The first line with a mark decides: rows can hold more decimal commas than semicolons.
         marked = next((line for line in self.lines if set(line) & set(marks or "")), "")
         self.delimiter = marks and max(marks, key = marked.count)
+        self.broken = self._broken_lines()
         if not self._add_table(0):
             return
-        self.broken = self._broken_lines()
         names, mark = self.tables[0].names, re.escape(self.delimiter or "|")
         end = rf" ?(?:{mark}|$)"
-        cell = rf"(?! ?(?!(?:19|20)\d\d{end})\d[\d.]*+{end})[^{mark}\n]*+"
-        worded = re.compile(rf"^{cell}(?:{mark}{cell})*+$", re.MULTILINE)
+        cell = rf"(?! ?(?!(?:19|20)\d\d{end})\d[\d.]*{end})[^{mark}\n]*"
+        worded = re.compile(rf"^{cell}(?:{mark}{cell})*$", re.MULTILINE)
         for match in worded.finditer(text, self.tables[0].body):
             i = bisect_right(self.starts, match.start()) - 1
             row, above = self._row(i) or [], self._row(i - 1)
@@ -115,10 +136,13 @@ class _Sheet:
                 or any(map(_is_number, row))
             ):
                 continue
-            if _shares_name(row, names) and self._add_table(i):
+            shared = _shares_name(row, names)
+            if shared and self._add_table(i):
                 names = self.tables[-1].names
-            elif i + 1 < len(self.lines) and _names_numbers(
-                row, self._row(i + 1) or [], above is not None and sum(map(bool, above)) < 2
+            elif shared or _names_numbers(
+                row,
+                (self._row(i + 1) if i + 1 < len(self.lines) else None) or [],
+                above is not None and sum(map(bool, above)) < 2,
             ):
                 self.tables.append(_Table(self.starts[i], self.starts[i + 1], "", [], 0))
 
@@ -141,7 +165,8 @@ class _Sheet:
 
     def _add_table(self, first: int) -> bool:
         lines = self.lines[first : first + _HEADING_LINES]
-        found = _heading(lines, self.delimiter)
+        above = [self._row(i) or [] for i in range(max(0, first - 3), first)]
+        found = _heading(lines, self.delimiter, above)
         if found:
             end, names, width = found
             heading = "\n".join(lines[:end]).strip("\n")
@@ -150,7 +175,7 @@ class _Sheet:
         return bool(found)
 
     def table_at(self, offset: int) -> _Table:
-        return self.tables[max(0, bisect_right(self.tables, offset, key = lambda t: t.start) - 1)]
+        return self.tables[max(0, bisect_right(self.tables, (offset + 1,)) - 1)]
 
     def cells_at(self, offset: int, line: str) -> list[str]:
         i = bisect_right(self.starts, offset) - 1

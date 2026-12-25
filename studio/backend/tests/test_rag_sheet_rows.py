@@ -220,6 +220,21 @@ def test_marks_inside_a_cell_do_not_shift_the_names(passage_with, row):
     assert row in passage_with("Red Garage", "Red Garage on Monday?", "week.xlsx", text)
 
 
+@pytest.mark.parametrize(
+    "heading, row",
+    [
+        ("Shop | Contact\nEmail | Orders | Returns", "Red Garage | red@shop | 10 | 2"),
+        ("Shop | Contact\nor\nEmail | Orders | Returns", "Red Garage | red@shop | 10 | 2"),
+        ("Shop | Contact\nEmail | Status", "Red Garage | red@shop | open"),
+    ],
+)
+@pytest.mark.parametrize("above", ["", "Shop | Orders | Returns | Costs\nshop0 | 1 | 2 | 3\n"])
+def test_a_heading_cut_by_a_line_break_gives_no_names(passage_with, above, heading, row):
+    fill = "\n".join(row.replace("Red Garage", f"shop{'abcdefghij'[i % 10]}") for i in range(90))
+    text = f"Sheet: Shops\n{above}{heading}\n{fill}\n{row}"
+    assert row in passage_with("Red Garage", "Red Garage", "shops.xlsx", text)
+
+
 def test_blank_last_columns_do_not_hide_the_names(passage_with):
     rows = "\n".join(f"shop{i} | {i} | {i + 1}" for i in range(200))
     text = f"Sheet: Year\nShop | Jan | Feb | Mar | Apr\n{rows}"
