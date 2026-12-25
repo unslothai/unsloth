@@ -61,11 +61,6 @@
  "utils/datasets/dataset_utils.py": [
   "gemma"
  ],
- "utils/datasets/llm_assist.py": [
-  "audio",
-  "embeddings",
-  "gemma-3n"
- ],
  "utils/models/model_config.py": [
   "D1Model",
   "d1_omni",
