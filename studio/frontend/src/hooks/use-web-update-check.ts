@@ -130,7 +130,8 @@ async function fetchDisplayableUpdateStatus(): Promise<WebUpdateStatus | null> {
 }
 
 export function useWebUpdateCheck({
-  enabled = true,
+  // A dev server runs source, not an installed build, so desktop update prompts do not apply.
+  enabled = !import.meta.env.DEV,
   delayMs = WEB_UPDATE_CHECK_DELAY_MS,
 }: UseWebUpdateCheckOptions = {}) {
   const [status, setStatus] = useState<WebUpdateStatus | null>(null);
