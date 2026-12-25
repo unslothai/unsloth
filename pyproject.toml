@@ -46,6 +46,8 @@ dependencies = [
     # CA trust store floor: 2026.10.19 removes the distrusted emSign ECC Root CA - G3, and an
     # existing older certifi is upgraded in place by pip install unsloth.
     "certifi>=2026.10.19",
+    # Smart App Control can refuse files of pyarrow 25 to 27; datasets 5.1 needs 24+. No ARM64 wheel on PyPI.
+    "pyarrow<25 ; sys_platform == 'win32' and platform_machine != 'ARM64'",
 ]
 
 [project.scripts]
@@ -159,7 +161,7 @@ studio = [
     "matplotlib==3.10.9",
     # win_arm64 pandas wheels start at 3.0; the 3.11 floor is pandas 3's own requires-python.
     "pandas==2.3.3 ; sys_platform != 'win32' or platform_machine != 'ARM64' or python_version < '3.11'",
-    "pandas>=3.0,<4 ; sys_platform == 'win32' and platform_machine == 'ARM64' and python_version >= '3.11'",
+    "pandas>=2.3.3,<4 ; sys_platform == 'win32' and platform_machine == 'ARM64' and python_version >= '3.11'",
     "nest_asyncio==1.6.0",
     "datasets==4.3.0",
     "pyjwt==2.15.1",
@@ -175,6 +177,8 @@ studio = [
     "jeepney>=0.8 ; sys_platform == 'linux'",
     "ddgs==9.14.4 ; python_version >= '3.10'",
     "ddgs==9.8.0 ; python_version < '3.10'",
+    # Web search needs primp. Smart App Control refuses 2.0.3 (2026-12-24): try a newer one on Windows before raising this.
+    "primp==2.0.2 ; python_version >= '3.10' and sys_platform == 'win32'",
     "cryptography>=42.0.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
     # Windows on ARM: 46.0.7 publishes no win_arm64 wheel and the sdist needs Rust.
     "cryptography>=42.0.0,<=46.0.3; sys_platform == 'win32' and platform_machine == 'ARM64'",

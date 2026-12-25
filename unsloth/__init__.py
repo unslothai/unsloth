@@ -47,6 +47,11 @@ from ._onednn_amx_env import install as _keep_onednn_off_broken_amx
 _keep_onednn_off_broken_amx()
 del _keep_onednn_off_broken_amx
 
+from ._windows_clean_exit import install as _close_python_cleanly
+
+_close_python_cleanly()
+del _close_python_cleanly
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -124,6 +129,12 @@ try:
     del _no_sentencepiece
 except Exception:
     pass
+
+# Must run before any gloo process group exists.
+from ._gloo_worker_threads import limit_gloo_worker_threads as _limit_gloo_worker_threads
+
+_limit_gloo_worker_threads()
+del _limit_gloo_worker_threads
 
 # Transformers 4.x imports TF/Flax if installed and reads these vars once at import, so set them first; explicit opt-ins still win.
 if "transformers" not in sys.modules:
@@ -2470,6 +2481,14 @@ else:
         from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
         _fix_nemochonk()
         del _fix_nemochonk
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            fix_transformers_mistral_tokenizer_choice as _fix_mistral_tokenizer,
+        )
+        _fix_mistral_tokenizer()
+        del _fix_mistral_tokenizer
     except Exception:
         pass
     try:

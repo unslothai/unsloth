@@ -61,7 +61,6 @@ __all__ = [
     "ep_vllm_family_problem",
     "ep_mark_vllm_local_experts",
     "ep_rank_local_full_lora",
-    "ep_refuse_offload_layers",
     "ep_refuse_composition",
     "ep_refuse_per_expert_lists",
     "ep_refuse_trainer_fsdp",
@@ -171,8 +170,9 @@ def ep_refuse_composition(model):
             "Unsloth: expert parallel cannot be applied to a tensor parallel model (apply_tensor_parallel): "
             "ep with tensor parallel is not supported."
         )
-    if _block_swapped(model):
-        raise NotImplementedError(_EP_BLOCK_SWAP_REFUSAL)
+    from .layout_offload import refuse_swapped
+
+    refuse_swapped(model, "expert parallel")
     if any(
         getattr(m, "vllm_engine", None) is not None
         and getattr(m.vllm_engine, "_unsloth_expert_parallel", None) is None
@@ -183,30 +183,6 @@ def ep_refuse_composition(model):
             "True): each rank would hold only its own experts' LoRA, and the vLLM LoRA sync would send one "
             "rank's slice. Load with fast_inference = False."
         )
-
-
-_EP_BLOCK_SWAP_REFUSAL = (
-    "Unsloth: expert parallel cannot be combined with offload_layers (block swap): block swap keeps decoder "
-    "layers in host RAM behind placeholders it rebinds every step, while expert parallel replaces each rank's "
-    "expert parameters by its own slice, and no run proves the two compose. Load with offload_layers = 0 (and "
-    "get_peft_model(offload_layers = 0)), or unset UNSLOTH_EP_SIZE (ep in UNSLOTH_PARALLEL) to train with DDP and "
-    "offload_layers."
-)
-
-
-def _block_swapped(model):
-    """Block swap installed (or an "auto" plan made, even one that swapped nothing here: every rank must agree)."""
-    from ..parallel_capabilities import _block_swap
-    return _block_swap(model)
-
-
-def ep_refuse_offload_layers(values):
-    """from_pretrained / get_peft_model under UNSLOTH_EP_SIZE, before anything loads or moves: offload_layers (or
-    its old name block_swap_layers) asks for block swap."""
-    for key in ("offload_layers", "block_swap_layers"):
-        value = values.get(key)
-        if value not in (None, 0, False):
-            raise NotImplementedError(_EP_BLOCK_SWAP_REFUSAL + f" (got {key} = {value!r})")
 
 
 _PER_EXPERT_LISTS = "per-expert Linear lists"

@@ -11,6 +11,8 @@ import pytest
 
 from core.training.low_precision import fp8_not_applied_warning
 
+from ._stub_unsloth import stubbed_unsloth
+
 
 class _Quant:
     def __init__(self, **fields):
@@ -90,7 +92,8 @@ def test_no_model_never_warns():
 
 
 def _trainer(precision, model):
-    from core.training import trainer as trainer_module
+    with stubbed_unsloth():
+        from core.training import trainer as trainer_module
 
     trainer = trainer_module.UnslothTrainer.__new__(trainer_module.UnslothTrainer)
     trainer.lora_base_precision = precision

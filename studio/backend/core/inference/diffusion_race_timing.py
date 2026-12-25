@@ -74,6 +74,9 @@ def time_arms(
     """Best CUDA-event ms per callable over ``rounds`` rounds in alternating order (A B, B A, ...), once the card has
     worked for ``burst_s`` without a break. ``stream``: the arms' stream (default: the current one). ``check`` runs
     before every sample and may raise to give up the race."""
+    from . import card_room_ahead
+
+    card_room_ahead.settle()
     import torch
 
     card = _card()

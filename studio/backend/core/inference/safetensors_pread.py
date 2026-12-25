@@ -132,6 +132,9 @@ def pressure_decision(
     if memory is None:
         return False, "host memory unreadable"
     available, total = memory
+    from . import card_room_ahead
+
+    available += card_room_ahead.held_bytes()  # taken early for this very load
     headroom = max(PRESSURE_FLOOR_BYTES, int(total * PRESSURE_FRACTION))
     left = available - int(load_bytes)
     numbers = f"available {available / GiB:.1f} GiB - load {load_bytes / GiB:.1f} GiB = {left / GiB:.1f} GiB"

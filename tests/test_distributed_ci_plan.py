@@ -450,6 +450,64 @@ def test_a_function_merged_after_the_record_that_calls_through_an_older_one(repo
     assert _select(repo, data) == {TWO}
 
 
+DEEP = """class Runner:
+    def prepare(self, on):
+        return on and deep()
+
+def middle():
+    return Runner().prepare(True)
+
+def outer():
+    return middle()
+
+def run_outer():
+    return middle()
+
+def deep():
+    return 1
+"""
+
+
+@pytest.mark.parametrize(
+    "before, after, other, tests",
+    [
+        ("m", "m.prepare(True)", "", {ONE, TWO}),
+        ("m", "Runner().prepare(True)", "", {ONE, TWO}),
+        ("m", "outer()", "", {ONE, TWO}),
+        ("m and outer()", "outer()", "", {ONE, TWO}),
+        ("Runner().prepare(False)", "Runner().prepare(True)", "", {ONE, TWO}),
+        ("m", "m.run_outer()", "", {ONE, TWO}),
+        ("m", "m.run_outer()", "def run_outer():\n    return 0\n", {ONE}),
+        ("m", "m.outer()", "", {ONE}),
+    ],
+    ids = [
+        "a method of an object it is given",
+        "a method",
+        "through older functions",
+        "a condition is gone",
+        "another argument",
+        "a name one file defines",
+        "a name several files define",
+        "a name of one word",
+    ],
+)
+def test_a_function_merged_after_the_record_that_calls_what_leads_to_the_change(
+    repo, before, after, other, tests
+):
+    imports = "" if "m." in after else "from .deep import Runner, outer\n"
+    start = imports + "\ndef start(m):\n    return "
+    files = {"unsloth/deep.py": DEEP, "unsloth/other.py": other}
+    _commit(repo, {**files, "unsloth/start.py": start + before})
+    ran = {
+        ONE: {"ran": ["unsloth/deep.py:Runner.prepare", "unsloth/deep.py:deep"]},
+        TWO: {"ran": ["unsloth/start.py:start", "unsloth/deep.py:Runner.prepare"]},
+    }
+    _, data = _record(repo, ran)
+    _commit(repo, {"unsloth/start.py": start + after})
+    _commit(repo, {"unsloth/deep.py": DEEP.replace("return 1", "return 2")})
+    assert _select(repo, data) == tests
+
+
 def test_a_new_file_starts_the_tests_that_read_the_whole_tree(repo):
     many = [f"unsloth/f{i}.py" for i in range(plan.SCANS_FROM_FILES)]
     _, data = _record(repo, {TWO: {"reads": many}, THREE: {"reads": many[:3]}})
