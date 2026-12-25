@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""DeepSeek-V4.1's router returns (logits, weights, indices) like transformers' TopKRouter modules, so GRPO routing
-replay (unsloth_zoo.routing_replay) can recompute its weights over forced experts. A (weights, indices) pair left
-every DeepSeek-V4.1 layer on natural routing with a warning."""
-
-import types
-
-import pytest
-
-torch = pytest.importorskip("torch")
-F = torch.nn.functional
-
 """Generation with the native DeepSeek-V4.1's cache must equal recomputing the whole prefix for every token."""
 
 import collections
