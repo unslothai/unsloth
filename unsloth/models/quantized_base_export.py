@@ -30,7 +30,6 @@ _COMPANIONS = (
 )  # fmt: skip
 _EXPERT_STACKS = (".experts.gate_up_proj", ".experts.up_proj", ".experts.down_proj")
 # transformers 5.14 to 5.20 call the compressed-tensors decode DecompressExperts; its reverse_op does nothing.
-# TorchAoDeserialize: a saved torchao checkpoint, which load_in_fp8 loads.
 _DECODE_OPS = ("Dequantize", "DecompressExperts", "TorchAoDeserialize")
 _KV_CACHE_SCALE = re.compile(r"\.[qkv]_(?:scale|zero_point)$")
 
@@ -107,8 +106,7 @@ def _dense_bnb_state_dict(model, dtype):
 
 
 def _torchao_weights(model):
-    """(name, weight) of every weight that is a torchao quantized tensor (load_in_fp8, TorchAoConfig), also after
-    merge_and_unload()."""
+    """(name, weight) of every torchao quantized weight under every name, also after merge_and_unload()."""
     for prefix, module in model.named_modules(remove_duplicate = False):
         for name, param in module.named_parameters(recurse = False, remove_duplicate = False):
             if type(param).__module__.startswith("torchao.") and hasattr(param, "dequantize"):

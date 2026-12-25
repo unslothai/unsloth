@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""load_in_fp8 leaves torchao tensors, also after merge_and_unload(), which 16-bit, GGUF and torchao exports must decode."""
-
 import glob
 import json
 import os
@@ -37,7 +35,7 @@ def _no_card(monkeypatch, tmp_path):
     import torchao.float8.inference as inference
     import torchao.quantization.quant_api as quant_api
 
-    for module in (inference, quant_api):  # each holds its own reference
+    for module in (inference, quant_api):
         for check in ("is_sm_at_least_89", "is_MI300"):
             monkeypatch.setattr(module, check, lambda: True, raising = False)
     monkeypatch.setattr(fp8, "_fp8_kernel_unsupported", lambda *args, **kwargs: True)
@@ -61,7 +59,6 @@ def loaded(request, tmp_path):
     folder = str(tmp_path / "source")
     source.save_pretrained(folder)
     loader_utils._allow_torchao_perblock_safetensors()
-    # What load_in_fp8 = True / "block" loads: a converted copy that names its 16-bit source.
     copy = loader_utils._offline_quantize_to_fp8(folder, request.param)
     model = transformers.AutoModelForCausalLM.from_pretrained(
         copy, dtype = torch.bfloat16, device_map = {"": "cpu"}
@@ -108,7 +105,6 @@ def test_merged_16bit_writes_16bit_weights(loaded, merged, tmp_path):
     if merged:
         model = _merge(model, want)
     save.unsloth_generic_save(model, None, str(tmp_path / "out"), save_method = "merged_16bit")
-    # Not trained: the 16-bit checkpoint itself.
     _check(str(tmp_path / "out"), want, limit = 0.05 if merged else 0)
     assert model.config.quantization_config is not None
     assert isinstance(model.model.layers[0].self_attn.q_proj.weight, utils.Float8Tensor)

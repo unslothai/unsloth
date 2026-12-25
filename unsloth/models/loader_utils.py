@@ -3497,8 +3497,7 @@ def _record_fp8_source(artifact, source, revision):
 
 
 def fp8_source_checkpoint(artifact):
-    """The 16-bit checkpoint an fp8 artifact was converted from, or None when none is recorded or it was a pinned
-    revision, which a 16-bit export cannot read again."""
+    """The 16-bit source of an fp8 artifact; None if unrecorded or a pinned revision, which can't be read again."""
     try:
         with open(os.path.join(artifact, FP8_SOURCE_FILE), encoding = "utf-8") as f:
             record = json.load(f)
