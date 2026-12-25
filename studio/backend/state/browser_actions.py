@@ -14,7 +14,6 @@ from typing import Any, Optional
 _lock = threading.Lock()
 _pending: dict[str, dict] = {}
 _MAX_CHATS = 256
-# How each chat's model names a point, and the size of the last screenshot it was given.
 _points: "OrderedDict[tuple[str, str], dict]" = OrderedDict()
 
 

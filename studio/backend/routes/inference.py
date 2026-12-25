@@ -7178,7 +7178,6 @@ def _computer_use_tool(
 def _browser_points_on_grid(
     payload, encoder: "Optional[str | Callable[[], str]]", sees: bool
 ) -> bool:
-    """Whether this chat's model points on the 0-1000 grid, noted for the browser calls it makes."""
     from core.inference.computer_use import policy
     from state.browser_actions import set_point_grid
     from utils.account_context import current_account_id
@@ -7282,7 +7281,7 @@ async def _select_request_tools(
 
         grid = False
         if any(is_browser_tool(name) for name in payload.enabled_tools):
-            # Without screenshots x and y are the page's own pixels, for every model.
+            # Without a screenshot, x and y are page pixels for every model.
             sees = supports_vision and BROWSER_SCREENSHOT in payload.enabled_tools
             grid = await asyncio.to_thread(_browser_points_on_grid, payload, encoder, sees)
         tools += [

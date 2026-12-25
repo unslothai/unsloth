@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""How a model names a point for browser_click, browser_move_mouse and browser_drag."""
-
 import base64
 import io
 import types
@@ -24,7 +22,6 @@ def _png(width, height):
 
 @pytest.fixture
 def tab(monkeypatch):
-    """execute_browser_tool with a tab that answers at once, and the requests it was sent."""
     sent = []
     state = types.SimpleNamespace(sent = sent, size = (800, 600))
 
@@ -109,7 +106,6 @@ def test_the_offer_fixes_how_the_chat_names_a_point(monkeypatch, model, encoder,
 
     monkeypatch.setattr(browser_actions, "_points", type(browser_actions._points)())
     payload = types.SimpleNamespace(model = model, thread_id = "t", session_id = "s")
-    # Left on the grid by an earlier model of the same chat.
     browser_actions.set_point_grid(current_account_id(), "t", True)
     assert _browser_points_on_grid(payload, encoder, sees) is grid
     assert browser_actions.points_of(current_account_id(), "t")[0] is grid

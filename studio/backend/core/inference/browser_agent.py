@@ -100,7 +100,6 @@ _POINT_NOTE = (
     "CSS pixels of the visible page."
 )
 
-# Some model families answer on this grid whatever the picture's size (policy.coordinate_mode).
 _GRID = 1000
 _GRID_POINT_NOTE = (
     "x and y run from 0 to 1000 across the latest browser_screenshot: x from its left edge to its "
@@ -407,7 +406,6 @@ def _grid_tools() -> list[dict]:
 
 
 def browser_tools(grid: bool = False) -> list[dict]:
-    """`grid`: the model names points on a 0-1000 grid rather than in the screenshot's pixels."""
     return _grid_tools() if grid else BROWSER_TOOLS
 
 
@@ -983,7 +981,6 @@ def _fenced(text: str) -> str:
 
 
 def _off_the_grid(request: dict, shot: Optional[tuple[int, int]]) -> dict:
-    """A request whose points are on the 0-1000 grid, in the pixels of the last screenshot."""
     placed = dict(request)
     for key in ("x", "y", "to_x", "to_y"):
         if key not in request:
@@ -1195,7 +1192,7 @@ def execute_browser_tool(
         )
     text = format_result(name, result, website_policy, grid)
     if name == BROWSER_SCREENSHOT:
-        # In pixels too: the chat may switch to a grid model, whose points are read off this one.
+        # For pixel models too: a grid model later in this chat maps its points onto this shot.
         shown = not text.startswith("Error:")
         note_screenshot(account_id, chat_id, _image_size(result.get("image")) if shown else None)
     return text

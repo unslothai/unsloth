@@ -16788,7 +16788,7 @@ def execute_tool(
             cancel_event = cancel_event,
             output_callback = output_callback,
             session_id = session_id,
-            # A project's chats share session_id, and each may run another model.
+            # Project chats share session_id but may each run another model.
             chat_id = thread_id or session_id,
             website_policy = website_policy,
             timeout = effective_timeout,
