@@ -760,7 +760,11 @@ from .diffusion_transformer_quant import (
     stored_denoiser_precision,
     transformer_is_quantised,
 )
-from .diffusion_native_quant import native_quant_reason, quantise_host_linears_on
+from .diffusion_native_quant import (
+    keep_built_layers_on_card,
+    native_quant_reason,
+    quantise_host_linears_on,
+)
 from utils.paths.path_utils import (
     any_not_appledouble_metadata,
     is_appledouble_metadata,
@@ -1601,6 +1605,15 @@ def _set_pinned_lora_scales(pipe: Any, weights: dict) -> bool:
     with torch.no_grad():
         for module, adapter, base in pinned:
             module.scaling[adapter].fill_(float(weights.get(adapter, 0.0)) * base)
+    from .diffusion_int8_lora_columns import refit as refit_lora_columns
+
+    try:
+        for _attr, root in denoiser_modules(pipe):
+            refit_lora_columns(root)
+    except Exception as exc:  # noqa: BLE001 - half written: float scales take the separate pass
+        logger.warning("diffusion.int8_lora_columns: not made again: %s", exc)
+        setattr(pipe, _PINNED_LORA_SCALES_ATTR, None)
+        return False
     # set_adapters skips text-encoder copies; set their scale here or the bake weight stays.
     for module, adapter in getattr(pipe, _PINNED_LORA_SIDE_ATTR, None) or ():
         module.set_scale(adapter, float(weights.get(adapter, 0.0)))
@@ -14897,6 +14910,8 @@ class DiffusionBackend:
                                         pipe_kwargs["transformer"] = resident_cached
                                         hosted_native_scheme = native_scheme
                                         native_resident_hit = True
+                                if pipeline_seed_scheme is None and not native_resident_hit:
+                                    card_room_ahead.drop()  # taken for a stored build this load does not read
                                 if (
                                     pipeline_seed_scheme is None
                                     and not _has_active_lora(loras)
@@ -16013,6 +16028,7 @@ class DiffusionBackend:
                                 for attr, _module in denoisers if cached_scheme is None else ():
                                     with (
                                         int8_text_stream_scope(not keeps_resident),
+                                        keep_built_layers_on_card(keeps_resident),
                                         quantise_host_linears_on(quant_device),
                                     ):
                                         scheme = quantize_transformer(
@@ -22469,6 +22485,13 @@ class DiffusionBackend:
                         )
                     if verdict is None:
                         try:
+                            # the room above and the released groups emptied PyTorch's cache just now
+                            guard_kwargs = rocm_card_room.ask_again(
+                                guard_target.torch_device,
+                                guard_kwargs,
+                                _guard_kwargs,
+                                _guard_refuses,
+                            )
                             verdict = raise_on_image_activation_shortfall(**guard_kwargs)
                         except ImageActivationShortfallError:
                             if pictures_refusal is None:

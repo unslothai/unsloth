@@ -122,6 +122,8 @@ def test_the_plan_the_page_downloads_first_says_so_too(
 
     monkeypatch.setattr("utils.hf_cache_settings.active_hf_hub_cache", lambda: str(tmp_path))
     hosted._hub(monkeypatch)
+    # This case needs the mocked header even when the test runner has HF_HUB_OFFLINE set.
+    monkeypatch.setattr("core.inference.hub_reachability.offline_mode", lambda: False)
     host(total_gb = ram_gb, available_gb = ram_gb - 4)
     card(24576)
     monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
