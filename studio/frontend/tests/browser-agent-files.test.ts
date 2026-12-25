@@ -9,7 +9,7 @@ register("./helpers/browser-executor-resolver.mjs", import.meta.url);
 const { runBrowserAction } = await import("../src/features/browser/agent/executor.ts");
 const { agentChat, answerQuestion, endBrowserAgentRun, stopBrowserAgent } = await import("../src/features/browser/agent/agent-store.ts");
 const { applyFileEdit, numberedLines } = await import("../src/features/browser/agent/file-tab.ts");
-const { browserFile, currentEntry, useBrowserStore } = await import("../src/features/browser/store.ts");
+const { browserFile, currentEntry, tabOnlyEdits, useBrowserStore } = await import("../src/features/browser/store.ts");
 const { sandboxHtmlOrigins } = await import("../src/components/assistant-ui/sandbox-html-images.ts");
 
 const globals = globalThis as Record<string, unknown>;
@@ -296,4 +296,5 @@ test("an edited sandbox page still resolves its images against the sandbox file"
   const edited = browserFile(entry.kind === "file" ? entry.fileId : "");
   assert.notEqual(edited, blob);
   assert.equal(sandboxHtmlOrigins.get(edited!), origin);
+  assert.deepEqual([tabOnlyEdits.has(blob), tabOnlyEdits.has(edited!)], [false, true]);
 });
