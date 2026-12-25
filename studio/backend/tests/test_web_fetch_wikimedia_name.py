@@ -14,7 +14,7 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 import routes.browser as browser_mod
-from core.inference import tools
+from core.inference import external_provider, tools
 
 _STUDIO = "UnslothStudio/1.0 (https://github.com/unslothai/unsloth)"
 _VIEWER = (
@@ -114,3 +114,11 @@ def test_a_page_in_the_browser_tab_asks_wikimedia_under_studios_name(sent):
         with pytest.raises(browser_mod.HTTPException):
             browser_mod._page_request(request, None, None, _VIEWER)
     assert sent.names == [("en.wikipedia.org", _STUDIO), ("example.com", _VIEWER)]
+
+
+def test_a_linked_image_is_fetched_under_studios_name_only_from_wikimedia(sent):
+    sent.hops["thumb.wikimedia.org"] = "https://images.example/a.png"
+    external_provider.safe_fetch_remote_image_sync("https://thumb.wikimedia.org/a.png", "image/png")
+    (first, studio), (second, name) = sent.names
+    assert (first, studio) == ("thumb.wikimedia.org", _STUDIO)
+    assert second == "images.example" and name in tools._USER_AGENTS

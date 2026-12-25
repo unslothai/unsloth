@@ -18553,6 +18553,15 @@ _WIKIMEDIA_DOMAINS = (
     "w.wiki",
 )
 
+
+def _user_agent_for(host: str, browser_ua: str) -> str:
+    from .web_access_policy import _matches_domain
+
+    host = host.rstrip(".").lower()
+    wikimedia = any(_matches_domain(host, domain) for domain in _WIKIMEDIA_DOMAINS)
+    return _STUDIO_USER_AGENT if wikimedia else browser_ua
+
+
 _tls_ctx = ssl.create_default_context()
 
 
@@ -19533,7 +19542,7 @@ def _fetch_url_raw(
     ``on_redirect(url, method, has_body, headers)`` runs before a redirect is followed, with the redirect's headers; a string it returns is the error, and the hop is never sent.
     ``proxy_hostname`` sends a system proxy the hostname instead of the validated IP, and lets a proxied hop whose name doesn't resolve here go on; ``None`` follows ``--disable-dns-pinning``."""
     from urllib.parse import urlparse
-    from .web_access_policy import _matches_domain, check_url_access
+    from .web_access_policy import check_url_access
 
     # normalize before the policy gate because a bare host would otherwise fail its http(s) scheme check.
     url = _normalize_url_scheme(url)
@@ -19619,8 +19628,7 @@ def _fetch_url_raw(
                 headers.update(extra_headers)
             if host_headers is not None:
                 headers.update(host_headers(current_host))
-            if any(_matches_domain(current_host, domain) for domain in _WIKIMEDIA_DOMAINS):
-                headers["User-Agent"] = _STUDIO_USER_AGENT
+            headers["User-Agent"] = _user_agent_for(current_host, headers["User-Agent"])
             if pending_post is not None and pending_method is None:
                 headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
             req = urllib.request.Request(
