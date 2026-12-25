@@ -15246,8 +15246,7 @@ def _hip_hc_prompt_fuse_env(
 # faster there. Once the quota covers the poller (1.05-1.13 cores on gfx1151) they cost up to 7%.
 _CUDA_HOST_SYNC_ENV = "GGML_CUDA_HOST_SYNC"
 _HIP_HOST_SYNC_MAX_CPUS = 1.0
-# CUDA polls too. With blocking waits at 0.5 cores a T4 decoded 1.03-1.61x and an RTX 3090 1.81-1.91x. At 0.7 the RTX 3090
-# gained 30%, but the T4 lost up to 7.6%; without a quota the RTX 3090 lost up to 5%.
+# CUDA polls too, but at 0.7 cores blocking waits already cost a T4 up to 7.6%.
 _CUDA_HOST_SYNC_MAX_CPUS = 0.5
 
 

@@ -91,18 +91,18 @@ def test_quota_is_fractional(monkeypatch, platform, v2, v1, want):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_launch_sets_it_only_under_a_small_quota(tmp_path):
-    cell = "{}|gemma4_26b_a4b_q4kxl|v32|g4|r64|{}"
-    small, large, uncapped, old = (
-        cell.format("rocm-linux", p)
-        for p in ("hip_sync_q07", "hip_sync_q4", "hip_sync_uncapped", "hip_sync_oldlib")
+@pytest.mark.parametrize(
+    "backend, small, large", [("hip", "q07", "q4"), ("cuda", "q05", "q07")], ids = ["hip", "cuda"]
+)
+def test_launch_sets_it_only_under_a_small_quota(tmp_path, backend, small, large):
+    group = {"hip": "rocm-linux", "cuda": "cuda-linux"}[backend]
+    small, *others = (
+        f"{group}|gemma4_26b_a4b_q4kxl|v32|g4|r64|{backend}_sync_{p}"
+        for p in (small, large, "uncapped", "oldlib")
     )
-    cuda = cell.format("cuda-linux", "hip_sync_oldlib")
-    plans, user = H.plan_variants(
-        tmp_path, [([small, large, uncapped, old, cuda], {}), ([small], {HS: "default"})]
-    )
+    plans, user = H.plan_variants(tmp_path, [([small, *others], {}), ([small], {HS: "default"})])
     assert plans[small][0]["env_added"].get(HS) == "block", plans[small][1]
-    for cid in (large, uncapped, old, cuda):
+    for cid in others:
         assert HS not in plans[cid][0]["env_added"], (cid, plans[cid][1])
-    assert plans[small][2] == plans[uncapped][2]
+    assert plans[small][2] == plans[others[1]][2]
     assert user[small][0]["env_added"].get(HS, "default") == "default"

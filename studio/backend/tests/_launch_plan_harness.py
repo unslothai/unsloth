@@ -269,11 +269,15 @@ PROFILES = {
         "rocm_torch": "gfx1201",
         "env": {"UNSLOTH_MOE_CPU_MISS": "1"},
     },
-    # ROCm build that reads GGML_CUDA_HOST_SYNC, under a cgroup CPU quota or without one.
-    "hip_sync_q07": {"hip_host_sync_lib": True, "cpu_quota": 0.7},
-    "hip_sync_q4": {"hip_host_sync_lib": True, "cpu_quota": 4.0},
-    "hip_sync_uncapped": {"hip_host_sync_lib": True},
+    # Build whose GPU library reads GGML_CUDA_HOST_SYNC, under a cgroup CPU quota or without one.
+    "hip_sync_q07": {"host_sync_lib": "hip", "cpu_quota": 0.7},
+    "hip_sync_q4": {"host_sync_lib": "hip", "cpu_quota": 4.0},
+    "hip_sync_uncapped": {"host_sync_lib": "hip"},
     "hip_sync_oldlib": {"cpu_quota": 0.7},
+    "cuda_sync_q05": {"host_sync_lib": "cuda", "cpu_quota": 0.5},
+    "cuda_sync_q07": {"host_sync_lib": "cuda", "cpu_quota": 0.7},
+    "cuda_sync_uncapped": {"host_sync_lib": "cuda"},
+    "cuda_sync_oldlib": {"cpu_quota": 0.5},
     # An 8 GB card behind a PCIe 3 x8 link on a 64-core host (the RTX 5060 Vast box).
     "x8c64": {"width": 8, "cpus": 128, "phys": 64},
     # A 6 GB card behind a PCIe 3 x8 link on a 24-core host with 128 GB of RAM (the RTX 2060 Vast box).
@@ -2447,10 +2451,13 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         )
     if prof.get("cpu_quota"):
         L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
-    if prof.get("hip_host_sync_lib"):
+    if prof.get("host_sync_lib"):
         _hs_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: (
-            (name == "GGML_CUDA_HOST_SYNC" and tuple(g) == L._GGML_GPU_LIB_GLOBS["hip"])
+            (
+                name == "GGML_CUDA_HOST_SYNC"
+                and tuple(g) == L._GGML_GPU_LIB_GLOBS[prof["host_sync_lib"]]
+            )
             or _hs_reads(d, g, name, *a, **k)
         )
     if prof.get("oom_headroom_mib"):  # a reload after the server ran out of GPU memory
