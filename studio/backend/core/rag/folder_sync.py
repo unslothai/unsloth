@@ -1490,8 +1490,7 @@ def _discard_document(document_id: str) -> None:
 
 
 class _ScopeRowids:
-    """Where a scope's documents sit in the index, read once per sync: a delete that has to look for
-    its rows scans the whole index under the write lock."""
+    """A scope's index rowids, read once per sync: a delete without them scans under the write lock."""
 
     def __init__(self, scope: str, deletes: int) -> None:
         self._scope = scope
@@ -1501,7 +1500,7 @@ class _ScopeRowids:
         self._vec: dict[str, list[int]] | None = None
 
     def load(self, conn) -> None:
-        """Before each delete's write transaction, so the read blocks no other writer."""
+        """Call before the write transaction, so the read blocks no other writer."""
         if self._scans:
             self._scans -= 1
         elif self._vec is None:

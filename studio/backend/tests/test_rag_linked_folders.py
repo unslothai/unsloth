@@ -3639,7 +3639,6 @@ def test_large_files_stay_within_the_parse_workers(rag_home, stub_embeddings, mo
 
 
 def _index_rows(folder: dict) -> dict:
-    """Every index row of the folder, with the document's file name for its random id."""
     with _connection() as conn:
         names = {r["id"]: r["filename"] for r in conn.execute("SELECT id, filename FROM documents")}
 
@@ -3667,7 +3666,6 @@ def _index_rows(folder: dict) -> dict:
 
 
 def _count_document_scans(monkeypatch) -> list:
-    """The documents whose rows a full scan of the index still had to find, with the scans."""
     scans = []
     real = rag_db._delete_documents_chunks
 
@@ -3700,7 +3698,7 @@ def test_a_sync_scans_the_index_once_for_all_its_replaced_and_removed_files(
     for n in range(5, 10):
         (source / f"{n:02}.txt").unlink()
     if hints != "current":
-        # Rowids of another document, or none: each delete must find its rows on its own.
+
         def stale(conn, scope):
             return {
                 r["id"]: [1] if hints == "wrong" else []

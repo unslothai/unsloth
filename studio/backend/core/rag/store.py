@@ -777,8 +777,7 @@ def delete_document_by_rowids(
     fts_rowids: list[int] | None,
     vec_rowids: list[int] | None = None,
 ) -> None:
-    """Uncommitted ``delete_document`` that spares its scan of every scope's rows while the rowids
-    (``fts_rowids_by_document``, ``vec_rowids_by_document``) still are exactly the document's."""
+    """Uncommitted ``delete_document``; the rowids may be stale, current ones spare the full scan."""
     row = conn.execute(
         "SELECT scope, COALESCE(embedding_model, '') AS model FROM documents WHERE id=?",
         (document_id,),
@@ -806,7 +805,7 @@ def delete_document_by_rowids(
         if gone == len(ids):
             _delete_vec_rowids(conn, vec_rowids)
             conn.execute("DELETE FROM chunks WHERE document_id=?", (document_id,))
-    # Scans only for a document that still has chunks.
+    # Scans only if chunks are left.
     delete_documents(conn, [document_id], commit = False, vec = vec)
 
 

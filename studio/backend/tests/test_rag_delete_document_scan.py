@@ -308,7 +308,6 @@ def test_deletes_by_rowids_remove_the_same_rows_as_a_scan(rag_conn, monkeypatch)
     rng = random.Random(5)
     for d in range(24):
         _add(conn, rng, f"kb:{'ab'[d % 2]}", f"r{d}", [f"alpha {d} {i}" for i in range(d % 11)])
-    # No vectors left: a table of another width dropped them, or one row is missing.
     conn.execute("DELETE FROM chunks_vec WHERE chunk_id LIKE 'r8:%'")
     rag_db.mark_vectors_dropped(conn, "r8")
     conn.execute("DELETE FROM chunks_vec WHERE chunk_id='r10:1'")
