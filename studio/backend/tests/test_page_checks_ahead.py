@@ -173,6 +173,67 @@ def test_the_page_starts_the_checks_before_its_imports_and_ends_them_after(monke
     assert order == ["start", "imports", "conv", "finish"]
 
 
+@pytest.mark.parametrize("radeon_here", [True, False])
+def test_a_load_that_waits_for_the_page_gets_the_attention_check_on_a_radeon_only(
+    monkeypatch, radeon_here
+):
+    from utils import host_memory, torch_warmup
+
+    order: list = []
+    monkeypatch.setattr(torch_warmup, "_media_load_started", True)
+    monkeypatch.setattr(torch_warmup, "_media_stack_installed", lambda: True)
+    monkeypatch.setattr(torch_warmup, "_a_local_model_would_load_through_diffusers", lambda: True)
+    monkeypatch.setattr(torch_warmup, "join_background_warm", lambda timeout = None: True)
+    monkeypatch.setattr(
+        torch_warmup,
+        "gate_torch_stack_import",
+        lambda reason, log = None: order.append("gate") or True,
+    )
+    monkeypatch.setattr(host_memory, "usable_host_ram_mib", lambda: 32768)
+    monkeypatch.setattr(
+        torch_warmup,
+        "prewarm_diffusers_if_image_models_exist",
+        lambda **kw: order.append("imports"),
+    )
+    monkeypatch.setattr(ahead, "radeon_loaded", lambda: radeon_here)
+    monkeypatch.setattr(ahead, "start_checks", lambda log, stop: order.append(("checks", stop())))
+    torch_warmup._warm_media_page()
+    assert order == (["gate", ("checks", True)] if radeon_here else [])
+
+
+def test_radeon_loaded_reads_the_torch_that_is_in(monkeypatch):
+    monkeypatch.delenv(ahead.ENV, raising = False)
+    monkeypatch.setattr(sys, "platform", "win32" if sys.platform == "win32" else "linux")
+    version = types.SimpleNamespace(hip = "7.14", cuda = None)
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        types.SimpleNamespace(version = version, __version__ = "2.11.0+rocm7.14.0"),
+    )
+    assert ahead.radeon_loaded()
+    monkeypatch.setenv(ahead.ENV, "0")
+    assert not ahead.radeon_loaded()
+    monkeypatch.delenv(ahead.ENV)
+    monkeypatch.setitem(
+        sys.modules,
+        "torch",
+        types.SimpleNamespace(
+            version = types.SimpleNamespace(hip = None, cuda = "13.0"), __version__ = "2.11.0+cu130"
+        ),
+    )
+    assert not ahead.radeon_loaded()
+
+
+def test_the_memory_of_the_checks_goes_back(radeon, monkeypatch):
+    reserved = [800 << 20]
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda index = None: reserved[0])
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: reserved.__setitem__(0, 50 << 20))
+    said: list = []
+    log = types.SimpleNamespace(info = lambda text, *a: said.append(text % a))
+    ahead.start_checks(log)()
+    assert reserved == [50 << 20] and said[-1].endswith("750 MiB given back")
+
+
 def test_chat_that_begins_meanwhile_ends_the_checks(radeon, monkeypatch):
     from core.inference import diffusion_int8_gemm as gemm
 

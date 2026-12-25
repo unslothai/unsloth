@@ -950,12 +950,14 @@ def _warm_media_page() -> None:
         # Same order as a load: one finished torch._dynamo import before anything that reaches it.
         join_background_warm()
         install_lean_media_imports()
-        if _media_load_started or not gate_torch_stack_import("media page", logger):
+        from core.inference import page_checks_ahead  # noqa: PLC0415
+
+        # A load that already waits for this thread needs nothing more from it, except on a Radeon: see start_checks
+        if _media_load_started and not page_checks_ahead.radeon_loaded():
             return
-        finish_checks = None
-        if not _media_load_started:
-            from core.inference import page_checks_ahead  # noqa: PLC0415
-            finish_checks = page_checks_ahead.start_checks(logger, lambda: _media_load_started)
+        if not gate_torch_stack_import("media page", logger):
+            return
+        finish_checks = page_checks_ahead.start_checks(logger, lambda: _media_load_started)
         if not _media_load_started:
             prewarm_diffusers_if_image_models_exist(warm_quantization = False)
         if not _media_load_started:

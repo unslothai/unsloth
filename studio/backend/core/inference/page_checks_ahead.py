@@ -85,6 +85,16 @@ def _make_way(index: int, stop: Callable[[], bool]) -> None:
         time.sleep(_WATCH_S)
 
 
+def radeon_loaded() -> bool:
+    """Whether a PyTorch for Radeon is in this process already; imports nothing."""
+    try:
+        from .rocm_bf16 import is_rocm_torch
+        torch = sys.modules.get("torch")
+        return enabled() and torch is not None and bool(is_rocm_torch(torch))
+    except Exception:  # noqa: BLE001 - torch is half imported: the load goes on alone
+        return False
+
+
 def _is_radeon() -> bool:
     import torch
 
@@ -155,10 +165,17 @@ def start_checks(
                 from .diffusion_speed import rocm_compile_probe_passes  # noqa: F401 - the load's own imports
 
                 rocm_block_compile_probe(index)
+                seconds, held = time.perf_counter() - started, 0
+                if not stop():
+                    # The page may never load a model: what the checks used goes back to the card
+                    held = torch.cuda.memory_reserved(index)
+                    torch.cuda.empty_cache()
+                    held -= torch.cuda.memory_reserved(index)
                 if logger is not None:
                     logger.info(
-                        "media page: Radeon start checks answered %.1f s after they began",
-                        time.perf_counter() - started,
+                        "media page: Radeon start checks answered %.1f s after they began, %d MiB given back",
+                        seconds,
+                        held >> 20,
                     )
             except Exception as exc:  # noqa: BLE001 - the load checks for itself
                 if logger is not None:
