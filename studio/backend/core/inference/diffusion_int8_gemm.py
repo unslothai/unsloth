@@ -5522,8 +5522,9 @@ def _rdna_parity_run(
     try:
         import torch
 
-        from .diffusion_native_w8a8_rdna import first_start, prepare
+        from .diffusion_native_w8a8_rdna import first_start, load_card_libraries, prepare
 
+        load_card_libraries()  # this thread and its builds launch beside the pipeline's imports
         device = torch.device("cuda", int(index))
         if attention is not None and first_start(device):
             from .diffusion_int8_attention import prebuild_check_kernels
