@@ -256,7 +256,8 @@ def test_a_strong_adapter_takes_more_columns_and_does_not_saturate():
 
 
 @pytest.mark.parametrize("kind", ["Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock"])
-def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind):
+@pytest.mark.parametrize("could_merge", [True, False])
+def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind, could_merge):
     """With the columns a FLUX.3 block keeps its fused start, Q / K / V and SwiGLU kernels while the LoRA is on."""
     from core.inference import diffusion_int8_attention as i8a
 
@@ -306,10 +307,23 @@ def test_the_step_kernels_run_on_the_widened_weights(monkeypatch, kind):
             gemm.merge_payloads([p.base_layer for p in parts]),
         )
         assert step.install(model) == 1
+        if (
+            not could_merge
+        ):  # a first start: a race that waits for the first image held this block's weights
+            block.attn.__dict__.pop(fused._QKV_ATTR)
+            block.__dict__.pop(step.REC_QKV)
+            block.__dict__[step.REC] = ("pre", "gate")
+            other = torch.nn.Module()
+            other.__dict__[step.REC] = step.LEVERS
+            monkeypatch.setattr(
+                step, "_layers", lambda b, real = step._layers: real(b) if b is block else (b,)
+            )
+            model.other = other
         assert cols.install(model) == 6
         assert len(block.attn.to_q.__dict__[cols.REC].layers) == 4
         assert block.attn.to_q.__dict__[cols.REC].merged is not None
-        assert step.REC in block.__dict__
+        assert block.__dict__[step.REC] == step.LEVERS
+        assert block.__dict__[step.REC_QKV][1].numel() == 3 * step.DIM
         seen = {}
 
         def pre(c, x, *_a):

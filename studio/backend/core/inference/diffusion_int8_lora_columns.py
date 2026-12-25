@@ -413,10 +413,12 @@ def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
             part[at : at + r], index[at : at + r] = float(c), i
             spans.append((p[0], at, p[5]))
             at += r
-    # neighbours of one storage (merged Q / K / V) stay neighbours: the merged GEMM reads them as one weight
+    # Q / K / V always side by side, so that one GEMM can read them as one weight: also where the merge at load had to
+    # leave them apart (a race that waits for the first image still held the weights of one block)
     n = [f[2][3].qdata.shape[0] for f in found]
     wide = []
-    for run in _runs([f[2][3].qdata for f in found]):
+    merged = None
+    for run in _runs(found):
         w = torch.zeros((sum(n[i] for i in run), k + width), dtype = torch.int8, device = dev)
         row = 0
         for i in run:
@@ -427,12 +429,15 @@ def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
             found[i][2][3].qdata = w[row : row + n[i], :k]
             wide.append(w[row : row + n[i]])
             row += n[i]
+        if len(run) == 3:
+            merged = w, torch.cat([found[i][2][3].scale.reshape(-1) for i in run])
     for i, p in enumerate(parts):
         p[1].scaling[p[2]] = scales[i]  # a view: a strength written into it is read by the kernel
     group = Group(
         layers = tuple(f[0] for f in found),
         wide = tuple(wide),
-        merged = None,
+        merged = merged and merged[0],
+        merged_scales = merged and merged[1],
         args = (aq, beta, part, index),
         scales = scales,
         copies = copies,
@@ -444,21 +449,20 @@ def make_group(layers: tuple, strengths: Any = None) -> Optional[Group]:
     return group
 
 
-def _runs(qs: list) -> list:
-    out: list = []
-    for i, q in enumerate(qs):
-        prev = qs[i - 1] if i else None
-        if (
-            prev is not None
-            and q.is_contiguous()
-            and prev.is_contiguous()
-            and prev.data_ptr() + prev.numel() == q.data_ptr()
-            and prev.untyped_storage().data_ptr() == q.untyped_storage().data_ptr()
-        ):
-            out[-1].append(i)
-        else:
-            out.append([i])
-    return out
+def _runs(found: list) -> list:
+    """Indices of ``found`` whose weights share one buffer: the first three when they are Q / K / V."""
+    from .diffusion_int8_gemm import _payload
+
+    head = found[:3]
+    scales = [_payload("v2", f[2][3])[1] for f in head]
+    if (
+        len(head) == 3
+        and all(f[1].bias is None for f in head)
+        and len({tuple(f[2][3].qdata.shape) for f in head}) == 1
+        and len({s.dtype for s in scales}) == 1
+    ):
+        return [[0, 1, 2], *([i] for i in range(3, len(found)))]
+    return [[i] for i in range(len(found))]
 
 
 def group_of(linears: Any) -> Optional[Group]:
@@ -629,24 +633,27 @@ def _weights(transformer: Any) -> list:
 
 
 def _refresh_merged(transformer: Any, logger: Any = None) -> None:
-    """Merged records made before the columns point at the weights that were replaced: aim them at the new ones."""
+    """Point the FLUX.3 records of merged Q / K / V at the new weights, and give them to a block that could not merge."""
     from . import diffusion_flux3_step_kernels as step
     from . import diffusion_flux_convrot_fused as flux
 
+    blocks = [m for m in transformer.modules() if step.REC in m.__dict__]
+    levers = {v for m in blocks for v in m.__dict__[step.REC]}
     for m in transformer.modules():
-        held = m.__dict__.get(flux._QKV_ATTR)
-        group = held[0].__dict__.get(REC) if held else None
+        kids = m.__dict__.get("_modules") or {}
+        parts = tuple(kids.get(n) for n in ("to_q", "to_k", "to_v"))
+        group = None if None in parts else parts[0].__dict__.get(REC)
         if group is None:
             continue
-        group.merged = _joined([weight_of(group, p) for p in held[:3]])
-        if group.merged is None:
-            m.__dict__.pop(flux._QKV_ATTR)
-        else:
-            m.__dict__[flux._QKV_ATTR] = (*held[:3], (group.merged[:, : group.k], *held[3][1:]))
+        held = m.__dict__.pop(flux._QKV_ATTR, None)
+        # no record: the merge is switched off, or (its neighbours have the kernel that needs one) it could not be made
+        if group.merged is not None and (
+            held or ("qkv" in levers and type(m).__name__ == "Flux3Attention")
+        ):
+            narrow = group.merged[:, : group.k]
+            m.__dict__[flux._QKV_ATTR] = (*parts, (narrow, group.merged_scales, 3, True))
     dropped = 0
-    for m in transformer.modules():
-        if step.REC not in m.__dict__:
-            continue
+    for m in blocks:
         layers = step._layers(m)
         group = layers[0].__dict__.get(REC)
         if group is None and all(REC not in p.__dict__ for p in layers):
@@ -654,23 +661,14 @@ def _refresh_merged(transformer: Any, logger: Any = None) -> None:
         if group is None or layers[3].__dict__.get(REC) is not group or group.merged is None:
             step.drop(m)
             dropped += 1
+            continue
+        if "qkv" in levers:
+            m.__dict__[step.REC] = tuple(v for v in step.LEVERS if v in levers)
+            m.__dict__[step.REC_QKV] = (group.merged, group.merged_scales)
     if dropped and logger is not None:
         logger.info(
             "diffusion.int8_lora_columns: %d block(s) leave their fused step kernels", dropped
         )
-
-
-def _joined(ws: list) -> Any:
-    """The one tensor whose consecutive rows are ``ws``, else None."""
-    import torch
-
-    if any(w is None for w in ws):
-        return None
-    k = ws[0].shape[1]
-    for a, b in zip(ws, ws[1:]):
-        if a.data_ptr() + a.shape[0] * k != b.data_ptr() or a.stride(0) != k:
-            return None
-    return torch.as_strided(ws[0], (sum(w.shape[0] for w in ws), k), (k, 1), ws[0].storage_offset())
 
 
 def is_replica_record(key: str, value: Any) -> bool:
