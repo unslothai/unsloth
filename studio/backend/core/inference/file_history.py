@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 import os
@@ -769,6 +770,72 @@ class FileHistory:
             report.undo_turn_id = undo_turn
         return report
 
+    def with_hidden_turns(
+        self,
+        chat_id,
+        turn_ids,
+        hidden_turn_ids,
+        walk,
+        busy = None,
+    ) -> list:
+        """``turn_ids``, plus the ``hidden_turn_ids`` on other versions of the chat if rewinding those too
+        loses no text and still puts back every file that ``turn_ids`` alone would."""
+        found, shown = self._found_by_hidden(chat_id, set(turn_ids), set(hidden_turn_ids))
+        if not found:
+            return turn_ids
+        walk = functools.cache(walk)
+        both = [*turn_ids, *hidden_turn_ids]
+        alone = self.rewind(chat_id, turn_ids, walk, dry_run = True, busy = busy)
+        try:
+            together = self.rewind(chat_id, both, walk, dry_run = True, busy = busy)
+            put_back = {*together.restored, *together.deleted, *together.recreated}
+            for (workdir, rel), (kind, blob) in found.items():
+                if rel in put_back:
+                    _require_writable(workdir, rel)
+                    if kind == "blob":
+                        self._get_blob(blob)
+        except (RewindBusy, OSError):
+            return turn_ids
+        stay = {rel for _workdir, rel in shown} & {*together.conflicts, *together.untracked}
+        return both if stay <= {*alone.conflicts, *alone.untracked} else turn_ids
+
+    def _found_by_hidden(self, chat_id, shown, hidden) -> tuple:
+        """What the hidden turns found in each (folder, file), and the files of the shown turns.
+        Nothing found if anyone else changed one of their files before the shown turns did, if another
+        chat wrote at the same time, or if a file and a folder share a name."""
+        found: dict = {}
+        contents: dict = {}
+        left: dict = {}
+        on_screen: set = set()
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT c.workdir, fv.rel_path, c.turn_id, c.ambiguous, fv.before_kind, fv.before_blob,"
+                " fv.after_kind, fv.after_blob FROM file_versions fv"
+                " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? ORDER BY c.id",
+                (chat_id,),
+            ).fetchall()
+        for workdir, rel, turn, ambiguous, *before, after_kind, after_blob in rows:
+            file, before, after = (workdir, rel), tuple(before), (after_kind, after_blob)
+            if ambiguous and (turn in shown or turn in hidden):
+                return {}, on_screen
+            if file in on_screen:
+                continue
+            if turn in hidden:
+                found.setdefault(file, before)
+                contents.setdefault(file, {before}).add(after)
+            if turn in shown:
+                on_screen.add(file)
+            if file in found:
+                if before != left.get(file, before) or (
+                    turn not in shown and after not in contents[file]
+                ):
+                    return {}, on_screen
+                left[file] = after
+        names = {(workdir, rel.casefold()) for workdir, rel in found.keys() | on_screen}
+        if any((wd, str(up)) in names for wd, rel in names for up in PurePosixPath(rel).parents):
+            return {}, on_screen
+        return found, on_screen
+
     def _rewind_folder(self, chat_id, workdir, rows, walk, report, dry_run, force, undo_turn):
         target: dict = {}
         first: dict = {}
@@ -1139,6 +1206,19 @@ def _require_plain_dir(
     info = os.lstat(path) if info is None else info
     if not stat_mod.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise OSError(f"{name} is no longer a plain folder")
+
+
+def _require_writable(workdir: str, rel: str) -> None:
+    """Fails where ``_safe_write`` would: a link or a locked folder on the way to *rel*."""
+    _require_plain_dir(workdir, "the chat's folder")
+    folder = workdir
+    for part in rel.split("/")[:-1]:
+        if not os.path.lexists(os.path.join(folder, part)):
+            break
+        folder = os.path.join(folder, part)
+        _require_plain_dir(folder, f"'{part}'")
+    if not os.access(folder, os.W_OK | os.X_OK):
+        raise OSError(f"'{rel}' cannot be written")
 
 
 # Open folder fds stop a parent swapped for a link; os.rename is checked because os.replace is not listed.

@@ -275,6 +275,255 @@ def test_the_route_previews_rewinds_and_refuses_while_generating(chat, monkeypat
     assert not (workdir / "a.txt").exists()
 
 
+BUDGET = "rent,900\nfood,400\n"
+
+
+def _reworded(workdir, between = lambda budget: None):
+    """u1 changes two files; its new wording u1b, the one on screen, changes one of them again."""
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("budget.csv", "rent,900", "rent,950")
+    _edit("letter.md", "", "950 is too much\n")
+    between(budget)
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "food,400", "food,350")
+    return budget
+
+
+def test_an_earlier_wording_is_rewound_with_the_one_on_screen(chat, monkeypatch):
+    workdir, history = chat
+    budget = _reworded(workdir)
+    report = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["budget.csv"] and report["deleted"] == ["letter.md"]
+    assert budget.read_text(encoding = "utf-8") == BUDGET
+    again = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert not again["undo_turn_id"]
+
+    _rewind(history, [report["undo_turn_id"]])
+    assert budget.read_text(encoding = "utf-8") == "rent,950\nfood,350\n"
+    assert (workdir / "letter.md").exists()
+
+
+@pytest.mark.parametrize(
+    "by_hand",
+    [
+        BUDGET,
+        BUDGET + "internet,40\n",
+        "rent,950\nfood,400\ngym,30\n",
+        "rent,925\nfood,400\n",
+        "food,400\n",
+    ],
+    ids = ["put back", "put back and added to", "added to", "same line", "line removed"],
+)
+@pytest.mark.parametrize("rewound", [False, True])
+def test_a_file_changed_by_hand_between_two_wordings_goes_back_to_that(
+    chat, monkeypatch, by_hand, rewound
+):
+    workdir, history = chat
+
+    def between(budget):
+        if rewound:
+            _rewind(history, ["u1"])
+        budget.write_text(by_hand, encoding = "utf-8")
+
+    budget = _reworded(workdir, between)
+    report = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["budget.csv"] and report["conflicts"] == []
+    again = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert not again["undo_turn_id"]
+    assert budget.read_text(encoding = "utf-8") == by_hand
+
+
+@pytest.mark.parametrize("changed, gone", [("budget.csv", "letter.md"), ("letter.md", None)])
+def test_a_file_changed_by_hand_after_both_wordings_is_listed_and_the_other_goes_back(
+    chat, monkeypatch, changed, gone
+):
+    workdir, _history = chat
+    budget = _reworded(workdir)
+    with open(workdir / changed, "a", encoding = "utf-8") as file:
+        file.write("typed later\n")
+
+    report = _route_rewind(monkeypatch, ["u0", "u1b"], hidden_turn_ids = ["u1"])
+    assert report["conflicts"] == [changed]
+    assert report["deleted"] == ([gone] if gone else [])
+    assert (budget.read_text(encoding = "utf-8") == BUDGET) is (changed != "budget.csv")
+    assert (workdir / changed).read_text(encoding = "utf-8").endswith("typed later\n")
+
+
+def test_a_line_typed_after_the_wording_on_screen_keeps_only_its_own_file(chat, monkeypatch):
+    workdir, _history = chat
+    budget = _reworded(workdir)
+    budget.write_text("rent,950\nfood,350\ngym,30\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u2")
+    _edit("budget.csv", "food,350", "food,300")
+
+    report = _route_rewind(monkeypatch, ["u0", "u1b", "u2"], hidden_turn_ids = ["u1"])
+    assert report["conflicts"] == ["budget.csv"] and report["deleted"] == ["letter.md"]
+
+
+def test_a_file_deleted_by_hand_between_two_wordings_stays_deleted(chat, monkeypatch):
+    workdir, _history = chat
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    _edit("budget.csv", "rent,900", "rent,950")
+    _edit("letter.md", "", "950 is too much\n")
+    budget.unlink()
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "", "food,350\n")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["deleted"] == ["budget.csv"]
+    again = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert not again["undo_turn_id"] and not budget.exists()
+
+
+def test_a_large_file_replaced_by_hand_between_two_wordings_is_kept(chat, monkeypatch):
+    workdir, _history = chat
+    data = workdir / "data.csv"
+    data.write_text("mine\n", encoding = "utf-8")
+    monkeypatch.setattr(file_history, "MAX_FILE_BYTES", 8)
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "open('data.csv', 'w').write('m' * 20)"}, session_id = "s")
+    data.write_text("h" * 30, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1b")
+    shorten = "s = open('data.csv').read(); open('data.csv', 'w').write(s[:5])"
+    execute_tool("python", {"code": shorten}, session_id = "s")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == []
+    assert data.read_text(encoding = "utf-8") == "hhhhh"
+
+
+def test_what_an_earlier_rewind_took_back_does_not_return(chat, monkeypatch):
+    workdir, history = chat
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u0")
+    _edit("budget.csv", "rent,900", "rent,950")
+    file_history.set_turn("chat-1", "u2")
+    _edit("budget.csv", "food,400", "food,350")
+    _rewind(history, ["u0", "u2"])
+    file_history.set_turn("chat-1", "u2b")
+    _edit("letter.md", "", "x\n")
+
+    report = _route_rewind(monkeypatch, ["u1", "u2b"], hidden_turn_ids = ["u2"])
+    assert report["deleted"] == ["letter.md"]
+    assert budget.read_text(encoding = "utf-8") == BUDGET
+
+
+def test_an_earlier_wording_does_not_keep_a_file_on_screen_from_going_back(chat, monkeypatch):
+    workdir, _history = chat
+    notes, extra = workdir / "notes.md", workdir / "extra.md"
+    notes.write_text("mine\nkeep\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    move = "open('notes.md', 'w').write('keep\\n'); open('extra.md', 'w').write('mine\\n')"
+    execute_tool("python", {"code": move}, session_id = "s")
+    file_history.set_turn("chat-1", "u1b")
+    _edit("extra.md", "mine", "mine\nmore")
+    notes.write_text("keep\ntyped\n", encoding = "utf-8")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["extra.md"]
+    assert extra.read_text(encoding = "utf-8") == "mine\n"
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or os.geteuid() == 0, reason = "needs links and folder permissions that bind"
+)
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "folder in its place",
+        "link",
+        "closed folder",
+        "copy lost",
+        "old folder gone",
+        "old folder linked",
+        "old folder busy",
+    ],
+)
+def test_an_earlier_wording_that_cannot_go_back_holds_nothing_up(
+    chat, monkeypatch, tmp_path, problem
+):
+    workdir, history = chat
+    docs, old = workdir / "docs", tmp_path / "old"
+    (tmp_path / "elsewhere").mkdir()
+    for folder in (docs, old):
+        folder.mkdir()
+        (folder / "plan.md").write_text("plan\n", encoding = "utf-8")
+    (workdir / "budget.csv").write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    remove = {"code": "import os; os.remove('docs/plan.md')"}
+    if problem.startswith("old"):
+        monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(old))
+        remove = {"code": "import os; os.remove('plan.md')"}
+    execute_tool("python", remove, session_id = "s")
+    monkeypatch.setattr(tools, "_get_workdir", lambda session_id = None: str(workdir))
+    if problem == "folder in its place":
+        (docs / "plan.md").mkdir()
+        (docs / "plan.md" / "mine.md").write_text("mine\n", encoding = "utf-8")
+    elif problem == "link":
+        docs.rmdir()
+        docs.symlink_to(tmp_path / "elsewhere", target_is_directory = True)
+    elif problem == "closed folder":
+        docs.chmod(0o555)
+    elif problem == "copy lost":
+        os.remove(history._blob_path(hashlib.sha256(b"plan\n").hexdigest()))
+    elif problem == "old folder gone":
+        old.rename(tmp_path / "moved")
+    elif problem == "old folder linked":
+        old.rename(tmp_path / "moved")
+        old.symlink_to(tmp_path / "moved", target_is_directory = True)
+    elif problem == "old folder busy":
+        monkeypatch.setitem(tools._workdir_calls, str(old), 1)
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "food,400", "food,350")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    docs.chmod(0o755)
+    assert report["restored"] == ["budget.csv"]
+    assert report["conflicts"] == report["errors"] == []
+    if problem != "folder in its place":
+        talked = _route_rewind(monkeypatch, ["u2"], hidden_turn_ids = ["u1"], dry_run = True)
+        assert not talked["has_changes"] or problem == "closed folder"
+
+
+def test_an_earlier_wording_that_ran_beside_another_chat_stays_as_it_is(chat, monkeypatch):
+    workdir, _history = chat
+    budget = workdir / "budget.csv"
+    budget.write_text(BUDGET, encoding = "utf-8")
+    file_history.set_turn("chat-2", "v1")
+    stop = _serve("chat-2")
+    file_history.set_turn("chat-1", "u1")
+    _edit("letter.md", "", "either chat's\n")
+    stop()
+    file_history.set_turn("chat-1", "u1b")
+    _edit("budget.csv", "food,400", "food,350")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["restored"] == ["budget.csv"] and report["conflicts"] == []
+    assert (workdir / "letter.md").exists()
+
+
+def test_a_folder_with_the_name_of_an_earlier_wordings_file_still_gets_its_files_back(
+    chat, monkeypatch
+):
+    workdir, _history = chat
+    (workdir / "notes").write_text("old\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1")
+    execute_tool("python", {"code": "import os; os.remove('notes')"}, session_id = "s")
+    (workdir / "notes").mkdir()
+    (workdir / "notes" / "mine.md").write_text("mine\n", encoding = "utf-8")
+    file_history.set_turn("chat-1", "u1b")
+    execute_tool("python", {"code": "import os; os.remove('notes/mine.md')"}, session_id = "s")
+
+    report = _route_rewind(monkeypatch, ["u1b"], hidden_turn_ids = ["u1"])
+    assert report["recreated"] == ["notes/mine.md"]
+    assert (workdir / "notes" / "mine.md").read_text(encoding = "utf-8") == "mine\n"
+
+
 def test_a_walk_cut_short_by_the_folder_cap_is_not_complete(chat, monkeypatch):
     workdir, _history = chat
     for name in ("a", "b", "c"):
