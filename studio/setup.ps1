@@ -2597,6 +2597,16 @@ function Test-VenvTorchIsRocm {
     } catch { return $false }
 }
 
+function Get-VenvTorchRocmVersion {
+    param([string]$VenvPath)
+    if (-not $VenvPath) { return "" }
+    try {
+        $verPy = Join-Path $VenvPath "Lib/site-packages/torch/version.py"
+        $m = [regex]::Match((Get-Content -LiteralPath $verPy -Raw -ErrorAction Stop), "__version__\s*=\s*'([^']*\+(?:rocm|gfx)[^']*)'")
+        return $m.Groups[1].Value
+    } catch { return "" }
+}
+
 # A wedged display driver can hang import torch; read the CUDA family off disk instead.
 function Get-VenvTorchCudaTag {
     param([string]$VenvPath)
@@ -4233,6 +4243,33 @@ $MultiArchTag = "rocm7.14.0"
 $MultiArchTorchVersion = "2.11.0"
 $MultiArchTorchvisionVersion = "0.26.0"
 $MultiArchTorchaudioVersion = "2.11.0"
+# UNSLOTH_ROCM_TORCH picks one exact multi-arch trio; unset keeps an installed opt-in trio, else the default.
+# Same table as _ROCM_WINDOWS_OPT_IN_TORCH_SETS in studio/install_python_stack.py; both files carry this function.
+function Get-RocmWindowsTorchSet {
+    param([string]$Requested, [string]$InstalledTorchVersion, [string]$DefaultIndexBase, [string]$WhlNextMirror)
+    # The index URL with its slash on the path, never after a mirror's ?token=.
+    function Join-RocmIndexBase([string]$Base) {
+        $cut = $Base.IndexOfAny([char[]]('?', '#'))
+        if ($cut -lt 0) { return "$($Base.TrimEnd('/'))/" }
+        return "$($Base.Substring(0, $cut).TrimEnd('/'))/$($Base.Substring($cut))"
+    }
+    $default = @{ Name = "rocm7.14"; IndexBase = $DefaultIndexBase; IndexUrl = (Join-RocmIndexBase $DefaultIndexBase); Tag = "rocm7.14.0"; Torch = "2.11.0"; Vision = "0.26.0"; Audio = "2.11.0"; OptIn = $false; Unknown = $false }
+    $nextBase = if ($WhlNextMirror) { $WhlNextMirror } else { "https://stable.repo.amd.com/rocm/whl-next" }
+    # torch.version.hip reads 7.16 on this set, so bitsandbytes' rocm715 library loads (4-bit measured on gfx1201).
+    $optIn = @(
+        @{ Name = "rocm10.1"; IndexBase = $nextBase; IndexUrl = (Join-RocmIndexBase $nextBase); Tag = "rocm10.1.0"; Torch = "2.14.0"; Vision = "0.29.0a0"; Audio = "2.11.0.3"; OptIn = $true; Unknown = $false }
+    )
+    $want = "$Requested".Trim().ToLowerInvariant()
+    if ($want) {
+        if (@("default", "rocm7.14", "rocm7.14.0") -contains $want) { return $default }
+        foreach ($s in $optIn) { if ($want -eq $s.Name -or $want -eq $s.Tag) { return $s } }
+        $default.Unknown = $true
+        return $default
+    }
+    $installedTag = ((("$InstalledTorchVersion").Trim() -split '\+', 2) + @(''))[1].ToLowerInvariant()
+    foreach ($s in $optIn) { if ($installedTag -eq $s.Tag) { return $s } }
+    return $default
+}
 
 
 # Mirrors _visible_devices_pinned(): ANY value, "" and "-1" included, is a deliberate selection.
@@ -6846,6 +6883,8 @@ if ((Test-Path -LiteralPath $VenvDir -PathType Container) -and -not $NoTorchMode
             $installedTorchTag = "rocm"
             substep "PyTorch did not respond but this venv holds a ROCm build -- keeping it." "Yellow"
             substep "If training fails, reboot and update the AMD Adrenalin / HIP SDK driver." "Yellow"
+            # Get-RocmWindowsTorchSet keeps an opted-in trio by this version, which the failed probe did not print.
+            $torchVer = Get-VenvTorchRocmVersion -VenvPath $VenvDir
         } elseif (Test-VenvTorchIsCuda -VenvPath $VenvDir) {
             # Keep the CUDA FAMILY, or the no-wipe escape below sees nothing to preserve.
             $installedTorchTag = Get-VenvTorchCudaTag -VenvPath $VenvDir
@@ -8393,12 +8432,25 @@ if (-not $TorchIndexPinned -and ($HasROCm -or $ROCmGfxArch) -and $CuTag -eq "cpu
     $ROCmAudioSpec  = if ($ROCmGfxArch -and $torchaudioFloorMap.ContainsKey($ROCmGfxArch))   { $torchaudioFloorMap[$ROCmGfxArch]   } else { "torchaudio" }
     $_familyMirrorPinned = [bool]($env:UNSLOTH_ROCM_WINDOWS_MIRROR) -and -not [bool]($env:UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR)
     $script:ROCmMultiArch = [bool]($ROCmGfxArch -and $multiArchGfx -contains $ROCmGfxArch -and -not ($archFamily -and $_familyMirrorPinned))
+    $RocmTorchSet = Get-RocmWindowsTorchSet -Requested $env:UNSLOTH_ROCM_TORCH -InstalledTorchVersion $(if (Test-Path variable:torchVer) { $torchVer } else { "" }) `
+        -DefaultIndexBase $MultiArchIndexBase -WhlNextMirror $env:UNSLOTH_AMD_WHL_NEXT_MIRROR
+    $MultiArchIndexBase = $RocmTorchSet.IndexBase
+    $MultiArchIndexUrl = $RocmTorchSet.IndexUrl
+    $MultiArchTag = $RocmTorchSet.Tag
+    $MultiArchTorchVersion = $RocmTorchSet.Torch
+    $MultiArchTorchvisionVersion = $RocmTorchSet.Vision
+    $MultiArchTorchaudioVersion = $RocmTorchSet.Audio
     if ($script:ROCmMultiArch) {
-        $ROCmIndexUrl   = "$MultiArchIndexBase/"
+        $ROCmIndexUrl   = $MultiArchIndexUrl
         $ROCmTorchSpec  = "torch[device-$ROCmGfxArch]==$MultiArchTorchVersion+$MultiArchTag"
         $ROCmVisionSpec = "torchvision[device-$ROCmGfxArch]==$MultiArchTorchvisionVersion+$MultiArchTag"
         $ROCmAudioSpec  = "torchaudio==$MultiArchTorchaudioVersion+$MultiArchTag"
         substep "$ROCmGfxArch -- AMD multi-arch index, pinned to $MultiArchTorchVersion+$MultiArchTag (torch, torchvision, torchaudio)" "Cyan"
+        if ($RocmTorchSet.Unknown) {
+            substep "UNSLOTH_ROCM_TORCH=$($env:UNSLOTH_ROCM_TORCH) is not a known set (known: default, rocm10.1); using the default" "Yellow"
+        } elseif ($RocmTorchSet.OptIn) {
+            substep "  opted in ($($RocmTorchSet.Name)): fused attention is checked on the GPU after install, and the default 2.11.0+rocm7.14.0 comes back if it fails" "Cyan"
+        }
     } elseif ($archFamily) {
         $ROCmIndexUrl = "$amdIndexBase/$archFamily/"
     } elseif ($ROCmGfxArch) {

@@ -88,10 +88,10 @@ _has_sub211_cap=$([ "$_count" -ge 1 ] && echo "yes" || echo "no")
 assert_eq "gfx906 reroute caps torch below 2.11 for the rocm6.3 index" "yes" "$_has_sub211_cap"
 
 # Companions must always be bounded: torchaudio 2.11 dropped its exact torch pin, so a bare
-# companion beside a <2.11 torch resolves a mismatched build.
+# companion beside a <2.11 torch resolves a mismatched build. An exact == pin counts as bounded.
 # TORCHVISION_CONSTRAINT="$_VAR" counts as bounded only if _VAR is assigned and every assignment is bounded.
 _count_bounded_companion() {  # $1 = TORCHVISION / TORCHAUDIO, $2 = torchvision / torchaudio
-    local _bound="$2>=[0-9][0-9.]*,<([0-9][0-9.]*|[\$][{]_${1}_CEILING[}])"
+    local _bound="$2(>=[0-9][0-9.]*,<([0-9][0-9.]*|[\$][{]_${1}_CEILING[}])|==[\$]_AMD_WHL_NEXT_${1})"
     local _n _var _all _ok
     _n=$(grep -cE "^[[:space:]]*${1}_CONSTRAINT=\"${_bound}\"\$" "$INSTALL_SH" || true)
     for _var in $(grep -oE "^[[:space:]]*${1}_CONSTRAINT=\"([\$]_[A-Za-z0-9_]+|[\$][{]_[A-Za-z0-9_]+[}])\"\$" "$INSTALL_SH" \

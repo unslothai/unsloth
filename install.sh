@@ -3096,6 +3096,8 @@ _maybe_reroute_strixhalo_to_2404() {
     [ "${UNSLOTH_ROCM_WSL_AUTO:-0}" = "1" ] && _rr_exports="$_rr_exports; export UNSLOTH_ROCM_WSL_AUTO=1"
     [ -n "${UNSLOTH_TORCH_INDEX_URL:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_TORCH_INDEX_URL=$(_rr_q "$UNSLOTH_TORCH_INDEX_URL")"
     [ -n "${UNSLOTH_TORCH_INDEX_FAMILY:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_TORCH_INDEX_FAMILY=$(_rr_q "$UNSLOTH_TORCH_INDEX_FAMILY")"
+    [ -n "${UNSLOTH_ROCM_TORCH:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_ROCM_TORCH=$(_rr_q "$UNSLOTH_ROCM_TORCH")"
+    [ -n "${UNSLOTH_AMD_WHL_NEXT_MIRROR:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_AMD_WHL_NEXT_MIRROR=$(_rr_q "$UNSLOTH_AMD_WHL_NEXT_MIRROR")"
     [ -n "${UNSLOTH_MIRROR_FALLBACK:-}" ] && _rr_exports="$_rr_exports; export UNSLOTH_MIRROR_FALLBACK=$(_rr_q "$UNSLOTH_MIRROR_FALLBACK")"
     [ "$_SKIP_AUTOSTART" = true ] && _rr_exports="$_rr_exports; export UNSLOTH_SKIP_AUTOSTART=1"
     [ "${_UNATTENDED:-false}" = true ] && _rr_exports="$_rr_exports; export _UNSLOTH_UNATTENDED=true"
@@ -5268,9 +5270,14 @@ _amd_sole_index_arch() {
 
 # KFD's sole wheel-backed arch, only when this process can reach the GPU (lspci too old to name it).
 _amd_kfd_sole_index_arch() {
+    _amd_sole_index_arch "$(_amd_kfd_reachable_gfx 2>/dev/null || true)"
+}
+
+# Every arch KFD reports, only when this process can reach the GPU.
+_amd_kfd_reachable_gfx() {
     [ -e /dev/kfd ] || return 1
     _amd_visible_masks_select_no_gpu && return 1
-    _amd_sole_index_arch "$(_kfd_gfx_targets 2>/dev/null || true)"
+    _kfd_gfx_targets
 }
 
 # Mirrors install.ps1 $archFamilyMap.
@@ -6048,6 +6055,10 @@ get_torch_index_url() {
             # No UNSLOTH_TORCH_INDEX_FAMILY hint: newer leaves have nothing inside _TORCH_CEILING (#10657).
             if [ "$_rocm_tag" != "$_rocm_selected_tag" ]; then
                 echo "[INFO] No validated PyTorch for ROCm ${_rocm_tag#rocm}; capping to the $_rocm_selected_tag index (its wheels bundle their own runtime, so this is expected)." >&2
+                case "$_rocm_tag" in
+                    rocm[1-9][0-9].*)
+                        echo "[INFO] AMD's own ROCm 10 PyTorch is opt-in: export UNSLOTH_ROCM_TORCH=rocm10.1 and re-run." >&2 ;;
+                esac
             fi
             echo "$_rocm_index"
             return
@@ -6345,6 +6356,40 @@ _previous_torch_pin() {
 }
 
 THEROCK_MIRROR="${UNSLOTH_THEROCK_MIRROR:-https://rocm.nightlies.amd.com/whl-multi-arch/}"
+
+# AMD's ROCm 10 index (multi-arch, GPU picked by torch[device-gfxNNNN]). Pinned in get_torch_index_url's
+# hint and the whl-next constraint arm; HIP inside is 7.16, so bitsandbytes loads its rocm715 build.
+_AMD_WHL_NEXT_URL="${UNSLOTH_AMD_WHL_NEXT_MIRROR:-https://stable.repo.amd.com/rocm/whl-next/}"
+_AMD_WHL_NEXT_TORCH="2.14.0+rocm10.1.0"
+_AMD_WHL_NEXT_TORCHVISION="0.29.0a0+rocm10.1.0"
+_AMD_WHL_NEXT_TORCHAUDIO="2.11.0.3+rocm10.1.0"
+
+_amd_whl_next_has_gfx() {
+    case "$1" in
+        gfx908|gfx90a|gfx942|gfx950|gfx101[012]|gfx103[0-6]|gfx110[0-3]|gfx115[0-3]|gfx120[01]|gfx1250) return 0 ;;
+    esac
+    return 1
+}
+
+# The torch extra for the probed arches the whl-next index builds: device-all when nothing was probed,
+# empty when none of them is built there (gfx906, gfx90c), so a card it cannot run never costs device-all.
+_amd_whl_next_device_extra() {
+    _awn_out=""
+    _awn_seen=false
+    for _awn_gfx in $(printf '%s\n' "$1" | sed 's/:.*$//' | tr '[:upper:]' '[:lower:]' | awk 'NF && !seen[$0]++'); do
+        _awn_seen=true
+        _amd_whl_next_has_gfx "$_awn_gfx" || continue
+        _awn_out="${_awn_out:+$_awn_out,}device-$_awn_gfx"
+    done
+    if [ "$_awn_seen" = false ]; then echo "device-all"; else echo "$_awn_out"; fi
+}
+
+# The probed arches the whl-next index has no build for, space separated.
+_amd_whl_next_missing_gfx() {
+    for _awm_gfx in $(printf '%s\n' "$1" | sed 's/:.*$//' | tr '[:upper:]' '[:lower:]' | awk 'NF && !seen[$0]++'); do
+        _amd_whl_next_has_gfx "$_awm_gfx" || printf '%s ' "$_awm_gfx"
+    done
+}
 
 # The device extra TheRock publishes for a gfx, or non-zero when it builds none. Only arches
 # Unsloth's indexes do not cover, so it never competes with get_torch_index_url; gfx803 is
@@ -6783,7 +6828,78 @@ _ti_family_trim="${_ti_family_trim#"${_ti_family_trim%%[![:space:]]*}"}"; _ti_fa
 if [ -n "$_ti_url_trim" ] || [ -n "$_ti_family_trim" ]; then
     _torch_index_pinned=true
 fi
+# UNSLOTH_ROCM_TORCH=rocm10.1 opts into AMD's ROCm 10 torch (install.ps1 reads the same switch); unset
+# keeps an installed +rocm10.1.0, which the default rocm7.2 window would otherwise replace with 2.11.
+_rocm_torch_req=$(printf '%s' "${UNSLOTH_ROCM_TORCH:-}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')
+_rocm_torch_whl_next=false
+case "$_rocm_torch_req" in
+    rocm10.1|rocm10.1.0) _rocm_torch_whl_next=true ;;
+    ""|default) : ;;
+    *) echo "[WARN] UNSLOTH_ROCM_TORCH=$_rocm_torch_req is not a known set (known: default, rocm10.1); using the default." >&2 ;;
+esac
+if [ -z "$_rocm_torch_req" ]; then
+    case "${_PREV_TORCH_VER:-}" in *+rocm10.1.0) _rocm_torch_whl_next=true ;; esac
+fi
+# WSL first: until its ROCm userspace is in, _has_amd_rocm_gpu cannot see the card.
 [ "$_torch_index_pinned" = true ] || _maybe_bootstrap_rocm_wsl || true
+if [ "$_rocm_torch_whl_next" = true ]; then
+    _rtw_skip=""
+    if [ "$_torch_index_pinned" = true ]; then
+        _rtw_skip="UNSLOTH_TORCH_INDEX_URL or UNSLOTH_TORCH_INDEX_FAMILY is set"
+    elif [ "$SKIP_TORCH" = true ]; then
+        _rtw_skip="torch is not being installed"
+    elif [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+        _rtw_skip="AMD's ROCm 10 wheels are Linux x86_64 only here"
+    elif ! _has_amd_rocm_gpu || _nvidia_gpu_wins_over_amd; then
+        _rtw_skip="no AMD GPU is the torch target"
+    else
+        _rtw_gfx=$(_probe_amd_gfx_arch 2>/dev/null || true)
+        _rtw_spoof_physical=""
+        if [ -n "$_rtw_gfx" ]; then
+            _rtw_spoof_physical=$(_hsa_spoofed_physical_gfx "$(_infer_linux_amd_gfx_arch 2>/dev/null || true)" "$_rtw_gfx")
+        else
+            _rtw_gfx=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
+            # KFD ignores the override, so one naming another arch is a spoof these kernels cannot serve.
+            _rtw_kfd=$(printf '%s\n' "$_rtw_gfx" | awk 'NF && !seen[$0]++ { n++; g = $0 } END { if (n == 1) print g }')
+            _rtw_hsa=$(_hsa_override_gfx_arch "${HSA_OVERRIDE_GFX_VERSION:-}")
+            [ -z "$_rtw_hsa" ] || [ "$_rtw_hsa" = "$_rtw_kfd" ] || _rtw_spoof_physical="$_rtw_kfd"
+        fi
+        [ -z "$_rtw_spoof_physical" ] || _rtw_gfx="$_rtw_spoof_physical"
+        # Same presence gate as get_torch_index_url, which this pin would bypass: unspoofed arches only.
+        _rtw_phys=$(_probe_amd_gfx_arch physical 2>/dev/null || true)
+        [ -n "$_rtw_phys" ] || _rtw_phys=$(_kfd_gfx_targets 2>/dev/null || true)
+        if [ -z "$_rtw_phys" ] && [ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]; then
+            _rtw_skip="HSA_OVERRIDE_GFX_VERSION is set and the real arch cannot be read (gfx1033 computes incorrect results under ROCm)"
+        fi
+        case " $(printf '%s\n%s\n' "$_rtw_phys" "$_rtw_gfx" | sed 's/:.*$//' | tr '[:upper:]' '[:lower:]' | tr '\n' ' ') " in
+            *" gfx1033 "*) _rtw_skip="gfx1033 (Van Gogh) computes incorrect results under ROCm (studio/ROCM_RDNA2_APU.md)" ;;
+        esac
+        if [ -n "$_rtw_skip" ]; then
+            :
+        elif [ -n "$_rtw_gfx" ] && [ -z "$(_amd_whl_next_device_extra "$_rtw_gfx")" ]; then
+            _rtw_skip="AMD's ROCm 10 index has no build for $(_amd_whl_next_missing_gfx "$_rtw_gfx" | sed 's/ $//')"
+        fi
+    fi
+    if [ -z "$_rtw_skip" ]; then
+        export UNSLOTH_TORCH_INDEX_URL="$_AMD_WHL_NEXT_URL"
+        _torch_index_pinned=true
+        if [ -n "$_rocm_torch_req" ]; then
+            echo "[INFO] UNSLOTH_ROCM_TORCH=$_rocm_torch_req: installing AMD's ROCm 10.1 PyTorch from $(_strip_index_url_credentials "$_AMD_WHL_NEXT_URL")" >&2
+        else
+            echo "[INFO] Keeping AMD's ROCm 10.1 PyTorch ($_PREV_TORCH_VER); set UNSLOTH_ROCM_TORCH=default to switch back." >&2
+        fi
+        # The runtime has to report the arch whose kernels are installed.
+        if [ -n "$_rtw_spoof_physical" ]; then
+            unset HSA_OVERRIDE_GFX_VERSION
+            echo "  [WARN] Clearing HSA_OVERRIDE_GFX_VERSION for the rest of this install:" >&2
+            echo "  [WARN] these wheels carry $_rtw_spoof_physical kernels, so the runtime has to report the" >&2
+            echo "  [WARN] real arch. Remove the export from your shell profile (~/.bashrc, ~/.profile)" >&2
+            echo "  [WARN] as well, or the next terminal restores it." >&2
+        fi
+    elif [ -n "$_rocm_torch_req" ]; then
+        echo "[WARN] UNSLOTH_ROCM_TORCH=$_rocm_torch_req ignored: $_rtw_skip." >&2
+    fi
+fi
 
 # A file outlives the command substitution. mktemp -d, never $$: a predictable /tmp path can be
 # pre-created as a symlink.
@@ -6998,6 +7114,9 @@ while [ -n "$_torch_index_leaf" ] && [ "${_torch_index_leaf%/}" != "$_torch_inde
 done
 _torch_index_leaf="${_torch_index_leaf##*/}"
 _torch_index_leaf=$(printf '%s' "$_torch_index_leaf" | tr '[:upper:]' '[:lower:]')
+# UNSLOTH_AMD_WHL_NEXT_MIRROR can end in any path segment; it still takes the whl-next pins and bnb.
+_tiu_trim=$(_trim_index_path_slashes "$TORCH_INDEX_URL")
+[ -z "$_tiu_trim" ] || [ "$_tiu_trim" != "$(_trim_index_path_slashes "$_AMD_WHL_NEXT_URL")" ] || _torch_index_leaf=whl-next
 if [ -n "${UNSLOTH_TORCH_BACKEND:-}" ]; then
     _torch_backend_was_stated=true
     _torch_backend_stated_value=$(printf '%s' "$UNSLOTH_TORCH_BACKEND" | tr '[:upper:]' '[:lower:]')
@@ -7046,6 +7165,31 @@ case "$_torch_index_leaf" in
         TORCH_CONSTRAINT="torch>=2.6,<2.11.0"
         TORCHVISION_CONSTRAINT="torchvision>=0.21,<0.26.0"
         TORCHAUDIO_CONSTRAINT="torchaudio>=2.6,<2.11.0"
+        ;;
+    # AMD's ROCm 10 index holds every 10.x minor, and its torchvision/torchaudio do not pin torch,
+    # so pin AMD's 10.1 set exactly.
+    whl-next)
+        TORCH_CONSTRAINT="torch==$_AMD_WHL_NEXT_TORCH"
+        TORCHVISION_CONSTRAINT="torchvision==$_AMD_WHL_NEXT_TORCHVISION"
+        TORCHAUDIO_CONSTRAINT="torchaudio==$_AMD_WHL_NEXT_TORCHAUDIO"
+        if [ -z "$_TORCH_EXTRA" ]; then
+            # The switch above already read the GPUs; only an index pinned by hand is probed here.
+            _awn_probe="${_rtw_gfx:-}"
+            [ -n "$_awn_probe" ] || _awn_probe=$(_probe_amd_gfx_arch 2>/dev/null || true)
+            # KFD too: these wheels carry their own runtime, so a host with no rocminfo is normal here.
+            # Every arch, not the sole one: a mixed host needs each card's extra.
+            [ -n "$_awn_probe" ] || _awn_probe=$(_amd_kfd_reachable_gfx 2>/dev/null || true)
+            _TORCH_EXTRA=$(_amd_whl_next_device_extra "$_awn_probe")
+            _awn_missing=$(_amd_whl_next_missing_gfx "$_awn_probe" | sed 's/ $//')
+            [ -z "$_awn_missing" ] || echo "[WARN] AMD ROCm 10 index has no build for $_awn_missing; torch will not run on that GPU." >&2
+            [ -n "$_TORCH_EXTRA" ] || _TORCH_EXTRA=device-all
+            if [ "$_TORCH_EXTRA" = device-all ]; then
+                echo "[WARN] AMD ROCm 10 index: no GPU arch this index builds was read; installing every arch (device-all)." >&2
+                echo "[WARN] Set UNSLOTH_TORCH_EXTRA=device-gfxNNNN to install one arch's kernels." >&2
+            else
+                echo "[INFO] AMD ROCm 10 index: installing kernels for UNSLOTH_TORCH_EXTRA=$_TORCH_EXTRA." >&2
+            fi
+        fi
         ;;
 esac
 
@@ -8306,6 +8450,15 @@ if [ "$_MIGRATED" = true ]; then
         substep "reinstalling torch from the pinned index (UNSLOTH_TORCH_EXTRA=$_TORCH_EXTRA)..."
         _install_torch_default_index --force-reinstall
     fi
+    # AMD's ROCm 10 index is no pip ROCm family leaf either, but its torch is HIP 7.x and needs the same bitsandbytes.
+    if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_leaf" = whl-next ]; then
+        if _is_gfx906_bnb_skip; then
+            substep "gfx906: skipping prebuilt bitsandbytes (no gfx906 kernels); build from source for 4-bit QLoRA -- https://unsloth.ai/docs/get-started/install/amd" "$C_WARN"
+        else
+            _install_bnb_rocm "install bitsandbytes (AMD)" "$_VENV_PY"
+        fi
+        _gfx906_bnb_prune
+    fi
 elif [ -n "$TORCH_INDEX_URL" ]; then
     if [ "$SKIP_TORCH" = true ]; then
         if [ "$_NO_TORCH_FLAG" != true ]; then
@@ -8469,7 +8622,8 @@ elif [ -n "$TORCH_INDEX_URL" ]; then
         substep "installing PyTorch ($(_strip_index_url_credentials "$TORCH_INDEX_URL"))..."
         _install_torch_default_index
     fi
-    if [ "$SKIP_TORCH" = false ] && [ "$_torch_index_is_rocm_family" = true ]; then
+    # whl-next: AMD's ROCm 10 index, HIP 7.x torch, same bitsandbytes as the ROCm family leaves.
+    if [ "$SKIP_TORCH" = false ] && { [ "$_torch_index_is_rocm_family" = true ] || [ "$_torch_index_leaf" = whl-next ]; }; then
         if _is_gfx906_bnb_skip; then
             substep "gfx906: skipping prebuilt bitsandbytes (no gfx906 kernels); build from source for 4-bit QLoRA -- https://unsloth.ai/docs/get-started/install/amd" "$C_WARN"
         else
