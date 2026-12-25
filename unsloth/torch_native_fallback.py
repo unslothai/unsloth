@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 _LOCK = threading.Lock()
 _DRIVER = {"ready": None, "log": logger}
 _MARK = "_unsloth_driver_checked"
+_BLOCKED = "Windows Smart App Control blocked"  # must match _windows_refused_libraries.py
+REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 
 
 def _is_out_of_memory(exc):
@@ -29,6 +31,8 @@ def _is_out_of_memory(exc):
 
 
 def _what_is_missing(exc):
+    if _BLOCKED in str(exc):
+        return str(exc).rstrip(".")
     if sys.platform.startswith("linux"):
         cc = os.environ.get("CC")
         if cc is not None and shutil.which(cc) is None:
@@ -50,6 +54,12 @@ def _driver_ready():
     if ready is not None:
         return ready
     with _LOCK:
+        if _DRIVER["ready"] is None and os.environ.get(REFUSED_ENV) == "1":
+            _DRIVER["ready"] = False
+            _DRIVER["log"].info(
+                "Unsloth: Windows refused Triton earlier in this session, so PyTorch's standard kernels are used "
+                "(same maths, slower)."
+            )
         if _DRIVER["ready"] is None:
             try:
                 from triton.runtime import driver
@@ -59,9 +69,12 @@ def _driver_ready():
                 if _is_out_of_memory(exc):
                     raise
                 _DRIVER["ready"] = False
+                if _BLOCKED in str(exc):
+                    os.environ[REFUSED_ENV] = "1"
                 _DRIVER["log"].warning(
-                    "Unsloth: Triton cannot build its C helper, so PyTorch's standard kernels are used "
+                    "Unsloth: Triton cannot %s its C helper, so PyTorch's standard kernels are used "
                     "instead (same maths, slower): %s.",
+                    "load" if _BLOCKED in str(exc) else "build",
                     _what_is_missing(exc),
                 )
         return _DRIVER["ready"]

@@ -27,7 +27,16 @@ import {
   isToolOnlyAttachmentName,
 } from "./open-document-accept";
 import { readRtfAttachmentContent } from "./rtf";
+import {
+  DOCX_NOTE_SKIP,
+  OMML_NAMESPACES,
+  childElements,
+  docxMathText,
+  docxNoteText,
+  isDocxPlaceholder,
+} from "../../lib/office-math";
 import { pdfDataOptions } from "../../lib/pdf-data";
+import { listNumber, romanNumeral } from "../../lib/list-number";
 
 export type AttachmentTextLabel =
   | "PDF"
@@ -776,119 +785,6 @@ const WORDPROCESSINGML_NAMESPACES = new Set([
   "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
   "http://purl.oclc.org/ooxml/wordprocessingml/main",
 ]);
-const DOCX_NOTE_BREAKS = new Set(["p", "tab", "br", "cr"]);
-const DOCX_NOTE_SKIP = new Set(["del", "moveFrom", "rt", "Fallback"]);
-
-function childElements(node: Node, ns: string, name: string): Element[] {
-  return Array.from(node.childNodes).filter(
-    (child): child is Element =>
-      child.nodeType === 1 &&
-      (child as Element).localName === name &&
-      (child as Element).namespaceURI === ns,
-  );
-}
-
-/** An unfilled content control holds Word's prompt, not a value. */
-function isDocxPlaceholder(element: Element, ns: string): boolean {
-  const flag = childElements(element, ns, "sdtPr").flatMap((pr) =>
-    childElements(pr, ns, "showingPlcHdr"),
-  )[0];
-  return (
-    flag !== undefined &&
-    !["0", "false", "off"].includes(flag.getAttributeNS(ns, "val") ?? "")
-  );
-}
-
-function docxNoteText(node: Node, ns: string): string {
-  let text = "";
-  for (const child of Array.from(node.childNodes)) {
-    if (child.nodeType !== 1) continue;
-    const element = child as Element;
-    const name = element.localName;
-    if (DOCX_NOTE_SKIP.has(name)) continue;
-    if (name === "sdt" && isDocxPlaceholder(element, ns)) continue;
-    if (name === "t" && element.namespaceURI === ns) {
-      text += element.textContent ?? "";
-    } else if (name === "noBreakHyphen") {
-      text += "-";
-    } else {
-      text +=
-        (DOCX_NOTE_BREAKS.has(name) ? " " : "") + docxNoteText(element, ns);
-    }
-  }
-  return text;
-}
-
-const OMML_NAMESPACES = new Set([
-  "http://schemas.openxmlformats.org/officeDocument/2006/math",
-  "http://purl.oclc.org/ooxml/officeDocument/math",
-]);
-const OMML_ROWS: Record<string, [string, string]> = {
-  oMathPara: ["oMath", "\n"],
-  eqArr: ["e", "\n"],
-  m: ["mr", " \\\\ "],
-  mr: ["e", " & "],
-};
-
-/** Linear LaTeX-style text for an equation; mirrors the backend's _docx_math_text. */
-function docxMathText(element: Element, w: string): string {
-  const name = element.localName;
-  const ns = element.namespaceURI ?? "";
-  if (DOCX_NOTE_SKIP.has(name) || (name === "sdt" && isDocxPlaceholder(element, w))) return "";
-  if (ns === w && name === "r") return docxNoteText(element, w);
-  if (OMML_NAMESPACES.has(ns) && name === "t") return element.textContent ?? "";
-  const children = (key: string) => childElements(element, ns, key);
-  const join = (nodes: Element[], sep = "") => nodes.map((node) => docxMathText(node, w)).join(sep);
-  const arg = (key: string) =>
-    ["0", "false", "off"].includes(prop(`${key}Hide`, "off")) ? join(children(key).slice(0, 1)) : "";
-  const prop = (key: string, fallback: string) => {
-    const node = children(`${name}Pr`).flatMap((pr) => childElements(pr, ns, key))[0];
-    return node ? (node.getAttributeNS(ns, "val") ?? "") : fallback;
-  };
-  const scripts = (sub: string, sup: string) => (sub ? `_{${sub}}` : "") + (sup ? `^{${sup}}` : "");
-  const all = Array.from(element.childNodes).filter((node): node is Element => node.nodeType === 1);
-  if (!OMML_NAMESPACES.has(ns)) return join(all);
-  switch (name) {
-    case "f":
-      return prop("type", "bar") === "noBar"
-        ? `{${arg("num")} \\atop ${arg("den")}}`
-        : `\\frac{${arg("num")}}{${arg("den")}}`;
-    case "phant":
-      return ["0", "false", "off"].includes(prop("show", "on")) ? "" : join(all);
-    case "sSub":
-    case "sSup":
-    case "sSubSup":
-      return arg("e") + scripts(arg("sub"), arg("sup"));
-    case "sPre":
-      return `{}${scripts(arg("sub"), arg("sup"))}${arg("e")}`;
-    case "limLow":
-      return arg("e") + scripts(arg("lim"), "");
-    case "limUpp":
-      return arg("e") + scripts("", arg("lim"));
-    case "nary":
-      return prop("chr", "∫") + scripts(arg("sub"), arg("sup")) + arg("e");
-    case "rad": {
-      const deg = arg("deg");
-      return deg ? `\\sqrt[${deg}]{${arg("e")}}` : `\\sqrt{${arg("e")}}`;
-    }
-    case "acc":
-      return arg("e") + prop("chr", "̂");
-    case "bar":
-    case "groupChr": {
-      const side = prop("pos", "bot") === "top" ? "over" : "under";
-      if (name === "bar") return `\\${side}line{${arg("e")}}`;
-      const mark = prop("chr", "⏟");
-      if (mark === "⏞" || mark === "⏟") return `\\${side}brace{${arg("e")}}`;
-      return `\\${side}set{${mark}}{${arg("e")}}`;
-    }
-    case "func":
-      return `${arg("fName")} ${arg("e")}`;
-    case "d":
-      return prop("begChr", "(") + join(children("e"), prop("sepChr", "|")) + prop("endChr", ")");
-  }
-  const row = OMML_ROWS[name];
-  return row ? join(children(row[0]), row[1]) : join(all);
-}
 
 /** Each equation becomes a plain run where it sits; extractRawText drops OMML. */
 export function linearizeDocxMath(archive: Uint8Array): Uint8Array {
@@ -1230,26 +1126,6 @@ function writeDocxTableRowParts(select: DocxPartSelect): Record<string, Uint8Arr
   return Object.keys(rewritten).length ? rewritten : null;
 }
 
-function listNumber(n: number, format: string | undefined): string {
-  if (format === "none") return "";
-  if (format === "ordinal" && Number.isSafeInteger(n) && n >= 1) {
-    const suffix = n % 100 >= 11 && n % 100 <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
-    return `${n}${suffix}`;
-  }
-  const lower = format?.startsWith("lower");
-  // Out-of-range counters read as decimals, like CSS (roman stops at 3999); this also bounds the loops below.
-  const limit = format?.endsWith("Roman") ? 3999 : format?.endsWith("Alpha") ? Number.MAX_SAFE_INTEGER : 26 * 256;
-  if (n < 1 || n > limit || !Number.isInteger(n) || !(lower || format?.startsWith("upper"))) {
-    return format === "decimalZero" && n >= 0 && n < 10 ? `0${n}` : String(n);
-  }
-  let text = "";
-  if (format!.endsWith("Roman")) text = romanNumeral(n);
-  // CSS lower-alpha is bijective (z, aa, ab); Word's lowerLetter repeats the letter (z, aa, bb).
-  else if (format!.endsWith("Alpha")) for (let k = n; k > 0; k = Math.floor((k - 1) / 26)) text = String.fromCharCode(97 + ((k - 1) % 26)) + text;
-  else text = String.fromCharCode(97 + ((n - 1) % 26)).repeat(Math.ceil(n / 26));
-  return lower ? text : text.toUpperCase();
-}
-
 function wordValue(node: Element | undefined, name: string): string | undefined {
   const ns = node?.namespaceURI ?? "";
   return (node && childElements(node, ns, name)[0]?.getAttributeNS(ns, "val")) || undefined;
@@ -1386,10 +1262,13 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
   const tag = (local: string) => (body.root.prefix ? `${body.root.prefix}:${local}` : local);
   let found = false;
   let budget = 1 << 20;
+  // Mammoth folds an item whose paragraph mark is tracked-deleted into the next one, so the number goes before both.
+  let folded: Element | undefined;
   const label = (p: Element, pPr: Element | undefined) => {
-    // A tracked-deleted paragraph mark removes the item; Mammoth folds its text into the next paragraph.
     const mark = pPr && childElements(pPr, w, "rPr")[0];
-    if (mark && (childElements(mark, w, "del").length || childElements(mark, w, "moveFrom").length)) return;
+    const first = folded?.parentNode === p.parentNode ? folded : undefined;
+    folded = mark && childElements(mark, w, "del").length ? (first ?? p) : undefined;
+    if (folded || (mark && childElements(mark, w, "moveFrom").length)) return;
     const direct = pPr && childElements(pPr, w, "numPr")[0];
     const styleId = wordValue(pPr, "pStyle") ?? defaultStyle;
     const numId = wordValue(direct, "numId") ?? styleNum(styleId, "numId");
@@ -1431,6 +1310,7 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
       }
       if (value.length > 256) return;
     }
+    found = true;
     if (!value.trim()) return;
     budget -= value.length;
     if (budget < 0) return;
@@ -1439,8 +1319,9 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
     t.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
     t.appendChild(doc.createTextNode(`${value} `));
     run.appendChild(t);
-    p.insertBefore(run, pPr ? pPr.nextSibling : p.firstChild);
-    found = true;
+    const at = first ?? p;
+    const properties = childElements(at, w, "pPr")[0];
+    at.insertBefore(run, properties ? properties.nextSibling : at.firstChild);
   };
   // Mammoth reads only mc:Fallback, so paragraphs under mc:Choice must not count twice.
   const MC = "http://schemas.openxmlformats.org/markup-compatibility/2006";
@@ -1470,29 +1351,6 @@ function injectDocxListNumbers(select: DocxPartSelect): Record<string, Uint8Arra
 const DOCX_NOTE_REFERENCE_RE =
   /<(?:([\w.-]+):)?(footnote|endnote)Reference\b([^>]*?)(\/?)>(\s*<\/(?:[\w.-]+:)?\2Reference\s*>)?/g;
 const DOCX_NOTE_ID_RE = /(?:^|\s)(?:[\w.-]+:)?id\s*=\s*["']([^"']*)["']/;
-
-function romanNumeral(n: number): string {
-  let out = "";
-  for (const [value, digits] of [
-    [1000, "m"],
-    [900, "cm"],
-    [500, "d"],
-    [400, "cd"],
-    [100, "c"],
-    [90, "xc"],
-    [50, "l"],
-    [40, "xl"],
-    [10, "x"],
-    [9, "ix"],
-    [5, "v"],
-    [4, "iv"],
-    [1, "i"],
-  ] as const) {
-    for (; n >= value; n -= value) out += digits;
-  }
-  return out;
-}
-
 
 /** Sentinels after note references; `label` numbers those extractRawText kept (1, 2 / i, ii) and appends the notes. */
 export function markDocxNotes(archive: Uint8Array): {
@@ -1662,7 +1520,7 @@ export function repackDocxPreviewArchive(
   bytes: Uint8Array,
   maxParagraphs: number,
   { keptImagesOnly = false } = {},
-): { archive: Uint8Array; truncated: boolean; header: string; footer: string } {
+): { archive: Uint8Array; numbered: boolean; truncated: boolean; header: string; footer: string } {
   const archive = unpackDocxEntries(filename, bytes, true, keptImagesOnly);
   const mainDocument = assertDocxPartSizes(filename, archive);
   const main = archive.entries[mainDocument];
@@ -1671,9 +1529,11 @@ export function repackDocxPreviewArchive(
   if (keptImagesOnly && main) {
     addKeptDocxImages(bytes, archive, mainDocument, cut ?? strFromU8(main));
   }
+  const numbers = writeDocxListNumberParts(() => archive.entries);
   const margin = (kind: "header" | "footer") => (keptImagesOnly || !main ? "" : docxMarginText(archive, mainDocument, strFromU8(main), kind));
   return {
-    archive: zipSync(archive.entries, { level: 0 }),
+    archive: zipSync({ ...archive.entries, ...numbers }, { level: 0 }),
+    numbered: numbers !== null,
     truncated: cut !== null,
     header: margin("header"),
     footer: margin("footer"),
@@ -2077,7 +1937,168 @@ function pdfRules(OPS: Record<string, number>, fnArray: number[], argsArray: unk
   return { upright: joinDashes(upright), flat: joinDashes(flat) };
 }
 
-type PdfTextItem = { str: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
+type PdfTextItem = { str: string; font: string; x: number; y: number; width: number; height: number; dir: string; hasEOL: boolean; forward: boolean };
+
+// The letters and vowel marks of right-to-left scripts.
+const RTL_TEXT = /(?=[\p{L}\p{M}])[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/gu;
+const LETTER = /\p{L}/gu;
+// The characters that right-to-left text leaves in place beside digits: bidi classes ES, CS and ET.
+const NUMBER = /[-+\u2212±∓#\p{Sc}]?\p{N}+(?:[-+\u2212⁺⁻₊₋±.,:/\u2044°′″\u00a0\u066b\u066c]+\p{N}+)*[%٪‰‱°′″‴\p{Sc}]*/u;
+const WHOLE_NUMBER = new RegExp(`^${NUMBER.source}$`, "u");
+const NUMBER_OR_CHAR = new RegExp(`${NUMBER.source}|[^]`, "gu");
+const MIRRORED = "()[]{}<>«»‹›≤≥≦≧⩽⩾≪≫";
+
+type PdfPiece = PdfTextItem & { kind: "rtl" | "ltr" | "number" | "mark" | "other" };
+
+function pdfPiece(item: PdfTextItem): PdfPiece {
+  const has = (pattern: RegExp) => item.str.search(pattern) >= 0;
+  const kind = has(/^\s*[\p{M}\0]+\s*$/u) ? "mark" : has(RTL_TEXT) ? "rtl" : has(LETTER) ? "ltr" : has(NUMBER) ? "number" : "other";
+  return { ...item, kind, hasEOL: false };
+}
+
+/** Whether `next` is drawn after `piece`, on its line and to its right, within `reach` times the type's height. */
+function drawnAfter(piece: PdfPiece, next: PdfPiece, reach: number): boolean {
+  const em = Math.max(piece.height, next.height);
+  const gap = next.x - piece.x - piece.width;
+  const rise = Math.abs(next.y - piece.y);
+  if (!next.forward || gap > em * reach) return false;
+  // A vowel mark has no width: it hangs over its letter, which is drawn after it.
+  return piece.width && next.width ? next.x > piece.x && rise < em * 0.7 : gap > -em && rise < em;
+}
+
+/** Pieces that stand from left to right, in the order a right-to-left line is read. A left-to-right phrase and a
+ *  number in it keep their own order. `turn`: a bracket is listed as it looks, which faces the other way. */
+function rightToLeft(pieces: PdfPiece[], turn: boolean): PdfPiece[] {
+  const is = (index: number, ...kinds: PdfPiece["kind"][]) => index < pieces.length && kinds.includes(pieces[index]!.kind);
+  const words: PdfPiece[][] = [];
+  // Where the next right-to-left piece stands, and whether a left-to-right word comes before it.
+  let stop = 0;
+  let phrase = false;
+  // In the font of its digits, a sign in a piece of its own is one that right-to-left order has moved.
+  const isSign = (sign: number, digits: number, signs: RegExp) =>
+    Math.max(sign, digits) < stop &&
+    signs.test(pieces[sign]!.str) &&
+    WHOLE_NUMBER.test(pieces[digits]!.str) &&
+    pieces[sign]!.font !== pieces[digits]!.font;
+  for (let start = 0, end = 0; start < pieces.length; start = end) {
+    if (start >= stop) {
+      phrase = false;
+      for (stop = start; is(stop, "ltr", "number", "other"); stop++) phrase ||= is(stop, "ltr");
+    }
+    const piece = pieces[start]!;
+    end = start + 1;
+    if (phrase && !is(start, "other")) for (end = stop; is(end - 1, "other"); ) end--;
+    else {
+      const first = isSign(start, end, /^[\u2212±∓#\p{Sc}]$/u) ? end : start;
+      if (is(first, "number")) {
+        // One number can be drawn in several pieces.
+        for (let next = (end = first + 1); next < stop; end = ++next) {
+          if (/^[.,:/\u2044\u066b\u066c]$/.test(pieces[next]!.str) || isSign(next, next - 1, /^[\u2212⁺⁻₊₋°′″]$/)) next++;
+          if (!is(next, "number")) break;
+        }
+        if (isSign(end, end - 1, /^[%٪‰‱°′″‴\p{Sc}]$/u)) end++;
+      }
+    }
+    if (end === start + 1 && (is(start, "other") || (is(start, "number") && piece.dir === "ltr"))) {
+      const parts = piece.str.match(NUMBER_OR_CHAR) ?? [];
+      const str = parts.map((part) => (turn && MIRRORED[MIRRORED.indexOf(part) ^ 1]) || part).reverse().join("");
+      words.push([{ ...piece, str }]);
+    } else words.push(pieces.slice(start, end));
+  }
+  return words.reverse().flat();
+}
+
+/** Chrome, InDesign and others draw a right-to-left line from left to right, piece by piece. pdf.js turns the
+ *  letters inside each piece around but lists the pieces as they are drawn. */
+function pdfReadingOrder(page: PdfTextItem[]): PdfTextItem[] {
+  const all = page.map(({ str }) => str).join("");
+  const letters = all.match(RTL_TEXT)?.length ?? 0;
+  if (!letters) return page;
+  const rtlPage = letters * 2 > (all.match(LETTER)?.length ?? 0);
+  // Justified words can stand as far apart as the columns of a table, which a line without right-to-left words gives away.
+  // Words further apart than that are no row: a page number and a date in two corners.
+  const lines: PdfPiece[][] = [[]];
+  for (const item of page) {
+    if (item.str.trim()) lines.at(-1)!.push(pdfPiece(item));
+    if (item.hasEOL) lines.push([]);
+  }
+  const isColumn = (word: PdfPiece, next?: PdfPiece) => next && !drawnAfter(word, next, 0.75) && drawnAfter(word, next, 12);
+  const table = lines.some((line) => line.every(({ kind }) => kind !== "rtl") && line.some((word, i) => isColumn(word, line[i + 1])));
+  const reach = rtlPage && !table ? 4 : 0.75;
+  // Runs drawn from left to right, each from its first word to its last, and between them the gaps and line ends.
+  const runs: PdfPiece[][] = [];
+  // Cells of a left-to-right row: a number at the right end of one is the next cell, not the start of its text.
+  const cells = new Set<PdfPiece[]>();
+  let last: PdfPiece | undefined;
+  let before: PdfPiece | undefined;
+  let gap: PdfPiece[] = [];
+  for (const item of page) {
+    const piece = pdfPiece(item);
+    if (item.str.trim()) {
+      if (!rtlPage && last) {
+        // Right-to-left text has the space before its comma as drawn, so this comma parts two items of a list.
+        if (last.kind === "other" && /[,;]\s+$/.test([last, ...gap].map(({ str }) => str).join(""))) last.kind = "ltr";
+        // Words drawn from right to left: the last one is not beside what stands past the one before it.
+        if (before && last.x + last.width < before.x + last.height * 0.1 && before.x < piece.x) last = undefined;
+      }
+      const run = last && drawnAfter(last, piece, reach) ? runs.at(-1)! : [];
+      if (!run.length) {
+        before = last;
+        if (!rtlPage && last?.kind === "ltr") cells.add(run);
+      }
+      const mark = run.at(-1);
+      if (!run.length) runs.push(gap, run);
+      else if (mark?.kind !== "mark" || piece.kind === "mark") run.push(...gap);
+      // A gap between a mark and its letter is a space only if the mark is listed with one. It comes before both.
+      else if (mark.str !== mark.str.trim()) run.splice(-1, 1, ...gap, { ...mark, str: mark.str.trim() });
+      run.push(piece);
+      gap = [];
+      if (piece.kind !== "mark" || !last || last.kind === "mark") last = piece;
+    } else gap.push(piece);
+    if (item.hasEOL) {
+      gap.push({ ...piece, str: "", hasEOL: true });
+      last = before = undefined;
+    }
+  }
+  runs.push(gap);
+  const edges = runs.flatMap((run) => (run[0]?.str.trim() ? [[run[0].x, run.at(-1)!.x + run.at(-1)!.width] as const] : []));
+  const left = Math.min(...edges.map(([start]) => start));
+  const right = Math.max(...edges.map(([, end]) => end));
+  // A left-to-right line on a right-to-left page has mostly left-to-right letters and starts where others start.
+  const isLtrLine = (run: PdfPiece[]) => {
+    const line = run.map(({ str }) => str).join("");
+    if ((line.match(RTL_TEXT)?.length ?? 0) * 2 >= (line.match(LETTER)?.length ?? 0)) return false;
+    const start = run[0]!.x;
+    const end = run.at(-1)!.x + run.at(-1)!.width;
+    const starts = edges.filter(([x]) => Math.abs(x - start) < 1).length;
+    const ends = edges.filter(([, x]) => Math.abs(x - end) < 1).length;
+    return starts === ends ? start - left + run[0]!.height < right - end : starts > ends;
+  };
+  const read = (turn: boolean) =>
+    runs.flatMap((run) => {
+      const whole = (!cells.has(run) && run.every((piece) => piece.kind !== "ltr")) || (rtlPage && !isLtrLine(run));
+      const pieces: PdfPiece[] = [];
+      for (let start = 0, end = 0; start < run.length; start = end) {
+        end = whole ? run.length : start + 1;
+        for (let i = end; run[start]!.kind === "rtl" && i < run.length && run[i]!.kind !== "ltr"; i++) {
+          if (run[i]!.kind === "rtl") end = i + 1;
+        }
+        const part = run.slice(start, end);
+        const words = part.filter(({ str, kind }) => str.trim() && kind !== "mark");
+        const turned = words.length > 1 && words.some(({ kind }) => kind === "rtl");
+        pieces.push(...(turned ? rightToLeft(part, turn) : part));
+      }
+      return pieces;
+    });
+  // Some files list a bracket as it looks on the page, others as it was typed. It faces the words it holds.
+  const facing = (pieces: PdfPiece[]) =>
+    pieces
+      .map(({ str, hasEOL }) => str + (hasEOL ? "\n" : ""))
+      .join("")
+      .match(/(?<![\p{L}\p{N}])[([{<«‹]\S|\S[)\]}>»›](?![\p{L}\p{N}])/gu)?.length ?? 0;
+  const [plain, turned] = [read(false), read(true)];
+  return facing(plain) > facing(turned) ? plain : turned;
+}
 
 /** A printed line as a row of a ruled table: each piece of its text in the cell whose four rules enclose it.
  *  Null unless every piece sits in such a cell and the cells share one rule above and one below. */
@@ -2227,11 +2248,11 @@ export async function extractPdfAttachmentText(
     const items = await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
       const page = await pdf.getPage(index + 1);
       const content = await page.getTextContent();
-      return content.items.flatMap((item): PdfTextItem[] => {
+      return pdfReadingOrder(content.items.flatMap((item): PdfTextItem[] => {
         if (!("str" in item)) return [];
-        const { str, width, height, dir, hasEOL, transform } = item;
-        return [{ str, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
-      });
+        const { str, fontName: font, width, height, dir, hasEOL, transform } = item;
+        return [{ str, font, width, height, dir, hasEOL, x: transform[4]!, y: transform[5]!, forward: transform[0]! > 0 }];
+      }));
     }));
     const text = items.map((page) =>
       page.map(({ str, hasEOL }) => str + (hasEOL ? "\n" : "")).join(""),
@@ -2381,11 +2402,11 @@ export async function extractOfficeAttachmentText(
   const parts: string[] = [];
   if (label === "PPTX") {
     const deck = readPptx(bytes, { images: false, notes: true, keepHidden: true });
-    for (const [index, slide] of deck.slides.entries()) {
+    for (const slide of deck.slides) {
       if (budget.cut) break;
-      const lines = [budget.take(`Slide ${index + 1}`)];
+      const lines = [budget.take(`Slide ${slide.number}`)];
       for (const box of slide.boxes) {
-        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.text));
+        for (const p of box.paragraphs ?? []) lines.push(budget.take(p.number ? `${p.number} ${p.text}` : p.text));
         if (box.caption) lines.push(budget.take(box.caption));
         for (const row of box.table ?? []) lines.push(row.map((cell) => budget.take(cell)).join("\t"));
       }
@@ -2401,7 +2422,7 @@ export async function extractOfficeAttachmentText(
       const lines = [budget.take(`Sheet: ${sheet.name}`)];
       for (const row of sheet.rows) {
         if (!row || budget.cut) continue;
-        const line = Array.from(row, (cell) => budget.take(cell?.text ?? "")).join("\t").trimEnd();
+        const line = Array.from(row, (cell) => budget.take(cell?.plain ?? cell?.text ?? "")).join("\t").trimEnd();
         if (line) lines.push(line);
       }
       if (sheet.truncated) {

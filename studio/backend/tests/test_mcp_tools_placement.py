@@ -551,3 +551,48 @@ def test_zero_gpu_layers_is_a_cpu_load_without_a_drafter(monkeypatch):
     routes = {**PAYLOADS, ("GET", "/api/hub/gguf-variants"): GGUF_FILES}
     _result, _studio, (body,) = _load(monkeypatch, {"model": QWEN, "gpu_layers": 0}, routes)
     assert {key: body.get(key) for key in CPU} == CPU
+
+
+@pytest.mark.parametrize("repo", ["unsloth/LTX-2.3-GGUF", "unsloth/LTX-2.5-GGUF"])
+@pytest.mark.parametrize(
+    "on_disk, extra, want",
+    [
+        ({}, {}, "distilled/d-Q4_K_M.gguf"),
+        ({"dev-Q8_0.gguf": "downloaded"}, {}, "dev-Q8_0.gguf"),
+        # An interrupted download of the default does not hide the finished dev file.
+        (
+            {"dev-Q8_0.gguf": "downloaded", "distilled/d-Q4_K_M.gguf": "partial"},
+            {},
+            "dev-Q8_0.gguf",
+        ),
+        ({"dev-Q8_0.gguf": "partial"}, {}, "distilled/d-Q4_K_M.gguf"),
+        (
+            {"dev-Q8_0.gguf": "downloaded"},
+            {"variant": "distilled/d-Q4_K_M"},
+            "distilled/d-Q4_K_M.gguf",
+        ),
+    ],
+)
+def test_a_bare_ltx_load_keeps_the_dev_file_on_disk(
+    monkeypatch, fast_polls, repo, on_disk, extra, want
+):
+    rows = [
+        {"filename": name, "quant": quant, on_disk.get(name, "listed"): True}
+        for name, quant in (
+            ("dev-Q8_0.gguf", "Q8_0"),
+            ("distilled/d-Q4_K_M.gguf", "distilled/d-Q4_K_M"),
+        )
+    ]
+    studio = _media_studio(
+        "video",
+        progress = [READY],
+        statuses = [{**PLACED, "repo_id": repo, "gguf_filename": want}],
+        listing = {
+            "repo_id": repo,
+            "default_variant": "distilled/d-Q4_K_M",
+            "variants": rows,
+        },
+    )
+    run_tool(monkeypatch, studio, "load_model", {"model": repo, "kind": "video", **extra})
+    (sent,) = media_load_bodies(studio, "/api/inference/video/load")
+    assert sent["gguf_filename"] == want

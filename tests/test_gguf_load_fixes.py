@@ -641,3 +641,23 @@ def test_the_gguf_hint_lists_the_files_of_the_requested_revision(monkeypatch):
     monkeypatch.setattr(module, "adapter_base", lambda *args, **kwargs: None)
     hint = module.gguf_only_base_hint("unsloth/Some-GGUF", revision = "v2")
     assert "v2-only.gguf" in hint and "main-only.gguf" not in hint
+
+
+def test_the_gguf_hint_of_a_local_only_load_reads_the_cache_not_the_hub(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    calls = []
+    monkeypatch.setattr(
+        huggingface_hub.HfApi, "list_repo_files", lambda self, repo, **k: calls.append(repo) or []
+    )
+    module = _gguf_load()
+    repo = tmp_path / "models--unsloth--Some-GGUF"
+    snapshot = repo / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents = True)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("a" * 40)
+    (snapshot / "m-Q4_K_M.gguf").write_bytes(b"GGUF")
+    where = dict(cache_dir = str(tmp_path), local_files_only = True)
+    assert "m-Q4_K_M.gguf" in module.gguf_only_base_hint("unsloth/Some-GGUF", **where)
+    assert module.gguf_only_base_hint("unsloth/Not-Cached", **where) is None
+    assert not calls

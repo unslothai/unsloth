@@ -416,6 +416,173 @@ test("a ruled right-to-left table reads as the plain line join", async () => {
   assert.equal(await read(pdf(placed, ruled(RULES, 3), { font: [HEBREW] })), "גבא הד או\nדגב וה\nהדג בא");
 });
 
+type Word = [x: number, text: string, font?: "F2"];
+/** One line of words in the order they are drawn: Hebrew ones in F1, the others in F2. */
+const readLine = (words: Word[], other = HELVETICA[1]!) =>
+  read(pdf(words.map(([x, text, font]): Placed => (font ? [x, 330, text, font] : [x, 330, text])), "", { font: [HEBREW, other] }));
+
+test("a right-to-left line drawn from left to right is read from its right end", async () => {
+  const line: Word[] = [
+    [40, ".1956", "F2"],
+    [72, "DC"],
+    [90, "1,250", "F2"],
+    [122, "FE"],
+    [140, "Foo", "F2"],
+    [164, "bar", "F2"],
+    [186, "FE"],
+    [204, "(", "F2"],
+    [208, "DC"],
+    [220, ")", "F2"],
+    [230, "BA"],
+  ];
+  assert.equal(await readLine(line), "אב (גד) הו Foo bar הו 1,250 גד 1956.");
+});
+
+test("a right-to-left line drawn from right to left keeps its order", async () => {
+  assert.equal(await readLine([[104, "BA"], [84, "DC"], [66, "12", "F2"], [46, "FE"]]), "אבגד12הו");
+});
+
+test("a bracket listed as it was typed is not turned around", async () => {
+  assert.equal(await readLine([[40, "DC"], [58, ")", "F2"], [62, "BA"], [74, "(", "F2"]]), "(אב) גד");
+});
+
+test("a vowel mark drawn before its letter is read after it", async () => {
+  const point = HEBREW.replace("/Helvetica", "/Courier").replace("[600 ", "[0 ").replace("/afii57664", "/afii57799");
+  assert.equal(await readLine([[40, "DC"], [58, "B"], [68, "A", "F2"], [64, "A"]], point), "א\u05b0ב גד");
+});
+
+test("right-to-left words in a left-to-right line are put in order where they stand", async () => {
+  const line: Word[] = [[40, "See", "F2"], [66, "FE"], [84, "12", "F2"], [102, "BA"], [120, "here (or there)", "F2"]];
+  assert.equal(await readLine(line), "See אב 12 הו here (or there)");
+});
+
+test("a number keeps its minus or plus-minus sign in a right-to-left line", async () => {
+  const signs = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [43 /plusminus 45 /minus] >> >>");
+  const line: Word[] = [[40, "FE"], [58, "5-3", "F2"], [80, "DC"], [98, "+3", "F2"], [116, "BA"], [134, "-12", "F2"], [158, "BA"]];
+  assert.equal(await readLine(line, signs), "אב \u221212 אב ±3 גד 5\u22123 הו");
+});
+
+test("a comparison in a right-to-left line keeps its meaning", async () => {
+  const signs = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [60 /lessequal 62 /greaterequal] >> >>");
+  const line = (sign: string): Word[] => [[40, "DC"], [58, "10", "F2"], [75, sign, "F2"], [87, "5", "F2"], [98, "BA"]];
+  assert.equal(await readLine(line(">"), signs), "אב 5 ≤ 10 גד");
+  assert.equal(await readLine(line(">")), "אב 5 < 10 גד");
+  // One piece, as drawn when all of it is in one font.
+  assert.equal(await readLine([[40, "DC"], [58, "10 > 5", "F2"], [98, "BA"]], signs), "אב 5 ≤ 10 גד");
+});
+
+test("a fraction in a right-to-left line is not turned over", async () => {
+  const slash = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [47 /fraction] >> >>");
+  assert.equal(await readLine([[40, "DC"], [58, "1/2", "F2"], [80, "BA"]], slash), "אב 1\u20442 גד");
+});
+
+test("a power with a sign in a right-to-left line is not turned over", async () => {
+  const powers = HELVETICA[1]!.replace(" >>", " /Encoding << /Type /Encoding /Differences [42 /uni00B3 /uni207A 45 /uni207B] >> >>");
+  for (const [drawn, sign] of [["10-*", "\u207b"], ["10+*", "\u207a"]]) {
+    assert.equal(await readLine([[40, "DC"], [58, drawn!, "F2"], [84, "BA"]], powers), `אב 10${sign}³ גד`);
+  }
+});
+
+test("a number keeps the signs drawn in another font, as the ₪ of a web font is", async () => {
+  const signs = HEBREW.replace("/LastChar 70", "/LastChar 74")
+    .replace("600]", "600 600 600 600 600]")
+    .replace("/afii57669]", "/afii57669 /minus /plusminus /degree /Euro]");
+  const number = (...pieces: Word[]) => {
+    const words: Word[] = [[40, "DC"], [52, " ", "F2"], ...pieces, [90, "BA"]];
+    const placed = words.map(([x, text, font]): Placed => (font ? [x, 330, text, font] : [x, 330, text]));
+    return read(pdf(placed, "", { font: [signs, HELVETICA[1]!] }));
+  };
+  assert.equal(await number([58, "12", "F2"], [69.1, "G"], [75.1, "3", "F2"]), "אב 12\u22123 גד");
+  assert.equal(await number([58, "G"], [64, "12", "F2"]), "אב \u221212 גד");
+  assert.equal(await number([58, "H"], [64, "5", "F2"]), "אב ±5 גד");
+  assert.equal(await number([58, "45", "F2"], [69.1, "I"]), "אב 45° גד");
+  assert.equal(await number([58, "J"], [64, "300", "F2"]), "אב €300 גד");
+});
+
+test("on a right-to-left page a mostly English line is read from the side it is aligned to", async () => {
+  // Hebrew lines end at x=400, English ones start at x=40.
+  const hebrew = (y: number, length: number): Placed => [400 - length * 6, y, "ABCDEF".repeat(10).slice(0, length)];
+  const placed: Placed[] = [
+    hebrew(380, 60),
+    hebrew(360, 50),
+    [40, 340, "See", "F2"],
+    [66, 340, "BA"],
+    [84, 340, "here", "F2"],
+    [310, 320, "Visual Studio", "F2"],
+    [376, 320, "DCBA"],
+    hebrew(300, 55),
+  ];
+  const lines = (await read(pdf(placed, "", { font: [HEBREW, HELVETICA[0]!] }))).split("\n");
+  assert.deepEqual(lines.slice(2, 4), ["See אב here", "אבגד Visual Studio"]);
+});
+
+/** A line of words for each row, 20pt apart, in the fonts of readLine. */
+const readLines = (rows: Word[][]) =>
+  read(
+    pdf(
+      rows.flatMap((row, r) => row.map(([x, text, font]): Placed => (font ? [x, 330 - 20 * r, text, font] : [x, 330 - 20 * r, text]))),
+      "",
+      { font: [HEBREW, HELVETICA[1]!] },
+    ),
+  );
+
+test("a table of right-to-left words on a left-to-right page keeps its columns", async () => {
+  const head: Word[] = [[40, "Item", "F2"], [80, "Qty", "F2"], [116, "Total", "F2"]];
+  const row: Word[] = [[40, "BA"], [80, "3", "F2"], [102, "15.00", "F2"]];
+  const letters: Word[] = [[40, "A"], [56, "1", "F2"], [72, "B"], [88, "20", "F2"]];
+  assert.equal(await readLines([head, row, letters]), "Item Qty Total\nאב 3 15.00\nא 1 ב 20");
+});
+
+test("numbers close to a right-to-left cell of a left-to-right row stay in their columns", async () => {
+  const head: Word[] = [[40, "Item", "F2"], [80, "Hebrew", "F2"], [124, "Qty", "F2"], [150, "Total", "F2"]];
+  const row: Word[] = [[40, "Pen", "F2"], [80, "DC"], [96, "BA"], [112, "3", "F2"], [122, "15", "F2"]];
+  assert.equal(await readLines([head, row]), "Item Hebrew Qty Total\nPen אב גד 3 15");
+});
+
+test("a table drawn from left to right on a right-to-left page keeps its headings over its numbers", async () => {
+  const rows: Word[][] = [
+    [[40, "BA"], [76, "DC"], [112, "FE"]],
+    [[40, "2021", "F2"], [76, "100", "F2"], [112, "50", "F2"]],
+    [[40, "2022", "F2"], [76, "240", "F2"], [112, "75", "F2"]],
+  ];
+  assert.equal(await readLines(rows), "אב גד הו\n2021 100 50\n2022 240 75");
+});
+
+test("one row of numbers is enough to keep the headings of a table over it", async () => {
+  const head: Word[] = [[40, "BA"], [76, "DC"], [112, "FE"]];
+  const table = (...row: string[]) => readLines([head, row.map((text, i): Word => [40 + 36 * i, text, "F2"])]);
+  assert.equal(await table("2021", "100", "50"), "אב גד הו\n2021 100 50");
+  assert.equal(await table("2021", "EUR", "50"), "אב גד הו\n2021 EUR 50");
+  assert.equal(await table("2021", "-", "50"), "אב גד הו\n2021 - 50");
+  const wide: Word[][] = [[[40, "BADCFE"], [106, "DCBAFE"]], [[40, "1", "F2"], [106, "2", "F2"]]];
+  assert.equal(await readLines(wide), "הוגדאב הואבגד\n1 2");
+});
+
+test("numbers in two corners of a right-to-left page are not a row of a table", async () => {
+  const rows: Word[][] = [[[40, "BA"], [76, "DC"], [112, "FE"]], [[40, "3/30", "F2"], [400, "20-09967", "F2"]]];
+  assert.equal(await readLines(rows), "הו גד אב\n3/30 20-09967");
+});
+
+test("brackets of every kind face the words they hold, however the file lists them", async () => {
+  for (const [open, close] of ["()", "[]", "{}"]) {
+    assert.equal(await readLine([[40, "DC"], [58, close!, "F2"], [62, "BA"], [74, open!, "F2"]]), `${open}אב${close} גד`);
+    assert.equal(await readLine([[40, "DC"], [58, open!, "F2"], [62, "BA"], [74, close!, "F2"]]), `${open}אב${close} גד`);
+  }
+  // Two notes with words between them, listed as they look: "] words [" is not a pair.
+  const notes: Word[] = [[40, "[2]", "F2"], [54, "DC"], [70, "[1]", "F2"], [84, "BA"]];
+  assert.equal(await readLine(notes), "אב [1] גד [2]");
+});
+
+test("a list of right-to-left words keeps the order its commas show", async () => {
+  const line: Word[] = [[40, "before", "F2"], [76, "A"], [82, ",", "F2"], [88, "B"], [94, ",", "F2"], [100, "C"], [109, "respectively", "F2"]];
+  assert.equal(await readLine(line), "before א, ב, ג respectively");
+});
+
+test("a number after right-to-left words drawn in their reading order stays after them", async () => {
+  const line: Word[] = [[40, "Conjunctive", "F2"], [122, "BA"], [110, "DC"], [137, "21", "F2"]];
+  assert.equal(await readLine(line), "Conjunctive אבגד 21");
+});
+
 test("a ruled table in a file with a NUL character outside it reads as the plain line join", async () => {
   // The row marker is a NUL, so one of the file's own would misplace the rows.
   const placed: Placed[] = [[90, 330, "QuarterlyG sales"], ...grid(RULES, FIRST)];

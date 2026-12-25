@@ -365,7 +365,8 @@ export function PermissionModeMenuItems({
         <DropdownMenuItem
           key={option.value}
           onSelect={() => {
-            if (option.value === permissionMode) return;
+            // Picking Ask again still takes back Always allow.
+            if (option.value === permissionMode && option.value !== "ask") return;
             // Run automatically applies at once: without an OS sandbox the switch reads Low and
             // risky Python and Terminal calls still ask.
             if (option.value === "full") {

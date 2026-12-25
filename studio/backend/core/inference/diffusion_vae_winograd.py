@@ -532,6 +532,77 @@ def maybe_conv(
     return out
 
 
+# Set on the 3x3x3 convs of an LTX-2.x decoder that runs fp16 on a card with fp16-only tensor cores (T4, RTX 20).
+_LTX2_ATTR = "_unsloth_wino_ltx2"
+
+
+def mark_ltx2(decoder: Any) -> int:
+    """Route this decoder's 3x3x3 convs through :func:`ltx2_conv`; returns how many. No race: on a T4 the 1280x704x121
+    decode takes 8.0 s against 15.0 s on cuDNN."""
+    torch = _torch()
+    done = 0
+    for module in decoder.modules():
+        if isinstance(module, torch.nn.Conv3d) and tuple(module.kernel_size) == (3, 3, 3):
+            setattr(module, _LTX2_ATTR, True)
+            done += 1
+    return done
+
+
+def ltx2_conv(conv: Any, x: Any, bias: Any, padding: Any, bounded: bool) -> Any:
+    """The Winograd conv of ``x`` (its time halo already in it) for a marked conv, else None and the caller runs cuDNN.
+    ``bounded``: ``x`` is ``silu(rms_norm(...))``, never above sqrt(C); other inputs are measured. Kernels that are not
+    warm at a load's first decode stay out of that load: the same seed keeps its pixels. Never raises."""
+    load = getattr(conv, _LOAD_ATTR, None)
+    if (
+        not getattr(conv, _LTX2_ATTR, False)
+        or load is None
+        or mode() == "off"
+        or _STATE["failed"] is not None
+    ):
+        return None
+    torch = _torch()
+    weight = conv.weight
+    pad = tuple(padding)
+    if (
+        pad not in ((0, 1, 1), (0, 0, 0))
+        or x.dtype != torch.float16
+        or tuple(conv.stride) != (1, 1, 1)
+        or tuple(conv.dilation) != (1, 1, 1)
+        or conv.groups != 1
+        or torch.is_grad_enabled()
+        or _compiling_or_capturing(torch)
+        or not eligible(x, weight)
+    ):
+        COUNTS["fallback_shape"] += 1
+        return None
+    key = (_index(x.device), "float16")
+    if key not in _latched(conv, load, None, key)[1]:
+        COUNTS["fallback_cold"] += 1
+        return None
+    try:
+        if bounded:
+            scale = _scale_for(conv, weight, float(x.shape[1]) ** 0.5)
+        else:
+            low, high = torch.aminmax(x)
+            top = float(torch.maximum(-low, high))
+            if not 0 < top * 100.0 <= _U_MAX:  # also NaN: the stock conv shows it
+                COUNTS["fallback_shape"] += 1
+                return None
+            scale = weight_scale(weight, top)
+        out = conv3d(x, weight, scale, bias)
+        if pad == (0, 0, 0):  # the space halo is in x too
+            out = out[..., 1:-1, 1:-1].contiguous(memory_format = torch.channels_last_3d)
+    except Exception as exc:  # noqa: BLE001
+        if _is_oom(exc):
+            COUNTS["fallback_memory"] += 1
+            return None
+        COUNTS["fallback_error"] += 1
+        _STATE["failed"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+        return None
+    COUNTS["routed"] += 1
+    return out
+
+
 def resblock_convs(vae: Any) -> list:
     """[(conv, norm)] of every decoder residual block's two causal 3x3x3 convs, in module order."""
     from . import diffusion_vae_fused as fused
@@ -887,6 +958,28 @@ def _any_winograd(verdicts: dict) -> bool:
     return any(won(v) for v in verdicts.values())
 
 
+def _bind_ltx2(vae: Any, pipe: Any, out: dict, logger: Any, start: bool) -> bool:
+    """A decoder :func:`mark_ltx2` marked needs no race. Its kernels are built or loaded now, beside the text encode: a
+    build (9 s on a T4 host) inside the first decode would make a new installation's first clip slower. False: not one."""
+    parts = getattr(getattr(vae, "decoder", None), "modules", tuple)
+    convs = [m for m in parts() if getattr(m, _LTX2_ATTR, False)]
+    if not convs:
+        return False
+    if disabled() or kernels() is None:
+        out["skip"] = "off or no Triton"
+        return True
+    device, dtype = _race_device(vae, pipe)
+    if device is None or dtype != _torch().float16:
+        out["skip"] = "VAE not fp16 on a CUDA card"
+        return True
+    _new_load(convs)
+    if (_index(device), _dtype_name(dtype)) not in _WARM:
+        card = f"cuda:{_index(device)}"
+        job = queue_idle(device, dtype, card, {}, {}, [], logger, start, fast = True)
+        out["queued"] = job is not None
+    return True
+
+
 def bind_at_load(
     pipe_or_vae: Any,
     logger: Any = None,
@@ -900,6 +993,8 @@ def bind_at_load(
     pipe = pipe_or_vae if vae is not pipe_or_vae else None
     out: dict = {"shapes": {}}
     try:
+        if _bind_ltx2(vae, pipe, out, logger, start):
+            return out
         planned = _plan_race(vae, out, pipe) if pipe is not None else _plan_race(vae, out)
         if planned is None:
             for conv, _ in resblock_convs(vae) if vae is not None else ():
@@ -1088,7 +1183,7 @@ class _IdleJob:
         logger,
         fast = False,
     ) -> None:
-        self.fast = bool(fast)  # warm now (cached kernels), no idle wait
+        self.fast = bool(fast)  # warm now, no idle wait
         self.device = device
         self.dtype = dtype
         self.card = card

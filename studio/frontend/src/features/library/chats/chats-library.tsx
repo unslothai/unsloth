@@ -1242,7 +1242,7 @@ export function ChatsLibrary({
   }
 
   const sectionPills = (
-    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5">
+    <nav aria-label={t("library.chats.sections.ariaLabel")} className="flex flex-wrap items-center gap-x-8 gap-y-2 pl-3.5 max-md:-mx-4 max-md:flex-nowrap max-md:gap-x-6 max-md:overflow-x-auto max-md:px-4 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!">
       {CHATS_SECTIONS.map((entry) => {
         const active = openSectionId ? entry === "sections" : entry === section;
         return (
@@ -1252,7 +1252,7 @@ export function ChatsLibrary({
             aria-current={active ? "page" : undefined}
             onClick={() => go(entry === "all" ? {} : { chatView: entry })}
             className={cn(
-              "flex h-8 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "flex h-8 shrink-0 items-center gap-2 rounded-full font-heading text-ui-14 text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
               active && "font-medium text-foreground",
             )}
           >
@@ -1443,7 +1443,7 @@ export function ChatsLibrary({
       {embedded ? (
         embedded.render(favoriteEntries())
       ) : (
-        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] px-6 pb-24 pt-8 font-heading sm:px-10">
+        <main className="relative mx-auto w-full max-w-[calc(1560px*var(--ui-space-scale,1))] 4xl:page-wide page-top px-6 pb-24 font-heading max-sm:px-4 sm:px-10">
           <LibraryHeader
             title={title}
             controls={
@@ -1467,11 +1467,11 @@ export function ChatsLibrary({
             }
             tabs={tabs ?? null}
           />
-          <div className="flex flex-col gap-5 pl-3 font-sans">
+          <div className="flex flex-col gap-5 pl-3 max-md:pl-0 font-sans">
             {sectionPills}
             {sectionHeader && <div className="mt-3">{sectionHeader}</div>}
           </div>
-          <div className="pl-3 font-sans">
+          <div className="pl-3 max-md:pl-0 font-sans">
             {section === "all"
               ? renderAll()
               : section === "projects"

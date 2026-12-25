@@ -15,6 +15,7 @@ from typing import Any, Iterable, Iterator, Optional
 PIN_FILE_READ_ENV = "UNSLOTH_DIFFUSION_PIN_FILE_READ"
 _BLOCK_BYTES = 8 << 20
 _MIN_BYTES = 256 << 10
+_DIRECT_ALIGN = 4096
 _LOOK_BYTES = 1 << 20
 # Above this the copy out of the mapping stays: NVMe faults with 8 threads are as fast as plain reads.
 _FAST_ENOUGH_BPS = 1 << 30
@@ -153,6 +154,12 @@ class PinnedFileReader:
                 # tools.py makes pagemap unreadable; smaps then says which mappings were written.
                 self._dirty = _dirty_ranges()
 
+    def look_again(self) -> None:
+        """Before a round of ``fill_direct``: without pagemap, which mappings were written is only as new as this."""
+        from .rocm_shared_mapping import _dirty_ranges
+        if self._maps and self._pagemap is None:
+            self._dirty = _dirty_ranges()
+
     def _source(self, src: Any) -> Optional[tuple]:
         from .rocm_shared_mapping import _find
 
@@ -183,18 +190,27 @@ class PinnedFileReader:
             missing += not vector[0] & 1
         return size * missing // asked
 
-    def _file(self, path: str, inode: int) -> Optional[Any]:
+    def _file(
+        self,
+        path: str,
+        inode: int,
+        flags: int = 0,
+    ) -> Optional[Any]:
         # One handle per thread: the kernel's read-ahead follows a handle, not a reader.
         mine = getattr(self._local, "files", None)
         if mine is None:
             mine = self._local.files = {}
-        if path not in mine:
-            handle = open(path, "rb", buffering = 0)  # noqa: SIM115 - closed in close()
+        key = (path, flags) if flags else path
+        if key not in mine:
+            mine[key] = None
+            handle = open(  # noqa: SIM115 - closed in close()
+                path, "rb", buffering = 0, opener = lambda name, mode: os.open(name, mode | flags)
+            )
             with self._lock:
                 self._files.append(handle)
             # replaced on disk since it was mapped: the mapping is the only true copy
-            mine[path] = handle if os.fstat(handle.fileno()).st_ino == inode else None
-        return mine[path]
+            mine[key] = handle if os.fstat(handle.fileno()).st_ino == inode else None
+        return mine[key]
 
     def fill(self, dst: Any, src: Any) -> bool:
         if not self._maps:
@@ -239,6 +255,62 @@ class PinnedFileReader:
             return self._pagemap is None or self._unwritten(start, size)
         except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
             return False
+
+    def reads_direct(self, src: Any) -> bool:
+        """Whether the file system of ``src``'s file takes reads past the page cache."""
+        import mmap
+
+        found = self._source(src)
+        if found is None:
+            return False
+        with contextlib.closing(mmap.mmap(-1, _DIRECT_ALIGN)) as page, memoryview(page) as view:
+            _start, _size, offset, path, inode = found
+            return self._read_direct(path, inode, offset & -_DIRECT_ALIGN, view, 1)
+
+    def _read_direct(self, path: str, inode: int, offset: int, view: memoryview, need: int) -> bool:
+        try:
+            handle = self._file(path, inode, os.O_DIRECT)
+            if handle is None:
+                return False
+            handle.seek(offset)
+            return (handle.readinto(view) or 0) >= need
+        except OSError:  # a file system without direct reads
+            return False
+
+    def fill_direct(self, room: Any, src: Any) -> Optional[int]:
+        """``fill`` past the page cache, for weights that do not stay in it. ``room``: page-aligned, two pages longer
+        than ``src``. Returns where in ``room`` the bytes start, None for the copy out of the mapping."""
+        try:
+            found = self._source(src)
+            missing = self._missing(*found[:2]) if found is not None else 0
+            if not missing or not self._unwritten(*found[:2]):
+                return None
+            from .diffusion_fast_load import read_exactly
+
+            start, size, offset, path, inode = found
+            skip = offset % _DIRECT_ALIGN
+            whole = -(-(skip + size) // _DIRECT_ALIGN) * _DIRECT_ALIGN
+            with self.pace.turn() as way:
+                if not way:
+                    room[:size].copy_(src)
+                    self.pace.count(missing)
+                    return 0
+                view = memoryview(room.numpy())
+                if not self._read_direct(path, inode, offset - skip, view[:whole], skip + size):
+                    handle = self._file(path, inode)
+                    if handle is None:
+                        return None
+                    read_exactly(handle, offset, view[skip : skip + size])
+                self.pace.count(size)
+                with self._lock:
+                    self.read_bytes += size
+            # Comparing as fill does would fault every page in: without pagemap ``look_again`` has to do.
+            return skip if self._pagemap is None or self._unwritten(start, size) else None
+        except Exception:  # noqa: BLE001 - the copy out of the mapping works without any of this
+            return None
+
+    def mapped(self, src: Any) -> bool:
+        return self._source(src) is not None
 
     def wants(self, src: Any) -> bool:
         if not self._maps or self.pace.keeps_mapping:

@@ -410,7 +410,13 @@ def test_a_web_fetch_call_keeps_the_research_going(monkeypatch):
             AFTER_RESULTS,
             [
                 ("web_search", {"query": "LFM2.5-24B-A2B model"}),
-                ("web_search", {"url": "https://www.liquid.ai/blog/lfm2-5-24b-a2b"}),
+                (
+                    "web_search",
+                    {
+                        "query": "LFM2.5-24B-A2B",
+                        "url": "https://www.liquid.ai/blog/lfm2-5-24b-a2b",
+                    },
+                ),
             ],
         ),
         (

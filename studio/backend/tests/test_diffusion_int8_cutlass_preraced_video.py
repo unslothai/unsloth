@@ -153,9 +153,14 @@ _H3_VIDEO = (
 
 
 @pytest.mark.parametrize(
-    "name", ["geforce_rtx_3090_24g_20ea20f3c8.json", "geforce_rtx_4090_24g_212a6a8a8c.json"]
+    "name",
+    [
+        "geforce_rtx_3090_24g_f51609535f.json",
+        "geforce_rtx_4090_24g_0a8ba44476.json",
+        "l4_24g_a0d8b9ff5f.json",
+    ],
 )
-def test_rtx_3090_4090_tables_carry_the_minimax_h3_video_shapes(name):
+def test_the_24_gb_tables_carry_the_minimax_h3_video_shapes(name):
     import ast
     import json
 
@@ -170,7 +175,7 @@ def test_rtx_3090_4090_tables_carry_the_minimax_h3_video_shapes(name):
         assert (xs_name, ws_name) == ("torch.float32", "torch.bfloat16"), (name, shape)
         # a decided verdict at every race point: a tile id or None (Triton won), never a skipped / unseen marker
         assert set(hit) == {512, 4096, 16384}, (name, shape)
-        assert all(v is None or (type(v) is int and v > 0) for v in hit.values()), (
+        assert all(v is None or (type(v) is int and v >= 0) for v in hit.values()), (
             name,
             shape,
             hit,

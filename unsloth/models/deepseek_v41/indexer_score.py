@@ -511,7 +511,9 @@ def _lowest_index_topk(
     if k >= score.shape[-1]:
         return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
     # The key holds fp32 bits: wider dtypes would round, so they take the checked path.
-    if score.numel() <= _UNIQUE_KEY_MAX and score.dtype in _KEY_DTYPES:
+    # ROCm's int64 top-k returns indices past the row's end (torch 2.11 + ROCm 7.13 on gfx1151; float is right).
+    int64_topk_ok = not (score.is_cuda and is_rocm_torch(torch))
+    if int64_topk_ok and score.numel() <= _UNIQUE_KEY_MAX and score.dtype in _KEY_DTYPES:
         return _unique_key_topk(score, k)
     return _checked_topk(score, k, lens)
 

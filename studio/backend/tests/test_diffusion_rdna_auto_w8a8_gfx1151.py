@@ -79,7 +79,9 @@ def test_other_rocm_archs_keep_bf16_for_the_new_rows(monkeypatch, arch, family):
     # FLUX.3 Klein takes it on the RX 9060 XT too, on the compiled tier.
     takes = family == "flux.3-klein" and arch == "gfx1200"
     assert (tq.rdna_auto_w8a8_reason(_target(), family) is not None) is takes
-    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is takes
+    # an int8 picked by hand reads Klein's hosted file on the R9700 too; its AUTO keeps bf16
+    picked = takes or (family == "flux.3-klein" and arch == "gfx1201")
+    assert (tq.rdna_explicit_w8a8_reason(_target(), family) is not None) is picked
     monkeypatch.setattr(tq, "_rdna_triton_w8a8_ready", lambda _t: True)
     monkeypatch.setattr(tq._sys, "platform", "win32")
     assert tq.rdna_eager_w8a8_reason(_target(), family) is None

@@ -814,6 +814,7 @@ def _stack_class():
             object.__setattr__(self, "_all_reduce", all_reduce)
             self.comm = comm
             self.calls = 0
+            self.pair_calls = 0
             self.compiled = False
             object.__setattr__(self, "_stage_attn", _attn_half)
             object.__setattr__(self, "_stage_mlp", _mlp_half)
@@ -894,6 +895,24 @@ def _stack_class():
         ) -> Any:
             import torch
 
+            from . import diffusion_tp2_rows
+
+            paired = diffusion_tp2_rows.run(
+                self,
+                hidden_states = hidden_states,
+                modulation = modulation,
+                rotary_emb = rotary_emb,
+                target_token_mask = target_token_mask,
+                layer_cache = layer_cache,
+                kv_cache_mode = kv_cache_mode,
+                cache_write_slice = cache_write_slice,
+                segments = segments,
+                key_valid = key_valid,
+            )
+            if paired is not None:
+                self.calls += 1
+                self.pair_calls += 1
+                return paired
             devs, ar = self._devices, self._all_reduce
             home = hidden_states.device
             if attention_mask is not None and not torch.is_tensor(attention_mask):
@@ -1481,6 +1500,7 @@ def status(transformer: Any) -> Optional[dict]:
     out = dict(rec)
     stack = transformer.transformer_blocks[0]
     out["calls"] = int(getattr(stack, "calls", 0))
+    out["pair_calls"] = int(getattr(stack, "pair_calls", 0))
     out["decode_lends"] = int(getattr(stack, "lends", 0))
     out["stage_compiled"] = bool(getattr(stack, "compiled", False))
     out["lora_layers"] = int(getattr(stack, "lora_layers", 0))

@@ -1809,7 +1809,11 @@ def read_skill_resource(
     record, normalized, content = _read_enabled_skill_text(name, resource, home = home)
     if offset > len(content):
         raise SkillError("Skill resource offset is past the end of the file.")
-    end = min(offset + min(page_chars, MAX_SKILL_PAGE_CHARS), len(content))
+    from core.inference.tools import _between_lines
+
+    end = offset + _between_lines(
+        content[offset:], min(page_chars, MAX_SKILL_PAGE_CHARS, len(content) - offset)
+    )
     result = (
         f"Skill: {record['name']}\nResource: {normalized}\n"
         f"Characters: {offset}-{end} of {len(content)}\n\n{content[offset:end]}"

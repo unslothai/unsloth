@@ -43,6 +43,9 @@ def _switches(env):
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    from _launch_plan_harness import needs_fork
+
+    needs_fork()
     out = tmp_path_factory.mktemp("textonly_retry") / "plan.json"
     env = {**os.environ, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}
     try:

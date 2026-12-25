@@ -49,7 +49,7 @@ def test_a_spark_drafts_with_both_at_the_same_context(plans, name):
     argv, summ = plans[name]
     base = plans[f"{name}_off"][1]
     assert "dflash" not in base["spec"]
-    assert summ["spec"] == "ngram-mod,dflash:5+md"
+    assert summ["spec"] == "ngram-mod:24/48/64,dflash:5+md"
     assert summ["b"] == "-"  # the smaller batch belongs to cards the model spills from
     for key in ("c", "np", "ub", "kv", "fit", "ngl", "load"):
         assert summ[key] == base[key], key

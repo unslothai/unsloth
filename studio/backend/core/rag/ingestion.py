@@ -9,6 +9,7 @@ from __future__ import annotations
 from core.training.account_jobs import account_is_retired, account_key, account_path
 from utils.account_context import account_thread, current_account
 import hashlib
+import json
 import logging
 import os
 import queue
@@ -18,6 +19,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import closing
 
 from core.rag import account_db as rag_db
 
@@ -1116,11 +1118,17 @@ def _reap_finished_jobs() -> None:
             if (isinstance(key, str) and current_account().is_owner)
             or (isinstance(key, tuple) and key[0] == current_account().account_id)
         ]
-    for jid in job_ids:
-        row = get_job_status(jid)
-        if row is not None and row.get("status") in _TERMINAL_JOB_STATUSES:
-            with _jobs_lock:
-                _jobs.pop(account_key(jid), None)
+    if not job_ids:
+        return
+    with closing(rag_db.get_connection()) as conn:
+        finished = conn.execute(
+            "SELECT id FROM ingestion_jobs WHERE id IN (SELECT value FROM json_each(?)) "
+            "AND status IN ('completed','failed','cancelled')",
+            (json.dumps(job_ids),),
+        ).fetchall()
+    with _jobs_lock:
+        for (jid,) in finished:
+            _jobs.pop(account_key(jid), None)
 
 
 def delete_terminal_job(job_id: str) -> bool:

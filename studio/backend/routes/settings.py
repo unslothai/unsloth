@@ -5535,12 +5535,12 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "video": False,
     "audio": False,
     "train": True,
-    "recipes": False,
-    "export": False,
     "api": False,
     "tasks": False,
     "translate": False,
     "characters": False,
+    "recipes": False,
+    "export": False,
     "monitor": False,
     "assistants": False,
 }
@@ -5938,6 +5938,12 @@ class GlobalSystemPromptPayload(BaseModel):
     systemVariables: Optional[str] = None
 
 
+class CharacterPrefsPayload(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+
+    exampleDialogue: Optional[Literal["always", "never"]] = None
+
+
 class ClientPreferencesPayload(BaseModel):
     interfaceScale: Optional[int] = Field(None, ge = 50, le = 200)
     browser: Optional[BrowserPrefsPayload] = None
@@ -5948,6 +5954,7 @@ class ClientPreferencesPayload(BaseModel):
     spellcheck: Optional[bool] = None
     translate: Optional[TranslatePrefsPayload] = None
     globalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
+    characters: Optional[CharacterPrefsPayload] = None
 
 
 class ClientPreferencesResponse(ClientPreferencesPayload):

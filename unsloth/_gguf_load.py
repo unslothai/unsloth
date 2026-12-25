@@ -394,20 +394,24 @@ def gguf_only_base_hint(
     """A message naming `gguf_file` when `model_name`, or its adapter's base, holds only GGUF weights; else None."""
     adapter = adapter_base(model_name, token, revision, cache_dir, local_files_only)
     base = adapter or model_name
+    # `revision` is the adapter's when `model_name` is an adapter; else it is this repo's.
+    base_revision = None if adapter else revision
     try:
-        if os.path.isdir(base):
+        folder = base if os.path.isdir(base) else None
+        if folder is None and local_files_only:
+            from huggingface_hub import snapshot_download
+            folder = snapshot_download(
+                base, revision = base_revision, cache_dir = cache_dir, local_files_only = True
+            )
+        if folder is not None:
             # Recursive like the Hub listing: quantizations often sit in subfolders (UD-IQ1_S/...).
             files = []
-            for root, dirs, names in os.walk(base):
+            for root, dirs, names in os.walk(folder):
                 dirs[:] = [d for d in dirs if not d.startswith(".")]
-                files += [os.path.relpath(os.path.join(root, f), base) for f in names]
+                files += [os.path.relpath(os.path.join(root, f), folder) for f in names]
         else:
             from huggingface_hub import HfApi
-
-            # `revision` is the adapter's when `model_name` is an adapter; else it is this repo's.
-            files = HfApi().list_repo_files(
-                base, token = token, revision = None if adapter else revision
-            )
+            files = HfApi().list_repo_files(base, token = token, revision = base_revision)
     except Exception:
         return None
     ggufs = sorted(f for f in files if f.lower().endswith(".gguf") and "mmproj" not in f.lower())
@@ -502,6 +506,8 @@ def _gguf_tokenizer_scope(
             gguf_packed._gguf_tokenizer_hub(repo, token, local_files_only, cache_dir)
         )
         scope.enter_context(gguf_packed._extra_gguf_tokenizer_overrides())
+        # Both transformers readers and the overrides above ask for the metadata: parse it once, arrays whole.
+        scope.enter_context(gguf_packed._gguf_metadata_memo())
     except Exception:
         pass
     return scope

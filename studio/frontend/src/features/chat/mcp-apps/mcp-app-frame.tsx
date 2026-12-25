@@ -214,13 +214,15 @@ export function McpAppFrame(props: McpAppFrameProps) {
           },
         ]),
       );
+      const choiceVersion = useChatRuntimeStore.getState().chatPermissionChoiceVersion;
       if (!allow) {
         return { content: [{ type: "text", text: DECLINED }], isError: true };
       }
       const result = await send(true);
       // After the call: a failed press must not auto-approve later calls.
-      if (always) {
-        useChatRuntimeStore.getState().allowToolAlways(scope, toolKey, connection);
+      const runtime = useChatRuntimeStore.getState();
+      if (always && runtime.chatPermissionChoiceVersion === choiceVersion) {
+        runtime.allowToolAlways(scope, toolKey, connection);
       }
       return result;
     };

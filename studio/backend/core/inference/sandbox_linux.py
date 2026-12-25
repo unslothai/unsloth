@@ -37,6 +37,7 @@ from .os_sandbox import (
     editable_source_roots,
     scan_workdir_for_host_channels,
     model_library_roots,
+    runtime_prefixes,
     session_package_paths,
     session_script_dirs,
     studio_state_roots,
@@ -679,8 +680,7 @@ def _runtime_read_paths(
     alias: str | None = None,
 ) -> tuple[str, ...]:
     """Find runtime roots from the interpreter; exclude both workdir spellings BEFORE resolving."""
-    # All four: uv's base_prefix and base_exec_prefix are different spellings.
-    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    prefixes = runtime_prefixes(workdir)
     candidates: list[str] = [
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
     ]

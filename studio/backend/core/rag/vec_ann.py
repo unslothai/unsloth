@@ -15,6 +15,8 @@ import sys
 import time
 from dataclasses import dataclass, field
 
+from utils.process_lifetime import forks_wait
+
 logger = logging.getLogger(__name__)
 
 DTYPE = "f16"
@@ -148,7 +150,8 @@ def search(np, ann: Ann, q, fetch: int):
         keys.append(np.asarray(m.keys, dtype = np.int64))
         dist.append(np.asarray(m.distances, dtype = np.float64))
     if len(ann.delta_keys) and f:
-        d = 1.0 - (ann.delta_mat @ q).astype(np.float64)
+        with forks_wait():
+            d = 1.0 - (ann.delta_mat @ q).astype(np.float64)
         keys.append(ann.delta_keys)
         dist.append(d)
     if not keys:

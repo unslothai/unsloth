@@ -909,8 +909,31 @@ def fetch_json(url: str) -> Any:
     return _memoized_fetch(("json", url), lambda: _core.fetch_json(_OPS, url))
 
 
-def download_file(url: str, destination: Path) -> None:
-    _core.download_file(_OPS, url, destination)
+def download_file(url: str, destination: Path) -> bool:
+    return _core.download_file(_OPS, url, destination)
+
+
+# Set by install_prebuilt, only while it holds the install lock.
+_DOWNLOAD_CACHE: _core.DownloadCache | None = None
+
+
+@contextmanager
+def resumable_downloads(install_dir: Path) -> Iterator[_core.DownloadCache]:
+    global _DOWNLOAD_CACHE
+    cache = _core.DownloadCache(install_dir, INSTALL_STAGING_ROOT_NAME, log)
+    _DOWNLOAD_CACHE = cache
+    try:
+        yield cache
+    finally:
+        _DOWNLOAD_CACHE = None
+        cache.close()
+
+
+def archive_download_path(name: str, expected_sha256: str | None, work_dir: Path) -> Path:
+    """Beside the install, so a killed run resumes; in the per-run *work_dir* where that cannot be."""
+    if _DOWNLOAD_CACHE is None:
+        return work_dir / name
+    return _DOWNLOAD_CACHE.destination(name, expected_sha256, work_dir)
 
 
 def download_file_verified(
@@ -4654,7 +4677,9 @@ def hydrate_source_tree(
     exact_source: bool = False,
     asset_url: str | None = None,
 ) -> None:
-    archive_path = work_dir / f"llama.cpp-source-{source_ref}.tar.gz"
+    archive_path = archive_download_path(
+        f"llama.cpp-source-{source_ref}.tar.gz", expected_sha256, work_dir
+    )
     repo_urls = (
         commit_source_archive_urls(source_repo, source_ref)
         if exact_source
@@ -5731,7 +5756,7 @@ def download_bundle_archive(
 def install_from_archives(
     choice: AssetChoice, host: HostInfo, install_dir: Path, work_dir: Path
 ) -> tuple[Path, Path]:
-    main_archive = work_dir / choice.name
+    main_archive = archive_download_path(choice.name, choice.expected_sha256, work_dir)
     log(f"downloading {choice.name} from {choice.source_label} release")
     download_bundle_archive(
         choice.url,
@@ -5748,7 +5773,9 @@ def install_from_archives(
         extract_archive(main_archive, extract_dir)
         # Separate temp dir avoids copy_globs's ambiguous-layout guard on shared names (LICENSE.txt).
         if choice.runtime_url and choice.runtime_name:
-            runtime_archive = work_dir / choice.runtime_name
+            runtime_archive = archive_download_path(
+                choice.runtime_name, choice.runtime_sha256, work_dir
+            )
             log(
                 f"downloading paired runtime archive {choice.runtime_name} "
                 f"from {choice.source_label} release"
@@ -11654,6 +11681,8 @@ def install_prebuilt(
     try:
         with install_lock(install_lock_path(install_dir)):
             _core.remove_stale_install_staging(install_dir, INSTALL_STAGING_ROOT_NAME, log)
+            # Drops cached downloads older than a week, also when there is nothing to install.
+            _core.DownloadCache(install_dir, INSTALL_STAGING_ROOT_NAME, log).close()
             # Under the install lock so a waiting update cannot undo a concurrent backend switch.
             backend, backend_mandatory = effective_backend_request(
                 llama_backend, install_dir = install_dir
@@ -11809,7 +11838,10 @@ def install_prebuilt(
                 else:
                     _record_reused_selection(release_plans[0], release_plans[0].attempts[0], False)
                     return
-            with scratch_dir("unsloth-llama-prebuilt-") as work_dir:
+            with (
+                scratch_dir("unsloth-llama-prebuilt-") as work_dir,
+                resumable_downloads(install_dir) as download_cache,
+            ):
                 probe = lazy_validation_model(
                     work_dir / "stories260K.gguf",
                     validation_model_cache_path(install_dir),
@@ -11840,6 +11872,7 @@ def install_prebuilt(
                         f"{choice.name} ({choice.source_label}) from published release "
                         f"{plan.release_tag} for {host.system} {host.machine}"
                     )
+                    download_cache.begin(plan.release_tag)
                     # Outside the handler, so a transient failure cannot demote to an older release.
                     if not probe_resolved and any(
                         prebuilt_needs_functional_validation(attempt) for attempt in plan.attempts
@@ -11889,6 +11922,7 @@ def install_prebuilt(
                         continue
 
                     activate_install_tree(selected_staging_dir, install_dir, host)
+                    download_cache.finish()
                     try:
                         ensure_converter_scripts(
                             install_dir,

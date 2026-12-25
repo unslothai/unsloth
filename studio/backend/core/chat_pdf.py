@@ -34,10 +34,11 @@ h1 { font-size: 24pt; line-height: 1.16; margin: 15pt 0 19pt 0; color: #18191b; 
 .masthead .masthead-model { padding: 4.5pt 0 7.5pt 0; font-size: 9pt; text-align: right; color: #595c60; }
 .conversation-title { font-size: 16pt; margin: 20pt 0 12pt 0; }
 .message { margin: 0 0 13pt 0; }
+.message.assistant { margin-bottom: 21pt; }
 .model { font-size: 9pt; color: #595c60; margin: 0 0 14pt 0; }
 .role { page-break-after: avoid; font-size: 10pt; font-weight: bold; margin: 0; color: #424549; }
 .message.user .content, .message.system .content { white-space: pre-wrap; padding-left: 0.5pt; }
-.content { padding-top: 4pt; }
+.content { margin-top: 4pt; }
 .assistant .role { color: #212327; }
 .role .quant { font-weight: normal; color: #595c60; }
 .content h1 { font-size: 18pt; margin: 14pt 0 8pt 0; }
@@ -54,9 +55,11 @@ blockquote { margin: 10pt 0; padding: 0 0 0 12pt; border-left: 2pt solid #93969a
 table { width: 100%; border-collapse: collapse; margin-bottom: 10pt; }
 th, td { overflow-wrap: normal; border: 0.6pt solid #dbdcde; padding: 5pt 7pt; }
 th { font-weight: bold; }
-details { color: #595c60; margin: 0 0 6pt 0; }
-summary { font-style: italic; }
+details { display: block; color: #595c60; margin: 0 0 6pt 0; }
+summary { display: block; font-style: italic; }
 a { color: #212327; }
+.formula { font-family: FiraCode, monospace; font-size: 9pt; white-space: pre-wrap; }
+.formula-display { display: block; }
 hr { border: 0; border-top: 0.7pt solid #dbdcde; margin: 14pt 0; }
 """
 
@@ -110,6 +113,77 @@ def _without_code_ligatures(font: bytes) -> bytes:
         return output.getvalue()
 
 
+_CHECKBOX = re.compile(r"<input\b[^>]*>")
+_LINE_TAGS = {"p", "h1", "h2", "h3", "h4", "h5", "h6"}
+_BLOCK_TAGS = _LINE_TAGS | {"blockquote", "details", "div", "hr", "ol", "pre", "table", "ul"}
+
+
+def _number_list(body, ordered) -> None:
+    """Story counts every <ol> from 1 and cuts off numbers wider than the list's padding."""
+    # Not get_attribute_value: it never returns when another attribute comes first.
+    start = ordered.get_attributes().get("start", "1")
+    first = int(start) if start.isdecimal() else 1
+    items = []
+    node = ordered.first_child
+    while node is not None:
+        if node.tagname == "li":
+            items.append(node)
+        node = node.next
+    last = first + len(items) - 1
+    if last > 99:
+        ordered.set_attribute("style", f"padding-left: {_number_width(last):.3f}em")
+    if first != 1:
+        for number, item in enumerate(items, start = first):
+            _hang_number(body, item, number)
+
+
+def _number_width(number: int) -> float:
+    # In Story's sans a digit is 0.556em wide, the dot and the space 0.278em each.
+    return 0.556 * (len(str(number)) + 1)
+
+
+def _hang_number(body, item, number: int) -> None:
+    item.set_attribute("style", "list-style-type: none")
+    marker = body.create_text_node(f"{number}. ")
+    style = f"text-indent: -{_number_width(number):.3f}em"
+    node = item.first_child
+    while node is not None and node.is_text and not node.text.strip():
+        node = node.next
+    if node is not None and node.tagname in _LINE_TAGS and node.first_child is not None:
+        node.set_attribute("style", style)
+        node.first_child.insert_before(marker)
+        return
+    line = body.create_element("div")
+    line.set_attribute("style", style)
+    line.append_child(marker)
+    if node is None:
+        item.append_child(line)
+    else:
+        node.insert_before(line)
+    while node is not None and node.tagname not in _BLOCK_TAGS:
+        following = node.next
+        node.remove()
+        line.append_child(node)
+        node = following
+
+
+# Story drops the rest of a page that starts with bare text after a block.
+def _box_loose_text(body, parent) -> None:
+    after_block, box = False, None
+    node = parent.first_child
+    while node is not None:
+        following = node.next
+        if node.tagname in _BLOCK_TAGS:
+            after_block, box = True, None
+        elif box is not None or (after_block and not (node.is_text and not node.text.strip())):
+            if box is None:
+                box = body.create_element("div")
+                node.insert_before(box)
+            node.remove()
+            box.append_child(node)
+        node = following
+
+
 class ChatPdfTooLong(Exception):
     pass
 
@@ -122,6 +196,10 @@ def render_chat_pdf(
     """The archive contains only bundled fonts; no filesystem directory is exposed."""
     import pymupdf
 
+    body_html = _CHECKBOX.sub(lambda box: "\u2611" if " checked" in box[0] else "\u2610", body_html)
+    # At a page end Story starts over after a table with a margin, and runs past an empty list item.
+    body_html = body_html.replace("<table>", "<div><table>").replace("</table>", "</table></div>")
+    body_html = body_html.replace("<li></li>", "<li>&#160;</li>")
     heading = html.escape(" ".join(title.split()) or "Conversation")
     model_label = f"Model: {html.escape(model)}" if model else ""
     body_html = _WEBP_IMAGE_SRC.sub(_webp_to_supported, body_html)
@@ -145,6 +223,12 @@ def render_chat_pdf(
             yield node
             node = node.find_next(name, None, None)
 
+    for name in ("div", "li", "blockquote", "details"):
+        for parent in list(each(name)):
+            _box_loose_text(story.body, parent)
+    for ordered in list(each("ol")):
+        _number_list(story.body, ordered)
+
     def tag(node, fill):
         identifier = f"pdf-fill-{len(fills)}"
         node.set_attribute("id", identifier)
@@ -154,6 +238,8 @@ def render_chat_pdf(
         pre.set_attribute("id", f"pdf-block-{number}")
     for node in each("th"):
         tag(node, "th")
+    for node in each("td"):
+        node.set_attribute("id", "pdf-cell")
     # A code element reports one box per line, so a block's extent on each page needs no per-span ids.
     for node in each("code"):
         block = node.parent
@@ -199,7 +285,8 @@ def render_chat_pdf(
         -_SIDE_MARGIN_PT,
         -_VERTICAL_MARGIN_PT,
     )
-    width, height = where.width, where.height
+    # Story lays the rest out below the page when a line ends exactly with it.
+    width, height = where.width, where.height - 0.005
     pages = 0
     links = []
 
@@ -232,16 +319,23 @@ def render_chat_pdf(
         device = writer.begin_page(mediabox)
         scale = 1.0
         more, filled = story.place(pymupdf.Rect(0, 0, width, height))
-        # MuPDF never shrinks a table below its natural width: re-place this page shrunk to fit it, so no column is cut off.
-        for _ in range(4):
-            if filled[2] <= width / scale * 1.001:
+        # MuPDF never shrinks a table below its natural width or splits a row: re-place this page shrunk to fit it,
+        # so no column and no end of a row is cut off.
+        for _ in range(40):
+            positions = []
+            story.element_positions(lambda position: positions.append(position))
+            if filled[2] > width / scale * 1.001:
+                scale = width / filled[2]
+            elif any(position.rect[3] > height / scale for position in positions):
+                scale *= 0.95
+            else:
                 break
-            scale = width / filled[2]
             more, filled = story.place(pymupdf.Rect(0, 0, width / scale, height / scale))
         matrix = pymupdf.Matrix(scale, 0, 0, scale, where.x0, where.y0)
         if pages == 0:
             first_page_scale = scale
-        story.element_positions(record_position)
+        for position in positions:
+            record_position(position)
         story.draw(device, matrix)
         writer.end_page()
         pages += 1

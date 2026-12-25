@@ -84,6 +84,7 @@ def test_spark_win_default_cell_needs_windows_integrated_gemma4_and_unset_switch
 def _run_harness_cells(
     tmp_path: Path, group: str, cells: list[dict], extra_env: dict[str, str]
 ) -> dict:
+    H.needs_fork()
     models_dir = tmp_path / "models"
     if not models_dir.exists():
         H.materialize(str(models_dir))

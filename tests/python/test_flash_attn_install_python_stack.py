@@ -784,6 +784,7 @@ class TestInstallPythonStackFlashAttnIntegration:
             mock.patch("pathlib.Path.is_file", return_value = True),
             mock.patch.dict(os.environ, {"SKIP_STUDIO_BASE": "1"}, clear = False),
             mock.patch.object(ips, "_ensure_expected_torch_flavor", side_effect = fix_flavor),
+            mock.patch.object(ips, "_torchcodec_blocker", return_value = None),
             mock.patch.object(
                 ips, "_probe_installed_torch_version", side_effect = lambda: torch_version[0]
             ),

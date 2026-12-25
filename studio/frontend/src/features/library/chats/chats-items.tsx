@@ -388,10 +388,10 @@ function MenuTrigger({ variant }: { variant: "row" | "card" }) {
         className={cn(
           "flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-opacity focus-visible:opacity-100 data-[state=open]:opacity-100",
           variant === "row"
-            ? "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/chat:opacity-100"
+            ? "text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover/chat:opacity-100 pointer-coarse:opacity-100"
             : cn(
                 OVERLAY_CONTROL,
-                "text-muted-foreground opacity-0 hover:text-foreground group-hover/chat:opacity-100 dark:text-white dark:hover:bg-neutral-600",
+                "text-muted-foreground opacity-0 hover:text-foreground group-hover/chat:opacity-100 pointer-coarse:opacity-100 dark:text-white dark:hover:bg-neutral-600",
               ),
         )}
       >

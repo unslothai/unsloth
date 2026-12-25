@@ -105,7 +105,8 @@ test("new inventories only build file groups and rows while the popover content 
       "../hooks/use-chat-projects": { useChatProjects: () => ({ projects: [] }) },
       "../stores/activity-sidebar-store": {
         useActivitySidebar: (select: (s: { open: boolean }) => unknown) => select({ open: false }),
-        useActivitySidebarFits: () => true,
+        useActivitySidebarFits: () => false,
+        useActivitySidebarShown: () => false,
       },
       "@/features/library": {
         formatSize: (bytes: number | null) =>

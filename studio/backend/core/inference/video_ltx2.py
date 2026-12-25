@@ -399,6 +399,10 @@ _SAFETENSORS_DTYPES = {
     "BOOL": "bool",
     "F8_E4M3": "float8_e4m3fn",
     "F8_E5M2": "float8_e5m2",
+    "F8_E8M0": "float8_e8m0fnu",
+    "U16": "uint16",
+    "U32": "uint32",
+    "U64": "uint64",
 }
 
 
@@ -1491,6 +1495,8 @@ def ltx2_decoder_wants_fp16(vae: Any, target: Any) -> bool:
 
 def prepare_ltx2_fp16_decoder(decoder: Any) -> None:
     from .diffusion_vae_fused import cast_hook_dtypes
+    from .diffusion_vae_winograd import mark_ltx2
+
     for module in decoder.modules():
         if type(module).__name__ == "PerChannelRMSNorm":
             module.__class__ = _squares_fp16_in_fp32(type(module))
@@ -1499,6 +1505,7 @@ def prepare_ltx2_fp16_decoder(decoder: Any) -> None:
         module._diffusers_hook.remove_hook("layerwise_casting", recurse = False)
         if getattr(module.__dict__.get("forward"), "__func__", None) is type(module).forward:
             del module.forward
+    mark_ltx2(decoder)
 
 
 def _squares_fp16_in_fp32(stock: Any) -> Any:

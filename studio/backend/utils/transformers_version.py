@@ -604,6 +604,9 @@ def activate_transformers_for_subprocess(model_name: str, hf_token: str | None =
             )
         if _VENV_T4_457_DIR not in sys.path:
             sys.path.insert(0, _VENV_T4_457_DIR)
+        # huggingface_hub 0.x fails every download when an old docker run line or notebook still sets this.
+        if importlib.util.find_spec("hf_transfer") is None:
+            os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
         logger.info(
             "Prepended transformers %s venv to sys.path from %s",
             TRANSFORMERS_457_VERSION,
@@ -2610,7 +2613,11 @@ def _install_to_dir(pkg: str, target_dir: str) -> bool:
     digests = _install_hashes.get(pkg)
     source = _install_source(pkg)
     if not digests or source != pkg:
-        return _install_args_to_dir([source], [source], source, target_dir)
+        args = [source]
+        if sys.platform == "win32" and source == pkg and _sidecar_package_is_optional(pkg):
+            # Smart App Control blocks the unsigned programs a source build makes.
+            args += ["--only-binary", pkg]
+        return _install_args_to_dir(args, args, source, target_dir)
     # A hash-pinned requirement file: uv and pip both refuse a download whose sha256 differs.
     req_dir = tempfile.mkdtemp(prefix = "unsloth_req_")
     try:

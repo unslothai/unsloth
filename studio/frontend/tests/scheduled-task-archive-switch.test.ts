@@ -12,6 +12,11 @@ import type * as TaskDialogModule from "../src/features/scheduled-tasks/task-dia
 import * as thinkingLevels from "../src/features/chat/thinking-levels.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
+const saved = <T extends object>(_key: string, form: () => T) => {
+  const values = form();
+  return { field: (name: keyof T) => [values[name], () => {}], forget: () => {} };
+};
+
 const NOTES = [{ name: "notes", valid: true, enabled: true, shadowed: false }];
 let fake: Record<string, unknown> = {};
 
@@ -86,6 +91,7 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
     "@/lib/chevron-icons": {},
     "@/lib/native-notifications": { primeNativeNotificationPermission: async () => {} },
     "@/lib/toast": { toast: { error: () => {} } },
+    "@/stores/window-drafts": { useWindowForm: saved },
     "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
     "./schedule": schedule,
     "./store": {

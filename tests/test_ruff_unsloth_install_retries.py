@@ -24,9 +24,10 @@ pytestmark = pytest.mark.skipif(
 
 def _step_script():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]
-    runs = [
-        s["run"] for job in jobs.values() for s in job.get("steps", []) if s.get("name") == STEP
-    ]
+    # A set: the job of a pull request's affected tests repeats the steps.
+    runs = list(
+        {s["run"] for job in jobs.values() for s in job.get("steps", []) if s.get("name") == STEP}
+    )
     assert len(runs) == 1, f"expected one {STEP!r} step, found {len(runs)}"
     return runs[0]
 

@@ -23,6 +23,7 @@ from core.inference.external_provider import (
     _is_kimi_k3,
     with_studio_timings,
 )
+from core.inference.providers import is_deepseek_api
 
 
 # The cancel paths only set a threading.Event, so poll it (same interval as the Codex client).
@@ -95,13 +96,11 @@ class OAICompatTransport:
         self.sent_messages: list[dict[str, Any]] | None = None
         self._last_tools: list[dict[str, Any]] | None = None
         # Always, as the local GGUF loop does: preserve_thinking hides earlier turns, never this turn's tool rounds.
-        self.preserves_reasoning = client.provider_type in (
-            "llama_cpp",
-            "unsloth_studio",
-            "vllm",
-            "minimax",
-            "deepseek",
-        ) or _is_kimi_k3(client.provider_type, model)
+        self.preserves_reasoning = (
+            client.provider_type in ("llama_cpp", "unsloth_studio", "vllm", "minimax")
+            or is_deepseek_api(client.provider_type, getattr(client, "base_url", None))
+            or _is_kimi_k3(client.provider_type, model)
+        )
 
     def stream(
         self,

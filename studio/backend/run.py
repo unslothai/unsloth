@@ -111,6 +111,11 @@ except ValueError as exc:
     configured = os.environ.get("UNSLOTH_CPU_THREADS")
     raise SystemExit(f"Error: Invalid UNSLOTH_CPU_THREADS value {configured!r}: {exc}") from None
 
+# Run as a script, nothing has turned the loader's error boxes off yet; main.py does it only once it is imported.
+if __name__ == "__main__":
+    from utils.subprocess_compat import turn_windows_loader_error_boxes_off
+    turn_windows_loader_error_boxes_off()
+
 # Windows ROCm lacks a distributed backend, so torchao/xformers die on import; stubs go first.
 from core._torchao_stub import (
     alias_torchao_fqn_to_config,
@@ -1492,6 +1497,31 @@ def _note_quit_signal():
     mark_quit_signal_received()
 
 
+def _forget_running_models() -> None:
+    try:
+        guard = sys.modules.get("core.inference.pc_restart_guard")
+        if guard is not None:
+            guard.note_exit()
+    except Exception as e:
+        logger.warning("Could not clear the running models file: %s", e)
+
+
+def _forget_running_models_on_hangup() -> None:
+    """A closed terminal still ends Studio at once; unless nohup already ignores that signal."""
+    import signal
+
+    hangup = getattr(signal, "SIGHUP", None)
+    if hangup is None or signal.getsignal(hangup) != signal.SIG_DFL:
+        return
+
+    def _handler(signum, frame):
+        _forget_running_models()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+
+    signal.signal(hangup, _handler)
+
+
 def _graceful_shutdown(server = None):
     """Shut down subprocess backends and uvicorn; atexit is unreliable on Windows after Ctrl+C."""
     logger.info("Graceful shutdown initiated -- cleaning up subprocesses...")
@@ -1502,6 +1532,8 @@ def _graceful_shutdown(server = None):
         mark_process_shutting_down()
     except Exception as e:
         logger.warning("Could not latch the process shutdown flag: %s", e)
+    # Early: a logout can end this process before the cleanup below is done.
+    _forget_running_models()
 
     # 0. Drop the LAN listener first: it shares the loop uvicorn is about to stop.
     try:
@@ -2865,6 +2897,9 @@ def run_server(
             home = _studio_root()
             if sys.platform == "win32":
                 installer_bin = home / "bin" / "unsloth.exe"
+                if not installer_bin.is_file():
+                    # Only the .cmd where Smart App Control is on, see install.ps1.
+                    installer_bin = installer_bin.with_suffix(".cmd")
             else:
                 installer_bin = home / "unsloth_studio" / "bin" / "unsloth"
             tried_lines = "\n".join(f"  - {p}" for p in attempted) or "  (none)"
@@ -3451,6 +3486,8 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGINT, _signal_handler)
     signal.signal(signal.SIGTERM, _signal_handler)
+
+    _forget_running_models_on_hangup()
 
     # On Windows, some terminals send SIGBREAK for Ctrl+C / Ctrl+Break.
     if hasattr(signal, "SIGBREAK"):

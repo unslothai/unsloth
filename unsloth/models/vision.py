@@ -218,6 +218,7 @@ from ..kernels import (
     post_patch_loss_function,
 )
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
+from ..kernels.rocm_patch_conv import install_patch_conv_matmul
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
 from ..utils.per_layer_config import kv_heads_and_head_dim
@@ -266,6 +267,7 @@ from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._generation_blas import with_generation_blas
 from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
@@ -302,6 +304,7 @@ from ._utils import (
     EXPERT_LORA_NOTE_ATTR,
     EXPERT_LORA_RANK_ATTR,
     cap_expert_lora_rank,
+    make_room_for_expert_lora,
     raise_if_expert_lora_shortfall,
 )
 from ._fp8_experts_sm80 import keep_fp8_experts_below_sm89
@@ -332,6 +335,8 @@ from .loader_utils import (
     _dequantize_bitsandbytes_for_full_finetuning,
     planner_class_mismatch_reason,
     planner_model_class,
+    planner_takes_config,
+    planner_text_config,
     exclude_no_placement_params,
     backfill_fp8_modules_to_convert,
     planner_quantization_kwargs,
@@ -3930,6 +3935,31 @@ def _in_layers(
     return index in layers_to_transform
 
 
+def _outer_layer_stacks(model):
+    names = [name.split(".") for name, _ in model.named_modules()]
+    numbered = [(name, [i for i in range(2, len(name) - 1) if name[i].isdigit()]) for name in names]
+    if not any(len(at) > 1 for _, at in numbered):
+        return None
+    return sorted({name[at[0] - 1] for name, at in numbered if at})
+
+
+def _outer_layers_pattern(
+    model,
+    layers_to_transform,
+    layers_pattern = None,
+):
+    """PEFT < 0.20 reads the last number in a name as the layer, so name the outer stacks ("layers") instead."""
+    if not layers_to_transform or layers_pattern:  # PEFT < 0.20 rejects a pattern with []
+        return layers_pattern
+    from peft import LoraConfig
+    from peft.tuners.tuners_utils import check_target_module_exists
+
+    probe = LoraConfig(target_modules = ["proj"], layers_to_transform = [1])
+    if check_target_module_exists(probe, "model.layers.1.experts.0.proj"):
+        return layers_pattern
+    return _outer_layer_stacks(model) or layers_pattern
+
+
 def _regex_targets_as_names(
     model,
     target_modules,
@@ -5720,6 +5750,9 @@ class FastBaseModel:
                 "needs every layer on one GPU; pass offload_layers to get_peft_model instead.",
             )
 
+        # text_only: the planner sizes the decoder that loads from its resolved config.
+        _plan_text_decoder = text_only_decoder and planner_takes_config()
+
         def _auto_plan_kwargs(hybrid_skip, gguf_kwargs, gguf_skip):
             return dict(
                 max_seq_length = max_seq_length,
@@ -5730,8 +5763,13 @@ class FastBaseModel:
                 or _planner_skip_reason
                 or (
                     "the planner cannot rebuild this checkpoint's prepared config"
-                    if _planner_config is not None and not gguf_kwargs
+                    if _planner_config is not None and not gguf_kwargs and not _plan_text_decoder
                     else None
+                ),
+                **(
+                    {"config": planner_text_config(_planner_config, model_name)}
+                    if _plan_text_decoder and not gguf_kwargs
+                    else {}
                 ),
                 **planner_config_overrides(kwargs),
                 token = token,
@@ -6923,7 +6961,9 @@ class FastBaseModel:
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
                     _generate_restoring_training_mode(
-                        generate_with_decode_promote(unsloth_base_fast_generate)
+                        with_generation_blas(
+                            generate_with_decode_promote(unsloth_base_fast_generate)
+                        )
                     ),
                     model,
                 )
@@ -7164,6 +7204,12 @@ class FastBaseModel:
                     and finetune_language_layers
                     and name in ("gate_proj", "up_proj", "down_proj", "gate_up_proj")
                 ]
+                _frozen_experts_note = getattr(model, "unsloth_frozen_experts_note", None)
+                if callable(_frozen_experts_note) and _remapped_moe_targets:
+                    # Too many expert stacks for a default LoRA: only target_parameters trains them.
+                    _remapped_moe_targets = []
+                    if target_parameters is None and type(r) is int:
+                        print(_frozen_experts_note(r))
                 target_modules = _remapped
                 # Final module-name suffixes: get_peft_regex would read the qualified ones as leaves.
                 _targets_remapped = True
@@ -7525,6 +7571,8 @@ class FastBaseModel:
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them (or its compacted suffixes) by the expert index.
             layers_to_transform = layers_pattern = None
+        else:
+            layers_pattern = _outer_layers_pattern(model, layers_to_transform, layers_pattern)
 
         from ._moe_lora_dropout import drop_blocked_expert_targets, lora_config_dropout
 
@@ -7628,6 +7676,7 @@ class FastBaseModel:
 
         fp8_checkpoint_before_peft(model, lora_config, qat_scheme)
         _patch_peft_for_native_fp8(model)  # DoRA on native fp8 linears reads the dense weight
+        make_room_for_expert_lora(model, lora_config)
         with (
             fast_lora_init() as fast,
             block_swap_shaped(
@@ -7734,6 +7783,7 @@ class FastBaseModel:
         set_deepspeed_moe_leaf_modules(model)
         # Mamba fused kernels read x_proj / dt_proj / out_proj .weight raw, skipping adapters on them.
         patch_mamba_fused_lora(model)
+        install_patch_conv_matmul(model)
         from ..import_fixes import fix_transformers_voxtral_realtime_inplace_audio_add
 
         fix_transformers_voxtral_realtime_inplace_audio_add()
@@ -7873,6 +7923,9 @@ class FastBaseModel:
 
         zero_pad_embedding_rows(model, tokenizer)
         apply_vision_tower_checkpoint_policy(model)
+        from ..utils.packing import install_packed_forward_boundaries
+
+        install_packed_forward_boundaries(model)
         # One compiled region per decoder layer (_block_compile.py).
         try:
             from ._block_compile import patch_block_compile
