@@ -34,6 +34,7 @@ import random
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -218,6 +219,8 @@ class _FamilySpec:
     timestep_density: str = "logit_normal"
     # Runs after add_adapter (so LoRA init draws stay unchanged) and before quantization, block swap and the optimizer.
     after_adapter: Optional[Callable[..., Any]] = None
+    # cfg -> the VAE ``load_conditioners`` returns, on its own. None: the text encoders load even when every text is cached.
+    load_vae: Optional[Callable[..., Any]] = None
 
 
 def _gather_sigmas(sigma_table, indices, device, dtype, n_dim):
@@ -380,6 +383,30 @@ def _load_pipe_without_transformer(pipe_cls, cfg, device):
     # Stays on host until the text encoders are freed (never resident beside them).
     pipe.vae.to(dtype = torch.float32)
     return pipe, pipe.vae
+
+
+def _load_vae(
+    cfg,
+    dtype = "bfloat16",
+    live_cache = False,
+):
+    """The VAE alone, bit for bit the one ``load_conditioners`` returns: read at ``dtype``, then fp32.
+    ``live_cache``: for the families whose loader follows a cache-folder change."""
+    import torch
+    from diffusers import AutoModel
+
+    kwargs = {}
+    if live_cache:
+        from utils.hf_cache_settings import active_hf_hub_cache
+        kwargs["cache_dir"] = active_hf_hub_cache()
+    vae = AutoModel.from_pretrained(
+        cfg.base_model,
+        subfolder = "vae",
+        torch_dtype = getattr(torch, dtype),
+        token = cfg.hf_token,
+        **kwargs,
+    )
+    return vae.to(dtype = torch.float32)
 
 
 def _load_dit_transformer(
@@ -3346,6 +3373,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = False,
         dense_bf16_gb = 23.8,
         load_conditioners = _flux_load_conditioners,
+        load_vae = _load_vae,
         load_transformer = _flux_load_transformer,
         encode_prompts = _flux_encode_prompts,
         encode_latents = _flux_encode_latents,
@@ -3364,6 +3392,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 41.0,
         load_conditioners = _qwen_load_conditioners,
+        load_vae = _load_vae,
         load_transformer = _qwen_load_transformer,
         encode_prompts = _qwen_encode_prompts,
         encode_latents = _qwen_encode_latents,
@@ -3381,6 +3410,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 12.3,
         load_conditioners = _zimage_load_conditioners,
+        load_vae = _load_vae,
         load_transformer = _zimage_load_transformer,
         encode_prompts = _zimage_encode_prompts,
         text_maybe_cut = _zimage_maybe_cut,
@@ -3399,6 +3429,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 26.3,
         load_conditioners = _krea2_load_conditioners,
+        load_vae = partial(_load_vae, live_cache = True),
         load_transformer = _krea2_load_transformer,
         encode_prompts = _krea2_encode_prompts,
         encode_latents = _krea2_encode_latents,
@@ -3417,6 +3448,7 @@ _SPECS: dict[str, _FamilySpec] = {
         # 7B DiT at 14.2 GB bf16; the Qwen3-VL-8B encoder (17.5 GB) is freed before it loads.
         dense_bf16_gb = 14.3,
         load_conditioners = _qwen21_load_conditioners,
+        load_vae = _load_vae,
         load_transformer = _qwen21_load_transformer,
         encode_prompts = _qwen21_encode_prompts,
         encode_latents = _qwen21_encode_latents,
@@ -3436,6 +3468,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 8.1,
         load_conditioners = _flux2_klein_load_conditioners,
+        load_vae = _load_vae,
         load_transformer = _flux2_load_transformer,
         encode_prompts = _flux2_encode_prompts,
         encode_latents = _flux2_encode_latents,
@@ -3454,6 +3487,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 11.1,
         load_conditioners = _flux3_load_conditioners,
+        load_vae = partial(_load_vae, live_cache = True),
         load_transformer = _flux3_load_transformer,
         encode_prompts = _flux3_encode_prompts,
         encode_latents = _flux3_encode_latents,
@@ -3475,6 +3509,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 10.2,
         load_conditioners = _moss_load_conditioners,
+        load_vae = partial(_load_vae, dtype = "float32", live_cache = True),
         load_transformer = _moss_load_transformer,
         encode_prompts = _moss_encode_prompts,
         encode_latents = _moss_encode_latents,
@@ -3494,6 +3529,7 @@ _SPECS: dict[str, _FamilySpec] = {
         # Mistral conditioners (~46 GB bf16) load, encode and free before the 32B DiT lands on device.
         dense_bf16_gb = 64.5,
         load_conditioners = _flux2_load_conditioners,
+        load_vae = _load_vae,
         load_transformer = _flux2_load_transformer,
         encode_prompts = _flux2_encode_prompts,
         encode_latents = _flux2_encode_latents,
@@ -3514,6 +3550,7 @@ _SPECS: dict[str, _FamilySpec] = {
         # Gemma3-12B conditioners load, encode and free before the 19B DiT (37.76 GB bf16) lands on device.
         dense_bf16_gb = 37.8,
         load_conditioners = _ltx2_load_conditioners,
+        load_vae = _load_vae,
         load_transformer = _ltx2_load_transformer,
         encode_prompts = _ltx2_encode_prompts,
         encode_latents = _ltx2_encode_latents,
@@ -3529,6 +3566,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 42.0,
         load_conditioners = _ltx25_load_conditioners,
+        load_vae = lambda cfg: _load_vae(_with_base(cfg, _ltx25_conditioning_source(cfg))),
         load_transformer = _ltx25_load_transformer,
         encode_prompts = _ltx2_encode_prompts,
         encode_latents = _ltx2_encode_latents,
@@ -3547,6 +3585,7 @@ _SPECS: dict[str, _FamilySpec] = {
         force_bf16 = True,
         dense_bf16_gb = 10.0,
         load_conditioners = _wan_load_conditioners,
+        load_vae = partial(_load_vae, dtype = "float32"),
         load_transformer = _wan_load_transformer,
         encode_prompts = _wan_encode_prompts,
         encode_latents = _wan_encode_latents,
@@ -3857,6 +3896,36 @@ def _encode_prompts_after_load(spec, pipe, texts, device, pcache, reopen):
     """(cache, embeddings) for a cold load: re-key first, then read and write under the loaded weights' namespace."""
     pcache = _rekey_conditioning_cache(pcache, reopen)
     return pcache, _encode_prompts_cached(spec, pipe, texts, device, pcache)
+
+
+def _load_conditioning(
+    spec,
+    cfg,
+    device,
+    weight_dtype,
+    texts,
+    pcache,
+    reopen = None,
+):
+    """(pipe, vae, None), or (None, vae, embeddings) when every text is cached: the text encoders, the bulk of the
+    load, then stay on disk. ``reopen``: the cache is re-keyed after the load, so the texts must still be cached."""
+    load_vae = getattr(spec, "load_vae", None)
+    if load_vae is not None and pcache is not None:
+        embeds = []
+        for text in texts:
+            entry = _cached_caption(spec, pcache, text)
+            if entry is None:
+                break
+            embeds.append(entry)
+        else:
+            try:
+                vae = load_vae(cfg)
+                if reopen is None or _rekey_conditioning_cache(pcache, reopen) is pcache:
+                    return None, vae, embeds
+            except Exception:  # noqa: BLE001 -- the full load below raises its own error if the base is broken
+                pass
+            vae = embeds = None
+    return (*spec.load_conditioners(cfg, device, weight_dtype), None)
 
 
 def _load_warm_conditioning(
@@ -4483,19 +4552,25 @@ def _train_dit(
         )
         with isolated_sampling(device, False):
             with report_model_load_progress(on_event):
-                pipe, vae = spec.load_conditioners(fetch_cfg, device, weight_dtype)
+                pipe, vae, encoded = _load_conditioning(
+                    spec, fetch_cfg, device, weight_dtype, sample_texts, pcache
+                )
             _guard_vae_attention(vae)
-            encoded = _encode_prompts_cached(spec, pipe, sample_texts, device, pcache)
+            if encoded is None:
+                encoded = _encode_prompts_cached(spec, pipe, sample_texts, device, pcache)
         sample_embeds = dict(zip(sample_texts, encoded))
         _free_text_encoders(pipe)
     if caption_embeds is None:
         latent_cache = None
-        with report_model_load_progress(on_event):
-            pipe, vae = spec.load_conditioners(fetch_cfg, device, weight_dtype)
         extra = [t for t in sample_texts if t not in to_encode]
-        pcache, encoded = _encode_prompts_after_load(
-            spec, pipe, to_encode + extra, device, pcache, _open_pcache
-        )
+        with report_model_load_progress(on_event):
+            pipe, vae, encoded = _load_conditioning(
+                spec, fetch_cfg, device, weight_dtype, to_encode + extra, pcache, _open_pcache
+            )
+        if encoded is None:
+            pcache, encoded = _encode_prompts_after_load(
+                spec, pipe, to_encode + extra, device, pcache, _open_pcache
+            )
         caption_embeds = {cap: emb for cap, emb in zip(to_encode, encoded)}
         all_embeds = dict(zip(to_encode + extra, encoded))
         sample_embeds = {t: all_embeds[t] for t in sample_texts}
