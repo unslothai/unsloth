@@ -317,10 +317,6 @@ def edit_rules(model: AudioCppModel) -> Optional[dict[str, Any]]:
     }
 
 
-def edit_options(model: AudioCppModel) -> tuple[dict, ...]:
-    return workflow_options(model, "edit")
-
-
 def edit_request_bodies(
     model: AudioCppModel,
     text: str,

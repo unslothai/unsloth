@@ -287,11 +287,8 @@ test("recommendedMeta asks the catalog about a curated pipeline", () => {
   assert.ok(curatedAt >= 0, "recommendedMeta ignores the curated fit");
   assert.ok(estimatorAt >= 0, "recommendedMeta no longer estimates VRAM at all");
   assert.ok(curatedAt < estimatorAt, "the QLoRA estimator runs first");
-  // A task load uses one device and torch's inventory, so the budget must go through loadScopedGpu.
-  assert.match(
-    text,
-    /artifactBudget\(loadScopedGpu\(gpu, Boolean\(task\)\)\)|rowGpu = loadScopedGpu\(gpu, Boolean\(task\)\);[\s\S]{0,400}artifactBudget\(rowGpu\)/,
-  );
+  // A task load uses one device and torch's inventory: gpuFor is loadScopedGpu on the card the row loads on.
+  assert.match(text, /rowGpu = gpuFor\(r\.id\);[\s\S]*artifactBudget\(rowGpu\)/);
 });
 
 test("every list that judges a row against the device asks the same helper", () => {

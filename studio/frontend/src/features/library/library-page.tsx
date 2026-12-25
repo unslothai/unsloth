@@ -62,7 +62,7 @@ import {
 import { ChatsLibrary } from "./chats/chats-library";
 import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
-import { CardSelectionContext } from "./components/card-selection";
+import { CardSelectionProvider } from "./components/card-selection";
 import { FolderGrid, ItemCard, Masonry } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import { NameDialog } from "./components/library-dialogs";
@@ -811,7 +811,7 @@ function LibraryView({
       <Masonry
         items={visibleItems}
         getKey={(item) => item.id}
-        render={(item) => <ItemCard item={item} />}
+        render={(item, index) => <ItemCard item={item} order={index} />}
       />
     );
     if (folderId || tab === "all") {
@@ -906,16 +906,19 @@ function LibraryView({
               </div>
             ) : (
               <div className="mt-6">
-                <CardSelectionContext.Provider value={cardSelection}>
+                <CardSelectionProvider value={cardSelection}>
                   <Masonry
                     items={[
                       ...entries.cards,
-                      ...visibleItems.map((item) => ({ key: item.id, node: <ItemCard item={item} /> })),
+                      ...visibleItems.map((item, index) => ({
+                        key: item.id,
+                        node: <ItemCard item={item} order={index} />,
+                      })),
                     ]}
                     getKey={(entry) => entry.key}
                     render={(entry) => entry.node}
                   />
-                </CardSelectionContext.Provider>
+                </CardSelectionProvider>
               </div>
             ),
         }}
@@ -990,7 +993,7 @@ function LibraryView({
       );
     }
     return (
-      <CardSelectionContext.Provider value={cardSelection}>{renderCards()}</CardSelectionContext.Provider>
+      <CardSelectionProvider value={cardSelection}>{renderCards()}</CardSelectionProvider>
     );
   }
 

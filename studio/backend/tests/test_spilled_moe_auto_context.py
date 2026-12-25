@@ -1051,7 +1051,15 @@ def test_qwen4_spills_a_short_resident_plan_only_when_the_capped_spill_doubles_i
     monkeypatch.delenv(lc._QWEN4_CTX_POLICY_ENV)
     (tmp_path / "on").mkdir()
     cmd = _qwen4_on_24gb(tmp_path / "on", free_mib)
-    if spills:
-        assert _ctx(cmd) == lc._QWEN4_SPILL_CTX_CAP and placement._has_moe_cache(cmd), cmd
-    else:
+    if not spills:
         assert _ctx(cmd) == resident_ctx and not placement._has_moe_cache(cmd), cmd
+        return
+    monkeypatch.setenv(lc._MOE_EDGE_CTX_ENV, "0")
+    (tmp_path / "capped").mkdir()
+    capped = _qwen4_on_24gb(tmp_path / "capped", free_mib)
+    assert _ctx(capped) == lc._QWEN4_SPILL_CTX_CAP and placement._has_moe_cache(capped), capped
+    # The longer plan (UNSLOTH_MOE_EDGE_CTX) may lift the cap, but not with fewer slots or a smaller micro-batch.
+    assert _ctx(cmd) >= _ctx(capped) and placement._has_moe_cache(cmd), cmd
+    for flag in ("--parallel", "--ubatch-size"):
+        long, short = (int(c[c.index(flag) + 1]) for c in (cmd, capped))
+        assert long >= short, (flag, cmd, capped)

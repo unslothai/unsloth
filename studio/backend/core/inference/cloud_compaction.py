@@ -21,6 +21,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 import structlog
 
+from core.inference.mcp_images import without_image_notes
+
 logger = structlog.get_logger(__name__)
 
 # The newest turns stay verbatim up to this many tokens, or this share of the prompt budget.
@@ -383,7 +385,7 @@ def render_transcript(messages: list[dict]) -> str:
     for message in messages:
         role = str(message.get("role") or "user")
         limit = _TRANSCRIPT_TOOL_CHARS if role == "tool" else _TRANSCRIPT_MESSAGE_CHARS
-        text = message_text(message).strip()
+        text = message_text(without_image_notes(message)).strip()
         if len(text) > limit:
             text = text[: limit // 2] + "\n[...]\n" + text[-limit // 2 :]
         calls = _tool_call_text(message)
@@ -749,7 +751,9 @@ def apply_summary(
     strict templates reject two user turns in a row. Kept dicts are the same objects."""
     keep_ids = keep_ids or set()
     body = [m for m in messages if m.get("role") not in ("system", "developer")]
-    pinned = [message_text(m).strip() for m in body[:covered] if id(m) in keep_ids]
+    pinned = [
+        message_text(without_image_notes(m)).strip() for m in body[:covered] if id(m) in keep_ids
+    ]
     block = summary_block(summary)
     if any(pinned):
         block += "\n\n## Instructions kept word for word\n" + "\n\n".join(p for p in pinned if p)

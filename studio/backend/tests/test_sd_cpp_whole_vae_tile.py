@@ -181,13 +181,132 @@ def pixel_tiles(monkeypatch):
 def test_a_wide_or_tall_picture_that_fits_is_decoded_whole(pixel_tiles, family, tile, size, want):
     flags = (*FLAGS, str(tile))
     got = args_mod.vae_tile_for_picture(flags, family, "new", *size)
-    assert got == want
+    assert got == (want and (*want, None))
     if got:
         assert got[0] >= size[0] and got[1] >= size[1] and got[0] * got[1] <= tile * tile
     argv = args_mod.with_vae_tile(flags, got)
     assert argv.count("--vae-tile-size") == 1 and argv[:3] == list(FLAGS[:3])
     assert argv[argv.index("--vae-tile-size") + 1] == (f"{got[0]}x{got[1]}" if got else str(tile))
     assert args_mod.vae_tile_for_picture(flags, family, "old", *size) is None
+
+
+@pytest.fixture
+def shared_norm(pixel_tiles, monkeypatch):
+    monkeypatch.setattr(args_mod, "sd_cpp_vae_tiles_share_norm", lambda binary: binary == "shared")
+
+
+@pytest.mark.parametrize(
+    "family, tile, size, want",
+    [
+        ("flux.3-klein", 512, (1024, 1024), (1024, 256, 0.25)),
+        ("z-image", 512, (1280, 720), (320, 720, 0.25)),
+        ("z-image", 512, (720, 1280), (720, 320, 0.25)),
+        ("flux.2-dev", 768, (1536, 1536), (1536, 368, 0.20652)),
+        ("flux.1-kontext", 1024, (1536, 1536), (1536, 560, 0.12857)),
+        ("flux.2-klein", 1024, (2048, 2048), (2048, 464, 0.14655)),
+        ("moss-image", 512, (1024, 1024), (1024, 256, 0.25)),
+        # Strips would be thinner than 256 px: a square.
+        ("flux.3-klein", 512, (1536, 1536), (384, 384, None)),
+        ("flux.3-klein", 512, (2048, 2048), None),
+        ("flux.3-klein", 256, (1024, 1024), None),
+        # What fits is still decoded whole.
+        ("flux.3-klein", 1024, (1024, 1024), None),
+        ("flux.3-klein", 1024, (1536, 640), (1536, 640, None)),
+        # VAEs the engine still normalizes tile by tile.
+        ("qwen-image-2.1", 512, (1024, 1024), None),
+        ("qwen-image", 512, (1024, 1024), None),
+        ("sdxl", 512, (1024, 1024), None),
+        (None, 512, (1024, 1024), None),
+    ],
+)
+def test_tiles_with_shared_statistics_are_strips(shared_norm, family, tile, size, want):
+    flags = (*FLAGS, str(tile))
+    got = args_mod.vae_tile_for_picture(flags, family, "shared", *size)
+    assert got == want
+    argv = args_mod.with_vae_tile(flags, got)
+    assert ("--vae-tile-overlap" in argv) == bool(got and got[2])
+    if got and got[2]:
+        assert argv[-4:] == [
+            "--vae-tile-size",
+            f"{got[0]}x{got[1]}",
+            "--vae-tile-overlap",
+            str(got[2]),
+        ]
+        params = args_mod.build_img_gen_request(prompt = "x", vae_tile = got)["vae_tiling_params"]
+        assert params["target_overlap"] == got[2]
+    if got and got[0] * got[1] < size[0] * size[1]:
+        assert args_mod.vae_tile_for_picture(flags, family, "new", *size) is None
+
+
+def _engine_tiles(dimension: int, tile: int, overlap: float) -> list[int]:
+    """Where sd.cpp puts the tiles of one axis, in latents (sd_tiling_plan_axis)."""
+    if tile >= dimension:
+        return [0]
+    extent = dimension - tile
+    target = extent / ((1.0 - overlap) * tile)
+    fewest, most = 1 + (extent - 1) // (tile - 1), max(1, 2 * extent // tile)
+    clamp = lambda n: min(max(n, fewest), most)  # noqa: E731
+    lower, upper = clamp(int(target)), clamp(int(-(-target // 1)))
+    error = lambda n: abs(1 / n - 1 / target)  # noqa: E731
+    count = upper if error(upper) < error(lower) else lower
+    return [i * extent // count for i in range(count + 1)]
+
+
+@pytest.mark.parametrize("tile", [512, 768, 1024, 1536, 2048])
+def test_the_engine_cuts_as_few_strips_as_planned(tile):
+    sides = range(256, 2560, 112)
+    for width in sides:
+        for height in sides:
+            w16, h16 = -(-width // 16) * 16, -(-height // 16) * 16
+            got = args_mod.shared_norm_vae_tile(w16, h16, tile)
+            if got is None:
+                continue
+            assert got[0] * got[1] <= tile * tile
+            if got[2] is None:
+                continue
+            cut, side = (h16, got[1]) if got[0] == w16 else (w16, got[0])
+            assert (got[0] == w16 or got[1] == h16) and side % 16 == 0
+            for cell in (8, 16):
+                spots = _engine_tiles(cut // cell, side // cell, got[2])
+                # 64 px of overlap, less at most one latent of rounding, and no strip more than needed.
+                assert all(a + side // cell - b >= 64 // cell - 1 for a, b in zip(spots, spots[1:]))
+                assert (len(spots) - 1) * (side - 64) < cut - 64 or len(spots) == 2
+
+
+def test_the_small_tile_also_serves_macs_and_references(shared_norm, monkeypatch):
+    state = SimpleNamespace(
+        device = "cuda", offload_flags = (*FLAGS, "1024"), family = SimpleNamespace(name = "z-image")
+    )
+    engine = SimpleNamespace(binary = "shared")
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert backend_mod._vae_tile(state, engine, 1536, 640) == (1536, 640, None)
+    assert backend_mod._vae_tile(state, engine, 1536, 1536, True) == (1536, 560, 0.12857)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert backend_mod._vae_tile(state, engine, 1536, 1536) == (1536, 560, 0.12857)
+    # It fits, but its price on Metal is not known.
+    small = backend_mod._vae_tile(state, engine, 1536, 640)
+    assert small == (800, 640, 0.08)
+    state.device = "cpu"
+    assert backend_mod._vae_tile(state, engine, 1536, 640) is None
+
+
+def test_shared_statistics_are_read_from_the_builds_help(tmp_path, monkeypatch):
+    binary = tmp_path / "sd-server"
+    binary.write_bytes(b"x")
+    helps = iter(
+        [
+            "tile overlap for vae tiling, in fraction of tile size (default: 0.5; 0.25\n    for SDXL, FLUX and "
+            "Z-Image VAEs, whose tiles are\n    normalized alike)",
+            "tile overlap for vae tiling, in fraction of tile size (default: 0.5)",
+            None,
+        ]
+    )
+    monkeypatch.setattr(backend_mod, "_sd_cpp_probe_output", lambda *a: next(helps))
+    for want in (True, False, False):
+        args_mod._vae_shared_norm_in_help.cache_clear()
+        assert args_mod.sd_cpp_vae_tiles_share_norm(str(binary)) is want
+    args_mod._vae_shared_norm_in_help.cache_clear()
+    assert not args_mod.sd_cpp_vae_tiles_share_norm(None)
 
 
 def test_untiled_loads_are_left_alone(pixel_tiles):
@@ -197,7 +316,7 @@ def test_untiled_loads_are_left_alone(pixel_tiles):
 
 
 def test_the_request_carries_the_tile():
-    req = args_mod.build_img_gen_request(prompt = "x", vae_tile = (1536, 640))
+    req = args_mod.build_img_gen_request(prompt = "x", vae_tile = (1536, 640, None))
     assert req["vae_tiling_params"] == {"enabled": True, "tile_size_w": 1536, "tile_size_h": 640}
     assert "vae_tiling_params" not in args_mod.build_img_gen_request(prompt = "x")
 
@@ -209,7 +328,7 @@ def test_the_cpu_backend_keeps_its_own_tile(pixel_tiles, monkeypatch):
     )
     engine = SimpleNamespace(binary = "new")
     monkeypatch.setattr(sys, "platform", "linux")
-    assert backend_mod._vae_tile(state, engine, 1536, 640) == (1536, 640)
+    assert backend_mod._vae_tile(state, engine, 1536, 640) == (1536, 640, None)
     # References are encoded in the same tile: a square one would be cut at 640 px.
     assert backend_mod._vae_tile(state, engine, 1536, 640, True) is None
     monkeypatch.setattr(sys, "platform", "darwin")

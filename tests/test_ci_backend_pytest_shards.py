@@ -160,20 +160,23 @@ class TestEveryTestFileLandsInExactlyOneShard:
     @pytest.mark.parametrize(
         "path, expected",
         [
-            ("tests/test_apple.py", "a-f"),
-            ("tests/test_fig.py", "a-f"),
-            ("tests/test_dog.py", "a-f"),
-            ("tests/test_diffusers_new.py", "a-f"),
-            ("tests/test_diffuse.py", "a-f"),
-            ("tests/test_diffusion_new.py", "diffusion"),
-            ("tests/test_diffusion.py", "diffusion"),
-            ("tests/test_grape.py", "g-l"),
-            ("tests/test_kiwi.py", "g-l"),
-            ("tests/test_lime.py", "g-l"),
-            ("tests/test_mango.py", "m-r"),
-            ("tests/test_raisin.py", "m-r"),
+            ("tests/test_apple.py", "a-d"),
+            ("tests/test_fig.py", "diffusion+e-g"),
+            ("tests/test_dog.py", "a-d"),
+            ("tests/test_diffusers_new.py", "a-d"),
+            ("tests/test_diffuse.py", "a-d"),
+            ("tests/test_diffusion_new.py", "diffusion+e-g"),
+            ("tests/test_diffusion.py", "diffusion+e-g"),
+            ("tests/test_grape.py", "diffusion+e-g"),
+            ("tests/test_kiwi.py", "h-k+r"),
+            ("tests/test_lime.py", "l+n-q"),
+            ("tests/test_mango.py", "m+u-z"),
+            ("tests/test_orange.py", "l+n-q"),
+            ("tests/test_night.py", "l+n-q"),
+            ("tests/test_raisin.py", "h-k+r"),
             ("tests/test_squash.py", _CATCH_ALL),
-            ("tests/test_yam.py", _CATCH_ALL),
+            ("tests/test_tulip.py", _CATCH_ALL),
+            ("tests/test_yam.py", "m+u-z"),
         ],
     )
     def test_a_brand_new_file_is_claimed_by_exactly_one_shard(self, path, expected):
@@ -230,7 +233,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not dirs, (
             f"{dirs} would be collected by no shard, because the catch-all's "
-            "tests/test_[a-r]*.py excludes nested paths too (fnmatch * crosses /). Rename "
+            "tests/test_[a-ru-z]*.py excludes nested paths too (fnmatch * crosses /). Rename "
             "the directory, or give the catch-all an explicit root for it."
         )
         hybrids = sorted(
@@ -240,7 +243,7 @@ class TestEveryTestFileLandsInExactlyOneShard:
         )
         assert not hybrids, (
             f"{hybrids} match both default discovery patterns, so the ranged shards drop "
-            "them for the _test.py suffix and the catch-all drops them for the test_[a-r]* "
+            "them for the _test.py suffix and the catch-all drops them for the test_[a-ru-z]* "
             "range, leaving them in no shard. Drop one of the two markers from the name."
         )
 
@@ -346,7 +349,7 @@ class TestTheGuardIsNotVacuous:
         broken = {
             "a-k": (["tests/"], [], ["tests/*/*", "tests/test_[l-z]*.py"]),
             "l-r": (["tests/"], [], ["tests/*/*", "tests/test_[a-k]*.py", "tests/test_[s-z]*.py"]),
-            _CATCH_ALL: (["tests/"], [], ["tests/test_[a-r]*.py"]),
+            _CATCH_ALL: (["tests/"], [], ["tests/test_[a-ru-z]*.py"]),
         }
         assert _claiming_shards("tests/test_Zebra.py", broken) == ["a-k", "l-r", _CATCH_ALL]
         assert _claiming_shards("tests/test_apple.py", broken) == ["a-k"]

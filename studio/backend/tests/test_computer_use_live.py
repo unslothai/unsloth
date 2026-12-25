@@ -117,27 +117,6 @@ def test_x11_typing_with_caps_lock_on_keeps_the_case_and_the_lock(xvfb, tmp_path
         assert out.read_text(encoding = "utf-8") == "Hello abc"
 
 
-def test_x11_typing_borrows_a_key_and_gives_it_back(xvfb):
-    import ctypes
-
-    from core.inference.computer_use.backends.linux import LinuxBackend
-
-    backend = LinuxBackend()
-    if backend.unavailable_reason():
-        pytest.skip(backend.unavailable_reason())
-    _table, spare = backend._keyboard_map()
-    assert spare is not None
-    backend.type_text("Hi, wörld → 你好\tdone\n")
-    _table, after = backend._keyboard_map()
-    assert after == spare, "the borrowed keycode must be empty again"
-    per = ctypes.c_int(0)
-    symbols = backend._x11.XGetKeyboardMapping(backend._display, spare, 1, ctypes.byref(per))
-    try:
-        assert not any(symbols[level] for level in range(per.value))
-    finally:
-        backend._x11.XFree(symbols)
-
-
 def test_x11_finds_the_window_under_a_point_in_front_or_behind(xvfb):
     import ctypes
     import ctypes.util

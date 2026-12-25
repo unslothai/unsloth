@@ -309,6 +309,7 @@ class _Replica:
         self.swaps = []  # (module, name, sharded parameter)
         self.attrs = []  # (module __dict__, key, previous value or _MISSING)
         self.hooks = []
+        self.streamed = None  # tp_streamed_replica.Streamed
 
     def set(self, obj, key, value):
         d = obj.__dict__
@@ -346,10 +347,13 @@ def _plan(
     what,
     allow_cpu,
     generation_lora = (),
+    streamed = None,
 ):
     """(items, device, coalesce) once every rank agreed the gather fits; raises with the numbers otherwise."""
     items = _items(root, select)
-    kept = sum(_bytes(p) for p, _ in items) if keep else 0
+    kept = sum(_bytes(p) for p, _ in items if streamed is None or p not in streamed) if keep else 0
+    if streamed is not None:
+        kept += streamed.slot_bytes()
     workspace = _workspace(items)
     device = _device(root)
     free, where = _free_bytes(device)
@@ -415,15 +419,35 @@ def gather_replica(
     if mesh is None:
         raise RuntimeError("Unsloth: this tensor parallel model has no tp mesh.")
     group, tp = mesh.get_group(), mesh.size()
+    replica = _Replica(select, None)
+    if select == "all":
+        from . import tp_streamed_replica
+        from .layout_offload import bring_back
+
+        if keep and what in ("generate", "for_inference"):
+            replica.streamed = tp_streamed_replica.start(root, group)
+        if replica.streamed is None:
+            bring_back(root, group, what)
+    try:
+        return _gather(root, replica, group, tp, keep, what, allow_cpu)
+    except BaseException:
+        # No room for the replica: the shards return, and offload_layers takes its layers off the GPU again.
+        root.__dict__[_REPLICA] = replica
+        release_replica(root)
+        raise
+
+
+def _gather(root, replica, group, tp, keep, what, allow_cpu):
+    select, streamed = replica.select, replica.streamed
     # generate / for_inference: the LoRA shards go through the coalesced gather too.
     generation_lora = []
     if select == "all" and not allow_cpu and what in ("generate", "for_inference"):
         generation_lora = [
             p for name, p in root.named_parameters() if "lora_" in name and tpn._is_dtensor(p)
         ]
-    items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora)
+    items, device, coalesce = _plan(root, select, keep, what, allow_cpu, generation_lora, streamed)
     layouts = tpn._param_layouts(root)
-    replica = _Replica(select, device) if keep else None
+    replica.device = device
     with torch.no_grad():
         pre = {}
         if coalesce:  # one all_gather per bucket instead of one per tensor
@@ -433,7 +457,9 @@ def gather_replica(
             del fulls
         for param, owners in items:
             module = owners[0][0]
-            if tpn._is_dtensor(param):
+            if streamed is not None and param in streamed:
+                new = streamed.gather(param, layouts.get(id(param)), device)
+            elif tpn._is_dtensor(param):
                 full = pre.pop(id(param), None)
                 if full is None:
                     full = tpn._full(param, param, layouts.get(id(param)))
@@ -461,6 +487,8 @@ def gather_replica(
     if select == "all":
         _switch_to_one_gpu(root, replica)
     root.__dict__[_REPLICA] = replica
+    if streamed is not None:
+        streamed.attach(replica)
     return replica
 
 
@@ -514,7 +542,10 @@ def release_replica(model):
     root = tp_root(model)
     replica = root.__dict__.pop(_REPLICA, None)
     if replica is None:
+        _put_back(root)
         return False
+    if replica.streamed is not None:
+        replica.streamed.detach()
     for owner, name, param in reversed(replica.swaps):
         owner._parameters[name] = param
     for d, key, value in reversed(replica.attrs):
@@ -526,13 +557,23 @@ def release_replica(model):
         hook.remove()
     replica.swaps.clear()
     replica.attrs.clear()
+    if replica.streamed is not None:
+        replica.streamed.stop()
     gc.collect()
     for name in ("cuda", "xpu"):
         backend = getattr(torch, name, None)
         if backend is not None and backend.is_available():
             backend.empty_cache()
             break
+    _put_back(root)
     return True
+
+
+def _put_back(root):
+    """offload_layers again, on the shards (a rank that kept no replica too)."""
+    if "_unsloth_offload_layers_back" in root.__dict__:
+        from .layout_offload import put_back
+        put_back(root)
 
 
 def tp_for_inference(model):
@@ -759,6 +800,8 @@ def tp_collective(
     finally:
         if gathered:
             release_replica(root)
+        elif root.__dict__.get(_REPLICA) is None:
+            _put_back(root)
 
 
 def mark_world_save(obj):

@@ -24,7 +24,7 @@ from ._utils import (
 from ._custom_dtype import register_custom_dtype
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
-from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
+from .llama import FastLlamaModel, logger, _vllm_will_load_weights, stock_transformers_family
 from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
@@ -74,6 +74,7 @@ from .lora_init import (
 )
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
+from .bnb_auto_offload import offload_4bit_that_does_not_fit
 from .gguf_packed import gguf_packed_config_scope
 from ._gc_load_scope import gc_freeze_during_load, patch_heap_walkers
 from .loader_utils import (
@@ -108,6 +109,7 @@ from .loader_utils import (
     _memo_config_probe,
     _resolved_revision,
     _cached_missing_adapter_error,
+    _probed_adapter_commit,
     _restore_load_scoped_env,
     _resolve_checkpoint_tokenizer_name,
     _is_offline_related_error,
@@ -965,7 +967,9 @@ def _sync_registered_auto_classes(auto_model):
     for config_class, model_class in list(extra.items()):
         if not isinstance(model_class, type):
             continue
-        module = sys.modules.get(getattr(model_class, "__module__", None) or "")
+        # A class of Unsloth's own names the modeling module it was added to; its source lives elsewhere.
+        home = getattr(model_class, "_unsloth_modeling_module", None) or model_class.__module__
+        module = sys.modules.get(home or "")
         current = getattr(module, model_class.__name__, None) if module is not None else None
         if (
             isinstance(current, type)
@@ -1666,6 +1670,10 @@ def _reattach_saved_mtp_head(
     if not os.path.isfile(os.path.join(adapter_dir, "mtp_head.safetensors")):
         if os.path.isdir(adapter_dir):
             return
+        from .loader_utils import _cached_as_missing
+
+        if _cached_as_missing(adapter_dir, "mtp_head.safetensors", revision, cache_dir):
+            return
         try:
             from huggingface_hub import hf_hub_download
             path = hf_hub_download(
@@ -1842,11 +1850,18 @@ def _lora_dtype_peft(fn):
         from ..optimizers.bf16_stochastic_rounding import cast_lora_adapters_, resolve_lora_dtype
 
         dtype = resolve_lora_dtype(lora_dtype)  # a bad value raises before PEFT changes the model
-        out = fn(model, *args, **kwargs)
+        from ._utils import LORA_CALL
+
+        call = {"dtype": lora_dtype}
+        token = LORA_CALL.set(call)
+        try:
+            out = fn(model, *args, **kwargs)
+        finally:
+            LORA_CALL.reset(token)
         model_out = out[0] if isinstance(out, (tuple, list)) and out else out
         if dtype is None and lora_dtype is None and isinstance(model_out, torch.nn.Module):
             # Only tagged here: Unsloth's trainer casts them once it knows its optimizer rounds them.
-            if _auto_lora_dtype(model_out) is not None:
+            if call.get("planned_bf16") or _auto_lora_dtype(model_out) is not None:
                 from ..optimizers.bf16_stochastic_rounding import _ADAPTER_KEYS
                 for name, p in model_out.named_parameters():
                     if (
@@ -1987,6 +2002,7 @@ class FastLanguageModel(FastLlamaModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -2621,6 +2637,12 @@ class FastLanguageModel(FastLlamaModel):
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
+        adapter_commit = revision
+        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
+        if peft_config is not None and model_name == old_model_name:
+            adapter_commit = adapter_revision = _probed_adapter_commit(
+                old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
         _model_type_config = peft_config if peft_config is not None else model_config
         if peft_config is not None and isinstance(token, str) and token:
             _model_type_config = _memo_config_probe(
@@ -3026,7 +3048,7 @@ class FastLanguageModel(FastLlamaModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 **peft_load_kwargs,
             )
@@ -3038,7 +3060,7 @@ class FastLanguageModel(FastLlamaModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
@@ -3047,7 +3069,7 @@ class FastLanguageModel(FastLlamaModel):
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
@@ -3066,7 +3088,7 @@ class FastLanguageModel(FastLlamaModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     is_trainable = True,
                     trust_remote_code = trust_remote_code,
@@ -3079,7 +3101,7 @@ class FastLanguageModel(FastLlamaModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )
@@ -3195,6 +3217,7 @@ class FastModel(FastBaseModel):
     @_offline_aware_load
     @mistral_format_redirect
     @track_explicit_4bit_request
+    @offload_4bit_that_does_not_fit
     @inkling2_default_load_scope
     @_load_probe_memo_scope
     @gguf_packed_config_scope
@@ -3839,6 +3862,12 @@ class FastModel(FastBaseModel):
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
+        adapter_commit = revision
+        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
+        if peft_config is not None and model_name == old_model_name:
+            adapter_commit = adapter_revision = _probed_adapter_commit(
+                old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
         _model_type_config = peft_config if peft_config is not None else model_config
         if peft_config is not None and isinstance(token, str) and token:
             _model_type_config = _memo_config_probe(
@@ -4031,6 +4060,7 @@ class FastModel(FastBaseModel):
             ):
                 _set_partial_compile_disable()
         elif "nemochonk," in model_types_all:
+            # Block compile recompiled 666 times in 26 steps (3.4 s per step, not 0.5); fused_steps.py fuses instead.
             _set_partial_compile_disable()
         elif "csm" in model_types_all:
             _set_partial_compile_disable()  # Inference is too slow
@@ -4308,8 +4338,7 @@ class FastModel(FastBaseModel):
         use_gradient_checkpointing = apply_unsloth_gradient_checkpointing(
             use_gradient_checkpointing, max_seq_length, dtype
         )
-        restore_transformers_family(model_types)
-        with redirector:
+        with stock_transformers_family(model_types), redirector:
             patch_loss_functions(torch_compile = False)
             model_types, supports_sdpa = unsloth_compile_transformers(
                 dtype = dtype,
@@ -4827,7 +4856,7 @@ class FastModel(FastBaseModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 **peft_load_kwargs,
             )
@@ -4839,7 +4868,7 @@ class FastModel(FastBaseModel):
                     model,
                     old_model_name,
                     token = token,
-                    revision = revision,
+                    revision = adapter_commit,
                     local_files_only = local_files_only,
                     cache_dir = kwargs.get("cache_dir"),
                 )
@@ -4847,7 +4876,7 @@ class FastModel(FastBaseModel):
             fast_pissa = adapter_used_fast_pissa(
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 local_files_only = local_files_only,
                 cache_dir = kwargs.get("cache_dir"),
             )
@@ -4866,7 +4895,7 @@ class FastModel(FastBaseModel):
                         model,
                         old_model_name,
                         token = token,
-                        revision = revision,
+                        revision = adapter_commit,
                         local_files_only = local_files_only,
                         **peft_load_kwargs,
                     )
@@ -4889,7 +4918,7 @@ class FastModel(FastBaseModel):
                         model,
                         old_model_name,
                         token = token,
-                        revision = revision,
+                        revision = adapter_commit,
                         local_files_only = local_files_only,
                         is_trainable = True,
                         trust_remote_code = trust_remote_code,
@@ -4910,7 +4939,7 @@ class FastModel(FastBaseModel):
                 model,
                 old_model_name,
                 token = token,
-                revision = revision,
+                revision = adapter_commit,
                 cache_dir = kwargs.get("cache_dir"),
                 local_files_only = local_files_only,
             )

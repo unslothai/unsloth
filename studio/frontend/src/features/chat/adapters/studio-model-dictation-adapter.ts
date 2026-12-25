@@ -292,8 +292,16 @@ export interface SttDownloadStatus {
   bytes_done: number | null;
 }
 
+export type WhisperCppProblem =
+  | "pending"
+  | "not_installed"
+  | "incomplete"
+  | "failed";
+
 export interface SttEngineStatus {
-  available: boolean;
+  /** Null when the Transformers check was skipped. */
+  available: boolean | null;
+  unavailable_reason?: WhisperCppProblem | null;
   loaded_model: string | null;
   /** resident audiocpp quant; absent for other engines */
   loaded_variant?: string | null;
@@ -307,7 +315,7 @@ export interface SttEngineStatus {
 }
 
 export interface SttStatus {
-  available: boolean;
+  available: boolean | null;
   loaded_model: string | null;
   loading: boolean;
   device: string | null;
@@ -337,10 +345,12 @@ export async function fetchSttStatus(
   refreshKey?: number,
   model?: string,
   signal?: AbortSignal,
+  checkTransformers = true,
 ): Promise<SttStatus> {
   const params = new URLSearchParams();
   if (refreshKey !== undefined) params.set("refresh", String(refreshKey));
   if (model) params.set("model", model);
+  if (!checkTransformers) params.set("check_transformers", "false");
   const query = params.toString();
   const request = authFetch(
     `/api/inference/audio/stt/status${query ? `?${query}` : ""}`,
@@ -349,6 +359,11 @@ export async function fetchSttStatus(
   const response = await withAbort(request, signal);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return (await response.json()) as SttStatus;
+}
+
+/** Residency only: skips the Transformers check, which imports PyTorch and Transformers. */
+export function fetchSttStatusLight(model?: string): Promise<SttStatus> {
+  return fetchSttStatus(undefined, model, undefined, false);
 }
 
 /** Without whisper-server a curated Whisper is served by Transformers, so fall back to it. */
@@ -362,6 +377,16 @@ export function sttEngineStatusFor(
   if (engine === "audiocpp") return status.audiocpp;
   if (engine === "gguf" && status.gguf?.available) return status.gguf;
   return status.transformers;
+}
+
+export function whisperCppFallbackReason(
+  status: SttStatus,
+  model: string,
+): WhisperCppProblem | null {
+  if (sttEngineFor(model) !== "gguf" || !status.transformers?.available) {
+    return null;
+  }
+  return status.gguf?.unavailable_reason ?? null;
 }
 
 export async function validateSttModel(

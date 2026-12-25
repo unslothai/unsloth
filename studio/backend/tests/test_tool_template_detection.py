@@ -16,6 +16,7 @@ if str(_backend_root) not in sys.path:
     sys.path.insert(0, str(_backend_root))
 
 from core.inference.template_capabilities import (  # noqa: E402
+    show_tools,
     template_supports_tools,
 )
 
@@ -343,3 +344,69 @@ def test_the_cache_is_keyed_on_the_template_text():
     assert template_supports_tools(template) is True
     assert template_supports_tools("".join([template])) is True
     assert template_supports_tools.cache_info().hits >= 1
+
+
+# Lists its tools under names of its own and never reads `tools`; a newline opens it.
+OWN_NAMES = (
+    "\n{% generation %}{% if code_tools is defined or json_tools is defined %}<tools>"
+    "{% for t in json_tools %}{{ t | string }}{% endfor %}{% endif %}{% endgeneration %}"
+    "{% for m in messages %}[{{ m.role }}]{{ m.content }}{% endfor %}"
+    "{% if add_generation_prompt %}[assistant]{% endif %}"
+)
+
+
+def _render(template, **context):
+    from core.inference.chat_template_helpers import compile_runtime_chat_template
+    asked = [{"role": "user", "content": "hi"}]
+    return compile_runtime_chat_template(template, trim_blocks = True).render(
+        messages = asked, add_generation_prompt = True, **context
+    )
+
+
+def test_a_template_with_its_own_name_for_tools_gets_them():
+    shown = show_tools(OWN_NAMES)
+    assert "get_weather" not in _render(OWN_NAMES, tools = TOOLS)
+    assert "get_weather" in _render(shown, tools = TOOLS)
+    assert _render(shown) == _render(OWN_NAMES)
+    own = [{"name": "mine"}]
+    assert _render(shown, tools = TOOLS, json_tools = own) == _render(OWN_NAMES, json_tools = own)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        *(_published(name) for name in ("granite-3.3", "lfm2-tool")),
+        "{% if tools %}{{ tools }}{% endif %}{{ json_tools }}",
+        "{% if tools and not xml_tools %}{% set xml_tools = tools %}{% endif %}{{ xml_tools }}",
+        "{% set my_tools = [] %}{{ my_tools }}{{ messages }}",
+        "{% if show_tools_hint %}hint{% endif %}{{ messages }}",
+        "{{ messages[0].content }}",
+        "{% if json_tools %}",
+        {"default": OWN_NAMES},
+        None,
+    ],
+)
+def test_every_other_template_stays_as_it_is(template):
+    assert show_tools(template) is None
+
+
+def test_the_template_the_model_runs_with_shows_the_tools(monkeypatch):
+    import transformers
+
+    from core.inference import llama_cpp
+    from core.inference.chat_template_helpers import resolve_native_chat_template
+
+    backend = llama_cpp.LlamaCppBackend.__new__(llama_cpp.LlamaCppBackend)
+    backend._chat_template, backend._model_identifier = OWN_NAMES, "m"
+    assert backend._effective_chat_template(None) == show_tools(OWN_NAMES)
+    assert backend._effective_chat_template(OWN_NAMES) == OWN_NAMES
+
+    class Loaded:
+        chat_template = OWN_NAMES
+
+        @classmethod
+        def from_pretrained(cls, *args, **kwargs):
+            return cls()
+
+    monkeypatch.setattr(transformers, "AutoTokenizer", Loaded)
+    assert resolve_native_chat_template({}, "org/model") == show_tools(OWN_NAMES)

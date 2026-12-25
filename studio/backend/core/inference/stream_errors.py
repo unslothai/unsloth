@@ -32,6 +32,7 @@ _TOOL_PARSE_REJECTIONS = (
     "the model produced output that does not match the expected",
     "failed to parse input at pos",
     "failed to parse tool call arguments as json",
+    "invalid diff: now finding less tool calls",
 )
 
 # llama-server failing on an attached image or audio clip.

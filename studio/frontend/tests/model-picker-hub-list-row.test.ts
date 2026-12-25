@@ -94,6 +94,7 @@ function rowIn(list: (typeof LISTS)[number], id: string, over = {}) {
     handleModelClick: () => undefined,
     expanderGpuGb: 24,
     expanderSystemGpuGb: 48,
+    mediaGpuGb: () => undefined,
     focusFirstChildOption: () => true,
     ...over,
   });
@@ -121,6 +122,14 @@ test("a More row keeps its name, description and size column when searched", () 
     assert.equal(props.label, "More name", list);
     assert.equal(props.showSize, true, list);
     assert.equal(props.tooltipText.children[1].children[0], "Speech", list);
+  }
+});
+
+test("a row is judged by the card it loads on in all three lists", () => {
+  for (const list of LISTS) {
+    const { props } = rowIn(list, "org/model-GGUF", { mediaGpuGb: () => 12 })
+      .children[0];
+    assert.equal(props.gpuGb, 12, list);
   }
 });
 
@@ -179,6 +188,7 @@ function rowData(over: Record<string, unknown>) {
     checkpointFit: (est: number, gpu: { memoryTotalGb: number }) =>
       est > gpu.memoryTotalGb ? "exceeds" : null,
     gpu: { memoryTotalGb: 8 },
+    gpuFor: () => ({ memoryTotalGb: 8 }),
     inferenceGpu: { memoryTotalGb: 8 },
     audioCardGb: 0,
     budgetFraction: 1,
@@ -268,12 +278,15 @@ test("Update from a Hub row's quant list names the installed copy", async () => 
     hfToken: "",
     hubModelList: {},
     expanderGpuGb: 24,
+    mediaGpuGb: () => 12,
     expanderRamGb: 64,
     expanderBudgetGpu: { budgetKnown: true },
     updateGgufVariant,
     loadedModelId: "org/loaded-GGUF",
   });
-  const { onUpdate } = expander("org/model-GGUF", "key").props.variantActions;
+  const { gpuGb, variantActions } = expander("org/model-GGUF", "key").props;
+  assert.equal(gpuGb, 12, "the card this row loads on");
+  const { onUpdate } = variantActions;
   await onUpdate("Q4_K_M", 5, "cache:installed-copy");
   // With no known copy it takes the default cache, never the "Download to" folder.
   await onUpdate("Q4_K_M", 5, null);

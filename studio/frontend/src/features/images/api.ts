@@ -345,6 +345,8 @@ export interface DiffusionControlNetInfo {
   families: string[];
   control_types: string[];
   is_union: boolean;
+  size_bytes?: number | null;
+  downloaded?: boolean;
 }
 
 export interface DiffusionLoraInfo {
@@ -496,22 +498,6 @@ export interface ChatImageModel {
 export async function listChatImageModels(): Promise<ChatImageModel[]> {
   const response = await authFetch("/api/inference/images/chat-models");
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
-}
-
-export interface DiffusionInferenceInfo {
-  family: string;
-  transformer_bf16_gb: number;
-  text_encoders_bf16_gb: number;
-  vae_bf16_gb: number;
-  estimated_resident_gb: Record<string, number>;
-}
-
-export interface DiffusionInferenceInfoResponse {
-  families: DiffusionInferenceInfo[];
-}
-
-export async function getDiffusionInferenceInfo(): Promise<DiffusionInferenceInfoResponse> {
-  return parseJson(await authFetch("/api/inference/images/info"));
 }
 
 export async function getDiffusionLoadProgress(
@@ -725,6 +711,8 @@ export interface ImageQueueJob {
   status: ImageQueueStatus;
   /** 0-based place among the queued jobs; null once started. */
   position: number | null;
+  /** 0-based place in the whole line, other accounts' jobs included; missing on an older Studio. */
+  place?: number | null;
   prompt: string;
   width: number;
   height: number;
