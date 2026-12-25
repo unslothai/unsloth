@@ -37,7 +37,7 @@ from hub.services.datasets.local import (
     _TABULAR_EXTS,
     _load_local_preview_slice,
 )
-from hub.services.datasets.viewer_rows import exact_rows, first_object_keys, viewer_split
+from hub.services.datasets.viewer_rows import exact_rows, starts_with_row, viewer_split
 from hub.utils.dataset_cache import (
     dataset_snapshot_from_cache_path as _shared_dataset_snapshot_from_cache_path,
     latest_cached_dataset_path as _shared_latest_cached_dataset_path,
@@ -561,10 +561,10 @@ def _fetch_streamed_rows_from_viewer(
     if response.status_code != 200 or response.headers.get("x-revision") != info.sha:
         return None
     rows = exact_rows(response.json(), card, source, preview_size)
-    # The viewer may hold a JSON file's columns in another order than the file.
+    # The viewer may order a JSON file's columns differently, or give them another split's number types.
     if rows and source.file_by_name and source.first_file.lower().endswith((".json", ".jsonl")):
         head = _repo_file_head(request.dataset_name, source.first_file, info.sha, hf_token)
-        if first_object_keys(head) != list(rows[0]):
+        if not starts_with_row(head, rows[0]):
             return None
     if rows and source.file_by_name and source.more_files:
         # The reader stops at the end of this file. Larger than all the preview rows as JSON, it holds them all.

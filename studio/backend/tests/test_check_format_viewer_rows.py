@@ -17,7 +17,7 @@ from hub.services.datasets import formatting, row_counts
 from hub.services.datasets.viewer_rows import (
     ViewerSplit,
     exact_rows,
-    first_object_keys,
+    starts_with_row,
     viewer_split,
 )
 
@@ -199,11 +199,13 @@ def test_a_json_file_read_by_name_keeps_its_column_order(hub, monkeypatch, name)
     assert _streamed(hub)
 
 
-def test_first_object_keys():
-    assert first_object_keys('\ufeff[\n {"b": 1, "a": [{}]}, {"c"') == ["b", "a"]
-    assert first_object_keys('{"b": 1}\n{"a": 2}\n') == ["b"]
-    assert first_object_keys('[{"b": "cut') is None
-    assert first_object_keys("[1, 2]") is None
+def test_starts_with_row():
+    row = {"b": 64, "a": [{"c": "é"}]}
+    assert starts_with_row('\ufeff[\n {"b": 64, "a": [{"c": "é"}]}, {"d"', row)
+    assert starts_with_row('{"b": 64, "a": [{"c": "é"}]}\n{"a": 2}\n', row)
+    assert not starts_with_row('{"b": 64.0, "a": [{"c": "é"}]}', row)
+    assert not starts_with_row('{"a": [{"c": "é"}], "b": 64}', row)
+    assert not starts_with_row('[{"b": "cut', row)
 
 
 def test_the_access_gate_answers_before_anything_is_asked(hub, monkeypatch):

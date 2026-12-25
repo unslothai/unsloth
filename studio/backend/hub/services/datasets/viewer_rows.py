@@ -204,13 +204,13 @@ def _cells_exact(kind, cells: list, file_ext: Optional[str]) -> bool:
     return dtype == "null" and not present
 
 
-def first_object_keys(head: str) -> Optional[list[str]]:
-    """Keys of the first object in the start of a JSON file; None when it is not all there."""
+def starts_with_row(head: str, row: dict) -> bool:
+    """Whether the start of a JSON file holds ``row`` as its first object, key order and number types included."""
     try:
-        first, _ = json.JSONDecoder().raw_decode(head.lstrip("\ufeff \t\r\n[").rstrip())
+        first, _ = json.JSONDecoder().raw_decode(head.lstrip("\ufeff \t\r\n["))
     except ValueError:
-        return None
-    return list(first) if isinstance(first, dict) else None
+        return False
+    return json.dumps(first) == json.dumps(row)
 
 
 def exact_rows(
