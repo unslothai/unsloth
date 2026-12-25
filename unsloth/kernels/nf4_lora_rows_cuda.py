@@ -20,14 +20,16 @@ import torch
 from ..rocm_build import is_rocm_torch
 from . import cuda_runtime as C
 
-__all__ = ["nf4_lora_rows", "nf4_lora_linear", "most_rows", "MAX_ROWS", "STATS"]
+__all__ = ["nf4_lora_rows", "nf4_lora_linear", "takes", "MAX_ROWS", "STATS"]
 
 MAX_ROWS = 256
 MAX_RANK = 64
 STATS = {"calls": 0, "refused": 0}  # refused: 4-bit decode calls with LoRA left to the slower route
 _ENV = os.environ.get("UNSLOTH_NF4_LORA_ROWS_CUDA", "1")
 # Most rows per compute capability where it was timed: (with LoRA, the base alone).
-_ROWS = {75: (8, 0)}
+_ROWS = {75: (8, 0), 89: (32, 0), 120: (32, 0)}
+# Fewest rows, where one row is not faster than base and LoRA one by one over a whole step.
+_LEAST = {120: 2}
 _FAILED = []
 _KERNELS = {}
 _TAKES = {}
@@ -489,8 +491,21 @@ def nf4_lora_rows(
     return out
 
 
-def most_rows(index, lora = True):
-    """Rows up to which the kernel replaces base and LoRA one by one, or the base alone, on card `index`; 0: not at all."""
+def takes(
+    rows,
+    index,
+    lora = True,
+):
+    """Whether this many rows run in one launch on card `index`: base and LoRA, or the base alone."""
+    return _least_rows(index) <= rows <= _most_rows(index, lora)
+
+
+@functools.lru_cache(maxsize = None)
+def _least_rows(index):
+    return 1 if _ENV == "all" or not torch.version.cuda else _LEAST.get(C.arch(index), 1)
+
+
+def _most_rows(index, lora):
     rows = _TAKES.get((index, lora))
     if rows is None:
         rows = 0
@@ -624,7 +639,7 @@ def nf4_lora_linear(
         device.type != "cuda"
         or X.dim() != 3
         or X.shape[1] != 1
-        or not 0 < X.shape[0] <= most_rows(device.index, A is not None)
+        or not takes(X.shape[0], device.index, A is not None)
         or type(quant_state) is list
         or quant_state.quant_type != "nf4"
         or len(quant_state.shape) != 2

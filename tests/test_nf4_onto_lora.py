@@ -136,8 +136,9 @@ def test_lora_is_written_first_and_rounded_once(monkeypatch, rows, bias_dtype):
 
     monkeypatch.setattr(U, "_gemv_rows", kernel)
     monkeypatch.setattr(U, "_gemv_rows_cap", lambda device: 4)
-    for name in ("_USE_NF4_KERNELS", "_TRITON_GEMV_EAGER", "_LORA_FIRST_DECODE"):
+    for name in ("_USE_NF4_KERNELS", "_TRITON_GEMV_EAGER"):
         monkeypatch.setattr(U, name, True)
+    monkeypatch.setattr(U, "_lora_first_decode", lambda device: True)
     base = X[:, 0].float() @ W.t()
     lora = 2.0 * (X[:, 0].float() @ A.float().t()) @ B.float().t()
     wide = torch.full((rows, 1, N + 7), float("nan"), dtype = dtype)
@@ -163,7 +164,8 @@ def test_decode_step_on_a_gpu(rows, monkeypatch):
     import bitsandbytes as bnb
 
     U = pytest.importorskip("unsloth.kernels.utils")
-    if not U._LORA_FIRST_DECODE or rows > U._gemv_rows_cap(torch.device("cuda", 0)):
+    monkeypatch.setattr(U, "_lora_first_decode", lambda device: True)
+    if rows > U._gemv_rows_cap(torch.device("cuda", 0)):
         pytest.skip("this GPU decodes through another path")
     dtype = torch.bfloat16 if torch.cuda.get_device_capability()[0] >= 8 else torch.float16
     N, K, r = 1536, 2048, 16
@@ -189,3 +191,10 @@ def test_decode_step_on_a_gpu(rows, monkeypatch):
     assert U.LORA_FIRST_STATS["calls"] == before + 2 and torch.equal(out, again)
     error = (out[:, 0].float() - exact - lora).norm() / exact.norm()
     assert error < (3e-3 if dtype is torch.bfloat16 else 1e-3)
+
+
+def test_only_a_t4_adds_the_lora_first_in_two_launches(monkeypatch):
+    U = pytest.importorskip("unsloth.kernels.utils")
+    monkeypatch.setattr(U, "_CAPABILITIES", {0: (7, 5), 1: (8, 9), 2: (12, 0)})
+    monkeypatch.setattr(U, "_is_rocm_torch", lambda torch: False)
+    assert [U._lora_first_decode(torch.device("cuda", i)) for i in range(4)] == [True] + [False] * 3

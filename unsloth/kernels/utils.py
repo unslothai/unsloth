@@ -846,8 +846,12 @@ if (
 _nf4_lora_linear = _gguf_lora_linear = None
 
 
-def _nf4_lora_most_rows(index, lora = True):
-    return 16 if lora else 0
+def _nf4_lora_takes(
+    rows,
+    index,
+    lora = True,
+):
+    return lora and rows <= 16
 
 
 if _is_rocm_torch(torch):
@@ -859,14 +863,20 @@ if _is_rocm_torch(torch):
 elif torch.version.cuda is not None:
     try:
         from .nf4_lora_rows_cuda import (
-            most_rows as _nf4_lora_most_rows,
             nf4_lora_linear as _nf4_lora_linear,
+            takes as _nf4_lora_takes,
         )
     except Exception:
         pass
-# Our own NF4 kernel on NVIDIA: LoRA first, then the base onto it (_nf4_onto_lora). Calls that took it.
-_LORA_FIRST_DECODE = torch.version.cuda is not None and not _is_rocm_torch(torch)
+# Our own NF4 kernel on a T4: LoRA first, then the base onto it (_nf4_onto_lora). Calls that took it.
 LORA_FIRST_STATS = {"calls": 0}
+
+
+def _lora_first_decode(device):
+    # An RTX 4060 Ti and an RTX 5060 Ti take 1% more time per one-row step that way.
+    return _CAPABILITIES.get(device.index) == (7, 5) and not _is_rocm_torch(torch)
+
+
 _NF4_LORA_ROWS = 32
 _INT8_DECODE = False
 try:
@@ -2231,7 +2241,7 @@ def _nf4_onto_lora(
     base output already rounded to 16 bits, which loses updates smaller than half a step of that output."""
     M, _, in_dim = X.shape
     if (
-        not _LORA_FIRST_DECODE
+        not _lora_first_decode(X.device)
         or not _USE_NF4_KERNELS
         or not _TRITON_GEMV_EAGER
         or M > _gemv_rows_cap(X.device)
@@ -2703,7 +2713,7 @@ def fast_linear_forward(
         if (
             _nf4_lora_linear is not None
             and temp_lora is None
-            and bsz <= _nf4_lora_most_rows(X.device.index, lora_A is not None)
+            and _nf4_lora_takes(bsz, X.device.index, lora_A is not None)
         ):
             # 4-bit base + LoRA in one launch; a launch costs more than the arithmetic of a few rows.
             if lora_A is not None:
@@ -2712,7 +2722,7 @@ def fast_linear_forward(
         if (
             fused is None
             and lora_A is not None
-            and _LORA_FIRST_DECODE
+            and _lora_first_decode(X.device)
             and _USE_NF4_KERNELS
             and bsz <= _GEMV_MAX_ROWS
         ):

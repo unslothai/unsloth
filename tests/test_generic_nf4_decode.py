@@ -75,7 +75,9 @@ def test_a_layer_without_lora_takes_the_one_launch_kernel_up_to_its_rows(route, 
         return x.new_full((x.shape[0], 1, OUT), 5.0) if x.shape[0] != 7 else None
 
     monkeypatch.setattr(D.K, "_nf4_lora_linear", one_launch)
-    monkeypatch.setattr(D.K, "_nf4_lora_most_rows", lambda index, lora = True: 0 if lora else 8)
+    monkeypatch.setattr(
+        D.K, "_nf4_lora_takes", lambda rows, index, lora = True: not lora and rows <= 8
+    )
     for rows in (1, 8):
         out = _call(torch.zeros(rows, 1, IN, dtype = torch.bfloat16), *_module(bias = True))
         assert out.shape == (rows, 1, OUT) and (out == 5).all()

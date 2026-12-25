@@ -154,7 +154,7 @@ def test_tiles_that_were_fastest():
 
 def test_the_base_alone_takes_no_scale(monkeypatch):
     seen = []
-    monkeypatch.setattr(L, "most_rows", lambda index, lora: 0 if lora else 8)
+    monkeypatch.setattr(L, "takes", lambda rows, index, lora: not lora)
     monkeypatch.setattr(L.C, "arch", lambda index: 89)
     monkeypatch.setattr(L.C, "processors", lambda index: 34)
     monkeypatch.setattr(L, "_checked", lambda *args: seen.append(args[-2]))
@@ -239,18 +239,30 @@ def test_a_peft_layer_takes_it_for_one_token_steps(everywhere, monkeypatch):
     assert everywhere() == {"calls": 1, "refused": 0}
 
 
-def test_other_cards_and_the_switch_leave_it_off(monkeypatch):
-    monkeypatch.setattr(L, "_TAKES", {})
-    monkeypatch.setattr(L.C, "arch", lambda index: 80 if index else 75)
+def test_which_rows_take_it_on_which_card(monkeypatch):
+    monkeypatch.setattr(L.C, "arch", lambda index: (75, 80, 120)[index])
     monkeypatch.setattr(L.torch.version, "cuda", "13.0")
     monkeypatch.setattr(L, "is_rocm_torch", lambda torch: False)
-    assert (L.most_rows(0), L.most_rows(1), L.most_rows(0, False)) == (8, 0, 0)
-    monkeypatch.setattr(L, "_TAKES", {})
-    monkeypatch.setattr(L, "_ENV", "0")
-    assert L.most_rows(0) == 0
-    monkeypatch.setattr(L, "_TAKES", {})
-    monkeypatch.setattr(L, "_ENV", "16")
-    assert (L.most_rows(0), L.most_rows(1), L.most_rows(1, False)) == (16, 16, 16)
+
+    def rows(
+        index,
+        lora = True,
+        env = "1",
+    ):
+        monkeypatch.setattr(L, "_ENV", env)
+        monkeypatch.setattr(L, "_TAKES", {})
+        L._least_rows.cache_clear()
+        return [n for n in range(1, 300) if L.takes(n, index, lora)]
+
+    try:
+        assert rows(0) == list(range(1, 9)) and rows(0, lora = False) == []
+        assert rows(1) == rows(0, env = "0") == []
+        assert rows(1, env = "16") == rows(1, False, "16") == list(range(1, 17))
+        # One row on an RTX 50: base and LoRA one by one are 1% faster.
+        assert rows(2, env = "16") == list(range(2, 17))
+        assert rows(2, env = "all") == list(range(1, L.MAX_ROWS + 1))
+    finally:
+        L._least_rows.cache_clear()
 
 
 def test_an_x_on_the_cpu_is_left_alone():

@@ -43,9 +43,7 @@ def _elements(quant_state):
 
 
 def _base_in_one_launch(x):
-    return K._nf4_lora_linear is not None and x.shape[0] <= K._nf4_lora_most_rows(
-        x.device.index, False
-    )
+    return K._nf4_lora_linear is not None and K._nf4_lora_takes(x.shape[0], x.device.index, False)
 
 
 def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
@@ -101,7 +99,7 @@ def _with_lora(layer, x):
     if x.dim() != 3 or x.shape[1] != 1 or not x.is_cuda or x.dtype not in _DTYPES:
         return None
     rows = x.shape[0]
-    one_launch = K._nf4_lora_linear is not None and rows <= K._nf4_lora_most_rows(x.device.index)
+    one_launch = K._nf4_lora_linear is not None and K._nf4_lora_takes(rows, x.device.index)
     least_rows, least_elements = _own_from(x.device)
     if not one_launch and not least_rows <= rows <= K._gemv_rows_cap(x.device):
         return None
@@ -202,7 +200,7 @@ def _compiled_forward_steps_aside(args, kwargs):
     if x.dtype not in _DTYPES or not (x.dim() == 2 or (x.dim() == 3 and x.shape[1] == 1)):
         return False
     if K._nf4_lora_linear is not None and x.dim() == 3:
-        if x.shape[0] <= K._nf4_lora_most_rows(x.device.index) and _holds_nf4(module, lora = True):
+        if K._nf4_lora_takes(x.shape[0], x.device.index) and _holds_nf4(module, lora = True):
             return True
     if _base_in_one_launch(x) and _holds_nf4(module):
         return True
