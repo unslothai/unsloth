@@ -8,9 +8,10 @@ import os
 
 import pytest
 import torch
-
 import transformers
 from safetensors.torch import save_file
+
+pytest.importorskip("unsloth_zoo")
 
 from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
 
