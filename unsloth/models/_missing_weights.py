@@ -95,14 +95,16 @@ def _in_every_decoder_layer(model, lost):
     lost, layers = set(lost), {}
     for name, _ in model.named_parameters(remove_duplicate = False):
         m = _LAYER.match(name)
-        if m and _optional_part(name) is None and "encoder" not in m[1]:
+        if m and _optional_part(name) is None and not re.search("encoder|head", m[1]):
             layers.setdefault((m[1], m[3]), []).append(name)
     return [name for names in layers.values() if lost.issuperset(names) for name in names]
 
 
 def _message(model, name, lost, quantized, stop):
     shown = ", ".join(f"`{n}`" for n in lost[:3])
-    count = f"{len(lost)} weights" if len(lost) > 1 else "1 weight"
+    many = len(lost) > 1
+    count, are = f"{len(lost)} weights" if many else "1 weight", "are" if many else "is"
+    have, them = ("have", "them") if many else ("has", "it")
     if stop:
         works = _repo_that_works(name) if quantized else None
         if works is not None:
@@ -112,13 +114,13 @@ def _message(model, name, lost, quantized, stop):
         else:
             advice = "Check that the checkpoint is complete and belongs to this model."
         return (
-            f"Unsloth: `{name}` was not loaded. {count} of {type(model).__name__} are not in the checkpoint and would "
+            f"Unsloth: `{name}` was not loaded. {count} of {type(model).__name__} {are} not in the checkpoint and would "
             f"have random values, for example {shown}. {advice} To load it anyway, set the environment variable "
             "UNSLOTH_WARN_UNINITIALIZED=0."
         )
     return (
-        f"Unsloth: Warning: {count} of `{name}` are not in the checkpoint and now have random values, for example "
-        f"{shown}. The model will give wrong answers unless you train them. Check that the checkpoint is complete and "
+        f"Unsloth: Warning: {count} of `{name}` {are} not in the checkpoint and now {have} random values, for example "
+        f"{shown}. The model will give wrong answers unless you train {them}. Check that the checkpoint is complete and "
         "belongs to this model. To hide this warning, set the environment variable UNSLOTH_WARN_UNINITIALIZED=0."
     )
 
