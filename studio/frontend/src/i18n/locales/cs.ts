@@ -5301,6 +5301,7 @@ export const cs = {
       modelLabel: "Model",
       modelTooltip: "Základní model, který chcete doladit.",
       methodLabel: "Metoda",
+      methodNeedsTextDataset: "Vyžaduje textovou datovou sadu bez obrázků a zvuku",
       methodTooltip:
         "Způsob trénování modelu. LoRA a QLoRA aktualizují malé adaptéry místo všech vah.",
       trainAsLabel: "Trénovat jako",
@@ -6035,8 +6036,8 @@ export const cs = {
         grpoGroupSize: "Velikost dávky krát akumulace gradientu musí být násobkem generací GRPO na prompt.",
         grpoPatternRequired: "Každá regex odměna potřebuje platný vzor.",
         grpoCompletionLength: "Maximální délka odpovědi GRPO musí být kratší než délka kontextu.",
-        grpoTextOnly: "GRPO trénuje textové modely na GPU s textovou datovou sadou; vyberte textový model (ne na Macu).",
-        preferenceTextOnly: "DPO, ORPO a KTO trénují textové modely na GPU z textové datové sady; vyberte textový model (ne na Macu).",
+        grpoTextOnly: "GRPO trénuje textové a vizuální modely na GPU s textovou datovou sadou, bez obrázků, zvuku a streamování (ne na Macu).",
+        preferenceTextOnly: "DPO, ORPO a KTO trénují textové a vizuální modely na GPU s textovou datovou sadou, bez obrázků, zvuku a streamování (ne na Macu).",
         preferenceBeta: "Beta musí být větší než 0 a nejvýše 10.",
         preferenceKtoBatchSize: "KTO potřebuje velikost dávky alespoň 2.",
         preferencePromptLength: "Maximální délka promptu musí být kratší než délka kontextu.",
