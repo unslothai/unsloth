@@ -283,7 +283,39 @@ def _sdpa_child_store() -> Any:
     return _SDPA_CHILD_STORE[0]
 
 
+# One set of children per card and dtype: a load that comes meanwhile takes their answer, also none after 90 s.
+_SDPA_CHILD_TURNS: dict = {}
+
+
+def rocm_sdpa_answer_ahead(device: str, dtype: Any) -> bool:
+    """Have the children's answer stored before a load asks; no flag of this process changes."""
+    try:
+        return bool(_rocm_sdpa_children_stored(device, dtype))
+    except Exception:  # noqa: BLE001 - the load asks for itself
+        return False
+
+
 def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
+    with _SDPA_CHILD_STORE_LOCK:
+        turn, unanswered = _SDPA_CHILD_TURNS.setdefault(
+            (str(device), str(dtype)), (threading.Lock(), threading.Event())
+        )
+    waited = not turn.acquire(blocking = False)
+    if waited:
+        turn.acquire()
+    try:
+        if waited and unanswered.is_set():
+            return ()
+        unanswered.clear()
+        answer = _rocm_sdpa_children_answer(device, dtype)
+        if not answer:
+            unanswered.set()
+        return answer
+    finally:
+        turn.release()
+
+
+def _rocm_sdpa_children_answer(device: str, dtype: Any) -> tuple[str, ...]:
     """``_run_rocm_sdpa_children``, answered from the probe cache when this card, arch, driver, torch, env and probe
     source already gave a complete answer; an incomplete one (a child timed out or crashed) is never stored."""
     arch = _rocm_device_arch(device)
@@ -2258,7 +2290,11 @@ def _rocm_flash_geometry_admitted(
         )
     toolchain = _rocm_flash_toolchain_key(device)
     path = _rocm_flash_cache_path(toolchain)
-    size = (str(tokens) if kv == tokens else f"{tokens}x{kv}") + ("" if batch == 1 else f"b{batch}")
+    # Timings of a batch in one launch say nothing about one launch per row: their own slot, single images keep theirs.
+    rows = "rows" if batch != 1 and _install_rocm_flash_rows() else ""
+    size = (str(tokens) if kv == tokens else f"{tokens}x{kv}") + (
+        "" if batch == 1 else f"b{batch}{rows}"
+    )
     slot = "|".join((str(dtype), *(str(v) for v in geometry), size))
     stored = _load_rocm_flash_verdicts(path, toolchain).get(slot)
     if (
@@ -3159,8 +3195,78 @@ def _rocm_flash_reroute_reason(query: Any, key: Any, value: Any, attn_mask: Any)
     return _rocm_flash_length_reason(query, key)
 
 
+# flash_attn's Triton AMD kernel numbers its work groups batch first, so in a batch neighbouring groups read other
+# images' keys / values and evict each other's cache (gfx1151, per image: 10.1 ms alone, 22.7 in a batch of 4, one launch
+# per row 10.9, bit-identical). 0 keeps the package's own launch.
+ROCM_FLASH_ROWS_ENV = "UNSLOTH_DIFFUSION_ROCM_FLASH_ROWS"
+_ROCM_FLASH_ROWS_ATTR = "_unsloth_rocm_flash_rows"
+_ROCM_FLASH_ROWS_LOGGED = [False]
+
+
+def _rocm_flash_rows_on() -> bool:
+    return os.environ.get(ROCM_FLASH_ROWS_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _rocm_flash_rows_fwd(stock: Any) -> Any:
+    """flash_attn's ``fwd`` with one kernel launch per batch row, each written into its slice of the output. It runs
+    inside flash_attn's custom op, so compiled graphs do not change. Dropout, attention scores, ALiBi and calls that need
+    a gradient keep ``stock``."""
+
+    def fwd(
+        q: Any, k: Any, v: Any, out: Any, alibi_slopes: Any, dropout_p: Any, *args: Any, **kw: Any
+    ) -> Any:
+        scores = kw.get("return_softmax", args[5] if len(args) > 5 else False)
+        batch = q.shape[0]
+        plain = not (scores or dropout_p or alibi_slopes is not None)
+        if batch < 2 or not plain or any(t.requires_grad for t in (q, k, v)):
+            return stock(q, k, v, out, alibi_slopes, dropout_p, *args, **kw)
+        import torch
+
+        if not _ROCM_FLASH_ROWS_LOGGED[0]:
+            _ROCM_FLASH_ROWS_LOGGED[0] = True
+            _module_logger().info(
+                "diffusion.attention: ROCm flash runs a batch one row per launch (%d rows of %d tokens)",
+                batch,
+                q.shape[1],
+            )
+        if out is None:
+            out = torch.empty_like(q)
+        rows = [
+            stock(q[r], k[r], v[r], out[r], None, dropout_p, *args, **kw)
+            for r in (slice(i, i + 1) for i in range(batch))
+        ]
+        return (out, torch.cat([row[1] for row in rows]), *rows[0][2:])
+
+    setattr(fwd, _ROCM_FLASH_ROWS_ATTR, True)
+    fwd.__wrapped__ = stock  # type: ignore[attr-defined]
+    return fwd
+
+
+def _install_rocm_flash_rows() -> bool:
+    """Wraps the Triton AMD build's ``fwd`` once per process; True when it is (now) in place. CK builds are left alone."""
+    try:
+        import importlib
+
+        if not _rocm_flash_rows_on():
+            return False
+        gpu = importlib.import_module("flash_attn.flash_attn_interface").flash_attn_gpu
+        if "flash_attn_triton_amd" not in str(getattr(gpu, "__name__", "")):
+            return False
+        if not getattr(gpu.fwd, _ROCM_FLASH_ROWS_ATTR, False):
+            gpu.fwd = _rocm_flash_rows_fwd(gpu.fwd)
+        return True
+    except Exception:  # noqa: BLE001 - no flash_attn, or another layout: its own launch
+        return False
+
+
 def _install_rocm_flash_dispatch_guard() -> bool:
     _resolve_statically_known_true()
+    _install_rocm_flash_rows()
     try:
         import torch
         torch.compiler.assume_constant_result(_rocm_flash_traced_reason)

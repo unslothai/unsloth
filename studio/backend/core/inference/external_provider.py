@@ -1025,7 +1025,9 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
         "default_effort": "none"
         if off and default == off
         else default or flags["reasoning_effort_default"],
-        "preserve_thinking_default": flags["preserve_thinking_default"],
+        # A connection's fit does not take thoughts before messages.
+        "preserve_thinking_default": flags["preserve_thinking_default"]
+        and not flags.get("adds_earlier_thoughts"),
     }
 
 
