@@ -285,6 +285,14 @@ def _run_cases(rank, world_size, base, out):
     def gguf():
         model, tokenizer = load()
         stub = save.save_to_gguf = _StubGGUF(rank)
+        if sharded:
+            skip = fsdp2_save.weights_read_from_the_checkpoint(model)
+            options = dict(offload_to_cpu = True, offload_4bit = True)
+            result["gguf_host_bytes"] = (
+                fsdp2_save._gathered_host_bytes(model, **options),
+                fsdp2_save._gathered_host_bytes(model, skip = skip, **options),
+                sum(p.numel() * 2 for n, p in model.named_parameters() if n in skip),
+            )
         answer = model.save_pretrained_gguf(mine("gguf"), tokenizer, quantization_method = "q8_0")
         result["gguf_return"] = {
             k: answer[k] for k in ("gguf_files", "want_full_precision", "is_vlm")
@@ -678,6 +686,11 @@ def test_a_rank0_failure_raises_on_every_rank(runs):
     assert r0["fail_error"] and "converter crashed" in r0["fail_error"], r0["fail_error"]
     assert r1["fail_error"] and "failed on rank 0" in r1["fail_error"], r1["fail_error"]
     assert "converter crashed" in r1["fail_error"]
+
+
+def test_the_host_ram_check_leaves_out_what_stays_on_the_cards(runs):
+    whole, needed, stays = runs["ranks"][0]["gguf_host_bytes"]
+    assert stays > 0 and whole - needed == stays
 
 
 def test_too_big_for_host_ram_is_refused_on_every_rank(runs):

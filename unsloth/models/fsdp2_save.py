@@ -975,6 +975,7 @@ def _gathered_host_bytes(
     include = None,
     offload_to_cpu = True,
     offload_4bit = False,
+    skip = None,
 ):
     """Bytes `fsdp2_gathered` with these options leaves in the writer's host RAM: every selected
     sharded parameter it moves to the CPU, at its full (global) size."""
@@ -989,6 +990,8 @@ def _gathered_host_bytes(
         if id(param) in seen or not isinstance(param, DTensor) or _is_absmax_holder(name, param):
             continue
         seen.add(id(param))
+        if skip and name in skip:
+            continue
         if trainable_only and not param.requires_grad and not (include and include(name, param)):
             continue
         offload = offload_to_cpu(name, param) if callable(offload_to_cpu) else offload_to_cpu
@@ -1351,6 +1354,7 @@ def fsdp2_export_on_writer(
     offload_4bit = False,
     convert_on = None,
     converts_in_place = False,
+    skip = None,
 ):
     """Every rank must call it. The writer checks gathered weights fit its host RAM (all ranks
     refuse if not), gathers to CPU, alone runs the single-process export; others wait on the
@@ -1361,7 +1365,9 @@ def fsdp2_export_on_writer(
     writer = rank == writer_rank
     refusal = None
     if writer:
-        need = _gathered_host_bytes(model, trainable_only, include, offload_to_cpu, offload_4bit)
+        need = _gathered_host_bytes(
+            model, trainable_only, include, offload_to_cpu, offload_4bit, skip
+        )
         what = "gathered weights"
         if converts_in_place:
             need, what = (
@@ -1394,6 +1400,7 @@ def fsdp2_export_on_writer(
             offload_to_cpu = offload_to_cpu,
             include = include,
             offload_4bit = offload_4bit,
+            skip = skip,
         ) as gathered_writer:
             if gathered_writer is not False:
                 try:

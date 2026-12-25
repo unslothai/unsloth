@@ -5805,6 +5805,8 @@ def _fsdp2_export_on_rank0(
                 fsdp2_gather_active,
                 fsdp2_export_on_writer,
                 merged_save_gather_options,
+                needs_the_whole_base,
+                weights_read_from_the_checkpoint,
             )
 
             if fsdp2_gather_active() or not fsdp2_units(self):
@@ -5823,16 +5825,29 @@ def _fsdp2_export_on_rank0(
             elif isinstance(self, PeftModel):
                 # The 16-bit merge every one of these exports starts from (save_pretrained_merged's).
                 options = merged_save_gather_options(self, "merged_16bit")
+                options["skip"] = weights_read_from_the_checkpoint(self)
             else:
                 # A full model is written as it is, packed 4-bit bytes included (save_pretrained's).
                 options = dict(offload_to_cpu = True, offload_4bit = True)
-            return fsdp2_export_on_writer(
-                self,
-                lambda: fn(self, *args, **kwargs),
-                method,
-                trainable_only = only,
-                **options,
-            )
+
+            def export(**options):
+                return fsdp2_export_on_writer(
+                    self,
+                    lambda: fn(self, *args, **kwargs),
+                    method,
+                    trainable_only = only,
+                    **options,
+                )
+
+            if options.get("skip"):
+                try:
+                    return export(**options)
+                except Exception as error:
+                    if not needs_the_whole_base(error):
+                        raise
+                    _say_the_whole_base_is_gathered()
+                options["skip"] = None
+            return export(**options)
 
         return wrapper
 
@@ -9731,10 +9746,7 @@ def _fsdp2_collective_save(
                 except Exception as error:
                     if not needs_the_whole_base(error):
                         raise
-                    if _fsdp2_rank() == 0:
-                        print(
-                            "Unsloth: this model's merge needs the whole base: gathering all of it."
-                        )
+                    _say_the_whole_base_is_gathered()
             with fsdp2_gathered(
                 self,
                 trainable_only = only,
@@ -9816,6 +9828,11 @@ def _plain_data_parallel_push(model, method, fn, args, kwargs):
 def _fsdp2_rank():
     import torch.distributed as dist
     return dist.get_rank() if dist.is_available() and dist.is_initialized() else 0
+
+
+def _say_the_whole_base_is_gathered():
+    if _fsdp2_rank() == 0:
+        print("Unsloth: this model's merge needs the whole base: gathering all of it.")
 
 
 def _merged_save_method(args, kwargs):
