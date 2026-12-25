@@ -1802,10 +1802,21 @@ def test_an_aborted_size_goes_on_from_its_finished_repeats(monkeypatch):
     assert finished == {}
 
 
+def _kernel_race_wins():
+    """The deferred INT8 race's worker runs one winning unit; the next user render switches to the winner."""
+    int8_defer.schedule(0, [lambda: 1], None, before = lambda: True, after = lambda: None)
+    int8_defer.render_begin()
+    int8_defer.render_end()
+    deadline = time.monotonic() + 30
+    while not int8_defer.refresh_pending() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert int8_defer.refresh_pending()
+    assert int8_defer.render_begin()
+    int8_defer.render_end()
+
+
 @pytest.mark.parametrize("change", ["graphs", "load", "kernels"])
 def test_finished_repeats_never_mix_with_a_load_that_runs_differently(monkeypatch, change):
-    from core.inference import diffusion_int8_cutlass_defer as defer
-
     seen = []
 
     def between(state, finished):
@@ -1815,9 +1826,14 @@ def test_finished_repeats_never_mix_with_a_load_that_runs_differently(monkeypatc
         elif change == "load":
             state.transformer_quant = f"int8-{len(seen)}"
         else:
-            monkeypatch.setattr(defer, "_REFRESHES", [len(seen)])
+            _kernel_race_wins()
 
-    _spells(monkeypatch, stop_at = 12, between = between, spells = 3)
+    int8_defer._reset_for_tests()
+    monkeypatch.setenv(int8_defer.IDLE_ENV, "0")
+    try:
+        _spells(monkeypatch, stop_at = 12, between = between, spells = 3)
+    finally:
+        int8_defer._reset_for_tests()
     assert seen == [3, 3, 3], "every spell starts the size again"
 
 
