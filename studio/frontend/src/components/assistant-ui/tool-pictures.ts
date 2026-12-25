@@ -66,9 +66,9 @@ export function viewsPictureBelowCard(parts: readonly Part[], toolCallId: string
   return parts.slice(0, index).some((part) => {
     if (!SANDBOX_RUN_TOOLS.has(part.toolName ?? "") || !isSandboxToolResult(part.result)) return false;
     const { images, sessionId } = part.result as unknown as { images: string[]; sessionId: string };
-    return (
-      sessionId !== "" &&
-      picturesBelowCard(parts, part.toolCallId ?? "", images).some((name) => isViewOf(view, name))
-    );
+    const viewed = images.filter((name) => isViewOf(view, name));
+    if (sessionId === "" || viewed.length === 0) return false;
+    const below = picturesBelowCard(parts, part.toolCallId ?? "", images);
+    return viewed.some((name) => below.includes(name));
   });
 }
