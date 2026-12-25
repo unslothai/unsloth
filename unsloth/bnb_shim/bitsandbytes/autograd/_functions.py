@@ -216,7 +216,21 @@ def _radeon_kernels():
 
 
 LAYERS = weakref.WeakSet()  # every Linear4bit
-_ROUTES = {}
+_FITS = {}
+
+
+@torch._dynamo.assume_constant_result
+def _fits(index):
+    """Whether the decoded weights of the whole model may stay on this GPU. Asked once per model: a later trace already
+    finds some of them decoded."""
+    weights = [layer.weight for layer in list(LAYERS)]
+    # 16 bit takes 4 times the packed bytes.
+    decoded = 4 * sum(
+        w.numel() * w.element_size() for w in weights if w.is_cuda and w.device.index == index
+    )
+    if (index, decoded) not in _FITS:
+        _FITS[index, decoded] = _free_above_limit(index) >= decoded
+    return _FITS[index, decoded]
 
 
 @torch._dynamo.assume_constant_result
@@ -226,14 +240,7 @@ def _compiled_route(index):
     kernels = _radeon_kernels() if torch.version.hip is not None else None
     if kernels is not None and kernels.most_rows(index) > 0:
         return "one step"
-    # 16 bit takes 4 times the packed bytes. Asked once per model: a later trace already finds some of them decoded.
-    weights = [layer.weight for layer in list(LAYERS)]
-    decoded = 4 * sum(
-        w.numel() * w.element_size() for w in weights if w.is_cuda and w.device.index == index
-    )
-    if (index, decoded) not in _ROUTES:
-        _ROUTES[index, decoded] = "keep" if _free_above_limit(index) >= decoded else "twice"
-    return _ROUTES[index, decoded]
+    return "keep" if _fits(index) else "twice"
 
 
 def _one_step(A, quant_state):
@@ -245,6 +252,8 @@ def _one_step(A, quant_state):
         and quant_state.code is not None
         and (not quant_state.nested or isinstance(quant_state.offset, torch.Tensor))
         and _compiled_route(A.device.index) == "one step"
+        # More rows than the kernel takes: the graph keeps the decoded weight by itself, if there is room.
+        and (A.numel() <= A.shape[-1] * _ONE_PASS_ROWS or not _fits(A.device.index))
     )
 
 
