@@ -1179,7 +1179,7 @@ def test_a_picture_sent_again_later_in_a_compare_is_another_file(client, monkeyp
     monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
     _compare_turn("q1", None, 10_000)
     _compare_turn("q2", "q1", 60_000)
-    _compare_turn("q1b", None, 90_000, sides = ("left",), text = "Reworded")
+    _compare_turn("q1b", None, 61_000, sides = ("left",), text = "Reworded")
     first, again = {"left-q1", "right-q1", "left-q1b"}, {"left-q2", "right-q2"}
     assert _pictured() == first | again
     cards = _items(client)[0]
@@ -1292,6 +1292,38 @@ def test_every_version_counts_toward_what_a_chat_file_takes_on_disk(client, monk
     size = len("940 euros")
     assert items["attachment:q1:a"]["storageBytes"] == 3 * size
     assert items["attachment:q1:b"]["storageBytes"] == 1000 + 3 * size
+
+
+def test_a_chat_file_opens_the_version_that_kept_its_original(client, monkeypatch):
+    from core import chat_originals
+
+    monkeypatch.setattr(library, "_SOURCES", (library._attachment_items,))
+    lease = _attached("lease.pdf", "940 euros", "a")
+    _ask("chat", "q1", lease)
+    _ask("chat", "q2", {**lease, "original": {"sha256": "1" * 64, "sizeBytes": 1000}})
+    originals = chat_originals.originals_dir()
+    originals.mkdir(parents = True, exist_ok = True)
+    (originals / ("1" * 64)).write_bytes(b"x")
+    item = _items(client)[0]["attachment:q1:a"]
+    assert (item["fileUrl"], item["textOnly"]) == ("/api/chat/attachments/q2/a/file", False)
+
+
+def test_deleting_a_compare_file_drops_the_tools_copy_of_both_sides(client, monkeypatch):
+    from core.inference import tools
+
+    sha256 = "1" * 64
+    lease = _attached("lease.pdf", "940 euros", "a")
+    lease["original"] = {"sha256": sha256, "sizeBytes": 1000}
+    for side in ("left", "right"):
+        _ask(side, f"{side}1", lease, pair = "pair")
+    dropped = []
+    monkeypatch.setattr(
+        tools,
+        "drop_attachment_copies",
+        lambda files, threads: dropped.append((files, set(threads))),
+    )
+    assert _delete(client, "attachment:left1:a") == 200
+    assert dropped == [({(sha256, "lease.pdf")}, {"left", "right"})]
 
 
 @pytest.mark.parametrize("gallery_name", [None, "Gallery cat.png"])
@@ -2136,6 +2168,76 @@ def test_names_written_to_disk_are_valid_on_windows(name, safe):
     project_name = library.safe_file_name(name, item_id = "upload:x")
     assert not _bad_name(project_name), project_name
     assert len(_tmp_name(project_name).encode()) <= 255
+
+
+def _add_to_project(
+    client,
+    project,
+    item_id,
+    folder = "files",
+) -> list:
+    import hashlib
+
+    response = _post(client, "items/project", id = item_id, projectId = "p1")
+    assert response.status_code == 200, response.text
+    mark = f"-{hashlib.sha1(item_id.encode()).hexdigest()[:8]}"
+    return sorted(path.name.replace(mark, "") for path in (project / folder).iterdir())
+
+
+@pytest.mark.parametrize(
+    "own, given, kept",
+    [
+        ("Untitled note.md", "House rules", "House rules.md"),
+        ("Untitled note.md", "House rules.md", "House rules.md"),
+        ("SCAN.PDF", "Rental contract.pdf", "Rental contract.pdf"),
+        ("scan.pdf", "Taxes v1.2", "Taxes v1.2.pdf"),
+        ("scan.pdf", "Rent 2026/27", "Rent 2026 27.pdf"),
+        ("scan.pdf", "Q&A: what?", "Q&A what.pdf"),
+        ("Makefile", "Build steps", "Build steps"),
+    ],
+)
+def test_a_renamed_upload_keeps_its_name_in_a_project(client, project, own, given, kept):
+    [item] = _upload(client, (own, b"x", "application/octet-stream"))
+    _patch(client, id = item, name = given)
+    assert _add_to_project(client, project, item) == [kept]
+    assert _add_to_project(client, project, item) == [kept]
+    _patch(client, id = item, favorite = True)
+    assert _add_to_project(client, project, item) == [kept]
+
+
+def test_a_renamed_chat_file_keeps_its_name_in_a_project_but_a_newer_one_does_not_get_it(
+    client, project, monkeypatch
+):
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    _directory, path = _sandbox_chat("out.csv", b"july,412")
+    _patch(client, id = "sandbox:t-lib:out.csv", name = "July spending")
+    assert _add_to_project(client, project, "sandbox:t-lib:out.csv") == ["July spending.csv"]
+    _file(Path(path + ".new"), "august,398")
+    os.replace(path + ".new", path)
+    names = _add_to_project(client, project, "sandbox:t-lib:out.csv")
+    assert names == ["July spending.csv", "out.csv"]
+
+
+def test_a_renamed_chat_picture_keeps_its_name_in_a_project(client, project, monkeypatch):
+    import storage.studio_db as studio_db
+
+    data = base64.b64encode(_png(4, 4, "RGB")).decode()
+    picture = {
+        "id": "pic",
+        "type": "image",
+        "name": "Chat image",
+        "content": [{"type": "image", "image": f"data:image/png;base64,{data}"}],
+    }
+    monkeypatch.setattr(studio_db, "get_chat_attachment", lambda *_ids: picture)
+    _patch(client, id = "attachment:m:pic", name = "Boiler label")
+    names = _add_to_project(client, project, "attachment:m:pic", "images")
+    assert names == ["Boiler label.png"]
+
+
+def test_a_renamed_gallery_image_keeps_its_stored_name_in_a_project(client, project):
+    image = _gallery_image("A red fox")
+    _patch(client, id = f"image:{image}", name = "Fox")
+    assert _add_to_project(client, project, f"image:{image}", "images") == [f"{image}.png"]
 
 
 def test_items_download_as_attachments_under_the_name_they_were_given(client, monkeypatch):

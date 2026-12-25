@@ -1871,3 +1871,86 @@ if (
     and not any(isinstance(f, _HostWorkdirFinder) for f in sys.meta_path)
 ):
     sys.meta_path.append(_HostWorkdirFinder(_host_workdir, _host_modules))
+
+
+# matplotlib's own font has no Chinese, Japanese or Korean; the one inside PyMuPDF does. Added once a text needs it.
+_CJK = chr(0x2E80)  # where those scripts start
+
+
+class _ChartTextFinder:
+    def find_spec(
+        self,
+        name,
+        path = None,
+        target = None,
+    ):
+        if name != "matplotlib.text":
+            return None
+        spec = _PathFinder.find_spec(name, path, target)
+        loader = getattr(spec, "loader", None)
+        if loader is None or not hasattr(loader, "exec_module"):
+            return spec
+        run = loader.exec_module
+
+        def exec_module(module):
+            run(module)
+            set_text = module.Text.set_text
+
+            def _set_text(self, s):
+                set_text(self, s)
+                if max(self.get_text(), default = "") >= _CJK:
+                    module.Text.set_text = set_text
+                    try:
+                        _add_cjk_font()
+                    except Exception:  # noqa: BLE001 - a broken shim must never break user code
+                        pass
+
+            module.Text.set_text = _set_text
+
+        loader.exec_module = exec_module
+        return spec
+
+
+def _add_cjk_font():
+    import tempfile
+
+    from matplotlib import _mathtext, font_manager
+
+    # In a dot folder: the temporary folder can sit in the chat's own, whose other files are listed.
+    folder = os.path.join(tempfile.gettempdir(), ".fonts")
+    path = os.path.join(folder, "DroidSansFallback.ttf")
+    if not os.path.exists(path):
+        import pymupdf
+
+        os.makedirs(folder, exist_ok = True)
+        part = f"{path}.{_RUN_ID}"
+        with open(part, "wb") as fh:
+            fh.write(pymupdf.Font("cjk").buffer)
+        os.replace(part, path)
+    find = font_manager.FontManager._find_fonts_by_props
+    get_glyph = _mathtext.UnicodeFonts._get_glyph
+
+    def _find(
+        self,
+        prop,
+        fontext = "ttf",
+        *args,
+        **kwargs,
+    ):
+        paths = find(self, prop, fontext, *args, **kwargs)
+        return [*paths, path] if fontext == "ttf" else paths
+
+    # A label with $math$ in it takes one font per character here, not a list.
+    def _get_glyph(self, fontname, font_class, sym):
+        if len(sym) == 1 and sym >= _CJK:
+            own = self._get_font(fontname)  # None for a name like bb, which has no font of its own
+            font = font_manager.get_font(path)
+            if not (own and own.get_char_index(ord(sym))) and font.get_char_index(ord(sym)):
+                return font, ord(sym), False
+        return get_glyph(self, fontname, font_class, sym)
+
+    font_manager.FontManager._find_fonts_by_props = _find
+    _mathtext.UnicodeFonts._get_glyph = _get_glyph
+
+
+sys.meta_path.insert(1, _ChartTextFinder())

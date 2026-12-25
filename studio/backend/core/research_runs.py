@@ -2978,12 +2978,11 @@ class ResearchSupervisor:
             start = min(start, read_to)
             # A repeated fetch reads on only while every planned search still has a step.
             planned = len(_unused_seed_actions(run["plan"], used_queries))
-            if (argument, start) in fetched and max_steps - position > planned:
+            seen = action["action"] == "fetch" and (start < read_to or (argument, start) in fetched)
+            if seen and max_steps - position > planned:
                 start = read_to
-            duplicate = (action["action"] == "search" and argument in used_queries) or (
-                action["action"] == "fetch" and (argument, start) in fetched
-            )
-            if duplicate:
+                seen = (argument, start) in fetched
+            if seen or (action["action"] == "search" and argument in used_queries):
                 action = _next_unused_seed_action(run["plan"], used_queries)
                 if action is None:
                     break

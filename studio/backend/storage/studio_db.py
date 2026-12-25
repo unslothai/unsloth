@@ -5157,10 +5157,14 @@ def _chat_attachment_inventory_entries(
     return entries
 
 
-def count_chat_message_attachments(
-    attachments_json: Optional[str], content_json: Optional[str]
-) -> int:
-    return len(_chat_attachment_inventory_entries(attachments_json, content_json))
+def chat_attachment_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Attachments per message id, from the inventory: counting them anew hashes every stored picture."""
+    _ensure_chat_attachment_inventory_current(conn)
+    return dict(
+        conn.execute(
+            "SELECT message_id, COUNT(*) FROM chat_attachment_inventory GROUP BY message_id"
+        ).fetchall()
+    )
 
 
 def _replace_chat_attachment_inventory(
@@ -6368,6 +6372,40 @@ def project_shares_attachment(project_id: str, thread_id: str, sha256: str) -> b
         conn.close()
 
 
+def chat_message_thread_id(message_id: str) -> Optional[str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT thread_id FROM chat_messages WHERE id = ?", (message_id,)
+        ).fetchone()
+        return row["thread_id"] if row is not None else None
+    finally:
+        conn.close()
+
+
+def chat_attachment_files(session_ids: Optional[Iterable[str]] = None) -> set[tuple[str, str]]:
+    """(sha256, name) of the documents held by the chats that use these tool sessions: a chat's own
+    id, or ``project-<id>`` for a project's chats. By default those of every chat."""
+    conn = get_connection()
+    try:
+        _ensure_chat_attachment_inventory_current(conn)
+        rows = conn.execute(
+            """
+            WITH sessions AS (SELECT value FROM json_each(?1))
+            SELECT DISTINCT i.original_sha256, i.name
+            FROM chat_attachment_inventory i
+            JOIN chat_messages m ON m.id = i.message_id
+            JOIN chat_threads t ON t.id = m.thread_id
+            WHERE i.original_sha256 IS NOT NULL
+              AND (?1 IS NULL OR t.id IN sessions OR 'project-' || t.project_id IN sessions)
+            """,
+            (None if session_ids is None else json.dumps(list(session_ids)),),
+        ).fetchall()
+        return {(row[0], row[1]) for row in rows}
+    finally:
+        conn.close()
+
+
 def _blob_part_base64_len(part: dict) -> int:
     image = part.get("image")
     if isinstance(image, str) and image[:5].lower() == "data:":
@@ -6666,19 +6704,28 @@ _COMPARE_SEND_WINDOW_MS = 2000
 
 
 def _same_question_groups(conn: sqlite3.Connection, rows: list) -> list[list]:
-    parents = {
-        thread_id: _displayed_parent_ids(
-            conn.execute(
-                f"SELECT id, parent_id FROM chat_messages WHERE thread_id = ? ORDER BY {_RUNTIME_MESSAGE_ORDER}",
-                (thread_id,),
-            ).fetchall()
-        )
-        for thread_id in {row["thread_id"] for row in rows}
-    }
+    parents: dict[str, dict[str, str | None]] = {}
+    questions: set[str] = set()
+    for thread_id in {row["thread_id"] for row in rows}:
+        messages = conn.execute(
+            f"SELECT id, parent_id, role FROM chat_messages WHERE thread_id = ? ORDER BY {_RUNTIME_MESSAGE_ORDER}",
+            (thread_id,),
+        ).fetchall()
+        parents[thread_id] = _displayed_parent_ids(messages)
+        questions.update(message["id"] for message in messages if message["role"] == "user")
+
+    def turn(row) -> int:
+        above: set[str] = set()
+        message_id = row["id"]
+        while message_id and message_id not in above:
+            above.add(message_id)
+            message_id = parents[row["thread_id"]].get(message_id)
+        return len(above & questions)
 
     def same_question(a, b) -> bool:
         if a["thread_id"] != b["thread_id"]:
-            return abs(a["created_at"] - b["created_at"]) <= _COMPARE_SEND_WINDOW_MS
+            sent_apart = abs(a["created_at"] - b["created_at"])
+            return sent_apart <= _COMPARE_SEND_WINDOW_MS and turn(a) == turn(b)
         of_thread = parents[a["thread_id"]]
         return (of_thread[a["id"]] or None) == (of_thread[b["id"]] or None)
 

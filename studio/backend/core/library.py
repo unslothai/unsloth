@@ -452,6 +452,9 @@ def _merge_attachment_versions(items: list[dict]) -> list[dict]:
             item["storageBytes"] = sum(
                 version.get("storageBytes", version["sizeBytes"]) or 0 for version in (item, newer)
             )
+            if item["textOnly"] and not newer["textOnly"]:
+                for field in ("fileUrl", "textOnly", "contentType", "sizeBytes"):
+                    item[field] = newer[field]
         merged[key] = item
     return list(merged.values())
 
@@ -1644,12 +1647,33 @@ def open_item(item_id: str) -> ItemFile:
     raise ValueError("This item cannot be added to a project.")
 
 
+def _given_name(item_id: str) -> Optional[str]:
+    entry = library_db.list_entries().get(item_id)
+    # A file made anew at the path is not the one that was renamed.
+    if entry is None or entry["fingerprint"] not in (None, fingerprint(item_id)):
+        return None
+    return entry["name"]
+
+
+def _project_name(given: str, own: str, item_id: str) -> str:
+    suffix = os.path.splitext(own)[1]
+    if not given.lower().endswith(suffix.lower()):
+        given += suffix
+    # A typed slash is not a folder: safe_file_name keeps only what follows one.
+    return safe_file_name(re.sub(r"[\\/]", " ", given), item_id = item_id)
+
+
 def project_item(item_id: str) -> ItemFile:
-    """Like open_item, plus a chat attachment's image or clip, copied to a temp file; LookupError if
-    gone."""
+    """Like open_item, but named as in the Library, plus a chat attachment's image or clip, copied to
+    a temp file; LookupError if gone."""
     kind, _, ref = item_id.partition(":")
+    given = _given_name(item_id)
     if kind != "attachment":
-        return open_item(item_id)
+        item = open_item(item_id)
+        # The gallery pages find their copy in a project by its stored name.
+        if given and kind not in _GALLERIES:
+            item.project_name = _project_name(given, item.name, item_id)
+        return item
     from storage.studio_db import get_chat_attachment
 
     mime_type, data = _attachment_media(ref)
@@ -1664,7 +1688,10 @@ def project_item(item_id: str) -> ItemFile:
         handle.close()
         raise
     folder = "images" if mime_type.startswith("image/") else "videos"
-    return ItemFile(handle, safe_file_name(name), folder, safe_file_name(name, item_id = item_id))
+    project_name = safe_file_name(name, item_id = item_id)
+    if given:
+        project_name = _project_name(given, name, item_id)
+    return ItemFile(handle, safe_file_name(name), folder, project_name)
 
 
 def _foreign_share(path: str) -> bool:
@@ -2456,13 +2483,26 @@ def mark_opened(item_id: str) -> bool:
 
 def delete_item(item_id: str, fingerprint: Optional[str] = None) -> list[str]:
     """The ids it removed, none if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
+    kind, _, ref = item_id.partition(":")
+    if kind == "attachment":
+        from storage.studio_db import (
+            chat_attachment_files,
+            chat_attachment_versions,
+            chat_message_thread_id,
+        )
+
+        messages = chat_attachment_versions(*_attachment_ref(ref))
+        threads = list({chat_message_thread_id(message) for message in messages} - {None})
+        files = chat_attachment_files(threads)
     with _overlay_lock:
         deleted = _delete_item(item_id, fingerprint)
-    if deleted and item_id.startswith("attachment:"):
+    if deleted and kind == "attachment":
         # May have held the last reference to an original. Swept outside the lock.
         from core import chat_originals
+        from core.inference.tools import drop_attachment_copies
         from storage.studio_db import reclaim_free_space
 
+        drop_attachment_copies(files, threads)
         chat_originals.sweep()
         reclaim_free_space()
     return deleted
