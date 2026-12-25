@@ -10,9 +10,9 @@ from functools import lru_cache
 import os
 import re
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from utils.bool_settings import read_bool_setting, save_bool_setting
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 CURRENT_DATE_PROMPT_SETTING_KEY = "include_current_date_in_prompt"
 # Lets callers recognise a prompt that already states a date, whoever put it there.

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
 
 from core.inference import gallery_flags
+from core.inference.sidecar_cache import SidecarCache
 from core.inference.video_color import (
     copy_color_tags,
     filter_graph,
@@ -29,7 +30,6 @@ from core.inference.video_frames import (
     packet_frames,
     square_pixels,
 )
-from core.inference.sidecar_cache import SidecarCache
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.audio_resampler import AudioResampler, freed_encoders
