@@ -763,6 +763,22 @@ def test_a_chart_has_every_character_of_its_title(monkeypatch, tmp_path, title, 
     assert [file["name"] for file in files] == ["chart.png"]
 
 
+def test_a_math_font_without_a_font_of_its_own_still_draws(monkeypatch, tmp_path):
+    pytest.importorskip("matplotlib")
+    from core.inference import tools
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_SANDBOX_HOME", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    code = (
+        "import matplotlib.pyplot as plt\n"
+        "plt.rcParams['mathtext.fontset'] = 'stix'\n"
+        "plt.title(r'$\\mathbb{中}$'); plt.savefig('chart.png')\n"
+    )
+    result = tools._python_exec(code, session_id = "chart", timeout = 120)
+    assert "Traceback" not in result
+    assert "chart.png" in result
+
+
 def test_the_sidecar_round_trips_in_a_child_without_json_preloaded(tmp_path):
     code = (
         "with open('/no/such/dir/healed.txt', 'w') as fh: fh.write('x')\n"

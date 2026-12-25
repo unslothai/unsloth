@@ -1923,7 +1923,7 @@ def _add_cjk_font():
         import pymupdf
 
         os.makedirs(folder, exist_ok = True)
-        part = f"{path}.{os.getpid()}"
+        part = f"{path}.{_RUN_ID}"
         with open(part, "wb") as fh:
             fh.write(pymupdf.Font("cjk").buffer)
         os.replace(part, path)
@@ -1942,9 +1942,10 @@ def _add_cjk_font():
 
     # A label with $math$ in it takes one font per character here, not a list.
     def _get_glyph(self, fontname, font_class, sym):
-        if len(sym) == 1 and sym >= _CJK and not self._get_font(fontname).get_char_index(ord(sym)):
+        if len(sym) == 1 and sym >= _CJK:
+            own = self._get_font(fontname)  # None for a name like bb, which has no font of its own
             font = font_manager.get_font(path)
-            if font.get_char_index(ord(sym)):
+            if not (own and own.get_char_index(ord(sym))) and font.get_char_index(ord(sym)):
                 return font, ord(sym), False
         return get_glyph(self, fontname, font_class, sym)
 
