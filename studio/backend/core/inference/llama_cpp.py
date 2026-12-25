@@ -17053,7 +17053,7 @@ _PIN_OPT_INS = (
         _LLAMA_LIB_GLOBS,
         frozenset({"qwen35"}),
     ),
-    # +3% (9B), +5% (4B) on prompts. Not with a drafter (decode -0.4%), a MoE cache (no gain), or on ROCm (+0.4% only).
+    # unslothai/llama.cpp#941. RTX 4090 prompts: 9B +3%, 4B +5%. Not with a drafter (Gemma 4 MTP: decode -0.4%) or on ROCm (+0.4%).
     _PinOptIn(
         "GGML_ALLOC_PLANS",
         "UNSLOTH_ALLOC_PLANS",
