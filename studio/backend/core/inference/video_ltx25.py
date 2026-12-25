@@ -1050,6 +1050,8 @@ CONDITIONING_STATS: dict[str, int] = {
     "upload_bytes": 0,
     "connector_runs": 0,
     "connector_reuses": 0,
+    # Connector runs an earlier request with the same prompt saved.
+    "connector_cache_hits": 0,
     "released_rows_bytes": 0,
     # Prompts a batched render encoded in one worker request (encode_rows_once).
     "batch_row_encodes": 0,
@@ -1400,7 +1402,23 @@ def _park_for_encode(pipe: Any, device: Any, need_mib: int) -> Optional[Callable
 
 
 def lend_resident_dit_for_encode(pipe: Any, client: Any) -> Optional[Callable[..., None]]:
-    """Free card room for a non-resident encode: lend denoiser blocks, then park companions; returns the restore."""
+    """Free card room for a non-resident encode: lend denoiser blocks, then park companions; returns the restore.
+    An encode on the second card needs none; ``client.make_room`` frees it if that card turns out to be full."""
+    if getattr(client, "own_card", None) is None or not client.on_own_card():
+        return _lend_for_encode(pipe, client)
+    restores: list = []
+
+    def restore() -> None:
+        client.make_room = None
+        for undo in restores:
+            if undo is not None:
+                undo()
+
+    client.make_room = lambda: restores.append(_lend_for_encode(pipe, client))
+    return restore
+
+
+def _lend_for_encode(pipe: Any, client: Any) -> Optional[Callable[..., None]]:
     config = getattr(client, "config", None) or {}
     if (
         not config
@@ -1575,12 +1593,18 @@ class Ltx25TextEncoderClient:
         self._inflight: Optional[int] = None
         # Shared with the worker, which drops requests up to this id. Never reset between requests: ids only grow.
         self._stop_upto: Any = None
+        # Shared with the worker: 1 once it holds the second card, or enough of the encoder is there to wait for the rest.
+        self._own_state: Any = None
         self._lock = threading.Lock()
         self._prompt_cache = None
         self._row_namespace = uuid.uuid4().hex
         self._cache: list[tuple[tuple, Any]] = []
         self.info: dict[str, Any] = {}
         self.last_encode: dict[str, Any] = {}
+        # A card no part of the pipeline uses (``video._video_spare_worker_card``), set once the load is placed.
+        self.own_card: Optional[int] = None
+        # Set while the denoiser kept its room because the prompt is encoded on ``own_card``.
+        self.make_room: Optional[Callable[[], None]] = None
         # encode_prompt calls, one per render: the second means a render (and the server's pins) has finished.
         self.renders = 0
         # Extra cache slots a batched render holds until its clips have read their rows (encode_rows).
@@ -1611,6 +1635,7 @@ class Ltx25TextEncoderClient:
             self._cmd = ctx.Queue()
             self._resp = ctx.Queue()
             self._stop_upto = None
+            self._own_state = RawValue("b", 0)
             if (os.environ.get(TE_STOP_ENV) or "").strip().lower() not in (
                 "0",
                 "off",
@@ -1624,7 +1649,11 @@ class Ltx25TextEncoderClient:
                 kwargs = {
                     "cmd_queue": self._cmd,
                     "resp_queue": self._resp,
-                    "config": {**self.config, "_stop_upto": self._stop_upto},
+                    "config": {
+                        **self.config,
+                        "_stop_upto": self._stop_upto,
+                        "_own_state": self._own_state,
+                    },
                 },
                 daemon = True,
             )
@@ -1736,7 +1765,7 @@ class Ltx25TextEncoderClient:
         try:
             while True:
                 msg = self._get(cancel, what, request_id = seq)
-                if msg.get("type") == "embeds" and msg.get("id") == seq:
+                if msg.get("type") in ("embeds", "own_card_lost") and msg.get("id") == seq:
                     self._inflight = None
                     return msg
         except TextEncoderWorkerError:
@@ -1816,6 +1845,54 @@ class Ltx25TextEncoderClient:
             _wait_exit(proc, 5)
         logger.info("video.ltx25_te: encoder worker stopped")
 
+    def wanted_own_card(self) -> Optional[dict]:
+        """The card the worker may hold between prompts, asked for with every encode: None gives it back."""
+        if self.own_card is None:
+            return None
+        from .diffusion_multigpu import models_kept_loaded
+
+        if models_kept_loaded():
+            return None  # Keep multiple models loaded, turned on since the load: the other cards are for them
+        device = f"cuda:{self.own_card}"
+        return {"device": device, "uuid": _cuda_device_uuid(device)}
+
+    def on_own_card(self) -> bool:
+        """Whether the next prompt is encoded there, so the denoiser keeps its room on the first card."""
+        there = self._own_state is not None and self._own_state.value and self.renders > 1
+        return bool(there) and self.alive() and self.wanted_own_card() is not None
+
+    def _ask(self, request: dict, cancel: Optional[threading.Event], what: str) -> dict:
+        """One encode, under ``_lock``. Asked again beside the denoiser, with room made there, when the second card
+        could not take it: without that room it would run on the CPU for minutes."""
+        while True:
+            self._seq += 1
+            seq = self._seq
+            # Cached-only blocks must not count against the worker's room (it subtracts what we reserve).
+            _free_card_for_encode(self.config)
+            self._cmd.put(
+                {
+                    "type": "encode",
+                    "id": seq,
+                    **request,
+                    "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
+                    "server_anon_mib": _server_anon_mib(),
+                    "own_card": self.wanted_own_card(),
+                    # The first render's prompts are encoded beside the denoiser; the encoder moves after them.
+                    "own_card_now": self.renders > 1,
+                    "own_card_only": self.make_room is not None,
+                    # Encoder pin waits on server's first-render pins, so their RAM stays free.
+                    "pin_host": self.renders > 1,
+                }
+            )
+            msg = self._reply(seq, cancel, what)
+            if msg.get("type") != "own_card_lost":
+                return msg
+            logger.info(
+                "video.ltx25_te: cuda:%s is full, encoding beside the denoiser", self.own_card
+            )
+            make_room, self.make_room = self.make_room, None
+            make_room()
+
     def stop_if_busy(self) -> bool:
         """Stop a worker still running an abandoned encode, freeing its card memory; the next encode restarts it."""
         if self._inflight is None or not self.alive():
@@ -1845,7 +1922,7 @@ class Ltx25TextEncoderClient:
         # Mid-batch swaps could evict another clip's pre-probed hit; defer them to scope exit.
         if self._batch_render is not None:
             store, _ = self._row_store(self._cache[0][0])
-            if self._batch_render.get("promoted") or (store is not None and store.bytes):
+            if self._batch_render.get("promoted") or (store is not None and store.encoder_bytes()):
                 return
         for key, value in self._cache[:excess]:
             try:
@@ -1910,24 +1987,15 @@ class Ltx25TextEncoderClient:
                 self.start()
             cancel = cancel if cancel is not None else self.cancel_event
             self.wait_ready(cancel)
-            self._seq += 1
-            seq = self._seq
-            # Cached-only blocks must not count against the worker's room (it subtracts what we reserve).
-            _free_card_for_encode(self.config)
-            self._cmd.put(
+            msg = self._ask(
                 {
-                    "type": "encode",
-                    "id": seq,
                     "prompts": list(prompts),
                     "max_sequence_length": int(max_sequence_length),
-                    "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
-                    "server_anon_mib": _server_anon_mib(),
-                    # Encoder pin waits on server's first-render pins, so their RAM stays free.
-                    "pin_host": self.renders > 1,
                     "compact": compact,
-                }
+                },
+                cancel,
+                "encoding the prompt",
             )
-            msg = self._reply(seq, cancel, "encoding the prompt")
             embeds, mask = msg["embeds"], msg["mask"]
             self.last_encode = {
                 k: v for k, v in msg.items() if k not in ("type", "id", "embeds", "mask")
@@ -1964,23 +2032,16 @@ class Ltx25TextEncoderClient:
                 self.start()
             cancel = cancel if cancel is not None else self.cancel_event
             self.wait_ready(cancel)
-            self._seq += 1
-            seq = self._seq
-            _free_card_for_encode(self.config)
-            self._cmd.put(
+            msg = self._ask(
                 {
-                    "type": "encode",
-                    "id": seq,
                     "prompts": list(prompts),
                     "rows": True,
                     "max_sequence_length": int(max_sequence_length),
-                    "server_reserved_mib": _server_reserved_mib(self.config.get("device")),
-                    "server_anon_mib": _server_anon_mib(),
-                    "pin_host": self.renders > 1,
                     "compact": compact,
-                }
+                },
+                cancel,
+                "encoding the prompts",
             )
-            msg = self._reply(seq, cancel, "encoding the prompts")
             rows = msg.get("rows")
             if not isinstance(rows, (list, tuple)) or len(rows) != len(prompts):
                 raise TextEncoderWorkerError(
@@ -2257,6 +2318,14 @@ def _worker_start_mib(config: dict) -> int:
     dense_part = max(0.0, 2.0 * LTX25_TE_INT8_GB - LTX25_TE_BF16_GB)
     gb = LTX25_TE_INT8_GB + dense_part * (scale - 1.0) if hosted else LTX25_TE_BF16_GB * scale
     return _WORKER_START_MIB + int(gb * 1e9 / (1 << 20))
+
+
+def encoder_host_copy_mib(config: Optional[dict]) -> int:
+    """RAM the worker takes by the end of its first encode: its start-up plus its own copy of the mapped weights."""
+    config = config or {}
+    scale = 1.0 if str(config.get("dtype") or "bfloat16") in ("bfloat16", "float16") else 2.0
+    gb = LTX25_TE_INT8_GB if config.get("te_quant") else LTX25_TE_BF16_GB * scale
+    return max(_worker_start_mib(config), _WORKER_START_MIB + int(gb * 1e9 / (1 << 20)))
 
 
 def wait_encoder_while_pinning(
@@ -2687,10 +2756,111 @@ def _release_rows(t: Any, like: Any) -> int:
         return 0
 
 
+# "0" runs the streamed text connectors for every clip again, also when the prompt did not change.
+CONNECTOR_CACHE_ENV = "UNSLOTH_LTX25_CONNECTOR_CACHE"
+_CONNECTOR_TOKEN_ATTR = "_unsloth_connector_cache_token"
+
+
+class _ConnectorOutputs:
+    """Streamed connectors' outputs per prompt, in the pipeline's prompt cache (gone with it at Unload or a new load).
+    Connectors that stay on the card are left alone: they run in milliseconds."""
+
+    def __init__(self, pipe: Any, connectors: Any) -> None:
+        from . import diffusion_prompt_cache as pc
+
+        self.pc, self.pipe, self.connectors = pc, pipe, connectors
+        off = (os.environ.get(CONNECTOR_CACHE_ENV) or "").strip().lower() in (
+            "0",
+            "off",
+            "false",
+            "no",
+        )
+        self.cache = None if off or not pc.enabled() else pc.cache_for(pipe)
+
+    def serves(self, device: Any) -> bool:
+        if self.cache is None or self.pc.fresh_only() or self.pc._idle_race_render():
+            return False
+        try:
+            return any(p.device != device for p in self.connectors.parameters())
+        except Exception:  # noqa: BLE001 -- unreadable placement: the connectors run
+            return False
+
+    def name(self, source: str, args: tuple, kwargs: dict) -> Optional[str]:
+        from .video_lora import LORAS_ATTR, LORAS_BAKED_ATTR
+        try:
+            # A token, not ``id()``: a replaced module's id can come back.
+            token = self.connectors.__dict__.setdefault(_CONNECTOR_TOKEN_ATTR, uuid.uuid4().hex)
+            return self.pc._hash(
+                {
+                    "ltx_connectors": token,
+                    "loras": repr(getattr(self.pipe, LORAS_ATTR, ())),
+                    "baked": bool(getattr(self.connectors, LORAS_BAKED_ATTR, False)),
+                    "encode": source,
+                    "input": [str(args[0].dtype), str(args[0].device), list(args[0].shape)],
+                    "call": repr((args[2:], sorted(kwargs.items()))),
+                }
+            )
+        except Exception:  # noqa: BLE001 -- unkeyable: the connectors run
+            return None
+
+    def get(self, name: str, device: Any) -> Optional[tuple]:
+        from .video_stream_residency import carry_skipped_peak
+
+        try:
+            found = self.cache.get(name, device)
+        except Exception as exc:  # noqa: BLE001 -- the connectors run instead
+            logger.warning("video.ltx25: cached text connector outputs not used: %s", exc)
+            return None
+        if found is None:
+            return None
+        out, peak = found
+        carry_skipped_peak(self.pipe, peak)
+        CONDITIONING_STATS["connector_cache_hits"] += 1
+        logger.info("video.ltx25: same prompt, text connector outputs taken from the prompt cache")
+        return out
+
+    def put(self, name: str, out: Any) -> None:
+        from .video_stream_residency import peak_so_far_mib
+        try:
+            if isinstance(out, tuple):
+                self.cache.put(name, (out, peak_so_far_mib(self.pipe)), spare = True)
+        except Exception as exc:  # noqa: BLE001 -- a failed store only skips reuse
+            logger.warning("video.ltx25: text connector outputs not kept: %s", exc)
+
+
+def _same_rows(a: Any, b: Any) -> bool:
+    """Bit-equal prompt tensors, compared a few rows at a time (whole, the mask is 184 MiB on the card)."""
+    import torch
+
+    if a.shape != b.shape or a.dtype != b.dtype or a.device != b.device:
+        return False
+    return all(torch.equal(x, y) for p, q in zip(a, b) for x, y in zip(p.split(64), q.split(64)))
+
+
+def _is_cfg_batch(args: tuple, out: tuple) -> bool:
+    """Whether the connectors' input is ``encode_prompt``'s negative rows, then its positive ones (diffusers' CFG)."""
+    positive, positive_mask, negative, negative_mask = out
+    n = positive.shape[0]
+    return (
+        args[0].shape[0] == 2 * n
+        and _same_rows(args[1][:n], negative_mask)
+        and _same_rows(args[1][n:], positive_mask)
+        and _same_rows(args[0][:n], negative)
+        and _same_rows(args[0][n:], positive)
+    )
+
+
 @contextlib.contextmanager
-def reuse_connector_outputs(runner: Any):
+def reuse_connector_outputs(
+    runner: Any,
+    pipe: Any = None,
+    *,
+    again: bool = True,
+):
     """Inside ``encode_once``: connectors called on exactly the tensors an ``encode_prompt`` of this span returned
-    (identity, via weak references) reuse the first such call's outputs; any other input (CFG concatenation) runs."""
+    (identity, via weak references) reuse the first such call's outputs; any other input (CFG concatenation) runs.
+    With ``pipe``, streamed connectors also keep their outputs for later requests with the same prompt, CFG included.
+    ``again = False``: the span calls the connectors once, so nothing is kept or released for a second call."""
     connectors = getattr(runner, "connectors", None)
     encode = getattr(runner, "encode_prompt", None)
     if (
@@ -2707,6 +2877,12 @@ def reuse_connector_outputs(runner: Any):
 
     from .diffusion_multistage import ENCODE_ONCE_MEMO_ATTR
 
+    store = _ConnectorOutputs(pipe, connectors) if pipe is not None else None
+    if not again and (store is None or store.cache is None):
+        yield
+        return
+    # The last CFG encode, held until the connectors' input was compared with it.
+    guided: list[tuple[str, tuple]] = []
     returned: list[tuple[str, Any, Any]] = []
     results: dict[tuple[str, str], tuple] = {}
     released: set[str] = set()
@@ -2734,6 +2910,14 @@ def reuse_connector_outputs(runner: Any):
         ):
             key = repr(sorted((k, repr(v)) for k, v in kwargs.items()))
             returned.append((key, weakref.ref(out[0]), weakref.ref(out[1])))
+            guided.clear()
+            if (
+                store is not None
+                and len(out) == 4
+                and all(isinstance(t, torch.Tensor) for t in out)
+                and store.serves(out[0].device)
+            ):
+                guided.append((key, out))
         arm()
         return out
 
@@ -2750,9 +2934,22 @@ def reuse_connector_outputs(runner: Any):
                 "LTX-2.5: the prompt hidden states were released after their connector run, and a later call "
                 f"asked for the connectors with other arguments; set {RELEASE_PROMPT_ROWS_ENV}=0."
             )
-        out = wrapped["inner"](*args, **kwargs)
-        CONDITIONING_STATS["connector_runs"] += 1
-        if key is not None and isinstance(out, tuple):
+        name = out = None
+        if store is not None and len(args) >= 2 and store.serves(args[0].device):
+            origin = source
+            if origin is None and guided and _is_cfg_batch(args, guided[0][1]):
+                origin = "cfg:" + guided[0][0]
+            if origin is not None:
+                name = store.name(origin, args, kwargs)
+        guided.clear()
+        if name is not None:
+            out = store.get(name, args[0].device)
+        if out is None:
+            out = wrapped["inner"](*args, **kwargs)
+            CONDITIONING_STATS["connector_runs"] += 1
+            if name is not None:
+                store.put(name, out)
+        if again and key is not None and isinstance(out, tuple):
             # A copy: stage one's denoise owns its tensors.
             results[key] = tuple(t.clone() if isinstance(t, torch.Tensor) else t for t in out)
             if release_prompt_rows_enabled():
@@ -2780,6 +2977,7 @@ def reuse_connector_outputs(runner: Any):
     finally:
         results.clear()
         returned.clear()
+        guided.clear()
         if connectors.__dict__.get("forward") is forward:
             if wrapped.get("own"):
                 connectors.forward = wrapped["prior"]
@@ -3009,12 +3207,15 @@ def _render(
 
         # Levers that rework a separate pass go in ``separate``; they run only when fused does not engage.
         # stg_prefix_reuse: the STG pass starts at its first perturbed block from the CFG call's positive rows.
-        with dev_guidance(
-            runner,
-            call,
-            logger,
-            decision = fused_decision if isinstance(fused_decision, dict) else None,
-            separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
+        with (
+            dev_guidance(
+                runner,
+                call,
+                logger,
+                decision = fused_decision if isinstance(fused_decision, dict) else None,
+                separate = (functools.partial(stg_prefix_reuse, speed_mode = speed_mode),),
+            ),
+            reuse_connector_outputs(runner, pipe, again = False),
         ):
             return _call(call)
 
@@ -3031,7 +3232,7 @@ def _render(
         if cb is not None:
             call["callback_on_step_end"] = cb
         _keep(width, height, frames)
-        with ltx23_verbatim_sigmas(pipe):
+        with ltx23_verbatim_sigmas(pipe), reuse_connector_outputs(runner, pipe, again = False):
             return _call(call)
 
     if upsampler is None:
@@ -3041,7 +3242,7 @@ def _render(
         )
     from .diffusion_multistage import encode_once, hold_denoiser_between_calls
 
-    with encode_once(runner), reuse_connector_outputs(runner):
+    with encode_once(runner), reuse_connector_outputs(runner, pipe):
         half_w, half_h = width // 2, height // 2
         stage1 = dict(
             base,

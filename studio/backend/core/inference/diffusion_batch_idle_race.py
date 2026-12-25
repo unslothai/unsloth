@@ -11,9 +11,10 @@ steps and guidance) at the batch sizes the engine admits, the on-device quality 
 
 It never runs on a user's request: any non-GET request (``diffusion_gc_settle`` work tracking) or generation-slot
 entry preempts it. Its render in flight is cancelled at the next denoise step, the size under way stores nothing, and
-it resumes in a later idle spell at the sizes still unmeasured. Verdicts persist in the race's own store, keyed by card,
-driver, toolchain and kernel sources, so later loads skip it and a version change races again. A batch call that
-would stream resident weights, release CUDA graphs or tile the VAE is refused before it runs (``memory_guard``).
+it resumes in a later idle spell at the sizes still unmeasured, from the repeats that had finished. Verdicts persist in
+the race's own store, keyed by card, driver, toolchain and kernel sources, so later loads skip it and a version change
+races again. A batch call that would stream resident weights, release CUDA graphs or tile the VAE is refused before it
+runs (``memory_guard``).
 
 Bounded on slow cards: from a measured single-image step (a user's render, else the race's own first one) it estimates
 each batched step and the whole race; a size whose step would exceed ``..._MAX_STEP_S`` is not raced, and a race over
@@ -155,6 +156,7 @@ class _Job:
         "budget",
         "replan",
         "leftover",
+        "finished",
     )
 
     def __init__(self, backend: Any, state: Any, logger: Any) -> None:
@@ -174,6 +176,8 @@ class _Job:
         self.replan = False
         # Sizes the time budget left out: reported as not measured when the raced ones finish.
         self.leftover: tuple = ()
+        # Batch size -> the repeats an aborted spell finished (timings and digests, no tensors): ``run_race``.
+        self.finished: dict = {}
 
     def current(self) -> Optional[Any]:
         """The backend while this job's load is still the loaded one, else None."""
@@ -596,7 +600,7 @@ def run_once(job: Any) -> dict:
         if reason is not None:
             return _not_measured(job, plan, reason)
         job.leftover = tuple(k for k in plan.get("sizes") or () if k not in fits)
-        plan = dict(plan, sizes = fits)
+        plan = dict(plan, sizes = fits, finished = job.finished)
         _PREEMPT.clear()
         started = job.decided_at if job.decided_at is not None else _clock()
         _STATE["running"] = True
@@ -712,7 +716,7 @@ def _finish(
             _set_status("pending", "a request arrived; resumes in the next idle spell")
             _log(
                 job,
-                "a request arrived mid-race; the size under way stored nothing and resumes when idle",
+                "a request arrived mid-race; the size under way resumes from its finished repeats when idle",
             )
             return dict(_STATUS)
         if isinstance(failure, RaceRefused):

@@ -514,6 +514,7 @@ from .import_fixes import (
     fix_transformers_fp8_modulelist_experts,
     fix_transformers_fp8_unscaled_checkpoint_linears,
     fix_transformers_quantizer_unquantized_converters,
+    fix_transformers_awq_gptqmodel_meta_import,
     fix_transformers_validate_rope_ignore_keys,
     fix_transformers5_remote_code_legacy_defaults,
     fix_transformers_config_only_remote_code,
@@ -529,6 +530,7 @@ from .import_fixes import (
     fix_torchao_nf4tensor_move,
     fix_compressed_tensors_activation_quant_gradient,
     fix_compressed_tensors_kv_cache_in_training,
+    fix_compressed_tensors_model_setup,
     fix_torchao_safe_int_mm_repr_probe,
     check_vllm_torch_sm100_compatibility,
     fix_vllm_guided_decoding_params,
@@ -610,6 +612,7 @@ fix_transformers_rope_scaling_drops_theta()
 fix_transformers_fp8_modulelist_experts()
 fix_transformers_fp8_unscaled_checkpoint_linears()
 fix_transformers_quantizer_unquantized_converters()
+fix_transformers_awq_gptqmodel_meta_import()
 fix_transformers_validate_rope_ignore_keys()
 fix_transformers5_remote_code_legacy_defaults()
 fix_transformers_config_only_remote_code()
@@ -632,6 +635,7 @@ fix_vllm_weight_transfer_module()
 fix_torchao_nf4tensor_move()
 fix_compressed_tensors_activation_quant_gradient()
 fix_compressed_tensors_kv_cache_in_training()
+fix_compressed_tensors_model_setup()
 fix_torchao_safe_int_mm_repr_probe()
 # Check vLLM + torch < 2.9.0 + SM100 compatibility BEFORE importing vLLM
 check_vllm_torch_sm100_compatibility()
@@ -708,6 +712,7 @@ del fix_transformers_bnb_prequantized_save
 del fix_transformers_fp8_modulelist_experts
 del fix_transformers_fp8_unscaled_checkpoint_linears
 del fix_transformers_quantizer_unquantized_converters
+del fix_transformers_awq_gptqmodel_meta_import
 del fix_transformers_validate_rope_ignore_keys
 del fix_transformers_longcat_lsa_config
 del fix_transformers_remote_rope_scaling_none
@@ -722,6 +727,7 @@ del fix_vllm_weight_transfer_module
 del fix_torchao_nf4tensor_move
 del fix_compressed_tensors_activation_quant_gradient
 del fix_compressed_tensors_kv_cache_in_training
+del fix_compressed_tensors_model_setup
 del fix_torchao_safe_int_mm_repr_probe
 del check_vllm_torch_sm100_compatibility
 del fix_vllm_guided_decoding_params
@@ -1112,6 +1118,12 @@ from unsloth_zoo.rl_environments import (
 try:
     from ._accelerate_amp_scope import install_accelerate_amp_scope
     install_accelerate_amp_scope()
+except Exception:
+    pass
+
+try:
+    from .models._batch_prefetch import install as _install_batch_prefetch
+    _install_batch_prefetch()
 except Exception:
     pass
 

@@ -591,6 +591,31 @@ def _local_state(optimizer, raw = None):
     return out, None
 
 
+def _adapter_suffix(name):
+    parts = name.split(".")
+    at = next((i for i, part in enumerate(parts) if part.startswith("lora_")), None)
+    return None if at is None else ".".join(parts[at:])
+
+
+def _add_left_out(model, groups):
+    """Put each dropped tower LoRA into its one same-kind decoder group, so optimizer.pt keeps it."""
+    from .pp_native import pipeline_stage_of
+
+    left_out = getattr(pipeline_stage_of(model), "_tower_trainables", None)
+    if not left_out:
+        return
+    in_order = [g[1] == sorted(g[1], key = g[2].__getitem__) for g in groups]
+    for name, key in left_out:
+        suffix = _adapter_suffix(name)
+        homes = [g for g in groups if suffix and any(_adapter_suffix(n) == suffix for n in g[1])]
+        if len(homes) == 1:
+            homes[0][1].append(name)
+            homes[0][2][name] = key
+    for group, ordered in zip(groups, in_order):
+        if ordered:
+            group[1].sort(key = group[2].__getitem__)
+
+
 def _group_layout(
     model,
     inner,
@@ -609,6 +634,7 @@ def _group_layout(
         group_names = [names[id(p)] for p in group["params"] if id(p) in names]
         hyper = {k: v for k, v in group.items() if k != "params"}
         mine.append((hyper, group_names, {n: keys.get(n, ((2, 0),)) for n in group_names}))
+    _add_left_out(model, mine)
     every = _all_gather_object(mine)
     if len({len(x) for x in every}) != 1:
         return (None, {}) if with_keys else None
@@ -825,8 +851,8 @@ def write_portable_optimizer(
     if why:
         from .tp_native import _print_rank0
         _print_rank0(
-            f"Unsloth: {output_dir} resumes only on the layout it was saved on: the optimizer state of {why} "
-            "is not written in the 1-GPU form."
+            f"Unsloth: {output_dir} resumes only on the layout it was saved on: its optimizer state is not "
+            f"written in the 1-GPU form ({why})."
         )
 
 
@@ -1187,7 +1213,11 @@ def _keep_adafactor_precision(inner, state_dict):
         live = inner.state.get(p) or {}
         for name, value in (state_dict["state"].get(key) or {}).items():
             now = live.get(name)
-            if type(value) is type(now) is torch.Tensor and value.dtype != now.dtype:
+            if (
+                isinstance(value, torch.Tensor)
+                and type(value) is type(now)
+                and value.dtype != now.dtype
+            ):
                 live[name] = value.detach().to(now.device, copy = True)
 
 
@@ -2084,6 +2114,9 @@ def install_portable_resume(trainer):
             or _sharded_trainer(trainer)
         ):
             return original(checkpoint, *args, **kwargs)
+        from .adafactor_sharded import refuse_adafactor_on_another_layout
+
+        refuse_adafactor_on_another_layout(trainer, checkpoint)
         has_opt = os.path.isfile(os.path.join(checkpoint, PORTABLE_OPTIMIZER))
         tp_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_tp"))
         ep_dir = os.path.isdir(os.path.join(checkpoint, "unsloth_ep"))

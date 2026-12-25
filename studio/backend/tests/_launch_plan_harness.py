@@ -577,6 +577,12 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+# A server that can leave out the prompt passes of small checkpoints.
+PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
+PROFILES["gfx1151_torch_span_off"] = {
+    **PROFILES["gfx1151_torch_span"],
+    "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
+}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -589,6 +595,14 @@ PROFILES["pin_oi_lib_torch_igpu"] = {**PROFILES["pin_oi_lib"], **_TORCH_IGPU}
 # R9700 and an RX 9060 XT host).
 PROFILES["vk_igpu_first"] = {"vk_igpu": (0, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 15824)}
 PROFILES["vk_igpu_last"] = {"vk_igpu": (1, "AMD Radeon Graphics (RADV RAPHAEL_MENDOCINO)", 21205)}
+# An NVIDIA card run through Vulkan (measured rows of an RTX 5090 PC on Windows).
+PROFILES["vk_nvidia"] = {"card": "NVIDIA GeForce RTX 5090", "free_mib": 31419, "total_mib": 32187}
+PROFILES["vk_nvidia_64k"] = {
+    **PROFILES["vk_nvidia"],
+    "ctx": 65536,
+    "n_parallel": 1,
+    "disable_vision": True,
+}
 PROFILES["r9700_hip_mask"] = {"hc_lib": True, "env": {"HIP_VISIBLE_DEVICES": "0"}}
 # The same cards on a build whose libraries read the RDNA4 prompt kernels.
 for _n in (
@@ -761,8 +775,12 @@ def cells(full = None):
         (64, "pin_oi_lib_off"),
     ):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 8, 4, ram, profile)
+    for profile in ("pin_oi_lib", "pin_oi_lib_no_keep", "pin_oi_lib_off"):
+        add("cuda-linux", "gemma4_26b_a4b_q4kxl", 10, 4, 32, profile)
+    add("cuda-win", "gemma4_26b_a4b_q4kxl", 10, 4, 32, "pin_oi_lib")
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 16, 4, 64, "pin_oi_lib")
-    add("rocm-linux", "qwen38_27b_q4kxl", 24, 4, 64, "pin_oi_lib")
+    for vram in (24, 32):
+        add("rocm-linux", "qwen38_27b_q4kxl", vram, 4, 64, "pin_oi_lib")
     for group in ("rocm-linux", "cuda-linux"):
         for profile in ("pin_oi_lib", "pin_oi_lib_nomark"):
             add(group, "qwen4_35b_a3b_q4kxl", 16, 4, 64, profile)
@@ -1011,6 +1029,10 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for profile in ("c32k_txt", "c32k_txt_off", "c32k_txt_c2", "c32k_txt_off_c2"):
             add(group, "qwen4_35b_a3b_q4kxl", 24, 4, 32, profile)
+    # NVIDIA over Vulkan: the driver takes about 3 GB more after a few prompts, so a full card runs without coopmat2.
+    for model in ("qwen4_35b_a3b_q4kxl", "gemma4_26b_a4b_q4kxl", "inkling2_mini_q4kxl"):
+        add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
+    add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     # Qwen4-35B-A3B on that Strix Halo (#24261 kept it in system RAM): the whole model stays on the GPU.
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
     # That RTX Spark (Studio's Auto NemoChonk plan, r14.2, was refused at load for a 61602 MiB margin).
@@ -1046,6 +1068,20 @@ def cells(full = None):
     for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
+        add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for profile in ("gfx1151_torch", "gfx1151_torch_pk"):
+        add("rocm-win", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
+    for model in (
+        "inkling2_mini_q4kxl",
+        "qwen35_9b_q4kxl",
+        "qwen38_27b_q4kxl",
+        "qwen4_35b_a3b_q4kxl",
+        "gemma4_26b_a4b_q4kxl",
+    ):
+        add("rocm-linux", model, 100, 4, 128, "gfx1151_torch_span")
+    add("rocm-linux", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span_off")
+    add("rocm-win", "qwen38_27b_q4kxl", 100, 4, 128, "gfx1151_torch_span")
     # Muse on that Strix Halo, planned blind and with the pool a ROCm torch reads.
     for profile in ("gfx1151_hip", "gfx1151_hip_off", "gfx1151_torch"):
         add("rocm-win", "muse_glimmer_q4kxl", 100, 4, 128, profile)
@@ -1075,6 +1111,10 @@ def cells(full = None):
             add(group, model, 4, 3, 64, "cpu_build_64g")
     for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs"):
         add("cpu-linux", model, 0, 0, 16, "cpu_build_4g")
+    # Unused MTP head in the file: whole model on 24 GB, experts in RAM on 16 GB.
+    for group in ("cuda-linux", "cuda-win"):
+        for vram in (16, 24):
+            add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -1945,6 +1985,10 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
     phys = PROFILES[cell["profile"]].get("phys", 8)
     ram = int(PROFILES[cell["profile"]].get("ram_mib", cell["ram_gb"] * 1024)) * MIB
     avail = int(PROFILES[cell["profile"]].get("avail_mib", cell_avail_gb(cell) * 1024)) * MIB
+    # RAM the prompt cache of another loaded model still grows into.
+    other_cache = PROFILES[cell["profile"]].get("other_cache_mib")
+    if other_cache:
+        L.LlamaCppBackend._other_sized_cache_mib = lambda self: other_cache
 
     if torch is not None:
         if vendor == "cuda":
@@ -2231,7 +2275,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         ) or _lazyrd_reads(d, g, name, *a, **k)
     if prof.get("pin_oi_lib"):
         _oi_reads = L._lib_reads_env
-        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS)
+        _oi_names = frozenset(row.env for row in L._PIN_OPT_INS) | {L._LM_GROW_FLOOR_ENV}
         L._lib_reads_env = lambda d, g, name, *a, **k: name in _oi_names or _oi_reads(
             d, g, name, *a, **k
         )
@@ -2254,6 +2298,15 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
         _hk_reads = L._lib_reads_env
         L._lib_reads_env = lambda d, g, name, *a, **k: name == L._HYBRID_KEEP_ENV or _hk_reads(
             d, g, name, *a, **k
+        )
+    # The disk of the machine that plans must not decide.
+    from core.inference import page_read_ahead
+
+    page_read_ahead._drive_is_fast = lambda _path: not prof.get("hard_disk")
+    if prof.get("no_lazy_mode"):
+        _lz_caps = B.probe_server_capabilities
+        B.probe_server_capabilities = staticmethod(
+            lambda *a, **k: {**_lz_caps(*a, **k), "supports_lazy_mode": False}
         )
     if prof.get("cpu_quota"):
         L._cpu_quota = lambda *a, **k: prof["cpu_quota"]
@@ -2349,6 +2402,11 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
             "GGML_HIP_HC_PROMPT_FUSE",
             "GGML_CUDA_MOE_REDUCE_COL_GRID",
         ) or _hc_reads(d, g, name, *a, **k)
+    if prof.get("ckpt_span_lib"):
+        _span_reads = L._lib_reads_env
+        L._lib_reads_env = lambda d, g, name, *a, **k: (
+            name == "LLAMA_SERVER_CKPT_MIN_SPAN" or _span_reads(d, g, name, *a, **k)
+        )
     if prof.get("prompt_kernel_lib") and hasattr(L, "_HIP_QWEN4_PROMPT_KERNELS"):
         _pk_reads = L._lib_reads_env
         _pk_names = frozenset(
@@ -2358,6 +2416,7 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
                 "GGML_HIP_HC_UPMIX",
                 L._HIP_FA_256_GROUP_ENV,
                 "GGML_HIP_FA_512_GROUP",
+                "LLAMA_SWA_KV_MAX",
                 L._QSA_BIT_MASK_ENV,
                 L._QSA_COMPACT_ALLFIT_ENV,
             }
@@ -2512,16 +2571,38 @@ def flag(a, *names):
     return hit
 
 
+# match / min / max tokens of the ngram-mod that a bare --spec-default turns on (llama.cpp common/arg.cpp).
+SPEC_DEFAULT_NGRAM_MOD = {"match": "24", "min": "48", "max": "64"}
+
+
+def spec_summary(a):
+    st = flag(a, "--spec-type")
+    kinds = [] if st in (None, "none") else st.replace("draft-", "").split(",")
+    default = "--spec-default" in a
+    ngram = default or "ngram-mod" in kinds
+    kinds = [k for k in kinds if k != "ngram-mod"]
+    out = []
+    if ngram:
+        absent = SPEC_DEFAULT_NGRAM_MOD if default else {}
+        knobs = (
+            str(flag(a, f"--spec-ngram-mod-n-{k}") or absent.get(k, "-"))
+            for k in ("match", "min", "max")
+        )
+        out.append("ngram-mod:" + "/".join(knobs) + ("+default" if default else ""))
+    if kinds:
+        out.append(
+            ",".join(kinds)
+            + ":%s" % (flag(a, "--spec-draft-n-max") or "dflt")
+            + ("+md" if flag(a, "-md", "--model-draft") else "")
+        )
+    return ",".join(out) or "none"
+
+
 def summary(row, models_dir = None):
     if not row.get("argv"):
         return "NO LAUNCH " + (row.get("error") or "")[:120].replace("\n", " ")
     a = normalize(row["argv"], models_dir)
-    st = flag(a, "--spec-type")
-    spec = "none" if st in (None, "none") else st.replace("draft-", "")
-    if spec != "none":
-        spec += ":" + str(flag(a, "--spec-draft-n-max") or "dflt")
-        if flag(a, "-md", "--model-draft"):
-            spec += "+md"
+    spec = spec_summary(a)
     mmproj = flag(a, "--mmproj")
     parts = [
         "c=%s" % flag(a, "-c", "--ctx-size"),
@@ -2585,6 +2666,13 @@ _HARNESS_ENV = (
 )
 
 
+def needs_fork():
+    """Skips the calling test on Windows; Linux plans the cuda-win and rocm-win cells with a spoofed platform."""
+    if not hasattr(os, "fork"):
+        import pytest
+        pytest.skip(reason = "the launch-plan harness needs os.fork, which Windows does not have")
+
+
 def run_plans(
     runs,
     models_dir,
@@ -2594,6 +2682,7 @@ def run_plans(
     timeout = 1800,
 ):
     """Plan [(cells, Studio variables, harness variables)] with one Studio import; one {cell id: row} per entry."""
+    needs_fork()
     todo, parts = [], []
     for i, (run_cells, env, harness_env) in enumerate(runs):
         by_group = {}

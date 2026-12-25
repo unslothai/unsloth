@@ -1635,6 +1635,11 @@ export const tr = {
       failedToDeleteRun: "Çalıştırma silinemedi",
       failedToRenameChat: "Sohbet yeniden adlandırılamadı",
       failedToRenameRun: "Çalıştırma yeniden adlandırılamadı",
+      filesKept: "Kopyalanmadı: {names}",
+      filesKeptDescription: "Sohbetin önceki klasöründe kalıyorlar ve model artık onları orada açamıyor.",
+      filesKeptOwnFolder: "Bu proje kendi klasörünüzde çalışıyor, bu yüzden oraya hiçbir şey eklenmedi. Dosyalar sohbetin önceki klasöründe kalıyor ve model artık onları orada açamıyor.",
+      filesRenamed: "Yeni adla kopyalandı: {names}",
+      filesRenamedDescription: "Eski ad zaten başka bir dosyadaydı.",
     },
   },
   settings: {
@@ -2041,7 +2046,6 @@ export const tr = {
       fromAppsDescription:
         "Bu uygulamalar bu bilgisayarda bulundu. İçe aktarmadan önce neleri almak istediğini gözden geçir.",
       lastImported: "Son içe aktarma: {when}",
-      reviewFirst: "İçe aktarmadan önce mevcut öğeleri gözden geçir",
       recents: "Proje dışındaki sohbetler",
       chatCount: "{count} sohbet",
       chatCountOne: "1 sohbet",
@@ -2077,7 +2081,26 @@ export const tr = {
       addedInstructions: "Talimatlar belleğe eklendi.",
       addedMcpServer: "1 MCP sunucusu kapalı olarak eklendi.",
       addedMcpServers: "{count} MCP sunucusu kapalı olarak eklendi.",
-      notFound: "Bu bilgisayarda {source} sohbetleri bulunamadı.",
+      notFound: "Bu bilgisayarda sohbet içeren başka bir uygulama bulunamadı.",
+      unreadable:
+        "{source} burada, ancak sohbetleri okunamadı. Uygulamayı kapatıp yeniden deneyin.",
+      checkingApps: "Bu bilgisayardaki uygulamalar aranıyor…",
+      llamaCppDescription:
+        "Sohbetleri tarayıcınızda, bu yüzden önce dışa aktarın",
+      llamaCppTitle: "llama.cpp'den içe aktar",
+      llamaCppIntro:
+        "llama.cpp sohbetleri onu kullandığınız tarayıcıda saklar ve diğer uygulamalar onları orada okuyamaz. Dışa aktarmak yalnızca bir an sürer.",
+      llamaCppOpen: "Sohbet ettiğiniz tarayıcıda llama.cpp'yi açın.",
+      llamaCppExport:
+        "Settings > Data bölümüne gidin, Everything seçeneğini seçip Export'a tıklayın.",
+      llamaCppChoose:
+        "İndirilen dosyayı burada seçin. Bunu daha sonra yinelerseniz yalnızca yeni olanlar eklenir.",
+      chooseFile: "Dosya seç…",
+      importAlreadyHere: "Zaten Unsloth'ta, yeni bir şey yok: {count}.",
+      importKnown:
+        "Zaten Unsloth'ta: {updated} sohbete yeni mesaj eklendi, {unchanged} sohbette değişiklik yok.",
+      skippedChats:
+        "Atlandı: mesajı olmayan veya daha önce Unsloth'tan silinen {count} sohbet.",
       fromFileSection: "Dosyalardan içe aktar",
       importFiles: "Dosyalar…",
       importFolder: "Klasör…",
@@ -2720,6 +2743,16 @@ export const tr = {
         sttLoaded: "Yüklendi",
         sttUnavailable:
           "Bu sunucuda yüklü değil. Yerel dikteyi etkinleştirmek için `unsloth studio update` komutunu çalıştırın.",
+        sttWhisperCppPending:
+          "whisper.cpp henüz yüklü değil, bu yüzden dikte Transformers ile çalışıyor. Studio, uygun bir sürüm çıkar çıkmaz onu arka planda yükler.",
+        sttWhisperCppMissing:
+          "whisper.cpp yüklü değil, bu yüzden dikte Transformers ile çalışıyor.",
+        sttWhisperCppIncomplete:
+          "whisper.cpp dosyaları eksik, bu yüzden dikte Transformers ile çalışıyor.",
+        sttWhisperCppRepair:
+          "Onarmak için `unsloth studio update` komutunu çalıştırın.",
+        sttWhisperCppFailed:
+          "whisper.cpp başarısız oldu, bu yüzden dikte Studio yeniden başlatılana kadar Transformers ile çalışıyor.",
         sttRetry: "Yeniden dene",
         sttDownloadChecking: "İndirme durumu denetleniyor…",
         sttNotDownloaded: "İndirilmedi",
@@ -5191,6 +5224,11 @@ export const tr = {
         dockerUpdateCommand: "Docker güncelleme komutu",
         dockerPullThenRecreate: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aynı docker run komutu ve aynı birimlerle yeniden başlatın. Birimler Unsloth'un verilerini korur:",
         dockerPullCommand: "docker pull komutu",
+        dockerDataNotKept: "Unsloth'un verileri adlandırılmış bir birimde veya ana makinedeki bir klasörde değil; bu nedenle bu kapsayıcı silindiğinde hesabınız, sohbetleriniz, projeleriniz ve eğitilen modelleriniz kaybolur.",
+        dockerCopyData: "Bunları korumak için en yeni imaja geçmeden önce yeni bir birime kopyalayın. Komut önce Unsloth'u durdurur. Kapsayıcının başka klasörlerine kaydedilen dosyalar kopyalanmaz. Windows'ta komutu Komut İstemi'nde (cmd) çalıştırın, çünkü PowerShell kopyayı bozabilir:",
+        dockerCopyDataCommand: "Docker kopyalama komutu",
+        dockerPullThenAddVolume: "Ardından en yeni imajı çekin, kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutuyla yeniden başlatın:",
+        dockerVolumeOption: "docker run birim seçeneği",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:
           "Daha yeni bir masaüstü uygulaması sürümü olup olmadığını denetleyin.",
@@ -7961,19 +7999,11 @@ export const tr = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "Arka uç güncelleniyor...",
-    updatingUnslothAndBackend: "Unsloth ve arka uç güncelleniyor...",
-    downloadingApp: "Uygulama güncellemesi indiriliyor...",
-    installing: "Güncelleme yükleniyor...",
+    updatingUnslothAndBackend: "Unsloth ve arka uç güncelleniyor",
+    installing: "Güncelleme yükleniyor",
+    restartWhenDone: "Kurulum bittiğinde Unsloth yeniden başlatılacak.",
     failed: "Güncelleme başarısız oldu",
-    updating: "Güncelleniyor...",
-    updatingBackendDetail:
-      "Bu işlem birkaç dakika sürebilir. Uygulamayı kapatmayın.",
-    percentDownloaded: "%{percent} indirildi",
-    restartShortly: "Uygulama birazdan yeniden başlatılacak.",
     failedDetail: "Güncelleme sırasında bir sorun oluştu.",
-    downloadingFile: "İndiriliyor: {file}",
-    downloadingAppLabel: "Uygulama güncellemesi indiriliyor",
     skipRestart: "Atla ve Yeniden Başlat",
     banner: {
       dismiss: "Uygulama güncelleme bildirimini kapat",
@@ -8154,6 +8184,16 @@ export const tr = {
       title: "Unsloth’a hoş geldiniz",
       titleName: "Hoş geldiniz, {name}",
       body: "Açık modelleri doğrudan bilgisayarınızda çalıştırın ve eğitin.",
+    },
+    import: {
+      title: "Sohbetlerinizi getirin",
+      body: "Bu bilgisayarda bulundu. Asılları yerinde kalır.",
+      doneTitle: "İçe aktarıldı",
+      doneBody: "Sohbetleriniz kenar çubuğunda",
+      failed:
+        "{sources} içe aktarılamadı. Ayarlar'dan yeniden deneyebilirsiniz.",
+      partial:
+        "{sources} içindeki bazı sohbetler içe aktarılamadı. Ayarlar'dan yeniden deneyebilirsiniz.",
     },
     profile: {
       label: "Adınız",
@@ -8370,6 +8410,7 @@ export const tr = {
       droppedImagesFailed: "Bırakılan görseller eklenemedi",
       droppedDocumentFailed: "Bırakılan belge eklenemedi",
       audioReadFailed: "Bu ses dosyası okunamadı.",
+      loadChatFailed: "Bu sohbet yüklenemedi",
       prepareAttachmentsFailed: "Ekler hazırlanamadı",
       removeOrRetryFile: "Dosyayı kaldırın veya tekrar deneyin, ardından mesajınızı gönderin.",
       sendWithoutFile: "Dosyasız gönder",
@@ -8651,6 +8692,8 @@ export const tr = {
     edit: "Düzenle",
     editResponse: "Yanıtı düzenle",
     continueResponse: "Yanıtı sürdür",
+    continueBlockedByTools: "Araç kullanan yanıtlar için kullanılamaz",
+    continueBlockedBySources: "Kaynak gösterilen yanıtlar için kullanılamaz",
     refresh: "Yenile",
     readAloud: "Sesli oku",
     stopReading: "Okumayı durdur",

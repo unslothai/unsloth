@@ -4,6 +4,7 @@
 import functools
 import inspect
 import os
+import sys
 import time
 
 import torch
@@ -13,6 +14,7 @@ __all__ = [
     "demote_for_training",
     "before_cache_growth",
     "layers_lifted",
+    "cached_experts",
 ]
 
 # Set by an out-of-memory generate after a promotion: promotion stays off for the process.
@@ -73,6 +75,17 @@ def _lifted(swapper):
     return getattr(swapper, "lifted", False) is True
 
 
+def _caches_experts(swapper):
+    """The running generate reads its routed experts only (BlockSwap.lift_experts)."""
+    return getattr(swapper, "_experts", None) is not None
+
+
+def cached_experts(model):
+    """The running generate's reader of routed experts (unsloth_zoo.offloaded_experts), else None. A captured decode
+    step is cut where it copies them."""
+    return getattr(_live_swap(model), "_experts", None)
+
+
 def layers_lifted(model):
     """Whether every offload_layers layer of `model` is in GPU memory for the running generate."""
     swapper = _live_swap(model)
@@ -82,7 +95,10 @@ def layers_lifted(model):
 def _demotable(swapper):
     state = swapper.__dict__
     return bool(
-        state.get("_vram_demotable") or state.get("_host_decode_promoted") or _lifted(swapper)
+        state.get("_vram_demotable")
+        or state.get("_host_decode_promoted")
+        or _lifted(swapper)
+        or _caches_experts(swapper)
     )
 
 
@@ -264,6 +280,16 @@ def _usable_bytes(model, device):
     return _offload_free_bytes(model, [device])[device]
 
 
+def _lift_shortfall(swapper, budget):
+    """Bytes that `lift` lacks beside `budget`; 0 when it would not lift these layers whatever is free."""
+    if not (
+        hasattr(swapper, "_pool_sizes") and hasattr(swapper, "_can_lift") and swapper._can_lift()
+    ):
+        return 0
+    layers = sum(b.nbytes() for b in swapper.blocks if not b.in_vram())
+    return max(0, layers - int(budget) - sum(n for _, n in swapper._pool_sizes()))
+
+
 def _promote(
     model,
     swapper,
@@ -276,20 +302,38 @@ def _promote(
     lift_need = need if lift_need is None else min(need, lift_need)
     torch.cuda.empty_cache()
     free = _usable_bytes(model, device)
+    if free < need and _caches_experts(swapper):
+        # The cache of experts goes first: the other weights stay for this generate.
+        swapper._experts.drop_cache()
+        torch.cuda.empty_cache()
+        free = _usable_bytes(model, device)
     if free < (lift_need if _lifted(swapper) else need) and _demotable(swapper):
         demote_for_training(model)
         free = _usable_bytes(model, device)
-    if _lifted(swapper):
+    if _lifted(swapper) or _caches_experts(swapper):
         return 0, 0, 0.0
     budget = free - need
     start = time.perf_counter()
     if hasattr(swapper, "lift") and _streams_host_layers(swapper):
         # All of them at once: the slots they stream through are free too, and the fast decode runs its CUDA graphs.
         host, host_bytes = swapper.lift({device: free - lift_need})
+        # GRPO can move its optimizer to host RAM for this rollout.
+        make_room = swapper.__dict__.get("_unsloth_make_room")
+        missing = _lift_shortfall(swapper, free - lift_need) if make_room and not host else 0
+        if missing and make_room(missing):
+            torch.cuda.empty_cache()
+            free = _usable_bytes(model, device)
+            budget = free - need
+            host, host_bytes = swapper.lift({device: free - lift_need})
         if host:
             _demote_on_train(model)
             _print_host_once(swapper, host, host_bytes, lift_need)
             return 0, 0, time.perf_counter() - start
+    layers = _lift_experts(swapper, {device: budget})
+    if layers:
+        _demote_on_train(model)
+        _print_experts_once(swapper, layers)
+        return 0, 0, time.perf_counter() - start
     if budget <= 0:
         return 0, 0, 0.0
     moved = nbytes = 0
@@ -345,6 +389,39 @@ def before_cache_growth(model, layers, swapper, kv_len, past_key_values):
     return True
 
 
+def _expert_cache_on():
+    """UNSLOTH_DECODE_EXPERT_CACHE; unset: Linux with an NVIDIA card, where it is measured (Windows and AMD are not)."""
+    value = os.environ.get("UNSLOTH_DECODE_EXPERT_CACHE", "auto").strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    if value in ("1", "true", "yes", "on"):
+        return True
+    return sys.platform.startswith("linux") and getattr(torch.version, "hip", None) is None
+
+
+def _lift_experts(swapper, budgets):
+    """MoE layers: a token is routed to a few experts of each, so only those cross PCIe."""
+    lift = getattr(swapper, "lift_experts", None)
+    return lift(budgets) if lift is not None and _expert_cache_on() else 0
+
+
+def _expert_cache_room(model, rows, prompt_len, new_tokens, floor):
+    """What a generate leaves for the cache of experts after its prompt: free memory less the KV cache still to come."""
+    kv = _kv_bytes(model, rows, prompt_len + new_tokens) - _kv_bytes(model, rows, prompt_len)
+    return lambda device: _usable_bytes(model, device) - int((kv + floor) * _MARGIN)
+
+
+def _print_experts_once(swapper, layers):
+    if swapper.__dict__.get("_unsloth_experts_decode_printed"):
+        return
+    swapper.__dict__["_unsloth_experts_decode_printed"] = True
+    print(
+        f"Unsloth: generate reads only the experts each token is routed to in {layers} offloaded layers and keeps "
+        "the most used ones in spare GPU memory; training gets the memory back. "
+        "UNSLOTH_DECODE_EXPERT_CACHE = 0 turns this off."
+    )
+
+
 def _print_host_once(swapper, moved, nbytes, need):
     # Every GRPO rollout copies them again: say it once per installed swap.
     if swapper.__dict__.get("_unsloth_host_decode_printed"):
@@ -365,7 +442,7 @@ def demote_for_training(model):
     moved = nbytes = 0
     if swapper.__dict__.get("_vram_demotable"):
         moved, nbytes = swapper.demote_vram_promotions()
-    if _lifted(swapper):
+    if _lifted(swapper) or _caches_experts(swapper):
         moved += swapper.unlift()
     if swapper.__dict__.get("_host_decode_promoted"):
         host, host_bytes = swapper.demote_host_promotions(reversible = True)
@@ -514,6 +591,8 @@ def generate_with_decode_promote(generate, for_training = None):
             # One generate already ran out of memory: from here on all layers move only beside the full cache.
             lift_need = need
         swapper.__dict__[_CALL] = (working, kept_rows + all_rows)
+        if _caches_experts(swapper):
+            swapper._experts.prepare(rows * prompt_len)
         moved, nbytes, seconds = _promote(self, swapper, device, need, lift_need)
         if moved:
             _demote_on_train(self)
@@ -523,6 +602,12 @@ def generate_with_decode_promote(generate, for_training = None):
                 f"GPU memory, keeping {need / 2**30:.2f} GiB free for the generate ({still} stay on disk); they go "
                 "back to disk when training resumes. UNSLOTH_DECODE_PROMOTE = 0 turns this off."
             )
+        experts = getattr(swapper, "_experts", None)
+        if experts is not None:
+            experts.spare = _expert_cache_room(
+                self, rows, prompt_len, new_tokens, _floor_bytes(swapper)
+            )
+            experts.prompt_peak = 0
         base = torch.cuda.memory_allocated(device)
         peak = [base]
         # The allocator's high-water mark counts for this call only if it set a new one.
@@ -544,13 +629,18 @@ def generate_with_decode_promote(generate, for_training = None):
         redos = _eager_redos()
         try:
             output = generate(self, *args, **kwargs)
-        except torch.OutOfMemoryError:
+        except RuntimeError as error:
+            # The model runs its experts past their module (BlockSwap declines the next lift_experts by itself).
+            whole_layers = getattr(error, "_unsloth_needs_whole_layers", False)
+            if not whole_layers and not isinstance(error, torch.OutOfMemoryError):
+                raise
             if not _demotable(swapper):
                 raise
             if not _replayable(kwargs):
                 # A streamer, caller cache or stateful processor holds the failed attempt's tokens: no retry.
                 demote_for_training(self)
-                _after_out_of_memory(swapper)
+                if not whole_layers:
+                    _after_out_of_memory(swapper)
                 raise
             out_of_memory = True
         finally:
@@ -559,23 +649,35 @@ def generate_with_decode_promote(generate, for_training = None):
             # Outside the handler: its traceback keeps the failed call's frames alive.
             demote_for_training(self)
             torch.cuda.empty_cache()
-            later = _after_out_of_memory(swapper)
+            later = None if whole_layers else _after_out_of_memory(swapper)
             if state is not None:
                 checkpointing, modes = state
                 for_training(self, use_gradient_checkpointing = checkpointing)
                 for m, mode in modes or ():
                     m.training = mode
-            print(
-                "Unsloth: generate ran out of memory beside offload_layers layers moved into GPU memory: they are back "
-                f"on disk / in host RAM and the generate runs again without them; generate {later}"
-            )
+            if whole_layers:
+                print(
+                    "Unsloth: this model cannot read single experts from offload_layers layers: the generate runs again "
+                    "with whole layers."
+                )
+            else:
+                print(
+                    "Unsloth: generate ran out of memory beside offload_layers layers moved into GPU memory: they are back "
+                    f"on disk / in host RAM and the generate runs again without them; generate {later}"
+                )
             if rng is not None:
                 _set_rng_state(rng)
             return generate(self, *args, **kwargs)
         if promoted and _eager_redos() > redos:
             # The decode graphs' own fallback repeated this generate, without them.
             _after_out_of_memory(swapper)
-        high = torch.cuda.max_memory_allocated(device)
+        if experts is not None:
+            # The cache of experts grew into what the prompt left: only the prompt's own peak counts.
+            if experts.prompt_peak <= prior_peak:
+                return output
+            peak[0] = high = experts.prompt_peak
+        else:
+            high = torch.cuda.max_memory_allocated(device)
         if high > prior_peak:
             peak[0] = max(peak[0], high)
         if grows is not None:

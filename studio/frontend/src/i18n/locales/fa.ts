@@ -1631,6 +1631,11 @@ export const fa = {
       failedToDeleteRun: "حذف اجرا ناموفق بود",
       failedToRenameChat: "تغییر نام گفتگو ناموفق بود",
       failedToRenameRun: "تغییر نام اجرا ناموفق بود",
+      filesKept: "کپی نشد: {names}",
+      filesKeptDescription: "در پوشهٔ قبلی گفتگو می‌مانند و مدل دیگر نمی‌تواند آن‌ها را آنجا باز کند.",
+      filesKeptOwnFolder: "این پروژه در پوشهٔ خود شما کار می‌کند، برای همین چیزی به آن اضافه نشد. فایل‌ها در پوشهٔ قبلی گفتگو می‌مانند و مدل دیگر نمی‌تواند آن‌ها را آنجا باز کند.",
+      filesRenamed: "با نام تازه کپی شد: {names}",
+      filesRenamedDescription: "فایل دیگری از پیش نام قبلی را داشت.",
     },
   },
   settings: {
@@ -2035,7 +2040,6 @@ export const fa = {
       fromAppsDescription:
         "این برنامه‌ها در این رایانه شناسایی شده‌اند. پیش از وارد کردن، محتوای موردنظر را بررسی کنید.",
       lastImported: "آخرین وارد کردن: {when}",
-      reviewFirst: "بررسی موارد موجود پیش از وارد کردن",
       recents: "گفتگوهای خارج از پروژه‌ها",
       chatCount: "{count} گفتگو",
       chatCountOne: "۱ گفتگو",
@@ -2071,7 +2075,26 @@ export const fa = {
       addedInstructions: "دستورالعمل‌ها به حافظه اضافه شدند.",
       addedMcpServer: "۱ سرور MCP به‌صورت غیرفعال اضافه شد.",
       addedMcpServers: "{count} سرور MCP به‌صورت غیرفعال اضافه شد.",
-      notFound: "هیچ گفتگویی از {source} در این رایانه پیدا نشد.",
+      notFound: "برنامهٔ دیگری با گفتگو در این رایانه پیدا نشد.",
+      unreadable:
+        "{source} اینجاست، اما گفتگوهای آن خوانده نشد. آن را ببندید و دوباره تلاش کنید.",
+      checkingApps: "در حال جستجوی برنامه‌ها در این رایانه…",
+      llamaCppDescription:
+        "گفتگوهای آن در مرورگر شماست، پس ابتدا آن‌ها را برون‌بری کنید",
+      llamaCppTitle: "درون‌ریزی از llama.cpp",
+      llamaCppIntro:
+        "llama.cpp گفتگوها را در همان مرورگری نگه می‌دارد که از آن استفاده می‌کنید و برنامه‌های دیگر نمی‌توانند آن‌ها را بخوانند. برون‌بری فقط چند لحظه طول می‌کشد.",
+      llamaCppOpen: "llama.cpp را در مرورگری که با آن گفتگو می‌کنید باز کنید.",
+      llamaCppExport:
+        "به Settings > Data بروید، Everything را انتخاب کنید و روی Export بزنید.",
+      llamaCppChoose:
+        "فایل دانلودشده را اینجا انتخاب کنید. اگر بعداً دوباره انجام دهید، فقط موارد جدید اضافه می‌شود.",
+      chooseFile: "انتخاب فایل…",
+      importAlreadyHere: "از قبل در Unsloth و بدون مورد جدید: {count}.",
+      importKnown:
+        "از قبل در Unsloth: ‏{updated} پیام جدید گرفتند، {unchanged} بدون تغییر.",
+      skippedChats:
+        "کنار گذاشته شد: {count} بدون پیام یا قبلاً از Unsloth حذف‌شده.",
       fromFileSection: "وارد کردن از فایل‌ها",
       importFiles: "فایل‌ها…",
       importFolder: "پوشه…",
@@ -2712,6 +2735,16 @@ export const fa = {
         sttLoaded: "بارگذاری شده",
         sttUnavailable:
           "روی این سرور نصب نشده است. برای فعال کردن دیکتهٔ محلی، `unsloth studio update` را اجرا کنید.",
+        sttWhisperCppPending:
+          "whisper.cpp هنوز نصب نشده است، بنابراین دیکته با Transformers اجرا می‌شود. Studio به‌محض آماده شدن نسخهٔ سازگار، آن را در پس‌زمینه نصب می‌کند.",
+        sttWhisperCppMissing:
+          "whisper.cpp نصب نشده است، بنابراین دیکته با Transformers اجرا می‌شود.",
+        sttWhisperCppIncomplete:
+          "برخی فایل‌های whisper.cpp موجود نیست، بنابراین دیکته با Transformers اجرا می‌شود.",
+        sttWhisperCppRepair:
+          "برای تعمیر آن، `unsloth studio update` را اجرا کنید.",
+        sttWhisperCppFailed:
+          "whisper.cpp ناموفق بود، بنابراین دیکته تا راه‌اندازی دوبارهٔ Studio با Transformers اجرا می‌شود.",
         sttRetry: "تلاش دوباره",
         sttDownloadChecking: "در حال بررسی وضعیت دانلود…",
         sttNotDownloaded: "دانلود نشده",
@@ -5178,6 +5211,11 @@ export const fa = {
         dockerUpdateCommand: "دستور به‌روزرسانی Docker",
         dockerPullThenRecreate: "برای رفتن به جدیدترین ایمیج، آن را دریافت کنید، سپس کانتینر را حذف کنید و با همان دستور docker run و همان volumeها دوباره اجرا کنید. volumeها داده‌های Unsloth را نگه می‌دارند:",
         dockerPullCommand: "دستور docker pull",
+        dockerDataNotKept: "داده‌های Unsloth روی یک volume نام‌دار یا پوشه‌ای از میزبان نیست، بنابراین با حذف این کانتینر حساب، گفتگوها، پروژه‌ها و مدل‌های آموزش‌دیدهٔ شما از بین می‌روند.",
+        dockerCopyData: "برای نگه داشتن آن‌ها، پیش از رفتن به جدیدترین ایمیج آن‌ها را در یک volume جدید کپی کنید. این دستور ابتدا Unsloth را متوقف می‌کند. فایل‌هایی که در پوشه‌های دیگر کانتینر ذخیره شده‌اند کپی نمی‌شوند. در Windows آن را در خط فرمان (cmd) اجرا کنید، چون PowerShell ممکن است نسخهٔ کپی‌شده را خراب کند:",
+        dockerCopyDataCommand: "دستور کپی Docker",
+        dockerPullThenAddVolume: "سپس جدیدترین ایمیج را دریافت کنید، کانتینر را حذف کنید و با همان دستور docker run، همراه با گزینهٔ volume زیر، دوباره اجرا کنید:",
+        dockerVolumeOption: "گزینهٔ volume برای docker run",
         desktopReady: "به‌روزرسانی‌های برنامهٔ دسکتاپ",
         desktopReadyDescription:
           "بررسی کنید که آیا نسخهٔ جدیدتری از برنامهٔ دسکتاپ در دسترس است.",
@@ -7936,19 +7974,11 @@ export const fa = {
     },
   },
   desktopUpdate: {
-    updatingBackend: "در حال به‌روزرسانی بک‌اند...",
-    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند...",
-    downloadingApp: "در حال دانلود به‌روزرسانی برنامه...",
-    installing: "در حال نصب به‌روزرسانی...",
+    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند",
+    installing: "در حال نصب به‌روزرسانی",
+    restartWhenDone: "پس از پایان نصب، Unsloth دوباره راه‌اندازی می‌شود.",
     failed: "به‌روزرسانی ناموفق بود",
-    updating: "در حال به‌روزرسانی...",
-    updatingBackendDetail:
-      "این کار ممکن است چند دقیقه طول بکشد. برنامه را نبندید.",
-    percentDownloaded: "{percent}% دانلود شد",
-    restartShortly: "برنامه به‌زودی دوباره راه‌اندازی می‌شود.",
     failedDetail: "هنگام به‌روزرسانی مشکلی پیش آمد.",
-    downloadingFile: "در حال دانلود {file}",
-    downloadingAppLabel: "در حال دانلود به‌روزرسانی برنامه",
     skipRestart: "رد کردن و راه‌اندازی دوباره",
     banner: {
       dismiss: "بستن اعلان به‌روزرسانی برنامه",
@@ -8128,6 +8158,16 @@ export const fa = {
       title: "به Unsloth خوش آمدید",
       titleName: "خوش آمدید، {name}",
       body: "مدل‌های باز را مستقیم روی رایانهٔ خودتان اجرا و آموزش دهید.",
+    },
+    import: {
+      title: "گفتگوهایتان را بیاورید",
+      body: "در این رایانه پیدا شد. نسخه‌های اصلی سر جای خود می‌مانند.",
+      doneTitle: "درون‌ریزی شد",
+      doneBody: "گفتگوهایتان در نوار کناری است",
+      failed:
+        "درون‌ریزی از {sources} انجام نشد. می‌توانید در تنظیمات دوباره تلاش کنید.",
+      partial:
+        "برخی از گفتگوهای {sources} درون‌ریزی نشد. می‌توانید دوباره در تنظیمات تلاش کنید.",
     },
     profile: {
       label: "نام شما",
@@ -8342,6 +8382,7 @@ export const fa = {
       droppedImagesFailed: "پیوست کردن تصاویر رهاشده ممکن نشد",
       droppedDocumentFailed: "پیوست کردن سند رهاشده ممکن نشد",
       audioReadFailed: "خواندن این فایل صوتی ممکن نشد.",
+      loadChatFailed: "بارگذاری این گفتگو ممکن نشد",
       prepareAttachmentsFailed: "آماده‌سازی پیوست‌ها ممکن نشد",
       removeOrRetryFile: "آن را حذف کنید یا دوباره تلاش کنید، سپس پیام را بفرستید.",
       sendWithoutFile: "ارسال بدون فایل",
@@ -8623,6 +8664,8 @@ export const fa = {
     edit: "ویرایش",
     editResponse: "ویرایش پاسخ",
     continueResponse: "ادامهٔ پاسخ",
+    continueBlockedByTools: "برای پاسخ‌هایی که از ابزار استفاده کرده‌اند در دسترس نیست",
+    continueBlockedBySources: "برای پاسخ‌های دارای منابع استنادشده در دسترس نیست",
     refresh: "تازه‌سازی",
     readAloud: "بلندخوانی",
     stopReading: "توقف خواندن",

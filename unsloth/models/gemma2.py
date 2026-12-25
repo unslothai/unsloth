@@ -19,6 +19,7 @@ from .llama import (
     _LazyDeviceScratch,
 )
 from .._gc_passes import collect_garbage
+from . import _decode_graphs
 from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices, DEVICE_TYPE
@@ -61,9 +62,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -562,14 +560,14 @@ def Gemma2Model_fast_forward_inference(
         SWA = None
         GA = None
     elif bsz != 1 or masked_keys:
-        SWA = _prepare_4d_causal_attention_mask_for_sdpa(
+        SWA = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
             seq_len,
             sliding_window = self.config.sliding_window,
         )
-        GA = _prepare_4d_causal_attention_mask_for_sdpa(
+        GA = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
