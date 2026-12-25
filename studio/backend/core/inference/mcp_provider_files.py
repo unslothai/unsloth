@@ -12,6 +12,7 @@ import re
 import threading
 import zipfile
 from collections import OrderedDict
+from time import monotonic
 
 _MAX_CHARS = 1_000_000
 _PDF_BATCH = 50
@@ -19,6 +20,12 @@ _PDF_BATCH = 50
 _PDFS: OrderedDict[bytes, tuple[str, int, bool]] = OrderedDict()
 _PDFS_LOCK = threading.Lock()
 _PDFS_MAX = 8
+# Per Word or Excel file: whole text and when to drop it. The hash is of the bytes this call just downloaded, so nobody
+# gets the text of a file they could not download. Not in _PDFS, whose lock is held for a whole parse.
+_OFFICE: OrderedDict[bytes, tuple[str, float]] = OrderedDict()
+_OFFICE_LOCK = threading.Lock()
+_OFFICE_MAX = 8
+_OFFICE_SECONDS = 600
 
 
 def _office_text(archive):
@@ -144,6 +151,22 @@ def _pdf_text(
     return ""
 
 
+def _kept_office_text(key, text = None):
+    """Keep `text`, or without one look it up. Each use renews the time, so the first entry is the oldest."""
+    with _OFFICE_LOCK:
+        now = monotonic()
+        while _OFFICE and next(iter(_OFFICE.values()))[1] <= now:
+            _OFFICE.popitem(last = False)
+        kept = _OFFICE.pop(key, None)
+        if text is None and kept:
+            text = kept[0]
+        if text is not None:
+            _OFFICE[key] = text, now + _OFFICE_SECONDS
+            if len(_OFFICE) > _OFFICE_MAX:
+                _OFFICE.popitem(last = False)
+    return text
+
+
 def _text(
     data,
     end = _MAX_CHARS,
@@ -152,14 +175,18 @@ def _text(
     if data.startswith(b"%PDF-"):
         return _pdf_text(data, end, stopped)
     if data.startswith(b"PK\x03\x04"):
-        result = io.StringIO()
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for line in _office_text(archive):
-                if result.tell() + len(line) > _MAX_CHARS:
-                    result.write("[Document preview truncated]")
-                    break
-                result.write(line + "\n")
-        return result.getvalue()
+        key = hashlib.sha256(data).digest()
+        text = _kept_office_text(key)
+        if text is None:
+            result = io.StringIO()
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                for line in _office_text(archive):
+                    if result.tell() + len(line) > _MAX_CHARS:
+                        result.write("[Document preview truncated]")
+                        break
+                    result.write(line + "\n")
+            text = _kept_office_text(key, result.getvalue())
+        return text
     if b"\x00" in data:
         raise ValueError("Unsupported binary file.")
     return data.decode("utf-8-sig")
