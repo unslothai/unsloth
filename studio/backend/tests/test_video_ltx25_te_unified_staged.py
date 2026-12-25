@@ -409,3 +409,28 @@ def test_the_last_clips_cache_is_given_back_before_a_new_prompt_is_encoded(
     )
     assert video_ltx25.lend_resident_dit_for_encode(SimpleNamespace(), client) is None
     assert len(emptied) == int(hosted_only)
+
+
+@pytest.mark.parametrize("room, held", [(8000, True), (None, False)])
+def test_only_a_load_that_just_fits_holds_the_kernel_builds(monkeypatch, room, held):
+    import core.inference.diffusion_rocm_triton_conv3d as router
+    import core.inference.video as video_mod
+
+    seen = []
+    monkeypatch.setattr(router, "hold_builds", seen.append)
+    video_mod._hold_kernel_builds(SimpleNamespace(clip_room_mib = room))
+    assert seen == [held]
+
+
+def test_a_clip_renders_inside_the_hold(monkeypatch):
+    import core.inference.video as video_mod
+
+    class Held(Exception):
+        pass
+
+    def hold(_state):
+        raise Held
+
+    monkeypatch.setattr(video_mod, "_hold_kernel_builds", hold)
+    with pytest.raises(Held):
+        video_mod.VideoBackend().generate(prompt = "a fox")

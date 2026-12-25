@@ -6231,6 +6231,16 @@ def _evictable_before_video_load_mib(target: Any) -> int:
     return int(chat) + int(image or 0)
 
 
+def _hold_kernel_builds(state: Any) -> Any:
+    """``hold_builds`` for a load that fits only with its encoder in the file (``clip_room_mib``)."""
+    import sys
+
+    router = sys.modules.get(f"{__package__}.diffusion_rocm_triton_conv3d")
+    if router is None:
+        return contextlib.nullcontext()
+    return router.hold_builds(getattr(state, "clip_room_mib", None) is not None)
+
+
 def _video_unified_auto_int8(
     fam: Any,
     *,
@@ -20349,7 +20359,11 @@ class VideoBackend:
         # Riders sealed into this clip's denoise; empty renders exactly the single-clip path.
         riders: list = []
         row_seeds: list = []
-        with self._generate_lock, render_room(self._state, logger = logger, clip = True):
+        with (
+            self._generate_lock,
+            render_room(self._state, logger = logger, clip = True),
+            _hold_kernel_builds(self._state),
+        ):
             # Never render beside a background compile; wait outside the state lock so status polls keep answering.
             pending_bg = getattr(self._state, "bg_compile", None)
             if pending_bg is not None and pending_bg.compiling():
