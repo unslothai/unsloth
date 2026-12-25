@@ -613,7 +613,7 @@ const CHECKS_DOT = {
 };
 
 const PULL_GROUP =
-  "flex h-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-stretch overflow-hidden rounded-[calc(8px*var(--ui-space-scale,1))] bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)] text-ui-13 font-medium text-nav-fg";
+  "flex h-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-stretch overflow-hidden rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)] text-ui-13 font-medium text-nav-fg";
 const PULL_BUTTON =
   "cursor-pointer transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-open:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]";
 
@@ -637,7 +637,7 @@ function CreatePullButton({ git, onClose }: { git: ProjectGit; onClose: () => vo
             type="button"
             aria-disabled={waiting}
             onClick={() => !waiting && start()}
-            className={cn(PULL_BUTTON, "px-2", waiting && "cursor-default")}
+            className={cn(PULL_BUTTON, "px-2.5", waiting && "cursor-default")}
           >
             {t(PULL_KIND_LABEL[kind])}
           </button>
