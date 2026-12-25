@@ -32,7 +32,6 @@ def _gate(**kw):
         speed_on = True,
         hosted_int8 = True,
         comfy_checkpoint = False,
-        adapters = False,
         capability = (8, 9),
     )
     base.update(kw)

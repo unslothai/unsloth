@@ -119,6 +119,7 @@ import {
 import {
   useDebouncedValue,
   useDenseQuantSchemes,
+  useSlowMediaRows,
   useGpuInfo,
   useHostClass,
   useInferenceGpuInfo,
@@ -128,7 +129,7 @@ import {
   useModelMemory,
 } from "@/hooks/use-model-memory";
 import type { GpuInfo } from "@/hooks/use-gpu-info";
-import { fetchSystemInfo } from "@/hooks/use-system";
+import { probeMediaCapabilities } from "@/hooks/use-system";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
@@ -1127,6 +1128,7 @@ function artifactBudget(gpu: {
   systemRamAvailableGb: number;
   denseQuantSchemes?: readonly string[];
   quantisedStreaming?: boolean;
+  mediaCapabilitiesPending?: boolean;
   extraOffloadFitTiers?: DeviceBudget["extraOffloadFitTiers"];
   loadDeviceSharesHostMemory?: boolean;
 }): DeviceBudget & { hostPooledMemory?: boolean } {
@@ -1137,6 +1139,7 @@ function artifactBudget(gpu: {
     // Judges a pre-quantised row by that checkpoint's size, not the bf16 shards it replaces.
     denseQuantSchemes: gpu.denseQuantSchemes,
     quantisedStreaming: gpu.quantisedStreaming,
+    mediaCapabilitiesPending: gpu.mediaCapabilitiesPending,
     extraOffloadFitTiers: gpu.extraOffloadFitTiers,
   };
 }
@@ -4017,7 +4020,10 @@ export function HubModelPicker({
   }, [task]);
   useEffect(() => {
     // Capabilities import optional media libraries, so ask only when this picker is open.
-    if (open && diffusionLoad) void fetchSystemInfo({ probeMedia: true });
+    if (!open || !diffusionLoad) return;
+    const closed = new AbortController();
+    void probeMediaCapabilities(closed.signal);
+    return () => closed.abort();
   }, [open, diffusionLoad]);
   // Run settings is the chat load form, which the Images and Video pages never read.
   const onConfigure = diffusionLoad ? undefined : onConfigureProp;
@@ -4620,6 +4626,7 @@ export function HubModelPicker({
   const isMac = deviceType === "mac";
   const hostClass = useHostClass();
   const denseQuantSchemes = useDenseQuantSchemes();
+  const slowRows = useSlowMediaRows();
 
   // A task-scoped picker wants exactly the tasks the chat classifier calls unsupported.
   const isChatSupported = useCallback(
@@ -4787,11 +4794,11 @@ export function HubModelPicker({
 
   const curatedRow = useCallback(
     (id: string) =>
-      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes)) ?? {
+      (catalog && curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
         name: id,
         tags: [] as string[],
       },
-    [catalog, hostClass, denseQuantSchemes],
+    [catalog, hostClass, denseQuantSchemes, slowRows],
   );
 
   /** Whether the host can run a curated id at all, not whether it has room. Browse rows only. */

@@ -215,6 +215,22 @@ def _merge_int8(base, delta_rows, key):
     return merged
 
 
+def _keep_4bit_dtype(call):
+    """PEFT quantizes a float32 sum, and the new 4-bit weight then decodes to float32 in a bf16 or fp16 model."""
+
+    @functools.wraps(call)
+    def wrapper(self, *args, **kwargs):
+        base = self.get_base_layer()
+        dtype = getattr(getattr(base.weight, "quant_state", None), "dtype", None)
+        out = call(self, *args, **kwargs)
+        state = getattr(base.weight, "quant_state", None)
+        if dtype is not None and state is not None:
+            state.dtype = dtype
+        return out
+
+    return wrapper
+
+
 def _patch_bnb_merge():
     try:
         from peft.tuners.lora import bnb as peft_bnb
@@ -239,6 +255,8 @@ def _patch_bnb_merge():
                 return None
             return _original(self, safe_merge = safe_merge, adapter_names = adapter_names)
 
+        if name == "Linear4bit":
+            merge, cls.unmerge = _keep_4bit_dtype(merge), _keep_4bit_dtype(cls.unmerge)
         merge._unsloth_lora_merge_patched = True
         cls.merge = merge
 
