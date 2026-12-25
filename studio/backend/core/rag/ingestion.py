@@ -9,6 +9,7 @@ from __future__ import annotations
 from core.training.account_jobs import account_is_retired, account_key, account_path
 from utils.account_context import account_thread, current_account
 import hashlib
+import json
 import logging
 import os
 import queue
@@ -19,6 +20,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Callable
+from contextlib import closing
 
 from core.rag import account_db as rag_db
 
@@ -1134,21 +1136,14 @@ def _reap_finished_jobs() -> None:
         ]
     if not job_ids:
         return
-    finished = []
-    conn = rag_db.get_connection()
-    try:
-        for batch, marks in rag_db._id_batches(job_ids):
-            finished += [
-                row["id"]
-                for row in conn.execute(
-                    f"SELECT id, status FROM ingestion_jobs WHERE id IN ({marks})", batch
-                )
-                if row["status"] in _TERMINAL_JOB_STATUSES
-            ]
-    finally:
-        conn.close()
+    with closing(rag_db.get_connection()) as conn:
+        finished = conn.execute(
+            "SELECT id FROM ingestion_jobs WHERE id IN (SELECT value FROM json_each(?)) "
+            "AND status IN ('completed','failed','cancelled')",
+            (json.dumps(job_ids),),
+        ).fetchall()
     with _jobs_lock:
-        for jid in finished:
+        for (jid,) in finished:
             _jobs.pop(account_key(jid), None)
 
 

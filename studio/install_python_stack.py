@@ -1257,17 +1257,144 @@ def _ffmpeg_on_loader_path() -> bool:
     return True
 
 
-def _smart_app_control_on() -> bool:
+def _smart_app_control_state() -> int:
+    """0 off, 1 on, 2 evaluation: Windows may turn it on by itself."""
     if not IS_WINDOWS:
-        return False
+        return 0
     try:
         import winreg
         with winreg.OpenKey(
             winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy"
         ) as key:
-            return winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")[0] == 1
+            return int(winreg.QueryValueEx(key, "VerifiedAndReputablePolicyState")[0])
     except (ImportError, OSError):
-        return False
+        return 0
+
+
+def _smart_app_control_on() -> bool:
+    return _smart_app_control_state() == 1
+
+
+_TERMINAL_COMMANDS = {
+    "pip": ("pip", "pip3", f"pip3.{sys.version_info.minor}"),
+    "huggingface_hub": ("hf",),
+}
+_KNOWN_LAUNCHERS = ("cli-arm64.exe", "cli-64.exe", "cli-32.exe")
+_LAUNCHER_SCRIPT = r"""#!{python}
+import sys
+from {entry.module} import {entry.attr}
+if __name__ == "__main__":
+    sys.argv[0] = sys.argv[0].removeprefix("\\\\?\\").removesuffix("-script.py")
+    sys.exit({entry.attr}())
+"""
+
+
+def _launcher_python(scripts: Path) -> str:
+    """What a script names after #!. The launcher reads it in the ANSI code page, Python in UTF-8."""
+    python = str(scripts / "python.exe")
+    # The launcher looks for a relative one from the folder above the script.
+    return f'"{python}"' if python.isascii() else r"Scripts\python.exe"
+
+
+def _starting_launcher(prefix: Path, launchers: "list[bytes]") -> bytes:
+    for launcher in filter(None, launchers):
+        code = None
+        try:
+            with tempfile.TemporaryDirectory(prefix = "launcher-", dir = prefix) as folder:
+                probe = Path(folder, "probe.exe")
+                probe.write_bytes(launcher)
+                Path(folder, "probe-script.py").write_text(
+                    f"#!{_launcher_python(prefix / 'Scripts')}\nraise SystemExit(7)\n",
+                    encoding = "utf-8",
+                )
+                # No pipes: after a timeout, Windows would wait for the Python that holds them.
+                code = subprocess.run(
+                    [str(probe)],
+                    stdin = subprocess.DEVNULL,
+                    stdout = subprocess.DEVNULL,
+                    stderr = subprocess.DEVNULL,
+                    timeout = 120,
+                    **_windows_hidden_subprocess_kwargs(),
+                ).returncode
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            pass  # refused, or it ran and Windows still holds the file
+        if code == 7:
+            return launcher
+    return b""
+
+
+def _use_known_launchers(prefix: Path) -> int:
+    """Give pip and hf setuptools' launchers; Smart App Control refuses uv's per-environment ones."""
+    import base64
+    import csv
+    import hashlib
+    import io
+    from importlib.metadata import distributions
+
+    site, scripts = prefix / "Lib" / "site-packages", prefix / "Scripts"
+
+    def read(path: Path) -> bytes:
+        return path.read_bytes() if path.is_file() else b""
+
+    def replace(target: Path, data: bytes) -> None:
+        part = target.with_name(target.name + ".part")
+        try:
+            part.write_bytes(data)
+            os.replace(part, target)
+        finally:
+            part.unlink(missing_ok = True)
+
+    def row(name: str, data: bytes) -> "list[str]":
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        return [f"../../Scripts/{name}", f"sha256={digest}", str(len(data))]
+
+    def known() -> "list[bytes]":
+        return [read(site / "setuptools" / name) for name in _KNOWN_LAUNCHERS]
+
+    for held in prefix.glob("launcher-*"):  # a trial whose folder Windows would not delete
+        shutil.rmtree(held, ignore_errors = True)
+    launchers = {
+        name: read(scripts / f"{name}.exe") for v in _TERMINAL_COMMANDS.values() for name in v
+    }
+    if not any(data and data not in known() for data in launchers.values()):
+        return 0
+    if not any(known()):  # chat-only has no PyTorch, which brings it
+        pip_install_try("Installing setuptools", "setuptools", constrain = False)
+    ours = known() if platform.machine().lower() == "arm64" else known()[1:]
+    launcher = next((data for data in launchers.values() if data and data in ours), b"")
+    launcher = launcher or _starting_launcher(prefix, ours)
+    done = 0
+    for package, (command, *others) in _TERMINAL_COMMANDS.items():
+        names = [name for name in (command, *others) if launchers[name] not in (b"", launcher)]
+        dist = next(iter(distributions(name = package, path = [str(site)])), None)
+        if not (launcher and names and dist):
+            continue
+        scripted = {f"{name}-script.py": b"" for name in names}
+        for entry in dist.entry_points:
+            if entry.group == "console_scripts" and entry.name == command:
+                script = _LAUNCHER_SCRIPT.format(python = _launcher_python(scripts), entry = entry)
+                scripted = dict.fromkeys(scripted, script.encode())
+        record = Path(dist.locate_file(f"{package}-{dist.version}.dist-info/RECORD"))
+        if not all(scripted.values()) or not record.is_file():
+            continue
+        files = {**scripted, **{f"{name}.exe": launcher for name in names}}
+        rows = list(csv.reader(io.StringIO(record.read_text(encoding = "utf-8"))))
+        rows = [r for r in rows if r and r[0].replace("\\", "/").rpartition("/")[2] not in files]
+        text = io.StringIO()
+        csv.writer(text, lineterminator = "\n").writerows(
+            rows + [row(name, data) for name, data in files.items()]
+        )
+        # RECORD before the launchers: a file larger than its row never counts as damaged.
+        for name, data in scripted.items():
+            replace(scripts / name, data)
+        replace(record, text.getvalue().encode())
+        for name in names:
+            try:
+                replace(scripts / f"{name}.exe", launcher)
+                done += 1
+            except OSError:
+                pass  # it runs right now, so the next update does it
+    return done
 
 
 def _installed_torchcodec_loads() -> bool:
@@ -5364,6 +5491,39 @@ def _uninstall_distribution(name: str) -> bool:
     return removed.returncode == 0
 
 
+def _last_pass_end_ms() -> "float | None":
+    if os.environ.get(_INSTALLER_RERUN_ENV) == "1":
+        # The parent installer already dropped the manifest; an older one never passes the time on.
+        try:
+            return float(os.environ[_LAST_PASS_ENV])
+        except (KeyError, ValueError):
+            return None
+    manifest = install_manifest.read_manifest() or install_manifest.read_previous_manifest() or {}
+    ended = manifest.get("completed_at_ms")
+    return ended if isinstance(ended, (int, float)) else None
+
+
+def _remove_dropped_packages(last_pass_ms: "float | None") -> None:
+    """Leftovers do no harm, so a failure is only logged when verbose."""
+    if not _PASS_UNCONTENDED:
+        return
+    try:
+        importlib.invalidate_caches()
+        names, settled = install_manifest.dropped_packages(last_pass_ms, REQ_ROOT)
+        removed = []
+        for name in names:
+            if not _uninstall_distribution(name):
+                break  # it stays, so what it requires (later in the list) stays too
+            removed.append(name)
+        install_manifest.settle_dropped_packages([*settled, *removed])
+    except Exception as exc:  # noqa: BLE001
+        if VERBOSE:
+            _note(f"kept the packages of older versions: {exc!r}")
+        return
+    if removed:
+        _note(f"removed packages Studio no longer uses: {', '.join(removed)}")
+
+
 def _resident_xformers_build_torch() -> "str | None":
     """The torch build the installed xFormers extension was compiled against.
 
@@ -6806,6 +6966,12 @@ if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file(
     os.environ["UV_OVERRIDE"] = " ".join(
         filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(_NO_MLX_OVERRIDES)))
     )
+_WINDOWS_OVERRIDES = SINGLE_ENV / "overrides-win32.txt"
+if IS_WINDOWS and _WINDOWS_OVERRIDES.is_file():
+    _path = _uv_safe_path(_WINDOWS_OVERRIDES)
+    # uv would read a path with a space as two files; pywin32 is then installed as before.
+    if not re.search(r"\s", _path):
+        os.environ["UV_OVERRIDE"] = " ".join(filter(None, (os.environ.get("UV_OVERRIDE"), _path)))
 
 # -- Unicode-safe printing ---------------------------------------------
 # Legacy code-page consoles (CP1252): _safe_print() degrades glyphs to ASCII.
@@ -11008,8 +11174,18 @@ def _foreign_resolver_inputs() -> list:
 
 
 def _foreign_uv_override_in_effect() -> bool:
-    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 overrides."""
-    value = (os.environ.get("UV_OVERRIDE") or "").strip()
+    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 and Windows overrides."""
+
+    def is_ours(path: str) -> bool:
+        # By content: a path with a space reaches uv as a temporary copy, another one in every call and process.
+        try:
+            return Path(path).read_bytes() == _WINDOWS_OVERRIDES.read_bytes()
+        except OSError:
+            return False
+
+    value = " ".join(
+        path for path in (os.environ.get("UV_OVERRIDE") or "").split(" ") if not is_ours(path)
+    ).strip()
     if not value:
         return False
 
@@ -11296,12 +11472,14 @@ def _requirements_satisfied(
         return _refuse_step(str(req), "not under the requirements root")
     if (_PASS_EVIDENCE.get("step_results") or {}).get(key) not in ("ran", "skipped"):
         return _refuse_step(key, "last run did not record this step")
-    # (b) the inputs are byte-identical, constraints and macOS arm64 overrides included.
+    # (b) the inputs are byte-identical, constraints and the system's overrides included.
     keys = [key]
     if constrain:
         keys.append("single-env/constraints.txt")
     if IS_MAC_ARM:
         keys.append("single-env/overrides-darwin-arm64.txt")
+    if IS_WINDOWS:
+        keys.append("single-env/overrides-win32.txt")
     if not _inputs_unchanged(keys):
         return _refuse_step(key, "an input file changed")
     # (c) the output is still on disk.
@@ -12303,6 +12481,8 @@ def _read_own_source() -> "bytes | None":
 _INSTALLER_SOURCE_AT_START = _read_own_source()
 # Set on the rerun, so a second replacement cannot loop.
 _INSTALLER_RERUN_ENV = "UNSLOTH_INSTALLER_RERUN"
+_LAST_PASS_ENV = "UNSLOTH_INSTALLER_LAST_PASS_MS"
+_LAST_PASS_MS: "float | None" = None
 
 
 class _InstallerReplaced(Exception):
@@ -12328,6 +12508,7 @@ def _rerun_replaced_installer() -> int:
         pass
     env = dict(os.environ)
     env[_INSTALLER_RERUN_ENV] = "1"
+    env[_LAST_PASS_ENV] = str(_LAST_PASS_MS)
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
         env = env,
@@ -12351,7 +12532,7 @@ def _under_pass_lock(func):
 def install_python_stack() -> int:
     global USE_UV, _STEP, _TOTAL, _PROGRESS_LINE_ACTIVE
     global _INSTALL_ACTIONS, _PASS_EVIDENCE, _CONSTRAINTS_CACHE, _CLOSURE_INDEX_CACHE
-    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET
+    global _BNB_ROCM_PASS_PROVENANCE, _BNB_ROCM_PASS_ASSET, _LAST_PASS_MS
     _STEP = 0
     # Module state reset, so a second call in one process (the tests) starts fresh.
     _INSTALL_ACTIONS = 0
@@ -12400,6 +12581,7 @@ def install_python_stack() -> int:
     _TOTAL = base_total - int(skip_base and base_requirements is None)
 
     # Before the manifest goes: it is the only record of the last run.
+    _LAST_PASS_MS = _last_pass_end_ms()
     _PASS_EVIDENCE = _plan_pass(package_name, local_repo, ci_source_overlay)
 
     # Drop the manifest up front: its absence tells the CLI, setup.sh and preflight a run was interrupted.
@@ -13066,8 +13248,8 @@ def install_python_stack() -> int:
                     "import on a host without the CUDA toolkit, leaving audio disabled"
                 )
 
-    # 14. Final check (silent; third-party conflicts are expected). Only when this pass installed
-    # something or the last run had no clean answer.
+    # 14. Packages of older versions go; the final pip check is silent (third-party conflicts are expected).
+    _remove_dropped_packages(_LAST_PASS_MS)
     _pip_check_ok = (_PASS_EVIDENCE or {}).get("pip_check_ok")
     if _INSTALL_ACTIONS > 0 or _pip_check_ok is not True:
         _pip_check_ok = (
@@ -13103,6 +13285,13 @@ def install_python_stack() -> int:
             "configured mirror; refusing to mark this update complete."
         )
         return 1
+
+    # 14d. Last of the installs: Smart App Control refuses the pip.exe and hf.exe that uv makes.
+    if _smart_app_control_state():
+        try:
+            _use_known_launchers(Path(sys.prefix))
+        except (Exception, SystemExit):  # noqa: BLE001 - pip and hf work through python -m
+            pass
 
     # 15. Record success, written last so an earlier kill leaves none.
     if (

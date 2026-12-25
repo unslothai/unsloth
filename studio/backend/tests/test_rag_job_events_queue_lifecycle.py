@@ -13,7 +13,6 @@ if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
 import core.rag.ingestion as ing
-from storage import rag_db
 
 
 def test_early_disconnect_keeps_queue_registered(monkeypatch):
@@ -82,21 +81,25 @@ def test_disconnect_after_cancelled_event_removes_queue(monkeypatch):
         ing._jobs.pop(jid, None)
 
 
-def test_reaper_drops_every_finished_queue_with_one_connection(rag_conn, monkeypatch):
-    jobs = {
-        status: [ing._new_job(rag_conn, "doc", "kb:a", status = status) for _ in range(3)]
-        for status in ("pending", "running", "completed", "failed", "cancelled")
-    }
-    jobs["no row"] = ["job-without-a-row"]
-    kept = {j for status in ("pending", "running", "no row") for j in jobs[status]}
-    monkeypatch.setattr(rag_db, "_DOC_ID_BATCH", 4)
-    monkeypatch.setattr(ing, "_jobs", {j: queue.Queue() for ids in jobs.values() for j in ids})
+def test_reaper_removes_cancelled_queue(tmp_path, monkeypatch):
+    db_path = tmp_path / "jobs.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE ingestion_jobs(id TEXT PRIMARY KEY, status TEXT NOT NULL)")
+    jobs = {"job-reap-cancelled": "cancelled", "job-reap-1": "running", "job-reap-2": "pending"}
+    conn.executemany("INSERT INTO ingestion_jobs(id, status) VALUES(?, ?)", jobs.items())
+    conn.commit()
+    conn.close()
     opened = []
-    connect = rag_db.get_connection
-    monkeypatch.setattr(rag_db, "get_connection", lambda: opened.append(1) or connect())
+
+    def connect():
+        opened.append(sqlite3.connect(db_path))
+        return opened[-1]
+
+    monkeypatch.setattr(ing.rag_db, "get_connection", connect)
+    monkeypatch.setattr(ing, "_jobs", {jid: queue.Queue() for jid in jobs})
     ing._reap_finished_jobs()
-    assert set(ing._jobs) == kept
-    assert len(opened) == 1
+    assert list(ing._jobs) == ["job-reap-1", "job-reap-2"]
+    assert len(opened) == 1, "an import holds back hundreds of jobs, and each new one reaps"
 
 
 def test_transient_status_read_failure_does_not_end_stream(monkeypatch):

@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
-from core.inference import gallery_flags
+from core.inference import gallery_flags, temporary_media
 from core.inference.audio_workflows import workflow_for_audio_type
 from loggers import get_logger
 from utils.account_context import is_owner_context
@@ -62,6 +62,7 @@ def save(
         if source_wav is not None:
             shutil.copyfile(source_wav, source_tmp)
         sidecar_tmp.write_text(json.dumps(meta), encoding = "utf-8")
+        temporary_media.hold(directory, audio_id)
         os.replace(wav_tmp, wav_path)
         if source_wav is not None:
             os.replace(source_tmp, source_path)
@@ -91,6 +92,7 @@ def save_file(
     sidecar = directory / f"{audio_id}.json"
     sidecar_tmp = directory / f".{audio_id}.json.tmp"
     try:
+        temporary_media.hold(directory, audio_id)
         try:
             os.replace(src, wav_path)
         except OSError as exc:
@@ -187,7 +189,9 @@ def _prune_to_cap() -> int:
                 return 0
             # By age, not display order: a clip dragged down is not older. Pinned clips are exempt.
             entries = [
-                e for e in _list_audio_entries(directory = directory) if not e[0].get("pinned")
+                e
+                for e in _list_audio_entries(directory = directory, include_held = True)
+                if not e[0].get("pinned")
             ]
             entries.sort(key = lambda e: _mtime(directory / f"{e[0]['id']}.wav"), reverse = True)
 
@@ -497,6 +501,7 @@ def _list_audio_entries(
     valid: Optional[Callable[[dict[str, Any]], bool]] = None,
     archived: bool = False,
     directory: Optional[Path] = None,
+    include_held: bool = False,
 ) -> list[tuple[dict[str, Any], GalleryCursor]]:
     if directory is None:
         directory = gallery_dir()
@@ -516,7 +521,8 @@ def _list_audio_entries(
             mtime,
         )
         for stem, mtime in clips
-        if (stem in flags and gallery_flags.is_archived(flags, stem)) == archived
+        if gallery_flags.is_archived(flags, stem) == archived
+        and (include_held or not gallery_flags.is_held(flags, stem))
     ]
     keyed.sort(key = lambda item: item[0], reverse = True)
     want = None if limit is None else offset + limit
@@ -696,7 +702,7 @@ def clear(include_archived: bool = False, workflow: Optional[str] = None) -> int
                 continue
             if workflow is not None and _workflow(meta) != workflow:
                 continue
-            if not include_archived and gallery_flags.is_archived(flags, path.stem):
+            if not include_archived and not gallery_flags.on_shelf(flags, path.stem, False):
                 continue
             doomed.append(path)
         in_use = _sources_in_use(directory, {path.stem for path in doomed})
