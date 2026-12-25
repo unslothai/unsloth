@@ -9,6 +9,7 @@ import os
 import re
 
 from core.inference.context_window import (
+    _without_named_lines,
     estimate_messages_tokens_dense,
     goes_on_from_notes,
     newest_users_group,
@@ -84,8 +85,8 @@ LATIN = "A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u02c1\u1e00-\u1eff"
 
 
 def _text_of(message: dict) -> str:
-    # without Studio's date note: it pads a short first turn past the bar and is no instruction.
-    content = message.get("content")
+    # without Studio's date note and named lines: they pad a short turn past the bar and are no instruction.
+    content = _without_named_lines(message.get("content"))
     if isinstance(content, str):
         return strip_current_date_update_note(content)
     if isinstance(content, list):

@@ -50,7 +50,11 @@ import zlib
 from contextvars import ContextVar
 
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
-from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
+from .context_window import (
+    _RESULT_NOTICE_RESERVE,
+    _without_named_lines,
+    compaction_receipt_field,
+)
 from .browser_agent import (
     BROWSER_CONTENT_CLOSE,
     BROWSER_CONTENT_OPEN,
@@ -17572,7 +17576,7 @@ def _last_user_text(conversation: list[dict]) -> str:
     for msg in reversed(conversation):
         if msg.get("role") != "user" or is_synthetic_image_turn(msg):
             continue
-        content = msg.get("content")
+        content = _without_named_lines(msg.get("content"))
         if isinstance(content, str):
             return strip_current_date_update_note(strip_attached_image_note(content)).strip()
         if isinstance(content, list):
