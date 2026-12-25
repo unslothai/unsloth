@@ -409,6 +409,7 @@ def _unpack_expert_stack(
     from transformers.core_model_loading import Inkling2LoopDequantizeExperts
 
     nvfp4 = amax is not None
+    # NVFP4: two values per byte, a scale per 16 values. MXFP8: one value per byte, a scale per 32.
     kinds = (torch.uint8, torch.float8_e4m3fn) if nvfp4 else (torch.float8_e4m3fn, torch.uint8)
     group = 8 if nvfp4 else 32
     if (
@@ -438,7 +439,7 @@ def _unpack_expert_stack(
         out = torch.empty(E, R, N, dtype = torch.bfloat16)
         written = out.view(torch.int16).numpy()
     codes, scales = weight.view(torch.uint8).numpy(), scale.view(torch.uint8).numpy()
-    rows = 16
+    rows = 16  # keeps the index in the CPU's cache
     buffers = threading.local()
 
     def unpack(expert):
