@@ -17,6 +17,7 @@ _NOT_DATA = re.compile(r"\.gitattributes|\.gitignore|LICENSE|[^/]*\.md", re.IGNO
 _PICTURE = re.compile(r"[^/]+\.(png|jpe?g|gif|svg|webp)", re.IGNORECASE)
 _SHARD = re.compile(r"data/([^/]+)-\d{5}-of-\d{5}[^/]*\.[^/]*")
 _INT_DTYPES = {f"{sign}int{bits}" for sign in ("", "u") for bits in (8, 16, 32, 64)}
+_PLAIN_CONFIG_KEYS = {"config_name", "data_files", "default"}
 # The JSON reader turns text like this into a timestamp, and which reader version does so differs.
 _DATE_LIKE = re.compile(r"\s*\d{4}-\d\d?-\d\d?")
 
@@ -42,7 +43,7 @@ def _files_matching(pattern, files: list[str]) -> list[str]:
 
 
 def _card_split_files(entry: dict, split: str, files: list[str]) -> list[str]:
-    if entry.keys() - {"config_name", "data_files", "default"}:
+    if entry.keys() - _PLAIN_CONFIG_KEYS:
         return []
     data_files = entry.get("data_files")
     if isinstance(data_files, str):
@@ -110,17 +111,26 @@ def viewer_split(
         by_name = {str(entry.get("config_name") or "default"): entry for entry in configs}
         if len(by_name) != len(configs):
             return None
+        defaults = [
+            name
+            for name, entry in by_name.items()
+            if len(by_name) == 1 or name == "default" or entry.get("default")
+        ]
         if tier1_file:
             names = [subset] if subset in by_name else list(by_name)
+            # A file read by name takes the default config's options and column types, whichever config lists it.
+            if len(defaults) > 1 or any(
+                by_name[name].keys() - _PLAIN_CONFIG_KEYS for name in defaults
+            ):
+                return None
+            if defaults and (
+                "dataset_infos.json" in files or _card_columns(card, defaults[0]) is not None
+            ):
+                names = [name for name in names if name == defaults[0]]
         elif subset:
             names = [subset] if subset in by_name else []
         else:
-            names = [
-                name
-                for name, entry in by_name.items()
-                if len(by_name) == 1 or name == "default" or entry.get("default")
-            ]
-            names = names if len(names) == 1 else []
+            names = defaults if len(defaults) == 1 else []
         splits = {name: _card_split_files(by_name[name], split, files) for name in names}
     elif tier1_file or not subset or subset == "default":
         splits = {"default": _uncarded_split_files(split, files)}

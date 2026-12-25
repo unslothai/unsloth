@@ -310,6 +310,21 @@ def test_text_the_json_reader_may_turn_into_a_date_is_refused():
     assert exact_rows(body, {}, PARQUET, 10) == [{"day": "2023-01-01"}]
 
 
+def test_a_file_read_by_name_follows_the_default_config():
+    default = {"config_name": "default", "data_files": "data/*/*"}
+    dump = {"config_name": "dump", "data_files": "data/dump/*"}
+    path = "data/dump/train-0.parquet"
+    columns = [{"name": "date", "dtype": "string"}]
+    typed = {"configs": [{**default, "features": columns}, dump]}
+    assert _split([path], typed, tier1_file = path) is None
+    assert _split([path], typed, subset = "dump").config == "dump"
+    card = {"configs": [default, dump]}
+    assert _split([path], card, subset = "dump", tier1_file = path).config == "dump"
+    card["dataset_info"] = {"features": columns}
+    assert _split([path], card, tier1_file = path).config == "default"
+    assert _split([path], card, subset = "dump", tier1_file = path) is None
+
+
 def test_csv_floats_are_refused():
     body = _body([{"score": 0.9961210191249849}], {"score": FLOAT})
     csv = ViewerSplit("default", "a.csv", False, False)
