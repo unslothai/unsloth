@@ -174,7 +174,7 @@ export function joinedPromptColumns(
       ? { before: [], after: ["input"] }
       : none;
   }
-  if (objective !== "grpo" || !answer) return none;
+  if (objective !== "grpo") return none;
   const passages = unread("context")
     ? ["context"]
     : ["passage", "article"].filter(unread);
@@ -185,8 +185,13 @@ export function joinedPromptColumns(
     typeof (row[passages[0]] ?? "") === "string"
       ? passages
       : [];
+  // A reward can read its reference from a column that has no role.
+  const hasReference =
+    answer !== undefined ||
+    compareTo.some((column) => column !== prompt && columns.includes(column));
   const options = ["choices", "options"].find(
-    (column) => unread(column) && typeof row[column] === "object",
+    (column) =>
+      hasReference && unread(column) && typeof row[column] === "object",
   );
   return { before, after: options ? [options] : [] };
 }

@@ -829,6 +829,40 @@ def test_grpo_step_estimate_counts_every_process():
     assert grpo_global_batch(types.SimpleNamespace(per_device_train_batch_size = 4)) == 4
 
 
+@pytest.mark.parametrize(
+    "spec, world, rows", [("tp=2", 2, 2), ("dp=2,tp=2", 4, 4), ("cp=2", 2, 4), ("", 2, 4)]
+)
+def test_grpo_step_estimate_counts_a_shared_rollout_once(monkeypatch, spec, world, rows):
+    from core.training.trainer import grpo_completion_rows, grpo_global_batch
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PARALLEL_WORLD", str(world))
+    monkeypatch.setenv("UNSLOTH_PARALLEL", spec)
+    args = types.SimpleNamespace(
+        per_device_train_batch_size = 2,
+        world_size = world,
+        num_generations = 4,
+        generation_batch_size = 2 * world * 4,
+    )
+    assert grpo_global_batch(args) == rows
+    # One prompt too many for whole steps is dropped.
+    assert grpo_completion_rows(16 + 1, args) == 16 * 4
+
+
+@pytest.mark.parametrize(
+    "keep, prompt", [(("gold",), "P\n\nQ?"), ((), "P\n\nQ?"), (("context",), "Q?")]
+)
+def test_a_passage_is_kept_without_an_answer_role(keep, prompt):
+    row = {"question": "Q?", "context": "P", "gold": "A"}
+    out, _ = format_rl_dataset(Dataset.from_list([row]), "grpo", keep_columns = keep)
+    assert out[0]["prompt"] == [{"role": "user", "content": prompt}]
+
+
+def test_answer_options_are_found_with_a_rewards_own_reference():
+    rows = [{"question": "Q?", "options": ["x", "y"], "gold": g} for g in ("A", "B")]
+    out, _ = format_rl_dataset(Dataset.from_list(rows), "grpo", keep_columns = ("gold",))
+    assert "A. x" in out[0]["prompt"][0]["content"]
+
+
 def test_ignored_column_is_not_auto_mapped():
     from core.training.rl import resolve_role_columns
     resolved = resolve_role_columns(["question", "answer", "system"], "grpo", {"system": "ignore"})

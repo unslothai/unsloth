@@ -153,3 +153,30 @@ test("a YAML rl section a text model can train applies its RL settings", () => {
   assert.equal(s.grpoNumGenerations, 12);
   assert.equal(s.learningRate, 5e-6);
 });
+
+test("a YAML DPO section a vision model cannot train loads as SFT with its learning rate", () => {
+  const store = useTrainingConfigStore;
+  store.getState().reset();
+  const sft = store.getState().learningRate;
+  store.setState({ modelType: "vision", isVisionModel: true });
+  const outcome = loadYamlTrainingConfig(
+    { training: { learning_rate: 5e-6 } },
+    { trainingObjective: "dpo", rlBeta: 0.3 },
+    false,
+  );
+  assert.equal(outcome, "objectiveDropped");
+  assert.equal(store.getState().trainingObjective, "sft");
+  assert.equal(store.getState().learningRate, sft);
+  assert.notEqual(store.getState().rlBeta, 0.3);
+});
+
+test("a YAML GRPO section still loads on a vision model", () => {
+  const store = useTrainingConfigStore;
+  store.getState().reset();
+  store.setState({ modelType: "vision", isVisionModel: true });
+  assert.equal(
+    loadYamlTrainingConfig({}, { trainingObjective: "grpo" }, false),
+    "loaded",
+  );
+  assert.equal(store.getState().trainingObjective, "grpo");
+});

@@ -646,16 +646,21 @@ def normalize_gradient_checkpointing(value) -> Union[str, bool]:
 
 def grpo_completion_rows(prompts: int, rl_args) -> int:
     """Completion rows one GRPO epoch trains: full prompt groups x num_generations."""
+    from core.training.rl import ranks_per_rollout
+
     generations = int(getattr(rl_args, "num_generations", 1) or 1)
     group = (getattr(rl_args, "generation_batch_size", None) or 0) // generations
+    group //= ranks_per_rollout()
     if group > 0:
         prompts -= prompts % group
     return prompts * generations
 
 
 def grpo_global_batch(rl_args) -> int:
-    """Rows per micro-step over every process: grpo_completion_rows counts the whole dataset."""
-    world = int(getattr(rl_args, "world_size", 1) or 1)
+    """Different rows per micro-step over every process: grpo_completion_rows counts the whole dataset."""
+    from core.training.rl import ranks_per_rollout
+
+    world = int(getattr(rl_args, "world_size", 1) or 1) // ranks_per_rollout()
     return int(rl_args.per_device_train_batch_size) * max(world, 1)
 
 

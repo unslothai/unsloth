@@ -279,19 +279,23 @@ def _prompt_sources(
     A column with a role, set to Ignore, or read by a reward stays out of the prompt."""
     from core.training.grpo import choice_source, reading_pair
 
-    prompt, answer = roles["prompt"], roles.get("answer")
+    prompt = roles["prompt"]
+    # A reward can read its reference from a column that has no role.
+    answer = roles.get("answer") or next(
+        (c for c in keep_columns if c in columns and c != prompt), None
+    )
     first = dataset[0] if len(dataset) else {}
-    if answer is None or not isinstance(first.get(prompt), str):
+    if not isinstance(first.get(prompt), str):
         return None, None
     free = [
         c
         for c in columns
         if c not in roles.values() and c not in keep_columns and mapping.get(c) != _IGNORE_ROLE
     ]
-    pair = reading_pair(free, prompt, answer)
+    pair = reading_pair(free, prompt, answer or "")
     if pair and not isinstance(first.get(pair[0]), (str, type(None))):
         pair = None
-    return pair, choice_source(dataset, free, prompt, answer)
+    return pair, choice_source(dataset, free, prompt, answer) if answer else None
 
 
 def _transcript_pair(chosen: Any, rejected: Any) -> Optional[tuple[list, list]]:
@@ -1048,14 +1052,14 @@ def rl_lengths(
     return prompt, completion
 
 
-def _ranks_share_completions() -> bool:
+def ranks_per_rollout() -> int:
     """Tensor and pipeline parallel ranks read the same rows; Unsloth keeps context parallel's own split."""
     from core.training import parallel_launch
 
-    if parallel_launch.data_parallel_size() == parallel_launch.world_size():
-        return False
     spec = os.environ.get("UNSLOTH_PARALLEL", "").lower()
-    return not re.search(r"\bcp(_size)?\s*=\s*(?!1\b)", spec)
+    if re.search(r"\bcp(_size)?\s*=\s*(?!1\b)", spec):
+        return 1
+    return parallel_launch.world_size() // parallel_launch.data_parallel_size()
 
 
 def build_rl_trainer(
@@ -1208,10 +1212,9 @@ def build_rl_trainer(
             world = 1
         device_batch = int(grpo_base.get("per_device_train_batch_size") or 1)
         accumulation = int(grpo_base.get("gradient_accumulation_steps") or 1)
-        from core.training import parallel_launch
-
         # Ranks that share their completions each need whole groups of their own.
-        shared = world > 1 and _ranks_share_completions()
+        sharing = ranks_per_rollout()
+        shared = sharing > 1
         rows_per_step = device_batch * accumulation * (1 if shared else world)
         if rows_per_step % num_generations and (shared or device_batch < num_generations):
             device_batch = -(-device_batch // num_generations) * num_generations
@@ -1228,8 +1231,7 @@ def build_rl_trainer(
             group = batch * num_generations // math.gcd(batch, num_generations)
             grpo_base["generation_batch_size"] = -(-per_step // group) * group
         prompts = grpo_base.get("generation_batch_size", per_step) // num_generations
-        if shared:
-            prompts //= world // parallel_launch.data_parallel_size()
+        prompts //= sharing
         try:
             rows = len(train_dataset)
         except TypeError:

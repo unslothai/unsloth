@@ -252,6 +252,10 @@ test("the passage and options a question comes with are shown as part of the pro
   const squad = { context: "c", question: "q", answers: { text: ["x"] } };
   assert.deepEqual(joined(squad).before, ["context"]);
   assert.deepEqual(joined(squad, {}, ["context"]).before, []);
+  // Without an answer role: the passage stays, and the options follow a reward's own reference.
+  const gold = { context: "c", question: "q", options: ["x", "y"], gold: "A" };
+  assert.deepEqual(joined(gold, {}, ["gold"]), { before: ["context"], after: ["options"] });
+  assert.deepEqual(joined(gold, {}, []), { before: ["context"], after: [] });
   const alpaca = { instruction: "i", input: "x", chosen: "c", rejected: "r" };
   assert.deepEqual(joined(alpaca, {}, [], "dpo").after, ["input"]);
   assert.deepEqual(joined({ instruction: "i", input: "42" }, {}, ["input"]).after, []);
