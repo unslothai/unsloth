@@ -16,6 +16,8 @@ import torch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_cp_tp_rl_worker.py")
+# Up to three training runs in one test: a busy runner needs more than CI's 330 s.
+pytestmark = pytest.mark.timeout(900)
 LAYERS = 2
 _MOE = ("mm:gemma4_moe", "mm:qwen4_moe", "mm:qwen4_exp", "nemochonk", "deepseek_v41")
 # (compiled layers of one process, of every context parallel rank); None: not compared, the attention stays eager.
@@ -130,6 +132,11 @@ def reference(tmp_path_factory):
 
 
 def _check(reference, kind, arch, world, layout, cp, tp, dp, **run):
+    if kind == "grpo" and tuple(map(int, importlib.metadata.version("trl").split(".")[:2])) < (
+        0,
+        24,
+    ):
+        pytest.skip(reason = "GRPO context parallelism needs TRL >= 0.24 and is refused below it")
     # GRPO with one group per cp peer: each peer generates its own share, then all of them score every row.
     batch = 4
     compiled = run.pop("compile", False)
