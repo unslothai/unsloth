@@ -17,6 +17,11 @@
    "4224": 5,
    "512": 8
   },
+  "(28672, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 1,
+   "512": 0
+  },
   "(3072, 3072, 'torch.float32', 'torch.float32', False)": {
    "16384": "unseen",
    "4096": 9,
@@ -28,6 +33,26 @@
    "4096": 2,
    "4224": 9,
    "512": 8
+  },
+  "(5376, 14336, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": null,
+   "512": 3
+  },
+  "(5376, 5120, 'torch.float32', 'torch.bfloat16', True)": {
+   "16384": null,
+   "4096": 0,
+   "512": 6
+  },
+  "(5376, 7168, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 1,
+   "512": 3
+  },
+  "(7168, 5376, 'torch.float32', 'torch.bfloat16', False)": {
+   "16384": null,
+   "4096": 2,
+   "512": 10
   },
   "(9216, 3072, 'torch.float32', 'torch.float32', False)": {
    "16384": "unseen",
@@ -51,6 +76,7 @@
   ]
  },
  "source": {
+  "extended_h3_video": "Colab L4 (72 W, driver 580.82.07, 2026-12-24): the five MiniMax-H3 shapes raced at load from a fresh race cache on torch 2.13.0 / Triton 3.7.1 with library 1.0.0, shipped points unchanged; on torch 2.14.1 / Triton 3.8.0 each CUTLASS tile was timed again on the same card and none was slower than the Triton kernel",
   "library": "Raced with library 1.0.0 (key field c2859fc761dfdb11cd00); re-keyed to 1.0.2, whose sm_80 / sm_86 / sm_89 GEMM kernels are byte identical",
   "note": "Colab L4, FLUX.3 Klein 1024x1024, prime cell of scripts/int8_preraced/ab.py"
  }

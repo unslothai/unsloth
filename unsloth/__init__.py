@@ -42,6 +42,33 @@ from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_c
 _keep_freed_cpu_memory_committed()
 del _keep_freed_cpu_memory_committed
 
+from ._onednn_amx_env import install as _keep_onednn_off_broken_amx
+
+_keep_onednn_off_broken_amx()
+del _keep_onednn_off_broken_amx
+
+# Before torch loads: HIP reads it at its first call. Ryzen AI under Linux: copies between RAM and GPU memory stay right
+# when the PC is short of memory. UNSLOTH_ROCM_PIN_COPIES=1 opts out.
+from ._rocm_shared_ram_copies import install as _do_not_pin_copies_on_shared_ram
+
+_do_not_pin_copies_on_shared_ram()
+del _do_not_pin_copies_on_shared_ram
+
+from ._windows_clean_exit import install as _close_python_cleanly
+
+_close_python_cleanly()
+del _close_python_cleanly
+
+from ._fsspec_reference_guard import install as _guard_fsspec_references
+
+_guard_fsspec_references()
+del _guard_fsspec_references
+
+from ._windows_hub_refs import install as _let_hub_refs_be_replaced
+
+_let_hub_refs_be_replaced()
+del _let_hub_refs_be_replaced
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -56,6 +83,14 @@ from .nccl_env import apply_nccl_default_env as _apply_nccl_default_env
 
 _apply_nccl_default_env()
 del _apply_nccl_default_env
+
+# Before CUDA starts, when NVIDIA's driver reads it.
+from ._cuda_build_threads import (
+    build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+)
+
+_build_gpu_code_on_several_threads()
+del _build_gpu_code_on_several_threads
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
@@ -111,6 +146,12 @@ try:
     del _no_sentencepiece
 except Exception:
     pass
+
+# Must run before any gloo process group exists.
+from ._gloo_worker_threads import limit_gloo_worker_threads as _limit_gloo_worker_threads
+
+_limit_gloo_worker_threads()
+del _limit_gloo_worker_threads
 
 # Transformers 4.x imports TF/Flax if installed and reads these vars once at import, so set them first; explicit opt-ins still win.
 if "transformers" not in sys.modules:
@@ -2457,6 +2498,14 @@ else:
         from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
         _fix_nemochonk()
         del _fix_nemochonk
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            fix_transformers_mistral_tokenizer_choice as _fix_mistral_tokenizer,
+        )
+        _fix_mistral_tokenizer()
+        del _fix_mistral_tokenizer
     except Exception:
         pass
     try:

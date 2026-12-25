@@ -1024,6 +1024,67 @@ def _moe_marker(text, layers):
     return None
 
 
+# Router probabilities handled at once (8 MiB in bfloat16, 8 layers of 2,048 tokens and 256 experts). One layer at a
+# time, 40 layers cost 10 ms more per step on a slow CPU; all at once needs more memory for no gain.
+_ROUTER_CHUNK = 1 << 22
+
+
+def _same_shape_runs(logits):
+    """`logits` in order, cut where the shape or dtype changes or a run reaches _ROUTER_CHUNK elements."""
+    run = []
+    for gate in logits:
+        if run and (
+            gate.shape != run[0].shape
+            or gate.dtype != run[0].dtype
+            or (len(run) + 1) * gate.numel() > _ROUTER_CHUNK
+        ):
+            yield run
+            run = []
+        run.append(gate)
+    if run:
+        yield run
+
+
+class _LayerStatistics(torch.autograd.Function):
+    """Sums of one run of layers: top-k counts per expert, routing probabilities per expert, both weighted by `flat`.
+    Saves the router logits only, which the layers hold anyway: 40 layers of 8,192 tokens and 256 experts would hold
+    320 MB of float32 probabilities (autocast runs softmax in float32) until the backward."""
+
+    @staticmethod
+    def forward(ctx, flat, num_experts, top_k, *gates):
+        ctx.save_for_backward(flat, *gates)
+        # Off: the probabilities stay in the logits' own dtype, the sums in float32.
+        with torch.autocast(gates[0].device.type, enabled = False):
+            stacked = torch.stack(gates)
+            # Not from the probabilities: bfloat16 rounds close ones to ties, which moves up to 11% of the tokens.
+            selected = torch.topk(stacked, top_k, dim = -1).indices.reshape(-1)
+            weights = torch.softmax(stacked, dim = -1)
+            del stacked
+            per_token = weights.sum(dim = 0, dtype = torch.float32)
+            if flat is None:
+                taken = per_token.new_ones(()).expand(selected.numel())
+            else:
+                taken = flat.repeat_interleave(top_k).repeat(len(gates))
+                per_token *= flat.unsqueeze(-1)
+            # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
+            counts = per_token.new_zeros(num_experts).scatter_add_(0, selected, taken)
+            ctx.mark_non_differentiable(counts)
+            return counts, per_token.sum(dim = 0)
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, _, grad):
+        flat, *gates = ctx.saved_tensors
+        with torch.autocast(gates[0].device.type, enabled = False):
+            stacked = torch.stack(gates).requires_grad_()
+            slope = grad if flat is None else grad * flat.unsqueeze(-1)
+            with torch.enable_grad():
+                weights = torch.softmax(stacked, dim = -1)
+            slope = slope.to(stacked.dtype).expand_as(stacked)
+            (out,) = torch.autograd.grad(weights, stacked, slope)
+        return None, None, None, *out.unbind(0)
+
+
 def _router_statistics(
     logits,
     num_experts,
@@ -1049,36 +1110,30 @@ def _router_statistics(
                 f"(the router auxiliary loss weights tokens by it), got {tuple(attention_mask.shape)}."
             )
         flat = attention_mask.reshape(-1).to(device = device, dtype = torch.float32)
-    for gate in logits:
-        weights = torch.nn.functional.softmax(gate.to(device), dim = -1)
-        _, selected = torch.topk(weights, top_k, dim = -1)
-        if flat is None:
-            # bincount syncs the host to size its output; float32 sums of ones are exact below 2**24.
-            index = selected.reshape(-1)
-            counts = counts + torch.zeros(
-                num_experts, dtype = torch.float32, device = device
-            ).scatter_add_(0, index, torch.ones_like(index, dtype = torch.float32))
-            probs = probs + weights.float().sum(dim = 0)
-            rows = rows + weights.shape[0]
-        else:
-            if weights.shape[0] != flat.numel():
-                raise ValueError(
-                    f"Unsloth: router logits have {weights.shape[0]} rows but the attention_mask "
-                    f"{flat.numel()} tokens."
-                )
-            counts = counts + torch.zeros(
-                num_experts, dtype = torch.float32, device = device
-            ).scatter_add_(0, selected.reshape(-1), flat.repeat_interleave(top_k))
-            probs = probs + (weights.float() * flat.unsqueeze(-1)).sum(dim = 0)
-            rows = rows + flat.sum()
+    for gates in _same_shape_runs(logits):
+        layers, tokens = len(gates), gates[0].shape[0]
+        if flat is not None and tokens != flat.numel():
+            raise ValueError(
+                f"Unsloth: router logits have {tokens} rows but the attention_mask {flat.numel()} tokens."
+            )
+        run_counts, run_probs = _LayerStatistics.apply(
+            flat, num_experts, top_k, *(g.to(device) for g in gates)
+        )
+        counts, probs = counts + run_counts, probs + run_probs
+        rows = rows + layers * (tokens if flat is None else flat.sum())
     return torch.cat([counts, probs, rows.reshape(1)])
 
 
 def _load_balancing_from_statistics(stats, num_experts):
+    """The loss from `_router_statistics`, with a gradient that survives bfloat16: a token's router probabilities sum
+    to 1, so a constant in every expert's share changes no gradient, but the bfloat16 softmax backward subtracts it
+    badly (19% off on a Radeon with 40 layers). The mean share is taken out first."""
     counts, probs, rows = stats[:num_experts], stats[num_experts : 2 * num_experts], stats[-1]
     # An all-masked micro-batch has no routed rows (counts and probs are 0 too): 0, not 0 / 0 = NaN.
     rows = rows.clamp_min(1)
-    return torch.sum((counts / rows) * (probs / rows)) * num_experts
+    share, probs = counts / rows, probs / rows
+    mean = share.mean()
+    return (torch.sum((share - mean) * probs) + (mean * probs.sum()).detach()) * num_experts
 
 
 class _CarriedRouterAux:
@@ -1130,7 +1185,8 @@ class _CarriedRouterAux:
             weight = self.weight()
             if torch.is_tensor(weight):
                 weight = weight.to(device = stats.device, dtype = stats.dtype)
-            grad[E : 2 * E] = weight * E * stats[:E] / (rows * rows)
+            # Without the mean count, as in _load_balancing_from_statistics.
+            grad[E : 2 * E] = weight * E * (stats[:E] - stats[:E].mean()) / (rows * rows)
             self._grad = grad
         return self._grad.to(device = like.device)
 
@@ -3890,6 +3946,9 @@ def apply_pipeline_parallel(
             "Unsloth: apply_pipeline_parallel cannot split an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with pipeline parallel is not supported."
         )
+    if isinstance(model, nn.Module):
+        from .layout_offload import refuse_swapped
+        refuse_swapped(model, "pipeline parallel")
     _check_torch_pipelining()
     config = config or PPConfig()
     spec = schedule_spec(schedule)
@@ -4056,6 +4115,9 @@ def apply_pipeline_parallel(
     if moe is not None:
         # This stage's routers report their logits into the context while its forward runs.
         pp_stage.ctx.moe = moe
+        from ._block_compile import ROUTER_COLLECTORS
+
+        ROUTER_COLLECTORS.add(pp_stage.ctx)
         for i in owned:
             for module in layers[i].modules():
                 if isinstance(module, moe.router_class):

@@ -139,18 +139,23 @@ def pipeline_parallel_env_apply(model, layout):
     text_only = None
     for level in _model_levels(model):
         text_only = level.__dict__.get(_TEXT_ONLY, text_only)
+    from .layout_offload import shaped
+
     try:
-        stage = apply_pipeline_parallel(
-            model,
-            layout.pp_mesh,
-            n_microbatches = default,
-            schedule = schedule,
-            config = PPConfig(
-                keep_replica = keep,
-                text_only = text_only,
-                stages_per_rank = getattr(layout, "stages_per_rank", None),
-            ),
-        )
+        with shaped(
+            model
+        ):  # layers a stage read into host RAM still weigh what they do in the split
+            stage = apply_pipeline_parallel(
+                model,
+                layout.pp_mesh,
+                n_microbatches = default,
+                schedule = schedule,
+                config = PPConfig(
+                    keep_replica = keep,
+                    text_only = text_only,
+                    stages_per_rank = getattr(layout, "stages_per_rank", None),
+                ),
+            )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
         from .tp_env import _reraise_with_hint
         _reraise_with_hint(exc)

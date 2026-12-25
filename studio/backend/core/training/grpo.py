@@ -64,6 +64,10 @@ class _AutoReference(str):
     """An automatic `ground_truth` column: only a cell with one answer counts, as in reward_model."""
 
 
+class _AutoCompletion(str):
+    """A prompt-completion pair supplies one reply, never a whole dialogue."""
+
+
 def _single_answer(value: Any) -> Any:
     """A scalar answer, also as the only item of a list or of {"target": ...}; None for several or none."""
     if isinstance(value, dict):
@@ -99,6 +103,8 @@ def _holds_json_dicts(answer: Any) -> bool:
 
 def _answer_text(value: Any, column: Any = None) -> str:
     """Rewards compare against the first non-blank answer, as SFT trains the first SQuAD answer."""
+    if isinstance(column, _AutoCompletion) and isinstance(value, (list, tuple, dict)):
+        return (_final_assistant(value) or "") if len(value) == 1 else ""
     if isinstance(column, _AutoReference):
         value = _single_answer(value)
     if isinstance(value, dict) and "content" not in value:
@@ -684,6 +690,13 @@ def resolve_columns(
                 names.append(_AutoReference("ground_truth"))
             if _nested_answer((first_row or {}).get("reward_model")) is not None:
                 names.append("reward_model")
+            # TRL prompt-completion data. A rollout next to a grading spec isn't a reference.
+            if (
+                prompt == "prompt"
+                and "completion" in columns
+                and not ("ground_truth" in columns or "reward_model" in columns)
+            ):
+                names.append(_AutoCompletion("completion"))
         answer = next((c for c in names if c != prompt), None)
     if answer is None and needs_answer_column(rewards):
         raise GRPOConfigError(
@@ -881,6 +894,18 @@ def _tool_keys_in_use(dataset, column: str) -> set:
         if any(pc.any(mask).as_py() for mask in used):
             return set(_TOOL_FIELDS)
     return set()
+
+
+def tools_cell(example: dict) -> Optional[str]:
+    """JSON text, because Arrow would give each function the parameter names of all the others."""
+    from utils.datasets.chat_templates import _row_tools
+
+    tools = _row_tools(example["tools"])
+    return json.dumps(tools, ensure_ascii = False) if tools else None
+
+
+def row_tools_kwargs(row: dict) -> dict:
+    return {"tools": json.loads(row["tools"])} if row.get("tools") else {}
 
 
 def _row_system_prompt(example: dict, configured: Optional[str], used_columns) -> Optional[str]:
@@ -1094,6 +1119,8 @@ def build_prompt_dataset(
             out["answer"] = _answer_text(example[answer_col], answer_col)
         elif answer_from_messages:
             out["answer"] = _final_assistant(example[prompt_col]) or ""
+        if keeps_tools:
+            out["tools"] = tools_cell(example)
         return out
 
     from datasets import Value
@@ -1103,6 +1130,9 @@ def build_prompt_dataset(
     features = {"prompt": turn_features(dataset, [prompt_col], tool_keys)}
     if answer_col is not None or answer_from_messages:
         features["answer"] = text
+    keeps_tools = "tools" in columns and "tools" not in (prompt_col, answer_col, *(choice or ()))
+    if keeps_tools:
+        features["tools"] = text
     mapped = map_rows(
         dataset, lambda row: [_row(row)], features, EmptyPromptError, "Building GRPO prompts"
     )
@@ -1178,10 +1208,19 @@ def grpo_config_kwargs(settings: dict, max_seq_length: int) -> dict:
     return kwargs
 
 
-def prompt_token_count(tokenizer, messages: list) -> int:
+def text_token_count(tokenizer, text: str) -> int:
+    # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
+    inner = getattr(tokenizer, "tokenizer", None)
+    ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
+    return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
+
+
+def prompt_token_count(tokenizer, messages: list, **template_kwargs) -> int:
     """Tokens of one prompt as GRPO generates from it (chat template plus generation prompt)."""
     try:
-        text = tokenizer.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
+        text = tokenizer.apply_chat_template(
+            messages, tokenize = False, add_generation_prompt = True, **template_kwargs
+        )
     except Exception as exc:
         if not any(m.get("role") == "tool" for m in messages):
             raise
@@ -1189,17 +1228,17 @@ def prompt_token_count(tokenizer, messages: list) -> int:
             "This model's chat template cannot show tool results, which this dataset's prompts hold "
             f"({exc}). Pick a model with tool calling, or a dataset without tool turns."
         ) from exc
-    # A vision model's processor reads its first argument as images: count with the tokenizer inside it.
-    inner = getattr(tokenizer, "tokenizer", None)
-    ids = (inner if callable(inner) else tokenizer)(text, add_special_tokens = False)["input_ids"]
-    return len(ids[0] if len(ids) and isinstance(ids[0], (list, tuple)) else ids)
+    return text_token_count(tokenizer, text)
 
 
 def drop_overlong_prompts(dataset, tokenizer, max_prompt_length: int):
     """TRL 0.28+ no longer truncates to max_prompt_length, so prompts over it are dropped up front
     (TRL's own advice); on older TRL nothing reaches its truncation. Returns (dataset, dropped)."""
     kept = dataset.filter(
-        lambda example: prompt_token_count(tokenizer, example["prompt"]) <= max_prompt_length,
+        lambda example: (
+            prompt_token_count(tokenizer, example["prompt"], **row_tools_kwargs(example))
+            <= max_prompt_length
+        ),
         desc = "Dropping GRPO prompts over max_prompt_length",
     )
     dropped = len(dataset) - len(kept)

@@ -23,6 +23,7 @@ export function VideoLoraField({
   onSelectionChange,
   baked,
   reloadNeeded,
+  strengthOnly = false,
   reloadDisabled,
   onReload,
 }: {
@@ -31,6 +32,7 @@ export function VideoLoraField({
   onSelectionChange: (next: LoraSpecInput[]) => void;
   baked: readonly string[];
   reloadNeeded: boolean;
+  strengthOnly?: boolean;
   reloadDisabled: boolean;
   onReload: () => void;
 }) {
@@ -124,7 +126,11 @@ export function VideoLoraField({
         )}
         {reloadNeeded && (
           <div className="flex items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-            <span>LoRAs are merged at load. Reload to apply this selection.</span>
+            <span>
+              {strengthOnly
+                ? "The new strength is not applied yet."
+                : "LoRAs are merged at load. Reload to apply this selection."}
+            </span>
             <Button
               type="button"
               size="sm"
@@ -134,7 +140,7 @@ export function VideoLoraField({
               onClick={onReload}
             >
               <HugeiconsIcon icon={Refresh01Icon} className="size-3.5" />
-              Reload to apply
+              {strengthOnly ? "Apply strength" : "Reload to apply"}
             </Button>
           </div>
         )}

@@ -3,6 +3,7 @@
 
 import { surface2D } from "./canvas-2d.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
+import { holidayHeld, holidayTime } from "./hold.ts";
 
 /** Per-frame drag tuned at 30 frames a second, scaled to `dt` so a slower clock does not let embers fly farther. */
 export function emberDrag30(dt: number): [number, number, number] {
@@ -186,7 +187,14 @@ export function createEmbers(
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   };
   resize();
-  const observer = new ResizeObserver(resize);
+  const observer = new ResizeObserver(() => {
+    resize();
+    // Resizing clears the canvas, and a held clock would leave it empty.
+    if (holidayHeld()) {
+      lastDraw = Number.NEGATIVE_INFINITY;
+      frame(holidayTime());
+    }
+  });
   observer.observe(host);
 
   // Each sprite's alpha takes the fade at its height (fadeAlpha), as the mask over this canvas did per pixel.
@@ -199,8 +207,8 @@ export function createEmbers(
   let carry = 0;
   let nextCrack = rand(1.5, 4);
   let seeded = false;
-  let last = performance.now();
-  let lastDraw = 0;
+  let last = holidayTime();
+  let lastDraw = Number.NEGATIVE_INFINITY;
 
   const frame = (now: number) => {
     if (now - lastDraw < holidayFrameMs() - 1) {

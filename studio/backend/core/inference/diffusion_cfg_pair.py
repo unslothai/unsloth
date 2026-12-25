@@ -345,7 +345,8 @@ class PairedForward:
                     if second_cache is not None and self.branch_cache[1] not in p_kwargs:
                         raise NotPairable("a block call carries no cache entry")
                 if second_cache is not None:
-                    state["kwargs"][self.branch_cache[1]] = second_cache.get_layer(index)
+                    from .diffusion_q21_host_prefix import onload
+                    state["kwargs"][self.branch_cache[1]] = onload(second_cache.get_layer(index))
                 if flag is None:
                     second_out = compute(*state["args"], **state["kwargs"])
                 else:

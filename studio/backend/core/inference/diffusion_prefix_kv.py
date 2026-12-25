@@ -24,6 +24,8 @@ def compact_prefix_kv_cache(cache: Any) -> int:
     """Copy out cached tensors that view a larger buffer; returns bytes released."""
     import torch
 
+    from .diffusion_q21_host_prefix import on_host
+
     released = 0
     try:
         groups = [v for v in vars(cache).values() if isinstance(v, (list, tuple))]
@@ -32,7 +34,7 @@ def compact_prefix_kv_cache(cache: Any) -> int:
     for group in groups:
         for layer in group:
             slots = getattr(layer, "__dict__", None)
-            if not slots:
+            if not slots or on_host(layer):  # packed in system memory
                 continue
             for name, tensor in list(slots.items()):
                 if not isinstance(tensor, torch.Tensor) or tensor.device.type == "meta":

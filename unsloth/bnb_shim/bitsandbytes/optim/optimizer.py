@@ -1,21 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes optimizer base classes for Unsloth's bitsandbytes stand-in.
-
-Optimizer8bit / Optimizer1State / Optimizer2State follow bitsandbytes' own classes: the same constructor arguments,
-param-group config, GlobalOptimManager overrides, state layout and names (step, state1, state2,
-qmap1, qmap2, absmax1, absmax2), the same state_dict (8-bit tensors wrapped for FSDP), so an
-optimizer checkpoint moves between this and bitsandbytes both ways. Adam / AdamW, Lion and AdEMAMix run Unsloth's
-Triton kernels (bit-identical to bitsandbytes' CUDA kernels on NVIDIA) or torch on CPU tensors; 8-bit state is blockwise,
-about 1 to 3 bytes per
-parameter; weights under min_8bit_size elements (and GlobalOptimManager optim_bits=32 overrides)
-keep 32-bit state, as in bitsandbytes.
-
-Paged optimizers (is_paged=True) keep their state in ordinary device memory: paging is part of
-bitsandbytes' native library, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it. Optimizers without a
-counterpart here (SGD / RMSprop / Adagrad) use plain torch after a one-time notice;
-LAMB and LARS refuse."""
+"""bitsandbytes' optimizer base classes for the stand-in: same arguments, state layout, state_dict and overrides, so
+checkpoints move both ways. Steps run on Unsloth's Triton kernels (bitsandbytes' numbers on NVIDIA, bar the differences
+listed in unsloth/kernels/one_state_lamb_8bit.py) or on torch for CPU tensors. Paged optimizers keep state in device
+memory, so UNSLOTH_OFFLOAD_OPTIMIZER_STATE offloads it."""
 
 import os
 import struct
@@ -1365,7 +1354,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.to_gpu()
             self.initialized = True
         self._unsloth_preflight_overrides()
-        if _multi_tensor_step(self):
+        if self._step_all():
             return loss
         self.__dict__[_TOGETHER] = []
         try:
@@ -1381,8 +1370,11 @@ class Optimizer8bit(torch.optim.Optimizer):
         finally:
             # also after an error: the weights before it have their step counted
             _step_together(self, self.__dict__.pop(_TOGETHER))
-        # No per-parameter device sync: the kernels run on the current stream (nothing is paged).
         return loss
+
+    def _step_all(self):
+        """One launch for all weights; False: nothing changed, each weight takes update_step."""
+        return _multi_tensor_step(self)
 
     def get_config(self, gindex, pindex, group):
         config = {}
@@ -1447,6 +1439,8 @@ def _check_legacy(name, kwargs):
 
 
 class Optimizer2State(Optimizer8bit):
+    _NAMES = ("adam", "ademamix")  # lamb.py adds its own
+
     def __init__(
         self,
         optimizer_name,
@@ -1467,11 +1461,10 @@ class Optimizer2State(Optimizer8bit):
         capturable = False,
         **legacy,
     ):
-        """bitsandbytes' Optimizer2State. capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs.
-        Adam also takes max_unorm and the older bitsandbytes' percentile_clipping (see _clipping_scales)."""
+        """capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs."""
         percentile_clipping = legacy.pop("percentile_clipping", 100)
         _check_legacy(type(self).__name__, legacy)
-        if optimizer_name not in ("adam", "ademamix"):
+        if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Adam / AdamW / AdEMAMix only, not "
                 f"`{optimizer_name}`. Install bitsandbytes for it."
@@ -1737,6 +1730,8 @@ def _ademamix_update(p, grad, state, config, beta3, alpha):
 
 
 class Optimizer1State(Optimizer8bit):
+    _NAMES = ("lion",)  # sgd.py, rmsprop.py, adagrad.py and lars.py add theirs
+
     def __init__(
         self,
         optimizer_name,
@@ -1754,7 +1749,7 @@ class Optimizer1State(Optimizer8bit):
         **legacy,
     ):
         _check_legacy(type(self).__name__, legacy)
-        if optimizer_name != "lion":
+        if optimizer_name not in self._NAMES:
             raise RuntimeError(
                 f"Unsloth: the bitsandbytes stand-in steps Lion as its one-state optimizer, not "
                 f"`{optimizer_name}`. Install bitsandbytes for it."
@@ -1863,7 +1858,6 @@ def _unsupported(
     name = None,
     capturable = None,
 ):
-    """skip_zeros always; max_unorm / percentile_clipping except on non-capturable Adam."""
     if config.get("skip_zeros", False):
         return True
     clipping = config.get("percentile_clipping", 100)
@@ -1873,7 +1867,8 @@ def _unsupported(
         if optimizer is not None:
             name = getattr(optimizer, "optimizer_name", None)
             capturable = getattr(optimizer, "capturable", False)
-        return name != "adam" or bool(capturable)
+        trust = clipping == 100 and name in ("lamb", "lars")
+        return not (name == "adam" or trust) or bool(capturable)
     return False
 
 
@@ -1889,7 +1884,7 @@ def _refuse_unsupported(
         and not config.get("skip_zeros", False)
         and not config.get("max_unorm", 0.0) > 0.0
     ):
-        return  # per weight, per step: the plain case first
+        return
     if type(clipping) is not int or not 0 <= clipping <= 100:
         raise ValueError(
             f"Unsloth: percentile_clipping must be an int in [0, 100], got {clipping!r}"
@@ -1897,8 +1892,8 @@ def _refuse_unsupported(
     if _unsupported(config, optimizer, name, capturable):
         raise ValueError(
             "Unsloth: skip_zeros needs the bitsandbytes package; the stand-in supports "
-            "skip_zeros=False, and max_unorm / percentile_clipping only for Adam / AdamW without "
-            "capturable=True (also as a per-parameter override)."
+            "skip_zeros=False, percentile_clipping only for Adam / AdamW without capturable=True, and "
+            "max_unorm for those, LAMB and LARS (also as a per-parameter override)."
         )
 
 

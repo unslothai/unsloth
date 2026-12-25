@@ -405,6 +405,23 @@ def test_partial_int8_conversion_of_a_kept_checkpoint_goes_16bit(monkeypatch):
     assert getattr(model.config, "quantization_config", None) is None
 
 
+def test_the_layer_left_out_of_int8_goes_16bit(monkeypatch):
+    from peft import LoraConfig, inject_adapter_in_model
+
+    model = _kept_model()
+    model._unsloth_fp8_kept_for_int8 = True
+    loader_utils._patch_peft_for_native_fp8(model)
+    inject_adapter_in_model(LoraConfig(r = 8, target_modules = ["a", "b"]), model)
+    a, b = model.a.base_layer, model.b.base_layer
+    monkeypatch.setattr(
+        f8t, "_int8_fp8_bases", lambda *x, **k: {id(m): torch.bfloat16 for m in (a, b)}
+    )
+    monkeypatch.setattr(f8t, "int8_exact_linears", lambda model: frozenset({id(a)}))
+    assert f8t.enable_fp8_lora(model, f8t.INT8_LORA_RECIPE, allow_cpu = True) == ["b"]
+    assert not f8t._fp8_block_linear(a) and a.weight.dtype == torch.bfloat16
+    assert "_unsloth_fp8_lora" not in a.__dict__ and "_unsloth_fp8_lora" in b.__dict__
+
+
 def test_lora_init_is_not_rounded_through_the_fp8_base():
     from peft import LoraConfig, inject_adapter_in_model
 

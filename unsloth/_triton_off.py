@@ -166,6 +166,17 @@ def _does_not_work():
     return True
 
 
+def _tell_gptqmodel():
+    """gptqmodel imported before unsloth has already noted that Triton works, and would crash at the first forward."""
+    for name, module in list(sys.modules.items()):
+        if module is not None and name.startswith("gptqmodel."):
+            for flag, value in list(vars(module).items()):
+                if value is True and flag.lower().endswith(
+                    ("triton_available", "triton_dequant_available")
+                ):
+                    setattr(module, flag, False)
+
+
 def switch_off():
     """Call before unsloth_zoo is imported. True when Triton is off."""
     global IS_OFF
@@ -188,6 +199,7 @@ def switch_off():
     saved = {n: m for n, m in sys.modules.items() if n == "triton" or n.startswith("triton.")}
     # Makes `import triton` raise ModuleNotFoundError; a refused Triton left only submodules behind.
     sys.modules.update(dict.fromkeys(saved), triton = None)
+    _tell_gptqmodel()
     if "torch.utils._triton" in sys.modules:  # its answers from before are cached
         for asked in vars(torch.utils._triton).values():
             getattr(asked, "cache_clear", int)()
@@ -261,6 +273,51 @@ def qk_norm_rope(
     return rope_embedding(Q, K, cos, sin, position_ids)
 
 
+# Float32 values per chunked-loss step: 256 MiB, or 256 rows of Gemma's 262144 logits.
+_LOSS_STEP = 1 << 26
+
+
+def _row_losses(logits, labels, logit_softcapping, logit_scaling):
+    x = logits.float()
+    if logit_scaling:
+        x = logit_scaling * x
+    if logit_softcapping:
+        x = logit_softcapping * torch.tanh(x / logit_softcapping)
+    return torch.nn.functional.cross_entropy(x, labels, ignore_index = -100, reduction = "none")
+
+
+class _ChunkedRowLosses(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, logits, labels, rows, *settings):
+        ctx.save_for_backward(logits, labels)
+        ctx.rows, ctx.settings = rows, settings
+        return torch.cat(
+            [_row_losses(x, y, *settings) for x, y in zip(logits.split(rows), labels.split(rows))]
+        )
+
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, dlosses):
+        logits, labels = ctx.saved_tensors
+        dlogits = torch.empty_like(logits)
+        steps = (t.split(ctx.rows) for t in (logits, labels, dlosses, dlogits))
+        for x, y, dloss, out in zip(*steps):
+            with torch.enable_grad():
+                x = x.detach().requires_grad_(True)
+                loss = _row_losses(x, y, *ctx.settings)
+            out.copy_(torch.autograd.grad(loss, x, dloss)[0])
+        return (dlogits, None, None, *(None for _ in ctx.settings))
+
+
+def _whole_loss_fits(logits):
+    """Whole-batch loss needs about 16 bytes per logit: four float32 copies for loss and gradient."""
+    if logits.device.type != "cuda" or logits.numel() <= _LOSS_STEP:
+        return True
+    device = logits.device
+    cached = torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+    return torch.cuda.mem_get_info(device)[0] + cached >= 16 * logits.numel()
+
+
 class CrossEntropyLoss:
     @staticmethod
     def apply(
@@ -269,13 +326,11 @@ class CrossEntropyLoss:
         logit_softcapping = 0,
         logit_scaling = 0,
     ):
-        x = logits.float()
-        if logit_scaling:
-            x = logit_scaling * x
-        if logit_softcapping:
-            x = logit_softcapping * torch.tanh(x / logit_softcapping)
-        labels = labels.to(x.device, torch.long)
-        return torch.nn.functional.cross_entropy(x, labels, ignore_index = -100, reduction = "none")
+        labels = labels.to(logits.device, torch.long)
+        if _whole_loss_fits(logits):
+            return _row_losses(logits, labels, logit_softcapping, logit_scaling)
+        rows = max(_LOSS_STEP // logits.shape[-1], 1)
+        return _ChunkedRowLosses.apply(logits, labels, rows, logit_softcapping, logit_scaling)
 
 
 def _glu(activation):
