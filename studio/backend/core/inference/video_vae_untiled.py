@@ -55,6 +55,8 @@ _WINDOWS_FREE: ContextVar[Optional[int]] = ContextVar(
 # the pool, and ROCm's allocator took 1.3 to 1.6 times what the decode itself needs. The decode asks for what is really free,
 # with the generic allowance.
 TIGHT_POOL_ATTR = "_unsloth_tight_pool"
+# On the VAE of such a load that leaves the text connectors in their file as well: its tiles get a wider allowance too.
+TIGHT_TILES_ATTR = "_unsloth_tight_tiles"
 
 
 def _enabled() -> bool:

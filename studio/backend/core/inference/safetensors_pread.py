@@ -41,6 +41,18 @@ def _active_rules() -> tuple[tuple[Any, ...], ...]:
     return getattr(_local, "rules", ())
 
 
+@contextlib.contextmanager
+def folders_stay_mapped(names: Iterable[str]) -> Iterator[None]:
+    """Shards in these component folders stay memory-mapped whatever the reader of this thread's load picks: ``pread``
+    gives private memory, right for weights that go on to the GPU and wrong for ones that stay in their file."""
+    previous = getattr(_local, "mapped", frozenset())
+    _local.mapped = previous | frozenset(names)
+    try:
+        yield
+    finally:
+        _local.mapped = previous
+
+
 def reader_mode() -> str:
     """``UNSLOTH_SAFETENSORS_PREAD``: "pread" (1/on/true/yes/pread), "mmap" (0/off/false/no/mmap), else "auto"."""
     value = (os.environ.get(PREAD_ENV) or "").strip().lower()
@@ -222,7 +234,9 @@ def _backend_for(filename: Any, diffusers: bool = False) -> Optional[str]:
 
     path = Path(filename)
     rules = _active_rules()
-    if any(path.parent.name in rule[1] for rule in rules):
+    if path.parent.name in getattr(_local, "mapped", ()) or any(
+        path.parent.name in rule[1] for rule in rules
+    ):
         return "keep"
     if diffusers:
         return "pread" if any(all(_rule_reads_all(rule, path)) for rule in rules) else None

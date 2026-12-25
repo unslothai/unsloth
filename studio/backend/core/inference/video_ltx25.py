@@ -892,7 +892,7 @@ def connectors_off_the_card(pipe: Any, device: Any):
 
     if shared_mapping_wanted():
         # The placement does this for the parts it sees; these are copied from the file for every new prompt.
-        share_mapped_weights([connectors], logger)
+        share_mapped_weights([connectors], logger, "video.ltx25 connectors")
     # Not setattr: diffusers would record the missing part in the pipeline's config.
     vars(pipe)["connectors"] = None
     try:

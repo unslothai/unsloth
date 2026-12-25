@@ -159,9 +159,10 @@ def test_what_stays_in_its_file(
     assert [k["as_card"] for k in started] == [way == "RAM"]
     hooked = any(m._forward_pre_hooks for m in connectors.modules())
     assert hooked is (way == "encoder and connectors")
-    from core.inference.video_vae_untiled import TIGHT_POOL_ATTR
+    from core.inference.video_vae_untiled import TIGHT_POOL_ATTR, TIGHT_TILES_ATTR
 
     assert getattr(pipe.vae, TIGHT_POOL_ATTR, False) is (way != "RAM")
+    assert getattr(pipe.vae, TIGHT_TILES_ATTR, False) is hooked, "where it fitted before: its tiles"
     if way != "RAM":
         assert [k["resident"] for k in started] == [False]
         assert (pipe.placed is None) is hooked
@@ -236,7 +237,7 @@ def test_a_48_gb_pc_fetches_only_a_file_that_fits_beside_its_desktop(
 def test_the_decode_leaves_room_for_what_the_allocator_takes(free_mib, tight_tiles, usual_tiles):
     """Untiled with 12.8 GB free and two tiles with 9.3 ran out: the model went to RAM and back, 10 to 20 s per clip."""
     from core.inference import video_ltx2_vae_tiles as tiles
-    from core.inference.video_vae_untiled import TIGHT_POOL_ATTR
+    from core.inference.video_vae_untiled import TIGHT_TILES_ATTR
 
     vae = SimpleNamespace(
         spatial_compression_ratio = 32,
@@ -251,7 +252,7 @@ def test_the_decode_leaves_room_for_what_the_allocator_takes(free_mib, tight_til
         return len(tiles.tile_starts(22, th)) * len(tiles.tile_starts(40, tw))
 
     assert count() == usual_tiles
-    setattr(vae, TIGHT_POOL_ATTR, True)
+    setattr(vae, TIGHT_TILES_ATTR, True)
     assert count() == tight_tiles
 
 
@@ -417,6 +418,58 @@ def test_the_weights_are_file_pages_before_and_after_a_run(tmp_path):
     assert ranges
     for name, tensor in connectors.named_parameters():
         assert any(a <= tensor.data_ptr() < b for a, b in ranges), name
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc/self/maps")
+@pytest.mark.parametrize("stay", [True, False])
+def test_a_load_short_of_ram_still_maps_them(monkeypatch, tmp_path, stay):
+    """Short of RAM, a Ryzen AI PC reads every shard into private memory. On a 64 GB PC that was 6 GB, 4 to 7 of it
+    swapped out and read back for the next prompt."""
+    from core.inference import safetensors_pread as reader
+
+    monkeypatch.delenv(reader.PREAD_ENV, raising = False)
+    monkeypatch.setattr(reader, "pressure_decision", lambda *_a: (True, "short of RAM"))
+    folder = tmp_path / "connectors"
+    with reader.pread_safetensors(integrated_rocm = True) as installed:
+        if not installed:
+            pytest.skip("this safetensors has no pread reader")
+        with reader.folders_stay_mapped(("connectors",) if stay else ()):
+            connectors = _connectors(folder)
+            other = _connectors(tmp_path / "vocoder")
+    ranges = [
+        tuple(int(x, 16) for x in line.split()[0].split("-"))
+        for line in Path("/proc/self/maps").read_text().splitlines()
+        if line.rstrip().endswith(".safetensors")
+    ]
+
+    def mapped(module):
+        return {any(a <= t.data_ptr() < b for a, b in ranges) for t in module.parameters()}
+
+    assert mapped(connectors) == {stay}
+    assert mapped(other) == {False}, "the parts that go on to the GPU are read as before"
+    assert not getattr(reader._local, "mapped", None)
+
+
+def test_the_load_asks_for_mapped_connectors(
+    fake_runtime,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    pipe,
+):
+    from core.inference import safetensors_pread as reader
+
+    seen = []
+    monkeypatch.setattr(
+        tvb._FakePipeline,
+        "from_pretrained",
+        classmethod(
+            lambda *_a, **_k: seen.append(set(getattr(reader._local, "mapped", ()))) or pipe
+        ),
+    )
+    for free_gib in (28.4, 30.2):
+        _pc(monkeypatch, free_gib)
+        unified._load_gguf(monkeypatch, tmp_path)
+    assert seen == [{"connectors"}, set()]
 
 
 def test_a_failed_run_gives_every_weight_back(tmp_path):

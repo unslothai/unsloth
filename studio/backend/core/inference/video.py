@@ -15671,16 +15671,22 @@ class VideoBackend:
         cast_writes = None
         native_writes = None
 
+        @contextlib.contextmanager
         def _read_ahead(given: dict) -> Any:
             from .diffusion_fast_load import component_read_ahead
-            return component_read_ahead(
-                _base_local_dir or fetch_base,
-                given,
-                cache_dir = hub_cache_dir(),
-                revision = None if _base_local_dir else _base_fetch_revision,
-                check = lambda: self._raise_if_video_load_superseded(_load_token),
-                logger = logger,
-            )
+            from .safetensors_pread import folders_stay_mapped
+            with (
+                folders_stay_mapped(("connectors",) if ltx25_connectors_staged else ()),
+                component_read_ahead(
+                    _base_local_dir or fetch_base,
+                    given,
+                    cache_dir = hub_cache_dir(),
+                    revision = None if _base_local_dir else _base_fetch_revision,
+                    check = lambda: self._raise_if_video_load_superseded(_load_token),
+                    logger = logger,
+                ),
+            ):
+                yield
 
         if kind == "pipeline":
             cast_missed = _read_cast_cache(
@@ -16985,8 +16991,9 @@ class VideoBackend:
                 except Exception as exc:  # noqa: BLE001 -- tiling is an optimisation only
                     logger.warning("video.vae_tiling_failed: %s", exc)
             if ltx25_staged_on_linux:
-                from .video_vae_untiled import TIGHT_POOL_ATTR
+                from .video_vae_untiled import TIGHT_POOL_ATTR, TIGHT_TILES_ATTR
                 setattr(pipe.vae, TIGHT_POOL_ATTR, True)
+                setattr(pipe.vae, TIGHT_TILES_ATTR, ltx25_connectors_staged)
             # LTX-2's stock tiles (16 latents, a 2-latent blend) leave seam lines: tiles sized to free VRAM, wide overlaps.
             if vae_tiling:
                 try:

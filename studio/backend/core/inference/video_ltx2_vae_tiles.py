@@ -14,7 +14,7 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_tiling import axis_weights as _axis_weights
-from .video_vae_untiled import TIGHT_POOL_ATTR
+from .video_vae_untiled import TIGHT_TILES_ATTR
 
 WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WIDE_TILES"
 # =0: the full-clip fp32 accumulator stays on the card
@@ -393,7 +393,7 @@ def _plan_shape(
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
     banded = _banded_price(vae, batch, latent_frames, height, width, ratio, itemsize, device)
     margin, margin_bytes = _device_margins(device)
-    if getattr(vae, TIGHT_POOL_ATTR, False):
+    if getattr(vae, TIGHT_TILES_ATTR, False):
         margin = max(margin, _MARGIN_TIGHT_POOL)
     oom_work = getattr(vae, MPS_OOM_ATTR, float("inf"))
 
