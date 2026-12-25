@@ -482,6 +482,8 @@ def test_wan_layouts_and_nonblock_projections_land_on_packed_layers(tmp_path):
         "lora_unet_blocks_1_ffn_2": "blocks.1.ffn.net.2",
         "diffusion_model.time_projection.1": "condition_embedder.time_proj",
         "diffusion_model.text_embedding.0": "condition_embedder.text_embedder.linear_1",
+        "lora_unet__blocks_1_cross_attn_k": "blocks.1.attn2.to_k",
+        "lora_unet__time_embedding_0": "condition_embedder.time_embedder.linear_1",
         "lora_unet_time_embedding_2": "condition_embedder.time_embedder.linear_2",
         "lora_unet_head_head": "proj_out",
     }
@@ -563,6 +565,8 @@ def test_the_row_padding_wrapper_and_a_packed_wan_layer(tmp_path):
         ("lora_unet_blocks_0_cross_attn_k", True),
         ("diffusion_model.time_projection.1", True),
         ("lora_unet_head_head", True),
+        ("lora_unet__blocks_0_cross_attn_k", True),
+        ("lora_unet__time_projection_1", True),
         ("diffusion_model.transformer_blocks.3.audio_attn1.to_q", False),  # LTX-2
         ("transformer.transformer_blocks.0.attn.to_q", False),  # FLUX / Qwen / HV1.5
         ("transformer.single_transformer_blocks.0.attn.to_q", False),

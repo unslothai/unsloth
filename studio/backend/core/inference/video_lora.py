@@ -30,9 +30,9 @@ _DENOISER_COMPONENTS = frozenset({"transformer", "transformer_2", "transformer_r
 _WAN_NATIVE_MODULE = re.compile(
     r"^(blocks\.\d+\.)(self_attn|cross_attn|ffn)\.(q|k|v|o|k_img|v_img|0|2)$"
 )
-# musubi-tuner's default Wan format: lora_unet_blocks_N_self_attn_q.
+# musubi-tuner's default Wan format: lora_unet_blocks_N_self_attn_q; VideoX-Fun writes lora_unet__blocks_N_...
 _WAN_MUSUBI_MODULE = re.compile(
-    r"^lora_unet_blocks_(\d+)_(self_attn|cross_attn|ffn)_(q|k|v|o|k_img|v_img|0|2)$"
+    r"^lora_unet__?blocks_(\d+)_(self_attn|cross_attn|ffn)_(q|k|v|o|k_img|v_img|0|2)$"
 )
 _WAN_NATIVE_LEAF = {
     ("self_attn", "q"): "attn1.to_q",
@@ -57,14 +57,11 @@ _WAN_NONBLOCK_RENAMES = {
     "head.head": "proj_out",
     "img_emb.proj.1": "condition_embedder.image_embedder.ff.net.0.proj",
     "img_emb.proj.3": "condition_embedder.image_embedder.ff.net.2",
-    "lora_unet_time_embedding_0": "condition_embedder.time_embedder.linear_1",
-    "lora_unet_time_embedding_2": "condition_embedder.time_embedder.linear_2",
-    "lora_unet_text_embedding_0": "condition_embedder.text_embedder.linear_1",
-    "lora_unet_text_embedding_2": "condition_embedder.text_embedder.linear_2",
-    "lora_unet_time_projection_1": "condition_embedder.time_proj",
-    "lora_unet_head_head": "proj_out",
-    "lora_unet_img_emb_proj_1": "condition_embedder.image_embedder.ff.net.0.proj",
-    "lora_unet_img_emb_proj_3": "condition_embedder.image_embedder.ff.net.2",
+}
+_WAN_NONBLOCK_RENAMES |= {
+    prefix + old.replace(".", "_"): new
+    for old, new in _WAN_NONBLOCK_RENAMES.items()
+    for prefix in ("lora_unet_", "lora_unet__")
 }
 
 
