@@ -274,9 +274,13 @@ pub async fn attachable_backend_on(port: u16) -> bool {
         .any(|probe| matches!(probe, BackendProbe::Ready { port: ready } if *ready == port))
 }
 
-pub async fn desktop_preflight_result() -> DesktopPreflightResult {
-    let (managed, backend) = tokio::join!(probe_managed_install(), probe_existing_backends(&[]));
-    choose_preflight(managed, backend)
+/// The port `choose_preflight` would answer AttachedReady with. The managed install has no say in
+/// that, so its CLI is not started here.
+pub async fn attached_backend_port() -> Option<u16> {
+    match probe_existing_backends(&[]).await {
+        BackendProbe::Ready { port } => Some(port),
+        _ => None,
+    }
 }
 
 pub async fn desktop_preflight_result_with_state(

@@ -1,5 +1,4 @@
 use crate::diagnostics::{self, DiagnosticsState};
-use crate::preflight::{DesktopPreflightDisposition, DesktopPreflightResult};
 use crate::process::BackendState;
 use log::{info, warn};
 use reqwest::Client;
@@ -210,16 +209,8 @@ async fn current_backend_port(
     })
 }
 
-fn attached_ready_port(preflight: DesktopPreflightResult) -> Option<u16> {
-    if preflight.disposition == DesktopPreflightDisposition::AttachedReady {
-        preflight.port
-    } else {
-        None
-    }
-}
-
 async fn discover_compatible_backend_port() -> Option<u16> {
-    attached_ready_port(crate::preflight::desktop_preflight_result().await)
+    crate::preflight::attached_backend_port().await
 }
 
 fn update_backend_port(state: &tauri::State<'_, BackendState>, port: u16) -> Result<(), String> {
@@ -486,6 +477,97 @@ mod tests {
         });
 
         port
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_to_a_terminal_server_never_starts_the_cli() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        // A process of its own, so HOME and the port setting cannot reach other tests.
+        const CHILD_ENV: &str = "UNSLOTH_TEST_ATTACH_CHILD";
+        const ROOT_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const OTHER_ID: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        let Some(home) = std::env::var_os(CHILD_ENV).map(PathBuf::from) else {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env(CHILD_ENV, home.path())
+                .env("HOME", home.path())
+                .env_remove(crate::desktop_port::PORT_ENV)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+
+        let studio = home.join(".unsloth").join("studio");
+        let bin_dir = studio.join("unsloth_studio").join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let bin = bin_dir.join("unsloth");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$0.calls\"\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli_calls = || std::fs::read_to_string(bin.with_extension("calls")).unwrap_or_default();
+        let root_id = studio.join("share").join("studio_install_id");
+        std::fs::create_dir_all(root_id.parent().unwrap()).unwrap();
+        std::fs::write(&root_id, ROOT_ID).unwrap();
+
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (listener, port) = loop {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                if crate::desktop_port::is_allowed(port) {
+                    break (listener, port);
+                }
+            };
+            std::env::set_var(crate::desktop_port::PORT_ENV, port.to_string());
+            let logins = Arc::new(AtomicUsize::new(0));
+            let counted = logins.clone();
+            tokio::spawn(async move {
+                loop {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut buffer = [0; 2048];
+                    let n = stream.read(&mut buffer).await.unwrap();
+                    let (status, body) = if buffer[..n].starts_with(b"GET /api/health ") {
+                        (
+                            "200 OK",
+                            format!(
+                                r#"{{"status":"healthy","service":"Unsloth UI Backend","desktop_protocol_version":1,"desktop_manageability_version":2,"supports_desktop_auth":true,"supports_desktop_backend_ownership":true,"studio_root_id":"{ROOT_ID}"}}"#
+                            ),
+                        )
+                    } else {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        ("401 Unauthorized", String::new())
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                }
+            });
+
+            assert_eq!(discover_compatible_backend_port().await, Some(port));
+            assert_eq!(cli_calls(), "", "attaching started the managed CLI");
+            // Asked again each time: neither the login route nor the install id is remembered.
+            assert_eq!(discover_compatible_backend_port().await, Some(port));
+            assert_eq!(logins.load(Ordering::SeqCst), 2);
+            std::fs::write(&root_id, OTHER_ID).unwrap();
+            assert_eq!(discover_compatible_backend_port().await, None);
+            assert_eq!(logins.load(Ordering::SeqCst), 2);
+            assert_eq!(cli_calls(), "");
+        });
     }
 
     #[tokio::test]
