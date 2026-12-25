@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import os
 import subprocess
@@ -291,3 +292,21 @@ def test_a_builtin_bound_to_an_object_is_never_keyed_by_its_address():
     pipe = _Pipe(_qwen3())
     pipe.lookup = {}.get
     assert cache.fingerprint(pipe, encoder_attrs = ("text_encoder",)) is None
+
+
+def test_an_encoder_with_a_partial_activation_is_stored_too(probes):
+    """Qwen-Image-2.1's Qwen3-VL holds functools.partial(gelu, approximate = "tanh"): it was probed on every load."""
+    gelu = torch.nn.functional.gelu
+
+    def pipe(**bound):
+        encoder = _qwen3()
+        encoder.model.layers[0].mlp.act_fn.act = functools.partial(gelu, **bound)
+        return _Pipe(encoder)
+
+    tt.truncate_text_encoders(pipe(approximate = "tanh"), family = "f")
+    assert tt.truncate_text_encoders(pipe(approximate = "tanh"), family = "f").get("cached") is True
+    assert len(probes) == 1
+    tt.truncate_text_encoders(pipe(approximate = "none"), family = "f")
+    assert len(probes) == 2, "another bound argument reused a stale verdict"
+    odd = cache.fingerprint(pipe(approximate = object()), encoder_attrs = ("text_encoder",))
+    assert odd is None

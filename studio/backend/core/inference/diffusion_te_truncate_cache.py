@@ -13,6 +13,7 @@ UNSLOTH_DIFFUSION_TE_TRUNCATE_CACHE=0 turns it off."""
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -105,6 +106,13 @@ def _callable_digest(
         return
     if isinstance(fn, types.MethodType):
         _callable_digest(fn.__func__, h, depth + 1)
+        return
+    if isinstance(fn, functools.partial):  # transformers' GELUTanh, in the vision part of Qwen3-VL
+        bound = [list(fn.args), sorted(fn.keywords.items())]
+        if not _simple(bound):
+            raise _Unkeyable("partial over an object")
+        h.update(f"partial:{bound!r}".encode())
+        _callable_digest(fn.func, h, depth + 1)
         return
     if isinstance(fn, types.FunctionType):
         h.update(f"{fn.__module__}.{fn.__qualname__}".encode())
