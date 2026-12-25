@@ -7898,7 +7898,7 @@ _TOOL_XML_RE = _re.compile(
     # Named / v11 forms and bare rehearsal; arms aligned with the parser regexes.
     r"|\[TOOL_CALLS\]\s*[\w-]+(?=\[(?:CALL_ID|ARGS)|(?:\.[\w-]+)*\s*(?:\[ARGS\]\s*)?(?:\{|(?:\[[A-Z_]*)?\Z))(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
     # Rehearsal: match only at EOS so prose like foo[ARGS] survives; NAME captured as reh.
-    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]+)\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
+    r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]{1,128})\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
     # DeepSeek envelopes, Kimi blocks and bare Kimi calls; a call-shaped lookahead keeps prose safe.
     r"|"
     + _DS_OPEN_SRC
@@ -8164,9 +8164,11 @@ _PENDING_INLINE_MAX_CHARS = 4096
 _PENDING_MASK_WINDOW = 2048
 _PENDING_THINK_WINDOW = 65536
 # Call-shaped only: the strip removes ``NAME[ARGS]{``, never a bare ``NAME[ARGS]`` mention.
-_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]+)\[ARGS\]\s*\{")
+_PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]{1,128})\[ARGS\]\s*\{")
 # A name, or a name and part of ``[ARGS]`` before its ``{``, that the next chunk could still make call-shaped.
-_PENDING_REHEARSAL_TAIL_RE = _re.compile(r"\b([\w-]+)(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z")
+_PENDING_REHEARSAL_TAIL_RE = _re.compile(
+    r"\b([\w-]{1,128})(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z"
+)
 
 
 _CALL_OPENERS = (
@@ -21468,9 +21470,13 @@ def _hub_access_warnings(token_rejections) -> list[str]:
     return warnings
 
 
-def _with_token_rejected_warning(response, token_rejections):
+def _with_token_rejected_warning(
+    response,
+    token_rejections,
+    notices = (),
+):
     """Tell the user the model loaded without their token, or from a copy the Hub now refuses."""
-    warnings = _hub_access_warnings(token_rejections)
+    warnings = [*notices, *_hub_access_warnings(token_rejections)]
     if not warnings or not isinstance(response, LoadResponse):
         return response
     existing = response.memory_warning
@@ -21478,10 +21484,13 @@ def _with_token_rejected_warning(response, token_rejections):
     return response.model_copy(update = {"memory_warning": warning})
 
 
-def _remember_hub_access_warning(response, token_rejections) -> None:
-    """Keep a GGUF load's Hub notice for /status, whose warning the client re-shows after a load."""
+def _remember_hub_access_warning(
+    response,
+    token_rejections,
+    notices = (),
+) -> None:
     if isinstance(response, LoadResponse) and response.is_gguf:
-        warnings = _hub_access_warnings(token_rejections)
+        warnings = [*notices, *_hub_access_warnings(token_rejections)]
         get_llama_cpp_backend().hub_access_warning = " ".join(warnings) or None
 
 
@@ -21495,6 +21504,50 @@ def _status_load_warning(llama_backend) -> Optional[str]:
 _load_warnings_reach_user: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "load_warnings_reach_user", default = False
 )
+
+
+_restart_notices: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "restart_notices", default = None
+)
+
+
+def _careful_after_pc_restart(request: LoadRequest, names, fastapi_request) -> LoadRequest:
+    from core.inference import pc_restart_guard
+
+    entry = pc_restart_guard.interrupted_load(
+        (*names, request._override_alias_id), request.gguf_variant
+    )
+    if entry is None:
+        return request
+    if not _load_warnings_reach_user.get():
+        message = pc_restart_guard.blocked_message(entry)
+        path = getattr(getattr(fastapi_request, "url", None), "path", None)
+        if path and path.startswith("/v1/"):
+            message = error_body_for_path(
+                path, message, status = 409, code = "model_not_loaded", param = "model"
+            )
+        raise HTTPException(status_code = 409, detail = message)
+    from core.inference.llama_server_args import parse_ctx_override, strip_shadowing_flags
+
+    from_args = parse_ctx_override(request.llama_extra_args)
+    notice = pc_restart_guard.auto_context_notice(
+        entry, pc_restart_guard.asked_context(request.max_seq_length, from_args)
+    )
+    if notice is None:
+        return request
+    notices = _restart_notices.get()
+    if notices is not None:
+        notices.append(notice)
+    update: dict[str, Any] = {"max_seq_length": 0, "max_seq_length_auto_derived": False}
+    if from_args is not None:
+        update["llama_extra_args"] = strip_shadowing_flags(
+            request.llama_extra_args,
+            strip_cache = False,
+            strip_spec = False,
+            strip_template = False,
+            strip_split_mode = False,
+        )
+    return request.model_copy(update = update)
 
 
 def _owner_session(fastapi_request) -> bool:
@@ -21546,6 +21599,8 @@ async def _run_tracked_load_model_impl(
         if attempt.cancel_event.is_set():
             raise HTTPException(status_code = 409, detail = "Model load cancelled")
         warnings_token = _load_warnings_reach_user.set(not background)
+        notices: list[str] = []
+        notices_token = _restart_notices.set(notices)
         try:
             with collecting_hub_token_rejections() as token_rejections:
                 response = await _load_model_impl(
@@ -21559,8 +21614,9 @@ async def _run_tracked_load_model_impl(
                 )
         finally:
             _load_warnings_reach_user.reset(warnings_token)
-        response = _with_token_rejected_warning(response, token_rejections)
-        _remember_hub_access_warning(response, token_rejections)
+            _restart_notices.reset(notices_token)
+        response = _with_token_rejected_warning(response, token_rejections, notices)
+        _remember_hub_access_warning(response, token_rejections, notices)
         return response
     finally:
         if follow is not None:
@@ -23288,6 +23344,13 @@ async def _load_model_impl(
 
         # Keep the inventory ref public while loading the materialized artifact.
         public_model_identifier = _public_model_identifier(request.model_path, model_identifier)
+        request = await asyncio.to_thread(
+            _careful_after_pc_restart,
+            request,
+            (public_model_identifier, model_identifier, request.model_path, _requested_model_id),
+            fastapi_request,
+        )
+        extra_llama_args = request.llama_extra_args
         # Only when unset: auto-switch and the idle stash own their scope. Walks snapshots/, so off-loop.
         if not request._gguf_companion_roots and not request._gguf_companion_roots_set:
             request._gguf_companion_roots = await asyncio.to_thread(
@@ -31585,6 +31648,7 @@ async def transcribe_audio_source(
             stream_transcript(
                 lambda _on_progress: _external_source_transcript(body, source, request),
                 body.title or source.name,
+                body.persist,
             ),
             media_type = "application/x-ndjson",
             headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
@@ -31641,7 +31705,7 @@ async def transcribe_audio_source(
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
-        stream_transcript(_run, body.title or source.name),
+        stream_transcript(_run, body.title or source.name, body.persist),
         media_type = "application/x-ndjson",
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
@@ -36252,12 +36316,44 @@ async def _proxy_to_external_provider(
             )
     _served_template = None
     _date_provider_type = None if _external_nudge else provider_type
-    if (
+    _date_asks_server = (
         _date_provider_type in ("llama_cpp", "custom")
         and not _date_gate_blocks(request, run_studio_tool_loop)
-        and current_date_prompt_line(request = request)
+        and bool(current_date_prompt_line(request = request))
         and not any(m.get("role") in ("system", "developer") for m in chat_messages)
-    ):
+    )
+    if provider_type == "custom" and api_type == "chat_completions" and managed is None:
+        # As stream_chat_completion and the tool healing below decide it.
+        _asks_engine = (
+            run_studio_tool_loop
+            or bool(_upstream_heal_names(payload, provider_type))
+            or _continue_final_message(payload)
+            or any(
+                value is not None
+                for value in (
+                    _top_k_explicit,
+                    _min_p_explicit,
+                    _repetition_penalty_explicit,
+                    payload.enable_thinking,
+                    payload.reasoning_effort,
+                    payload.preserve_thinking,
+                )
+            )
+        )
+        # Each of these is a round trip to a remote server before the chat request can leave.
+        await client.ask_ahead(
+            model,
+            ollama = _date_asks_server,
+            # Where a step before the request body asks it: a window known earlier adds include_usage.
+            window = _effective_max_tokens(payload) is None
+            or (
+                payload.context_overflow == "truncate_oldest"
+                and not payload.context_window
+                and (not payload.compaction_threshold or (_ui_events and payload.stream))
+            ),
+            engine = _asks_engine,
+        )
+    if _date_asks_server:
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
             payload._served_template = _served_template
@@ -38802,6 +38898,7 @@ async def produce_openai_chat_completions(
         stopped = stopped,
     )
     from core.inference.chat_media_swap import request_image_model
+    from core.inference.temporary_media import temporary_chat
 
     if payload.image_generator and (
         current_account().via_api_key
@@ -38814,6 +38911,7 @@ async def produce_openai_chat_completions(
     await _set_project_skill_scope(payload)
     set_requested_zone(request)
     request_image_model.set(payload.image_generator)
+    temporary_chat.set((payload.thread_id or "") if payload.temporary_chat else None)
     _ui_events = _ui_stream_events_enabled(request)
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
@@ -45452,14 +45550,21 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         )
         from core.inference.stt_mlx import mlx_stt_available
 
-        whisper_ready = stt_sidecar.is_available()
+        whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
+        whisper_ids = {
+            model_id
+            for model_id in stt_sidecar.STT_MODELS
+            if stt_sidecar.is_model_downloaded(model_id)
+        }
+        # is_available imports transformers, so it is asked only when a copy's row depends on it.
+        has_copy = bool(whisper_loaded or whisper_ids or _downloaded_custom_stt_ids(catalog_at))
+        whisper_ready = has_copy and stt_sidecar.is_available()
         ggml_ready = stt_ggml_sidecar.is_available()
         mtmd_ready = stt_mtmd_sidecar.is_available()
         audiocpp_ready = stt_audiocpp_sidecar.is_available()
         loaded = set()
-        mlx_only = not whisper_ready and mlx_stt_available()
+        mlx_only = has_copy and not whisper_ready and mlx_stt_available()
         if whisper_ready or mlx_only:
-            whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
             if whisper_ready or (whisper_loaded and stt_sidecar.is_available(whisper_loaded)):
                 loaded.add(stt_sidecar.STT_MODELS.get(whisper_loaded, whisper_loaded))
         ggml_loaded = None
@@ -45485,7 +45590,7 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         whisper_copies: dict[str, list[str]] = {}
         for model_id, repo_id in stt_sidecar.STT_MODELS.items():
             copies = []
-            if whisper_ready and stt_sidecar.is_model_downloaded(model_id):
+            if whisper_ready and model_id in whisper_ids:
                 copies.append(repo_id)
             if ggml_ready and stt_ggml_sidecar.is_model_downloaded(model_id):
                 copies.append(stt_ggml_sidecar.GGML_STT_REPOS[model_id])
@@ -60632,7 +60737,7 @@ async def _generate_diffusion_image_run(
     queue_job: Any = None,
 ) -> DiffusionGenerateResponse:
     global _diffusion_persist_active
-    from core.inference import finished_images, image_gallery
+    from core.inference import finished_images, image_gallery, temporary_media
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_hires import record_fields as hires_record_fields
     from core.inference.diffusion_families import (
@@ -60956,7 +61061,13 @@ async def _generate_diffusion_image_run(
                         if request.controlnet
                         else None
                     ),
-                    **_live_preview_kwarg(backend.generate, request.live_preview),
+                    **_live_preview_kwarg(
+                        backend.generate,
+                        # The Images page would show it.
+                        False
+                        if temporary_media.temporary_chat.get() is not None
+                        else request.live_preview,
+                    ),
                     **_sampler_kwargs(backend.generate, request.sampler, request.schedule_type),
                     **_sd_controls_kwargs(backend.generate, request),
                     **_shift_kwargs(backend.generate, request),

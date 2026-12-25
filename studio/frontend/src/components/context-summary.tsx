@@ -6,6 +6,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type FC, Fragment, type ReactNode, type Ref, useState } from "react";
+import { createPortal } from "react-dom";
 
 /** A `<details>` summary: label, a right chevron beside it that turns down while open, and an optional value at the end. */
 export function DisclosureSummary({
@@ -80,6 +81,7 @@ export function ContextSummary({
   className,
   exactCounts = false,
   technicalDetails,
+  technicalHost,
   beforeDetails,
   ref,
 }: {
@@ -90,6 +92,7 @@ export function ContextSummary({
   className?: string;
   exactCounts?: boolean;
   technicalDetails?: ReactNode;
+  technicalHost?: HTMLElement | null;
   beforeDetails?: ReactNode;
   ref?: Ref<HTMLElement>;
 }) {
@@ -112,6 +115,7 @@ export function ContextSummary({
           heading={heading}
           exactCounts={exactCounts}
           technicalDetails={technicalDetails}
+          technicalHost={technicalHost}
           beforeDetails={beforeDetails}
         />
       ) : (
@@ -153,12 +157,14 @@ function Breakdown({
   heading,
   exactCounts,
   technicalDetails,
+  technicalHost,
   beforeDetails,
 }: {
   data: ContextSummaryData;
   heading: ReactNode;
   exactCounts: boolean;
   technicalDetails?: ReactNode;
+  technicalHost?: HTMLElement | null;
   beforeDetails?: ReactNode;
 }) {
   const t = useT();
@@ -196,6 +202,32 @@ function Breakdown({
     compactAt != null && compactAt > 0
       ? t("context.compactsAt", { tokens: format(compactAt) })
       : null;
+  const technical = technicalDetails ? (
+    <details className="border-t border-border/60 pt-2.5">
+      <DisclosureSummary className="text-ui-13 font-normal leading-5">
+        {t("common.technicalDetails")}
+      </DisclosureSummary>
+      <div className="mt-2 grid gap-2">
+        <p>{exactSummary}</p>
+        <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1">
+          {rows.map(({ key, label, tokens }) => (
+            <Fragment key={key}>
+              <dt>{label}</dt>
+              <dd className="text-right tabular-nums">
+                {exactTokenLabel(tokens)}
+              </dd>
+            </Fragment>
+          ))}
+        </dl>
+        {compactAt != null && compactAt > 0 && (
+          <p>{compactionLabel(exactTokenLabel)}</p>
+        )}
+        <div className="border-t border-border/60 pt-2">
+          {technicalDetails}
+        </div>
+      </div>
+    </details>
+  ) : null;
   return (
     <>
       <div className="grid gap-2">
@@ -257,32 +289,7 @@ function Breakdown({
         </div>
       )}
       {beforeDetails}
-      {technicalDetails && (
-        <details className="border-t border-border/60 pt-2.5">
-          <DisclosureSummary className="text-ui-13 font-normal leading-5">
-            {t("common.technicalDetails")}
-          </DisclosureSummary>
-          <div className="mt-2 grid gap-2">
-            <p>{exactSummary}</p>
-            <dl className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1">
-              {rows.map(({ key, label, tokens }) => (
-                <Fragment key={key}>
-                  <dt>{label}</dt>
-                  <dd className="text-right tabular-nums">
-                    {exactTokenLabel(tokens)}
-                  </dd>
-                </Fragment>
-              ))}
-            </dl>
-            {compactAt != null && compactAt > 0 && (
-              <p>{compactionLabel(exactTokenLabel)}</p>
-            )}
-            <div className="border-t border-border/60 pt-2">
-              {technicalDetails}
-            </div>
-          </div>
-        </details>
-      )}
+      {technicalHost && technical ? createPortal(technical, technicalHost) : technical}
     </>
   );
 }
