@@ -317,18 +317,19 @@ test("chat and the Hub answer the fit question with one formula", () => {
   const hubSource = new Function(
     "mediaRow",
     "result",
+    "mediaGpu",
     "gpu",
     "inferenceGpu",
     "withMediaLoadRam",
     `return (${sourceExpression});`,
   );
   const hubSourceOf = (mediaRow: boolean, isGguf: boolean) =>
-    hubSource(mediaRow, { isGguf }, "torch", "gguf", (g: string) => `${g}+freed`);
+    hubSource(mediaRow, { isGguf }, "load card", "torch", "gguf", (g: string) => `${g}+freed`);
   assert.equal(hubSourceOf(false, true), "gguf");
   assert.equal(hubSourceOf(false, false), "torch");
   // A media load frees the chat model first, also when its file is a GGUF.
-  assert.equal(hubSourceOf(true, true), "torch+freed");
-  assert.equal(hubSourceOf(true, false), "torch+freed");
+  assert.equal(hubSourceOf(true, true), "load card+freed");
+  assert.equal(hubSourceOf(true, false), "load card+freed");
   assert.ok(HUB_PAGE.includes("mediaLoad: mediaRow,"));
   assert.ok(
     HUB_PAGE.includes("studioPageForTask(result.pipelineTag) !== undefined"),
