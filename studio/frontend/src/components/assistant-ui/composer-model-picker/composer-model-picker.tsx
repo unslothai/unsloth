@@ -1971,11 +1971,8 @@ function SearchField({
   );
 }
 
-/**
- * The page's source with this picker's own pick. Built outside the component: a function made inside
- * it holds that whole render, whose callbacks hold the source before it, so every opening would keep
- * the closed panel of all openings before it.
- */
+// Outside the component: a closure made inside holds its render, whose callbacks hold the source before it,
+// so every opening would keep the closed panels before it.
 function pickerSource(
   rawSource: ComposerModelPickerSource,
   routeMediaPick: RefObject<

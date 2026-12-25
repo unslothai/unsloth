@@ -2408,10 +2408,46 @@ test("the picker's own pick is built outside the component, so no opening keeps 
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
   const component = picker.indexOf("export const ComposerModelPicker = memo(");
-  assert.ok(picker.indexOf("function pickerSource(") < component);
-  // A pick made in the component holds that render, whose callbacks hold the source before it.
+  assert.match(picker.slice(0, component), /\nfunction pickerSource\(/);
   assert.match(
     picker.slice(component),
     /const source = useMemo\(\s*\(\) => rawSource && pickerSource\(rawSource, routeMediaPick, closeOnPick\),\s*\[rawSource\],\s*\);/,
   );
+});
+
+test("a pick reaches the page once, a media pick opens its page instead, and a phone pick closes", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const from = picker.indexOf("\nfunction pickerSource(");
+  const to = picker.indexOf("\n}\n", from) + 2;
+  const pickerSource = new Function(
+    `${stripTypeScriptTypes(picker.slice(from, to))}; return pickerSource;`,
+  )();
+  const calls: unknown[][] = [];
+  const page = {
+    loaded: true,
+    onPick: (...args: unknown[]) => calls.push(["pick", ...args]),
+    onOpenChange: (open: boolean) => calls.push(["open", open]),
+  };
+  const route = { current: (_id: string, _meta: unknown) => false };
+  const phone = { current: false };
+  const source = pickerSource(page, route, phone);
+  assert.equal(source.loaded, true);
+  assert.equal(source.onOpenChange, page.onOpenChange);
+
+  const meta = { source: "hub" };
+  const pick = () => {
+    calls.length = 0;
+    source.onPick("a/b", meta);
+    return calls;
+  };
+  assert.deepEqual(pick(), [["pick", "a/b", meta]]);
+  // Both refs are read at the pick, not when the source was made.
+  phone.current = true;
+  assert.deepEqual(pick(), [["pick", "a/b", meta], ["open", false]]);
+  route.current = (id, m) => id === "a/b" && m === meta;
+  assert.deepEqual(pick(), [["open", false]]);
+  phone.current = false;
+  assert.deepEqual(pick(), []);
 });
