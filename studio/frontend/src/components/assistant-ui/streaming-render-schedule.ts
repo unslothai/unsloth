@@ -222,6 +222,7 @@ let splitMarkdown: string | null = null;
 let splitBlocks: readonly string[] = [];
 let splitReferenceProse = "";
 let splitDefinitions: readonly string[] = [];
+let splitHasFootnote = false;
 
 function blocksOf(markdown: string): readonly string[] {
   if (splitMarkdown !== markdown) {
@@ -230,6 +231,7 @@ function blocksOf(markdown: string): readonly string[] {
     splitBlocks = details.blocks;
     splitReferenceProse = details.referenceProse.join("\n\n");
     splitDefinitions = details.definitions;
+    splitHasFootnote = details.hasFootnote;
   }
   return splitBlocks;
 }
@@ -271,9 +273,11 @@ function documentProse(markdown: string): string | null {
   if (!hasLinkDefinition(normalizeLineEndings(markdown))) {
     return null;
   }
+  const blocks = blocksOf(markdown);
+  // With a footnote the one block is the whole reply, which may start with code.
   const prose = normalizeLineEndings(
-    blocksOf(markdown)
-      .filter((block) => !isCodeBlock(block))
+    blocks
+      .filter((block) => splitHasFootnote || !isCodeBlock(block))
       .join("\n"),
   );
   if (FOOTNOTE_DEFINITION_LINE_RE.test(prose)) return prose;
@@ -297,7 +301,12 @@ export function markdownRenderKey(markdown: string): string {
   if (prose === null) {
     return "blocks";
   }
-  return `document:${(prose.match(LINK_DEFINITION_KEY_RE) ?? []).join("\n")}`;
+  // A footnote counts by label alone: its text redraws in place, see rehype-footnote-position.ts.
+  const definitions = (prose.match(LINK_DEFINITION_KEY_RE) ?? []).map(
+    (definition) =>
+      FOOTNOTE_DEFINITION_LINE_RE.exec(definition)?.[0] ?? definition,
+  );
+  return `document:${definitions.join("\n")}`;
 }
 
 export function parseMarkdownIntoRenderableBlocks(markdown: string): string[] {

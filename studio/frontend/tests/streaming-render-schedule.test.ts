@@ -756,6 +756,26 @@ test("a footnote in prose keeps the reply in one document beside code", () => {
   }
 });
 
+test("the render key moves once per footnote label, also when the reply starts with code", () => {
+  for (const before of [
+    "A claim[^1] and[^2].\n\n",
+    "```js\nconst re = /[^a-z]/;\n```\n\nA claim[^1] and[^2].\n\n",
+    "~~~\ncode\n~~~\n\nA claim[^1] and[^2].\n\n",
+    "    code\n\nA claim[^1] and[^2].\n\n",
+  ]) {
+    const source = `${before}[^1]: The first note.\n[^2]: The second.\n`;
+    const keys = new Set<string>();
+    for (let length = 1; length <= source.length; length += 1) {
+      keys.add(markdownRenderKey(source.slice(0, length)));
+    }
+    assert.deepEqual(
+      [...keys],
+      ["blocks", "document:[^1]:", "document:[^1]:\n[^2]:"],
+      before,
+    );
+  }
+});
+
 test("a marker the reply never closes gives up on the retained prefix", () => {
   // Otherwise the boundary scan is paid on top of the full repair it replaces.
   const source = `\`\`\`sh\necho $HOME\n\`\`\`\n\n${paragraphs(4000)}`;
