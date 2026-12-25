@@ -482,13 +482,19 @@ def _gguf_mib(request: Any, fam: Any, bf16_gb: float) -> tuple[int, int]:
         return size, estimate_gguf_resident_mib(size)
     token = (gguf_quant_token(name or os.path.basename(repo)) or "").removeprefix("UD-")
     bits = _GGUF_BITS_RE.match(token)
-    if "F16" in token or "F32" in token:
-        factors = (1.0, 1.0)
-    elif bits:  # most of our 4-bit files store 4.6 to 5.7 bits per weight
-        factors = ((int(bits.group(1)) + 0.5) / 16, (int(bits.group(1)) + 1.4) / 16)
+    dense = "F16" in token or "F32" in token
+    bits = 16 if dense else int(bits.group(1)) if bits else 0
+    if not bits:
+        return 0, int(bf16_gb * _QUANT_STEADY_FACTOR["int8"] * _MIB_PER_GB)
+    # Bits per weight over all our files: those that keep layers dense (Z-Image Q4_0 6.0, Q4_K_M 5.0) store more.
+    if dense:
+        least, most = 0.98 * bits, 1.01 * bits
+    elif token.endswith(("_M", "_XL")):
+        least, most = bits + 0.5, bits + 1.8
     else:
-        factors = (0.0, _QUANT_STEADY_FACTOR["int8"])
-    return tuple(int(bf16_gb * factor * _MIB_PER_GB) for factor in factors)
+        least, most = bits, bits + 2.7
+    whole = bf16_gb * _MIB_PER_GB / 16
+    return int(whole * least), estimate_gguf_resident_mib(int(whole * most))
 
 
 def _h3_encoder_fits_ram(request: Any, small: bool) -> bool:

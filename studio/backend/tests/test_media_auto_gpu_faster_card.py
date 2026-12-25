@@ -218,6 +218,7 @@ def _gguf(repo, name):
 
 Q21_Q4 = _gguf("Qwen-Image-2.1", "qwen-image-2.1-Q4_K_M.gguf")
 KLEIN_Q4 = _gguf("flux-3-image-klein", "flux-3-image-klein-UD-Q4_K_XL.gguf")
+ZIMAGE_Q4 = _gguf("Z-Image-Turbo", "z-image-turbo-Q4_K_M.gguf")
 LTX_Q4 = _gguf("LTX-2.5", "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf")
 MID, SMALL, BIG = ("5060Ti+5080", (0.1, 0.9)), ("3060+5070", (0.1, 0.9)), ("3090+4090", (0.1, 1.5))
 
@@ -234,7 +235,10 @@ MID, SMALL, BIG = ("5060Ti+5080", (0.1, 0.9)), ("3060+5070", (0.1, 0.9)), ("3090
         (MID, "flux.2-klein", _gguf("FLUX.2-klein-9B", "flux-2-klein-9b-Q4_K_M.gguf"), "5060Ti"),
         (SMALL, "flux.3-klein", KLEIN_Q4, "5070"),
         (SMALL, "flux.3-klein", {}, "3060"),
-        (SMALL, "z-image", _gguf("Z-Image-Turbo", "z-image-turbo-Q4_K_M.gguf"), "5070"),
+        # A name cannot tell how many layers stay dense: too close to call before the download.
+        (SMALL, "z-image", ZIMAGE_Q4, "3060"),
+        (SMALL, "z-image", _gguf("Z-Image-Turbo", "z-image-turbo-Q4_0.gguf"), "3060"),
+        (BIG, "ltx-2", _gguf("LTX-2.3", "distilled/ltx-2.3-22b-distilled-UD-Q2_K.gguf"), "3090"),
         # With the RTX 5070 first the planner would stream it, on the RTX 3060 it stays resident.
         (SMALL, "qwen-image-2.1", Q21_Q4, "3060"),
         # Too large for both cards together: it streams on either.
@@ -289,6 +293,45 @@ def test_a_gguf_on_disk_is_sized_by_its_file(pc, monkeypatch, tmp_path, where):
     for size, card in ((4.2e9, "5080"), (7.64e9, "5060Ti")):
         _weigh(monkeypatch, file, size)
         assert pc(*MID, "qwen-image-2.1", **pick) == card
+
+
+@pytest.mark.parametrize("name, size, card", [("Q4_K_M", 3.85e9, "5070"), ("Q4_0", 4.59e9, "3060")])
+def test_a_z_image_gguf_moves_once_its_file_is_known(pc, monkeypatch, tmp_path, name, size, card):
+    file = tmp_path / f"z-image-turbo-{name}.gguf"
+    _weigh(monkeypatch, file, size)
+    assert pc(*SMALL, "z-image", model_path = str(tmp_path), gguf_filename = file.name) == card
+
+
+# Real file sizes in GB beside their names.
+@pytest.mark.parametrize(
+    "fam, repo, name, size",
+    [
+        ("z-image", "Z-Image-Turbo", "z-image-turbo-Q3_K_S.gguf", 3.95),
+        ("z-image", "Z-Image-Turbo", "z-image-turbo-Q4_1.gguf", 4.85),
+        ("z-image", "Z-Image-Turbo", "z-image-turbo-BF16.gguf", 12.31),
+        ("flux.3-klein", "flux-3-image-klein", "flux-3-image-klein-UD-Q2_K_XL.gguf", 2.62),
+        ("flux.3-klein", "flux-3-image-klein", "flux-3-image-klein-UD-Q4_K_XL.gguf", 3.93),
+        ("qwen-image-2.1", "Qwen-Image-2.1", "qwen-image-2.1-Q3_K_S.gguf", 2.72),
+        ("qwen-image-2.1", "Qwen-Image-2.1", "qwen-image-2.1-Q5_K_S.gguf", 4.5),
+        ("qwen-image-2.1", "Qwen-Image-2.1", "qwen-image-2.1-Q6_K_XL.gguf", 6.72),
+        ("ltx-2", "LTX-2.3", "ltx-2.3-22b-dev-UD-Q2_K.gguf", 9.5),
+        ("flux.2-dev", "FLUX.2-dev", "flux2-dev-BF16.gguf", 64.45),
+    ],
+)
+def test_the_guess_from_a_name_brackets_the_real_file(monkeypatch, fam, repo, name, size):
+    from core.inference import diffusion_device, diffusion_memory, gpu_residency
+    from core.inference.diffusion_families import _FAMILIES
+    from core.inference.video_families import _FAMILIES as _VIDEO
+
+    family = next(f for f in (*_FAMILIES, *_VIDEO) if f.name == fam)
+    request = types.SimpleNamespace(**_gguf(repo, name))
+    monkeypatch.setattr(gpu_residency, "_cached_pick", lambda *_a: None)
+    guess = diffusion_device.card_rule(request, family)
+    monkeypatch.setattr(gpu_residency, "_cached_pick", lambda *_a: name)
+    monkeypatch.setattr(diffusion_memory, "file_size_mib", lambda _p: int(size * 1e9) >> 20)
+    real = diffusion_device.card_rule(request, family)
+    assert guess["need_mib"] >= real["need_mib"]
+    assert guess["split_mib"] <= real["split_mib"]
 
 
 def test_both_experts_of_a_wan_a14b_gguf_count(pc, monkeypatch, tmp_path):
