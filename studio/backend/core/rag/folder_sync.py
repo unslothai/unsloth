@@ -1489,8 +1489,37 @@ def _discard_document(document_id: str) -> None:
         conn.close()
 
 
+class _ScopeRowids:
+    """Where a scope's documents sit in the index, read once per sync: a delete that has to look for
+    its rows scans the whole index under the write lock."""
+
+    def __init__(self, scope: str) -> None:
+        self._scope = scope
+        self._asked = False
+        self._fts: dict[str, list[int]] = {}
+        self._vec: dict[str, list[int]] | None = None
+
+    def load(self, conn) -> None:
+        """Before each delete's write transaction, so the read blocks no other writer. It costs more
+        than one delete's scan, so a lone delete goes without."""
+        if self._asked and self._vec is None:
+            self._fts = store.fts_rowids_by_document(conn, self._scope)
+            self._vec = store.vec_rowids_by_document(conn, self._scope)
+        self._asked = True
+
+    def delete_document(self, conn, document_id: str) -> None:
+        store.delete_document_by_rowids(
+            conn, document_id, self._fts.get(document_id), (self._vec or {}).get(document_id)
+        )
+
+
 def _install_mapping(
-    folder: dict, rel: str, metadata: dict, document_id: str, content_hash: str
+    folder: dict,
+    rel: str,
+    metadata: dict,
+    document_id: str,
+    content_hash: str,
+    rowids: _ScopeRowids,
 ) -> None:
     replaced: list[str] = []
     conn = rag_db.get_connection()
@@ -1501,6 +1530,8 @@ def _install_mapping(
             "WHERE ff.folder_id=? AND ff.relative_path=?",
             (folder["id"], rel),
         ).fetchall()
+        if old_rows:
+            rowids.load(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "INSERT INTO linked_folder_files(folder_id, relative_path, size_bytes, mtime_ns, "
@@ -1522,7 +1553,7 @@ def _install_mapping(
         )
         for old in old_rows:
             if old["document_id"] != document_id:
-                store.delete_document(conn, old["document_id"], commit = False)
+                rowids.delete_document(conn, old["document_id"])
                 replaced.append(old["stored_path"])
         conn.commit()
     except Exception:
@@ -1553,7 +1584,7 @@ def _update_mapping_metadata(folder_id: str, rel: str, metadata: dict, content_h
         conn.commit()
 
 
-def _delete_mapping(folder_id: str, rel: str) -> None:
+def _delete_mapping(folder_id: str, rel: str, rowids: _ScopeRowids) -> None:
     conn = rag_db.get_connection()
     try:
         row = conn.execute(
@@ -1564,12 +1595,13 @@ def _delete_mapping(folder_id: str, rel: str) -> None:
         ).fetchone()
         if row is None:
             return
+        rowids.load(conn)
         conn.execute("BEGIN IMMEDIATE")
         conn.execute(
             "DELETE FROM linked_folder_files WHERE folder_id=? AND relative_path=?",
             (folder_id, rel),
         )
-        store.delete_document(conn, row["document_id"], commit = False)
+        rowids.delete_document(conn, row["document_id"])
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1859,6 +1891,7 @@ def _reconcile_folder(job_id: str) -> None:
         else workers
     )
     stage_slots = threading.Semaphore(workers)
+    rowids = _ScopeRowids(folder["scope"])
     in_flight: dict[Future["_IngestionResult"], _PendingIngestion] = {}
 
     def update_progress() -> None:
@@ -1931,6 +1964,7 @@ def _reconcile_folder(job_id: str) -> None:
                             pending.metadata,
                             result.document_id,
                             pending.content_hash,
+                            rowids,
                         )
                     except (_SyncStopped, _SyncCancelled, _LeaseLost, _FolderChanged):
                         _cleanup_pending_ingestion(pending, result)
@@ -2113,7 +2147,7 @@ def _reconcile_folder(job_id: str) -> None:
             if _source_reappeared(folder["path"], rel, excluded):
                 raise _FolderChanged("Linked source reappeared during reconciliation")
             _check_root_identity(folder["path"], scanned_identity)
-            _delete_mapping(folder["id"], rel)
+            _delete_mapping(folder["id"], rel, rowids)
             deleted += 1
             _set_job(
                 job_id,
@@ -2487,13 +2521,13 @@ def _reap_orphaned_documents(conn, now: str) -> None:
     ).fetchall()
     for orphan in orphans:
         _remove_retired_snapshot(orphan["stored_path"])
-        store.delete_document(conn, orphan["id"], commit = False)
         conn.execute(
             "DELETE FROM rag_job_leases WHERE kind=? AND job_id IN "
             "(SELECT id FROM ingestion_jobs WHERE document_id=?)",
             (job_leases.INGESTION, orphan["id"]),
         )
         conn.execute("DELETE FROM ingestion_jobs WHERE document_id=?", (orphan["id"],))
+    store.delete_documents(conn, [orphan["id"] for orphan in orphans], commit = False)
 
 
 def start_auto_sync(
