@@ -24,12 +24,12 @@ W = M._whisper()
 TREE = "678ce19d17afffbb20abce2c5fe042a8cb8c6987"
 OTHER_TREE = "1111111111111111111111111111111111111111"
 SLIM_TAG = f"{FORK_TAG}-slim-{TREE[:12]}"
-LIBS = ("libggml-base.so.1", "libggml.so.1", "libggml-cpu-x64.so")
+LIBS = ("libggml-base.so.1", "libggml.so.1", "libggml-cpu-x64.so", "libggml-vulkan.so")
 BACKENDS = "audio.cpp test\nbackends: cpu, cuda, vulkan"
 
 
 class Host:
-    """A Linux host with a full package, a managed llama.cpp, and the releases that exist."""
+    """A Linux host with Vulkan, a managed llama.cpp, and the releases that exist."""
 
     def __init__(self, monkeypatch, tmp_path):
         self.monkeypatch, self.tmp_path = monkeypatch, tmp_path
@@ -132,7 +132,7 @@ class Host:
 
     def install(
         self,
-        accelerator = "cpu",
+        accelerator = "vulkan",
         **kw,
     ):
         # Every run is its own process.
@@ -184,6 +184,19 @@ def test_the_slim_package_replaces_the_full_one_and_keeps_it_beside(host, capsys
     assert _tree_digest(host.root) == before and host.downloads == [] and host.asked == []
 
 
+def test_a_machine_without_an_accelerator_keeps_the_full_package(host):
+    """The slim package is slower on the CPU. Delete this once "cpu" is in SLIM_ACCELERATORS."""
+    host.publish_slim()
+    for _ in range(2):
+        host.install("cpu")
+        assert host.record()["asset"] == CPU_ZIP and "install_kind" not in host.record()
+        assert host.asked == []
+    host.install("vulkan")
+    assert host.record()["install_kind"] == "slim"
+    host.install("cpu")
+    assert host.record()["asset"] == CPU_ZIP and "install_kind" not in host.record()
+
+
 def test_a_fresh_install_takes_the_slim_package_alone(host):
     host.publish_slim()
     host.install()
@@ -218,25 +231,24 @@ def test_a_manifest_for_another_ggml_is_refused(host):
     assert host.record()["asset"] == CPU_ZIP
 
 
-@pytest.mark.parametrize("accelerator", ["cpu", "vulkan"])
-def test_a_failed_self_test_leaves_the_full_package_and_is_not_repeated(host, accelerator):
-    (host.llama / "libggml-vulkan.so").write_bytes(b"vulkan")
-    host.install(accelerator)
+@pytest.mark.parametrize("answer", [RuntimeError("does not start"), "x\nbackends: cpu"])
+def test_a_failed_self_test_leaves_the_full_package_and_is_not_repeated(host, answer):
+    """It does not start, or starts without the backend this machine needs."""
+    host.install()
     server = _tree_digest(host.root / "bin")
     host.publish_slim()
-    # Does not start, or starts without the backend this machine needs.
-    host.version = RuntimeError("does not start") if accelerator == "cpu" else "x\nbackends: cpu"
-    host.install(accelerator)
+    host.version = answer
+    host.install()
     assert _tree_digest(host.root / "bin") == server
     assert host.record()["slim_refused"] == SLIM_TAG and "install_kind" not in host.record()
     assert len(host.downloads) == 1
     host.version = BACKENDS
-    host.install(accelerator)
+    host.install()
     assert host.downloads == [] and host.asked == []
     # Another llama.cpp brings another slim package, which gets its own chance.
     host.tree = OTHER_TREE
     tag = host.publish_slim(tree = OTHER_TREE)
-    host.install(accelerator)
+    host.install()
     assert host.record()["slim_release_tag"] == tag
 
 

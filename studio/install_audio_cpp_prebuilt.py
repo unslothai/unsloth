@@ -1425,6 +1425,10 @@ def _whisper():
     return whisper
 
 
+# Machines that get the slim package. Not "cpu": there it is 5 to 20 % slower than the full one (audio.cpp v0.9.9 on
+# llama.cpp b13656); add it here once it is not.
+SLIM_ACCELERATORS = ("cuda", "vulkan", "metal")
+
 # Slim releases this process found missing.
 _NO_SLIM_RELEASE: set[tuple[str, str]] = set()
 
@@ -1468,7 +1472,10 @@ def _try_slim(
     force: bool,
 ) -> Optional[Path]:
     """Install or keep the slim package of ``full_tag`` for the installed llama.cpp. None: use the full package, because
-    the user picked one, llama.cpp has no pair, or the slim server failed its self test (asked once per release)."""
+    it is the faster one here, the user picked one, llama.cpp has no pair, or the slim server failed its self test
+    (asked once per release)."""
+    if accel not in SLIM_ACCELERATORS:
+        return None
     wanted = (os.environ.get("UNSLOTH_AUDIO_CPP_PACKAGE") or "auto").strip().lower()
     if wanted == "full" or _user_picked_release() or not full_tag:
         return None
