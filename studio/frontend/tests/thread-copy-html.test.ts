@@ -269,6 +269,28 @@ test("code in the reasoning is copied as a code block", () => {
   assert.deepEqual(Object.keys(copy(list + code + reasoningCode("<span>f()</span>", ""))), ["text/plain"]);
 });
 
+test("part of a table keeps each value under its own column", () => {
+  const table =
+    "<table><thead><tr><th>Item</th><th>Price</th><th>Shop</th></tr></thead><tbody><tr><td>Flour</td><td>2</td><td>Mill</td></tr><tr><td>Salt</td><td>1</td><td>Mine</td></tr></tbody></table>";
+  assert.equal(
+    pasted(copy(table, { from: "Price", to: "1" })),
+    "|  | Price | Shop |\n| --- | --- | --- |\n| Flour | 2 | Mill |\n| Salt | 1 |  |",
+  );
+  assert.equal(
+    pasted(copy(table, { from: "Mill", to: "Salt" })),
+    "|  |  | Mill |\n| --- | --- | --- |\n| Salt |  |  |",
+  );
+  assert.equal(
+    copy(table.replace("<th>Item", '<th colspan="2">Item'), { from: "Shop", to: "2" })["text/html"],
+    '<table><thead><tr><th colspan="2"></th><th></th><th>Shop</th></tr></thead><tbody><tr><td>Flour</td><td>2</td></tr></tbody></table>',
+  );
+  assert.equal(
+    copy(table, { from: "Price", to: "Shop" })["text/html"],
+    "<table><tr><th>Price</th><th>Shop</th></tr></table>",
+  );
+  assert.deepEqual(Object.keys(copy(table, { from: "Mill", before: "Salt" })), ["text/plain"]);
+});
+
 test("a selection plain text already holds is copied as plain text only", () => {
   const code = '<span class="block">a = 1</span><span class="block">b = 2</span>';
   const cells = "<table><tbody><tr><td>one cell</td></tr><tr><td>two</td></tr></tbody></table>";

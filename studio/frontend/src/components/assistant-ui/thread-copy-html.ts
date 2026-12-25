@@ -68,6 +68,14 @@ export function selectionHtml(range: Range, text: string): string {
     return `<pre><code${language ? ` class="${language}"` : ""}>${escape(code.replace(/\n$/, ""))}</code></pre>`;
   };
 
+  const spans = (element: Element): string =>
+    ["colspan", "rowspan"]
+      .map((span) => {
+        const cells = element.getAttribute(span);
+        return cells ? ` ${span}="${escape(cells)}"` : "";
+      })
+      .join("");
+
   // A cut says that the selection starts or ends inside this element.
   const children = (parent: Element, cutStart: boolean, cutEnd: boolean): string[] => {
     const nodes = Array.from(parent.childNodes);
@@ -83,6 +91,11 @@ export function selectionHtml(range: Range, text: string): string {
       last = endsHere ? endOffset - 1 : nodes.findIndex((node) => node.contains(endContainer));
     }
     return nodes.map((node, index) => {
+      if (index < first && parent !== top && /^T[DH]$/.test(node.nodeName)) {
+        // Cells before the selection keep the others under their own column.
+        const cell = node.nodeName.toLowerCase();
+        return `<${cell}${spans(node as Element)}></${cell}>`;
+      }
       if (index < first || index > last) return "";
       const from = cutStart && !startsHere && index === first;
       const to = cutEnd && !endsHere && index === last;
@@ -138,17 +151,14 @@ export function selectionHtml(range: Range, text: string): string {
       const start = Number(element.getAttribute("start") ?? 1) + first;
       if (tag === "ol" && start !== 1) attributes = ` start="${start}"`;
     }
-    for (const span of ["colspan", "rowspan"]) {
-      const cells = element.getAttribute(span);
-      if (cells) attributes += ` ${span}="${escape(cells)}"`;
-    }
+    attributes += spans(element);
     return `<${name}${attributes}>${inner}</${name}>`;
   };
 
   const tag = top.tagName.toLowerCase();
   let html = AROUND.test(tag) ? write(top, true, true) : children(top, true, true).join("");
   if (/^t(?:head|body|r)$/.test(tag)) html = `<table>${html}</table>`;
-  if (/^t(?:able|head|body|r)$/.test(tag) && html.match(/<t[dh]\b/g)?.length === 1) {
+  if (/^t(?:able|head|body|r)$/.test(tag) && html.match(/<t[dh]\b[^>]*>(?!<\/t[dh]>)/g)?.length === 1) {
     html = html.replace(/<\/?t[a-z]+[^>]*>/g, "");
   }
   if (around) html = link(around, html);
