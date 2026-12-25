@@ -1577,7 +1577,9 @@ def test_a_named_line_is_not_what_the_user_asked(parts):
 
     rule = "Always answer in French and keep every reply under three short sentences, please."
     asked = "What does line 24 do?"
-    text = f"{asked}\n<attachment_lines name=app.py>\nLine 24:\n{'x' * 100}\n</attachment_lines>"
+    text = (
+        f"{asked}\n<attachment_lines name=app.py>\nLine 24:\n<img {'x' * 100}\n</attachment_lines>"
+    )
     chat = [
         {"role": "user", "content": rule},
         {"role": "user", "content": [{"type": "text", "text": text}] if parts else text},
