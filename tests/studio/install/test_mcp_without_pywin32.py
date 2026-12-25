@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Windows is installed without pywin32: mcp gets the functions it uses from mcp_without_pywin32."""
+
+import ast
+import importlib.machinery
+import importlib.util
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[3]
+BACKEND = REPO / "studio" / "backend"
+SOURCE = BACKEND / "utils" / "mcp_without_pywin32.py"
+ONLY_WINDOWS = pytest.mark.skipif(sys.platform != "win32", reason = "calls Windows")
+MODULES = {"pywintypes", "win32api", "win32con", "win32job"}
+
+
+def _what_we_offer():
+    offered = {}
+    for node in ast.walk(ast.parse(SOURCE.read_text(encoding = "utf-8"))):
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "contents":
+            for module, names in zip(node.value.keys, node.value.values):
+                offered[module.value] = {name.value for name in names.keys}
+    assert offered.keys() == MODULES
+    return offered
+
+
+def test_every_name_mcp_uses_is_there():
+    pytest.importorskip("mcp")
+    folder = Path(importlib.util.find_spec("mcp").origin).parent
+    offered = _what_we_offer()
+    imported = {}
+    for path in folder.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding = "utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = {alias.name.split(".")[0] for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                names = {(node.module or "").split(".")[0]}
+            else:
+                continue
+            found = {n for n in names if re.match(r"win32|pythoncom|pywintypes|winerror", n)}
+            if found:
+                assert isinstance(node, ast.Import)
+                imported.setdefault(path, set()).update(found)
+        used = {
+            (node.value.id, node.attr)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in MODULES
+        }
+        assert all(attr in offered[module] for module, attr in used), path
+    assert {p.relative_to(folder).as_posix() for p in imported} == {"os/win32/utilities.py"}
+    assert set().union(*imported.values()) == MODULES
+
+
+def test_windows_requirements_leave_pywin32_out():
+    files = BACKEND / "requirements" / "single-env"
+    assert 'pywin32; sys_platform == "never"' in (files / "overrides-win32.txt").read_text()
+    for path in (BACKEND / "requirements").glob("*.txt"):
+        assert not re.search(r"^pywin32", path.read_text(encoding = "utf-8"), re.MULTILINE)
+
+
+def test_every_process_that_imports_mcp_asks_first():
+    for file in ("main.py", "core/data_recipe/jobs/worker.py", "integrations/blender/launcher.py"):
+        text = (BACKEND / file).read_text(encoding = "utf-8")
+        call = text.index("let_mcp_run_without_pywin32()\n")
+        for later in ("from ..service import", "    _alias_fastmcp()\n", "\nfrom auth"):
+            assert later not in text or call < text.index(later), file
+
+
+SERVER_WITH_CHILD = """
+import subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+print(child.pid, flush = True)
+time.sleep(600)
+"""
+
+RUN = """
+import asyncio, importlib.machinery, os, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+from utils import mcp_without_pywin32 as standin
+
+standin._pywin32_is_installed = lambda: False
+standin.let_mcp_run_without_pywin32()
+import mcp.os.win32.utilities as utilities
+
+assert utilities.win32job.__spec__ is None, "the real pywin32"
+assert not any(n in sys.modules for n in ("win32job", "win32api", "win32con", "pywintypes"))
+
+
+def alive(pid):
+    listed = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output = True, text = True
+    ).stdout
+    return str(pid) in listed
+
+
+async def start():
+    process = await utilities.create_windows_process(sys.executable, ["-c", sys.argv[2]])
+    assert process in utilities._process_jobs, "not in a job object"
+    line = b""
+    while not line.endswith(b"\\n"):
+        line += await process.stdout.receive()
+    child = int(line)
+    assert alive(process.pid) and alive(child)
+    return process, child
+
+
+async def gone(*pids):
+    for _ in range(100):
+        if not any(map(alive, pids)):
+            return
+        await asyncio.sleep(0.1)
+    raise AssertionError("still running")
+
+
+async def main():
+    process, child = await start()
+    await utilities.terminate_windows_process_tree(process)
+    await gone(process.pid, child)
+
+    process, child = await start()
+    utilities.close_process_job(process)
+    await gone(process.pid, child)
+
+    process, child = await start()
+    pid = process.pid
+    utilities._process_jobs.clear()  # nobody stopped it: the handle closes itself
+    await gone(pid, child)
+
+    utilities.rebind_std_handle_to_fd(1)
+    try:
+        utilities.win32api.OpenProcess(1, False, 3)
+    except utilities.pywintypes.error as error:
+        assert error.winerror == 87 and error.args[1] == "OpenProcess"
+    else:
+        raise AssertionError("no error for a process that cannot exist")
+    print("done")
+
+
+asyncio.run(main())
+"""
+
+
+@ONLY_WINDOWS
+def test_a_server_and_its_children_end(tmp_path):
+    pytest.importorskip("mcp")
+    script = tmp_path / "run.py"
+    script.write_text(RUN, encoding = "utf-8")
+    done = subprocess.run(
+        [sys.executable, str(script), str(BACKEND), SERVER_WITH_CHILD],
+        capture_output = True,
+        text = True,
+        timeout = 180,
+    )
+    assert done.returncode == 0 and "done" in done.stdout, done.stdout + done.stderr
+
+
+STDIO = """
+import asyncio, sys
+sys.path.insert(0, sys.argv[1])
+from utils import mcp_without_pywin32 as standin
+
+standin._pywin32_is_installed = lambda: False
+standin.let_mcp_run_without_pywin32()
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+
+async def main():
+    params = StdioServerParameters(command = sys.executable, args = [sys.argv[2], sys.argv[1]])
+    async with stdio_client(params) as streams:
+        async with ClientSession(*streams) as session:
+            await session.initialize()
+            result = await session.call_tool("double", {"n": 21})
+            print(result.content[0].text)
+
+
+asyncio.run(main())
+"""
+
+SERVER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from utils import mcp_without_pywin32 as standin
+
+standin._pywin32_is_installed = lambda: False
+standin.let_mcp_run_without_pywin32()
+from mcp.server import mcpserver
+
+server = mcpserver.MCPServer("test")
+
+
+@server.tool()
+def double(n: int) -> str:
+    return str(2 * n)
+
+
+server.run("stdio")
+"""
+
+
+def test_client_and_server_over_stdio(tmp_path):
+    pytest.importorskip("mcp.server.mcpserver")
+    (tmp_path / "client.py").write_text(STDIO, encoding = "utf-8")
+    (tmp_path / "server.py").write_text(SERVER, encoding = "utf-8")
+    done = subprocess.run(
+        [sys.executable, str(tmp_path / "client.py"), str(BACKEND), str(tmp_path / "server.py")],
+        capture_output = True,
+        text = True,
+        timeout = 180,
+    )
+    assert done.returncode == 0 and done.stdout.strip() == "42", done.stdout + done.stderr
+
+
+def test_an_installed_pywin32_is_used(tmp_path, monkeypatch):
+    sys.path.insert(0, str(BACKEND))
+    try:
+        from utils import mcp_without_pywin32 as standin
+    finally:
+        sys.path.remove(str(BACKEND))
+    spec = importlib.machinery.ModuleSpec("mcp.os.win32.utilities", object())
+    monkeypatch.setattr(
+        standin.importlib.machinery.PathFinder, "find_spec", lambda name, path = None: spec
+    )
+    assert standin._Finder().find_spec("mcp.os.win32.utilities", []) is None
+    monkeypatch.setattr(standin, "_pywin32_is_installed", lambda: False)
+    found = standin._Finder().find_spec("mcp.os.win32.utilities", [])
+    assert isinstance(found.loader, standin._Loader)
+    assert standin._Finder().find_spec("mcp.os", []) is None

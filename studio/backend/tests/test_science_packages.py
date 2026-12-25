@@ -49,6 +49,7 @@ def windows(monkeypatch):
         ("import scipy\nprint(", {"scipy"}),
         ("import matplotlib.pyplot as plt\nplt.contourf(x, y, z)", {"contourpy"}),
         ('python -c "import matplotlib.pyplot as plt; plt.tricontour(x, y, z)"', {"contourpy"}),
+        ("import win32com.client\nfrom win32api import Beep", {"pythoncom"}),
         ("import cv2\nc, _ = cv2.findContours(a, 1, 2)\ncv2.drawContours(a, c, -1, 0)", set()),
     ],
 )

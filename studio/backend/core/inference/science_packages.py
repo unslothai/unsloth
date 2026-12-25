@@ -2,7 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """Windows Studio is installed without these packages. Code that needs one adds it; with Smart App Control on only
-contourpy, since it always refuses the others."""
+contourpy and pywin32, since it always refuses the others."""
 
 from __future__ import annotations
 
@@ -24,7 +24,8 @@ logger = get_logger(__name__)
 
 _REFUSED = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "librosa": "librosa"}
 # matplotlib needs contourpy for contour plots only. Smart App Control accepted 1.4.0 on some PCs, so it is tried.
-_PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0"}
+_PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0", "pythoncom": "pywin32<=312"}
+_PYWIN32 = re.compile(r"win32\w+|pythoncom|pywintypes")
 _CONTOUR = re.compile(r"\.(?:tri)?contourf?\b")
 _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([^\n;#"']+))""")
 # A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.
@@ -43,6 +44,12 @@ _thread: threading.Thread | None = None
 _failed: dict[str, float] = {}
 
 
+def _known(names: set[str]) -> set[str]:
+    # pythoncom stands for all of pywin32: this process cannot find the others before a restart.
+    more = {"pythoncom"} if any(map(_PYWIN32.fullmatch, names)) else set()
+    return names & _PACKAGES.keys() | more
+
+
 def _imported(code: str) -> set[str]:
     names = {"contourpy"} if _CONTOUR.search(code) else set()
     try:
@@ -55,11 +62,11 @@ def _imported(code: str) -> set[str]:
                 names.update(alias.name.partition(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
                 names.add(node.module.partition(".")[0])
-        return names & _PACKAGES.keys()
+        return _known(names)
     for origin, listed in _IMPORT.findall(code):
         for name in (origin or listed).split(","):
             names.add(name.strip().split(" ")[0].partition(".")[0])
-    return names & _PACKAGES.keys()
+    return _known(names)
 
 
 def _installed(name: str) -> bool:

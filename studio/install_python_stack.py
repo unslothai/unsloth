@@ -6806,6 +6806,13 @@ if IS_MAC_ARM and not _mlx_pins_are_installable() and _NO_MLX_OVERRIDES.is_file(
     os.environ["UV_OVERRIDE"] = " ".join(
         filter(None, (os.environ.get("UV_OVERRIDE"), _uv_safe_path(_NO_MLX_OVERRIDES)))
     )
+_WINDOWS_OVERRIDES = SINGLE_ENV / "overrides-win32.txt"
+if IS_WINDOWS and _WINDOWS_OVERRIDES.is_file():
+    _path = _uv_safe_path(_WINDOWS_OVERRIDES)
+    if not any(
+        ch.isspace() for ch in _path
+    ):  # uv would read two files; pywin32 is then installed as before
+        os.environ["UV_OVERRIDE"] = " ".join(filter(None, (os.environ.get("UV_OVERRIDE"), _path)))
 
 # -- Unicode-safe printing ---------------------------------------------
 # Legacy code-page consoles (CP1252): _safe_print() degrades glyphs to ASCII.
@@ -11008,8 +11015,11 @@ def _foreign_resolver_inputs() -> list:
 
 
 def _foreign_uv_override_in_effect() -> bool:
-    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 overrides."""
-    value = (os.environ.get("UV_OVERRIDE") or "").strip()
+    """Whether UV_OVERRIDE names a file other than the bundled macOS arm64 and Windows overrides."""
+    ours = _uv_safe_path(_WINDOWS_OVERRIDES)
+    value = " ".join(
+        p for p in (os.environ.get("UV_OVERRIDE") or "").split(" ") if p != ours
+    ).strip()
     if not value:
         return False
 
