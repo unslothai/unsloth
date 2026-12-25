@@ -7175,6 +7175,22 @@ def _computer_use_tool(
     return computer_tool(mode)
 
 
+def _browser_points_on_grid(
+    payload, encoder: "Optional[str | Callable[[], str]]", sees: bool
+) -> bool:
+    """Whether this chat's model points on the 0-1000 grid, noted for the browser calls it makes."""
+    from core.inference.computer_use import policy
+    from state.browser_actions import set_point_grid
+    from utils.account_context import current_account_id
+
+    if sees and callable(encoder):
+        encoder = encoder()
+    grid = sees and policy.coordinate_mode(getattr(payload, "model", None), encoder) == "grid"
+    session = getattr(payload, "thread_id", None) or getattr(payload, "session_id", None)
+    set_point_grid(current_account_id(), session, grid)
+    return grid
+
+
 _ASK_USER_STREAK_LIMIT = 2
 
 
@@ -7262,10 +7278,16 @@ async def _select_request_tools(
         # Never in the default catalog: only a chat tab with the browser panel can run them, and it
         # asks by name. Without UI frames the action never reaches a tab, so the tool would only
         # wait out its timeout.
-        from core.inference.browser_agent import BROWSER_SCREENSHOT, BROWSER_TOOLS
+        from core.inference.browser_agent import BROWSER_SCREENSHOT, browser_tools, is_browser_tool
+
+        grid = False
+        if any(is_browser_tool(name) for name in payload.enabled_tools):
+            # Without a screenshot, x and y are page pixels for every model.
+            sees = supports_vision and BROWSER_SCREENSHOT in payload.enabled_tools
+            grid = await asyncio.to_thread(_browser_points_on_grid, payload, encoder, sees)
         tools += [
             tool
-            for tool in BROWSER_TOOLS
+            for tool in browser_tools(grid)
             if tool["function"]["name"] in payload.enabled_tools
             and (supports_vision or tool["function"]["name"] != BROWSER_SCREENSHOT)
         ]
@@ -30743,12 +30765,16 @@ def _audio_cpp_runtime_status() -> dict:
 
 @studio_router.get("/audio/stt/status")
 async def stt_status(
-    model: Optional[str] = None, current_subject: str = Depends(get_current_subject)
+    model: Optional[str] = None,
+    check_transformers: bool = True,
+    current_subject: str = Depends(get_current_subject),
 ):
     """Report STT availability and which model, if any, is resident.
 
     ``model`` extends the Transformers ``downloaded_models`` check to a
     custom Hugging Face repository beyond the curated defaults.
+    ``check_transformers = false`` leaves out the check that imports PyTorch and
+    Transformers: Transformers ``available`` is then null, for not checked.
     """
     if account_access.managed_account() and model:
         # Transformers resolver refuses mtmd/audio.cpp keys, which would 500 a status poll.
@@ -30778,7 +30804,9 @@ async def stt_status(
     audiocpp_downloaded = await asyncio.to_thread(stt_audiocpp_sidecar.downloaded_model_ids)
     # Choosing the launch backend can run the binary's --version.
     audio_cpp_runtime = await asyncio.to_thread(_audio_cpp_runtime_status)
-    transformers_available = await asyncio.to_thread(is_available, model)
+    transformers_available = (
+        await asyncio.to_thread(is_available, model) if check_transformers else None
+    )
 
     def downloaded_ids() -> tuple[list[str], list[str], list[str]]:
         transformers = [
@@ -36316,12 +36344,44 @@ async def _proxy_to_external_provider(
             )
     _served_template = None
     _date_provider_type = None if _external_nudge else provider_type
-    if (
+    _date_asks_server = (
         _date_provider_type in ("llama_cpp", "custom")
         and not _date_gate_blocks(request, run_studio_tool_loop)
-        and current_date_prompt_line(request = request)
+        and bool(current_date_prompt_line(request = request))
         and not any(m.get("role") in ("system", "developer") for m in chat_messages)
-    ):
+    )
+    if provider_type == "custom" and api_type == "chat_completions" and managed is None:
+        # As stream_chat_completion and the tool healing below decide it.
+        _asks_engine = (
+            run_studio_tool_loop
+            or bool(_upstream_heal_names(payload, provider_type))
+            or _continue_final_message(payload)
+            or any(
+                value is not None
+                for value in (
+                    _top_k_explicit,
+                    _min_p_explicit,
+                    _repetition_penalty_explicit,
+                    payload.enable_thinking,
+                    payload.reasoning_effort,
+                    payload.preserve_thinking,
+                )
+            )
+        )
+        # Each of these is a round trip to a remote server before the chat request can leave.
+        await client.ask_ahead(
+            model,
+            ollama = _date_asks_server,
+            # Where a step before the request body asks it: a window known earlier adds include_usage.
+            window = _effective_max_tokens(payload) is None
+            or (
+                payload.context_overflow == "truncate_oldest"
+                and not payload.context_window
+                and (not payload.compaction_threshold or (_ui_events and payload.stream))
+            ),
+            engine = _asks_engine,
+        )
+    if _date_asks_server:
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
             payload._served_template = _served_template
@@ -45518,14 +45578,21 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         )
         from core.inference.stt_mlx import mlx_stt_available
 
-        whisper_ready = stt_sidecar.is_available()
+        whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
+        whisper_ids = {
+            model_id
+            for model_id in stt_sidecar.STT_MODELS
+            if stt_sidecar.is_model_downloaded(model_id)
+        }
+        # is_available imports transformers, so it is asked only when a copy's row depends on it.
+        has_copy = bool(whisper_loaded or whisper_ids or _downloaded_custom_stt_ids(catalog_at))
+        whisper_ready = has_copy and stt_sidecar.is_available()
         ggml_ready = stt_ggml_sidecar.is_available()
         mtmd_ready = stt_mtmd_sidecar.is_available()
         audiocpp_ready = stt_audiocpp_sidecar.is_available()
         loaded = set()
-        mlx_only = not whisper_ready and mlx_stt_available()
+        mlx_only = has_copy and not whisper_ready and mlx_stt_available()
         if whisper_ready or mlx_only:
-            whisper_loaded = stt_sidecar.get_stt_sidecar().loaded_model
             if whisper_ready or (whisper_loaded and stt_sidecar.is_available(whisper_loaded)):
                 loaded.add(stt_sidecar.STT_MODELS.get(whisper_loaded, whisper_loaded))
         ggml_loaded = None
@@ -45551,7 +45618,7 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
         whisper_copies: dict[str, list[str]] = {}
         for model_id, repo_id in stt_sidecar.STT_MODELS.items():
             copies = []
-            if whisper_ready and stt_sidecar.is_model_downloaded(model_id):
+            if whisper_ready and model_id in whisper_ids:
                 copies.append(repo_id)
             if ggml_ready and stt_ggml_sidecar.is_model_downloaded(model_id):
                 copies.append(stt_ggml_sidecar.GGML_STT_REPOS[model_id])

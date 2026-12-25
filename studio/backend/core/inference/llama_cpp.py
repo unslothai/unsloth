@@ -8515,6 +8515,11 @@ def _server_preempt_markers(bin_path: Optional[str]) -> tuple[bool, bool, bool]:
     return has_preempt, has_pool, has_resident
 
 
+def _server_waits_for_a_free_row(bin_path: Optional[str]) -> bool:
+    front, _ = _llama_link_set(bin_path)
+    return bool(front) and _files_have_all(front, _preempt.HYBRID_RESTORE_MARKERS)
+
+
 # q8_0 banded kernel registration string (survives strip); only llama.cpp#399 builds have it.
 _INKLING2_BANDED_QUANT_KV_RE = re.compile(rb"flash_attn_ext_banded\w*ggml_type8E")
 # Dense multi-slot reserve (unslothai/llama.cpp#386, b12649-mix). b12631-mix also has the #395
@@ -18669,7 +18674,7 @@ def _hybrid_keep_budget(
     return (need, left) if left >= _HYBRID_KEEP_MIN_CHECKPOINTS else None
 
 
-# Windows, an NVIDIA card that holds the whole model: keep the host-RAM prompt cache, sized as everywhere else; "off" is
+# Windows, model whole on the card: the host-RAM prompt cache is sized as everywhere else; "off" is
 # --cache-ram 0. #5749 turned the cache off together with the checkpoints for a CPU load that its thread limits fixed.
 # RTX 5090, Windows: back to a 29K chat 3.76 -> 0.25 s, less CPU time, the cache commits what it holds and nothing more.
 _WIN_FULL_PROMPT_CACHE_ENV = "UNSLOTH_WINDOWS_PROMPT_CACHE"
@@ -34096,6 +34101,9 @@ class LlamaCppBackend:
             n_parallel
         )
 
+    def _keeps_recurrent_rows(self) -> bool:
+        return _preempt.has_recurrent_rows(self._architecture) or self._rollback_state_bytes(1) > 0
+
     def _ctx_checkpoint_bytes(
         self,
         cache_type_kv: Optional[str] = None,
@@ -34876,12 +34884,11 @@ class LlamaCppBackend:
         n_ubatch: Optional[int] = None,
         flash_attn: bool = True,
         draft_bytes: Optional[int] = None,
+        draft_kv_bytes: Optional[int] = None,
+        every_slot: bool = False,
     ) -> int:
-        """``--preempt-ram`` MiB: the target + draft pool per slot at the launch's geometry (resident windows,
-        --swa-full, micro-batch; ``draft_bytes`` = any drafter's state, else the MTP draft pool), bounded by host RAM left after what this
-        load keeps there: offloaded experts (MoE cache / fit spill) and the prompt cache (--cache-ram, None =
-        unbounded, priced at one full-context state). The MoE-cache peak already holds the prompt cache.
-        An unpriceable pool gets the host bound."""
+        """``--preempt-ram`` MiB: target + draft pool per slot, bounded by host RAM left after offloaded experts and the
+        prompt cache (--cache-ram; None = priced as one full context). ``draft_kv_bytes``: the KV inside ``draft_bytes``."""
         target = draft = 0
         if n_ctx and n_ctx > 0:
             try:
@@ -34923,6 +34930,18 @@ class LlamaCppBackend:
             available_mib = self._available_system_memory_mib(),
             total_mib = self._host_memory_capacity_mib(),
             expert_host_bytes = expert_host,
+            draft_kv_bytes = draft_kv_bytes,
+            every_slot = every_slot,
+        )
+
+    def _parking_measured(self, binary: Optional[str]) -> bool:
+        """Measured for Gemma-4 on NVIDIA x86-64 Linux (not WSL2) only; elsewhere parking needs the user's ask."""
+        return (
+            self._architecture in _GEMMA4_ARCHS
+            and _x86_64_linux()
+            and not os.path.exists("/dev/dxg")
+            and "cuda" in self._installed_ggml_backends(binary)
+            and not self._llama_server_runs_on_rocm(binary)
         )
 
     def _reconcile_kv_parking(self, run_cmd: list, env: dict) -> list:
@@ -34992,14 +35011,14 @@ class LlamaCppBackend:
         extra_args = None,
         env: Optional[Mapping[str, str]] = None,
     ) -> Optional[dict]:
-        """The resident-window cap for a parking launch whose plan is otherwise final (slots, cache types,
-        micro-batch, drafter, placement all as without parking): R and the context it buys in the SAME
+        """The resident-window cap for a parking launch: R and the context it buys in the SAME
         memory (cost(ctx', R) <= cost(ctx, uncapped)), so nothing a single user gets is lost.
 
         The user's --kv-resident-seqs (argv or LLAMA_ARG_KV_RESIDENT_SEQS) is priced, never overridden;
-        ``UNSLOTH_KV_RESIDENT_SEQS=N`` is Studio's opt-in count; else Auto prices the throughput-safe count
+        ``UNSLOTH_KV_RESIDENT_SEQS=auto`` prices the throughput-safe count
         (preempt.throughput_safe_resident), 2 and 1 and keeps the uncapped plan unless one gains context
-        (preempt.choose_resident). Only a memory-bound Auto context grows. Sets _kv_resident_seqs_planned
+        (preempt.choose_resident). Unset: no cap (one window for two slots: chats 41% slower, Gemma 4 26B, RTX 5060 Ti).
+        Only a memory-bound Auto context grows. Sets _kv_resident_seqs_planned
         and _kv_resident_plan; None = no cap."""
         env = os.environ if env is None else env
         self._kv_resident_seqs_planned = 0
@@ -35036,6 +35055,8 @@ class LlamaCppBackend:
             resident, why, studio_flag = user, "your --kv-resident-seqs", False
         elif opt_in is not None:
             resident, why, studio_flag = opt_in, _preempt.STUDIO_RESIDENT_ENV, True
+        elif not _preempt.studio_resident_auto(env):
+            return None
         else:
             safe = _preempt.throughput_safe_resident(
                 n, window, int(ubatch or 512), recurrent_rows = hybrid
@@ -44583,16 +44604,21 @@ class LlamaCppBackend:
                 raise LlamaServerNotFoundError(LLAMA_SERVER_NOT_FOUND_DETAIL)
 
             server_caps = _launch_caps(binary)
-            # The child will park (its build carries the preemption marker and nothing opts out). Planning
-            # below is today's (a window per slot, today's slot floors); only the final argv may cap the
-            # resident windows and turn what that frees into context (_plan_kv_resident).
+            # Planning keeps a window per slot; only the final argv caps the resident windows (_plan_kv_resident).
             _has_preempt, _has_dsv4_pool, _has_resident = _server_preempt_markers(binary)
+            _hybrid_unfixed = (
+                _has_preempt
+                and self._keeps_recurrent_rows()
+                and not _server_waits_for_a_free_row(binary)
+            )
             _parking_planned = _preempt.parking_planned(
                 caps = server_caps,
                 architecture = self._architecture,
                 has_preempt_marker = _has_preempt,
                 has_dsv4_pool_marker = _has_dsv4_pool,
                 has_resident_marker = _has_resident,
+                measured = self._parking_measured(binary),
+                hybrid_unfixed = _hybrid_unfixed,
                 extra_args = extra_args,
             ) and _preempt.host_can_park(
                 self._available_system_memory_mib(), self._host_memory_capacity_mib()
@@ -44601,6 +44627,8 @@ class LlamaCppBackend:
                 parking = _parking_planned,
                 has_resident_marker = _has_resident,
                 architecture = self._architecture,
+                hybrid_unfixed = _hybrid_unfixed,
+                extra_args = extra_args,
             )
             self._kv_resident_seqs_planned = 0
             self._kv_resident_plan = None
@@ -45162,6 +45190,7 @@ class LlamaCppBackend:
                 _one_chat_bytes = 0
                 _size_win_full_cache = False
                 _win_full_cache_ram: Optional[int] = None
+                _win_radeon_parks = False
                 # Set by the except arm below: the placement threw, so nothing was priced.
                 _placement_unpriced = False
                 _managed_lazy_flags: Optional[list[str]] = None
@@ -55276,6 +55305,16 @@ class LlamaCppBackend:
                             _raised_from or "default",
                             n_ubatch,
                         )
+                    # ROCm reads every chat's cells: idle chats go to RAM. R9700, Gemma 4 with 8K/40K idle: 1.27x/1.47x faster.
+                    _win_radeon_parks = (
+                        sys.platform == "win32"
+                        and not is_vulkan_backend
+                        and gpu_indices is not None
+                        and (_extra_args_n_parallel(extra_args, os.environ) or n_parallel) > 1
+                        and not self._sysmem_fallback_risk()  # a CUDA build beside a ROCm torch
+                        and self._llama_server_runs_on_rocm(binary)
+                        and not self._rocm_unified_memory_gpu_ids().intersection(gpu_indices)
+                    )
                     # Windows full offload (never use_fit) states its cache with the Windows cache flags below.
                     _size_win_full_cache = (
                         sys.platform == "win32"
@@ -55283,8 +55322,8 @@ class LlamaCppBackend:
                         and gpu_indices is not None
                         and not (gpu_memory_mode == "manual" and gpu_layers >= 0)
                         and _moe_switch(_WIN_FULL_PROMPT_CACHE_ENV) != "off"
-                        # NVIDIA only: the copy to RAM was never measured on a Windows Radeon or with Vulkan.
-                        and self._sysmem_fallback_risk()
+                        # Never measured: a Radeon with one slot, and Vulkan.
+                        and (self._sysmem_fallback_risk() or _win_radeon_parks)
                         and not is_vulkan_backend
                         # An RTX Spark charges GPU memory and this cache to the same Windows commit: keep 0 there.
                         and not (
@@ -55424,6 +55463,15 @@ class LlamaCppBackend:
                                 _planned_cache_ram,
                                 max(0, _moe_expert_bytes - _moe_host_expert_bytes),
                             )
+                        # The server drops a parked chat its cache cannot take: short of RAM, idle chats stay on the card.
+                        if (
+                            _win_radeon_parks
+                            and _size_win_full_cache
+                            and _planned_cache_ram is not None
+                            and _planned_cache_ram * 1024**2
+                            < min(_saved_state, _LLAMA_CACHE_RAM_DEFAULT_MIB * 1024**2)
+                        ):
+                            _planned_cache_ram = 0
                         if (
                             _planned_cache_ram is not None
                             and _planned_cache_ram < _LLAMA_CACHE_RAM_DEFAULT_MIB
@@ -55503,6 +55551,7 @@ class LlamaCppBackend:
                     _fit_load_mode = None
                     _planned_cache_ram = cache_ram
                     _win_full_cache_ram = None
+                    _win_radeon_parks = False
                     _placement_unpriced = True
                     _gemma_resident_draft_ub = None
                     kv_cache_bytes = None
@@ -57124,6 +57173,13 @@ class LlamaCppBackend:
                     spec_flags = _ink_ngram
                     logger.info("Inkling CPU experts, verifying up to 30 n-gram tokens.")
                 # Before the extras, so a hand-typed --preempt-ram wins; parking needs 2+ slots on one pool.
+                _parking_planned = _parking_planned and (
+                    _preempt.parking_asked(extra_args)
+                    or (
+                        bool(_detected_gpus)
+                        and not self._child_runs_on_cpu(binary, extra_args, os.environ)
+                    )
+                )
                 if _parking_planned and n_parallel > 1:
                     # The budget the server will read: the user's (argv, any spelling, or LLAMA_ARG_PREEMPT_RAM),
                     # else Studio's from host RAM at the final geometry (target + drafter state per slot).
@@ -57147,7 +57203,28 @@ class LlamaCppBackend:
                             n_ubatch = _effective_ubatch,
                             flash_attn = planned_flash_attn,
                             draft_bytes = _preempt_draft_bytes(ctx),
+                            draft_kv_bytes = _preempt_draft_kv_bytes(ctx),
+                            every_slot = not _preempt.preempt_switch_forced(),
                         )
+
+                    def _preempt_draft_kv_bytes(ctx: int) -> Optional[int]:
+                        # The server counts a drafter's KV, not weights; None = unsized: the whole reserve counts.
+                        try:
+                            if not _mtp_will_engage:
+                                return None if "--model-draft" in spec_flags else 0
+                            return self._mtp_draft_kv_bytes(
+                                ctx,
+                                drafter_path = _mtp_draft_for_budget,
+                                draft_cache_type_k = _mtp_draft_ck,
+                                draft_cache_type_v = _mtp_draft_cv,
+                                n_parallel = n_parallel,
+                                swa_full = swa_full,
+                                n_ubatch = _effective_ubatch,
+                                flash_attn = planned_flash_attn,
+                                nextn_only = _engaged_is_mtp,
+                            )
+                        except Exception:  # noqa: BLE001
+                            return None
 
                     def _preempt_draft_bytes(ctx: int) -> Optional[int]:
                         # Any drafter's state parks with its slot: the planner's drafter reserve when priced,
@@ -57174,10 +57251,7 @@ class LlamaCppBackend:
 
                     _preempt_mib = _preempt_mib_at(effective_ctx)
                     if _preempt_mib != 0 and _resident_cap_possible:
-                        self._preempt_hybrid_rows = (
-                            _preempt.has_recurrent_rows(self._architecture)
-                            or self._rollback_state_bytes(1) > 0
-                        )
+                        self._preempt_hybrid_rows = self._keeps_recurrent_rows()
 
                         def _resident_cost(ctx: int) -> int:
                             # Every VRAM term that grows with -c or the sliding windows, as placement priced it.
@@ -57251,6 +57325,11 @@ class LlamaCppBackend:
                     else:
                         self._kv_resident_plan = None
                         self._kv_resident_seqs_planned = 0
+                        logger.info(
+                            "Server-side parking off: host RAM cannot park enough full contexts for "
+                            "%d chats at once.",
+                            n_parallel,
+                        )
                 # Spec block start, so a drafter-load failure retries with flags swapped out.
                 _spec_start = len(cmd)
                 cmd.extend(spec_flags)
@@ -57521,7 +57600,11 @@ class LlamaCppBackend:
                             self._sized_cache_ram_flags = list(_cache_flags_emitted)
                             # Idle chats stay on the card, as with 0: only a displaced one is copied to RAM.
                             _slots = _extra_args_n_parallel(extra_args, {}) or n_parallel
-                            if _slots > 1 and server_caps.get("supports_cache_idle_slots"):
+                            if (
+                                _slots > 1
+                                and not _win_radeon_parks
+                                and server_caps.get("supports_cache_idle_slots")
+                            ):
                                 _idle_slot_flags = ["--no-cache-idle-slots"]
                     else:
                         unsupported_cache_flags.append("--cache-ram")
@@ -75936,6 +76019,7 @@ _binary_scan.register(
     *_preempt.PREEMPT_RAM_MARKERS,
     *_preempt.KV_RESIDENT_COMMON_MARKERS,
     *_preempt.KV_RESIDENT_SERVER_MARKERS,
+    *_preempt.HYBRID_RESTORE_MARKERS,
     *_LLAMA_CORE_LINK_MARKERS,
     # A static server carries libllama's markers too.
     *_preempt.DSV4_PREEMPT_POOL_MARKERS,

@@ -521,6 +521,7 @@ def _case_train(
     args_coef = "unset",
     probe_refusal = False,
     gc = "none",
+    kept = 0,
     packed = None,
     eval_only = False,
     eval_no_grad = False,
@@ -670,6 +671,9 @@ def _case_train(
         # The automatic int8 LoRA base, decided at the first step (tests/test_int8_lora_ddp_gloo.py).
         from _int8_lora_ddp_worker import pend
         int8_ran = pend(model, rank, world, **int8)
+    if kept:
+        from unsloth.models._utils import _mark_checkpoint_skips
+        _mark_checkpoint_skips(model, kept)
     count = device != "cpu" or os.environ.get("UNSLOTH_TEST_COUNT_MOE") == "1"
     moe_calls = _count_moe_backend_calls() if count else None
     if router_aux:
@@ -1704,6 +1708,19 @@ def test_cp_x_tp_with_unsloth_checkpointing_matches_one_process(
         assert res["ulysses_calls"] >= N_LAYERS, res["ulysses_calls"]
         _checkpoint_engaged(res, gc)
         _close(res, ref, what = (flag, gc, rank), state_atol = _STATE_ATOL[arch])
+
+
+@_UNSLOTH_GC
+def test_kept_layers_under_cp_exchange_once_and_match_one_process(gc):
+    """Layers that keep their activations are not recomputed, so their exchanges run once in the forward."""
+    ref = _ref(1)
+    full = _spawn("train", 2, bs = 1, cp = 2, gc = gc)
+    kept = _spawn("train", 2, bs = 1, cp = 2, gc = gc, kept = "max")
+    for rank in (0, 1):
+        _checkpoint_engaged(full[rank], gc)
+        assert kept[rank]["gc"]["checkpoint_calls"] == 0, kept[rank]["gc"]
+        assert 0 < kept[rank]["ulysses_calls"] < full[rank]["ulysses_calls"]
+        _close(kept[rank], ref, what = (gc, rank))
 
 
 @_CP_TP_ARCHES
