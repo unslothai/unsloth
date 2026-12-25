@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A dense GGUF load decodes large tensors in pieces (threads or card) with the gguf package's values, bit for bit."""
+"""A dense GGUF load decodes large tensors in pieces (card or CPU threads) with the gguf package's values, bit for bit."""
 
 import mmap
 
@@ -42,39 +42,50 @@ def small_pieces(monkeypatch):
     monkeypatch.setattr(fd, "_MIN_VALUES", 1)
     monkeypatch.setattr(fd, "_CPU_PIECE", 3 * 256)
     monkeypatch.setattr(fd, "_CARD_PIECE", 5 * 256)
+    monkeypatch.setattr(fd, "_card", lambda: None)
     monkeypatch.delenv("UNSLOTH_GGUF_FAST_DEQUANT", raising = False)
-    used = []
-    for name in ("_on_threads", "_on_card"):
-        original = getattr(fd, name)
-        monkeypatch.setattr(fd, name, lambda *a, _f = original, _n = name: (used.append(_n), _f(*a))[1])
-    threads = torch.get_num_threads()
-    torch.set_num_threads(4)
-    yield used
-    torch.set_num_threads(threads)
+    used, decode = [], fd._decode
+    monkeypatch.setattr(fd, "_decode", lambda *a: (used.append(a[3]), decode(*a))[1])
+    return used
 
 
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("where", ["threads", "card"])
 @pytest.mark.parametrize("name", TYPES)
-def test_every_type_keeps_its_bits(small_pieces, monkeypatch, name, where):
-    # The card's decoder is plain torch: on the CPU device it runs the same code.
-    monkeypatch.setattr(fd, "_card", lambda: torch.device("cpu") if where == "card" else None)
+def test_every_type_keeps_its_bits(small_pieces, name):
     for shape in ((23, 512), (3, 7, 256), (1, 256)):
         data = _blocks(name, shape)
         _same_bits(gguf.dequantize(data, T[name]), fd.dequantize_fast(data, T[name]))
-    assert set(small_pieces) == {f"_on_{where}"}
+    assert small_pieces == [1, 3, 3]
 
 
 @pytest.mark.filterwarnings("ignore")
-def test_a_card_that_fails_leaves_it_to_the_threads(small_pieces, monkeypatch):
-    def full(*args):
-        raise RuntimeError("CUDA out of memory")
+def test_a_card_that_is_full_leaves_it_to_the_cpu(small_pieces, monkeypatch):
+    decode, tried = fd._decode, []
 
-    monkeypatch.setattr(fd, "_card", lambda: torch.device("cpu"))
-    monkeypatch.setattr(fd, "_on_card", full)
+    def full_card(rows, out, ggml_type, rows_per_piece, device):
+        tried.append(device.type)
+        if device.type == "meta":
+            raise RuntimeError("CUDA out of memory")
+        return decode(rows, out, ggml_type, rows_per_piece, device)
+
+    monkeypatch.setattr(fd, "_card", lambda: torch.device("meta"))
+    monkeypatch.setattr(fd, "_decode", full_card)
     data = _blocks("Q4_K", (23, 512))
     _same_bits(gguf.dequantize(data, T.Q4_K), fd.dequantize_fast(data, T.Q4_K))
-    assert small_pieces == ["_on_threads"]
+    assert tried == ["meta", "cpu"]
+    monkeypatch.setenv("UNSLOTH_GGUF_FAST_DEQUANT", "cpu")
+    fd.dequantize_fast(data, T.Q4_K)
+    assert tried == ["meta", "cpu", "cpu"]
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_a_default_device_around_the_load_does_not_matter(small_pieces):
+    data = _blocks("IQ3_XXS", (8, 256))
+    data.setflags(write = False)
+    with torch.device("meta"), torch.inference_mode():
+        fast = fd.dequantize_fast(data, T.IQ3_XXS)
+    assert small_pieces
+    _same_bits(gguf.dequantize(data, T.IQ3_XXS), fast)
 
 
 def test_off_small_and_float32_take_the_stock_call(small_pieces, monkeypatch):

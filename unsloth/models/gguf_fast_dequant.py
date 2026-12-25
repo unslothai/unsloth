@@ -3,13 +3,12 @@
 
 """`gguf.dequantize` for a dense GGUF load, with the same values bit for bit.
 
-The gguf package decodes one tensor at a time on one CPU thread: over a minute for an 8B model. Here a large tensor is
-decoded in pieces on the NVIDIA card (unsloth.kernels.gguf_reference in fp32, the values come back to RAM) or, without
-one, by the gguf package's own decoder on several CPU threads. Small tensors, types neither knows and any error take
-the stock call. UNSLOTH_GGUF_FAST_DEQUANT=0 turns it off, =cpu keeps it off the card."""
+The gguf package decodes 16 rows at a time on one CPU thread: over a minute for an 8B model. Here a large tensor goes
+through unsloth.kernels.gguf_reference in pieces, on the NVIDIA card (the values come back to RAM) or, without one, on
+torch's CPU threads. Small tensors, types it does not know and any error take the stock call.
+UNSLOTH_GGUF_FAST_DEQUANT=0 turns it off, =cpu keeps it off the card."""
 
 import os
-from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -17,8 +16,8 @@ __all__ = ["dequantize_fast"]
 
 _MIN_VALUES = 1 << 20
 _CPU_PIECE = (
-    1 << 18
-)  # values: larger pieces leave the cache, smaller ones wait for the interpreter lock
+    1 << 20
+)  # values: the temporaries of a larger piece leave the cache and take fresh pages every time
 _CARD_PIECE = 1 << 24
 _CARD_FREE = 1 << 30  # a piece needs about 0.4 GB with its temporaries
 
@@ -39,37 +38,18 @@ def _card():
         return None
 
 
-def _on_card(rows, out, ggml_type, rows_per_piece, device):
+def _decode(rows, out, ggml_type, rows_per_piece, device):
     import torch
-    from ..kernels import gguf_reference as reference
+    from ..kernels.gguf_reference import dequantize_gguf
 
-    if not reference.is_supported(ggml_type):
-        return False
-    with torch.no_grad():
+    # A default device or inference mode set by the load around this must not reach the decoder.
+    with torch.no_grad(), torch.device("cpu"):
         for start in range(0, len(rows), rows_per_piece):
-            piece, target = (
-                rows[start : start + rows_per_piece],
-                out[start : start + rows_per_piece],
-            )
-            packed = torch.from_numpy(np.ascontiguousarray(piece).reshape(-1)).to(device)
-            values = reference.dequantize_gguf(packed, ggml_type, target.shape, torch.float32)
-            torch.from_numpy(target).copy_(values)
-    return True
-
-
-def _on_threads(rows, out, qtype, rows_per_piece, threads):
-    from gguf import dequantize
-
-    def decode(start):
-        piece = rows[start : start + rows_per_piece]
-        target = out[start : start + rows_per_piece]
-        # One long row: the gguf package then decodes the piece in one go instead of 16 rows at a time.
-        target[...] = dequantize(piece.reshape(1, -1), qtype).reshape(target.shape)
-
-    decode(0)  # builds the type's lookup tables once, before the threads read them
-    with ThreadPoolExecutor(threads) as pool:
-        for _ in pool.map(decode, range(rows_per_piece, len(rows), rows_per_piece)):
-            pass
+            target = torch.from_numpy(out[start : start + rows_per_piece])
+            # A copy: the file is mapped read only, and a piece is small.
+            packed = torch.from_numpy(np.array(rows[start : start + rows_per_piece]).reshape(-1))
+            values = dequantize_gguf(packed.to(device), ggml_type, target.shape, torch.float32)
+            target.copy_(values)
 
 
 def dequantize_fast(data, qtype):
@@ -79,29 +59,26 @@ def dequantize_fast(data, qtype):
     if mode in ("0", "off", "false", "no") or qtype == GGMLQuantizationType.F32:
         return dequantize(data, qtype)
     try:
+        import torch
+        from ..kernels.gguf_reference import is_supported
+
         block, size = GGML_QUANT_SIZES[qtype]
-        data = np.asarray(data)
-        stored = data.view(np.uint8)
+        stored = np.asarray(data).view(np.uint8)
         columns = stored.shape[-1] // size * block
         values = stored.size // size * block
-        if values < _MIN_VALUES or stored.shape[-1] % size:
+        if values < _MIN_VALUES or stored.shape[-1] % size or not is_supported(int(qtype)):
             return dequantize(data, qtype)
         rows = stored.reshape(-1, stored.shape[-1])
         out = np.empty((len(rows), columns), dtype = np.float32)
-        done = False
         device = None if mode == "cpu" else _card()
         if device is not None:
             try:
-                done = _on_card(rows, out, int(qtype), max(1, _CARD_PIECE // columns), device)
+                _decode(rows, out, int(qtype), max(1, _CARD_PIECE // columns), device)
+                device = "done"
             except Exception:  # out of memory: the CPU decodes it
-                done = False
-        if not done:
-            import torch
-
-            threads = min(8, torch.get_num_threads())
-            if threads < 2:
-                return dequantize(data, qtype)
-            _on_threads(rows, out, qtype, max(1, _CPU_PIECE // columns), threads)
+                device = None
+        if device is None:
+            _decode(rows, out, int(qtype), max(1, _CPU_PIECE // columns), torch.device("cpu"))
         return out.reshape(*stored.shape[:-1], columns)
     except Exception:
         return dequantize(data, qtype)
