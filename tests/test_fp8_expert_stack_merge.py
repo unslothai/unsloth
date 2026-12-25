@@ -11,6 +11,7 @@ import torch
 
 import unsloth  # noqa: F401
 from unsloth.models import lora_merge
+from unsloth.models._utils import RaiseUninitialized
 
 transformers = pytest.importorskip("transformers")
 fp8 = pytest.importorskip("transformers.integrations.finegrained_fp8")
@@ -82,9 +83,13 @@ def checkpoint(tmp_path_factory):
 
 
 def _load(folder):
-    model, info = transformers.AutoModelForCausalLM.from_pretrained(
-        folder, dtype = torch.bfloat16, output_loading_info = True
-    )
+    guard = RaiseUninitialized()  # as Unsloth's own loads: a file with missing weights is refused
+    try:
+        model, info = transformers.AutoModelForCausalLM.from_pretrained(
+            folder, dtype = torch.bfloat16, output_loading_info = True
+        )
+    finally:
+        guard.remove()
     assert not any(info.values()), info
     return model.eval()
 
