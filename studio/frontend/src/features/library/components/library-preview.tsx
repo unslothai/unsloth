@@ -27,6 +27,7 @@ import {
   addLibraryItemToProject,
   errorMessage,
   fetchLibraryText,
+  fetchLibraryThumbnail,
   writeLibraryText,
 } from "../api";
 import { audioDetail, audioWorkflow } from "../audio-items";
@@ -486,15 +487,19 @@ function PreviewBody({
   }
 }
 
+const NO_PICTURES: readonly LibraryItem[] = [];
+
 export function LibraryPreview({
   item,
   onOpenChange,
   onChat,
   onDownload,
   onToggleFavorite,
+  onEdit,
   onDelete,
   onSaved,
   run = [],
+  pictures = NO_PICTURES,
   onOpenItem,
   onDownloadRun,
 }: {
@@ -503,9 +508,11 @@ export function LibraryPreview({
   onChat: (item: LibraryItem) => void;
   onDownload: (item: LibraryItem) => void;
   onToggleFavorite: (item: LibraryItem) => void;
+  onEdit: (item: LibraryItem) => void;
   onDelete: (item: LibraryItem) => void;
   onSaved: () => void;
   run?: LibraryItem[];
+  pictures?: readonly LibraryItem[];
   onOpenItem: (id: string) => void;
   onDownloadRun: (items: LibraryItem[]) => void;
 }) {
@@ -648,6 +655,29 @@ export function LibraryPreview({
     : [];
   const download = item && isFileItem(item) ? () => void saveThen(() => onDownload(item)) : undefined;
   const media = (body === "image" || body === "video") && !mediaFailed;
+  // Closing clears the item before the animation ends, and must not flash the other frame.
+  const [variant, setVariant] = useState<"card" | "lightbox">("card");
+  const wanted = item ? (media ? "lightbox" : "card") : variant;
+  if (wanted !== variant) setVariant(wanted);
+  const at = item && (body === "image" || body === "video") ? pictures.findIndex((picture) => picture.id === item.id) : -1;
+  const thumbnails = useMemo(
+    () =>
+      pictures.map((picture) => ({
+        id: picture.id,
+        label: picture.name,
+        load: () => fetchLibraryThumbnail(picture),
+      })),
+    [pictures],
+  );
+  const gallery =
+    at >= 0 && pictures.length > 1
+      ? {
+          onPrevious: at > 0 ? () => onOpenItem(pictures[at - 1].id) : undefined,
+          onNext: at < pictures.length - 1 ? () => onOpenItem(pictures[at + 1].id) : undefined,
+          items: thumbnails,
+          onPick: onOpenItem,
+        }
+      : undefined;
 
   return (
     <MediaViewer
@@ -656,6 +686,9 @@ export function LibraryPreview({
       title={item?.name ?? ""}
       meta={meta.join(" · ")}
       media={media}
+      variant={wanted}
+      itemKey={item?.id}
+      gallery={gallery}
       flush={true}
       noun={media ? body : "file"}
       onKeyDown={(event) => {
@@ -709,6 +742,7 @@ export function LibraryPreview({
                 onClick: () => void saveThen(() => onChat(item)),
               },
               onDownload: download,
+              onEdit: body === "image" && !mediaFailed ? () => onEdit(item) : undefined,
               viewOriginal: origin
                 ? { label: t(origin.label), onClick: () => void saveThen(origin.open) }
                 : undefined,

@@ -840,6 +840,15 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
+export async function shelveGalleryImage(id: string): Promise<GalleryImage | null> {
+  const response = await authFetch(`/api/inference/images/gallery/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: true }),
+  });
+  return response.status === 404 ? null : parseJson(response);
+}
+
 /** Pin/unpin or archive/restore one image; omitted flags are left alone. Returns the new record. */
 export async function setGalleryImageFlags(
   id: string,
@@ -854,8 +863,8 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE" });
+export async function deleteGalleryImage(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE", keepalive });
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 

@@ -566,14 +566,9 @@ export async function setGalleryVideoFlags(
   );
 }
 
-export async function deleteGalleryVideo(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
-}
-
-export async function clearVideoGallery(): Promise<void> {
-  const res = await authFetch("/api/inference/video/gallery", { method: "DELETE" });
-  if (!res.ok) throw new Error(await readFastApiError(res));
+export async function deleteGalleryVideo(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/video/gallery/${id}`, { method: "DELETE", keepalive });
+  if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 
 /** res.blob() would download a whole MP4 before playback and pin it; the file route streams

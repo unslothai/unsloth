@@ -5,7 +5,7 @@ export { useLibraryChatHandoffStore } from "./chat-handoff-store";
 export { createLibraryComposerAttachment } from "./composer-attachment";
 export { LibraryAttachmentTargetContext } from "./composer-attachment-target";
 export { LIBRARY_CHATS_PREFS_STORAGE_KEY } from "./chats/prefs-store";
-export { useLibraryFavorite, useLibraryFavorites, useLibraryFavoritesStore } from "./favorites-store";
+export { setFavorites, useLibraryFavorite, useLibraryFavorites, useLibraryFavoritesStore } from "./favorites-store";
 export { chatAboutMedia, resetToNewChat, startLibraryChat } from "./start-chat";
 export { revealInFolder, useRevealLabel } from "./reveal";
 export { LIBRARY_TABS, validateLibrarySearch, type LibrarySearch, type LibraryTab } from "./search";
@@ -24,7 +24,7 @@ export { formatSize } from "./format";
 export { KIND_ICONS, KIND_ICON_CLASS, fileKind, isModelItem, modelLabelKey } from "./file-kind";
 export { parentFolder } from "./paths";
 export { LibraryStorageBar } from "./components/storage-bar";
-export { SortRadio, ToolbarTip } from "./components/library-toolbar";
+export { ROUND_BUTTON, SortRadio, ToolbarTip } from "./components/library-toolbar";
 export {
   type LibraryItem,
   type LibraryLocation,

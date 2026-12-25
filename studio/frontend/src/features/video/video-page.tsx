@@ -12,6 +12,7 @@ import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-a
 import {
   type DragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   memo,
   type ReactNode,
   useCallback,
@@ -42,10 +43,25 @@ import { Shuffle } from "lucide-react";
 
 import { AdvancedDisclosure } from "@/components/advanced-disclosure";
 import { GalleryItemMenu, GalleryPinBadge } from "@/components/gallery-item-menu";
-import { MEDIA_GENERATE_BAR_CLASS, ReloadPendingNote } from "@/components/media-generate-bar";
+import {
+  MEDIA_ACTION_BUTTON,
+  MEDIA_GENERATE_BAR_CLASS,
+  MEDIA_GO_BUTTON,
+  MEDIA_STOP_BUTTON,
+  ReloadPendingNote,
+} from "@/components/media-generate-bar";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
+import {
+  StripSelectionBar,
+  type StripFilter,
+  StripFrame,
+  StripMenu,
+  TileFavorite,
+  TileShown,
+  TileTick,
+} from "@/components/gallery-strip-parts";
 import { MediaViewer } from "@/components/media-viewer";
-import { MessageCircleIcon, TestTubeOutlineIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { MessageCircleIcon, TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { StripDropLine } from "@/components/gallery-strip-reorder";
 import { type StripDropCue, useStripReorder } from "@/hooks/use-strip-reorder";
@@ -68,7 +84,9 @@ import { translate, useT } from "@/i18n";
 import {
   chatAboutMedia,
   revealInFolder,
+  setFavorites,
   useLibraryFavorites,
+  useLibraryFavoritesStore,
   useRevealLabel,
 } from "@/features/library";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
@@ -135,6 +153,7 @@ import {
   restorePinOrder,
   serializeById,
   sortGalleryItems,
+  notifyGalleryChanged,
   subscribeGalleryChanged,
 } from "@/lib/gallery-flags";
 import {
@@ -146,18 +165,11 @@ import {
 
 import { useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
+import { followTile, useGalleryKeys, useSelectAll, useStripFill } from "@/hooks/use-gallery-keys";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
+import { extended, kept, neighbour, NO_SELECTION, type StripSelection, toggled } from "@/lib/strip-selection";
+import { offerUndoDelete } from "@/lib/undoable-delete";
 import { usePendingReload } from "@/hooks/use-pending-reload";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -399,7 +411,6 @@ import {
   type VideoLoadRequest,
   type VideoStatus,
   cancelVideoGeneration,
-  clearVideoGallery,
   deleteGalleryVideo,
   addGalleryVideoToProject,
   moveGalleryVideo,
@@ -603,11 +614,10 @@ const galleryCache: {
   // Re-minted once after a media error, so a broken clip cannot loop.
   refreshed: Set<string>;
   inflight: Set<string>;
-  // Deleted mid-mint, so a late reply is not cached. Clear-all bumps the epoch instead.
+  // Deleted mid-mint, so a late reply is not cached.
   deleted: Set<string>;
   /** A terminal progress snapshot taken before the archive must not return the clip to the strip. */
   archived: Set<string>;
-  epoch: number;
 } = {
   videos: [],
   hasMore: false,
@@ -621,13 +631,12 @@ const galleryCache: {
   inflight: new Set(),
   deleted: new Set(),
   archived: new Set(),
-  epoch: 0,
 };
 
 // Re-mint a cached signed link once it is this old, well inside the backend expiry window.
 const VIDEO_LINK_REFRESH_MS = 6 * 60 * 60 * 1000;
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 20;
 
 const INLINE_PLAYBACK: Playback = { time: 0, playing: false, muted: true, volume: 1 };
 
@@ -1076,7 +1085,8 @@ function ReferenceVideoTrimStatus({
 /** Page callbacks a card reads at event time, so new page closures never re-render it. */
 interface VideoStripTileActions {
   tileProps: ReturnType<typeof useStripReorder>["tileProps"];
-  select: (id: string) => void;
+  press: (id: string, event: ReactMouseEvent<HTMLElement>) => void;
+  clipSrc: (video: GalleryVideo) => Promise<string | null>;
   posterError: (id: string) => void;
   togglePin: (id: string, pinned: boolean) => void;
   archive: (id: string) => void;
@@ -1097,6 +1107,52 @@ class VideoStripTileActionsBox {
   }
 }
 
+const VIDEO_FILTERS: readonly StripFilter<"all" | "favorites">[] = [
+  { value: "all", label: "All videos" },
+  { value: "favorites", label: "Favorites" },
+];
+
+const HOVER_PLAY_MS = 350;
+
+function ClipHoverPreview({ load }: { load: () => Promise<string | null> }) {
+  const [src, setSrc] = useState<string | null>(null);
+  const resting = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const leave = () => {
+    clearTimeout(resting.current);
+    resting.current = undefined;
+    setSrc(null);
+  };
+  useEffect(() => () => clearTimeout(resting.current), []);
+  return (
+    <span
+      className="absolute inset-0"
+      onPointerEnter={(event) => {
+        if (event.pointerType !== "mouse" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+        clearTimeout(resting.current);
+        const timer = setTimeout(async () => {
+          const url = await load();
+          if (resting.current === timer) setSrc(url);
+        }, HOVER_PLAY_MS);
+        resting.current = timer;
+      }}
+      onPointerLeave={leave}
+    >
+      {src && (
+        <video
+          src={src}
+          autoPlay
+          muted
+          loop
+          playsInline
+          aria-hidden="true"
+          onError={leave}
+          className="pointer-events-none size-full object-cover"
+        />
+      )}
+    </span>
+  );
+}
+
 const VideoStripTile = memo(function VideoStripTile({
   video,
   thumbnail,
@@ -1106,6 +1162,7 @@ const VideoStripTile = memo(function VideoStripTile({
   favorite,
   dragging,
   cueEdge,
+  ticked,
   actions,
 }: {
   video: GalleryVideo;
@@ -1116,6 +1173,7 @@ const VideoStripTile = memo(function VideoStripTile({
   favorite: boolean;
   dragging: boolean;
   cueEdge: StripDropCue["edge"] | null;
+  ticked: boolean | null;
   actions: VideoStripTileActionsBox;
 }) {
   const id = video.id;
@@ -1134,8 +1192,10 @@ const VideoStripTile = memo(function VideoStripTile({
       <TooltipTrigger asChild={true}>
       <button
         type="button"
-        onClick={() => actions.get().select(id)}
-        className="relative flex size-full flex-col justify-end overflow-hidden rounded-lg bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={`${video.prompt || "Untitled"}, ${clipMeta(video)}`}
+        aria-pressed={ticked ?? undefined}
+        onClick={(event) => actions.get().press(id, event)}
+        className="relative flex size-full flex-col justify-end overflow-hidden rounded-md bg-muted/40 outline-none ring-1 ring-transparent transition-shadow hover:ring-border focus-visible:ring-2 focus-visible:ring-ring"
       >
         {thumbnail ? (
           <img
@@ -1157,14 +1217,13 @@ const VideoStripTile = memo(function VideoStripTile({
             <Spinner className="size-4 text-muted-foreground" />
           </span>
         )}
+        <ClipHoverPreview load={() => actions.get().clipSrc(video)} />
         {/* A terse caption strip so cards read at a glance. Left/bottom padding clears the rounded
             corner and the selection border. */}
-        <span className="relative z-10 truncate bg-gradient-to-t from-black/70 to-transparent px-2 pb-1 pt-2 text-left text-ui-9 font-medium leading-none text-white">
+        <span className="pointer-events-none relative z-10 truncate bg-gradient-to-t from-black/70 to-transparent px-2 pb-1 pt-2 text-left text-ui-9 font-medium leading-none text-white">
           {clipMeta(video)}
         </span>
-        {selected && (
-          <span className="pointer-events-none absolute inset-0 z-20 rounded-lg border border-border bg-white/35 dark:border-[rgb(255_255_255_/_calc(0.25*var(--contrast-edge-gain,1)))] dark:bg-white/20" />
-        )}
+        {selected && <TileShown className="z-20" />}
       </button>
       </TooltipTrigger>
       <TooltipContent className="max-w-xs">
@@ -1178,14 +1237,21 @@ const VideoStripTile = memo(function VideoStripTile({
         </span>
       </TooltipContent>
       </Tooltip>
-      {video.pinned && (
+      {ticked !== null && <TileTick ticked={ticked} />}
+      {favorite && ticked === null && (
+        <TileFavorite
+          className={cn("top-0.5 z-30", video.pinned ? "left-5.5" : "left-0.5")}
+          onRemove={() => actions.get().toggleFavorite(`video:${id}`)}
+        />
+      )}
+      {video.pinned && ticked === null && (
         <GalleryPinBadge
           noun="video"
           className="left-0.5 top-0.5 z-30"
           onUnpin={() => actions.get().togglePin(id, false)}
         />
       )}
-      <div className="absolute right-0.5 top-0.5 z-30">
+      <div className={cn("absolute right-0.5 top-0.5 z-30", ticked !== null && "hidden")}>
         <GalleryItemMenu
           variant="overlay"
           noun="video"
@@ -1755,10 +1821,6 @@ function VideoGenerator({
   const { rootStyle: railRootStyle } = useMediaRailWidth("video");
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
-  const [clearingGallery, setClearingGallery] = useState(false);
-  // Radix does not call onOpenChange for a parent-forced close, so reset during render.
-  if (!active && clearConfirmOpen) setClearConfirmOpen(false);
   // 3 plays per selected clip, then pause.
   const playCountRef = useRef(0);
   useEffect(() => {
@@ -1860,6 +1922,16 @@ function VideoGenerator({
     galleryCache.quant = quant;
   }, [videos, hasMore, selectedId, quant]);
 
+  const favoriteIds = useLibraryFavoritesStore((s) => s.ids);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const stripVideos = useMemo(
+    () => (favoritesOnly ? videos.filter((video) => favoriteIds.has(`video:${video.id}`)) : videos),
+    [favoriteIds, favoritesOnly, videos],
+  );
+  const stripOrder = useMemo(() => stripVideos.map((video) => video.id), [stripVideos]);
+  const [picked, setPicked] = useState<StripSelection>(NO_SELECTION);
+  const pickedNow = kept(picked, stripOrder);
+  if (pickedNow !== picked) setPicked(pickedNow);
   const selected = useMemo(
     () => videos.find((v) => v.id === selectedId) ?? videos[0] ?? null,
     [videos, selectedId],
@@ -2447,11 +2519,10 @@ function VideoGenerator({
     if (cached && Date.now() - cached.mintedAt < VIDEO_LINK_REFRESH_MS) return;
     if (galleryCache.inflight.has(video.id)) return;
     galleryCache.inflight.add(video.id);
-    const epochAtStart = galleryCache.epoch;
     try {
       const url = await fetchGalleryVideoSignedUrl(video.id);
       // Deleted or cleared while minting; caching would strand an entry.
-      if (galleryCache.deleted.has(video.id) || galleryCache.epoch !== epochAtStart) return;
+      if (galleryCache.deleted.has(video.id)) return;
       galleryCache.srcById.set(video.id, { url, mintedAt: Date.now() });
       if (isMounted.current) setSrcById((prev) => ({ ...prev, [video.id]: url }));
     } catch {
@@ -2489,9 +2560,8 @@ function VideoGenerator({
     if (galleryCache.thumbnailFailed.has(video.id)) return Promise.resolve(false);
     const existing = galleryCache.thumbnailInflight.get(video.id);
     if (existing) return existing;
-    const epochAtStart = galleryCache.epoch;
     // Skip decoding once the record was deleted or the gallery cleared.
-    const stale = () => galleryCache.deleted.has(video.id) || galleryCache.epoch !== epochAtStart;
+    const stale = () => galleryCache.deleted.has(video.id);
     const request = (async () => {
       try {
         // Retried because the undecodable marker is permanent for the session.
@@ -2592,7 +2662,7 @@ function VideoGenerator({
     );
     for (const card of root.querySelectorAll("[data-clip-id]")) io.observe(card);
     return () => io.disconnect();
-  }, [videos, ensureThumbnail, pruneThumbnails]);
+  }, [videos, stripOrder, ensureThumbnail, pruneThumbnails]);
 
   // The preview player is what the user watches, so the selected clip is fetched whether or not its card is on screen.
   useEffect(() => {
@@ -2742,24 +2812,6 @@ function VideoGenerator({
     setSelectedId((cur) => nextSelectedId(next, id, cur, at));
   }, []);
 
-  const handleDelete = useCallback(
-    async (id: string) => {
-      // Held for the round trip: the server shortens the shelf while processing this.
-      stripEpoch.current += 1;
-      pendingShelfMutations.current += 1;
-      try {
-        await deleteGalleryVideo(id);
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to delete video");
-        return;
-      }
-      dropFromStrip(id, true);
-      pendingShelfMutations.current -= 1;
-    },
-    [dropFromStrip],
-  );
-
   /** Unpinning can drop a clip past the window and promote an unloaded one into it. */
   const resyncWindow = useCallback(
     async (count: number, stillFresh?: () => boolean) => {
@@ -2908,21 +2960,47 @@ function VideoGenerator({
   );
   const stripReorder = useStripReorder((id, afterId) => void handleMove(id, afterId));
 
-  const handleArchive = useCallback(
-    async (id: string) => {
+  const shelveVideos = useCallback(
+    async (ids: readonly string[], failure: string) => {
       // Held for the round trip: the server shortens the shelf while processing this.
       stripEpoch.current += 1;
       pendingShelfMutations.current += 1;
-      try {
-        await setGalleryVideoFlags(id, { archived: true });
-      } catch (err) {
-        pendingShelfMutations.current -= 1;
-        toast.error(err instanceof Error ? err.message : "Failed to archive video");
-        return;
+      const results = await Promise.allSettled(ids.map((id) => setGalleryVideoFlags(id, { archived: true })));
+      const gone = ids.filter((_, i) => results[i].status === "fulfilled");
+      for (const id of gone) {
+        galleryCache.archived.add(id);
+        dropFromStrip(id, false);
       }
-      galleryCache.archived.add(id);
-      dropFromStrip(id, false);
       pendingShelfMutations.current -= 1;
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) toast.error(failed.reason instanceof Error ? failed.reason.message : failure);
+      return gone;
+    },
+    [dropFromStrip],
+  );
+  const deleteVideos = useCallback(
+    async (ids: readonly string[]) => {
+      const gone = await shelveVideos(ids, "Failed to delete video");
+      if (gone.length === 0) return;
+      offerUndoDelete(gone.length === 1 ? "Video deleted" : `${gone.length} videos deleted`, {
+        undo: async () => {
+          await Promise.all(gone.map((id) => setGalleryVideoFlags(id, { archived: false })));
+          for (const id of gone) galleryCache.archived.delete(id);
+          pickVideo(gone[0]);
+          notifyGalleryChanged("videos");
+        },
+        commit: async (leaving) => {
+          await Promise.all(gone.map((id) => deleteGalleryVideo(id, leaving)));
+          for (const id of gone) dropFromStrip(id, true);
+        },
+      });
+    },
+    [dropFromStrip, pickVideo, shelveVideos],
+  );
+  const handleDelete = useCallback((id: string) => deleteVideos([id]), [deleteVideos]);
+  const archiveVideos = useCallback(
+    async (ids: readonly string[]) => {
+      if ((await shelveVideos(ids, "Failed to archive video")).length === 0) return;
       const toastId = toast(
         <button
           type="button"
@@ -2937,15 +3015,77 @@ function VideoGenerator({
         { closeButton: true },
       );
     },
-    [dropFromStrip],
+    [shelveVideos],
   );
+  const handleArchive = useCallback((id: string) => archiveVideos([id]), [archiveVideos]);
+  useStripFill(stripRef, hasMore, stripOrder.length, videos.length, loadMore);
+
+  const pressTile = (id: string, event: ReactMouseEvent<HTMLElement>) => {
+    // Safari does not focus a clicked button.
+    event.currentTarget.focus();
+    if (event.shiftKey) setPicked((now) => extended(now, id, stripOrder, selected?.id ?? null));
+    else if (picked.on || event.metaKey || event.ctrlKey) setPicked((now) => toggled(now, id));
+    else pickVideo(id);
+  };
+  const stepVideo = (from: string | null, delta: 1 | -1) => {
+    const next = neighbour(stripOrder, from, delta);
+    if (!next) return null;
+    pickVideo(next);
+    followTile(stripRef.current, next);
+    return next;
+  };
+  const stepViewer = (delta: 1 | -1) => {
+    const next = viewer && neighbour(stripOrder, viewer.id, delta);
+    if (next) showInViewer(next);
+  };
+  const showInViewer = (next: string) => {
+    if (!viewer || next === viewer.id) return;
+    pickVideo(next);
+    followTile(stripRef.current, next);
+    const { playing, muted, volume } = readPlayback(viewerVideoRef.current, viewer.from, viewerPositioned.current);
+    viewerPositioned.current = false;
+    handback.current = null;
+    setViewer({ id: next, from: { time: 0, playing, muted, volume } });
+  };
+  const pickedVideos = stripVideos.filter((video) => picked.ids.has(video.id));
+  const pickedAreFavorites = pickedVideos.every((video) => isFavorite(`video:${video.id}`));
+  const [pickedBusy, setPickedBusy] = useState(false);
+  const { selecting: selectingAll, selectAll } = useSelectAll(picked.on, hasMore, videos.length, loadMore, () =>
+    setPicked({ on: true, ids: new Set(stripOrder), anchor: null }),
+  );
+  const withPicked = async (run: (videos: GalleryVideo[]) => Promise<unknown>) => {
+    setPickedBusy(true);
+    try {
+      await run(pickedVideos);
+    } finally {
+      setPickedBusy(false);
+    }
+  };
+  useGalleryKeys(active && pageMode === "create", stripRef, {
+    step: (delta) => void stepVideo(selected?.id ?? null, delta),
+    remove: () => {
+      const ids = picked.on ? pickedVideos.map((video) => video.id) : selected ? [selected.id] : [];
+      if (ids.length === 0) return;
+      const next = stripOrder.find((id, at) => at > stripOrder.indexOf(ids[0]) && !ids.includes(id));
+      void deleteVideos(ids).then(() => next && followTile(stripRef.current, next, true));
+    },
+    escape: () => {
+      if (!picked.on) return false;
+      setPicked(NO_SELECTION);
+      return true;
+    },
+  });
 
   // Refreshed after every commit, read only from card event handlers, so new page closures never re-render a card.
   const [stripTileActions] = useState(() => new VideoStripTileActionsBox());
   useLayoutEffect(() => {
     stripTileActions.set({
       tileProps: stripReorder.tileProps,
-      select: pickVideo,
+      press: pressTile,
+      clipSrc: async (video) => {
+        await ensureSrc(video);
+        return galleryCache.srcById.get(video.id)?.url ?? null;
+      },
       posterError: handlePosterError,
       togglePin: (id, pinned) => void handleTogglePin(id, pinned),
       archive: (id) => void handleArchive(id),
@@ -2956,37 +3096,6 @@ function VideoGenerator({
       continueClip: (video) => void continueClip(video),
     });
   });
-
-  const handleClearAll = useCallback(async () => {
-    setClearingGallery(true);
-    try {
-      await clearVideoGallery();
-      galleryCache.srcById.clear();
-      galleryCache.thumbnailById.clear();
-      galleryCache.thumbnailFailed.clear();
-      // Else a regenerated id joins a fenced promise and spins forever.
-      galleryCache.thumbnailInflight.clear();
-      visibleThumbnailIds.current.clear();
-      galleryCache.refreshed.clear();
-      // Discard every in-flight mint, listed or not.
-      galleryCache.epoch += 1;
-      stripEpoch.current += 1;
-      galleryCache.videos = [];
-      galleryCache.hasMore = false;
-      galleryCache.selectedId = null;
-      setSrcById({});
-      setThumbnailById({});
-      setThumbnailFailedIds(new Set());
-      setVideos([]);
-      setHasMore(false);
-      setSelectedId(null);
-      setClearConfirmOpen(false);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to clear gallery");
-    } finally {
-      setClearingGallery(false);
-    }
-  }, []);
 
   // Read at restore time without rebuilding restoreSettings on every status poll.
   const restoreStatusRef = useRef(status);
@@ -4968,6 +5077,7 @@ function VideoGenerator({
       return;
     }
     setPickedDuringRun(false);
+    setFavoritesOnly(false);
     showStage();
     const provider = hosted?.provider_name ?? null;
     setFollowed({ provider, canCancel: hosted?.can_cancel ?? true });
@@ -5255,35 +5365,6 @@ function VideoGenerator({
       {active && <GuidedTour {...tour.tourProps} />}
       <StopClipsDialog ask={active ? stopAsk : null} onClose={() => setStopAsk(null)} />
       <OrderClipsDialog ask={active ? orderAsk : null} onClose={() => setOrderAsk(null)} />
-      <AlertDialog
-        open={active && clearConfirmOpen}
-        onOpenChange={(open) => {
-          if (!clearingGallery) setClearConfirmOpen(open);
-        }}
-      >
-        <AlertDialogContent size="sm">
-          <AlertDialogHeader>
-            <AlertDialogTitle>Clear all videos?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This permanently deletes every generated video from the gallery. This action cannot
-              be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={clearingGallery}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={clearingGallery}
-              onClick={(event) => {
-                event.preventDefault();
-                void handleClearAll();
-              }}
-            >
-              {clearingGallery ? "Clearing…" : "Clear all"}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
       <Dialog
         open={pendingH3Load !== null}
         onOpenChange={(open) => {
@@ -6287,15 +6368,15 @@ function VideoGenerator({
               <>
               <Button
                 // Kept in step with the Images Stop control, which uses the same fill.
-                className="relative z-10 text-ui-13 hover:bg-muted dark:hover:bg-muted"
+                className={MEDIA_STOP_BUTTON}
                 variant="outline"
                 onClick={handleCancelGenerate}
               >
-                <Spinner className="mr-2 size-4" />
+                <Spinner className="size-4" />
                 {stopButtonLabel({ stopping, done: null, count: 1, idle: "Cancel" })}
               </Button>
               <Button
-                className="relative z-10 text-ui-13"
+                className={MEDIA_ACTION_BUTTON}
                 variant="secondary"
                 disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate}
                 onClick={() => void handleGenerate()}
@@ -6307,7 +6388,7 @@ function VideoGenerator({
               <>
                 <Button
                   variant="primary"
-                  className="relative z-10 h-11 px-8 text-ui-14 bg-control-accent text-control-accent-foreground hover:bg-control-accent/85 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
+                  className={MEDIA_GO_BUTTON}
                   onClick={() => void handleGenerate()}
                   disabled={recoveringVideo || (!hosted && busy !== null) || !readyToGenerate}
                 >
@@ -6317,7 +6398,7 @@ function VideoGenerator({
                   <Tooltip>
                     <TooltipTrigger asChild={true}>
                       <Button
-                        className="relative z-10 text-ui-13"
+                        className={MEDIA_ACTION_BUTTON}
                         variant="secondary"
                         disabled={busy !== null || clipHere}
                         onClick={handleReapply}
@@ -6340,6 +6421,7 @@ function VideoGenerator({
           onDragOver={onImportDragOver}
           onDrop={onImportDrop}
           data-tour="video-preview"
+          data-gallery-pane=""
           className="relative flex min-h-[60dvh] min-w-0 flex-1 flex-col overflow-hidden @[50rem]:min-h-0"
         >
           <input
@@ -6354,8 +6436,22 @@ function VideoGenerator({
               if (file) void importSettings(file);
             }}
           />
-          {viewer && viewerVideo && viewerSrc && (
+          {viewer && viewerVideo && (
             <MediaViewer
+              variant="lightbox"
+              itemKey={viewerVideo.id}
+              gallery={{
+                items: stripVideos.map((video) => ({
+                  id: video.id,
+                  label: video.prompt || t("library.viewer.untitledVideo"),
+                  src: thumbnailById[video.id],
+                  onSeen: () => void ensureThumbnail(video),
+                })),
+                onPick: showInViewer,
+                onMore: () => void loadMore(),
+                onPrevious: neighbour(stripOrder, viewerVideo.id, -1) ? () => stepViewer(-1) : undefined,
+                onNext: neighbour(stripOrder, viewerVideo.id, 1) ? () => stepViewer(1) : undefined,
+              }}
               open={true}
               onOpenChange={(open) => !open && closeViewer()}
               title={viewerVideo.prompt || t("library.viewer.untitledVideo")}
@@ -6369,7 +6465,10 @@ function VideoGenerator({
                   onClick: () =>
                     void chatAboutMedia(
                       navigateToChat,
-                      () => fetchWithFreshLink(viewerSrc, () => fetchGalleryVideoSignedUrl(viewerVideo.id)),
+                      async () => {
+                        const mint = () => fetchGalleryVideoSignedUrl(viewerVideo.id);
+                        return fetchWithFreshLink(viewerSrc ?? (await mint()), mint);
+                      },
                       viewerVideo.prompt,
                       "video",
                     ),
@@ -6389,29 +6488,36 @@ function VideoGenerator({
                 },
               }}
             >
-              <video
-                ref={viewerVideoRef}
-                src={viewerSrc}
-                controls
-                playsInline
-                muted={viewer.from.muted}
-                onLoadedMetadata={(event) => {
-                  const video = event.currentTarget;
-                  if (viewer.from.time) video.currentTime = viewer.from.time;
-                  video.volume = viewer.from.volume;
-                  viewerPositioned.current = true;
-                  if (viewer.from.playing) void playWithMutedFallback(video);
-                }}
-                onTimeUpdate={(event) => recordViewer(event.currentTarget)}
-                onVolumeChange={(event) => recordViewer(event.currentTarget)}
-                onError={(event) => {
-                  const from = readPlayback(event.currentTarget, viewer.from, viewerPositioned.current);
-                  viewerPositioned.current = false;
-                  setViewer((current) => current && { ...current, from });
-                  remintSrc(viewerVideo);
-                }}
-                className="size-full object-contain"
-              />
+              {viewerSrc ? (
+                <video
+                  key={viewerVideo.id}
+                  ref={viewerVideoRef}
+                  src={viewerSrc}
+                  controls
+                  playsInline
+                  muted={viewer.from.muted}
+                  onLoadedMetadata={(event) => {
+                    const video = event.currentTarget;
+                    if (viewer.from.time) video.currentTime = viewer.from.time;
+                    video.volume = viewer.from.volume;
+                    viewerPositioned.current = true;
+                    if (viewer.from.playing) void playWithMutedFallback(video);
+                  }}
+                  onTimeUpdate={(event) => recordViewer(event.currentTarget)}
+                  onVolumeChange={(event) => recordViewer(event.currentTarget)}
+                  onError={(event) => {
+                    const from = readPlayback(event.currentTarget, viewer.from, viewerPositioned.current);
+                    viewerPositioned.current = false;
+                    setViewer((current) => current && { ...current, from });
+                    remintSrc(viewerVideo);
+                  }}
+                  className="size-full object-contain"
+                />
+              ) : (
+                <span className="flex size-full items-center justify-center">
+                  <Spinner className="size-6 text-muted-foreground" />
+                </span>
+              )}
             </MediaViewer>
           )}
           <div className="hover-scrollbar relative flex flex-1 items-center justify-center overflow-auto p-6">
@@ -6457,7 +6563,7 @@ function VideoGenerator({
                   </div>
                 )}
                 {/* No button borders: focus returning from a menu would draw one. Keyboard focus tints instead. */}
-                <div className="absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted">
+                <div className={cn("absolute bottom-4 right-4 flex items-center gap-0.5 rounded-full bg-background/80 p-1 shadow-lg ring-1 ring-border backdrop-blur [&_[data-slot=button]]:border-0 [&_[data-slot=button]:focus-visible]:bg-muted", picked.on && "invisible")}>
                   {/* Not a click on the clip itself: Chrome's ⋮ menu, WebKit's centred play button and the
                       first click of a double-click to fullscreen all land on the frame, above the controls. */}
                   <Button
@@ -6572,15 +6678,46 @@ function VideoGenerator({
             )}
           </div>
 
+          {picked.on && (
+            <StripSelectionBar
+              count={pickedVideos.length}
+              allSelected={!hasMore && stripOrder.length > 0 && picked.ids.size === stripOrder.length}
+              allFavorite={pickedAreFavorites}
+              busy={pickedBusy}
+              selecting={selectingAll}
+              onSelectAll={selectAll}
+              onSelectNone={() => setPicked({ ...NO_SELECTION, on: true })}
+              onFavorite={() =>
+                void withPicked((all) => setFavorites(all.map((video) => `video:${video.id}`), !pickedAreFavorites))
+              }
+              onDownload={() =>
+                void withPicked(async (all) => {
+                  for (const video of all) await handleQuickDownload(video);
+                })
+              }
+              onArchive={() => void withPicked((all) => archiveVideos(all.map((video) => video.id)))}
+              onDelete={() => void withPicked((all) => deleteVideos(all.map((video) => video.id)))}
+              onClose={() => setPicked(NO_SELECTION)}
+            />
+          )}
           {(videos.length > 0 || generating) && (
-            <div
-              ref={stripRef}
+            <StripFrame
+              stripRef={stripRef}
               {...stripReorder.stripProps}
-              className="hover-scrollbar flex shrink-0 items-stretch gap-2 overflow-x-auto border-t border-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] p-3"
-              onScroll={(e) => {
-                const el = e.currentTarget;
-                if (el.scrollWidth - el.scrollLeft - el.clientWidth < 400) void loadMore();
-              }}
+              tiles={stripVideos.length + Number(hasMore) + Number(generating)}
+              onNearEnd={() => void loadMore()}
+              menu={
+                <StripMenu
+                  active={active}
+                  noun="videos"
+                  filter={favoritesOnly ? "favorites" : "all"}
+                  filters={VIDEO_FILTERS}
+                  onFilter={(filter) => setFavoritesOnly(filter === "favorites")}
+                  onSelect={() => setPicked({ ...NO_SELECTION, on: true })}
+                  onOpenLibrary={() => void navigateToChat({ to: "/library", search: { show: "videos" } })}
+                  onOpenArchive={() => useSettingsDialogStore.getState().openArchivedMedia("videos")}
+                />
+              }
             >
               {/* In-progress generation: a placeholder tile at the front so past clips stay browsable while
                   the new one renders. */}
@@ -6591,7 +6728,7 @@ function VideoGenerator({
                   aria-label="Follow the running generation"
                   title="Follow the running generation"
                   onClick={() => setPickedDuringRun(false)}
-                  className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-lg bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
+                  className="flex size-16 shrink-0 animate-pulse items-center justify-center overflow-hidden rounded-md bg-muted/50 outline-none ring-2 ring-wash-30 focus-visible:ring-ring"
                 >
                   {livePreviewSrc ? (
                     <img src={livePreviewSrc} alt="" className="size-full object-cover" />
@@ -6603,7 +6740,7 @@ function VideoGenerator({
               {/* The card is a wrapper, not a button: the actions menu must be the select button's SIBLING,
                   since a button inside a button is invalid. data-clip-id rides the wrapper so the observer
                   still sees it. */}
-              {videos.map((video) => (
+              {stripVideos.map((video) => (
                 <VideoStripTile
                   key={video.id}
                   video={video}
@@ -6614,32 +6751,20 @@ function VideoGenerator({
                   favorite={isFavorite(`video:${video.id}`)}
                   dragging={stripReorder.draggingId === video.id}
                   cueEdge={stripReorder.cue?.id === video.id ? stripReorder.cue.edge : null}
+                  ticked={picked.on ? picked.ids.has(video.id) : null}
                   actions={stripTileActions}
                 />
               ))}
+              {favoritesOnly && stripVideos.length === 0 && !hasMore && (
+                <p className="self-center pl-2 text-sm text-muted-foreground">No favorites yet. Star a video from its menu.</p>
+              )}
               {/* Tail spinner while older pages stream in on scroll. */}
               {hasMore && (
                 <div className="flex size-16 shrink-0 items-center justify-center">
                   <Spinner className="size-4 text-muted-foreground" />
                 </div>
               )}
-              {/* Clear-all, tucked at the end so it never sits under a hover. */}
-              {videos.length > 0 && (
-                <Tooltip>
-                  <TooltipTrigger asChild={true}>
-                    <button
-                      type="button"
-                      onClick={() => setClearConfirmOpen(true)}
-                      className="btn-fill flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-1 rounded-lg text-muted-foreground transition-colors hover:text-destructive"
-                    >
-                      <HugeiconsIcon icon={TrashIcon} className="size-4" />
-                      <span className="text-ui-9 font-medium">Clear all</span>
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent>Clear all videos</TooltipContent>
-                </Tooltip>
-              )}
-            </div>
+            </StripFrame>
           )}
         </div>
 
