@@ -21,6 +21,9 @@ export type ViewerImage = {
     confirm?: { title: string; description: string };
     run: () => Promise<unknown> | undefined;
   };
+  galleryId?: string;
+  before?: () => Promise<Blob>;
+  madeFrom?: string;
   /** Local and unsent: kept out of the reload snapshot, and not offered to a new chat. */
   unsent?: boolean;
 };
@@ -34,6 +37,7 @@ type ImageViewerState = {
   step: (delta: 1 | -1) => void;
   pick: (key: string) => void;
   extend: (images: ViewerImage[]) => void;
+  add: (key: string, image: ViewerImage) => void;
   drop: (key: string) => void;
 };
 
@@ -61,9 +65,24 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
   },
   extend: (images) => {
     const shown = get().images[get().index];
+    const listed = new Set(images.map((image) => image.key));
+    for (const made of get().images) {
+      const at = made.madeFrom && !listed.has(made.key) ? images.findIndex((image) => image.key === made.madeFrom) : -1;
+      if (at >= 0) images = [...images.slice(0, at + 1), made, ...images.slice(at + 1)];
+    }
     const index = images.findIndex((image) => image.key === shown?.key);
     // The same object, or it would load again.
     if (get().open && index >= 0) set({ images: images.map((image, at) => (at === index ? shown : image)), index });
+  },
+  add: (key, image) => {
+    const { images, index, open } = get();
+    const at = images.findIndex((other) => other.key === key);
+    if (!open || at < 0) return;
+    const show = at === index;
+    set({
+      images: [...images.slice(0, at + 1), { ...image, madeFrom: key }, ...images.slice(at + 1)],
+      index: show ? at + 1 : at < index ? index + 1 : index,
+    });
   },
   drop: (key) => {
     const { images, index, close } = get();

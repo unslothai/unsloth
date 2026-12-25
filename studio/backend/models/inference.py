@@ -6013,6 +6013,12 @@ class DiffusionGenerateRequest(BaseModel):
         "by this multiple and re-denoises at low strength. Requires init_image; "
         "ignored for txt2img/inpaint/edit.",
     )
+    saved_prompt: Optional[str] = Field(
+        None,
+        max_length = 20_000,
+        description = "What the gallery lists the image under, when `prompt` also tells the model how to read the "
+        "picture (drawn marks, a flat backdrop). The full prompt is then kept as enhanced_prompt.",
+    )
     live_preview: Optional[bool] = Field(
         None,
         description = "Stream a small live preview of the image while it denoises (generate-progress "
@@ -6556,6 +6562,22 @@ class GalleryFlagsPatch(BaseModel):
 
     pinned: Optional[bool] = Field(None, description = "Pin (True) or unpin (False) the item")
     archived: Optional[bool] = Field(None, description = "Archive (True) or restore (False) the item")
+
+
+class GalleryCopyRequest(BaseModel):
+    """A picture changed in the browser, to keep beside the one it was made from."""
+
+    image: str = Field(
+        ..., max_length = 32 * 1024 * 1024, description = "Base64/data-URL picture to save"
+    )
+    workflow: Literal["resize", "cutout", "markup", "erase"] = Field(
+        ...,
+        description = "What was done: a new shape, the background removed, notes drawn on it, or part of it erased",
+    )
+    prompt: str = Field("", max_length = 20_000, description = "The title it is listed under")
+    source_image_id: Optional[str] = Field(
+        None, description = "Gallery id of the picture it was made from"
+    )
 
 
 class GalleryMoveRequest(BaseModel):

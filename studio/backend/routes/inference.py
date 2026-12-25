@@ -3988,6 +3988,7 @@ from models.inference import (
     DiffusionDownloadPlanResponse,
     DiffusionInferenceInfoResponse,
     DiffusionLoadProgressResponse,
+    GalleryCopyRequest,
     GalleryFlagsPatch,
     GalleryMoveRequest,
     GalleryProjectRequest,
@@ -60263,7 +60264,8 @@ async def _external_image_generation(
                     (
                         image,
                         {
-                            "prompt": body.prompt,
+                            "prompt": body.saved_prompt or body.prompt,
+                            **({"enhanced_prompt": body.prompt} if body.saved_prompt else {}),
                             "width": image.width,
                             "height": image.height,
                             "steps": body.steps,
@@ -60336,7 +60338,8 @@ async def _remote_unsloth_image_generation(
                         "guidance": body.guidance,
                         "seed": 0,
                         **recipe,
-                        "prompt": str(picture.recipe.get("prompt") or body.prompt),
+                        "prompt": body.saved_prompt
+                        or str(picture.recipe.get("prompt") or body.prompt),
                         "width": image.width,
                         "height": image.height,
                         "model": model,
@@ -60842,10 +60845,11 @@ async def _generate_diffusion_image_run(
                 (
                     image,
                     {
-                        "prompt": typed_prompt,
+                        "prompt": request.saved_prompt or typed_prompt,
                         # The caption actually encoded (FLUX.3 prompt upsampling); replaying it with
                         # enhance_prompt=false reproduces the image.
-                        "enhanced_prompt": enhancement.caption_for(typed_prompt),
+                        "enhanced_prompt": enhancement.caption_for(typed_prompt)
+                        or (typed_prompt if request.saved_prompt else None),
                         "prompt_enhancement": enhancement.status_for(typed_prompt),
                         "negative_prompt": result.get("negative_prompt"),
                         # Persist the ACTUAL output size, not the request sliders: the conditioned workflows derive it from the upload.
@@ -61280,6 +61284,47 @@ async def list_gallery_images(
     has_more = len(records) > limit
     images = [GalleryImage(**r) for r in records[:limit]]
     return GalleryListResponse(images = images, has_more = has_more)
+
+
+@studio_router.post("/images/gallery", response_model = GalleryImage)
+async def save_gallery_copy(
+    request: GalleryCopyRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Keep a picture the browser finished (cropped, cut out, drawn on, patched). Nothing is generated."""
+    from core.inference import image_gallery
+    from core.inference.diffusion import decode_b64_image
+
+    def _save() -> dict:
+        image = decode_b64_image(request.image, mode = "RGBA")
+        if image.getchannel("A").getextrema() == (255, 255):
+            image = image.convert("RGB")
+        source_id = request.source_image_id
+        if source_id and image_gallery.owned_image_path(source_id) is None:
+            source_id = None
+        return image_gallery.save(
+            image,
+            {
+                "prompt": request.prompt.strip(),
+                "width": image.width,
+                "height": image.height,
+                # No single run makes it again, so there is no recipe to replay.
+                "steps": 0,
+                "guidance": 0.0,
+                "seed": 0,
+                "engine": None,
+                "workflow": request.workflow,
+                "created_at": time.time(),
+                **({"sources": {"init": {"id": source_id}}} if source_id else {}),
+            },
+        )
+
+    try:
+        return GalleryImage(**await asyncio.to_thread(_save))
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+    except OSError as exc:
+        logger.error("image_gallery.copy_failed: %s", exc)
+        raise HTTPException(status_code = 500, detail = "Failed to save the image.") from exc
 
 
 @studio_router.get("/images/gallery/{image_id}/file")
@@ -62175,12 +62220,13 @@ def _may_name_image_generator(via_api_key: bool) -> bool:
 async def chat_image_model_list(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
+    edits: bool = False,
 ):
     if not _may_name_image_generator(via_api_key):
         return ChatImageModelsResponse()
 
     def read() -> list[ChatImageModelRow]:
-        from core.inference.chat_image_models import chat_image_models
+        from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
         from core.inference.media_model_index import resident_is_pick
         from hub.utils.gguf import extract_quant_token
 
@@ -62197,7 +62243,7 @@ async def chat_image_model_list(
                 else None,
                 loaded = resident_is_pick(status, model.pick.model_id, model.pick),
             )
-            for model in chat_image_models()
+            for model in chat_image_models(EDITS if edits else DRAWS)
         ]
 
     return ChatImageModelsResponse(models = await asyncio.to_thread(read))

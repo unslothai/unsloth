@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import {
+  type ChatImageModel,
+  type DiffusionConditioning,
+  type DiffusionGenerateRequest,
+  type DiffusionStatus,
+  getDiffusionStatus,
+  listChatImageModels,
+} from "../api";
+import { useImageConnections } from "../connected-models-api";
+import { matchSizeOmitted, resolveEditSize, seedMatchResolution } from "../edit-conditioning";
+import { sizeLimitsFrom } from "../image-size";
+import { type ConnectedImageModel, connectedConditioning, connectedModelId } from "../lib/connected-models";
+
+export type EditModel = { id: string; label: string; detail: string | null } & (
+  | { kind: "loaded"; status: DiffusionStatus }
+  | { kind: "downloaded"; source: ChatImageModel }
+  | { kind: "connected"; source: ConnectedImageModel }
+);
+
+const PICK_KEY = "unsloth_image_edit_model";
+const EDIT_TIER = 1024;
+const LEAST_TIER = 512;
+
+const shortName = (repo: string) => (repo.split(/[\\/]/).pop() ?? repo).replace(/-GGUF$/i, "");
+
+type EditWorkflow = "edit" | "reference";
+
+/** FLUX.2 klein edits through Reference. */
+export function editWorkflow(workflows: readonly string[] | null | undefined): EditWorkflow | null {
+  return workflows?.includes("edit") ? "edit" : workflows?.includes("reference") ? "reference" : null;
+}
+
+function loadedModel(status: DiffusionStatus | null): EditModel | null {
+  if (!status?.loaded || status.yours === false || !editWorkflow(status.workflows)) return null;
+  const name = status.display_repo_id ?? status.repo_id ?? "";
+  return { kind: "loaded", id: `local:${status.repo_id}:${status.gguf_filename ?? ""}`, label: shortName(name), detail: status.gguf_variant ?? null, status };
+}
+
+export function editModels(
+  status: DiffusionStatus | null,
+  downloaded: readonly ChatImageModel[],
+  connected: readonly ConnectedImageModel[],
+): EditModel[] {
+  const loaded = loadedModel(status);
+  return [
+    ...(loaded ? [loaded] : []),
+    ...downloaded
+      .filter((model) => !(loaded && model.loaded))
+      .map((source): EditModel => ({
+        kind: "downloaded",
+        id: `local:${source.model_path}:${source.gguf_filename ?? ""}`,
+        label: shortName(source.name),
+        detail: source.quant,
+        source,
+      })),
+    ...connected
+      .filter((model) => !model.remote || editWorkflow(model.remote.workflows))
+      .map((source): EditModel => ({
+        kind: "connected",
+        id: connectedModelId(source),
+        label: source.label,
+        detail: source.provider_name,
+        source,
+      })),
+  ];
+}
+
+function readPick(): string | null {
+  try {
+    return localStorage.getItem(PICK_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function useEditModels(busy: boolean) {
+  const [status, setStatus] = useState<DiffusionStatus | null>(null);
+  const [downloaded, setDownloaded] = useState<ChatImageModel[]>([]);
+  const [known, setKnown] = useState(false);
+  const [picked, setPicked] = useState(readPick);
+  const { models: connected } = useImageConnections();
+  const refresh = useCallback(async () => {
+    const [now, onDisk] = await Promise.allSettled([getDiffusionStatus(), listChatImageModels(true)]);
+    if (now.status === "fulfilled") setStatus(now.value);
+    if (onDisk.status === "fulfilled") setDownloaded(onDisk.value);
+    setKnown(true);
+  }, []);
+  useEffect(() => {
+    if (!busy) void refresh();
+  }, [busy, refresh]);
+  const models = useMemo(() => editModels(status, downloaded, connected), [status, downloaded, connected]);
+  const model = models.find((option) => option.id === picked) ?? models[0] ?? null;
+  const pick = (id: string) => {
+    setPicked(id);
+    try {
+      localStorage.setItem(PICK_KEY, id);
+    } catch {
+    }
+  };
+  return { models, model, known, pick };
+}
+
+function conditioningOf(model: EditModel): DiffusionConditioning | null {
+  if (model.kind === "loaded") return model.status.conditioning ?? null;
+  return model.kind === "connected" ? connectedConditioning(model.source) : null;
+}
+
+export function maxReferences(model: EditModel | null): number {
+  if (!model) return 0;
+  if (model.kind === "downloaded") return 3;
+  const conditioning = conditioningOf(model);
+  const workflow = model.kind === "loaded" ? editWorkflow(model.status.workflows) : "edit";
+  if (!conditioning || !(workflow === "reference" || conditioning.unified_edit || conditioning.multi_image_edit)) return 0;
+  return Math.max(0, conditioning.max_condition_images - 1);
+}
+
+export function editRequest(
+  model: Exclude<EditModel, { kind: "downloaded" }>,
+  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; exact?: boolean; galleryId?: string },
+): DiffusionGenerateRequest {
+  const conditioning = conditioningOf(model);
+  const limits = sizeLimitsFrom(conditioning);
+  const remote = model.kind === "connected" ? model.source.remote : null;
+  const family = model.kind === "loaded" ? model.status.family : remote?.family;
+  const workflow =
+    model.kind === "loaded" ? editWorkflow(model.status.workflows) : remote ? editWorkflow(remote.workflows) : "edit";
+  const source = { width: ask.width, height: ask.height };
+  const tier = Math.min(EDIT_TIER, Math.max(LEAST_TIER, Math.sqrt(source.width * source.height)));
+  const size = matchSizeOmitted(family)
+    ? {}
+    : resolveEditSize(
+        "source",
+        source,
+        seedMatchResolution(tier, conditioning?.edit_output_resolution, limits.maxSide),
+        source,
+        limits,
+        family,
+      );
+  const references = (ask.references ?? []).slice(0, maxReferences(model));
+  return {
+    prompt: ask.prompt,
+    saved_prompt: ask.title === ask.prompt ? undefined : ask.title,
+    ...size,
+    workflow: workflow ?? "edit",
+    init_image: ask.image,
+    reference_images: references.length > 0 ? references : undefined,
+    seed: Math.floor(Math.random() * 2 ** 32),
+    seed_is_random: true,
+    source_image_id: ask.galleryId,
+    live_preview: true,
+    // A rewrite could lose the colours and marks the prompt names.
+    ...(ask.exact && model.kind === "loaded" && model.status.supports_prompt_upsampler ? { enhance_prompt: false } : {}),
+    ...(remote ? { steps: remote.defaults.steps, guidance: remote.defaults.guidance } : {}),
+    ...(model.kind === "connected" ? { provider_id: model.source.provider_id, model: model.source.id } : {}),
+  };
+}

@@ -39,15 +39,19 @@ import { AiSpeechIcon, MessageCircleIcon, StarPointedIcon, TestTubeOutlineIcon, 
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useNavigate, useRouter, useSearch } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ViewerEditor } from "@/components/media-viewer";
+import { originalOf } from "@/features/images/edit-bar/edit-job";
 import {
+  MAX_EDIT_SOURCE_BYTES,
   chatAboutItems,
   chatWithModel,
   editLibraryImage,
+  galleryIdOf,
   makeVideoFromLibraryImage,
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
-import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage } from "./api";
+import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage, libraryItemFile } from "./api";
 import {
   type LibraryTypeFilter,
   fileKind,
@@ -460,6 +464,20 @@ function LibraryView({
     () => visibleItems.filter((item) => ["image", "video"].includes(fileKind(item))),
     [visibleItems],
   );
+  const [edited, setEdited] = useState<Record<string, () => Promise<Blob>>>({});
+  const editorFor = (item: LibraryItem): ViewerEditor => ({
+    read: () => libraryItemFile(item, MAX_EDIT_SOURCE_BYTES),
+    galleryId: galleryIdOf(item),
+    before: edited[item.id],
+    onEdited: (image, show) => {
+      const id = `image:${image.id}`;
+      const before = originalOf(image);
+      if (before) setEdited((current) => ({ ...current, [id]: before }));
+      void refresh().then(() => {
+        if (show && useLibraryStore.getState().items.some((other) => other.id === id)) switchPreview(id);
+      });
+    },
+  });
   const closePreview = () => {
     if (!search.item) return;
     setClosingPreview(search.item);
@@ -1248,6 +1266,7 @@ function LibraryView({
         onDownload={(item) => void downloadLibraryItem(item)}
         onToggleFavorite={actions.toggleFavorite}
         onEdit={actions.editImage}
+        editor={editorFor}
         onDelete={(item) => actions.remove({ kind: "item", item })}
         onSaved={() => void refresh()}
         run={previewRun}
