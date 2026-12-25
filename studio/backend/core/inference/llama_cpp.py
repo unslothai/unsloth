@@ -41,7 +41,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
-from utils.rocm_blas_env import strip_torch_blas_env
+from utils.rocm_blas_env import strip_torch_blas_env, system_hipblaslt_is_older
 from utils.rocm_pal_env import strip_copy_serialize_default
 from utils import binary_scan as _binary_scan
 from utils.utils import hf_env_offline
@@ -15376,6 +15376,35 @@ def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -
     ):
         return {}
     return dict(_KV_LEND_KEEP_SETS)
+
+
+# Room for a prompt group's two staging buffers, which llama.cpp does not count. The CUDA graphs must leave as much, or they take it.
+_QWEN4_PROMPT_ROOM = {
+    "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+    "GGML_CUDA_GRAPH_RESERVE_MIB": "384",
+}
+
+
+def _qwen4_prompt_room_env(
+    cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path
+) -> dict[str, str]:
+    """Only for the launch it was measured on: UD-Q4_K_XL with a lent 131072 token q8_0 KV cache."""
+    model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
+    pool, graphs = _QWEN4_PROMPT_ROOM
+    if (
+        _moe_switch("UNSLOTH_MOE_PROMPT_FREE_FLOOR") == "off"
+        or not _x86_64_linux()
+        or not model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(_QWEN4_LONG_CTX_PICKED)
+        or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) != "1536"
+        or _effective_main_cache_types(cmd, env) != ("q8_0", "q8_0")
+        or "draft-mtp" not in _accumulated_spec_types(cmd, env)
+        or any(name in env for name in (*_QWEN4_PROMPT_ROOM, _LM_GROW_FLOOR_ENV))
+        or not _lib_reads_env(lib_dir, _LLAMA_LIB_GLOBS, pool)
+        or not _lib_reads_env(lib_dir, _GGML_CUDA_LIB_GLOBS, graphs)
+    ):
+        return {}
+    return dict(_QWEN4_PROMPT_ROOM)
 
 
 def _kv_resident_flags(
@@ -37271,13 +37300,14 @@ class LlamaCppBackend:
                         health_probe_event = getattr(self, "_health_probe_event", None)
                         if health_probe_event is not None:
                             health_probe_event.set()
-                    # Studio's own probes finish before publish, so only a user request counts.
-                    if (
-                        "stop processing" in line
-                        and getattr(self, "_healthy", False)
-                        and getattr(self, "_served_process", None) is not proc
-                    ):
-                        self._served_process = proc
+                    if "stop processing" in line:
+                        self._last_reply_ended = (proc, time.monotonic())
+                        # Studio's own probes finish before publish, so only a user request counts.
+                        if (
+                            getattr(self, "_healthy", False)
+                            and getattr(self, "_served_process", None) is not proc
+                        ):
+                            self._served_process = proc
                     if startup_len is None and "devices" in line:
                         found = _GPU_DEVICE_COUNT_RE.search(line)
                         if found:
@@ -41609,7 +41639,7 @@ class LlamaCppBackend:
         """True when system ROCm hides GPUs the bundle sees; the prepend crash-proofs bundled
         ROCR/amdkfd mismatches (#7208), but HIP init fails silently on a mismatched system copy
         (#14906); with no crash there is no load_model retry, so the binary is probed once per
-        build; else the prepend stays."""
+        build. Also true for an older system hipBLASLt on RX 9000 if the bundle lists as many GPUs."""
         resolved = _resolve_llama_binary(binary)
         key = str(resolved.parent)
         revision = LlamaCppBackend._binary_stamp(resolved)
@@ -41621,21 +41651,31 @@ class LlamaCppBackend:
                 binary,
                 LlamaCppBackend._llama_server_env_for_binary(binary, verify_system_rocm = False),
             )
+            older_blas = bool(mixed) and system_hipblaslt_is_older(
+                system_dirs, str(_llama_lib_dir(binary))
+            )
             bundled = None
-            if mixed == []:
+            if mixed == [] or older_blas:
                 bundled = LlamaCppBackend._list_devices_under(
                     binary,
                     LlamaCppBackend._llama_server_env_for_binary(binary, use_system_rocm = False),
                 )
             LlamaCppBackend._system_rocm_probed[key] = revision
-            if not bundled:
+            if not bundled or len(bundled) < len(mixed):
                 return False
-            logger.warning(
-                "llama-server lists no GPU with the system ROCm libraries (%s) ahead of its "
-                "bundled runtime, but lists %s without them; using the bundled ROCm runtime.",
-                ":".join(system_dirs),
-                ", ".join(bundled),
-            )
+            if older_blas:
+                logger.warning(
+                    "The system ROCm (%s) has an older hipBLASLt that may return wrong 16-bit matrix "
+                    "products on RX 9000 cards; using the bundled ROCm runtime.",
+                    ":".join(system_dirs),
+                )
+            else:
+                logger.warning(
+                    "llama-server lists no GPU with the system ROCm libraries (%s) ahead of its "
+                    "bundled runtime, but lists %s without them; using the bundled ROCm runtime.",
+                    ":".join(system_dirs),
+                    ", ".join(bundled),
+                )
             LlamaCppBackend._remember_bundle_only_rocm(binary)
             return True
 
@@ -60225,6 +60265,7 @@ class LlamaCppBackend:
                             _attempt_env = {
                                 **env,
                                 **_qwen4_keep_env(run_cmd, env, _llama_lib_dir(binary)),
+                                **_qwen4_prompt_room_env(run_cmd, env, _llama_lib_dir(binary)),
                                 "LLAMA_KV_LEND": str(_lend_now[1]),
                                 _SHARE_COMPUTE_BUFFERS_ENV: "0",
                             }
@@ -65151,6 +65192,43 @@ class LlamaCppBackend:
             return
         self._kill_process_body(teardown = False)
 
+    def _let_the_card_finish(self, *, teardown: bool) -> bool:
+        from utils import gpu_stop
+        from utils.process_lifetime import is_process_shutting_down
+
+        # A closing Studio unloads its extra models without teardown.
+        teardown = teardown or is_process_shutting_down()
+        proc = self._process
+        poll = getattr(proc, "poll", None)
+        if not gpu_stop.card_can_stay_busy() or not callable(poll) or poll() is not None:
+            return True
+        if not getattr(self, "_healthy", False):
+            # Still loading: a retry reopens the card at once, a closing Studio does not.
+            return not teardown
+
+        def _last_reply_ended():
+            owner, at = getattr(self, "_last_reply_ended", None) or (None, None)
+            return at if owner is proc else None
+
+        try:
+            with httpx.Client(
+                headers = self._auth_headers, trust_env = False, verify = _local_ssl_context()
+            ) as client:
+
+                def _read_slots(timeout: float):
+                    try:
+                        resp = client.get(f"{self.base_url}/slots", timeout = timeout)
+                        slots = resp.json() if resp.status_code == 200 else None
+                    except (httpx.HTTPError, ValueError):
+                        return None
+                    return slots if isinstance(slots, list) else None
+
+                budget_s = gpu_stop.closing_budget_s() if teardown else gpu_stop.IDLE_BUDGET_S
+                return gpu_stop.wait_until_idle(_read_slots, _last_reply_ended, budget_s = budget_s)
+        except Exception as exc:
+            logger.debug("Could not wait for llama-server to be idle: %s", exc)
+            return False
+
     def _kill_process_body(self, *, teardown: bool):
         """Read both before terminate: getpgid fails once the leader is reaped and children reparent on exit; the visual server must be named while the link exists"""
         self._stop_mtp_crash_watchdog()
@@ -65169,6 +65247,7 @@ class LlamaCppBackend:
         terminable = hasattr(self._process, "terminate")
         if not terminable:
             logger.debug("no terminable llama-server process to kill; clearing state")
+        _card_idle = self._let_the_card_finish(teardown = teardown)
         # Read both before terminate: getpgid fails once the leader is reaped.
         _pid = getattr(self._process, "pid", None)
         _pgid = self._leading_process_group(_pid)
@@ -65258,6 +65337,9 @@ class LlamaCppBackend:
             self._close_attempt_log(
                 reason = "exited" if _exited_first else "killed", exit_code = _exit_code
             )
+            if not _card_idle:
+                from utils.gpu_stop import wake_card
+                wake_card()
 
     def _other_planned_vram_mib(self) -> dict[int, int]:
         """MiB per GPU the other serving backends' running servers and the resident image/video models hold."""
@@ -76066,6 +76148,7 @@ _binary_scan.register(_HYBRID_KEEP_GLOBS, _env_marker(_HYBRID_KEEP_ENV))
 # Both families name llama-server too: registered late, their first ask would read the server again.
 _binary_scan.register(_GGML_CPU_LIB_GLOBS, _CPU_MMID_LOCAL_RE)
 _binary_scan.register(_GGML_METAL_LIB_GLOBS, _METAL_INDEXED_BIAS_FA_RE)
+_binary_scan.register(_GGML_CUDA_LIB_GLOBS, _env_marker("GGML_CUDA_GRAPH_RESERVE_MIB"))
 _binary_scan.register(
     ("libggml-vulkan.so",),
     *(

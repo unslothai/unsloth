@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A GGUF denoiser on an NVIDIA bf16 card or a gfx1201 / gfx1151 Radeon multiplies in INT8: one kernel turns a
+"""A GGUF denoiser on an NVIDIA bf16 card or a gfx1200 / gfx1201 / gfx1151 Radeon multiplies in INT8: one kernel turns a
 ``GGUFLinear``'s packed weight into rotated INT8 rows right before the multiply (``diffusion_gguf_rotq_triton``), the
 activation gets the same rotation, and both go through the fused INT8 GEMM. A Radeon unpacks the weight to bf16 first
 and uses the kernels of its INT8 Linears (``diffusion_native_w8a8_rdna``), which measured faster there. The packed
@@ -23,10 +23,12 @@ SPEED_OPTIM = "gguf_int8_matmul"
 # Families that take it by default: the whole renders were measured against bf16. A caller may pass its own set.
 FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
 _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3: the same layers and widths, so the same cards
-# RX 9070 / 9070 XT / R9700; gfx1200 (RX 9060 XT) waits for whole clips. One GGUF layer on an R9700, 14080 rows, bf16
+# gfx1201: RX 9070 / 9070 XT / R9700, gfx1200: RX 9060 XT. One GGUF layer on an R9700, 14080 rows, bf16
 # against INT8, unpacking included: 4096 -> 16384 wide 17.9 / 9.5 ms, 16384 -> 4096 27.8 / 11.2 ms, 4096 -> 4096 4.3 / 2.7 ms.
 # gfx1151 (Ryzen AI Max), 1280x704 clips of 121 frames on Linux, warm: 177 s in bf16, 144 s in INT8.
-ROCM_ARCHS = frozenset({"gfx1201", "gfx1151"})
+# gfx1200, the same clips on an RX 9060 XT 16 GB, second and later ones: 127 s in bf16, 107 s in INT8.
+ROCM_ARCHS = frozenset({"gfx1200", "gfx1201", "gfx1151"})
+_GFX1200_MIN_BYTES = 12 << 30  # the card is also sold with 8 GB, where no clip was rendered
 _GROUP = 256
 # Fewer rows than this cost as much in the conversions as the INT8 multiply saves.
 MIN_ROWS = 256
@@ -96,17 +98,21 @@ def _refusal(
     if not (is_forward_patched() if patched is None else patched):
         return "the compiled dequant is off"
     index = _card_index(target)
+    name = getattr(family, "name", None)
     if backend == "rocm":
         from .rocm_bf16 import _device_gfx_arch
 
+        if (os.environ.get(GGUF_W8A8_ENV) or "").strip().lower() in ("1", "on", "true", "yes"):
+            return None
         arch = _device_gfx_arch(torch, index)
-        forced = (os.environ.get(GGUF_W8A8_ENV) or "").strip().lower() in ("1", "on", "true", "yes")
-        return (
-            None
-            if arch in ROCM_ARCHS or forced
-            else f"not on by default on {arch or 'this Radeon'}"
-        )
-    name = getattr(family, "name", None)
+        if arch not in ROCM_ARCHS:
+            return f"not on by default on {arch or 'this Radeon'}"
+        if arch == "gfx1200" and (
+            name != "ltx-2.5"
+            or torch.cuda.get_device_properties(index).total_memory < _GFX1200_MIN_BYTES
+        ):
+            return "on gfx1200 only for LTX-2.5 on the 16 GB card"
+        return None
     return auto_bf16_when_resident_cap_reason(
         _SAME_DENOISER.get(name, name), tuple(torch.cuda.get_device_capability(index))
     )

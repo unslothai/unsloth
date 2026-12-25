@@ -8,6 +8,7 @@ import contextlib
 import functools
 import importlib.util
 import os
+import sys
 from typing import Optional
 
 import torch
@@ -42,11 +43,22 @@ def _encoder_sdpa(
     return out.transpose(1, 2).contiguous(), None
 
 
+def _reads_attention_registry(encoder) -> bool:
+    # transformers 4's ModernBERT picks from its own dict, where a registered name is a KeyError; its "sdpa"
+    # calls torch directly, so it compiles as it is.
+    modules = {type(module).__module__ for module in encoder.modules()}
+    return any(
+        name.startswith("transformers.")
+        and hasattr(sys.modules.get(name), "ALL_ATTENTION_FUNCTIONS")
+        for name in modules
+    )
+
+
 @contextlib.contextmanager
 def _compilable_attention(model, enabled: bool):
     config = model.encoder.config
     original = config._attn_implementation
-    if enabled and original == "sdpa":
+    if enabled and original == "sdpa" and _reads_attention_registry(model.encoder):
         from transformers import AttentionInterface, AttentionMaskInterface
         from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
 

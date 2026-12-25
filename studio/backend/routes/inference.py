@@ -94,7 +94,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 
 
 import re as _re
-from pydantic import BaseModel, BeforeValidator, ValidationError
+from pydantic import BaseModel, Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
 from urllib.parse import quote as _urlquote, unquote as _urlunquote
 
@@ -59031,7 +59031,9 @@ async def _selected_gpu_ordinal(
             return None
         # Automatic ranks the visible cards too (#8235); the current device is PCI slot 0.
         # Pinned for this request, so begin_load's own fallback reuses it (None included).
-        rule = diffusion_device.card_rule(request, fam) if fam is not None else {}
+        rule = {}
+        if fam is not None:  # stats the model file: off the event loop
+            rule = await asyncio.to_thread(diffusion_device.card_rule, request, fam)
         ordinal = await asyncio.to_thread(diffusion_device.resolve_auto_cuda_ordinal, **rule)
         diffusion_device._PLANNED_ORDINAL.set(ordinal)
         return ordinal
@@ -59069,6 +59071,13 @@ async def _route_nvfp4_request(
         and account_access.managed_account()
     ):
         await asyncio.to_thread(account_access.require_model_access, routed.model_path)
+    # Every caller needs the backend next, and this can be its first import: keep it off the loop.
+    import importlib
+
+    await asyncio.to_thread(
+        importlib.import_module,
+        "core.inference.video" if media == "video" else "core.inference.diffusion",
+    )
     return routed, route
 
 
@@ -59211,6 +59220,32 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     )
     if reason and _has_active_loras(request.loras):
         raise HTTPException(status_code = 400, detail = reason)
+
+
+class MediaLoadCardsRequest(BaseModel):
+    kind: Literal["image", "video"]
+    models: list[str] = Field(default_factory = list, max_length = 1000)
+    transformer_quant: Optional[str] = Field(None, max_length = 64)
+    text_encoder_quant: Optional[str] = Field(None, max_length = 64)
+    speed_mode: Optional[str] = Field(None, max_length = 64)
+
+
+@studio_router.post("/media/load-cards")
+async def media_load_cards(
+    request: MediaLoadCardsRequest, current_subject: str = Depends(get_current_subject)
+):
+    def _cards() -> dict:
+        from core.inference.gpu_arbiter import DIFFUSION, VIDEO
+        from core.inference.media_locality import load_cards
+        from utils.torch_warmup import gate_torch_stack_import
+
+        gate_torch_stack_import("media model list", logger)
+        settings = request.model_dump(
+            include = {"transformer_quant", "text_encoder_quant", "speed_mode"}
+        )
+        return load_cards(VIDEO if request.kind == "video" else DIFFUSION, request.models, settings)
+
+    return await asyncio.to_thread(_cards)
 
 
 @studio_router.post("/images/download-plan", response_model = DiffusionDownloadPlanResponse)
@@ -62456,15 +62491,18 @@ async def diffusion_status(
     if account_access.resident_hidden("diffusion"):
         return account_access.hidden_resident_response()
     from core.inference import media_load_ids
-    from core.inference.diffusion_engine_router import annotate_status, get_active_diffusion_engine
+    from core.inference.diffusion_engine_router import annotate_status
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_keepwarm import engine_if_imported
     from hub.utils.host_paths import redact_host_paths
 
-    # Off the loop: the first poll imports and builds the backend, which under host-memory pressure takes seconds.
-    engine = await asyncio.to_thread(get_active_diffusion_engine)
+    # Chat asks on every open, so a never-used backend is not imported to say nothing is loaded.
+    # Off the loop: right after a first use this can wait for the import.
+    engine = await asyncio.to_thread(engine_if_imported, DIFFUSION)
     # What active_status() answers, with the load id of the same state, so an unload can name
     # exactly what this answer shows.
     raw_status, load_id, resident_load_id = await asyncio.to_thread(
-        media_load_ids.snapshot_ids, "diffusion", engine, engine.status
+        media_load_ids.snapshot_ids, "diffusion", engine, dict if engine is None else engine.status
     )
     status_dict = await asyncio.to_thread(annotate_status, raw_status)
     if account_access.resident_hidden("diffusion", status_dict.get("repo_id")):
@@ -62642,6 +62680,8 @@ async def diffusion_generate_progress(
         return _hidden()
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
 
+    # Polled on page mount, so this can be the first import of the backend: keep it off the loop.
+    await asyncio.to_thread(get_active_diffusion_engine)
     if (
         not mine
         and account_access.managed_account()

@@ -192,18 +192,32 @@ def test_a_load_that_fits_is_not_judged_by_its_download_size(monkeypatch, sizes,
     assert not judged
 
 
-@pytest.mark.parametrize("ram_gib, refused", [(32, True), (64, False)])
-def test_a_gguf_gets_its_answer_before_the_download(monkeypatch, sizes, ram_gib, refused):
+def _desktop(monkeypatch, ram_gib, held_gib):
+    """Other programs hold ``held_gib`` of the GPU's half."""
+    import utils.hardware as hardware
+
+    pool = ram_gib // 2 * GIB
+    free = pool - int(held_gib * GIB)
+    monkeypatch.setattr(hardware, "trusted_mem_get_info", lambda *_a: (free << 20, pool << 20))
+
+
+@pytest.mark.parametrize(
+    "ram_gib, desktop_gib, refused, second_run",
+    [(32, 1, True, False), (64, 1, False, False), (64, 2.8, False, True)],
+)
+def test_a_gguf_gets_its_answer_before_the_download(
+    monkeypatch, sizes, ram_gib, desktop_gib, refused, second_run
+):
+    """64 GB: with a small desktop LTX-2.5 stays on the GPU and only its encoder streams, else its weights stream too."""
     _pc(monkeypatch, ram_gib = ram_gib)
+    _desktop(monkeypatch, ram_gib, desktop_gib)
     _target(monkeypatch)
     ask = dm.replans_on_apu_pool(
         lambda: (_early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 14.0), dm.apu_pool_is_card())
     )
     message, as_card = ask()
     assert (message is not None) is refused
-    assert (
-        as_card is not refused
-    )  # refused in the first run; planned again as a card where the RAM holds it
+    assert as_card is second_run
 
 
 def test_a_denoiser_stored_in_fp8_is_judged_by_its_file(monkeypatch, sizes):
@@ -325,9 +339,14 @@ def test_a_size_that_cannot_be_known_is_no_refusal(monkeypatch, sizes):
     assert _early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 14.0) is None
 
 
-@pytest.mark.parametrize("ram_gib, loads", [(32, False), (64, True)])
-def test_the_pages_load_downloads_only_what_it_can_hold(monkeypatch, sizes, ram_gib, loads):
+@pytest.mark.parametrize(
+    "ram_gib, desktop_gib, loads", [(32, 1, []), (64, 1, [False]), (64, 2.8, [True])]
+)
+def test_the_pages_load_downloads_only_what_it_can_hold(
+    monkeypatch, sizes, ram_gib, desktop_gib, loads
+):
     _pc(monkeypatch, ram_gib = ram_gib)
+    _desktop(monkeypatch, ram_gib, desktop_gib)
     _target(monkeypatch)
     name = "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL.gguf"
     fetched, loaded = [], []
@@ -364,7 +383,7 @@ def test_the_pages_load_downloads_only_what_it_can_hold(monkeypatch, sizes, ram_
         _load_token = 3,
     )
     if loads:
-        assert loaded == [True] and fetched == [name] and backend._loading is None
+        assert loaded == loads and fetched == [name] and backend._loading is None
     else:
         assert not loaded and not fetched
         assert backend._loading.error_code == dm.UNIFIED_OVERSIZE_REFUSAL_CODE

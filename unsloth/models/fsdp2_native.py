@@ -1806,9 +1806,9 @@ def _enroll_block_cudagraphs(
 
 
 def _block_never_graphed(module):
-    """MoE and 8-bit blocks never record graphs; keeping their gathered weights would hold them unsharded."""
+    """MoE, 8-bit and packed DoRA blocks never record graphs; keeping their gathered weights would hold them unsharded."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
-    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8"):
+    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8", "_graphs_unsafe_dora"):
         check = getattr(block_compile, name, None)
         if not callable(check):
             continue
@@ -9147,8 +9147,10 @@ def wrap_native_fsdp2_shard_reference(trainer_cls):
 
     init._unsloth_fsdp2_shard_ref = True
     trainer_cls.__init__ = init
+    from ._method_to_wrap import method_to_wrap
+
     for name in _REF_SCORING_METHODS:
-        function = getattr(trainer_cls, name, None)
+        function = method_to_wrap(trainer_cls, name)
         if callable(function) and not getattr(function, "_unsloth_fsdp2_shard_ref", False):
             setattr(trainer_cls, name, _hold_reference_root(function))
     return trainer_cls
