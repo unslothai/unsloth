@@ -1025,6 +1025,7 @@ def _served_reasoning(served_template: str, model: str) -> Optional[dict[str, An
         "default_effort": "none"
         if off and default == off
         else default or flags["reasoning_effort_default"],
+        "preserve_thinking_default": flags["preserve_thinking_default"],
     }
 
 
@@ -1618,10 +1619,11 @@ def safe_fetch_remote_image_sync(
         _read_capped_body,
         _resolve_with_budget,
         _SNIHTTPSHandler,
+        _user_agent_for,
         _USER_AGENTS,
     )
 
-    # Image hosts refuse requests without a User-Agent (Wikimedia 403s); pick once, as _fetch_url_raw.
+    # Image hosts refuse requests without a User-Agent; pick once, as _fetch_url_raw.
     user_agent = random.choice(_USER_AGENTS)
     if deadline is None:
         deadline = time.monotonic() + _REMOTE_IMAGE_FETCH_DEADLINE_S
@@ -1702,7 +1704,7 @@ def safe_fetch_remote_image_sync(
         opener = urllib.request.build_opener(*handlers)
         req = urllib.request.Request(
             pinned_url,
-            headers = {"Host": authority, "User-Agent": user_agent},
+            headers = {"Host": authority, "User-Agent": _user_agent_for(current_host, user_agent)},
             method = "GET",
         )
 

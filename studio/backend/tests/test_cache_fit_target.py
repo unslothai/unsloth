@@ -115,6 +115,14 @@ def test_gemma_that_lends_on_10_or_12gb_raises_the_target_once(free):
     assert L._gemma_lend_fit_target_argv(_cmd("1024"), KEEP, "gemma4", free) is None
 
 
+@pytest.mark.parametrize("load, want", [("none", "896"), ("mmap", "832")])
+def test_gemma_with_pinned_experts_on_12gb_keeps_more_free(load, want):
+    mode = ("--load-mode", load)
+    for free, target in ((11705, want), (9872, "832")):
+        got = L._gemma_lend_fit_target_argv([*_cmd(), *mode], KEEP, "gemma4", (free,))
+        assert got == [*_cmd(target), *mode]
+
+
 def test_gemma_with_grouped_prompts_on_12gb_keeps_more_free():
     env = {**KEEP, "LLAMA_MOE_LAYER_MAJOR_STRIDE": "all"}
     want = str(L._GEMMA_12GB_PROMPT_GROUPS_FIT_TARGET_MIB)
@@ -198,8 +206,8 @@ def test_24gb_leaves_the_dflash_setting_alone(monkeypatch):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_launch_plans(tmp_path):
-    # 8 GB plans run without a drafter.
-    want = {QWEN4.format(8): "512", QWEN4.format(10): "1024", QWEN4.format(12): "1024"}
+    small = str(L._QWEN4_SMALL_CACHE_FIT_TARGET_MIB)
+    want = {QWEN4.format(8): small, QWEN4.format(10): "1024", QWEN4.format(12): "1024"}
     want["rocm-linux|qwen4_35b_a3b_iq3xxs|v12|g4|r32|auto"] = "512"
     plans = H.plan_variants(tmp_path, [([*want], {}, {})])[0]
     assert {c: H.flag(plans[c][2], "--fit-target") for c in want} == want
@@ -260,6 +268,16 @@ def test_gemma_on_16gb_gets_its_reserve_and_the_floor(monkeypatch, linux):
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
 
 
+def test_gemma_on_16gb_that_lends_nothing_gets_the_floor_alone(linux):
+    q8 = [*_g16(), "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    row = L._measured_reserve(q8, {}, "gemma4", CARD16)
+    assert (row.fit_target, row.grow_floor) == (512, 288)
+    assert L._measured_reserve_argv(q8, {FLOOR: "288"}, "gemma4", CARD16) is None
+    # The same launch with f16 K/V (builds that cannot keep the cache while they lend) was not measured.
+    assert L._measured_reserve(_g16(), {}, "gemma4", CARD16) is None
+    assert L._measured_reserve(q8[:-2], {}, "gemma4", CARD16) is None
+
+
 def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
     monkeypatch.setattr(L, "_x86_64_linux", lambda: False)
     assert L._measured_reserve(_g16(), KEEP, "gemma4", CARD16) is None
@@ -274,7 +292,6 @@ def test_the_measured_reserve_stays_off_on_windows(monkeypatch):
         (_g16(), KEEP, "gemma4", CARD16 * 2),
         (_g16(), KEEP, "gemma4", None),
         (_g16(), KEEP, "qwen4exp", CARD16),
-        (_g16(), {}, "gemma4", CARD16),
         (_g16(ft = "1024"), KEEP, "gemma4", CARD16),
         (_g16(ctx = "65536"), KEEP, "gemma4", CARD16),
         (_g16(ubatch = "1536"), KEEP, "gemma4", CARD16),
@@ -333,7 +350,7 @@ def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path)
     def card(free, *extra, **env):
         return dict(pin_oi_lib = True, free_mib = free, total_mib = 12178, extra_args = extra, env = env)
 
-    on, off = ("896", "all", "288"), ("832", None, None)
+    on, off = ("896", "all", "288"), ("896", None, None)
     want = {
         "ub1536": (card(11278), on),
         "ub1120": (card(10778), on),
@@ -362,15 +379,53 @@ def test_gemma_on_12gb_groups_its_prompts_only_with_the_larger_reserve(tmp_path)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_gemma_on_16gb_keeps_no_graph_per_draft_length(tmp_path):
+    kept, off = "LLAMA_GRAPH_SMALL_CACHE_MOE", "UNSLOTH_GEMMA_FEWER_GRAPHS"
+    lib = {"pin_oi_lib": True}
+    profiles = {
+        **H.PROFILES,
+        "off": {**lib, "env": {off: "off"}},
+        "user": {**lib, "env": {kept: "1"}},
+        "nospec": {**lib, "spec": "off"},
+    }
+    cell = "cuda-linux|{}|v{}|g4|r64|{}".format
+    gemma, qwen = "gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_q4kxl"
+    want = {
+        cell(gemma, 16, "pin_oi_lib"): "0",
+        cell(gemma, 16, "off"): None,
+        cell(gemma, 16, "user"): "1",
+        cell(gemma, 16, "nospec"): None,
+        cell(gemma, 8, "pin_oi_lib"): None,
+        cell(gemma, 12, "pin_oi_lib"): None,
+        cell(gemma, 24, "pin_oi_lib"): None,
+        cell(qwen, 16, "pin_oi_lib"): None,
+    }
+    plans = {
+        c: r[0] for c, r in H.plan_variants(tmp_path, [(list(want), {}, {})], profiles)[0].items()
+    }
+    assert {c: r["env_added"].get(kept) for c, r in plans.items()} == want
+    on, today = (plans[cell(gemma, 16, p)] for p in ("pin_oi_lib", "off"))
+    assert H.normalize(on["argv"], None) == H.normalize(today["argv"], None)
+    before = {k: v for k, v in today["env_added"].items() if k != off}
+    assert on["env_added"] == {**before, kept: "0"}
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_a_users_fit_target_gets_no_floor(tmp_path):
     lib = {"pin_oi_lib": True}
     profiles = {
         **H.PROFILES,
+        "less_free": {**lib, "free_mib": 14800},
         "ft_arg": {**lib, "extra_args": ["--fit-target", "512"]},
         "ft_env": {**lib, "env": {"LLAMA_ARG_FIT_TARGET": "512"}},
     }
     cell = "cuda-linux|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
-    want = {"pin_oi_lib": ("576", "288"), "ft_arg": ("512", None), "ft_env": ("512", None)}
+    want = {
+        "pin_oi_lib": ("576", "288"),
+        "less_free": ("512", "288"),
+        "ft_arg": ("512", None),
+        "ft_env": ("512", None),
+    }
     plans = H.plan_variants(tmp_path, [([cell + p for p in want], {}, {})], profiles)[0]
     rows = {p: plans[cell + p][0] for p in want}
     got = {
