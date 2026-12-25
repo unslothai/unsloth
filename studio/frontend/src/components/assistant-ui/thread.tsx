@@ -93,6 +93,7 @@ import { MessageMenuTime } from "@/components/assistant-ui/message-menu-time";
 import { AssistantMessageTime } from "@/components/assistant-ui/assistant-message-time";
 import { LiveGenerationLine } from "@/components/assistant-ui/live-generation-line";
 import { UserMessageActionBar, UserMessageFooter } from "@/components/assistant-ui/user-message-actions";
+import { isReplyStreaming } from "@/components/assistant-ui/reply-action-bar-visibility";
 import { useActionBarFocusReveal } from "@/components/assistant-ui/use-action-bar-focus-reveal";
 import {
   composerColumnInset,
@@ -9828,8 +9829,10 @@ const AssistantActionBar: FC = () => {
   // On by default; off moves Edit response into the More menu.
   const inlineEdit = useChatPreferencesStore((s) => s.showInlineEditResponse);
   const inSideChat = useInDetachedChat();
-  // hideWhenRunning is thread-level; keep the bar while speaking, it holds the only Stop control.
+  // Keep the bar while speaking, it holds the only Stop control.
   const speaking = useAuiState(({ message }) => message.speech != null);
+  // hideWhenRunning alone is thread-level and would unmount every earlier reply's bar and stats.
+  const streaming = useAuiState(isReplyStreaming);
   const reloadButton = (
     <TooltipIconButton
       tooltip={reloadUnavailableReason ?? t("messageActions.refresh")}
@@ -9844,7 +9847,7 @@ const AssistantActionBar: FC = () => {
   return (
     <>
       <ActionBarPrimitive.Root
-        hideWhenRunning={!speaking}
+        hideWhenRunning={streaming && !speaking}
         // Autohide drops each bar's ~8 tooltip subscriptions; "not-last" keeps the newest reply's bar
         // tabbable, useActionBarFocusReveal remounts others on focus, "never" while speaking.
         autohide={speaking ? "never" : "not-last"}
