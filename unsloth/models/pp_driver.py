@@ -1042,10 +1042,11 @@ class PipelineDriver:
         given = {k for k, v in kwargs.items() if v is not None}
         mask = kwargs.get("attention_mask")
         if (
-            not given <= {"input_ids", "attention_mask", "position_ids"}
+            self._decode_step() is None
+            or not given <= {"input_ids", "attention_mask", "position_ids"}
             or torch.is_grad_enabled()
-            or (mask is not None and mask.dim() != 2)
-            or self._decode_step() is None
+            # A multimodal wrapper hands on masks it has built, one per kind of layer.
+            or (mask is not None and not (isinstance(mask, torch.Tensor) and mask.dim() == 2))
         ):
             return None
         ids, positions = kwargs["input_ids"], kwargs.get("position_ids")
