@@ -48,6 +48,7 @@ type Exporters = {
     threadId: string,
     chat: string,
     shownProjectId: string | null | undefined,
+    claimedProjectId?: string | null,
   ) => Promise<void>;
   resolveChatInstructions: (
     threadId: string,
@@ -292,7 +293,7 @@ test("a side chat sends the instructions of the project it sits in, and an ordin
 
 test("a side chat keeps its project when a queued message runs after another chat opened", async () => {
   const { rememberSideChatProject, resolveChatInstructions } = loadExporters([], [], [], {
-    isThreadIncognito: (id: string) => id === "side",
+    isThreadIncognito: (id: string) => id === "side" || id === "first",
     getStoredChatThread: async (id: string) => (id === "moved" ? { id, projectId: null } : undefined),
     projectBySideThread: new Map(),
     threadOfChatKey: (chat: string) => /^single:(?!new$)(.+)/.exec(chat)?.[1] ?? null,
@@ -306,10 +307,14 @@ test("a side chat keeps its project when a queued message runs after another cha
     await rememberSideChatProject("side", chat, undefined);
     assert.equal(await sent(), inProject, chat);
   }
-  await rememberSideChatProject("side", "single:moved", undefined);
+  await rememberSideChatProject("first", "project:billing:1", undefined, "billing");
+  assert.equal(await resolveChatInstructions("first", "Be brief.", ""), inProject);
+  await rememberSideChatProject("side", "single:moved", undefined, "billing");
   assert.equal(await sent(), "Be brief.");
   await rememberSideChatProject("side", "project:billing:1", "billing");
   await rememberSideChatProject("side", "single:draft", null);
+  assert.equal(await sent(), "Be brief.");
+  await rememberSideChatProject("side", "single:draft", undefined, "billing");
   assert.equal(await sent(), "Be brief.");
 });
 

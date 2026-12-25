@@ -2975,10 +2975,15 @@ async function rememberSideChatProject(
   threadId: string,
   chat: string,
   shownProjectId: string | null | undefined,
+  claimedProjectId?: string | null,
 ): Promise<void> {
-  // A chat that is not on screen and has no row yet keeps the project its side chat last ran in.
+  // A chat that is not on screen and has no row yet keeps the project its side chat last ran in, or was first sent in.
   const composerProjectId =
-    shownProjectId === undefined ? (projectBySideThread.get(threadId) ?? null) : shownProjectId;
+    shownProjectId !== undefined
+      ? shownProjectId
+      : projectBySideThread.has(threadId)
+        ? projectBySideThread.get(threadId)
+        : (claimedProjectId ?? null);
   projectBySideThread.set(
     threadId,
     await resolveProjectId(threadOfChatKey(chat) ?? undefined, undefined, { composerProjectId }),
@@ -5207,7 +5212,12 @@ export function createOpenAIStreamAdapter(
       if (resolvedThreadId) {
         rememberComposerProjectForRun(resolvedThreadId, composerProjectIdAtSend);
         if (options.side) {
-          await rememberSideChatProject(resolvedThreadId, options.side.chat(), besideProjectIdAtSend);
+          await rememberSideChatProject(
+            resolvedThreadId,
+            options.side.chat(),
+            besideProjectIdAtSend,
+            creationClaim?.projectId,
+          );
         }
       }
       const sharedThreadRecordRead = resolvedThreadId
