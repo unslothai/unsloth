@@ -182,7 +182,7 @@ def test_the_message_names_the_actual_cause(monkeypatch, tmp_path, cc, error, sa
         ("dnf", 1000, False, False, "sudo dnf install gcc python{0}.{1}-devel"),
         ("zypper", 1000, False, False, "sudo zypper install gcc python{0}{1}-devel"),
         ("pacman", 1000, False, True, "sudo pacman -S gcc"),
-        ("pacman without lists", 1000, False, True, "sudo pacman -Sy gcc"),
+        ("pacman without lists", 1000, False, True, "sudo pacman -Syu gcc"),
         (None, 1000, False, True, "install gcc"),
     ],
 )
@@ -199,7 +199,7 @@ def test_one_line_has_the_command_of_this_linux(
     monkeypatch.delenv("UNSLOTH_TRITON_REFUSED", raising = False)
     monkeypatch.setattr(module.os, "geteuid", lambda: user, raising = False)
     monkeypatch.setattr(module.shutil, "which", lambda name: name if name in there else None)
-    monkeypatch.setattr(module.glob, "glob", lambda path: lists)
+    monkeypatch.setattr("glob.glob", lambda path: lists)
     monkeypatch.setattr(module.sysconfig, "get_paths", lambda: {"include": str(tmp_path)})
     with caplog.at_level(logging.WARNING):
         assert [module._driver_ready() for _ in range(3)] == [False] * 3

@@ -55,14 +55,14 @@ def _what_to_install():
         return None
     major, minor = sys.version_info[:2]
     python = f"python{major}.{minor}-dev"
-    # Fresh WSL/Docker has no package lists, so -S alone finds nothing.
+    # A new Arch (WSL, Docker) has no package lists, and Arch supports no -Sy without u.
     lists = glob.glob("/var/lib/pacman/sync/*.db")
     commands = {
         "apt-get": ("sudo apt update && sudo apt install", python),
         # python3-devel is Python 3.9 on RHEL 9 and 3.6 on openSUSE Leap.
         "dnf": ("sudo dnf install", f"python{major}.{minor}-devel"),
         "zypper": ("sudo zypper install", f"python{major}{minor}-devel"),
-        "pacman": ("sudo pacman -S" if lists else "sudo pacman -Sy", "python"),
+        "pacman": ("sudo pacman -S" if lists else "sudo pacman -Syu", "python"),
     }
     install, python = commands.get(next(filter(shutil.which, commands), None), ("install", python))
     if os.geteuid() == 0:
