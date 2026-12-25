@@ -599,6 +599,8 @@ PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
     "env": {"UNSLOTH_SERVER_CKPT_MIN_SPAN": "off"},
 }
+for _n in ("gfx1151_torch", "gfx1151_vk"):
+    PROFILES[_n + "_pin_oi"] = {**PROFILES[_n], "pin_oi_lib": True}
 PROFILES["r9700_hip"] = {"hc_lib": True}
 PROFILES["r9700_hip_torch"] = {"hc_lib": True, "rocm_torch": "gfx1201"}
 # Ryzen 7000 / 9000 desktop: the iGPU lists beside the card (or a mask hides it); both plan as r9700_hip.
@@ -1104,6 +1106,9 @@ def cells(full = None):
     for profile in ("gfx1151_hip", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen4_35b_a3b_q4kxl", 100, 4, 128, profile)
     add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pk")
+    add("rocm-linux", "gemma4_26b_a4b_q4kxl", 100, 4, 128, "gfx1151_torch_pin_oi")
+    for group in ("vulkan-linux", "vulkan-win"):
+        add(group, "inkling2_mini_q4kxl_dspark", 100, 4, 64, "gfx1151_vk_pin_oi")
     for profile in ("gfx1151_torch", "gfx1151_torch_pk", "gfx1151_torch_pk_off"):
         add("rocm-linux", "qwen36_35b_a3b_q4kxl", 100, 4, 128, profile)
     for profile in ("gfx1151_torch", "gfx1151_torch_pk"):

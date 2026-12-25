@@ -17505,6 +17505,31 @@ _PIN_OPT_INS = (
         markers = (_HIP_FA_WMMA_512_EXACT_MARKER,),
         hip_archs = frozenset({"gfx1151"}),
     ),
+    # Gemma-4-26B-A4B UD-Q4_K_XL on that chip: 8K / 32K prompts +8 to 10% / +5 to 7%, KLD against BF16 lower. The expert types
+    # keep the dense Gemma 4 sizes out; Qwen4-35B-A3B and Qwen3.8-27B gained nothing.
+    _PinOptIn(
+        "GGML_HIP_MMQ_F16_WMMA",
+        "UNSLOTH_HIP_MMQ_F16_WMMA",
+        _GGML_GPU_LIB_GLOBS["hip"],
+        _GEMMA4_ARCHS,
+        backends = frozenset({"rocm", "unified"}),
+        # not gpu_only: a chat-only install plans this APU without a GPU count
+        when = _hip_prompt_kernels_resident,
+        expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
+        hip_archs = frozenset({"gfx1151"}),
+    ),
+    # Inkling-2-Mini through Vulkan on Strix Halo: one shader for the experts' activation in a prompt. 8K prompts +5% on Linux
+    # and Windows, same replies. llama.cpp takes it only on a lone AMD integrated GPU, and single tokens keep the old shaders.
+    _PinOptIn(
+        "GGML_VK_SITU",
+        "UNSLOTH_VK_SITU",
+        ("libggml-vulkan.so*", "ggml-vulkan.dll"),
+        _INKLING2_ARCHS,
+        backends = frozenset({"vulkan"}),
+        when = _argv_fully_gpu_resident,
+        host = _x86_64_linux_or_windows,
+        hip_archs = frozenset({"gfx1151"}),
+    ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
         "LLAMA_MOE_CACHE_EARLY_RESIDENT",
@@ -42906,6 +42931,11 @@ class LlamaCppBackend:
             return no_gpu is None and self._binary_ships_no_gpu_backend(cmd[0], env)
 
         def _pin_hip_arch() -> Optional[str]:
+            if _pin_backend() == "vulkan":
+                # Vulkan names the chip, not its gfx version.
+                names = [str(r.get("name") or "") for r in self._run_vulkan_probe(cmd[0])]
+                lone = len(names) == 1 and _VULKAN_LARGE_APU_NAME_RE.search(names[0])
+                return "gfx1151" if lone else None
             ids = child_gpu_physical_ids
             if ids is not None and len(ids) == 1:
                 gfx = self._rocm_arch_by_physical_id().get(ids[0])
