@@ -8580,6 +8580,7 @@ def _installed_llama_backend() -> Optional[str]:
 
 
 # Readings the utilization probes already return, passed through for the Live monitor's detailed view.
+# unsloth_used_gb: VRAM held by this backend's process tree, where the driver reports per-process sizes.
 LIVE_GPU_TELEMETRY_KEYS = (
     "gpu_utilization_pct",
     "temperature_c",
@@ -8588,6 +8589,7 @@ LIVE_GPU_TELEMETRY_KEYS = (
     "vram_free_bytes",
     "pcie_link_width",
     "pcie_link_gen",
+    "unsloth_used_gb",
 )
 
 

@@ -166,7 +166,7 @@ export interface MemorySegment {
 export function memorySegments(
   share: MemoryShare,
   breakdown: ModelBreakdown | null,
-  /** False on VRAM: the rest may be Unsloth's own KV cache or a training run, not other apps. */
+  /** False on VRAM unless measured per process: the rest may be Unsloth's own training run, not other apps. */
   restIsOtherApps = true,
 ): MemorySegment[] {
   const parts = breakdown && breakdown.models.length > 0
@@ -215,6 +215,8 @@ export interface PoolSplitInput {
   ramTotalGb: number;
   vramUsedGb: number | null;
   vramTotalGb: number;
+  /** VRAM the backend's process tree holds (driver per-process sizes); absent on WDDM, Apple, MIG. */
+  vramUnslothGb?: number | null;
 }
 
 export interface PoolSplit {
@@ -254,15 +256,31 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
           ? displayedVulkanMib(entry, cards) === null
           : typeof entry.residentOnGpu !== "boolean")),
   );
+  // nvidia-smi's compute list leaves out a Vulkan llama-server, so the sized models stay the floor.
+  const measuredGb = Number.isFinite(input.vramUnslothGb) ? (input.vramUnslothGb as number) : null;
+  const vulkanMib = cards
+    ? input.entries
+        .filter((entry) => entry.source === "chat" && entry.residentOnGpu !== false)
+        .map((entry) => displayedVulkanMib(entry, cards))
+    : [];
+  const vramModelsGb = sum(vramModels);
+  const vramUnslothGb =
+    vulkanMib.includes(null) || (measuredGb === null && unsized)
+      ? null
+      : Math.max(measuredGb ?? 0, vramModelsGb);
+  // The rest is other apps only when the measurement covers every model.
+  const measuredAll =
+    measuredGb !== null && measuredGb >= vramModelsGb && vulkanMib.every((mib) => !mib);
   const vramShare =
-    modelsInVram && !unsized && input.vramUsedGb !== null
-      ? memoryShare(input.vramUsedGb, input.vramTotalGb, sum(vramModels))
+    modelsInVram && vramUnslothGb !== null && input.vramUsedGb !== null
+      ? memoryShare(input.vramUsedGb, input.vramTotalGb, vramUnslothGb)
       : null;
+  const vramBreakdown = showBreakdown
+    ? modelBreakdown(measuredGb === null ? null : vramUnslothGb, vramModels, true)
+    : null;
   return {
     ram: ramShare && memorySegments(ramShare, ramBreakdown),
-    vram:
-      vramShare &&
-      memorySegments(vramShare, showBreakdown ? { models: vramModels, app: null } : null, false),
+    vram: vramShare && memorySegments(vramShare, vramBreakdown, measuredAll),
     noModels: showBreakdown && input.entries.length === 0,
   };
 }
