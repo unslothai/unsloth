@@ -10164,6 +10164,12 @@ def _dflash_default_draft_n_max(
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
+def _dflash_adaptive_ok(caps: Optional[Mapping[str, Any]], slots: int) -> bool:
+    """The adaptive depth differs per chat, but DFlash2 needs one depth for all chats of a batch: with several chats
+    writing at once llama-server aborts. A fixed depth is safe."""
+    return bool((caps or {}).get("supports_spec_draft_adaptive")) and slots == 1
+
+
 def _dflash_wants_adaptive(
     *, backend: str, spilled: bool, split: bool, qwen4: bool, adaptive: bool
 ) -> bool:
@@ -16378,6 +16384,19 @@ def _cpu_fa_f16_kv_on(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _swa_kv_max_measured(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """Measured on Linux only: Gemma-3-12B or Gemma-4-26B, whole on the card, flash attention, F16 K/V."""
+    return (
+        sys.platform.startswith("linux")
+        and _argv_fully_gpu_resident(cmd, env)
+        and _cpu_fa_f16_kv_on(cmd, env)
+        and any(
+            _argv_gguf_ints_match(cmd, env, {key: width})
+            for key, width in (("gemma3.embedding_length", 3840), ("gemma4.embedding_length", 2816))
+        )
+    )
+
+
 def _cpu_fa_mtp_decode(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _extra_args_requests_mtp(cmd, env)
@@ -17407,6 +17426,18 @@ _PIN_OPT_INS = (
         gpu_only = True,
         expert_cpu_types = frozenset({_GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K}),
         hip_archs = _HIP_PROMPT_KERNELS_ARCHS,
+    ),
+    # Window layers read only their own window, not every slot's cells. One R9700, time per step after a 16K prompt:
+    # Gemma-3-12B -11%, Gemma-4-26B -9%; short chats and prompt speed level.
+    _PinOptIn(
+        "LLAMA_SWA_KV_MAX",
+        "UNSLOTH_SWA_KV_MAX",
+        _LLAMA_LIB_GLOBS,
+        _GEMMA4_ARCHS | frozenset({"gemma3"}),
+        backends = frozenset({"rocm"}),
+        when = _swa_kv_max_measured,
+        gpu_only = True,
+        hip_archs = frozenset({"gfx1201"}),
     ),
     # Measured on Gemma 4 with MTP only; Inkling (looped layers) gained < 3%.
     _PinOptIn(
@@ -56236,6 +56267,7 @@ class LlamaCppBackend:
                 )
                 spec_flags = self._build_speculative_flags(
                     planned_ctx = _qwen4_planned_ctx,
+                    n_parallel = _extra_args_n_parallel(_spec_args, os.environ) or n_parallel,
                     split_across_gpus = _spec_split_gpus > 1 and not is_vulkan_backend,
                     spilled = _spec_target_spilled
                     or _extra_args_draft_offloaded_to_cpu(
@@ -62945,6 +62977,7 @@ class LlamaCppBackend:
         spilled: bool = False,
         target_spilled: Optional[bool] = None,
         planned_ctx: Optional[int] = None,
+        n_parallel: int = 1,
     ) -> List[str]:
         """Returns spec flags; sets speculative type, requested mode, draft n-max. Auto uses ngram-mod for sub-3B embedded MTP (regresses); separate drafters exempt."""
         flags: List[str] = []
@@ -63130,7 +63163,7 @@ class LlamaCppBackend:
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
                     muse = getattr(self, "_architecture", None) == "muse-glimmer",
-                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                    adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             if (
                 split_across_gpus
@@ -63267,7 +63300,7 @@ class LlamaCppBackend:
                     spilled = spilled,
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
-                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                    adaptive = _dflash_adaptive_ok(caps, n_parallel),
                 )
             ):
                 flags.append("--spec-draft-adaptive")
