@@ -111,8 +111,7 @@ _OPEN = "<carried_forward>"
 _CLOSE = "</carried_forward>"
 # indent for a wrapped instruction's later lines, so it stays one bullet when read back
 _CONTINUATION = "  "
-# Every line names its speaker: small models use a fact more often then, and follow an order
-# inside a text the user pasted less often.
+# Each line names its speaker: small models then follow orders inside pasted text less often.
 _SAID, _SAID_END = "The user wrote: \u201c", "\u201d"
 _HEADER = (
     "The conversation before this point was compacted away to make room. The following "
@@ -192,7 +191,6 @@ def _later_about(reserved: list[int], texts: dict[int, str]) -> dict[int, list[i
         words = subjects[request]
         found[request] = []
         for index, others in subjects.items():
-            # Said again: what came before that no longer changes it.
             if index <= request or texts[index] == texts[request]:
                 break
             shared = {word for word in set(words) & set(others) if uses[word] <= most}
@@ -349,7 +347,6 @@ def _pick(
         newest = later[:1] + [j for j in later if not _ASKS.search(entries[j][0])][:1]
         if _item(i)[0] in chosen:
             owed += newest
-        # Making room for these must not lose a change that was already in.
         needs[i] = newest + [j for j in later if _item(j)[0] in chosen]
     if all(_item(i)[0] in chosen for i in owed):
         return chosen
@@ -469,7 +466,6 @@ def _block_items(text: str) -> list[str]:
 
 
 def _said(item: str) -> str:
-    """An item as the user wrote it."""
     item = item.strip()
     if item.startswith(_SAID) and item.endswith(_SAID_END):
         item = item[len(_SAID) : -len(_SAID_END)].strip()
