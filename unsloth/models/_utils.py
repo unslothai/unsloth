@@ -14110,9 +14110,9 @@ def _shares_host_memory(device):
 def _default_checkpoint_skip_allowed(distributed_ok = False):
     """checkpoint_skip_layers left unset plans "auto" by default only for one process on one CUDA GPU with no
     vLLM engine sharing the card (its standby mode hands memory back and takes it again). distributed_ok: also
-    under torchrun, with plain DDP, tensor parallel, pipeline parallel, FSDP2 or expert parallel
+    under torchrun, with plain DDP, tensor parallel, context parallel, pipeline parallel, FSDP2 or expert parallel
     (_AutoCheckpointSkip._default_layout). UNSLOTH_GC_KEEP_LAYERS_DDP = 0 turns off all distributed defaults;
-    _TP / _PP / _FSDP2 / _EP = 0 turn off one layout."""
+    _TP / _CP / _PP / _FSDP2 / _EP = 0 turn off one layout."""
     if not torch.cuda.is_available():
         return False
     if _vllm_engine_loaded():
@@ -14687,13 +14687,19 @@ class _AutoCheckpointSkip:
         )
         # A short first batch must still reserve activations for the trainer's maximum batch/length.
         rows = max(1, self.layer_rows)
-        max_seq = max(rows, self.target_seq or getattr(self.model, "max_seq_length", None) or rows)
+        longest = self.target_seq or getattr(self.model, "max_seq_length", None) or rows
+        if layout == "cp":
+            longest = -(-longest // self._cp_size())
+        max_seq = max(rows, longest)
         target = self.target_batch or 0
         if layout == "pp" and target:
             # Trainer batch split into micro-batches (ceil).
             target = -(-target // max(1, microbatches))
         batch = max(target, self.layer_batch)
-        tokens = max(1.0, batch * max_seq / (self.layer_batch * rows))
+        # Longer than any one row: the batch is packed into one, which `rows` counts already.
+        packed = layout in ("cp", "tp") and self.layer_batch == 1 and rows > longest
+        full_batch = batch * (longest if packed else max_seq)
+        tokens = max(1.0, full_batch / (self.layer_batch * rows))
         # Eager attention keeps a seq x seq matrix per layer: one more length factor (over-estimates the rest).
         scale = tokens * max(1.0, max_seq / rows) ** (self._seq_exponent() - 1)
         # Persistent grads from the first backward are in the peak too; only the rest grows with length.
@@ -15425,15 +15431,19 @@ class _AutoCheckpointSkip:
         return values
 
     def _distributed_layout(self):
-        """'tp', 'pp', 'fsdp2', 'ep' or 'ddp'; None for cp, ep composed with another layout, DDP.join(), FSDP1
-        or no wrapper. Same on every rank."""
+        """'tp', 'cp' (alone or with tp), 'pp', 'fsdp2', 'ep' or 'ddp'; None for cp or ep composed with another
+        layout, DDP.join(), FSDP1 or no wrapper. Same on every rank."""
         try:
             from ..parallel_env import layout_signature
             env = layout_signature()
         except Exception:
             env = None
-        if env is not None and env.get("cp", 1) != 1:
-            return None
+        if self._cp_size() > 1 or (env is not None and env.get("cp", 1) != 1):
+            # The exchanges of a recompute are collectives: every rank keeps the same layers (MIN agreement).
+            alone = env is not None and all(env.get(key, 1) == 1 for key in ("pp", "ep"))
+            return (
+                "cp" if alone and self._cp_size() > 1 and not _fsdp2_sharded(self.model) else None
+            )
         try:
             from .ep_native import is_expert_parallel
             expert_parallel = is_expert_parallel(self.model)
@@ -15469,10 +15479,19 @@ class _AutoCheckpointSkip:
         return None
 
     @staticmethod
+    def _cp_size():
+        """Ranks that share each row: the layers of one hold 1 / size of its tokens."""
+        import sys
+
+        module = sys.modules.get("unsloth.context_parallel")
+        manager = None if module is None else module.get_cp_manager()
+        return int(getattr(manager, "size", 1) or 1)
+
+    @staticmethod
     def _default_layout(layout):
         if layout == "ddp":
             return True
-        if layout not in ("tp", "pp", "fsdp2", "ep"):
+        if layout not in ("tp", "cp", "pp", "fsdp2", "ep"):
             return False
         key = "UNSLOTH_GC_KEEP_LAYERS_" + layout.upper()
         return os.environ.get(key, "1").strip().lower() not in ("0", "false", "no", "off")
@@ -15921,7 +15940,7 @@ def skip_checkpointing(model, layers = 0):
     """get_peft_model(checkpoint_skip_layers = K | "max"): K decoder layers (evenly spaced; "max" =
     all) keep their activations instead of recomputing them in backward. Faster, at the cost of
     each layer's activations on the card. "auto" is the default with layers 0 and UNSLOTH_GC_KEEP_LAYERS unset
-    (one GPU, or torchrun with DDP, TP, PP, FSDP2 or EP; no vLLM or block swap). UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
+    (one GPU, or torchrun with DDP, TP, CP, PP, FSDP2 or EP; no vLLM or block swap). UNSLOTH_GC_KEEP_LAYERS = 0 opts out."""
     quiet = False
     if not layers:
         layers = _gc_keep_layers_env()

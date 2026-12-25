@@ -1775,7 +1775,7 @@ def test_cli_leaves_unset_sampling_to_the_server(monkeypatch, command):
         monkeypatch.setattr(chatmod, "resolve_model_config", lambda *a, **k: _FakeConfig())
         monkeypatch.setattr(chatmod, "_compare_needs_second_model", lambda: False)
 
-    for extra in ([], ["--temperature", "0.3"]):
+    for extra in ([], ["--temperature", "0.3"], ["--temp", "0.3"]):
         result = CliRunner().invoke(app, [*argv, *extra], input = "hi\n/exit\n")
         assert result.exit_code == 0, result.output
 
@@ -1783,7 +1783,19 @@ def test_cli_leaves_unset_sampling_to_the_server(monkeypatch, command):
     assert [{k: body[k] for k in sampling if k in body} for body in bodies] == [
         {},
         {"temperature": 0.3},
+        {"temperature": 0.3},
     ]
+
+
+def test_missing_model_folder_is_a_short_error(tmp_path, capsys):
+    from unsloth_cli._inference import resolve_model_config
+
+    missing = str(tmp_path / "my_run")
+    with pytest.raises(typer.Exit):
+        resolve_model_config(missing, hf_token = None)
+    assert "Error: Model folder 'my_run' was not found" in capsys.readouterr().err
+    deferred = resolve_model_config(missing, hf_token = None, defer_hub_errors = True)
+    assert deferred.unresolved and deferred.path == missing and not deferred.is_gguf
 
 
 @pytest.mark.parametrize("finish_reason", ["length", "stop"])
