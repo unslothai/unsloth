@@ -1912,6 +1912,8 @@ def automatic_gguf_int8_bases(model):
     """The packed LoRA bases Auto runs as int8, their blocks in host RAM or not; none when the user asked for int8."""
     if model is None or not _gguf_int8_live_mode()[1]:
         return []
+    if not any(root.__dict__.get(_GGUF_INT8_MARKED) for root in _gguf_int8_roots(model)):
+        return []
     return [
         m
         for m in model.modules()

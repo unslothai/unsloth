@@ -1970,8 +1970,9 @@ def test_an_oom_step_goes_back_to_the_packed_blocks(monkeypatch, fake, mode, cap
     assert gp.prepare_gguf_int8(model) == 0 and "_unsloth_gguf_int8_codes" not in base.__dict__
 
 
+@pytest.mark.parametrize("sizes", [(3, 4, 5), (5, 4, 3)], ids = ["growing", "shrinking"])
 @pytest.mark.parametrize("fail_at", [0, 1, 2])
-def test_the_step_that_runs_again_is_the_same_step(monkeypatch, fake, fail_at):
+def test_the_step_that_runs_again_is_the_same_step(monkeypatch, fake, fail_at, sizes):
     """Accumulation over 3 micro-batches with dropout; one runs out of memory after half of its gradients were added.
     Gradients, dropout masks and batches are those of a run that never failed."""
     from unsloth.models import _utils
@@ -1984,11 +1985,11 @@ def test_the_step_that_runs_again_is_the_same_step(monkeypatch, fake, fail_at):
         assert gp.prepare_gguf_int8(model) == 1
         trainer = _trainer(model)
         trainer._metrics = {"train": {"loss": []}}
-        batches = [{"x": torch.full((3 + i,), i + 1.0)} for i in range(3)]
+        batches = [{"x": torch.full((n,), i + 1.0)} for i, n in enumerate(sizes)]
         seen, failed = [], []
 
         def step(self, model, inputs):
-            i = len(inputs["x"]) - 3
+            i = int(inputs["x"][0]) - 1
             seen.append((i, inputs["x"].clone()))
             self._metrics["train"]["loss"].append(i)
             first, second = model.extra

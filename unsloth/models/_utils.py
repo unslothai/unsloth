@@ -15670,26 +15670,24 @@ def _gguf_int8_can_leave(trainer):
     return packed is not None and bool(packed.automatic_gguf_int8_bases(trainer.model))
 
 
-def _batch_numel(inputs):
-    from collections.abc import Mapping
-    if not isinstance(inputs, Mapping):
-        return 0
-    return sum(v.numel() for v in inputs.values() if isinstance(v, torch.Tensor))
-
-
-def _gguf_int8_marks(trainer, marks, inputs):
-    """What puts the gradients back if this micro-batch runs out of memory on the automatic GGUF int8 base: grad_marks(),
-    and a copy when it adds to gradients of earlier ones and is larger than any that fitted (a copy costs time)."""
+def _set_grads_aside(trainer, marks):
+    """On the automatic GGUF int8 base, a micro-batch that adds to gradients of earlier ones fills fresh ones: if it runs
+    out of memory halfway they are dropped, the earlier ones never changed. None: not needed. _add_grads_back adds them."""
     if marks == {} or _step_runs_once(trainer) or not _gguf_int8_can_leave(trainer):
-        return marks
-    if marks is None:
-        params = [p for p in trainer.model.parameters() if p.requires_grad]
-        marks = {id(p): (p.grad, None if p.grad is None else p.grad._version) for p in params}
-    if _batch_numel(inputs) > trainer.__dict__.get("_unsloth_gguf_int8_fitted", 0):
-        from . import varlen_pack
-        if varlen_pack.HELD_GRADS not in trainer.__dict__:
-            varlen_pack._copy_held_grads(trainer)
-    return marks
+        return None
+    held = [(p, p.grad) for p in trainer.model.parameters() if p.requires_grad]
+    for p, _ in held:
+        p.grad = None
+    return held
+
+
+def _add_grads_back(held, finished):
+    with torch.no_grad():
+        for p, grad in held:
+            if grad is not None:
+                p.grad = grad.add_(p.grad) if finished and p.grad is not None else grad
+            elif not finished:
+                p.grad = None
 
 
 def _gguf_int8_after_oom(trainer, marks):
@@ -15832,15 +15830,13 @@ def _retry_step_on_oom(training_step):
             adds = marks != {} and not _step_runs_once(self)
             self.__dict__[varlen_pack.ADDS_TO_GRADS] = adds
             varlen_pack.step_starts(self)
-        inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
-        marks = _gguf_int8_marks(self, marks, inputs)
-        varlen_pack = sys.modules.get("unsloth.models.varlen_pack")
+        held, finished = _set_grads_aside(self, marks), False
+        marks = marks if held is None else {}
         try:
             while True:
                 try:
                     loss = training_step(self, *args, **kwargs)
-                    fitted = self.__dict__.get("_unsloth_gguf_int8_fitted", 0)
-                    self.__dict__["_unsloth_gguf_int8_fitted"] = max(_batch_numel(inputs), fitted)
+                    finished = True
                     return loss
                 except torch.cuda.OutOfMemoryError:
                     if varlen_pack is not None:
@@ -15855,8 +15851,9 @@ def _retry_step_on_oom(training_step):
                 # Outside the handler: the traceback, and with it the aborted graph, is gone.
                 _before_oom_retry(self, state, freed)
                 state = _step_state(self)
-                marks = _gguf_int8_marks(self, marks, inputs)
         finally:
+            if held is not None:
+                _add_grads_back(held, finished)
             if varlen_pack is not None:
                 self.__dict__.pop(varlen_pack.HELD_GRADS, None)
                 self.__dict__[varlen_pack.ADDS_TO_GRADS] = False
