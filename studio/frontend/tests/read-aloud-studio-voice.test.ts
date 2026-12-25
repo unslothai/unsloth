@@ -23,6 +23,7 @@ type Adapter = {
     signal?: AbortSignal,
     voiceId?: string,
     speechModel?: { path: string; variant?: string; automatic: boolean },
+    voiceMode?: { model: string; voiceId: string },
   ) => Promise<string>;
   requestReplySpeech: (text: string, model: string, signal: AbortSignal) => Promise<string>;
 };
@@ -195,11 +196,56 @@ test("read aloud warns only when the speech stops before the end of the reply", 
   }
 });
 
+test("a clip cut at the length limit in voice mode is not called read aloud", async () => {
+  const { adapter, warnings } = load("", {
+    status: 200,
+    body: { audio: { data: "UklGRg==" }, choices: [{ finish_reason: "length" }] },
+  });
+  await adapter.generateStudioTtsAudio("a sentence", undefined, undefined, undefined, { model: KOKORO, voiceId: "" });
+  assert.equal(warnings.length, 1);
+  assert.doesNotMatch(warnings[0], /read aloud/i);
+});
+
 test("read aloud sends the saved voice chosen in Settings", async () => {
   const { adapter, posted } = load("8f2c");
   await adapter.generateStudioTtsAudio("hello");
   assert.equal(posted[0].voice_id, "8f2c");
   assert.equal(posted[0].persist, false);
+});
+
+test("voice mode names its own voice model and saved voice, not read aloud's", async () => {
+  const { adapter, posted } = load("8f2c");
+  await adapter.generateStudioTtsAudio("hi", undefined, undefined, undefined, {
+    model: "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF",
+    voiceId: "",
+  });
+  assert.equal(posted[0].model, "audio-cpp/audio.cpp-gguf/Kokoro-82M-GGUF");
+  assert.equal("voice_id" in posted[0], false);
+  await adapter.generateStudioTtsAudio("hi", undefined, undefined, undefined, {
+    model: "audio-cpp/audio.cpp-gguf/PocketTTS-GGUF",
+    voiceId: "77aa",
+  });
+  assert.equal(posted[1].voice_id, "77aa");
+});
+
+test("voice mode takes neither read aloud's built-in speaker nor its last model", async () => {
+  const { adapter, posted, lastModels } = load("", undefined, undefined, {
+    voices: { [KOKORO.toLowerCase()]: "af_heart" },
+  });
+  await adapter.generateStudioTtsAudio("hi", undefined, undefined, undefined, { model: KOKORO, voiceId: "" });
+  assert.equal("voice" in posted[0], false);
+  assert.deepEqual(lastModels, []);
+});
+
+test("voice mode leaves read aloud's saved voice alone when its own is gone", async () => {
+  const { adapter, setVoiceIds } = load("8f2c", {
+    status: 404,
+    body: { detail: "That saved voice no longer exists." },
+  });
+  await assert.rejects(
+    adapter.generateStudioTtsAudio("hello", undefined, undefined, undefined, { model: "m", voiceId: "77aa" }),
+  );
+  assert.deepEqual(setVoiceIds, []);
 });
 
 test("a deleted saved voice goes back to the model's own voice", async () => {
@@ -593,4 +639,13 @@ test("the picker value: a saved voice wins, then the built-in, else the model's 
   assert.equal(modelCatalog.studioVoiceValue("8f2c", "ryan"), "saved:8f2c");
   assert.equal(modelCatalog.studioVoiceValue("", "ryan"), "builtin:ryan");
   assert.equal(modelCatalog.studioVoiceValue("", ""), "model");
+});
+
+test("voice mode takes neither read aloud's built-in speaker nor its last model", async () => {
+  const { adapter, posted, lastModels } = load("", undefined, undefined, {
+    voices: { [KOKORO.toLowerCase()]: "af_heart" },
+  });
+  await adapter.generateStudioTtsAudio("hi", undefined, undefined, undefined, { model: KOKORO, voiceId: "" });
+  assert.equal("voice" in posted[0], false);
+  assert.deepEqual(lastModels, []);
 });

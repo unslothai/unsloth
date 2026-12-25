@@ -32,9 +32,11 @@ function between(start: string, end: string): string {
   return ADAPTER.slice(from, to);
 }
 
-function countFields(state: unknown): unknown {
+function countFields(state: unknown, turnReasoning = (enabled: boolean) => enabled): unknown {
   const body = between("export function buildLocalTokenCountReasoning", "// Never for a temporary chat").replace("export ", "");
-  return run(`${body}; return buildLocalTokenCountReasoning(state);`, { state, useChatRuntimeStore, ...caps });
+  return run(`${body}; return buildLocalTokenCountReasoning(state);`, {
+    state, useChatRuntimeStore, turnReasoning, requestReasoningEffort: (effort: string) => effort, ...caps,
+  });
 }
 
 function requestFields(runtime: ReturnType<typeof useChatRuntimeStore.getState>): unknown {
@@ -88,6 +90,14 @@ test("models with an off level keep thinking off", async () => {
   const plain = await adopt("enable_thinking", []);
   assert.deepEqual(requestFields(plain), { thinking: { type: "disabled" } });
   assert.deepEqual(countFields(plain), { enable_thinking: false });
+});
+
+test("voice mode with thinking off sends no level to a model with an off level", async () => {
+  const adopted = await adopt("reasoning_effort", ["none", "low", "high"], { reasoningEnabled: true, reasoningEffort: "high" });
+  const state = { ...adopted, supportsReasoningOff: true };
+  assert.deepEqual(countFields(state), { reasoning_effort: "high" });
+  assert.deepEqual(countFields(state, () => false), {});
+  assert.match(ADAPTER, /reasoningIsOn\(\{ \.\.\.runtime, reasoningEnabled \}\)/);
 });
 
 test("Deep Research sends the level the chat request sends", async () => {

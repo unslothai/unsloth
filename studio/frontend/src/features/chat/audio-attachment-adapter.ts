@@ -19,6 +19,7 @@ import type {
 import { translate } from "@/i18n";
 import { toast } from "sonner";
 import { micClipRecording } from "./adapters/mic-clip-state";
+import { attachmentIdFor } from "./voice/voice-clip";
 import { externalModelLabel } from "./lib/external-model-label";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import { recordingTranscriptTarget } from "./utils/recording-transcript";
@@ -102,7 +103,7 @@ export class AudioAttachmentAdapter implements AttachmentAdapter {
       throw new Error(addReason);
     }
 
-    const id = newAttachmentId();
+    const id = attachmentIdFor(file, newAttachmentId());
     // Counted before the probe, so clips added together still share one limit.
     this.attachmentSizes.set(id, file.size);
     const lengthReason = await getAudioLengthError(file);

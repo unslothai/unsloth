@@ -334,7 +334,10 @@ mod follower {
 
         unsafe fn follow(&self, window: HWND) {
             let was = self.page.get();
-            let page = was.after(IsWindowVisible(window) != 0 && IsIconic(window) == 0);
+            // The floating voice orb hides this window while its page still runs the voice loop.
+            let on_screen = (IsWindowVisible(window) != 0 && IsIconic(window) == 0)
+                || crate::orb_widget::is_floating();
+            let page = was.after(on_screen);
             if page == was {
                 return;
             }

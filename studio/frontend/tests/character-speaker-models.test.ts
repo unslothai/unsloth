@@ -16,6 +16,7 @@ const { routeSpeakerModel } = speakerModel;
 const noticeSwitch = await import("../src/features/chat/components/chat-model-notice-switch.ts");
 const externalProviders = await import("../src/features/chat/external-providers.ts");
 const audioUtils = await import("../src/lib/audio-utils.ts");
+const voiceClip = await import("../src/features/chat/voice/voice-clip.ts");
 const modelIdentity = await import("../src/features/hub/lib/model-identity.ts");
 const { buildExternalModelId } = externalProviders;
 
@@ -373,6 +374,7 @@ test("a chat whose character has its own model leaves the attachment check to th
         "./adapters/mic-clip-state": { micClipRecording: () => false },
         "./lib/external-model-label": { externalModelLabel: () => null },
         "./stores/chat-runtime-store": { useChatRuntimeStore: { getState: () => state } },
+        "./voice/voice-clip": voiceClip,
       },
     );
     return new AudioAttachmentAdapter().add({ file: new File(["clip"], "hi.wav", { type: "audio/wav" }) });

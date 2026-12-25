@@ -12,6 +12,7 @@ import {
   transcriptFileName,
 } from "../src/features/chat/utils/recording-transcript.ts";
 import * as recordingTranscript from "../src/features/chat/utils/recording-transcript.ts";
+import * as voiceClip from "../src/features/chat/voice/voice-clip.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type ToastOptions = { action?: { label: string; onClick: () => void } };
@@ -36,6 +37,7 @@ function loadAdapter(model: { hasAudioInput: boolean; name?: string }) {
       },
       "./adapters/mic-clip-state": { micClipRecording: () => false },
       "./lib/external-model-label": { externalModelLabel: () => null },
+      "./voice/voice-clip": voiceClip,
       "./stores/chat-runtime-store": {
         useChatRuntimeStore: {
           getState: () => ({

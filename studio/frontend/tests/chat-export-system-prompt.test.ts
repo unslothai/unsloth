@@ -198,6 +198,7 @@ function loadExporters(
       getState: () => ({ systemPrompt: "", systemVariables: "" }),
     },
     isThreadIncognito: () => false,
+    voiceShapesRun: () => false,
     settleThreadScopedSettingsForCopy: async () => {},
     threadScopedDefault: (key: string) => INSTALLATION_DEFAULTS[key],
     composerProjectByPendingThread: new Map(),

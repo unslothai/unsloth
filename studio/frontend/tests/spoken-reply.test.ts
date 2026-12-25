@@ -9,6 +9,11 @@ import { spokenReply } from "../src/features/characters/voice.ts";
 import { answerTextFromParts, stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
 import * as audioPlayerTag from "../src/features/chat/utils/audio-player-tag.ts";
 import { markdownToSpeechText } from "../src/features/chat/utils/speech-text.ts";
+import {
+  VOICE_CHAT_MODEL_VOICE,
+  VOICE_DEFAULT_TTS_MODEL,
+  wantsSpokenReply,
+} from "../src/features/chat/voice/voice-models.ts";
 import * as latex from "../src/lib/latex.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -60,18 +65,31 @@ test("where chat hears clips, only a turn with one clip and no tools, image, vid
 
 test("where chat cannot hear clips (Transformers), tools and stop strings do not turn a question into a transcription", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
-  const start = adapter.indexOf("if (activeModel?.speaks && requestPayload.audio_base64) {");
+  const start = adapter.indexOf('const voiceModeOn = voiceShapesRun(sideChat);');
   const body = adapter.slice(start, adapter.indexOf("} catch (error) {", start));
   const js = ts.transpile(`let replyReader = null; ${body}; return { requestPayload, replyReader };`, {
     target: ts.ScriptTarget.ES2022,
   });
-  const send = (chatAudio: boolean, extra: object) =>
+  const send = (chatAudio: boolean, extra: object, voice: { mode: string; model: string } = { mode: "off", model: "" }) =>
     JSON.parse(
       JSON.stringify(
-        new Function("activeModel", "requestPayload", "canSpeakReplyDirectly", js)(
+        new Function(
+          "activeModel",
+          "requestPayload",
+          "canSpeakReplyDirectly",
+          "wantsSpokenReply",
+          "voiceShapesRun",
+          "sideChat",
+          "useChatRuntimeStore",
+          js,
+        )(
           { speaks: true, chatAudio },
           { model: "lfm3", audio_base64: "UklGRg==", ...extra },
           canSpeakReplyDirectly,
+          wantsSpokenReply,
+          (side: boolean) => !side && voice.mode === "active",
+          false,
+          { getState: () => ({ selectedVoiceModelId: voice.model }) },
         ),
       ),
     );
@@ -84,6 +102,16 @@ test("where chat cannot hear clips (Transformers), tools and stop strings do not
     assert.deepEqual(read, { requestPayload: { model: "lfm3", audio_base64: "UklGRg==", ...extra }, replyReader: "lfm3" });
   }
   assert.equal(send(false, { image_base64: "x" }).requestPayload.modalities, undefined);
+
+  // Voice mode speaks a reply that came without speech itself, and an audio.cpp voice reads every reply.
+  const own = { mode: "active", model: VOICE_CHAT_MODEL_VOICE };
+  assert.deepEqual(send(true, {}, own).requestPayload.modalities, ["text", "audio"]);
+  assert.equal(send(true, { enable_tools: true }, own).replyReader, null);
+  for (const extra of [{}, { enable_tools: true }]) {
+    const other = send(true, extra, { mode: "active", model: VOICE_DEFAULT_TTS_MODEL });
+    assert.equal(other.requestPayload.modalities, undefined);
+    assert.equal(other.replyReader, null);
+  }
 });
 
 test("the reading leaves out reasoning, tool output and code", async () => {

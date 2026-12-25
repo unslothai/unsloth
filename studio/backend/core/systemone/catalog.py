@@ -560,6 +560,24 @@ def clef_unsupported_reason(wait: bool = True) -> str | None:
         return None
 
 
+def clef_availability(checkpoint, reason: str | None) -> dict:
+    from . import laya_runtime
+
+    only_mlx = getattr(checkpoint, "backend", None) == laya_runtime.MLX
+    if only_mlx or getattr(checkpoint, "layout", "laya") == laya_runtime.GGUF:
+        only = {} if only_mlx and checkpoint.layout == "clef" else {"llama_cpp_only": True}
+        try:
+            laya_runtime.select(checkpoint, preference = "auto")
+        except laya_runtime.Unavailable as exc:
+            return {**only, "available": False, "unavailable_reason": exc.message}
+        return only
+    if reason is None or getattr(checkpoint, "layout", "laya") != "clef":
+        return {}
+    if laya_runtime.native_ready(checkpoint) or laya_runtime.mlx_ready(checkpoint):
+        return {}
+    return {"available": False, "unavailable_reason": reason}
+
+
 def is_fine_tune_name(name: object) -> bool:
     return isinstance(name, str) and name.startswith(FINE_TUNE_PREFIXES)
 
@@ -620,6 +638,89 @@ def fine_tunes() -> list[Checkpoint]:
     except OSError:
         return []
     return [c for name in folders if (c := _fine_tune_in(root, name)) is not None]
+
+
+FOLDER_PREFIX = "decision-folder:"
+
+
+def folder_label(folder: Path) -> str:
+    """The folder's name, or the repo id for a Hugging Face cache snapshot (its own name is a commit hash)."""
+    repo = folder.parent.parent.name
+    if folder.parent.name == "snapshots" and repo.startswith("models--"):
+        return repo[len("models--") :].replace("--", "/", 1)
+    return folder.name
+
+
+def _folder_checkpoint(folder: Path) -> Checkpoint | None:
+    from utils.models.model_config import clef_folder_kind, is_d1_folder
+
+    from .laya_runtime import is_cached
+
+    # A Clef is known by its own files (merged config.json or adapter_config.json plus the joint head);
+    # unsloth_decision_config.json is optional, so it is not required here.
+    if clef_folder_kind(folder) is not None:
+        layout = "clef"
+    elif (folder / "rl_agent_config.json").is_file():
+        layout = "laya"
+    else:
+        return None
+    family = "Clef" if layout == "clef" else "Laya"
+    checkpoint = Checkpoint(
+        FOLDER_PREFIX + str(folder),
+        str(folder),
+        None,
+        f"{family} in a custom model folder.",
+        layout = layout,
+        label = folder_label(folder),
+        backend = "mlx" if layout == "clef" and is_d1_folder(folder) else "pytorch",
+    )
+    return checkpoint if is_cached(checkpoint) else None
+
+
+def _custom_roots() -> list[tuple[Path, bool]]:
+    from storage.studio_db import list_scan_folders
+    from utils.account_context import OWNER, run_as
+
+    try:
+        rows = run_as(OWNER, list_scan_folders)
+    except Exception:
+        return []
+    return [(Path(os.path.realpath(r["path"])), bool(r.get("recursive"))) for r in rows]
+
+
+def _subdirs(folder: Path) -> list[Path]:
+    try:
+        return sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith("."))
+    except OSError:
+        return []
+
+
+def folder_decisions() -> list[Checkpoint]:
+    """Decision models in the custom folders: the folder itself, its children, and grandchildren when recursive."""
+    seen: dict[str, Checkpoint] = {}
+    for root, recursive in _custom_roots():
+        children = _subdirs(root)
+        candidates = [root, *children]
+        if recursive:
+            candidates += [g for child in children for g in _subdirs(child)]
+        for folder in candidates:
+            # Resolved and kept under the root, as folder_decision checks, so every listed name loads.
+            real = Path(os.path.realpath(folder))
+            if real != root and root not in real.parents:
+                continue
+            if str(real) not in seen and (c := _folder_checkpoint(real)) is not None:
+                seen[str(real)] = c
+    return list(seen.values())
+
+
+def folder_decision(name: str) -> Checkpoint | None:
+    if not isinstance(name, str) or not name.startswith(FOLDER_PREFIX):
+        return None
+    folder = Path(os.path.realpath(name[len(FOLDER_PREFIX) :]))
+    # Only under a registered custom folder, so a name cannot reach anywhere else on disk.
+    if not any(folder == root or root in folder.parents for root, _ in _custom_roots()):
+        return None
+    return _folder_checkpoint(folder)
 
 
 @dataclass(frozen = True)
@@ -697,7 +798,7 @@ def resolve(model: str) -> Checkpoint | Connection | None:
         return CHECKPOINTS[name]
     from utils.account_context import is_owner_context
 
-    checkpoint = fine_tune(name)
+    checkpoint = fine_tune(name) if is_fine_tune_name(name) else folder_decision(name)
     # Other accounts reach only the fine-tune the owner configured, not the owner's other outputs.
     if checkpoint is None or is_owner_context() or checkpoint == default_checkpoint():
         return checkpoint

@@ -41,6 +41,7 @@ from core.inference.runtime_context import (
     runtime_context_length,
 )
 from core.inference.message_content import content_to_text, named_turn
+from core.inference.speech_wav import speech_item
 from core.inference.model_ids import is_deepseek_ocr
 from core.inference.lfm3_speech import (
     _SPEECH_REPLY_SYSTEM_PROMPT,
@@ -928,6 +929,93 @@ def _speech_stop_streamer(cancel_event):
             pass
 
     return _StopOnCancel()
+
+
+def _speech_event_streamers(events, cancel_event, stopped):
+    from transformers.generation.streamers import BaseStreamer
+
+    def check():
+        if stopped.is_set() or (cancel_event is not None and cancel_event.is_set()):
+            raise _SpeechStopped
+
+    class _Text(BaseStreamer):
+        prompt_seen = False
+
+        def put(self, value):
+            check()
+            if not self.prompt_seen:
+                self.prompt_seen = True
+                return
+            for token in value.reshape(-1).tolist():
+                events.put(("text", int(token)))
+
+        def end(self):
+            pass
+
+    class _Audio(BaseStreamer):
+        def put(self, value):
+            check()
+            events.put(("frame", value.detach().reshape(-1).clone()))
+
+        def end(self):
+            pass
+
+    return _Text(), _Audio()
+
+
+_SPEECH_FIRST_CHUNK_FRAMES = 2
+_SPEECH_CHUNK_FRAMES = 6
+
+
+class _SpeechChunker:
+    def __init__(self, codec, model):
+        self.codec = codec
+        self.pending: list = []
+        self.streamed = False
+        self.cache = None
+        cache_cls = getattr(
+            sys.modules.get(type(codec).__module__), "LiquidCodecStreamingCache", None
+        )
+        try:
+            takes_cache = "streaming_cache" in inspect.signature(codec.decode).parameters
+        except (TypeError, ValueError):
+            takes_cache = False
+        if cache_cls is not None and takes_cache:
+            self.cache = cache_cls(codec.config)
+        self.device = next(model.parameters()).device
+        if next(codec.parameters()).device != self.device:
+            codec.to(device = self.device)
+
+    def _decode(self, codes, **kwargs):
+        with torch.inference_mode():
+            out = self.codec.decode(codes.to(self.device), **kwargs)
+        return out.audio_values[0].float().cpu().numpy()
+
+    def add(self, frame):
+        if self.cache is None:
+            return None
+        self.pending.append(frame)
+        need = _SPEECH_CHUNK_FRAMES if self.streamed else _SPEECH_FIRST_CHUNK_FRAMES
+        if len(self.pending) < need:
+            return None
+        return self._flush(finalize = False)
+
+    def _flush(self, finalize):
+        codes = (
+            torch.stack(self.pending, dim = -1)[None]
+            if self.pending
+            else torch.zeros((1, self.codec.config.n_q, 0), dtype = torch.long)
+        )
+        self.pending = []
+        self.streamed = True
+        samples = self._decode(codes, streaming_cache = self.cache, finalize = finalize)
+        return samples if samples.size else None
+
+    def finish(self):
+        return self._flush(finalize = True)
+
+    def whole(self, codes):
+        return self._decode(codes)
 
 
 def _screenshot_kwargs(processor) -> dict:
@@ -3049,8 +3137,6 @@ class InferenceBackend:
     def _speak_audio_reply(
         self, messages, system_prompt, audio_array, max_new_tokens, use_adapter, cancel_event
     ):
-        import base64
-
         system = "\n\n".join(p for p in (_SPEECH_REPLY_SYSTEM_PROMPT, system_prompt) if p)
         conversation = messages_with_attached_image(
             alternating_turns(messages),
@@ -3059,16 +3145,147 @@ class InferenceBackend:
             image = 0,
             audio = audio_array,
         )
-        result = self._generate_speech(
-            [conversation], "<|mixed_start|>", max_new_tokens, use_adapter, cancel_event
+        yield from self._stream_speech(
+            conversation, "<|mixed_start|>", max_new_tokens, use_adapter, cancel_event
         )
-        if result is None:
+
+    def _stream_speech(self, conversation, prefill, max_new_tokens, use_adapter, cancel_event):
+        """Yields text deltas (str) and speech chunks (speech_item dicts) as they are made."""
+        import queue
+
+        model_info = self.models[self.active_model_name]
+        model = model_info["model"]
+        processor = model_info.get("processor") or model_info.get("tokenizer")
+        codec = _speech_codec(model, processor)
+        if codec is None:
+            raise RuntimeError("The loaded model cannot answer in speech.")
+        inputs, prompt_len, max_new_tokens = self._speech_inputs(
+            model, processor, conversation, prefill, max_new_tokens
+        )
+        sample_rate = int(getattr(codec.config, "sampling_rate", None) or 24000)
+        raw_tokenizer = getattr(processor, "tokenizer", processor)
+        events: "queue.Queue" = queue.Queue()
+        done = object()
+        stopped = threading.Event()
+        text_stream, audio_stream = _speech_event_streamers(events, cancel_event, stopped)
+        kwargs = dict(
+            **inputs,
+            max_new_tokens = max_new_tokens,
+            do_sample = False,
+            return_dict_in_generate = True,
+            streamer = text_stream,
+            audio_streamer = audio_stream,
+        )
+        result: dict = {}
+        timer = GenerationTimer()
+
+        def run():
+            try:
+                # Grad mode is per thread: this one starts with it on.
+                with torch.no_grad():
+                    result["out"] = model.generate(**kwargs)
+            except _SpeechStopped:
+                pass
+            except BaseException as exc:  # noqa: BLE001 -- re-raised in the consumer
+                result["error"] = exc
+            finally:
+                timer.finish()
+                events.put(done)
+
+        def cancelled():
+            return stopped.is_set() or (cancel_event is not None and cancel_event.is_set())
+
+        with self._generation_lock, self._adapter_scope(use_adapter):
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            decoder = _SpeechChunker(codec, model)
+            timer.start()
+            worker = threading.Thread(target = run, name = "lfm3-spoken-reply", daemon = True)
+            worker.start()
+            text_ids: list = []
+            prefix = read = 0
+            said = ""
+            finished = False
+            try:
+                while True:
+                    item = events.get()
+                    if item is done:
+                        finished = True
+                        break
+                    if cancelled():
+                        continue
+                    kind, value = item
+                    if kind == "text":
+                        text_ids.append(value)
+                        seen = raw_tokenizer.decode(text_ids[prefix:read], skip_special_tokens = True)
+                        now = raw_tokenizer.decode(text_ids[prefix:], skip_special_tokens = True)
+                        # Trailing U+FFFD: a split character; wait for the rest.
+                        if len(now) > len(seen) and not now.endswith("\ufffd"):
+                            delta = now[len(seen) :]
+                            prefix, read = read, len(text_ids)
+                            if not said:
+                                delta = delta.lstrip()
+                            if delta:
+                                yield delta
+                                said += delta
+                    else:
+                        wav = decoder.add(value)
+                        if wav is not None:
+                            yield speech_item(wav, sample_rate)
+            finally:
+                # The worker may outlive the queued done; only an early exit stops it.
+                if not finished:
+                    stopped.set()
+                worker.join()
+            if "error" in result:
+                raise result["error"]
+            if cancelled() or "out" not in result:
+                return
+            out = result["out"]
+            if decoder.streamed:
+                wav = decoder.finish()
+            else:
+                lengths = getattr(out, "audio_lengths", None)
+                frames = int(lengths[0]) if lengths is not None else 0
+                wav = decoder.whole(out.audio_codes[:1, :, :frames]) if frames > 0 else None
+        if cancel_event is not None and cancel_event.is_set():
             return
-        text, wav, sample_rate = result
-        if text:
+        text = raw_tokenizer.decode(out.sequences[0, prompt_len:], skip_special_tokens = True).strip()
+        if not said and text:
             yield text
-        if wav:
-            yield {"speech": base64.b64encode(wav).decode("ascii"), "sample_rate": sample_rate}
+        elif said and text.startswith(said) and len(text) > len(said):
+            yield text[len(said) :]
+        if wav is not None:
+            yield speech_item(wav, sample_rate)
+        self._record_generation_stats(
+            prompt_tokens = prompt_len,
+            completion_tokens = int(out.sequences.shape[1]) - prompt_len,
+            max_new_tokens = max_new_tokens,
+            timer = timer,
+        )
+
+    def _speech_inputs(self, model, processor, conversation, prefill, max_new_tokens):
+        from core.inference.chat_template_helpers import neutralize_for_render
+
+        # Neutralize before the prefill, which is itself control markup (#7066).
+        conversation, _, _ = neutralize_for_render(processor, conversation, None)
+        conversation = [*conversation, {"role": "assistant", "content": prefill}]
+        inputs = processor.apply_chat_template(
+            conversation,
+            continue_final_message = True,
+            tokenize = True,
+            return_dict = True,
+            return_tensors = "pt",
+            truncation = False,
+        ).to(model.device)
+        prompt_len = int(inputs["input_ids"].shape[1])
+        budget = generation_budget_within_context(model, prompt_len, max_new_tokens)
+        # Unset: the free window, capped as the MLX path caps it.
+        return (
+            inputs,
+            prompt_len,
+            budget if max_new_tokens else min(budget, UNSET_GENERATION_BUDGET),
+        )
 
     def _speak_text(
         self,
@@ -3113,7 +3330,6 @@ class InferenceBackend:
         import numpy as np
 
         from core.inference.audio_codecs import _numpy_to_wav_bytes
-        from core.inference.chat_template_helpers import neutralize_for_render
         from core.inference.native_audio import _seeded_torch_rng
 
         model_info = self.models[self.active_model_name]
@@ -3122,23 +3338,10 @@ class InferenceBackend:
         codec = _speech_codec(model, processor)
         if codec is None:
             raise RuntimeError("The loaded model cannot answer in speech.")
-        prompts = []
-        for conversation in conversations:
-            # Neutralize before the prefill, which is itself control markup (#7066).
-            conversation, _, _ = neutralize_for_render(processor, conversation, None)
-            inputs = processor.apply_chat_template(
-                [*conversation, {"role": "assistant", "content": prefill}],
-                continue_final_message = True,
-                tokenize = True,
-                return_dict = True,
-                return_tensors = "pt",
-                truncation = False,
-            ).to(model.device)
-            prompt_len = int(inputs["input_ids"].shape[1])
-            budget = generation_budget_within_context(model, prompt_len, max_new_tokens)
-            # Unset: the free window, capped as the MLX path caps it.
-            limit = budget if max_new_tokens else min(budget, UNSET_GENERATION_BUDGET)
-            prompts.append((inputs, prompt_len, limit))
+        prompts = [
+            self._speech_inputs(model, processor, conversation, prefill, max_new_tokens)
+            for conversation in conversations
+        ]
         kwargs = dict(do_sample = False, return_dict_in_generate = True)
         if cancel_event is not None:
             stopper = _speech_stop_streamer(cancel_event)

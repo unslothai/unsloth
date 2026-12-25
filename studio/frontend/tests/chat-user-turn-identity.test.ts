@@ -45,7 +45,7 @@ const historyAppend = slice(
 );
 
 test("the outbound prune has no second way to drop a turn", () => {
-  assert.match(outboundPrune, /const history = \[\.\.\.messages\];/);
+  assert.match(outboundPrune, /const history = (?:\[\.\.\.messages\]|withHeardNotes\(messages\));/);
   assert.equal(count(outboundPrune, /\bcontinue;/g), 1);
   assert.equal(count(outboundPrune, /surviving\.pop\(\)/g), 1);
   assert.equal(count(outboundPrune, /surviving\.push\(message\);/g), 1);

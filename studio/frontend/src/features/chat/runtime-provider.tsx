@@ -8,6 +8,8 @@ import { useAppShellReadySignal } from "@/components/app-readiness";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
 import { isMcpToolOnly, mcpImageMappingsEnabled, projectMcpServers } from "./api/mcp-image";
+import { keepVoiceHeard } from "./voice/heard-cut";
+import { writtenHeardMetadata } from "./voice/voice-loop-bridge";
 import { listMcpServers } from "./api/mcp-servers-api";
 import {
   classifiedAttachmentFile,
@@ -1488,12 +1490,27 @@ function scheduleGenerationRecovery(
       });
 
     /** `running` is passed in: a stalled follow settles while the run is non-terminal. */
+    // The open thread's copy: a heard cut set since this follow began lives only there.
+    const liveCustom = (): Record<string, unknown> | undefined => {
+      for (const view of views) {
+        if (view.threadListItem().getState().remoteId !== threadId) continue;
+        try {
+          const live = view.thread().export().messages.find((item) => item.message.id === storedMessage.id);
+          if (live) return (live.message.metadata?.custom ?? {}) as Record<string, unknown>;
+        } catch {
+        }
+      }
+      return undefined;
+    };
+
     const commit = async (
       nextMetadata: Record<string, unknown>,
       running: boolean,
       save = true,
       content = rebuild(),
     ) => {
+      // Off screen, the cut this session last wrote stands in for the open copy.
+      nextMetadata = keepVoiceHeard(nextMetadata, liveCustom() ?? writtenHeardMetadata(storedMessage.id));
       currentMetadata = nextMetadata;
       if (save) {
         await saveStoredChatMessage({
@@ -1507,6 +1524,9 @@ function scheduleGenerationRecovery(
         }).catch(() => {
           // A newer server status can reject this save; settlement retries with full content.
         });
+        // "Use full reply" may land mid-save, so the open copy's cut is read again.
+        nextMetadata = keepVoiceHeard(nextMetadata, liveCustom() ?? writtenHeardMetadata(storedMessage.id));
+        currentMetadata = nextMetadata;
       }
 
       for (const view of views) {
@@ -3283,7 +3303,10 @@ function useStudioRuntimeAdapters(
   );
 
   // Always registered: the engine is resolved at listen() time.
-  const dictation = useMemo(() => new StudioDictationAdapter(), []);
+  const dictation = useMemo(
+    () => new StudioDictationAdapter({ voiceLoop: !detached }),
+    [detached],
+  );
   const speech = useMemo(
     () =>
       StudioSpeechSynthesisAdapter.isSupported()
