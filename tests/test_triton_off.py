@@ -223,6 +223,7 @@ def test_only_a_real_card_is_judged(monkeypatch):
 @pytest.mark.skipif(sys.platform != "linux", reason = "writes a POSIX shell shim")
 @pytest.mark.parametrize("compiler", ["gcc", "clang", None])
 def test_triton_builds_with_ziglang_only_where_no_compiler_is(tmp_path, monkeypatch, compiler):
+    pytest.importorskip("triton")
     from unsloth import _linux_cc
 
     seen = []
