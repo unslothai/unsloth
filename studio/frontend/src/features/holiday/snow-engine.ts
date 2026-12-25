@@ -4,6 +4,7 @@
 import { surface2D } from "./canvas-2d.ts";
 import { compositorSteps } from "./compositor-steps.ts";
 import { holidayFrameMs, onHolidayFrame } from "./frame-clock.ts";
+import { holidayTime } from "./hold.ts";
 import { createSnowSprites } from "./snow-sprites.ts";
 
 export type SnowOptions = {
@@ -273,7 +274,7 @@ function flakeAlpha(depth: number): number {
 
 // Snow drawn at a random point of its cycle, as if it had been falling for a while.
 function snowStart(): number {
-  return performance.now() - Math.random() * 60_000;
+  return holidayTime() - Math.random() * 60_000;
 }
 
 function createSprites(
@@ -396,7 +397,7 @@ function loop(
     px = Math.min(window.devicePixelRatio || 1, MAX_DPR);
     buffer.width = Math.max(1, Math.round(w * px));
     buffer.height = Math.max(1, Math.round(h * px));
-    paint(performance.now());
+    paint(holidayTime());
   };
   const ro = new ResizeObserver(resize);
   ro.observe(canvas);
@@ -409,7 +410,7 @@ function loop(
     update(next) {
       opts = { ...opts, ...next };
       color = rgb(opts.color);
-      paint(performance.now());
+      paint(holidayTime());
       run();
     },
     destroy() {

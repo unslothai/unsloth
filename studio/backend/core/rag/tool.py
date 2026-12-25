@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from typing import Callable
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
@@ -522,7 +523,10 @@ def document_opening(*, scope_thread_id: str, document_id: str) -> list[dict]:
 
 
 def whole_document_context(
-    *, scope_thread_id: str | None = None, max_tokens: int
+    *,
+    scope_thread_id: str | None = None,
+    max_tokens: int,
+    count_tokens: Callable[[str], float] | None = None,
 ) -> tuple[str, list[dict]] | None:
     """render ordered thread attachment chunks with citation blocks; KB and project corpora stay search-only; return None when absent or over max_tokens."""
     if not scope_thread_id:
@@ -534,20 +538,22 @@ def whole_document_context(
     conn = rag_db.get_connection()
     try:
         # reject oversized attachments before all_chunks_for_scope hydrates the corpus
-        if scope_token_estimate(conn, scope) > max_tokens:
+        # stored counts are the embedder's and can run high, so a real count gets the last word
+        limit = max_tokens if count_tokens is None else 2 * max_tokens
+        if scope_token_estimate(conn, scope) > limit:
             return None
         rows = all_chunks_for_scope(conn, scope)
     finally:
         conn.close()
     if not rows:
         return None
-    total = sum(_whole_document_token_count(r) for r in rows)
-    if total > max_tokens:
+    if count_tokens is None and sum(_whole_document_token_count(r) for r in rows) > max_tokens:
         return None
 
     sources = _sources_in_order(rows)
     rendered = render_sources(sources)
-    if max(1, len(rendered) // 4) > max_tokens:
+    cost = max(1, len(rendered) // 4) if count_tokens is None else count_tokens(rendered)
+    if cost > max_tokens:
         return None
     return rendered, sources
 

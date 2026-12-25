@@ -1671,6 +1671,66 @@ def _detached(tensor):
     return tensor.detach()
 
 
+def _layer_records():
+    lists = []
+    try:
+        from transformers.utils.output_capturing import _active_collector
+        collected = _active_collector.get()
+    except Exception:
+        collected = None
+    if isinstance(collected, dict):
+        lists += [v for v in collected.values() if type(v) is list]
+    # First-pass expert routing that a checkpoint recompute reuses, in call order.
+    routing = getattr(
+        sys.modules.get("unsloth_zoo.gradient_checkpointing"), "_GC_ROUTING_TLS", None
+    )
+    frame = getattr(routing, "frame", None)
+    if frame is not None and not frame.replaying:
+        lists += [frame.entries, frame.selections]
+    return [(values, len(values)) for values in lists]
+
+
+def _is_capture_wrapper(fn):
+    # functools.wraps copies __qualname__, not the code object's.
+    code = getattr(fn, "__code__", None)
+    qual = getattr(code, "co_qualname", None)
+    if qual is None:
+        qual = "make_capture_wrapper" if getattr(code, "co_name", "") == "wrapped_forward" else ""
+    return hasattr(fn, "__wrapped__") and "make_capture_wrapper" in qual
+
+
+def _wrapper_records(layer):
+    found = {}
+    for module in layer.modules():
+        fn = getattr(module, "forward", None)
+        while _is_capture_wrapper(fn):
+            cells = dict(zip(fn.__code__.co_freevars, fn.__closure__ or ()))
+            cell = cells.get("collected_outputs")
+            if cell is not None and isinstance(cell.cell_contents, dict):
+                found[id(cell.cell_contents)] = cell.cell_contents
+            fn = fn.__wrapped__
+    return [(values, dict(values)) for values in found.values()]
+
+
+class _Attempt:
+    def __init__(self, layer, hidden_states):
+        self.records = _layer_records()
+        self.wrapper_records = _wrapper_records(layer)
+        self.device = hidden_states.device if hidden_states.is_cuda else None
+        self.cpu = torch.get_rng_state()
+        self.cuda = None if self.device is None else torch.cuda.get_rng_state(self.device)
+
+    def undo(self):
+        for values, length in self.records:
+            del values[length:]
+        for values, before in self.wrapper_records:
+            values.clear()
+            values.update(before)
+        torch.set_rng_state(self.cpu)
+        if self.cuda is not None:
+            torch.cuda.set_rng_state(self.cuda, self.device)
+
+
 @contextlib.contextmanager
 def _no_output_capture(layer):
     """Hide the trial forward from transformers output recording (an extra router_logits entry skews the aux loss)."""
@@ -1679,25 +1739,11 @@ def _no_output_capture(layer):
         # Through attribute lookup: inside a layer-major window transformers 4.x's capture wrappers are kept per
         # thread by a class-level forward, not in the instance dict.
         fn = getattr(module, "forward", None)
-        # functools.wraps copies __qualname__, not the code object's.
-        code = getattr(fn, "__code__", None)
-        qual = getattr(code, "co_qualname", None)  # Python >= 3.11
-        if qual is None:
-            qual = (
-                "make_capture_wrapper" if getattr(code, "co_name", "") == "wrapped_forward" else ""
-            )
-        if hasattr(fn, "__wrapped__") and "make_capture_wrapper" in qual:
+        if _is_capture_wrapper(fn):
             swapped.append((module, fn))
             module.forward = fn.__wrapped__
     # Live collector, trial entries trimmed after: a hidden (None) one compiled a graph no real call reuses.
-    try:
-        from transformers.utils.output_capturing import _active_collector
-        collected = _active_collector.get()
-    except Exception:
-        collected = None
-    lists = []
-    if isinstance(collected, dict):
-        lists = [(v, len(v)) for v in collected.values() if type(v) is list]
+    lists = _layer_records()
     try:
         yield
     finally:
@@ -6060,6 +6106,19 @@ def _skip_down_eligible(layer, original):
         return False
 
 
+_FORWARD_THREADS = [0]
+
+
+def _keep_forward_thread_count():
+    """Dynamo guards on torch.get_num_threads(). Autograd's CUDA thread starts with the count any thread set last, and
+    the pin-memory thread of a DataLoader with workers sets 1: each layer's recompute then compiled graphs of its own."""
+    threads = torch.get_num_threads()
+    if torch._C._current_graph_task_id() == -1:
+        _FORWARD_THREADS[0] = threads
+    elif _FORWARD_THREADS[0] not in (0, threads):
+        torch.set_num_threads(_FORWARD_THREADS[0])
+
+
 def _replays(layer):
     try:
         return _fast_lora()._replay_module() is layer
@@ -6313,6 +6372,7 @@ def _wrap(
         skip_down = False,
         trial = False,
     ):
+        _keep_forward_thread_count()
         kwargs, shared = _shared_kv_scratch(self, kwargs)
         flag = _kv_flag_of_one_graph(self, shared, kwargs)
         if skip_down:
@@ -6696,6 +6756,7 @@ def _wrap(
         cpp_checked = self.__dict__.get("_unsloth_block_cpp_checked", 0)
         if checked & bit and cpp_checked & cpp_bit == cpp_bit:
             return run(self, hidden_states, args, kwargs, mode, skip_down, trial)
+        attempt = _Attempt(self, hidden_states)
         while True:
             try:
                 with _strict_dynamo():
@@ -6724,6 +6785,7 @@ def _wrap(
                 if os.environ.get("UNSLOTH_BLOCK_COMPILE_DEBUG") == "1":
                     import traceback
                     traceback.print_exc()
+                attempt.undo()
                 if python_wrapper_fallback(e):
                     continue
                 mode = _SPLIT if mode == _FULL and _flex_can_leave(self) else _OFF
@@ -7361,6 +7423,19 @@ def disable_block_compile(model):
     return count
 
 
+def pin_compile_on_one_rank():
+    """A compiled collective's graph guards on how torch stores compile_on_one_rank. Inductor's first compile leaves a
+    value in the main thread only, so the guard fails in the backward thread's checkpoint recompute (CheckpointError).
+    env_value_force is read by every thread. Never pin True: torch patches the option to False while it traces patterns."""
+    try:
+        from torch.compiler import config
+        entry = config._config["compile_on_one_rank"]
+        if hasattr(entry, "env_value_force") and not config.compile_on_one_rank:
+            entry.env_value_force = False
+    except (AttributeError, ImportError, KeyError):
+        pass  # older torch: no such option
+
+
 def patch_block_compile(model):
     """Compile every decoder-layer class of `model` as one region. Returns the classes wrapped."""
     # getattr: PeftModel delegates. The env fills only unstamped layers, so a re-patch keeps the stamp.
@@ -7381,6 +7456,8 @@ def patch_block_compile(model):
         or _zero3_partitioned()
     ):
         return []
+    if int(os.environ.get("WORLD_SIZE") or 1) > 1:
+        pin_compile_on_one_rank()
     ssm = os.environ.get("UNSLOTH_BLOCK_COMPILE_SSM", "0") == "1"
     compiled_layers = []
     gated = []
