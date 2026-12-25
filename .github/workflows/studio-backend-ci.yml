@@ -151,8 +151,7 @@ permissions:
   contents: read
 
 env:
-  # Oldest supported interpreter; checked by scripts/lint_backend_python_floor.py.
-  # 3.10 rather than pyproject's 3.9 because the code already needs 3.10.
+  # Oldest supported interpreter, checked by scripts/lint_backend_python_floor.py; 3.10, not pyproject's 3.9, because the code needs it.
   PYTHON_FLOOR: '3.10'
 
 jobs:
@@ -164,10 +163,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch; shards
-        # differ only in ignores (--ignore=FILE does not filter explicit arguments); rest catches
-        # new files (test_ci_backend_pytest_shards.py); ranges balanced vs 1800 s backstop;
-        # test_diffusion* split out.
+        # 3.13 runs the full suite, 3.11 only files with a pre-3.12 sys.version_info branch. --ignore=FILE does not
+        # filter explicit arguments, so shards differ only in ignores; rest catches new files (test_ci_backend_pytest_shards.py).
         include:
           - python: '3.13'
             scope: full
@@ -247,8 +244,7 @@ jobs:
           python-version: '${{ matrix.python }}'
 
       - name: Install bubblewrap, so the sandbox tests run instead of skipping
-        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case; apt overlaps pip
-        # and is collected before the first bwrap-dependent pytest step.
+        # Apt retries are bounded: 25 minutes covers both calls' 1450 s worst case.
         id: bubblewrap
         background: true
         timeout-minutes: 25

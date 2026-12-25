@@ -35,8 +35,7 @@ UNNAMED = {
     "unsloth": (),
     "tests": ("tests/multi_account/test_perf_gate.py",),
 }
-# The backend loads these through other files, so tests that never name them still depend on them: a change runs
-# every shard, like one to a file loaded_by_the_backend() finds by itself.
+# The backend loads these through other files, so a change to one runs every shard.
 LOADED_THROUGH_OTHERS = frozenset(
     f"unsloth/{name}.py"
     for name in (
@@ -107,7 +106,6 @@ def serial_files() -> list[str]:
 
 
 def run_elsewhere() -> set[str]:
-    """What the shards ignore and no step here reruns, mostly the files of studio-cross-tests-ci.yml."""
     ignored = re.findall(r"--ignore=(tests/\S+\.py)", WORKFLOW.read_text(encoding = "utf-8"))
     return set(ignored) - set(serial_files())
 
