@@ -932,6 +932,64 @@ test("a chat forked from either pane has every setting the Compare ran with, Max
   assert.equal(threadRows.rows.get("fork")?.maxTokens, null);
 });
 
+for (const how of ["reloaded", "read again"]) {
+  test(`only the prompt changed after the Compare was ${how} keeps the sampling each side ran with`, async () => {
+    const page = await start(`compare-recall-${how}`);
+    page.openCompare("pair");
+    page.type(FRENCH);
+    page.makeRows("pair");
+    for (const model of [A, B]) {
+      page.load(model);
+      page.runs("pair");
+    }
+    await settle();
+    const sampling = () =>
+      PANES.map((row) => {
+        const { temperature, topK, temperatureEdited } = threadRows.rows.get(row) ?? {};
+        return [temperature, topK, temperatureEdited];
+      });
+    let expected = [[0.7, 20, false], [1, 64, false]];
+    assert.deepEqual(sampling(), expected);
+    page.closeCompare();
+    let now = page;
+    if (how === "reloaded") {
+      now = await open("compare-recall-later");
+      now.openCompare("pair");
+    } else {
+      threadRows.rows.set(PANES[0], { ...threadRows.rows.get(PANES[0]), temperature: 0.65 });
+      expected = [[0.65, 20, false], [1, 64, false]];
+      page.openCompare("pair");
+      await page.compare.refreshCompareSettings("pair");
+    }
+    now.type("typed later");
+    await now.compare.settleThreadScopedSettingsForCopy(PANES[0]);
+    await settle();
+    assert.equal(threadRows.rows.get(PANES[0])?.systemPrompt, "typed later");
+    assert.deepEqual(sampling(), expected);
+  });
+}
+
+for (const when of ["while it is read again", "before it was first read"]) {
+  test(`Max Tokens changed in a fork ${when} is not undone by that read`, async () => {
+    const page = await start(`compare-fork-limit-${when}`);
+    const row = { maxTokens: 512, compare: { preset: "Default", changed: ["maxTokens"] } } as never;
+    threadRows.rows.set("fork", row);
+    page.newChat().setActiveThreadId("fork");
+    page.chat.beginThreadScopedPairing("fork");
+    if (when === "while it is read again") {
+      page.compare.adoptChatMaxTokens("fork", row);
+      page.newChat().applyThreadScopedSettings("fork", null);
+      assert.equal(page.panel().params.maxTokens, 512);
+    }
+    page.slide("maxTokens", 700);
+    page.compare.adoptChatMaxTokens("fork", row);
+    const sent = page.compare.withCompareSettings(page.newChat(), undefined, undefined, "fork").params;
+    assert.deepEqual([sent.maxTokens, page.panel().params.maxTokens], [700, 700]);
+    await settle();
+    assert.equal(threadRows.rows.get("fork")?.maxTokens, null);
+  });
+}
+
 test("a fork leaves alone what the Compare did not change, and copies a change made just before it", async () => {
   const page = await start("compare-fork-rest");
   page.openCompare("pair");

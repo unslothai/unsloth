@@ -322,6 +322,14 @@ function fromRows(saved: readonly (ThreadScopedSettings | null | undefined)[]): 
   return own;
 }
 
+/** What a saved row's model recommended when it ran, for a save made before it runs again. */
+function recallRecommended(rowId: string, model: string | undefined, settings: ThreadScopedSettings | null | undefined): void {
+  const compare = (settings as CompareRow | null | undefined)?.compare;
+  if (!compare?.model || compare.model !== model) return;
+  const saved = normalizeSavedThreadScopedSettings(settings) as Values;
+  recommendedByRow.set(rowId, pick(saved, RECOMMENDED_SAMPLING_KEYS.filter((key) => compare.recommended?.includes(key))));
+}
+
 interface Slot {
   pairId: string;
   own?: CompareSettings;
@@ -401,6 +409,7 @@ export function adoptCompareSettings(
   const models = modelByRow(pairId);
   for (const { id, modelId, settings } of read) {
     if (!models.has(id)) models.set(id, (settings as CompareRow | null | undefined)?.compare?.model ?? modelId);
+    if (!recommendedByRow.has(id)) recallRecommended(id, models.get(id), settings);
   }
   const slot = readSlot(pairId);
   if (!useCompareSettingsStore.getState().byPair[pairId]) {
@@ -443,14 +452,19 @@ export async function refreshCompareSettings(pairId: string): Promise<void> {
   forgetThreadReads(ids);
   const { getStoredChatThread } = await import("../utils/chat-history-storage");
   const turn = ++reads;
+  const noted = ids.map((id) => recommendedByRow.get(id));
   const read = await Promise.all(ids.map((id) => getStoredChatThread(id)));
   const own = fromRows(read.map((row) => row?.settings));
   if (!own || edits !== before || turn < (appliedReads.get(pairId) ?? 0)) return;
   appliedReads.set(pairId, turn);
-  for (const id of ids) {
+  ids.forEach((id, index) => {
     savedRows.delete(id);
     sending.delete(id);
-  }
+    // Otherwise it ran during the read, which is newer.
+    if (recommendedByRow.get(id) === noted[index]) {
+      recallRecommended(id, modelByRow(pairId).get(id), read[index]?.settings);
+    }
+  });
   const here = useCompareSettingsStore.getState().byPair[pairId];
   put(pairId, { ...own, newChat: here?.newChat, models: { ...here?.models, ...own.models } });
 }
@@ -587,11 +601,23 @@ function pickInNewChat(preset: Preset): void {
   state.setActivePresetSource(source);
 }
 
+/** Chats whose Max Tokens was changed in them: a read from before that does not bring the old one back. */
+const releasedMaxTokens = new Set<string>();
+
+function saveReleasedMaxTokens(threadId: string): void {
+  void mergeThreadScopedSettingsIntoRow(threadId, { maxTokens: null } as CompareRow).catch(() => undefined);
+}
+
 /** The row of the chat being opened was read. */
 export function adoptChatMaxTokens(threadId: string, settings: ThreadScopedSettings | null | undefined): void {
   const row = settings as CompareRow | null | undefined;
   const own = row?.compare?.changed?.includes("maxTokens") ? (row.maxTokens ?? undefined) : undefined;
-  if (useCompareSettingsStore.getState().maxTokensByChat[threadId] !== own) putChatMaxTokens(threadId, own);
+  if (own !== undefined && releasedMaxTokens.has(threadId)) {
+    saveReleasedMaxTokens(threadId);
+    return;
+  }
+  const { maxTokensByChat } = useCompareSettingsStore.getState();
+  if (!(threadId in maxTokensByChat) || maxTokensByChat[threadId] !== own) putChatMaxTokens(threadId, own);
 }
 
 function putChatMaxTokens(threadId: string, maxTokens: number | undefined): void {
@@ -605,8 +631,12 @@ const setChatParams: ChatRuntime["setParams"] = (params, options) => {
   const state = useChatRuntimeStore.getState();
   const threadId = state.activeThreadId;
   if (threadId !== null && (options?.fromPreset || params.maxTokens !== shownState(state).params.maxTokens)) {
-    putChatMaxTokens(threadId, undefined);
-    void mergeThreadScopedSettingsIntoRow(threadId, { maxTokens: null } as CompareRow).catch(() => undefined);
+    releasedMaxTokens.add(threadId);
+    // Not read yet: adoptChatMaxTokens saves it if the chat turns out to have its own.
+    if (useCompareSettingsStore.getState().maxTokensByChat[threadId] !== undefined) {
+      putChatMaxTokens(threadId, undefined);
+      saveReleasedMaxTokens(threadId);
+    }
     state.setParams(params, options);
     return;
   }
@@ -625,8 +655,10 @@ function shownState(state: ChatRuntime): ChatRuntime {
 }
 
 function shownChat(state: ChatRuntime): ChatRuntime {
-  const shown = withChatMaxTokens(state, state.activeThreadId);
-  return shown === state ? state : { ...shown, setParams: setChatParams };
+  const threadId = state.activeThreadId;
+  const { maxTokensByChat } = useCompareSettingsStore.getState();
+  if (threadId === null || (threadId in maxTokensByChat && maxTokensByChat[threadId] === undefined)) return state;
+  return { ...withChatMaxTokens(state, threadId), setParams: setChatParams };
 }
 
 function shownCompare(state: ChatRuntime, { byPair, waiting, pane }: CompareSettingsState, pairId: string): ChatRuntime {
