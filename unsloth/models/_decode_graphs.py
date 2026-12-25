@@ -121,8 +121,7 @@ def _default_ok():
 
 
 def _rocm_default_ok():
-    # One card is enough here: a Ryzen's own graphics is often visible beside the Radeon card. default_covers()
-    # then looks at the cards the model is on.
+    # One card is enough: a Ryzen's own graphics is often visible too. default_covers() checks the model's cards.
     return any(_rocm_16bit_ok(i) or _rocm_nf4_ok(i) for i in range(torch.cuda.device_count()))
 
 
