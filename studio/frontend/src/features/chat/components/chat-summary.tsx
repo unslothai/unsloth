@@ -637,7 +637,7 @@ function CreatePullButton({ git, onClose }: { git: ProjectGit; onClose: () => vo
             type="button"
             aria-disabled={waiting}
             onClick={() => !waiting && start()}
-            className={cn(PULL_BUTTON, "px-2.5", waiting && "cursor-default")}
+            className={cn(PULL_BUTTON, "px-2.5 pt-[0.2em]", waiting && "cursor-default")}
           >
             {t(PULL_KIND_LABEL[kind])}
           </button>
