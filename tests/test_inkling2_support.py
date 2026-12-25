@@ -216,6 +216,37 @@ def _mxfp8(w):
     ).to(torch.uint8)
 
 
+def test_expert_stacks_unpack_to_the_bytes_of_the_transformers_op():
+    from transformers.core_model_loading import Inkling2LoopDequantizeExperts
+
+    unpack = _inkling2()._unpack_expert_stack
+    names = ["weight", "weight_scale", "weight_amax", "weight_outer_scale_denominator"]
+
+    def check(*parts):
+        found = {n: p for n, p in zip(names, parts) if p is not None}
+        want = Inkling2LoopDequantizeExperts().convert(found, names, ["out"], model = None)["out"]
+        got = unpack(*parts)
+        assert got.shape == want.shape and got.dtype == want.dtype
+        numbers = ~want.isnan()
+        assert torch.equal(got.isnan(), want.isnan()) and numbers.any()
+        assert torch.equal(got.view(torch.int16)[numbers], want.view(torch.int16)[numbers])
+
+    # Every scale and code byte; 260 rows, so the 16-row chunks end on a short one.
+    byte = torch.arange(256, dtype = torch.uint8)
+    codes = byte.expand(3, 260, 256)
+    scales = torch.cat([byte, byte[:4]])[None, :, None]
+    amax = torch.tensor([0.21, 3e-4, 17.0])
+    fp8 = torch.float8_e4m3fn
+    check(codes, scales.expand(3, 260, 32).contiguous().view(fp8), amax, torch.tensor([2688.0]))
+    check(codes.contiguous().view(fp8), scales.expand(3, 260, 8), None, None)
+    weights = torch.randn(3, 20, 64) * 0.05
+    check(*_nvfp4(weights))
+    check(*_mxfp8(weights), None, None)
+    packed = _nvfp4(weights)
+    assert unpack(packed[0].float(), *packed[1:]) is None
+    assert unpack(packed[0], packed[1][..., :1], *packed[2:]) is None
+
+
 @pytest.mark.parametrize("loop", [True, False])
 def test_released_nvfp4_mxfp8_experts_decode(tmp_path, loop):
     """Mini (loop) decodes upstream; Small (inkling2) only once its text mapping gets the loop's expert transforms."""

@@ -1208,7 +1208,7 @@ def _archive_groups(
                 if str(previous.get("embedding_model")).startswith(rag_db.VECTORS_DROPPED):
                     if fts_rowids is None:
                         fts_rowids = store.fts_rowids_by_document(conn, scope)
-                    store.delete_vectorless_document(conn, stale, fts_rowids.get(stale))
+                    store.delete_document_by_rowids(conn, stale, fts_rowids.get(stale))
                 else:
                     store.delete_document(conn, stale, commit = False)
             else:

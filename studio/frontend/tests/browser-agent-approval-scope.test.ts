@@ -41,19 +41,21 @@ let count = 0;
 async function act(action: Record<string, unknown>, answers: ("allow" | "always" | "deny" | (() => void))[] = []) {
   sent = [];
   const asked: string[] = [];
-  let last = "";
+  const texts: (string | undefined)[] = [];
+  let last: number | null = null;
   const timer = setInterval(() => {
     const question = agentChat("new").question;
     if (!question || question.id === last) return;
     last = question.id;
     asked.push(`${question.ask}: ${question.detail}`);
+    texts.push(question.text);
     const answer = answers.shift() ?? "deny";
     if (typeof answer === "function") answer();
     answerQuestion(question.id, answer !== "deny", answer === "always");
   }, 5);
   await runBrowserAction({ id: `i${++count}`, sessionId: "s", direction: "down", policy, ...action } as never, run);
   clearInterval(timer);
-  return { asked, result: results.at(-1) as Result, ops: sent.map((op) => op.op) };
+  return { asked, texts, result: results.at(-1) as Result, ops: sent.map((op) => op.op) };
 }
 const open = () => {
   const loaded = useBrowserStore.subscribe((state) => {
@@ -94,6 +96,30 @@ test("Enter in a message box outside a form asks as its Send button does; a sear
   assert.deepEqual((await act({ op: "type", ref: "r2", text: "shoes", submit: true })).asked, []);
   page.info = { ...plain, role: "searchbox", tag: "input", type: "search", name: "Search" };
   assert.deepEqual((await act({ op: "type", ref: "r2", text: "shoes", submit: true })).asked, []);
+});
+
+test("a question about text that is typed and sent at once shows that text", async () => {
+  await open();
+  const box = { ...plain, role: "textbox", tag: "input", type: "text", name: "Comment" };
+  const typed = { op: "type", ref: "r2", text: "I quit.\nBob", submit: true };
+  const asks = async (info: Record<string, unknown>, action: Record<string, unknown>, ...answers: ("allow" | "deny")[]) => {
+    page.info = info;
+    const { asked, texts } = await act(action, answers);
+    return asked.map((ask, index) => [ask.split(":")[0], texts[index]]);
+  };
+  const form = { ...box, formMethod: "post", formAction: "https://shop.example.com/f", submitter: "Post it" };
+  assert.deepEqual(await asks({ ...box, name: "Message #ops" }, typed), [["submit", typed.text]]);
+  assert.deepEqual(await asks(form, typed), [["submit", typed.text]]);
+  assert.deepEqual(await asks({ ...form, formMethod: "get", submitter: "Send" }, typed), [["click", typed.text]]);
+  assert.deepEqual(await asks({ ...form, formHasPassword: true, formPasswordFilled: true }, typed), [["signIn", typed.text]]);
+  // A form of another site asks twice: to send it, and to go there.
+  const away = { ...form, formAction: "https://other.example.net/f" };
+  assert.deepEqual(await asks(away, typed, "allow"), [["submit", typed.text], ["open", typed.text]]);
+  // Already on the page in front of the user.
+  assert.deepEqual(await asks({ ...box, name: "Message #ops" }, { op: "press", key: "Enter" }), [["submit", undefined]]);
+  assert.deepEqual(await asks({ ...post, name: "Post it" }, { op: "click", ref: "r3" }), [["submit", undefined]]);
+  // A password is refused before anyone is asked, so no question carries it.
+  assert.deepEqual(await asks({ ...form, type: "password", formHasPassword: true }, typed), []);
 });
 
 test("a link that leads nowhere and an icon button without a name ask like buttons", async () => {

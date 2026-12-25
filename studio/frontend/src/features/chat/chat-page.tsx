@@ -341,6 +341,7 @@ import {
   CHAT_TOOLS_ENABLED_KEY,
   CHAT_WEB_FETCH_TOOLS_ENABLED_KEY,
   PENDING_CHAT_ATTACHMENT_KEY,
+  THREAD_SETTINGS_REVISION_KEY,
   forgetNewChatModel,
   isOnNewChatModel,
   loadOptionalBool,
@@ -362,6 +363,14 @@ import {
   refreshContextBreakdown,
 } from "./api/context-breakdown-refresh";
 import { breakdownInScope, contextBreakdownScope } from "./utils/context-breakdown-key";
+import {
+  adoptCompareSettings,
+  closeCompareSettings,
+  openCompareSettings,
+  refreshCompareSettings,
+  settleCompareSettings,
+  useRunSettingsStore,
+} from "./stores/compare-settings-store";
 import { useContextReportStore } from "./stores/context-report-store";
 import {
   engramSwitchCandidate,
@@ -384,6 +393,7 @@ import {
 import { isChatThreadDeleted } from "./utils/chat-thread-tombstones";
 import {
   getStoredChatThread,
+  getStoredChatThreadReadResult,
   isExpectedBackgroundChatStorageError,
   listStoredChatMessages,
   listStoredChatThreads,
@@ -1279,9 +1289,16 @@ function useCompareVariant(pairId: string): {
       setRead({ pairId, state });
     };
     listStoredChatThreads({ pairId })
-      .then((threads) =>
-        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount)),
-      )
+      .then(async (threads) => {
+        // The listing leaves the settings out.
+        const saved = await Promise.all(threads.map(({ id }) => getStoredChatThreadReadResult(id, { bounded: true })));
+        if (saved.some(({ unread }) => unread)) throw new Error("A comparison's settings were not read");
+        adoptCompareSettings(
+          pairId,
+          threads.map(({ id, modelId }, index) => ({ id, modelId, settings: saved[index]?.thread?.settings })),
+        );
+        settle(comparePairReadState({ threads }, checkpointIsLora, retryCount));
+      })
       .catch((error) => {
         if (!isExpectedBackgroundChatStorageError(error)) {
           console.error("Could not read a comparison's stored threads", error);
@@ -1324,6 +1341,27 @@ function CompareUnreadable({
   );
 }
 
+function useCompareSettings(pairId: string, ready: boolean): void {
+  const loaded = useChatRuntimeStore((s) => s.settingsHydrated) && ready;
+  const active = useChatActive();
+  useEffect(() => {
+    if (!active) return;
+    openCompareSettings(pairId);
+    return closeCompareSettings;
+  }, [active, pairId]);
+  useEffect(() => {
+    if (!loaded || !active) return;
+    settleCompareSettings(pairId);
+    const refresh = () => void refreshCompareSettings(pairId).catch(() => undefined);
+    const follow = (event: StorageEvent) => {
+      if (event.key === THREAD_SETTINGS_REVISION_KEY) refresh();
+    };
+    refresh();
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, [active, pairId, loaded]);
+}
+
 const CompareContent = memo(function CompareContent({
   pairId,
   projectId,
@@ -1353,6 +1391,7 @@ const CompareContent = memo(function CompareContent({
 }): ReactElement {
   const { state: compareRead, retry: retryCompareRead } =
     useCompareVariant(pairId);
+  useCompareSettings(pairId, compareRead.status === "ready");
 
   if (compareRead.status === "unreadable") {
     return <CompareUnreadable onRetry={retryCompareRead} />;
@@ -3544,7 +3583,7 @@ export function ChatPage({
   const modelDefaultAutoCompactPercent = useChatRuntimeStore((s) =>
     modelAutoCompactPercent(s, s.params.checkpoint),
   );
-  const chatMaxTokens = useChatRuntimeStore((s) => s.params.maxTokens);
+  const chatMaxTokens = useRunSettingsStore((s) => s.params.maxTokens);
   const reportedExternalWindow = useChatRuntimeStore((s) =>
     inferenceCheckpoint ? s.externalContextWindows[inferenceCheckpoint] : undefined,
   );
