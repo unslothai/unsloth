@@ -71,6 +71,8 @@ export interface ChatGenerationRunUpdate {
   source: "snapshot" | "event";
 }
 
+/** Tags a control frame for the chat loop, for a live stream and for a followed or resumed run alike;
+ *  anything else comes back as the same object. */
 export function normalizeChatGenerationChunkPayload(
   payload: OpenAIChatChunk | Record<string, unknown>,
 ): OpenAIChatChunk | Record<string, unknown> {
@@ -84,8 +86,6 @@ export function normalizeChatGenerationChunkPayload(
         _reasoningDurationMs: (payload as { duration_ms?: unknown }).duration_ms,
       } as unknown as OpenAIChatChunk;
     }
-    // Persisted control frames arrive as plain chunks (the decoder drops the SSE event field); re-tag
-    // them as chat-api.ts does or a resumed run loses tool activity.
     if (frameType === "admission_status") {
       return { _admissionStatus: payload } as unknown as OpenAIChatChunk;
     }
@@ -108,6 +108,7 @@ export function normalizeChatGenerationChunkPayload(
     if (frameType === "diffusion_frame") {
       return { _diffusionFrame: payload } as unknown as OpenAIChatChunk;
     }
+    // A tool loop's context as it hands off to a tool, so the meter moves mid-turn.
     if (frameType === "context_usage") {
       return { _contextUsage: payload } as unknown as OpenAIChatChunk;
     }

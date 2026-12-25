@@ -6,7 +6,7 @@ import {
   inFlightThreadReads,
   type InFlightThreadRead,
 } from "./thread-read-cache.ts";
-import { skillLoadCardEvent } from "./skill-load-event";
+import { normalizeChatGenerationChunkPayload } from "./chat-generation-api";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 // These helpers are deliberately API-layer-only, not part of their features' public barrels.
@@ -2595,57 +2595,9 @@ export async function* streamChatCompletions(
         if ("error" in parsed && parsed.error) {
           throw new Error(parsed.error.message || "Stream error");
         }
-        if ("type" in parsed && parsed.type === "skill_load") {
-          yield { _toolEvent: skillLoadCardEvent(parsed) } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "admission_status") {
-          yield { _admissionStatus: parsed } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "tool_status") {
-          yield {
-            _toolStatus: parsed.content ?? "",
-          } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "diffusion_frame") {
-          yield {
-            _diffusionFrame: parsed,
-          } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if (
-          "type" in parsed &&
-          (parsed.type === "tool_start" ||
-            parsed.type === "tool_end" ||
-            parsed.type === "tool_output" ||
-            parsed.type === "tool_args" ||
-            parsed.type === "tool_model_note" ||
-            parsed.type === "tool_approved")
-        ) {
-          yield { _toolEvent: parsed } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if (
-          parsed &&
-          typeof parsed === "object" &&
-          "type" in parsed &&
-          parsed.type === "reasoning_summary"
-        ) {
-          yield {
-            _reasoningDurationMs: (parsed as { duration_ms?: number })
-              .duration_ms,
-          } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        // A tool loop's context as it hands off to a tool, so the meter moves mid-turn.
-        if ("type" in parsed && parsed.type === "context_usage") {
-          yield { _contextUsage: parsed } as unknown as OpenAIChatChunk;
-          continue;
-        }
-        if ("type" in parsed && parsed.type === "generation_progress") {
-          yield { _generationProgress: parsed } as unknown as OpenAIChatChunk;
+        const chunk = normalizeChatGenerationChunkPayload(parsed);
+        if (chunk !== parsed) {
+          yield chunk as OpenAIChatChunk;
           continue;
         }
         lengthCheck.observe(parsed);
