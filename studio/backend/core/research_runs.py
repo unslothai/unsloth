@@ -37,7 +37,7 @@ from core.inference.message_content import (
 from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
-from core.inference.stream_errors import stream_error_from_chunk
+from core.inference.stream_errors import LlamaStreamError, stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
     _PAGE_READ_ON_RE,
@@ -1976,6 +1976,7 @@ class ResearchSupervisor:
         messages: list[dict],
         *,
         json_mode: bool = False,
+        plan_schema: bool = False,
         report_progress: bool = True,
         phase: str = "unknown",
         step_position: int | None = None,
@@ -2091,7 +2092,7 @@ class ResearchSupervisor:
             payload["reasoning_effort"] = inference["reasoningEffort"]
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-            if phase == "planning" and local_marco:
+            if plan_schema or (phase == "planning" and local_marco):
                 payload["response_format"] = _planner_response_format(
                     int(config["budgets"]["maxSteps"])
                 )
@@ -2359,7 +2360,7 @@ class ResearchSupervisor:
                                 error = chunk.get("error")
                                 if (
                                     json_mode
-                                    and phase in ("decision", "synthesis_audit")
+                                    and phase in ("planning", "decision", "synthesis_audit")
                                     and isinstance(error, dict)
                                     and (
                                         error.get("code") == "structured_output_failed"
@@ -2675,25 +2676,39 @@ class ResearchSupervisor:
                 ),
             },
         ]
-        attempts = 2 if _uses_local_marco(run) else 1
-        for attempt in range(attempts):
-            response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
-                run,
-                messages,
-                json_mode = True,
-                report_progress = False,
-                phase = "planning",
-                max_tokens = 4096,
-                enable_thinking = False,
-                preview_labels = True,
-            )
+        local_marco = _uses_local_marco(run)
+        # `{}` satisfies JSON mode, but some servers refuse json_schema, so the schema is only a retry.
+        unusable: ValueError | None = None
+        for plan_schema in (False, True, False):
+            try:
+                response, planning_reasoning, _finish, _usage = await self._stream_completion(
+                    run,
+                    messages,
+                    json_mode = True,
+                    plan_schema = plan_schema,
+                    report_progress = False,
+                    phase = "planning",
+                    max_tokens = 4096,
+                    enable_thinking = False,
+                    preview_labels = True,
+                )
+            except (LlamaStreamError, httpx.HTTPError) as exc:
+                if unusable is None or local_marco:
+                    raise
+                logger.warning(
+                    "research.plan_retry_failed run_id=%s error=%s", run["id"], _safe_error(exc)
+                )
+                if plan_schema and isinstance(exc, LlamaStreamError):
+                    await self._check_active(run["id"])
+                    continue
+                raise unusable from exc
             try:
                 plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
                 break
-            except ValueError:
-                if attempt == attempts - 1:
+            except ValueError as exc:
+                if unusable is not None:
                     raise
-                # Marco can satisfy the shape with punctuation in every string.
+                unusable = exc
                 await self._check_active(run["id"])
                 messages[1]["content"] += (
                     "\n\nFill in the plan now. Write a descriptive title for each step and "

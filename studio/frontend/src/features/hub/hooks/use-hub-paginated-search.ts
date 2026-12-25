@@ -25,7 +25,7 @@ const INITIAL: HfPaginatedState<never> = {
   hasMore: false,
   error: null,
 };
-// listModels returns up to 500 per fetch, so a larger batch just walks the in-memory page.
+// A listing's first request covers one whole scan, so a larger batch just walks the in-memory page.
 const BATCH = 48;
 export const MAX_RAW_ITEMS_PER_BATCH = BATCH * 4;
 type BusyKind = "initial" | "more";
