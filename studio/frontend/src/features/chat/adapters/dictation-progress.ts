@@ -25,6 +25,12 @@ export interface DictationProgress {
 }
 
 const recording = new Set<DictationProgress>();
+const recordingStarts = new Set<() => void>();
+
+function beginRecording(progress: DictationProgress): void {
+  recording.add(progress);
+  for (const listener of [...recordingStarts]) listener();
+}
 
 export function dictationRecording(): boolean {
   return recording.size > 0;
@@ -38,6 +44,9 @@ const subscribeTo =
       listeners.delete(listener);
     };
   };
+
+// Starts and resumes are observable even when text generation has finished.
+export const subscribeDictationStart = subscribeTo(recordingStarts);
 
 export function createDictationEvents() {
   type OnResult = (result: DictationAdapter.Result) => void;
@@ -91,7 +100,7 @@ export function createDictationProgress(
     },
     resume: () => {
       if (state.phase !== "paused") return;
-      recording.add(progress);
+      beginRecording(progress);
       update({ phase: "recording" });
     },
     setPhase: (phase) => {
@@ -100,6 +109,6 @@ export function createDictationProgress(
       update({ phase, stoppedAt: state.stoppedAt ?? now() });
     },
   };
-  recording.add(progress);
+  beginRecording(progress);
   return progress;
 }
