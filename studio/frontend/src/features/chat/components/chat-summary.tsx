@@ -103,13 +103,30 @@ import { useTaskList } from "./task-list";
 import { openAppsPage } from "@/features/connectors";
 import { useEnabledMcpServersStore } from "../stores/enabled-mcp-servers-store";
 
-const useSummaryStore = create<{ sources: SummarySource[]; hasMessages: boolean }>(() => ({
+const useSummaryStore = create<{
+  sources: SummarySource[];
+  hasMessages: boolean;
+  shownId: string | null;
+  unsentId: string | null;
+}>(() => ({
   sources: [],
   hasMessages: false,
+  shownId: null,
+  unsentId: null,
 }));
 
 export function chatHasMessages(): boolean {
   return useSummaryStore.getState().hasMessages;
+}
+
+/** The saved chat on screen. */
+export function shownChatId(): string | null {
+  return useSummaryStore.getState().shownId;
+}
+
+/** The chat on screen when it was saved before its first message, as adding documents does. */
+export function savedUnsentChatId(): string | null {
+  return useSummaryStore.getState().unsentId;
 }
 
 export function useChatHasMessages(): boolean {
@@ -119,13 +136,17 @@ export function useChatHasMessages(): boolean {
 export function SummaryBridge() {
   const settled = useAuiState(({ thread }) => (thread.isRunning ? null : thread.messages));
   const hasMessages = useAuiState(({ thread }) => thread.messages.length > 0);
+  const shownId = useAuiState(({ threadListItem }) => threadListItem.remoteId ?? null);
+  const unsentId = useAuiState(({ thread, threadListItem }) =>
+    thread.isEmpty && !thread.isLoading ? (threadListItem.remoteId ?? null) : null,
+  );
   const shown = useChatActive();
   const threadId = useAuiState(({ threadListItem }) => threadListItem.id);
   const sourcesOf = useRef<string | null>(null);
   useEffect(() => {
     if (!shown) {
       sourcesOf.current = null;
-      useSummaryStore.setState({ sources: [], hasMessages: false });
+      useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null });
     } else if (settled) {
       sourcesOf.current = threadId;
       useSummaryStore.setState({ sources: threadSources(settled) });
@@ -135,9 +156,13 @@ export function SummaryBridge() {
     }
   }, [settled, shown, threadId]);
   useEffect(() => {
-    if (shown) useSummaryStore.setState({ hasMessages });
-  }, [hasMessages, shown]);
-  useEffect(() => () => useSummaryStore.setState({ sources: [], hasMessages: false }), []);
+    if (shown) useSummaryStore.setState({ hasMessages, shownId, unsentId });
+  }, [hasMessages, shownId, unsentId, shown]);
+  useEffect(
+    () => () =>
+      useSummaryStore.setState({ sources: [], hasMessages: false, shownId: null, unsentId: null }),
+    [],
+  );
   return null;
 }
 
@@ -588,7 +613,7 @@ const CHECKS_DOT = {
 };
 
 const PULL_GROUP =
-  "flex h-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-stretch overflow-hidden rounded-[calc(8px*var(--ui-space-scale,1))] bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)] text-ui-13 font-medium text-nav-fg";
+  "flex h-[calc(24px*var(--ui-space-scale,1))] shrink-0 items-stretch overflow-hidden rounded-full bg-[color-mix(in_oklab,var(--foreground)_calc(9%*var(--contrast-wash-gain,1)),transparent)] text-ui-13 font-medium text-nav-fg";
 const PULL_BUTTON =
   "cursor-pointer transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring data-open:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)]";
 
@@ -612,7 +637,7 @@ function CreatePullButton({ git, onClose }: { git: ProjectGit; onClose: () => vo
             type="button"
             aria-disabled={waiting}
             onClick={() => !waiting && start()}
-            className={cn(PULL_BUTTON, "px-2", waiting && "cursor-default")}
+            className={cn(PULL_BUTTON, "px-2.5 pt-[0.2em]", waiting && "cursor-default")}
           >
             {t(PULL_KIND_LABEL[kind])}
           </button>
