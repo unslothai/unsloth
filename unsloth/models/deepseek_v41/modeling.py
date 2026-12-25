@@ -2350,6 +2350,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             context = input_ids.gather(1, behind.clamp_min(0).to(input_ids.device))
             context = context.masked_fill((behind < 0).to(context.device), -1)
             cache = DeepseekV41Cache(lengths, seqlen, self.config.sliding_window, context)
+            cache.limit = self.__dict__.pop("_unsloth_generate_columns", None)
         else:
             if not isinstance(cache, DeepseekV41Cache) or seqlen != 1:
                 return None
@@ -2357,8 +2358,9 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
             cache.begin_step(input_ids)
         positions = torch.arange(seqlen, device = device)
         engram_rows = self.engram_rows(input_ids, token_mask, left_context)
-        with contextlib.nullcontext() if cache.prefilling else one_token_step():
-            h, pre_mix = self.stream_from_embeddings(inputs_embeds)
+
+        def through_the_layers(embeds, rows):
+            h, pre_mix = self.stream_from_embeddings(embeds)
             shared = _SharedState()
             for layer in self.layers:
                 h, pre_mix = layer(
@@ -2366,14 +2368,18 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                     pre_mix,
                     positions = positions,
                     shared = shared,
-                    engram_rows = engram_rows.get(layer.layer_idx),
+                    engram_rows = rows.get(layer.layer_idx),
                     engram_mask = token_mask,
                     decode_cache = cache,
                 )
-            h = self.norm(hc_pre(h, pre_mix))
+            return self.norm(hc_pre(h, pre_mix))
+
         if cache.prefilling:
+            h = through_the_layers(inputs_embeds, engram_rows)
             cache.prefilling = False
         else:
+            with one_token_step():
+                h = cache.recorder.run(self, cache, through_the_layers, inputs_embeds, engram_rows)
             cache.end_step()
         if (
             dst is not None
@@ -2689,9 +2695,12 @@ class DeepseekV41ForCausalLM(DeepseekV41PreTrainedModel, GenerationMixin):
 
         mask = model_kwargs.get("attention_mask")
         given = model_kwargs.get("cache", model_kwargs.get("past_key_values"))
-        if given is None and mask is not None and generation_config.max_length is not None:
-            if not cache_pays(generation_config.max_length - mask.shape[1]):
+        length = generation_config.max_length
+        if given is None and length is not None:
+            if mask is not None and not cache_pays(length - mask.shape[1]):
                 generation_config.use_cache = False
+            else:  # the cache of the prompt's forward reserves its rows up to here
+                self.model._unsloth_generate_columns = int(length)
         return super()._prepare_cache_for_generation(
             generation_config, model_kwargs, *args, **kwargs
         )

@@ -13,6 +13,8 @@ F = torch.nn.functional
 
 """Generation with the native DeepSeek-V4.1's cache must equal recomputing the whole prefix for every token."""
 
+import collections
+import contextlib
 import os
 import sys
 
@@ -217,3 +219,77 @@ def test_overlapping_steps_restore_the_compile_stance():
     assert eval_frame._stance.stance == "force_eager"
     second.__exit__(None, None, None)
     assert eval_frame._stance.stance == "default"
+
+
+class _HostRecorder:
+    """CUDA graphs on the CPU: the step's tensor operations are traced once and run again without Python, so a length
+    or a branch read on the host stays what it was when recorded, as on a card."""
+
+    def __init__(self):
+        self.graphs = []
+
+    def current_stream(self):
+        return self
+
+    new_stream = pool = current_stream
+
+    def wait_stream(self, other):
+        pass
+
+    def synchronize(self):
+        pass
+
+    def stream(self, stream):
+        return contextlib.nullcontext()
+
+    def record(self, pool, call, cache):
+        from torch.fx.experimental.proxy_tensor import make_fx
+
+        states = [*cache.window_kv.values(), *cache.pending.values(), cache.lengths]
+        states += [r.data for store in (cache.compressed, cache.index_keys) for r in store.values()]
+        saved = [t.clone() for t in states]
+        traced = make_fx(lambda: call())()
+        for live, copy in zip(states, saved):  # a recording runs nothing
+            live.copy_(copy)
+
+        class Graph:
+            replays = 0
+
+            def replay(graph):
+                graph.replays += 1
+                graph.output.copy_(traced())
+
+        graph = Graph()
+        graph.output = traced()
+        for live, copy in zip(states, saved):
+            live.copy_(copy)
+        self.graphs.append(graph)
+        return graph, graph.output
+
+
+def _recording(monkeypatch):
+    from unsloth.models import _generic_decode_graphs as generic
+    from unsloth.models.deepseek_v41 import recorded_token
+
+    backend = _HostRecorder()
+    monkeypatch.setattr(generic, "_BACKEND", backend)
+    monkeypatch.setattr(recorded_token, "_on_a_card", lambda x: True)
+    monkeypatch.setattr(recorded_token, "_room", lambda device: True)
+    stats = {"recorded": 0, "replayed": 0, "refused": collections.Counter()}
+    monkeypatch.setattr(recorded_token, "STATS", stats)
+    return backend, stats
+
+
+@pytest.mark.parametrize("lengths", [(5,), (4, 11), (1, 2, 9, 17)])
+def test_a_recorded_token_gives_the_same_text(monkeypatch, lengths):
+    """Groups of the ratio 2 layers complete on different tokens per row, the ring of 8 wraps, rows keep growing."""
+    model = _model(index_n_heads = 16)
+    ids, mask = _batch(lengths)
+    kwargs = dict(input_ids = ids, attention_mask = mask, max_new_tokens = 30, min_new_tokens = 30)
+    monkeypatch.setenv("UNSLOTH_DSV41_RECORD_TOKENS", "0")
+    expected = model.generate(**kwargs)
+    monkeypatch.delenv("UNSLOTH_DSV41_RECORD_TOKENS")
+    backend, stats = _recording(monkeypatch)
+    assert torch.equal(model.generate(**kwargs), expected)
+    # 29 cached tokens: one recorded, the others replayed.
+    assert (stats["recorded"], stats["replayed"], dict(stats["refused"])) == (1, 28, {})

@@ -28,6 +28,7 @@ import threading
 import torch
 
 from .indexer_score import lowest_index_topk, select_candidate_blocks
+from .recorded_token import TokenRecorder
 
 __all__ = ["DeepseekV41Cache", "cache_enabled", "cache_pays", "one_token_step"]
 
@@ -91,6 +92,14 @@ class _Rows:
     def __init__(self, x):
         self.data = x
 
+    def reserve(self, need):
+        """Room for ``need`` rows. Called before a step, so no write inside it moves the rows."""
+        have = self.data.shape[1]
+        if need > have:
+            grown = self.data.new_zeros(self.data.shape[0], need, self.data.shape[2])
+            grown[:, :have] = self.data
+            self.data = grown
+
     def write(
         self,
         column,
@@ -98,14 +107,6 @@ class _Rows:
         keep = None,
     ):
         """value [b, d] at column [b]; ``keep`` [b] False leaves the row as it is."""
-        need = int(column.max()) + 1
-        have = self.data.shape[1]
-        if need > have:
-            grown = self.data.new_zeros(
-                self.data.shape[0], max(need, 2 * have, 64), self.data.shape[2]
-            )
-            grown[:, :have] = self.data
-            self.data = grown
         row = torch.arange(self.data.shape[0], device = self.data.device)
         column = column.to(self.data.device).clamp_min(0)
         value = value.to(self.data)
@@ -121,7 +122,11 @@ class DeepseekV41Cache:
 
     def __init__(self, lengths, columns, window, context_ids):
         self.lengths = lengths  # [b] tokens held per row
-        self.columns = columns  # input columns seen, left padding included
+        self.columns = (
+            columns  # input columns seen, left padding included: no row holds more tokens
+        )
+        self.limit = None  # columns this generate call can reach, when known
+        self.ratios = {}  # KV source layer -> tokens per compressed row
         self.window = window
         self.context_ids = context_ids  # [b, n] last token ids, -1 before the row starts
         self.window_kv = {}  # layer -> [b, window, d], slot = position % window
@@ -129,6 +134,7 @@ class DeepseekV41Cache:
         self.compressed = {}  # KV source layer -> _Rows
         self.index_keys = {}  # layer that owns indexer keys -> _Rows
         self.prefilling = True
+        self.recorder = TokenRecorder()
         self.step = {}
 
     def get_seq_length(self, layer_idx = 0):
@@ -139,7 +145,20 @@ class DeepseekV41Cache:
 
     get_max_length = get_max_cache_shape
 
+    def on_device(self, device):
+        """Whether every tensor a step reads or writes is on ``device``."""
+        rows = [r.data for store in (self.compressed, self.index_keys) for r in store.values()]
+        states = [*self.window_kv.values(), *self.pending.values(), *rows, self.lengths]
+        return all(t.device == device for t in states)
+
+    def states_a_step_reads_and_writes(self):
+        """(live, copy) of what a second run of the same step would find changed: its other writes land in the same
+        rows with the same values."""
+        return [(t, t.clone()) for t in self.pending.values()]
+
     def _tensors(self, fn):
+        if self.recorder.graph is not None:
+            self.recorder.drop("the rows moved")
         self.lengths, self.context_ids = fn(self.lengths), fn(self.context_ids)
         for store in (self.window_kv, self.pending):
             for key in store:
@@ -162,14 +181,31 @@ class DeepseekV41Cache:
             "Unsloth: DeepSeek-V4.1's cache cannot drop tokens (assisted decoding). Pass use_cache = False."
         )
 
+    def reserve(self):
+        """Room for the next token's rows in one go (to the end of the call when that is known): the bound is the host's
+        column count, so no step reads a length back from the card."""
+        for layer, rows in self.compressed.items():
+            ratio = self.ratios[layer]
+            need = self.columns // ratio + 1
+            if need > rows.data.shape[1]:
+                room = max(need, 2 * rows.data.shape[1], 64)
+                if self.limit is not None and self.limit >= self.columns + 1:
+                    room = max(need, -(-self.limit // ratio))
+                if self.recorder.graph is not None:
+                    self.recorder.drop("the cache grew")
+                rows.reserve(room)
+                if layer in self.index_keys:
+                    self.index_keys[layer].reserve(room)
+
     def begin_step(self, input_ids):
+        self.reserve()
         self.step = {}
         self.context_ids = torch.cat(
             [self.context_ids, input_ids.to(self.context_ids.device)], dim = 1
         )[:, 1:]
 
     def end_step(self):
-        self.lengths = self.lengths + 1
+        self.lengths.add_(1)
         self.columns += 1
         self.step = {}
 
@@ -190,8 +226,9 @@ class DeepseekV41Cache:
         self.window_kv[layer] = kv.masked_fill(~real.unsqueeze(-1), 0)
         if attn.is_kv_source:
             self.compressed[layer] = _Rows(shared["compress_kv"].to(kv.dtype))
+            self.ratios[layer] = attn.compress_ratio
             if attn.compress_ratio > 1:
-                self.pending[layer] = _take_rows(x, last.clamp_min(0))
+                self.pending[layer] = _take_rows(x, last.clamp_min(0)).clone()
         if attn.is_index_source and attn.indexer.owns_k:
             keys = shared.get("index_k")
             if keys is None or keys.shape[1] != x.shape[1] // attn.compress_ratio:
@@ -258,7 +295,7 @@ class DeepseekV41Cache:
                 )
             latent = attn.compressor(torch.cat([self.pending[layer].to(x), x], dim = 1))
             done = (position % 2 == 1)[:, 0]
-            self.pending[layer] = x
+            self.pending[layer].copy_(x)
         # group j sits at position j * ratio (model.py:733)
         cos, sin = _rope_cos_sin(group * ratio, inv_freq)
         self.compressed[layer].write(group[:, 0], apply_rotary(latent, cos, sin)[:, 0], done)
@@ -278,7 +315,10 @@ class DeepseekV41Cache:
         if indexer.owns_k:
             step["index_source"] = attn.layer_idx
         lens = (position + 1) // attn.compress_ratio  # [b, 1] visible groups
-        width = int(lens.max())
+        # The host's bound on the visible groups; recorded steps need one width for the whole call.
+        width = (self.columns + 1) // attn.compress_ratio
+        if self.recorder.asked and self.recorder.refused is None:
+            width = self.index_keys[step["index_source"]].data.shape[1]
         if width == 0:
             return position.new_empty(x.shape[0], 0)
         keys = self.index_keys[step["index_source"]].data[:, :width].to(x.device)
