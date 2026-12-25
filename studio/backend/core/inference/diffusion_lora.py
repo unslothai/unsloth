@@ -804,7 +804,7 @@ def resolve_one(
         return ResolvedLora(spec_id, sanitize_alias(spec_id), path, entry.fmt, weight)
 
     def fetch(name: str) -> str:
-        return hf_hub_download_with_xet_fallback(
+        path = hf_hub_download_with_xet_fallback(
             entry.repo_id,
             name,
             hf_token,
@@ -812,6 +812,8 @@ def resolve_one(
             local_files_only = local_files_only,
             reuse_other_cache_root = local_files_only,
         )
+        # Windows: a fresh download spells a subfolder with "\", a cache hit with "/"; loaded adapters are matched by path.
+        return str(Path(path))
 
     path = fetch(entry.weight_name)
     path_2 = fetch(entry.weight_name_2) if entry.weight_name_2 else None

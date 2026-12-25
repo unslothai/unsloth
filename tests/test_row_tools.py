@@ -61,6 +61,17 @@ def test_rollout_prompts_show_each_rows_tools(prompts, kind, form):
         assert sum(f'"name": "{name}"' in text for name in NAMES) == (form != "none")
 
 
+def test_individually_encoded_function_schemas():
+    from unsloth._row_tools import grpo_batch_tools, row_tools
+
+    first, second = _tools("lookup")[0], _tools("search")[0]
+    first["function"]["parameters"]["default"] = None
+    strings = [json.dumps(first["function"]), json.dumps(second)]
+    assert row_tools(strings) == [first, second]
+    assert row_tools(json.dumps(strings)) == [first, second]
+    assert grpo_batch_tools([{"prompt": "query", "tools": strings}]) == [("query", [first, second])]
+
+
 def test_row_tools_reads_lists_and_json_and_ignores_the_rest():
     from unsloth._row_tools import grpo_batch_tools, row_tools
 
