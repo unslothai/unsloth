@@ -39,7 +39,7 @@ NO_BUILTIN_CONTAINER_REASON = (
 )
 NO_DESKTOP_REASON = (
     "Start Unsloth in a signed-in Windows session: it runs as a service or a scheduled task now, and "
-    "Windows does not let this Python start in the sandbox without a desktop."
+    "Windows does not let this program start in the sandbox without a desktop."
 )
 
 
@@ -503,8 +503,11 @@ def probe(
             cancel_event,
             **({"egress_rules": True} if egress_rules else {}),
         )
+        moved = False
         with _lock:
             if generation == _generation and (cancel_event is None or not cancel_event.is_set()):
+                before = _cache.get(key)
+                moved = before is not None and before[0] != result[0]
                 _cache[key] = result
                 if isinstance(result[1], UncleanProbe):
                     misses = _recheck.get(key, (0.0, 0))[1]
@@ -512,6 +515,10 @@ def probe(
                     _recheck[key] = (time.monotonic() + wait, misses + 1)
                 else:
                     _recheck.pop(key, None)
+        # The shell a chat is told about follows the shell that now runs.
+        tools = sys.modules.get(f"{__package__}.tools") if moved else None
+        if tools is not None:
+            tools.reset_terminal_profile_cache()
         return result
     finally:
         with _lock:

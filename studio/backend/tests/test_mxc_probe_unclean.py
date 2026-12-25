@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.inference import mxc_probe, os_sandbox, sandbox_windows_mxc
+from core.inference import mxc_probe, os_sandbox, sandbox_windows_mxc, tools
 
 DLL_INIT_FAILED = 0xC0000142
 
@@ -96,6 +96,31 @@ def test_nobody_waits_twice_for_the_whole_time_limit(host, tmp_path, monkeypatch
     while mxc_probe.probe(python) != OK and time.monotonic() < deadline:
         time.sleep(0.01)
     assert mxc_probe.probe(python) == OK and host.calls == 2
+
+
+def test_a_chat_is_told_the_shell_that_runs_after_a_later_check(host, tmp_path, monkeypatch):
+    """Git Bash cannot start in the sandbox; cmd can, but its first check got no answer."""
+    bash, cmd = str(tmp_path / "bash.exe"), str(tmp_path / "cmd.exe")
+    monkeypatch.setattr(tools.sys, "platform", "win32")
+    monkeypatch.delenv("UNSLOTH_MXC_TERMINAL_CMD", raising = False)
+    monkeypatch.setattr(tools, "_windows_bash", lambda: bash)
+    monkeypatch.setattr(tools, "_windows_system_cmd", lambda: cmd)
+    monkeypatch.setattr(tools, "_request_profile", [None, 0.0])
+
+    def capability(*, execution_kind, selected_executable):
+        available, reason = mxc_probe.probe(selected_executable, execution_kind = execution_kind)
+        return SimpleNamespace(available = available, reason = reason)
+
+    monkeypatch.setattr(tools.os_sandbox, "capability_snapshot", capability)
+    host.answers = [
+        (False, mxc_probe.MSYS_NAMESPACE_REASON),
+        (False, mxc_probe._unclean("crashed")),
+        OK,
+    ]
+    assert tools._profile_for_request() == tools._terminal_profile() == "bash"
+    host.now += 61
+    assert tools._terminal_profile() == "cmd_isolated"  # a tool call asks again
+    assert tools._profile_for_request() == "cmd_isolated" and host.calls == 3
 
 
 def test_the_settings_page_asks_again_too(monkeypatch):
