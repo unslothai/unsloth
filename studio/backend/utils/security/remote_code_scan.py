@@ -478,17 +478,14 @@ def _scan_content(content: str, filename: str) -> list[Finding]:
     return findings
 
 
-# Where the patterns begin to read on to the end of the file, and escaped quotes, which do so within their line when the
-# evidence is written. Places times length bounds their work.
+# Every place where a pattern reads on to the end of the file must match _SCAN_STARTS_RE or _SCAN_IN_CHILD_RE.
 _SCAN_STARTS_RE = re.compile(
     r"(?i:/tmp/|/bin/|hkey_|os\.environ|open|path|read_|compile|array|chr|decode|rsa|service|secret|token"
     r"|password|api_key|private_key|\.add|\.write|zipfile|virtualbox|vmware|txt|resolver|glob|exec|eval"
     r"|import_|mnemonic|while|browser)|\\['\"]|\s{99}|\d{99}"
 )
 _MAX_WORK_HERE = 10_000_000
-# Every pattern reads all of the text at least once.
 _MAX_LENGTH_HERE = 500_000
-# Their patterns also read on from a second place, which the product above does not count.
 _SCAN_IN_CHILD_RE = re.compile(r"socket|-----BEGIN|sleep\s*\(|rotate\s*=|chmod")
 _MAX_WORKER_SECONDS = 60
 
@@ -505,8 +502,7 @@ def _scan_files(files: dict[str, str]) -> list[Finding]:
 
 
 def _scan_in_child(files: dict[str, str]) -> list[Finding]:
-    """The same scan in a child process: `re` holds the interpreter lock, so here one long file would stop every other
-    request. Files it cannot finish are reported as a finding nobody can approve, never as clean."""
+    """Scans in a child process, as `re` holds the interpreter lock; a failure is a CRITICAL finding, never clean."""
     backend = str(pathlib.Path(__file__).parents[2])
     # Named here too, for a Python that is told not to import from its working directory.
     python_path = filter(None, [backend, os.environ.get("PYTHONPATH")])
@@ -525,7 +521,7 @@ def _scan_in_child(files: dict[str, str]) -> list[Finding]:
         )
         # The last line: a log handler may write to stdout, too.
         return [Finding(**f) for f in json.loads(child.stdout.splitlines()[-1])]
-    except Exception as exc:  # no answer of any kind may read as clean
+    except Exception as exc:
         logger.warning("Could not finish the scan of %d Python files: %s", len(files), exc)
         return [Finding(CRITICAL, name, "could-not-be-scanned") for name in files]
 

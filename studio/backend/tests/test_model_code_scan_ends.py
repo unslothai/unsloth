@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A model's Python file must not stop the server while it is scanned, and one that cannot be scanned is not clean."""
-
 import subprocess
 
 import pytest
@@ -12,7 +10,7 @@ from utils.security import remote_code_scan as scan
 
 try:
     from re import _parser as regex
-except ImportError:  # Python 3.10 and older
+except ImportError:
     import sre_parse as regex
 
 _BAD = (
@@ -41,7 +39,6 @@ def _in_child(monkeypatch):
 
 
 def _ways(parsed):
-    """Every way through a parsed pattern, without its groups and alternatives."""
     ways = [[]]
     for op, value in parsed:
         if op is regex.SUBPATTERN:
@@ -55,7 +52,6 @@ def _ways(parsed):
 
 
 def _text(parsed):
-    """A text that the parsed pattern matches."""
     out = ""
     for op, value in parsed:
         if op in (regex.MAX_REPEAT, regex.MIN_REPEAT):
@@ -72,7 +68,6 @@ def _text(parsed):
 
 
 def _reads_on(op, value):
-    """Whether this part of a pattern can go on to the end of the file."""
     if op not in (regex.MAX_REPEAT, regex.MIN_REPEAT) or value[1] is not regex.MAXREPEAT:
         return False
     op, value = value[2][0]
