@@ -399,6 +399,15 @@ def test_the_activation_keeps_its_dtype_under_autocast():
             assert clamped_relu2(x.cuda().bfloat16(), 16.0).dtype == torch.bfloat16
 
 
+def test_offloading_can_read_the_routed_experts(checkpoint):
+    """offload_layers finds the expert ids by the argument's name; without it every generated token copies whole layers."""
+    offloaded = pytest.importorskip("unsloth_zoo.offloaded_experts")
+    from unsloth.models.nemochonk.modeling import NemoChonkExperts
+
+    experts = next(m for m in load(checkpoint[1]).modules() if isinstance(m, NemoChonkExperts))
+    assert offloaded._id_argument(experts)[1] == 1
+
+
 def test_generate_stops_at_the_end_token(checkpoint):
     model = load(checkpoint[1])
     generation = model.generation_config
