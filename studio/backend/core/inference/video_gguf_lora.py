@@ -40,6 +40,7 @@ def layer_class() -> Any:
             # An offload or cast hook on a factor only runs when the factor is called.
             if (
                 is_compiling()
+                or self.disable_adapters
                 or torch.is_grad_enabled()
                 or self.active_adapters != [adapter]
                 or self.merged

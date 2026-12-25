@@ -3,6 +3,7 @@
 """16-bit export of an NVFP4 / FP8 base without a LoRA adapter; save_pretrained would otherwise keep it quantized."""
 
 import contextlib
+import functools
 import inspect
 import os
 import re
@@ -15,6 +16,7 @@ __all__ = [
     "write_base_checkpoint_16bit",
     "dense_state_dict",
     "saved_as_dense",
+    "patch_packed_experts_save",
     "refuse_merged_4bit",
     "refuse_packed_merge",
 ]
@@ -25,7 +27,7 @@ _COMPANIONS = (
     "input_global_scale", "input_scale", "input_scale_ub", "input_zero_point", "output_scale", "output_zero_point",
     "activation_scale",
 )  # fmt: skip
-_EXPERT_STACKS = ("experts.gate_up_proj", "experts.down_proj")
+_EXPERT_STACKS = (".experts.gate_up_proj", ".experts.up_proj", ".experts.down_proj")
 # transformers 5.14 to 5.20 call the compressed-tensors decode DecompressExperts; its reverse_op does nothing.
 _DECODE_OPS = ("Dequantize", "DecompressExperts")
 _KV_CACHE_SCALE = re.compile(r"\.[qkv]_(?:scale|zero_point)$")
@@ -386,3 +388,36 @@ def saved_as_dense(
             setattr(config, name, value)
         for owner, quantizer in detached:
             owner.hf_quantizer = quantizer
+
+
+def patch_packed_experts_save():
+    """Save packed experts in 16 bit with no quantization config: loaders look up experts by the config's names."""
+    from transformers import PreTrainedModel
+
+    original = PreTrainedModel.save_pretrained
+    if getattr(original, "_unsloth_packed_experts_save", False):
+        return
+
+    @functools.wraps(original)
+    def save_pretrained(self, save_directory, *args, **kwargs):
+        if (
+            not getattr(self, "_unsloth_per_expert_checkpoint", False)
+            or getattr(self, "_hf_peft_config_loaded", False)
+            or quantized_base_format(self) is None  # the caller is in saved_as_dense
+        ):
+            return original(self, save_directory, *args, **kwargs)
+        bound = inspect.signature(original).bind(self, save_directory, *args, **kwargs)
+        try:
+            dense = dense_state_dict(self, bound.arguments.get("state_dict"))
+        except RuntimeError as error:
+            print(
+                f"Unsloth: the experts are saved in 16 bit next to quantized layers; vLLM may not read this. {error}"
+            )
+            return original(self, save_directory, *args, **kwargs)
+        print("Unsloth: experts are saved in 16 bit, so the saved model has no quantization.")
+        with saved_as_dense(self, dense, save_directory):
+            bound.arguments["state_dict"] = dense
+            return original(*bound.args, **bound.kwargs)
+
+    save_pretrained._unsloth_packed_experts_save = True
+    PreTrainedModel.save_pretrained = save_pretrained

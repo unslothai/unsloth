@@ -212,7 +212,7 @@ def test_pump_worker_exit_removes_early_stopping_snapshots(outputs_setup):
     backend = training.TrainingBackend.__new__(training.TrainingBackend)
     backend.__dict__.update(
         _lock = threading.Lock(),
-        _proc = SimpleNamespace(is_alive = lambda: False, exitcode = -9),
+        _proc = SimpleNamespace(pid = 4242, is_alive = lambda: False, exitcode = -9),
         _event_queue = object(),
         _read_queue = lambda q, timeout_sec = 0.25: None,
         _drain_queue = lambda q: [],

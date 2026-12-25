@@ -3267,19 +3267,54 @@ def _probe_slow_media_rows() -> dict[str, bool]:
         return {}
 
 
+def _probe_media_cards() -> dict[str, dict]:
+    try:
+        from core.inference.diffusion_device import (
+            physical_gpu_id_for_ordinal,
+            resolve_diffusion_device_target,
+        )
+        from core.inference.diffusion_transformer_quant import (
+            auto_scheme_candidates_cached,
+            dense_quant_host_capable,
+        )
+        from core.inference.media_row_speed import slow_media_rows
+
+        import torch
+
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        cards: dict[str, dict] = {}
+        for ordinal in range(count if count > 1 else 0):
+            index = physical_gpu_id_for_ordinal(ordinal)
+            if index is None:
+                return {}
+            target = resolve_diffusion_device_target(ordinal = ordinal)
+            dense = bool(dense_quant_host_capable(target))
+            cards[str(index)] = {
+                "dense_quant_supported": dense,
+                "dense_quant_schemes": list(auto_scheme_candidates_cached(target)) if dense else [],
+                "slow_media_rows": slow_media_rows(target),
+            }
+        first = next(iter(cards.values()), None)
+        return cards if any(card != first for card in cards.values()) else {}
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return {}
+
+
 # Resolved off the polled path; None until the post-warm worker or a request holding ML answers.
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
+_media_cards: dict[str, dict] = {}
 
 
 def _refresh_dense_quant_capability() -> bool:
     """Resolve the dense-quant bit and cache it. Imports torch and torchao; never call from a route
     that has not already got them."""
-    global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows
+    global _dense_quant_capability, _dense_quant_scheme_ladder, _slow_media_rows, _media_cards
     _dense_quant_capability = _probe_dense_quant_supported()
     _dense_quant_scheme_ladder = _probe_dense_quant_schemes() if _dense_quant_capability else []
     _slow_media_rows = _probe_slow_media_rows()  # not the dense bit's: Radeon has no dense quant
+    _media_cards = _probe_media_cards()
     return _dense_quant_capability
 
 
@@ -3334,26 +3369,37 @@ def _probe_quantised_streaming(supported: Any) -> bool:
         return False
 
 
-def _quantised_streaming() -> bool:
-    """The streaming bit for ``/api/system``. Resolved here only once a load has already loaded every
-    module it reads, since a cold warm (UNSLOTH_STUDIO_DISABLE_TORCH_WARM=1) never resolves it.
-    Needs each module initialised (probing mid-load races the load), not core.inference.video (image loads skip it)."""
-    if _quantised_streaming_capability is None and all(
+def _media_stack_ready(*more: str) -> bool:
+    return all(
         (module := sys.modules.get(name)) is not None
         and not getattr(getattr(module, "__spec__", None), "_initializing", False)
         for name in (
             "torch",
-            "torchao",
             "diffusers",
             "diffusers.hooks",
             "diffusers.hooks.group_offloading",
+            *more,
         )
-    ):
+    )
+
+
+def _quantised_streaming() -> bool:
+    """Waits for the media stack to finish initialising. Does not need core.inference.video."""
+    if _quantised_streaming_capability is None and _media_stack_ready("torchao"):
         try:
             return _refresh_quantised_streaming_capability()
-        except Exception:  # noqa: BLE001 -- the picker then keeps the tier hidden
+        except Exception:  # noqa: BLE001
             return False
     return bool(_quantised_streaming_capability)
+
+
+_media_probe_failed = False
+
+
+def _media_capabilities_pending() -> bool:
+    return not _media_probe_failed and (
+        _dense_quant_capability is None or _quantised_streaming_capability is None
+    )
 
 
 def _nvidia_backend() -> bool:
@@ -3522,6 +3568,7 @@ def get_system_info(
     fingerprint a host, which matters in -H 0.0.0.0 / Colab / Tauri-relayed
     setups where remote callers can reach /api/system.
     """
+    global _media_probe_failed
     import platform
     import psutil
     import os
@@ -3546,14 +3593,17 @@ def get_system_info(
         install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
-            if window_open:
+            # A load keeps this window closed, and without torchao no later poll answers.
+            if window_open or (_media_capabilities_pending() and _media_stack_ready()):
                 try:
                     _refresh_dense_quant_capability()
                 except Exception as exc:
                     logger.debug("dense quant capability unavailable: %s", exc)
                 try:
                     _refresh_quantised_streaming_capability()
+                    _media_probe_failed = False
                 except Exception as exc:
+                    _media_probe_failed = True
                     logger.debug("quantised streaming capability unavailable: %s", exc)
 
     gpu_info, inference_gpu_info = _get_cached_system_gpu_info(
@@ -3676,8 +3726,10 @@ def get_system_info(
         "dense_quant_schemes": _dense_quant_schemes(),
         # Rows the model lists label by this card's measured speed. Additive key.
         "slow_media_rows": dict(_slow_media_rows),
+        "media_cards": dict(_media_cards),
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
+        "media_capabilities_pending": _media_capabilities_pending(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
         "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.

@@ -578,6 +578,16 @@ def test_a_new_strength_is_the_fresh_load_bit_for_bit(
         assert not b[:, :3].any()
         assert n not in _LAYERS[1:3] or torch.equal(b[:, 3:], want[f"{n}.B"])
     assert not _change(monkeypatch, backend, files(0.0, 0.6))  # an unchanged load is a real one
+    # Left out is the same as 0, and a LoRA swapped for another one is a load.
+    switched = {k: v.clone() for k, v in now.items()}
+    assert _change(monkeypatch, backend, files(1.3, 0.6))
+    assert _change(monkeypatch, backend, files(1.3, 0.6)[1:])
+    _same_bits(_factors(dit), switched)
+    assert not _change(monkeypatch, backend, files(1.3, 0.6)[::-1])
+    three = _factor_file(tmp_path, dit, "three", 3, torch.float32)
+    assert not _change(monkeypatch, backend, [(three, 1.0), (two, 0.6)])
+    assert _change(monkeypatch, backend, files(1.3, 0.35))
+    _same_bits(_factors(dit), fresh(1.3, 0.35))
 
 
 def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved, tmp_path):  # noqa: F811
@@ -622,6 +632,18 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
         got = clip(backend, f"changed{strength}")
         assert same(got, clip(loaded(strength), f"fresh{strength}")), strength
         assert not same(got, first)
+    # Taken out of the picker: the model's own clip, and no factor is multiplied.
+    assert _change(monkeypatch, backend, [])
+    pipe = backend._state.pipe
+    held = [m for m in pipe.transformer.modules() if hasattr(m, "lora_A")]
+    factors = [(m.lora_A, m.lora_B) for m in held]
+    for m in held:
+        m.lora_A = m.lora_B = torch.nn.ModuleDict()
+    assert held and same(clip(backend, "left out"), clip(loaded(0.0), "never had it"))
+    for m, (a, b) in zip(held, factors):
+        m.lora_A, m.lora_B = a, b
+    assert _change(monkeypatch, backend, [(path, 1.0)])
+    assert same(clip(backend, "back"), first)
 
 
 def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp_path):
@@ -668,6 +690,51 @@ def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp
     setattr(held, video_lora.SIDE_BRANCH_SOURCE_ATTR, None)
     Path(path).unlink()
     assert not again()
+
+
+def test_a_lora_switched_off_keeps_its_memory_price(monkeypatch, tmp_path):
+    """Its factors still stream with the blocks, so a peak measured on the bare model is too low for it."""
+    dit, connectors = _models("2.5")
+    path = _factor_file(tmp_path, dit, "one", 3, torch.float32)
+    pipe = _loaded(_pack(dit), connectors, [(path, 1.0)])
+    backend = _resident(pipe)
+    backend._state.kind = "gguf"
+
+    def key():
+        return video_mod._memory_levers_key(backend._state).get("loras")
+
+    assert key() == "one"
+    assert _change(monkeypatch, backend, [(path, 0.4)]) and key() == "one"
+    assert _change(monkeypatch, backend, [(path, 0.0)]) and key() == "one|off"
+    assert _change(monkeypatch, backend, [(path, 1.0)]) and key() == "one"
+    assert _change(monkeypatch, backend, []) and key() == "one|off"
+
+
+def test_leaving_it_out_loads_the_model_where_that_is_the_faster_one(monkeypatch, tmp_path):
+    """Ryzen AI Max: only a GGUF without a LoRA runs its attention in INT8."""
+    from core.inference import diffusion_gguf_w8a8 as w8
+    from core.inference import diffusion_int8_attention as int8_attention
+    from core.inference import diffusion_int8_attention_dispatch as dispatch
+
+    card = types.SimpleNamespace(torch_device = "cuda:0")
+    path = None
+    for arch, whole, stays in (
+        ("gfx1151", True, False),
+        ("gfx1151", False, True),
+        ("", True, True),
+    ):
+        monkeypatch.setattr(int8_attention, "_gfx_arch", lambda index, arch = arch: arch)
+        monkeypatch.setattr(dispatch, "sys", types.SimpleNamespace(platform = "linux"))
+        dit, connectors = _models("2.5")
+        path = path or _factor_file(tmp_path, dit, "one", 3, torch.float32)
+        pipe = _loaded(_pack(dit), connectors, [(path, 1.0)])
+        setattr(dit, w8._WHOLE, whole)
+        assert video_lora.record_packed_source(pipe, REQUEST, [("one", 1.0)], [path], target = card)
+        backend = _resident(pipe)
+        assert video_lora.switchable_loras(pipe) == (["one"] if stays else [])
+        assert _change(monkeypatch, backend, [(path, 0.4)])
+        assert _change(monkeypatch, backend, []) is stays
+        assert backend._keeps_loras(None) is stays
 
 
 def test_a_cast_denoiser_loads_again(monkeypatch, tmp_path):
@@ -747,3 +814,10 @@ def test_another_gguf_is_not_a_strength_change(monkeypatch, tmp_path):
     assert request("a-Q4_K_M.gguf", base = str(tmp_path)) != first
     (tmp_path / "a-Q4_K_M.gguf").write_bytes(b"new weights")
     assert request("a-Q4_K_M.gguf") != first
+    # A load may also name the file itself.
+    file = tmp_path / "a-Q6_K.gguf"
+    for name in (file.name, None):
+        mark = video_mod._local_file_mark(str(file), name)
+        assert mark and mark == video_mod._local_file_mark(str(tmp_path), file.name)
+    assert video_mod._local_file_mark("unsloth/LTX-2.5-GGUF", file.name) is None
+    assert video_mod._local_file_mark(str(tmp_path), None) is None

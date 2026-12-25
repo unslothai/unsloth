@@ -2763,12 +2763,13 @@ def _loading_model_matches_deleted_path(loading_model: object, deleted_path: Pat
 
 
 def _active_diffusion_backend():
-    """The live Images engine, or None when this install has no diffusion stack. Fails OPEN on import: a
-    chat-only install (no diffusers) must still be able to delete its fine-tuned models. Reading the
+    """The live Images engine, or None when it was never used or this install has no diffusion stack. Fails
+    OPEN on import: a chat-only install must still be able to delete its fine-tuned models. Reading the
     returned backend's state is what fails closed."""
     try:
-        from core.inference.diffusion_engine_router import get_active_diffusion_engine
-        return get_active_diffusion_engine()
+        from core.inference.gpu_arbiter import DIFFUSION
+        from core.inference.media_keepwarm import engine_if_imported
+        return engine_if_imported(DIFFUSION)
     except Exception as e:
         logger.debug(f"Images engine unavailable during delete guard: {e}")
         return None
@@ -2776,8 +2777,9 @@ def _active_diffusion_backend():
 
 def _active_video_backend():
     try:
-        from core.inference.video import get_video_backend
-        return get_video_backend()
+        from core.inference.gpu_arbiter import VIDEO
+        from core.inference.media_keepwarm import engine_if_imported
+        return engine_if_imported(VIDEO)
     except Exception as e:
         logger.debug(f"Video backend unavailable during delete guard: {e}")
         return None

@@ -928,13 +928,13 @@ def test_expert_merge_in_blocks(tmp_path, monkeypatch):
     deltas = {k: f for k, f in inkling2._inkling2_lora_deltas(model).items() if ".experts." in k}
     assert deltas
     whole, scratch = {k: f() for k, f in deltas.items()}, {}
-    copied, cpu = [], torch.Tensor.cpu
-    monkeypatch.setattr(torch.Tensor, "cpu", lambda t: (copied.append(t.shape), cpu(t))[1])
+    copied, to_float = [], torch.Tensor.float
+    monkeypatch.setattr(torch.Tensor, "float", lambda t: (copied.append(t.shape), to_float(t))[1])
     for key, delta in deltas.items():
         for block in (slice(0, 8), slice(8, 16)):
             copied.clear()
             assert torch.equal(delta(block, scratch = scratch), whole[key][block]), key
-            # Only the factors of the asked experts leave the GPU.
+            # Only the factors of the asked experts are converted and copied.
             assert [shape[0] for shape in copied] == [len(range(10)[block])] * 2
         assert len(scratch) == 1
     monkeypatch.undo()
@@ -958,6 +958,65 @@ def test_expert_merge_in_blocks(tmp_path, monkeypatch):
             assert delta.abs().max() > 0.01
             assert torch.equal(value, (before[key] + delta).to(torch.bfloat16).float()), key
     assert checked == len(whole)
+
+
+@pytest.mark.parametrize("room", [8, 2, 0])
+def test_expert_merge_on_the_card_equals_the_cpu_merge(tmp_path, monkeypatch, room):
+    """The card's route, run on `cuda` when there is one and on the CPU otherwise. `room`: the experts that fit."""
+    import peft
+    from transformers import AutoModelForImageTextToText
+
+    inkling2 = _inkling2()
+    assert inkling2.register_inkling2_expert_dequantization()
+    tiny = _tiny
+    monkeypatch.setitem(globals(), "_tiny", lambda loop: tiny(loop, 10))
+    q, _ = _quantized_checkpoint(tmp_path, True)
+    base = AutoModelForImageTextToText.from_pretrained(q, dtype = torch.bfloat16)
+    config = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = inkling2.inkling2_lora_target_modules(base, ["q_proj"]),
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    model = peft.get_peft_model(base, config)
+    torch.manual_seed(6)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data.normal_(0, 0.1)
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "cpu"))
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    collect, merge, steps = inkling2._inkling2_lora_deltas, inkling2._merge_experts_on_card, []
+
+    def on_the_card(model):
+        deltas = collect(model)
+        for delta in deltas.values():
+            if hasattr(delta, "device"):
+                delta.device = torch.device("cuda")
+        return deltas
+
+    def merge_here(unpack, found, delta, _, *rest):
+        def small(part):
+            if len(part["weight"]) > room:
+                raise torch.OutOfMemoryError("no room")
+            return unpack(part)
+
+        result = merge(small, found, delta, device, *rest)
+        steps.append((rest[-1]["step"], result is not None))
+        return result
+
+    monkeypatch.setattr(inkling2, "_inkling2_lora_deltas", on_the_card)
+    monkeypatch.setattr(inkling2, "_merge_experts_on_card", merge_here)
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "card"))
+    assert set(steps) == {(room, room > 0)}
+    assert len(steps) == 1 if room == 0 else len(steps) > 2  # a full card is asked only once
+    want, got = _checkpoint(tmp_path / "cpu"), _checkpoint(tmp_path / "card")
+    assert want.keys() == got.keys()
+    for key, value in want.items():
+        if device.type == "cpu" or not value.is_floating_point():
+            assert torch.equal(got[key], value), key
+        else:  # a product on the card may differ in its last float32 bit
+            assert torch.allclose(got[key].float(), value.float(), rtol = 2**-7, atol = 1e-6), key
 
 
 def test_expert_delta_relative_to_residual_snapshot(tmp_path):

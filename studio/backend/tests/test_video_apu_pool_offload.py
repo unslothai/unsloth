@@ -254,10 +254,17 @@ def test_the_model_a_load_replaces_does_not_send_it_beside_the_pool(
     assert ask() == (None, second_run)
 
 
-def _mac(monkeypatch, gib):
+def _mac(
+    monkeypatch,
+    gib,
+    *,
+    working_set_gib = None,
+    in_use_gib = 2,
+):
     _target(monkeypatch, device = "mps", backend = "mps", vendor = "apple")
-    memory = DeviceMemory("mps", "mps", "unified_memory", (gib - 2) * GIB, gib * GIB)
-    monkeypatch.setattr(V, "snapshot_device_memory", lambda _t: memory)
+    working_set = None if working_set_gib is None else int(working_set_gib * GIB)
+    monkeypatch.setattr(dm, "_system_memory_mib", lambda: (gib * GIB, (gib - in_use_gib) * GIB))
+    monkeypatch.setattr(dm, "_metal_working_set_mib", lambda: (working_set, 0))
     monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
 
 
@@ -267,6 +274,41 @@ def test_a_mac_hears_before_the_download(monkeypatch, sizes, gib, refused):
     _mac(monkeypatch, gib)
     message = _early("ltx-2.5", LTX_25, kind = "gguf", file_gb = 14.0)
     assert (message is not None) is refused
+
+
+@pytest.fixture
+def mac_sizes(monkeypatch, sizes):
+    """No hosted Wan encoder for Macs: it loads in bf16."""
+    import core.inference.diffusion_te_prequant as te
+    monkeypatch.setattr(
+        te, "te_prequant_budget_scale", lambda fam, **_k: 0.55 if fam.name == "ltx-2.5" else 1.0
+    )
+
+
+# (family, base, GGUF's GB, Mac, GiB its GPU may use)
+_JUST_TOO_LARGE = [
+    ("ltx-2.5", LTX_25, 14.0, 36, 27),
+    ("ltx-2.5", LTX_25, 8.5, 32, 21.3),
+    ("wan2.2-ti2v-5b", WAN_5B, 3.43, 24, 16),
+]
+
+
+@pytest.mark.parametrize("name, base, file_gb, gib, working_set_gib", _JUST_TOO_LARGE)
+def test_a_mac_counts_what_macos_and_studio_hold(
+    monkeypatch, mac_sizes, name, base, file_gb, gib, working_set_gib
+):
+    """These fit an empty Mac only: they were downloaded in full and then refused."""
+    _mac(monkeypatch, gib, working_set_gib = working_set_gib, in_use_gib = 4)
+    assert _early(name, base, kind = "gguf", file_gb = file_gb) is not None
+
+
+@pytest.mark.parametrize("name, base, file_gb, gib, working_set_gib", _JUST_TOO_LARGE)
+def test_a_mac_with_enough_free_memory_now_is_never_refused(
+    monkeypatch, mac_sizes, name, base, file_gb, gib, working_set_gib
+):
+    """Less in use than usual: what the load itself takes now is downloaded."""
+    _mac(monkeypatch, gib, working_set_gib = working_set_gib, in_use_gib = 0)
+    assert _early(name, base, kind = "gguf", file_gb = file_gb) is None
 
 
 def test_a_size_that_cannot_be_known_is_no_refusal(monkeypatch, sizes):

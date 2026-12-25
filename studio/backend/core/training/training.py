@@ -141,6 +141,17 @@ def _reap_descendants(descendants: list, timeout: float = 5.0) -> None:
             pass
 
 
+def _sweep_worker_folders(proc) -> None:
+    """Encoded audio rows, S3 downloads: a killed worker cannot remove them. Never raises."""
+    if proc is None or proc.is_alive():
+        return
+    from core.export.orchestrator import _sweep_reap_staging_of
+
+    _sweep_reap_staging_of(proc.pid)
+    # The other ranks of a multi-GPU run own folders under their own pids.
+    _sweep_reap_staging_of(None)
+
+
 @dataclass(frozen = True)
 class TrainingStartRequestRecord:
     start_request_id: str
@@ -2697,6 +2708,7 @@ class TrainingBackend:
                     "Failed to clean up in-flight dirs under %s",
                     output_dir,
                 )
+        _sweep_worker_folders(proc)
 
     def _handle_stall_event(self, event: dict) -> None:
         """First model-load stall respawns the worker over HTTP; later stalls surface as errors."""
@@ -3225,6 +3237,7 @@ class TrainingBackend:
             except Exception:
                 logger.exception("Training event pump: finalization after worker exit failed")
             self._pump_running = False
+            _sweep_worker_folders(proc)
             return
 
     def _has_current_resume_checkpoint(self, output_dir, step) -> bool:

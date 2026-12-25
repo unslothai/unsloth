@@ -205,6 +205,7 @@ from .diffusion_memory import (
     apu_pool_offload_fits,
     apu_pool_replans,
     apu_pool_takes,
+    mac_memory_at_best,
     replans_on_linux_apu_pool,
     shared_pool_memory,
     unified_capacity_memory,
@@ -370,7 +371,7 @@ from .video_families import (
     ltx_family_by_name,
     local_cosmos3_pipeline_family,
     local_ltx_pipeline_family,
-    pipeline_available_video_families,
+    video_family_capabilities as _video_family_capabilities,
     COSMOS3_CONTINUATION_FRAMES,
     DEFAULT_VIDEO_CONTINUATION_KEEP,
     VideoFamily,
@@ -947,12 +948,16 @@ def _video_comfy_key_map(fam: Any) -> Any:
 
 
 def _local_file_mark(repo_id: str, filename: Optional[str]) -> Optional[tuple[int, int]]:
-    """Size and time of ``filename`` in a local folder: a file exported again is another model. None for a Hub pick."""
+    """Size and time of a local checkpoint (``repo_id`` is its folder, or the file itself): one exported again is another
+    model. None for a Hub pick."""
     try:
-        st = (Path(repo_id).expanduser() / str(filename)).stat() if filename else None
+        root = Path(repo_id).expanduser()
+        if not (filename or root.is_file()):
+            return None
+        st = (root if root.is_file() else root / str(filename)).stat()
     except (OSError, RuntimeError, ValueError):
         return None
-    return st and (st.st_size, st.st_mtime_ns)
+    return (st.st_size, st.st_mtime_ns)
 
 
 def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
@@ -8301,10 +8306,13 @@ def _memory_levers_key(state: Any) -> dict[str, str]:
         getattr(state, "pipe", None), getattr(state, "offload_policy", None)
     )
     key = {"memory_levers": levers} if levers else {}
-    # Kept beside a GGUF, a LoRA streams with its blocks: a peak covers only loads with the same ones.
-    loras = video_lora.baked_lora_specs(getattr(state, "pipe", None))
+    # Kept beside a GGUF, a LoRA streams with its blocks, switched off too: a peak covers only loads with the same ones.
+    pipe = getattr(state, "pipe", None)
+    loras = video_lora.held_loras(pipe)
     if loras and getattr(state, "kind", None) == "gguf":
-        key["loras"] = "|".join(sorted(str(spec["id"]) for spec in loras))
+        key["loras"] = "|".join(sorted(loras)) + (
+            "" if video_lora.baked_lora_names(pipe) else "|off"
+        )
     return key
 
 
@@ -9085,20 +9093,6 @@ def _probe_target(request_shape: dict[str, Any]) -> Any:
         except Exception:  # noqa: BLE001 - fall back to the probe's own default
             dtype = None
     return types.SimpleNamespace(device = request_shape.get("device"), dtype = dtype)
-
-
-@functools.cache
-def _video_family_capabilities(
-    *, detect_device: bool = True
-) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    # Cache provisional and measured catalogs separately: idle status must not import torch,
-    # and on Metal the actual device probe allocates and syncs, so later polls reuse its answer.
-    device = resolve_diffusion_device_target().device if detect_device else None
-    available = pipeline_available_video_families(device = device)
-    return (
-        tuple(fam.name for fam in available),
-        tuple(fam.name for fam in available if fam.modular_workflow),
-    )
 
 
 def _return_direct_loaded_modules(
@@ -13479,7 +13473,7 @@ class VideoBackend:
         before_eviction: bool = False,
     ) -> Optional[str]:
         """The unified-memory refusal the load would end with, before its files are fetched: the load's own price,
-        against all the memory the device has. Never stricter than the load: a size it cannot know is no refusal."""
+        against all the memory the device can give it. Never stricter than the load: a size it cannot know is no refusal."""
         if fam is None or getattr(fam, "modular_workflow", None):
             return None
         # Unlisted (offline, a local folder): the stored denoiser may be smaller than the family's bf16 one.
@@ -13520,7 +13514,11 @@ class VideoBackend:
                         encoder_from_file = getattr(target, "device", None) == "mps",
                     )
 
-                capacity = unified_capacity_memory(now)
+                # A Mac: with the least macOS and Studio hold, as image models are judged. An empty one does not exist.
+                at_best = (
+                    mac_memory_at_best(target) if getattr(target, "device", None) == "mps" else None
+                )
+                capacity = at_best or unified_capacity_memory(now)
                 plan = _plan(capacity)
                 if plan is None or unified_memory_shortfall_message(plan) is None:
                     return None
@@ -16731,6 +16729,22 @@ class VideoBackend:
                 logger = logger,
             ):
                 speed_optims += (diffusion_gguf_w8a8.SPEED_OPTIM,)
+                from .diffusion_attention import _auto_request
+                from .diffusion_int8_attention import BACKEND as INT8_ATTENTION
+                from .diffusion_int8_attention_dispatch import install_ltx2_gguf
+
+                if (
+                    attention_engaged != INT8_ATTENTION
+                    and _auto_request(attention_backend)
+                    and install_ltx2_gguf(
+                        pipe,
+                        types.SimpleNamespace(device = target.device, dtype = dtype),
+                        logger = logger,
+                        speed_active = effective_speed != SPEED_OFF,
+                        policy = int8_policy,
+                    )
+                ):
+                    attention_engaged = INT8_ATTENTION
         if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
             # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
             # workers as fit beside the mapped host weights its first onloads will pin.
@@ -17131,7 +17145,7 @@ class VideoBackend:
             if baked_loras and kind == "gguf":
                 # After the placement and the replica above: both decide whether a strength can change in place.
                 video_lora.record_packed_source(
-                    pipe, _lora_request, lora_specs, [e[1] for e in baked_loras]
+                    pipe, _lora_request, lora_specs, [e[1] for e in baked_loras], target = target
                 )
             # Opt-in (UNSLOTH_DIFFUSION_BG_COMPILE=1): off by default so the same seed twice repeats.
             from . import diffusion_bg_compile as bg_compile
@@ -17433,7 +17447,7 @@ class VideoBackend:
         return bool(from_file)
 
     def _keeps_loras(self, loras: Any) -> bool:
-        """A load without a LoRA above 0 is a plain one, unless it sets the resident build's to 0."""
+        """A load without a LoRA above 0 is a plain one, unless it switches off those the resident build holds."""
         return video_lora.has_active(loras) or video_lora.names_side_branch(
             getattr(self._state, "pipe", None), loras
         )
@@ -17445,7 +17459,8 @@ class VideoBackend:
         token: Optional[int],
         cancel_event: Any = None,
     ) -> bool:
-        """Apply a load that only changes LoRA strengths to the resident build. False: load as usual."""
+        """Apply a load that only changes LoRA strengths, or leaves LoRAs out, to the resident build. False: load as
+        usual."""
         state = self._state
         loras = asked.get("loras")
         if state is None or not video_lora.names_side_branch(state.pipe, loras):
@@ -17478,11 +17493,15 @@ class VideoBackend:
                         return False
                 start = time.monotonic()
                 try:
+                    denoiser = getattr(state.pipe, h3_denoiser_component(state.h3_task))
                     layers = video_lora.rescale_side_branch_(
-                        getattr(state.pipe, h3_denoiser_component(state.h3_task)),
-                        files,
-                        family = state.family.name,
+                        denoiser, files, family = state.family.name
                     )
+                    if video_lora.lora_off_in_place() and video_lora.skip_side_branch_(
+                        denoiser, off = not any(w for _path, w in files)
+                    ):
+                        from .diffusion_cuda_graph import reset_all
+                        reset_all(getattr(state.pipe, "_unsloth_cuda_graphs", ()))
                 except Exception as exc:  # noqa: BLE001 -- the reload builds the branch anew
                     logger.warning("video.lora_strength: loading the model instead: %s", exc)
                     return False
@@ -23452,6 +23471,7 @@ class VideoBackend:
                 "transformer_quant": None,
                 "baked_loras": [],
                 "baked_lora_specs": [],
+                "switchable_loras": [],
                 "lora_refusal": None,
                 "transformer_quant_backend": None,
                 "transformer_quant_backend_reason": None,
@@ -23548,6 +23568,7 @@ class VideoBackend:
             "baked_lora_specs": video_lora.baked_lora_specs(getattr(state, "pipe", None)),
             "lora_fuse": video_lora.lora_fuse_status(getattr(state, "pipe", None)),
             "lora_strength_in_place": video_lora.strength_in_place(getattr(state, "pipe", None)),
+            "switchable_loras": video_lora.switchable_loras(getattr(state, "pipe", None)),
             # Structural refusal only (kind, two experts); the transformer_quant refusal depends on the next load.
             "lora_refusal": video_lora.load_refusal(fam, state.kind, None),
             **_nvfp4_backend_fields(_video_transformer_quant_backend(state), owner = self),
