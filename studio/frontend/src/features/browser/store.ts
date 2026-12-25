@@ -564,6 +564,9 @@ async function releaseUnsavedChat(chat: string): Promise<void> {
   for (const tab of tabs) if (tab.chat === chat) updateTab(tab.id, { typedAt: undefined });
 }
 
+/** Files edited in a tab, which are not written to the workspace they were opened from. */
+export const tabOnlyEdits = new WeakSet<Blob>();
+
 export const useBrowserStore = create<BrowserState>((set, get) => {
   const session = loadTabSession();
   const { [NEW_CHAT]: shown, ...restoredChats } = session.chats;
@@ -917,6 +920,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       const previous = files.get(shown.fileId);
       const origin = previous && sandboxHtmlOrigins.get(previous);
       if (origin) sandboxHtmlOrigins.set(blob, origin);
+      tabOnlyEdits.add(blob);
       const fileId = newId("file");
       files.set(fileId, blob);
       // No openKey: a reopen from chat would replace the edit in place.

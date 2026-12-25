@@ -32,3 +32,14 @@ test("a project file holds Send until it is attached, and a failure is counted",
   assert.equal(await failed(true), 2);
   assert.equal(of("b").failed, 0);
 });
+
+test("an attached file is the picked one only from the same project", () => {
+  const at = (sessionId?: string) =>
+    projectFiles.withProjectPlace(new File(["x"], "a.txt"), sessionId ? { sessionId, file: "a.txt" } : undefined);
+  const held = at("project-p");
+  assert.deepEqual(
+    [at("project-p"), at("project-q"), at(), undefined].map((file) => projectFiles.isAttachedAs(held, file)),
+    [true, false, true, false],
+  );
+  assert.equal(projectFiles.isAttachedAs(at(), at("project-p")), false);
+});

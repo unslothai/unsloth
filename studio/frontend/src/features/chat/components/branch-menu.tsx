@@ -16,7 +16,7 @@ import { cn } from "@/lib/utils";
 import { FolderGitIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { GitBranchIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { listProjectFiles } from "../api/chat-api";
+import { readProjectFile } from "../api/chat-api";
 import {
   type GitBranch,
   gitBranches,
@@ -26,7 +26,7 @@ import {
 import { refreshChatProjects } from "../hooks/use-chat-projects";
 import { gitErrorText } from "../lib/git-actions";
 import { moveDraftFiles } from "../utils/draft-files";
-import { projectPlaceOf, splitProjectPath } from "../utils/project-files";
+import { projectPlaceOf } from "../utils/project-files";
 import { unsentChatFiles } from "./chat-summary";
 import { chatOnScreen, useStartInProject } from "./folder-chooser";
 import { useGitAction, useReplyElsewhere, useReplyRunning } from "./git-common";
@@ -76,12 +76,7 @@ async function filesAlsoIn(projectId: string, files: readonly File[]): Promise<F
   const found = await Promise.all(
     files.map(async (file) => {
       const place = projectPlaceOf(file);
-      if (!place) return false;
-      const { dir, name } = splitProjectPath(place.file);
-      return listProjectFiles(projectId, dir, true).then(
-        ({ entries }) => entries.some((entry) => entry.kind === "file" && entry.name === name),
-        () => false,
-      );
+      return place !== undefined && readProjectFile(projectId, place.file).then(() => true, () => false);
     }),
   );
   return files.filter((_, index) => found[index]);

@@ -194,6 +194,7 @@ import {
   isWebStart,
   entryKey,
   pageDownload,
+  tabOnlyEdits,
   useBrowserStore,
 } from "./store";
 import { requestFrameSnapshot, sendFrameCommand, useFrameAvailable } from "./page-frame";
@@ -1421,7 +1422,7 @@ const fileOf = (download: BrowserDownload | undefined): File | undefined =>
   download?.blob &&
   withProjectPlace(
     new File([download.blob], download.name, { type: libraryFileType(download.name, download.contentType ?? "") }),
-    sandboxHtmlOrigins.get(download.blob),
+    tabOnlyEdits.has(download.blob) ? undefined : sandboxHtmlOrigins.get(download.blob),
   );
 
 function tabDownload(tab: BrowserTab | undefined): BrowserDownload | undefined {

@@ -54,9 +54,9 @@ function worktreeMenu(attachments: { file?: File }[], messages: unknown[], switc
       "@/components/assistant-ui/sandbox-files": { sandboxSessionIdFor },
       "../api/project-git-api": { gitOpenWorktree: async () => ({ id: "shop-fix", name: "shop" }) },
       "../api/chat-api": {
-        listProjectFiles: async (id: string, dir: string) => {
-          assert.deepEqual([id, dir], ["shop-fix", "letters"]);
-          return { entries: [{ kind: "file", name: "offer.md" }] };
+        readProjectFile: async (id: string, path: string) => {
+          assert.deepEqual([id, path], ["shop-fix", "letters/offer.md"]);
+          return new Blob(["x"]);
         },
       },
       "../utils/draft-files": draftFiles,

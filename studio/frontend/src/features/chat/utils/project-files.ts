@@ -32,6 +32,14 @@ export function withProjectPlace(file: File, place: ProjectPlace | undefined): F
   return file;
 }
 
+export function isAttachedAs(held: File | undefined, file: File | undefined): boolean {
+  if (held?.name !== file?.name || held?.size !== file?.size) return false;
+  // A file opened from its own card carries no place.
+  const place = projectPlaceOf(file);
+  const own = projectPlaceOf(held);
+  return !place || (own?.sessionId === place.sessionId && own.file === place.file);
+}
+
 export function addToChatText(path: string): string {
   return `File: ${path}`;
 }
