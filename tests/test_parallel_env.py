@@ -1202,6 +1202,8 @@ def test_moe_rows_cover_family_precision_aux_and_mode():
             )
             assert caps.cell_status(q)[0] == "supported", (family, mode, caps.cell_status(q))
             caps.check(q)
+            if family.startswith("qwen4") and mode == "lora":
+                continue  # ran with Unsloth's checkpointing: tests/test_cp_tp_rl_gloo.py
             gc = dataclasses.replace(q, memory = "unsloth_offload")
             if mode == "lora" and family in caps._MOE_PP2_FAMILIES:
                 assert caps.cell_status(gc)[0] == "supported", (family, caps.cell_status(gc))
