@@ -93,8 +93,10 @@ ALL = (
     "GGML_HIP_PROMPT_GFX11",
     "GGML_HIP_MOE_FFN_WMMA",
     "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_SERVER_CKPT_MIN_SPAN",
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_SWA_KV_MAX",
+    "GGML_HIP_FA_WMMA_512",
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -104,6 +106,7 @@ ALL = (
     "GGML_CPU_REPACK_MMID_GEMM",
     "LLAMA_MOE_CACHE_SEED",
     "GGML_CPU_Q8_THREE",
+    "LLAMA_MOE_PROMPT_STAGE_LOOP",
 )
 SWITCHES = tuple(row.switch for row in lc._PIN_OPT_INS)
 LIBS = {
@@ -990,7 +993,7 @@ def test_gemma4_12gb_prompt_groups_on_the_lending_launch_only(tmp_path, monkeypa
     assert groups() == groups(extra = ["-b", "2048"]) == ("all", "4096", "288")
     none = (None, None, None)
     assert groups(ub = "2048") == groups(extra = ["-b", "3072"]) == none
-    assert groups(ub = "1120", free = (11100,)) == none
+    assert groups(ub = "1120", free = (11100,)) == groups()
     assert groups(extra = ["--parallel", "4"]) == groups(extra = ["--fit", "off"]) == none
     assert groups(env = {}) == groups(env = {**lent, "LLAMA_KV_LEND_KEEP": "0"}) == none
     assert groups(model = "gemma-4-26B-A4B-it-UD-Q3_K_XL.gguf") == none
@@ -1364,17 +1367,17 @@ def test_hip_fa_512_whole_gemma4_moe_on_one_gfx1201_card(tmp_path, monkeypatch):
 SWA_MAX = "LLAMA_SWA_KV_MAX"
 
 
-def test_swa_kv_max_two_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch):
+def test_swa_kv_max_three_gemma_sizes_on_one_gfx1201_card(tmp_path, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     binary = _build(tmp_path, {"libllama.so": (SWA_MAX,), "libggml-hip.so": ()})
     on, off = ([SWA_MAX], {SWA_MAX: "1"}), ([], {})
     fa = ["--flash-attn", "on", "-ngl", "-1", "--fit", "off"]
     (tmp_path / "broken.gguf").write_bytes(b"GGUF")
     unread = [["-m", str(tmp_path / name)] for name in ("broken.gguf", "none.gguf")]
-    # Gemma-4-12B has the width of Gemma-3-12B, and it was not measured.
     for arch, width, others in (
-        ("gemma3", 3840, (2560, 5376)),
-        ("gemma4", 2816, (3840, 1536, 5376)),
+        ("gemma3", 3840, (2560, 2816, 5376)),
+        ("gemma4", 3840, ()),
+        ("gemma4", 2816, (1536, 2560, 5376)),
     ):
         rocm = {"arch": arch, "backend": "rocm", "hip_arch": "gfx1201"}
         model = ["-m", _sized_gguf(tmp_path / f"{arch}.gguf", arch, width)]
@@ -1492,6 +1495,43 @@ def test_moe_reduce_col_grid_qwen4_on_strix_halo_rocm_only(tmp_path, monkeypatch
     assert _run(cuda, [], backend = "unified", **q4) == ([], {})
     monkeypatch.setenv("UNSLOTH_MOE_REDUCE_COL_GRID", "off")
     assert _run(binary, [], backend = "unified", **q4) == ([], {})
+
+
+FA512 = "GGML_HIP_FA_WMMA_512"
+FA512_MARK = "head-512 prompt attention (n_q > 8, 8+ query heads per K/V head)"
+
+
+def test_hip_fa_wmma_512_gemma4_on_strix_halo_linux_needs_the_exact_sum(tmp_path, monkeypatch):
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    binary = _build(tmp_path, {"libggml-hip.so": (FA512, FA512_MARK)})
+    gemma = {"arch": "gemma4", "hip_arch": "gfx1151"}
+    on = ([FA512], {FA512: "1"})
+    for backend in ("rocm", "unified"):
+        for args in ([], MTP):
+            assert _run(binary, args, backend = backend, **gemma) == on
+        for gfx in ("gfx1150", "gfx1201", "gfx1200", "gfx1100", "", None):
+            assert _run(binary, [], backend = backend, hip_arch = gfx) == ([], {})
+    for backend in ("cuda", "vulkan", "cpu", "unknown"):
+        assert _run(binary, [], backend = backend, **gemma) == ([], {})
+    for arch in ("qwen4exp", "inkling2", "nemochonk"):
+        assert _run(binary, [], arch = arch, backend = "rocm", hip_arch = "gfx1151") == ([], {})
+    assert _run(binary, ["-ngl", "0"], backend = "rocm", **gemma) == ([], {})
+    for value in ("0", "1"):
+        got = _run(binary, [], env = {FA512: value}, backend = "rocm", **gemma)
+        assert got == ([], {FA512: value})
+    # b13559 reads the switch too, but its sum loses 6% at 32K cells.
+    (tmp_path / "old").mkdir()
+    old_text = "head-512 prompt attention (n_q > 8, F16 K/V)"
+    old = _build(tmp_path / "old", {"libggml-hip.so": (FA512, old_text)})
+    assert _run(old, [], backend = "rocm", **gemma) == ([], {})
+    monkeypatch.setenv("UNSLOTH_HIP_FA_WMMA_512", "on")
+    assert _run(old, [], backend = "rocm", **gemma) == ([], {})
+    monkeypatch.setenv("UNSLOTH_HIP_FA_WMMA_512", "off")
+    assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
+    monkeypatch.delenv("UNSLOTH_HIP_FA_WMMA_512")
+    assert _run(binary, [], backend = "rocm", **gemma) == on
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, [], backend = "rocm", **gemma) == ([], {})
 
 
 def test_moe_cache_early_resident_gemma4_cuda_needs_safe_scope_marker(tmp_path, monkeypatch):
@@ -1956,3 +1996,37 @@ def test_cpu_q8_three_needs_cpu_only_and_two_drafts(tmp_path, x86, monkeypatch):
     monkeypatch.setattr(lc.sys, "platform", "linux")
     monkeypatch.setattr("platform.machine", lambda: "aarch64")
     assert run() == []
+
+
+STAGE_LOOP = "LLAMA_MOE_PROMPT_STAGE_LOOP"
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_inkling_uploads_looped_down_experts_early(tmp_path, x86, monkeypatch, arch):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (STAGE_LOOP,)})
+    assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000]) == ([STAGE_LOOP], {STAGE_LOOP: "1"})
+    for free in ([7600], [12000], None):
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = free)[0] == [], free
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert (
+            _run(binary, CACHE, arch = arch, backend = backend, gpu_free_mib = [15000])[0] == []
+        ), backend
+    assert _run(binary, CACHE, arch = arch, n_gpus = 2, gpu_free_mib = [15000])[0] == []
+    assert _run(binary, [*CACHE, "-ngl", "0"], arch = arch, gpu_free_mib = [15000])[0] == []
+    assert _run(binary, [], arch = arch, gpu_free_mib = [15000])[0] == []
+    _, env = _run(binary, CACHE, env = {STAGE_LOOP: "0"}, arch = arch, gpu_free_mib = [15000])
+    assert env == {STAGE_LOOP: "0"}
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_INKLING_STAGE_LOOP", "off")
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == []
+
+
+def test_early_down_upload_leaves_other_models_and_older_builds_alone(tmp_path):
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (STAGE_LOOP,)})
+    for arch in ("gemma4", "qwen4exp", "muse-glimmer", "nemochonk", "qwen35"):
+        assert _run(binary, CACHE, arch = arch, gpu_free_mib = [15000])[0] == [], arch
+    (tmp_path / "old").mkdir()
+    old = _build(tmp_path / "old", {"libllama.so.1.1.1": ("LLAMA_MOE_PROMPT_STAGE_ANY",)})
+    assert _run(old, CACHE, arch = "inkling2", gpu_free_mib = [15000]) == ([], {})

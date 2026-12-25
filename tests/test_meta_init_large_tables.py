@@ -77,3 +77,15 @@ def test_the_table_stays_off_the_device_map_on_a_small_pc():
     assert (
         "table" not in device_map and "" not in device_map and device_map["layer"] == 0
     ), device_map
+
+
+def test_the_fp8_block_width_check_does_not_allocate_the_table():
+    class Auto:
+        @staticmethod
+        def from_config(config, trust_remote_code):
+            model = _Model()
+            model.layer = nn.Linear(128, 128)
+            return model
+
+    with _NoLargeHostTensors():
+        assert loader_utils._fp8_block_skips(Auto, None, "m", False) is None

@@ -183,7 +183,8 @@ class EngineAdapter:
                     "fp8": "Float8WeightOnlyConfig",
                 }[precision],
                 "_version": 1 if precision == "int8" else 2,
-                "_data": {"set_inductor_config": True},
+                # True would leave torch.compile's kernel tuner on while the engine compiles.
+                "_data": {"set_inductor_config": False},
             }
             if precision == "int4":
                 config["_data"].update(

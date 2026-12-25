@@ -238,7 +238,7 @@ def _render_with(tpl, messages, **kw):
     def raise_exception(msg):
         raise RuntimeError(msg)
 
-    env = Environment(loader = BaseLoader())
+    env = Environment(loader = BaseLoader(), extensions = ["jinja2.ext.loopcontrols"])
     return env.from_string(tpl).render(
         messages = messages,
         bos_token = "<bos>",
@@ -315,6 +315,22 @@ def test_completed_tool_turn_continuation_keeps_its_separator(tpl):
     messages[1]["content"] = "Let me check."
     messages.append({"role": "assistant", "content": "The answer is 42."})
     assert "Let me check.\nThe answer is 42.<turn|>" in _render_with(tpl, messages)
+
+
+@pytest.mark.parametrize("tpl", [BUNDLED, EDGE])
+def test_a_long_tool_run_is_not_gone_through_again_for_each_message(tpl):
+    def passes(steps):
+        run, seen = [{"role": "user", "content": "Go."}], []
+        for k in range(steps):
+            call = {"id": f"c{k}", "function": {"name": "f", "arguments": {"x": k}}}
+            run.append({"role": "assistant", "content": "", "tool_calls": [call]})
+            run.append({"role": "tool", "tool_call_id": f"c{k}", "content": "ok"})
+        counted = lambda *span: (seen.append(i) or i for i in range(*span))
+        assert _render_with(tpl, run, range = counted).count("response:f") == steps
+        return len(seen)
+
+    # Four times the messages take four times the passes, not sixteen.
+    assert passes(200) < 5 * passes(50)
 
 
 def test_enable_thinking_gates_think_token():

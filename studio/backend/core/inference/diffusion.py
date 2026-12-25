@@ -462,6 +462,7 @@ from . import diffusion_embeddings
 from . import diffusion_minimax_h3_image_shared_encode as h3_shared_encode
 from . import diffusion_failed_load_cleanup as failed_load_cleanup
 from . import diffusion_gc_settle
+from . import diffusion_q21_host_prefix as q21_host_prefix
 from . import diffusion_te_release as te_release
 from . import diffusion_te_residency as te_residency
 from . import diffusion_vae_park as vae_park
@@ -5184,6 +5185,9 @@ def _record_peak_probe(
         if getattr(probe, "decode_released", False):
             # Decode streamed lent groups out: peak is net, so a sample under-sizes the bucket.
             return
+        if q21_host_prefix.active(state.pipe):
+            # the input pictures' store was in system memory: a sample would under-size the bucket
+            return
         if getattr(probe, "encoder_released", False):
             # encoders streamed out after the encode reading: a sample would under-size the bucket
             return
@@ -7039,7 +7043,7 @@ class DiffusionBackend:
         # a render lock held by an idle kernel check is not a request
         if (
             (self._generate_lock.locked() and current_stop() is None)
-            or self._loading is not None
+            or (self._loading is not None and getattr(self._loading, "error", None) is None)
             or getattr(self, "_prelaunch", None)
         ):
             return True
@@ -8608,6 +8612,7 @@ class DiffusionBackend:
     @_account_owned_load
     @pauses_background_embedding
     @vram_budget_scope("image", load = True)
+    @diffusion_gc_settle.quiet_load_request
     def begin_load(
         self,
         repo_id: str,
@@ -9117,6 +9122,7 @@ class DiffusionBackend:
     @vram_budget_scope("image", load = True)
     @cached_te_pick_scope()
     @cached_hosted_vae_scope()
+    @diffusion_gc_settle.quiet_load
     def _run_load(self, **kwargs: Any) -> None:
         token = kwargs.get("_load_token")
         # This load's own event: a later load replaces self._cancel_event rather than clearing it.
@@ -21030,6 +21036,7 @@ class DiffusionBackend:
     @holds_inference
     @with_hires
     @vram_budget_scope("image")
+    @diffusion_gc_settle.quiet_first_render
     def generate(
         self,
         *,
@@ -21191,6 +21198,7 @@ class DiffusionBackend:
             applied_shift: Optional[float] = None
             restore_vae: Optional[Callable[[], None]] = None
             restore_vae_park: Optional[Callable[[], None]] = None
+            restore_host_prefix: Optional[Callable[[], None]] = None
             restore_resident: Optional[Callable[[], None]] = None
             te_bg_left: Optional[Callable[[], None]] = None
             bg = None
@@ -22255,12 +22263,31 @@ class DiffusionBackend:
                                 guard_kwargs = _guard_kwargs()
                                 if guard_capture_gen is not None:
                                     guard_release_mib = solo_release_mib
-                    try:
-                        verdict = raise_on_image_activation_shortfall(**guard_kwargs)
-                    except ImageActivationShortfallError:
-                        if pictures_refusal is None:
-                            raise
-                        raise ImageActivationShortfallError(pictures_refusal) from None
+                    verdict = None
+                    if (
+                        fam.name == q21_host_prefix.FAMILY
+                        and guard_reference_pixels > 0
+                        and not (guard_batch > 1 and oom_split_blocked())
+                    ):
+                        # no room for the pictures' stored keys and values: keep those in system memory
+                        verdict, restore_host_prefix = q21_host_prefix.admit(
+                            state.pipe,
+                            guard_kwargs,
+                            reference_pixels = guard_reference_pixels,
+                            cfg = guard_cfg,
+                            itemsize = 4 if "32" in str(state.dtype) else 2,
+                            logger = logger,
+                        )
+                    if verdict is None:
+                        try:
+                            verdict = raise_on_image_activation_shortfall(**guard_kwargs)
+                        except ImageActivationShortfallError:
+                            if pictures_refusal is None:
+                                raise
+                            raise ImageActivationShortfallError(pictures_refusal) from None
+                    elif any(len(chunk) > 1 for chunk in chunks):
+                        # sized for one picture at a time
+                        chunks = [[job] for chunk in chunks for job in chunk]
                     if _hires_pass is not None and _hires_pass.preflight is not None:
                         _hires_pass.preflight(guard_kwargs)
                     _guard_layer_cards(
@@ -23173,6 +23200,8 @@ class DiffusionBackend:
                         reset_static_step_skip(static_skip_pipe, None)
                     except Exception as exc:  # noqa: BLE001
                         logger.debug("diffusion.step_skip: reset failed: %s", exc)
+                if restore_host_prefix is not None:
+                    restore_host_prefix()
                 if restore_vae_park is not None:
                     try:
                         restore_vae_park()
@@ -23555,6 +23584,7 @@ class DiffusionBackend:
         accuracy: bool = True,
         abort: Optional[Callable[[], bool]] = None,
         idle_safe: bool = False,
+        finished: Optional[dict] = None,
     ) -> dict:
         """Race serial against batched on this idle engine and persist the verdicts (an explicit warm-up; never runs
         while a request holds or waits for the slot). ``abort()`` True stops it as a waiting request does."""
@@ -23672,6 +23702,7 @@ class DiffusionBackend:
             held_out = held_out,
             held_out_budget_s = batch_quality.on_device_budget_s(),
             idle_safe = idle_safe,
+            finished = finished,
         )
         from .diffusion_batch_quality import gate
 
@@ -23949,6 +23980,7 @@ class DiffusionBackend:
             accuracy = True,
             abort = abort,
             idle_safe = True,
+            finished = plan.get("finished"),
         )
 
     @contextmanager

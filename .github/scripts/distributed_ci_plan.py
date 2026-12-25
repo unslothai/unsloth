@@ -735,10 +735,12 @@ def select(
     }
     needing = []
     done, defined, climbed = set(), collections.defaultdict(set), set()
-    users = collections.defaultdict(list)
+    users, definers = collections.defaultdict(list), collections.defaultdict(set)
     if newer:
         for path, blob in tree.items():
             for key, unit in git.units(blob).items():
+                if key[0] in "fc":
+                    definers[key[2:].rpartition(".")[2]].add(path)
                 for name in unit[1]:
                     users[name].append((path, key, unit))
 
@@ -771,23 +773,24 @@ def select(
                     names[name].add(path)  # from .module import *: the name is this file's too
 
     def climb(path, name):
-        """Queues the newer units that lead to a function, through any chain of callers."""
-        todo = [(path, name)]
+        """Queues the newer units that lead to a function, through any chain of callers. Past its callers a name
+        links by itself only when one file defines it and it has several words: `forward` or `strip` are everywhere."""
+        todo = [(path, name, 0)]
         while todo:
-            path, name = todo.pop()
+            path, name, depth = todo.pop()  # 0: the function, 1: its callers, 2: theirs and so on
             for part in name.split("."):
-                if part == "<locals>" or part.startswith("__") or (path, part) in climbed:
+                if part == "<locals>" or part.startswith("__") or (path, part, depth) in climbed:
                     continue
-                climbed.add((path, part))
+                climbed.add((path, part, depth))
+                telling = "_" in part.strip("_") and len(definers[part]) == 1
                 for user, key, unit in users[part]:
                     if key[0] == "i":
                         continue
-                    if (user, key) in newer:
+                    near = user == path or _module(path) in git.names(tree[user])
+                    if (user, key) in newer and (near or telling or depth < 2):
                         queue.append((user, key, unit, unit))
-                    elif key[0] in "fc" and (
-                        user == path or _module(path) in git.names(tree[user])
-                    ):
-                        todo.append((user, key[2:]))
+                    elif key[0] in "fc" and near:
+                        todo.append((user, key[2:], min(depth + 1, 2)))
 
     while queue or names:
         while needing:

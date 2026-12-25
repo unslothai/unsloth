@@ -1027,6 +1027,15 @@ def stt_engine(status: dict, model: str) -> str:
         state = status.get(engine)
         if isinstance(state, dict) and state.get("loaded_model") == model:
             return engine
+    # Then the one with a copy on the disk that can run, so no second copy is downloaded.
+    for engine in STT_ENGINES:
+        state = status.get(engine)
+        if (
+            isinstance(state, dict)
+            and state.get("available") is not False
+            and model in strings(state.get("downloaded_models"))
+        ):
+            return engine
     for engine in STT_ENGINES:
         state = status.get(engine)
         if isinstance(state, dict) and model in {
