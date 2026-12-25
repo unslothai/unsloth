@@ -121,11 +121,69 @@ def test_a_quantized_repo_stops(tmp_path, capsys, drop):
     assert drop in str(error.value)
 
 
+@pytest.mark.skipif(
+    tuple(int(n) for n in transformers.__version__.split(".")[:2]) < (5, 5),
+    reason = "transformers 5.2 leaves these biases uninitialised, so there the load stops",
+)
+def test_biases_the_checkpoint_was_made_without_only_warn(tmp_path, capsys):
+    config = transformers.LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        attention_bias = True,
+        tie_word_embeddings = False,
+    )
+    path = _save(transformers.LlamaForCausalLM(config), tmp_path, "bias")
+    guard = RaiseUninitialized()
+    try:
+        transformers.LlamaForCausalLM.from_pretrained(path)
+    finally:
+        guard.remove()
+    out = capsys.readouterr().out
+    assert out.count("Unsloth: Warning:") == 1 and "bias" in out and "now zero" in out
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_retry_in_an_except_block_still_warns(tmp_path, capsys):
+    path = _save(_moe(), tmp_path, "lm_head")
+    try:
+        raise ValueError
+    except ValueError:
+        _load(path)
+    assert capsys.readouterr().out.count("Unsloth: Warning:") == 1
+
+
+def test_a_failed_load_does_not_leave_the_check_on(tmp_path):
+    path = _save(_moe(), tmp_path, "experts")
+    with pytest.raises(Exception, match = "random values|not initialized"):
+        _load(path)
+    assert not mw._running()
+    transformers.Qwen3MoeForCausalLM.from_pretrained(path)
+
+
 @pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
 def test_a_repo_requantized_on_load_still_counts_as_quantized(tmp_path):
     path = _quantized(_save(_moe(), tmp_path))
     assert mw._repo_is_quantized(path, None)
     assert not mw._repo_is_quantized(_save(_moe(), tmp_path / "plain"), None)
+
+
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_first_load_that_quantizes_to_fp4_is_checked(tmp_path, monkeypatch):
+    import inspect
+
+    from unsloth.models import onthefly_quant as oq
+
+    base = transformers.PreTrainedModel
+    for name in ("_load_pretrained_model", "_finalize_model_loading"):
+        monkeypatch.setattr(base, name, staticmethod(inspect.unwrap(getattr(base, name))))
+    monkeypatch.setattr(oq, "_HOOKS_INSTALLED", [False])
+    monkeypatch.setattr(oq, "_QUANT_DEVICES", ("cuda", "xpu", "cpu"))
+    path = _save(_moe(), tmp_path, "self_attn.q_proj")
+    with oq.onthefly_fp4_loading("nvfp4"), pytest.raises(RuntimeError, match = "random values"):
+        _load(path)
 
 
 def test_the_switch_silences_both(tmp_path, monkeypatch, capsys):
