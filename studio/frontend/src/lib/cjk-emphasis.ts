@@ -58,14 +58,9 @@ export const cjk: CjkPlugin = {
 };
 
 const MARK = "(?!\\*)[\\p{P}\\p{S}]";
-const CLOSING = new RegExp(
-  `${MARK}(?=\\*+[${CJK}])|(?=[${CJK}])${MARK}(?=\\*)`,
-  "gu",
-);
-const OPENING = new RegExp(
-  `(?<=[${CJK}]\\*+)${MARK}|(?<=\\*)(?=[${CJK}])${MARK}`,
-  "gu",
-);
+const CLOSING = `${MARK}(?=\\*+[${CJK}])|(?=[${CJK}])${MARK}(?=\\*)`;
+const OPENING = `(?<=[${CJK}]\\*+)${MARK}|(?<=\\*)(?=[${CJK}])${MARK}`;
+const BESIDE_EMPHASIS = new RegExp(`${CLOSING}|${OPENING}`, "gu");
 const OPENS_ON_MARK = new RegExp(`^\\*+${MARK}`, "u");
 const OPENS_ON_CJK = new RegExp(`^\\*+[${CJK}]`, "u");
 const asLetters = (mark: string) => "a".repeat(mark.length);
@@ -74,7 +69,7 @@ export const cjkEmphasisForMarked: MarkedExtension = {
   hooks: {
     emStrongMask: (text) =>
       text.includes("*") && CJK_CHARACTER.test(text)
-        ? text.replace(CLOSING, asLetters).replace(OPENING, asLetters)
+        ? text.replace(BESIDE_EMPHASIS, asLetters)
         : text,
   },
   tokenizer: {
