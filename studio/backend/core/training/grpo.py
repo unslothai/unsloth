@@ -1100,6 +1100,7 @@ def build_prompt_dataset(
                     choice.labels = kind
                     break
     if answer_col == "correct" and not answer_column:
+        # Often a grade (true, 1) of another column, so only strings count.
         column = (getattr(dataset, "features", None) or {}).get(answer_col)
         named = choice and choice.labels in ("letter", "own")
         if not named or getattr(column, "dtype", None) not in ("string", "large_string"):
@@ -1124,6 +1125,7 @@ def build_prompt_dataset(
             if body or pair == _ALPACA_PROMPT:
                 prompt = f"{prefix}\n\n{body}".strip()
         if choice and isinstance(prompt, str) and prompt.strip():
+            # The keyword changes the datasets.map cache key, so cached "A. A ) 14" rows are rebuilt.
             prompt = _with_choices(prompt, example[choice[-1]], kind = choice.labels)
         # An article can mention every option without listing their labels. Check the question alone.
         if reading and isinstance(prompt, str) and prompt.strip():
