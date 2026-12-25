@@ -68,13 +68,14 @@ PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
 # Absent means not ours to delete, so not current either.
 SIDECAR_OWNED_MARKER = ".unsloth-studio-owned"
 
+NPP_PACKAGES = ("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12")
 # Unused by Studio, with the packages only they need; kept while a requirement file here names one (scipy off Windows).
 DROPPED_PACKAGES: Tuple[str, ...] = (
     *("jiwer", "rapidfuzz", "torch-c-dlpack-ext", "tyro", "shtab", "typeguard"),
     *("flatbuffers", "pytorch-tokenizers", "mammoth", "cobble", "jsonpath-rust-bindings"),
     *("scikit-learn", "scipy", "joblib", "threadpoolctl", "cloudpickle", "numba", "llvmlite"),
     *("librosa", "audioread", "audioop-lts", "decorator", "lazy-loader", "msgpack", "pooch"),
-    *("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12"),
+    *NPP_PACKAGES,
     *("standard-aifc", "standard-chunk", "standard-sunau"),
     *("inflect", "markdown2", "pystoi", "torch-stoi"),
     *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer", "pywin32"),
@@ -1068,7 +1069,8 @@ _SAME_PASS_S = 60
 _SAME_PASS_NEIGHBOURS = 3
 
 
-def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
+def _installed_by_studio(last_pass_ms: float, wanted: set, asked: set) -> set:
+    """*asked*: what every pass installed if it was missing, so an older one is Studio's without a burst around it."""
     from bisect import bisect_left, bisect_right
     from importlib.metadata import distributions
 
@@ -1099,7 +1101,9 @@ def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
     return {
         name
         for name, when in times.items()
-        if name not in foreign and when * 1000 <= last_pass_ms and among_ours(when)
+        if name not in foreign
+        and when * 1000 <= last_pass_ms
+        and (name in asked or among_ours(when))
     }
 
 
@@ -1172,9 +1176,9 @@ def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set)
 def _torchcodec_needs_npp(version: str) -> bool:
     """A CUDA build below 0.13 does not load without nvidia-npp, which its metadata does not say."""
     release, _, build = version.partition("+")
-    # PyPI's own, without a tag, is a CUDA build on ARM64 only.
+    # PyPI's have no tag: CUDA builds on ARM64, and 0.11.0 on x86_64 too.
     cuda = build.startswith("cu") or (
-        not build and platform.machine().lower() in ("aarch64", "arm64")
+        not build and (release == "0.11.0" or platform.machine().lower() in ("aarch64", "arm64"))
     )
     return cuda and not _version_satisfies(release, ">=0.13")
 
@@ -1202,12 +1206,14 @@ def dropped_packages(
     left = [name for name in names if name in index]
     if last_pass_ms is None or not left:
         return [], gone
-    studio = _installed_by_studio(last_pass_ms, wanted)
+    # NPP was the last install of a pass, and pywin32 (for mcp) is often the last of its burst.
+    asked = {"pywin32"}.union(NPP_PACKAGES if "+cu" in index.get("torch", ("",))[0] else ())
+    studio = _installed_by_studio(last_pass_ms, wanted, asked)
     theirs = [name for name in left if name not in studio]
     alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
     needed_by = _needed_by(index, wanted | studio, alone)
     if "torchcodec" in index and _torchcodec_needs_npp(index["torchcodec"][0]):
-        for name in ("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12"):
+        for name in NPP_PACKAGES:
             needed_by.setdefault(name, set()).add("torchcodec")
     remove: List[str] = []
     stuck: set = set()
