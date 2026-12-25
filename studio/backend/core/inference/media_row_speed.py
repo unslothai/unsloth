@@ -11,8 +11,7 @@ import os
 from functools import lru_cache
 from typing import Any
 
-# Asked about the 4-bit file, which the list recommends. Seconds with the GGUF against the INT8 file of the same model:
-# RTX 3090 FLUX.3 klein 6.2 / 4.5, its base 32.9 / 22.4, Z-Image-Turbo 4.4 / 3.2, Qwen-Image-2.1 15.0 / 10.0, Turbo 5.1 / 3.5.
+# Asked about the 4-bit file, which the list recommends. Timings: #26351.
 IMAGE_GGUF_ROWS = (
     "unsloth/flux-3-image-klein-GGUF",
     "unsloth/flux-3-image-klein-base-GGUF",
@@ -22,14 +21,12 @@ IMAGE_GGUF_ROWS = (
     "unsloth/Qwen-Image-Edit-2511-GGUF",
     "unsloth/Z-Image-Turbo-GGUF",
 )
-# LTX-2.5: RTX 5090 18.5 / 17.5 s, Ryzen AI Max 144 / 141 to 145 s.
 VIDEO_GGUF_ROWS = ("unsloth/LTX-2.5-GGUF", "unsloth/LTX-2.3-GGUF")
-# Ryzen AI Max runs these as stored and is still close: klein 25.6 / 23.3 s, Z-Image-Turbo 20.5 / 18.2,
-# Qwen-Image-2.1 73.2 / 60.8, Turbo 25.8 / 21.8.
+# Ryzen AI Max runs these as stored and still takes at most 1.2 times as long.
 RYZEN_AI_MAX_FAMILIES = frozenset(
     {"flux.3-klein", "flux.3-klein-base", "qwen-image-2.1", "z-image"}
 )
-# NVIDIA only: RTX 3090 9.1 to 10.0 s against 4.4 with the GGUF and 3.2 with the INT8 file.
+# Timed on NVIDIA only.
 SLOW_BNB_ROWS = {"unsloth/Z-Image-Turbo-unsloth-bnb-4bit": "unsloth/Z-Image-Turbo-GGUF"}
 
 # Off in any of these stops the compiled unpacking or the INT8 multiply. Names only: their modules import Triton.
