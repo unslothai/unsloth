@@ -26,7 +26,7 @@ _REFUSED = {"scipy": "scipy", "sklearn": "scikit-learn", "numba": "numba", "libr
 _PACKAGES = {**_REFUSED, "contourpy": "contourpy<=1.4.0"}
 # These scikit-learn plots call contourf themselves; tricontour does not need contourpy.
 _CONTOUR = re.compile(
-    r"\.contourf?(?:3D)?\b|\bcontourf?\(|\b(?:DecisionBoundary|PartialDependence)Display\b"
+    r"\.contourf?(?:3D)?\b|\bcontourf?(?:\(|\s+as\b)|\b(?:DecisionBoundary|PartialDependence)Display\b"
 )
 _IMPORT = re.compile(r"""(?:^|[\n;"'])[ \t]*(?:from[ \t]+([\w.]+)|import[ \t]+([^\n;#"']+))""")
 # A word, or all of a quoted text: "my script.py" is one path, "python fit.py" is not.

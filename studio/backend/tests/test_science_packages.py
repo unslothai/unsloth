@@ -51,6 +51,7 @@ def windows(monkeypatch):
         ('python -c "import matplotlib.pyplot as plt; plt.contour(x, y, z)"', {"contourpy"}),
         ("ax = plt.axes(projection = '3d')\nax.contour3D(x, y, z, 50)", {"contourpy"}),
         ("from matplotlib.pyplot import *\ncontourf(x, y, z)", {"contourpy"}),
+        ("from matplotlib.pyplot import contourf as cf\ncf(x, y, z)", {"contourpy"}),
         (
             "from sklearn.inspection import DecisionBoundaryDisplay as D\nD.from_estimator(model, x)",
             {"sklearn", "contourpy"},
