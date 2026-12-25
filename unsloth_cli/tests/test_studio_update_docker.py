@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""`unsloth studio update` inside our Docker image hands over to the image's own updater."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+import pytest
+from typer.testing import CliRunner
+
+from unsloth_cli.commands import studio
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "the Docker image is Linux")
+
+
+class SetupReached(Exception):
+    pass
+
+
+@pytest.fixture
+def update(tmp_path, monkeypatch):
+    """Runs the command as root in an image whose updater leaves a note and exits 3."""
+    marker, updater = tmp_path / "unsloth-studio-image", tmp_path / "unsloth-studio-update"
+    marker.write_text("unsloth/unsloth\n")
+    updater.write_text(f'#!/bin/sh\necho "$# arguments" > {tmp_path}/ran\nexit 3\n')
+    updater.chmod(0o755)
+    monkeypatch.setattr(studio, "_DOCKER_IMAGE_FILE", marker)
+    monkeypatch.setattr(studio, "_DOCKER_UPDATER", updater)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+
+    def setup():
+        raise SetupReached
+
+    monkeypatch.setattr(studio._studio_runtime_gate, "consume_runtime_gate_handoff", setup)
+
+    def run(*args):
+        result = CliRunner().invoke(studio.studio_app, ["update", *args])
+        ran = tmp_path / "ran"
+        return result, ran.read_text().strip() if ran.exists() else None
+
+    run.marker, run.updater = marker, updater
+    return run
+
+
+def test_the_image_updater_runs_and_its_exit_code_counts(update):
+    result, ran = update()
+    assert ran == "0 arguments" and result.exit_code == 3
+    assert "unsloth-studio-update" in result.output
+
+
+def test_an_image_without_an_updater_names_the_image_to_pull(update):
+    update.updater.unlink()
+    update.marker.write_text("unsloth/unsloth-rocm:studio\n")
+    result, ran = update()
+    assert ran is None and result.exit_code == 1
+    assert "docker pull unsloth/unsloth-rocm:studio" in result.output
+
+
+def test_another_user_gets_the_command_for_the_host(update, monkeypatch):
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    result, ran = update()
+    assert ran is None and result.exit_code == 1
+    assert "docker exec -u root <container> unsloth-studio-update" in result.output
+
+
+@pytest.mark.parametrize("args", [("--local",), ("--package", "another")])
+def test_a_local_or_test_update_stays_as_it_is(update, monkeypatch, tmp_path, args):
+    (tmp_path / "pyproject.toml").touch()
+    monkeypatch.setenv("STUDIO_LOCAL_REPO", str(tmp_path))
+    result, ran = update(*args)
+    assert ran is None and isinstance(result.exception, SetupReached)
+
+
+def test_outside_the_image_nothing_changes(update):
+    update.marker.unlink()
+    result, ran = update()
+    assert ran is None and isinstance(result.exception, SetupReached)

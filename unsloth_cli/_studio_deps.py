@@ -540,6 +540,12 @@ def installed_metadata_conflicts(
     return found
 
 
+def _in_linked_folder(target, rel: str) -> bool:
+    """No installer links a folder: our Docker image does, to a copy without the libraries nothing loads."""
+    folder = Path(target).parent
+    return any(path.is_symlink() for path in [folder, *folder.parents][: rel.count("/")])
+
+
 def damaged_installed_files(limit: int = 8) -> List[str]:
     """Installed files that are gone, or shorter than pip recorded.
 
@@ -625,6 +631,8 @@ def damaged_installed_files(limit: int = 8) -> List[str]:
         try:
             info = target.stat()
         except OSError:
+            if _in_linked_folder(target, rel):
+                continue
             # Shared paths too: shared ownership makes sizes ambiguous, not a missing file.
             found.append(f"{name}: {rel} is missing")
         else:

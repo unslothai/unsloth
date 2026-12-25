@@ -4527,6 +4527,31 @@ def _fail_if_install_damaged(package_name: str = "unsloth") -> None:
     raise typer.Exit(code = 1)
 
 
+_DOCKER_IMAGE_FILE = Path("/etc/unsloth-studio-image")
+_DOCKER_UPDATER = Path("/usr/local/bin/unsloth-studio-update")
+
+
+def _update_docker_image_install() -> None:
+    """Our Docker image has its own updater. setup.sh would run npm in the notebooks' environment, where this
+    CLI lives, and uv over CUDA folders that Studio's environment shares with it."""
+    if not _DOCKER_UPDATER.is_file():
+        image = _DOCKER_IMAGE_FILE.read_text(encoding = "utf-8").strip()
+        typer.echo(
+            "This Docker image is updated from the host, not inside the container:", err = True
+        )
+        typer.echo(f"  docker pull {image}", err = True)
+        typer.echo("Then start a new container from it.", err = True)
+        raise typer.Exit(code = 1)
+    if os.geteuid() != 0:
+        typer.echo(
+            "Updating Unsloth Studio in this container needs root. On the host, run:", err = True
+        )
+        typer.echo("  docker exec -u root <container> unsloth-studio-update", err = True)
+        raise typer.Exit(code = 1)
+    typer.echo("Docker image: updating with unsloth-studio-update.")
+    raise typer.Exit(code = subprocess.run([str(_DOCKER_UPDATER)]).returncode)
+
+
 @studio_app.command()
 def update(
     local: bool = typer.Option(False, "--local", help = "Install from local repo instead of PyPI"),
@@ -4559,6 +4584,8 @@ def update(
         _refuse_staged_update()
         return
     staging = _studio_stage.is_staging()
+    if not (local or staging or package != "unsloth") and _DOCKER_IMAGE_FILE.is_file():
+        _update_docker_image_install()
     # Do not inherit SKIP_STUDIO_BASE from a parent install.ps1 session.
     os.environ.pop("SKIP_STUDIO_BASE", None)
     os.environ["STUDIO_PACKAGE_NAME"] = package
