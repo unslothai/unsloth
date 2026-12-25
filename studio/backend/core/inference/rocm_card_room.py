@@ -212,6 +212,22 @@ def _state_card(state: Any) -> Optional[int]:
     return None if device is None else _card(device)
 
 
+def _weights_still_on_disk_mib(state: Any) -> int:
+    """Offloaded weights that the next picture reads from their files into RAM: Windows still counts that RAM as free."""
+    from .diffusion_memory import _server_ram_mib
+
+    pipe = getattr(state, "pipe", None)
+    held = 0
+    for name in ("transformer", "text_encoder", "text_encoder_2", "vae"):
+        module = getattr(pipe, name, None)
+        if callable(getattr(module, "parameters", None)):
+            held += sum(
+                p.numel() * p.element_size() for p in module.parameters() if p.device.type == "cpu"
+            )
+    # The server without a model holds about 1 GB.
+    return max(0, (held >> 20) + 1024 - _server_ram_mib()) if held else 0
+
+
 def ram_is_limited() -> bool:
     return bool(_RAM_LIMITED)
 
@@ -238,10 +254,17 @@ def shared_ram_room(state: Any) -> Iterator[None]:
             if available is not None and rocm_is_integrated(device):
                 index = torch.device(device).index
                 index = torch.cuda.current_device() if index is None else index
-                room = available - system_ram_reserve_mib(available)
-                # and what Windows lets the GPU use, for all programs together
                 share = windows_apu_share_mib(index)
                 if share is not None:
+                    if available < system_ram_reserve_mib(available):
+                        torch.cuda.empty_cache()  # another program took RAM since the last picture
+                        available = _available_system_memory_mib() or available
+                        share = windows_apu_share_mib(index) or share
+                    available -= _weights_still_on_disk_mib(state)
+                room = available - system_ram_reserve_mib(available)
+                if (
+                    share is not None
+                ):  # and what Windows lets the GPU use, for all programs together
                     room = min(room, share[0])
                 room = max(0, room) << 20
                 read = getattr(torch.cuda, "get_per_process_memory_fraction", None)

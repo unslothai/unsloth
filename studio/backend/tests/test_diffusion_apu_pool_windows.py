@@ -138,6 +138,39 @@ def test_a_picture_stays_inside_the_share(monkeypatch):
     assert seen == [6 / 16, 1.0]  # 2 held + 4 free, although 23 GB of RAM could go
 
 
+@pytest.mark.parametrize(
+    "server_mib, free_gib, limit",
+    [
+        (1024, 14, 8 / 16),  # 2 held + 14 free - 4 for the system - 4 of weights still to be read
+        (9 * GIB, 14, 12 / 16),  # they are in RAM already
+        (9 * GIB, 3, 2 / 16),
+    ],
+)
+def test_the_ram_of_weights_not_read_yet_is_not_free(monkeypatch, server_mib, free_gib, limit):
+    import torch
+
+    from core.inference import host_pinning, rocm_card_room
+
+    _windows_pc(monkeypatch, total = 16 * GIB, ram_free_gib = free_gib, server_mib = server_mib)
+    monkeypatch.setattr(host_pinning, "rocm_is_integrated", lambda device: True)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 2 << 30)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: 1.0, raising = False
+    )
+    given_back, seen = [], []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: given_back.append(1))
+    monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction", lambda f, *a: seen.append(f))
+    weight = types.SimpleNamespace(
+        numel = lambda: 2 << 30, element_size = lambda: 2, device = torch.device("cpu")
+    )
+    pipe = types.SimpleNamespace(text_encoder = types.SimpleNamespace(parameters = lambda: [weight]))
+    state = types.SimpleNamespace(offload_policy = "group", device = "cuda", pipe = pipe)
+    with rocm_card_room.shared_ram_room(state):
+        pass
+    assert seen == [limit, 1.0]
+    assert bool(given_back) is (free_gib == 3)
+
+
 def _reader(
     monkeypatch,
     *,
