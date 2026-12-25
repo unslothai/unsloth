@@ -534,9 +534,7 @@ class NemoChonkExperts(nn.Module):
             if hasattr(blocks, "_is_hf_initialized"):
                 param._is_hf_initialized = blocks._is_hf_initialized
             if getattr(blocks, "_unsloth_pp_placeholder", False):
-                param._unsloth_pp_placeholder = (
-                    True  # pipeline_sharded_loading: another stage holds it
-                )
+                param._unsloth_pp_placeholder = True
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             self.register_parameter(f"{name}_proj", param)
@@ -633,7 +631,6 @@ class NemoChonkMoE(nn.Module):
 
 
 def _pipeline_stage(module):
-    """The context of the pipeline stage that is running this model now (pp_native), else None."""
     ctx = getattr(module.__dict__.get("_unsloth_pp_stage"), "ctx", None)
     return ctx if ctx is not None and ctx.active else None
 
@@ -852,7 +849,6 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
 
     @staticmethod
     def _unsloth_pp_carry(config):
-        """What a pipeline stage hands to the next one: the residual streams (pp_native._carry_layout)."""
         return [((config.num_residual_streams, config.hidden_size), None)]
 
     def get_input_embeddings(self):
@@ -1016,7 +1012,7 @@ class NemoChonkForCausalLM(NemoChonkPreTrainedModel, GenerationMixin):
         )
         hidden = out.last_hidden_state
         stage = _pipeline_stage(self) if labels is not None else None
-        if stage is not None:  # the last one: its loss without the logits of the whole vocabulary
+        if stage is not None:
             from ..pp_native import PP_FUSED_CE_STATS, _fused_stage_loss
 
             loss = _fused_stage_loss(

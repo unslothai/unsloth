@@ -100,8 +100,7 @@ def _case_refuse_schedule(rank, world, tmp, ckpt):
 
 
 def _case_load_nemochonk(rank, world, tmp, ckpt):
-    """A stage reads only its own layers (4-bit MXFP4 experts too) and trains like a stage of the whole model."""
-    os.environ["UNSLOTH_FORCE_CPU"] = "1"  # this rank's process only
+    os.environ["UNSLOTH_FORCE_CPU"] = "1"
     from peft import LoraConfig, get_peft_model
     from torch.distributed.device_mesh import init_device_mesh
     from unsloth.models import pp_load, pp_native
@@ -135,7 +134,7 @@ def _case_load_nemochonk(rank, world, tmp, ckpt):
             loss = loss, grads = grads, experts = list(experts), elsewhere = elsewhere, fused = fused
         )
         models[name] = pp
-    packed = torch.arange(12).repeat(4, 2)  # two texts per row
+    packed = torch.arange(12).repeat(4, 2)
     out["packed"] = {}
     for call in ("step", "eval_loss"):
         try:
@@ -269,7 +268,7 @@ def test_nemochonk_stages_load_their_own_layers(tmp_path):
     convert_checkpoint(released, ckpt)
     first, last = _spawn("load_nemochonk", 2, ckpt = ckpt)
     everything = set(first["full"]["experts"])
-    assert len(everything) == 6  # 3 layers with experts, two stacks each
+    assert len(everything) == 6
     assert set(first["sharded"]["elsewhere"]) | set(last["sharded"]["elsewhere"]) == everything
     assert not set(first["sharded"]["elsewhere"]) & set(last["sharded"]["elsewhere"])
     for res in (first, last):
@@ -280,5 +279,4 @@ def test_nemochonk_stages_load_their_own_layers(tmp_path):
         assert all(torch.equal(got[k], want[k]) for k in want)
         for call, error in res["packed"].items():
             assert "one right-padded sequence per row" in error, (call, error)
-    # The last stage scores its two micro-batches without the logits of the whole vocabulary.
     assert last["full"]["fused"] == {"fused": 2, "logits": 0}, last["full"]["fused"]

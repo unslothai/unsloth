@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""LoRA / 4-bit QLoRA finetuning of Qwen3.5-MoE, Qwen4, Qwen4-MoE, Gemma 4 MoE and NemoChonk with SFTTrainer
-over two pipeline stages (UNSLOTH_PARALLEL=pp=2) with gradient checkpointing on: losses, every gradient and the
-updated weights equal one process, with torch.compile and without. CPU gloo, fp32, tiny random checkpoints."""
+"""MoE families over two pipeline stages with gradient checkpointing match one process (CPU gloo, tiny checkpoints)."""
 
 import json
 import os
@@ -125,7 +123,6 @@ def _save(family, path):
 @pytest.mark.parametrize("case", list(CASES))
 @pytest.mark.parametrize("family", FAMILIES)
 def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
-    """Compiled and not, against the same one process run."""
     pytest.importorskip("torch.distributed.pipelining")
     transformers = pytest.importorskip("transformers")
     trl = pytest.importorskip("trl")
@@ -152,14 +149,13 @@ def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
         for rank, res in enumerate(two):
             assert "PipelineParallel" in res["stage"] and f"stage {rank}" in res["stage"]
             assert res["memory"] == "gc" and res["compiled"] == ("block" if compiled else "eager")
-            assert (res["packed"] > 0) == bool(four)  # the experts trained on really are 4-bit
+            assert (res["packed"] > 0) == bool(four)
             if compiled:
                 assert sum(b["compiled"] for b in res["blocks"].values()), res["blocks"]
                 for b in res["blocks"].values():
                     assert not b["fallback"] + b["recompile_limit"] + b["compile_error"], b
             assert res["loss"] == pytest.approx(one["loss"], abs = 1e-3 if four else 5e-5)
-        # Equal weights first; Adam then turns float32 rounding into small differences of the weights (Gemma 4 most: a
-        # 20 times smaller one in float64).
+        # After step 0, Adam-amplified float32 rounding separates the weights (Gemma 4: 20x less in float64).
         for step, want in one["grads"].items():
             limit = 5e-3 if step else 2e-3 if four else 1e-5
             _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, limit)
@@ -170,7 +166,6 @@ def test_pp2_moe_family_matches_one_process(family, case, tmp_path):
 @pytest.mark.parametrize("mode", ["padding_free", "packing"])
 @pytest.mark.parametrize("family", [f for f in FAMILIES if f != "nemochonk"])
 def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
-    """Several documents in one row: one process keeps them apart (as with padding), and so do the stages."""
     pytest.importorskip("torch.distributed.pipelining")
     pytest.importorskip(f"transformers.models.{family}")
     trl = pytest.importorskip("trl")
@@ -184,14 +179,14 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     }[mode]
     extra = dict(TEST_WRAPPER = "1", TEST_ROWS = "80", TEST_ARGS = json.dumps(args))
     if family == "gemma4":
-        extra["TEST_DTYPE"] = "float64"  # as above
+        extra["TEST_DTYPE"] = "float64"
     aux = family != "gemma4" and mode == "padding_free"
     case = CASES["lora_experts"]
     [one] = _train(str(tmp_path), "one", 1, path, case, aux, **extra)
-    # The Qwen families have recurrent (linear attention) layers: Unsloth pads their documents, on one GPU and on two.
+    # Qwen's linear-attention layers make Unsloth pad documents (one process or two), not pack them.
     packs = family == "gemma4"
     assert any("position_ids" in keys for keys in one["seen"]) == packs, one["seen"][:1]
-    if packs and mode == "padding_free":  # one process itself must keep the documents apart
+    if packs and mode == "padding_free":
         extra["TEST_ARGS"] = json.dumps(dict(args, padding_free = False))
         [padded] = _train(str(tmp_path), "padded", 1, path, case, aux, **extra)
         assert not any("position_ids" in keys for keys in padded["seen"]), padded["seen"][:1]
@@ -201,7 +196,7 @@ def test_pp2_moe_family_packed_rows_match_one_process(family, mode, tmp_path):
     two = _train(str(tmp_path), "two", 2, path, case, aux, **extra)
     for rank, res in enumerate(two):
         assert f"stage {rank}" in res["stage"] and res["seen"] == one["seen"]
-        assert not packs or res["fold"]["windows"] == 4, res["fold"]  # rows cut between documents
+        assert not packs or res["fold"]["windows"] == 4, res["fold"]
         assert res["loss"] == pytest.approx(one["loss"], abs = 5e-5)
     for step, want in one["grads"].items():
         _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, 5e-3 if step else 1e-5)

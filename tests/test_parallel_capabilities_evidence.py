@@ -694,11 +694,11 @@ def test_moe_families_train_over_two_stages_with_default_settings(family, compil
         )
         status, cell = caps.cell_status(query)
         if kw.get("router_aux_loss") and not family.startswith("qwen"):
-            assert status != "supported", cell  # these have no router loss
+            assert status != "supported", cell
             continue
         assert status == "supported" and not cell.missing(), (family, kw, cell)
         assert f"[{family}-" in cell.parity, cell
-        if compiled == "eager" and memory != "none":  # NemoChonk keeps padded rows there
+        if compiled == "eager" and memory != "none":
             packed = caps.cell_status(dataclasses.replace(query, packing = True))[0]
             assert (packed == "supported") == (family != "nemochonk"), (family, kw)
 

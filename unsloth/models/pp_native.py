@@ -101,8 +101,7 @@ _CROSS_LAYER_CONFIG_KEYS = (
     "hidden_size_per_layer_input",
     "kv_lora_rank",
 )
-# Modules registered after the layer list that reduce the layers' output before the lm_head (run once, on the
-# last stage, like the final norm). Both fold the residual streams (Qwen4Exp's hc_count, NemoChonk's).
+# Post-layer modules that fold the residual streams: run once, on the last stage, like the final norm.
 _POST_LAYER_MODULES = ("hyper_connection_mixer", "streams_read")
 _ATTENTION_LAYER_TYPES = {"full_attention", "sliding_attention", "chunked_attention", "attention"}
 # Hybrid stacks proven by a parity test: gated delta net "linear_attention" and QSA layers keep state only across
@@ -622,9 +621,9 @@ def _stage_width(model, hidden):
 def _carry_layout(model, n):
     """Decoders whose layers take and return several tensors (`h, pre_mix = layer(h, pre_mix, ...)`): one
     (trailing shape, dtype) per carried tensor in call order, dtype None = the activation dtype. Each travels
-    between stages as [micro-batch, seq, prod(trailing shape)]. A model class may set
-    `_unsloth_pp_carry(config) -> [(shape, dtype), ...]`. n = 1 (`h = layer(h, ...)`): None without that method,
-    else its layout, for one tensor of several residual streams [batch, seq, streams, hidden]."""
+    between stages as [micro-batch, seq, prod(trailing shape)]. A model class may set `_unsloth_pp_carry(config) -> [(shape, dtype), ...]`.
+    n = 1 (`h = layer(h, ...)`): None without that method, else its layout, for one tensor of several residual streams
+    [batch, seq, streams, hidden]."""
     text = _text_config(model)
     inner = _unwrap(model)
     layout = None
@@ -3412,8 +3411,7 @@ class PipelineParallel:
         return tables
 
     def _refuse_packed_rows(self, positions, mask):
-        """A model that lays packed texts out on rows of their own (NemoChonk) changes the shape inside a stage:
-        every stage stops here, not one of them while the next waits for its activations."""
+        """Every stage refuses packed rows (NemoChonk reshapes them mid-stage); one alone would hang the next."""
         if positions is None or not getattr(
             self.parts.inner, "_unsloth_packed_rows_per_document", False
         ):

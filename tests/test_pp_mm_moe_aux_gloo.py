@@ -425,7 +425,7 @@ def test_registry_rows_follow_this_file():
                 )
                 status, cell = caps.cell_status(query)
                 assert status == "supported", (query, cell)
-                # First the run with checkpointing on (test_pp_moe_families_gloo.py), then this file's.
+                # Checkpointed run (test_pp_moe_families_gloo.py) first, then this file's.
                 assert "tests/test_pp_moe_families_gloo.py::" in cell.parity, cell.parity
                 own = [
                     c.parity.split("[", 1)[1].rstrip("]")
