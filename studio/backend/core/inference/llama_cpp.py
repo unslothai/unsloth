@@ -17669,7 +17669,7 @@ _PIN_OPT_INS = (
         )
         for system, archs in _CKPT_MIN_SPAN_ARCHS.items()
     ),
-    # First word of a new short chat: 0.76x the time (Inkling-2-Mini, RTX 4060 Ti 16 GB). Not measured on Windows.
+    # 0.76x first-word time on Inkling-2-Mini short chats; not measured on Windows.
     _PinOptIn(
         _CKPT_MIN_SPAN_ENV,
         "UNSLOTH_SERVER_CKPT_MIN_SPAN",
