@@ -173,6 +173,23 @@ test("another page renders once, when its rows are here; a failed one renders it
   assert.deepEqual(drawn.slice(1), [[40, false, true]]);
 });
 
+test("a list that failed with no rows renders that it is read again", async () => {
+  const server = fakeServer(() => rows(5));
+  let fail = true;
+  const list = pager((query, limit, cursor) =>
+    fail ? Promise.reject(new Error("offline")) : server.fetchPage(query, limit, cursor),
+  );
+  await list.start();
+  const drawn: [number, boolean, boolean][] = [];
+  list.subscribe(() => {
+    const { rows: shown, loading, error } = list.getState();
+    drawn.push([shown.length, loading, error !== null]);
+  });
+  fail = false;
+  await list.refresh();
+  assert.deepEqual(drawn, [[0, true, true], [5, false, false]]);
+});
+
 test("a page asked for while a history refresh is in flight loads after it, not never", async () => {
   const server = fakeServer(() => rows(200));
   let gate: Promise<void> | null = null;

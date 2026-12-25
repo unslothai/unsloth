@@ -144,7 +144,9 @@ export class RowPager<Q, T extends { id: string }> {
     const generation = ++this.generation;
     // a page asked for and not yet drawn is read too, or the refresh would drop the scroll's page
     const window = Math.max(this.options.initialLimit, this.state.rows.length, this.wantedDepth);
-    this.patch({ loading: true }, this.state.loaded);
+    // An empty list that failed shows "Loading" while it is read again.
+    const shown = !this.state.loaded || (this.state.error !== null && this.state.rows.length === 0);
+    this.patch({ loading: true }, !shown);
     this.refreshing = true;
     const run = (async () => {
       try {
