@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from core.inference.model_ids import hf_cache_repo_id
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -552,14 +553,17 @@ def note_model_loaded(backend = None) -> None:
     """Stamp activity and synchronously drop any reload stash."""
     global _loaded_by
     _note_activity()
+    from utils.account_context import current_account_id
+
     gguf = getattr(backend, "_gguf_path", None)
     if gguf:
-        from utils.account_context import current_account_id
         _loaded_by = (str(gguf), current_account_id())
     resume = take_kv_resume()
     _set_last_unloaded(None)
-    kept = _take_unload_kv(gguf)
-    if kept is not None and (resume is None or resume.get("gguf") != kept.get("gguf")):
+    key = _loaded_key(backend)
+    kept = _take_unload_kv(key) or _take_unload_kv(key and (*key[:2], current_account_id()))
+    # The same model's newer swap snapshot outranks its account's older kept save.
+    if kept is not None and (_unload_key(resume or {}) or ())[:2] != _unload_key(kept)[:2]:
         resume, kept = kept, resume
     if kept:
         _delete_resume_files(kept)
@@ -569,6 +573,20 @@ def note_model_loaded(backend = None) -> None:
         restore_kv_resume(backend, resume)
     else:
         _delete_resume_files(resume)
+
+
+def _loaded_key(backend, kept = None):
+    gguf = getattr(backend, "_gguf_path", None)
+    if gguf:
+        return ("gguf", str(gguf), kept)
+    mlx = _resident_mlx(backend)
+    return mlx and ("mlx", hf_cache_repo_id(mlx.active_model_name) or mlx.active_model_name, kept)
+
+
+def restore_unload_kv(backend, account) -> None:
+    kept = _take_unload_kv(_loaded_key(backend, account))
+    if kept:
+        restore_kv_resume(backend, kept)
 
 
 def note_model_unloaded() -> None:
@@ -672,28 +690,37 @@ def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
         _kv_resume = None
 
 
+def _unload_key(manifest):
+    if manifest.get("engine") == "mlx":
+        identity = manifest.get("identity")
+        key = ("mlx", hf_cache_repo_id(identity[0]) or identity[0]) if identity else None
+    else:
+        key = ("gguf", str(manifest["gguf"])) if manifest.get("gguf") else None
+    return key and (*key, manifest.get("kept"))
+
+
 def stash_unload_kv(manifest) -> None:
+    key = _unload_key(manifest)
     with _lock:
-        stale = [m for m in _unload_kv if m.get("gguf") == manifest.get("gguf")]
-        _unload_kv[:] = [m for m in _unload_kv if m.get("gguf") != manifest.get("gguf")]
+        stale = [m for m in _unload_kv if _unload_key(m) == key]
+        _unload_kv[:] = [m for m in _unload_kv if _unload_key(m) != key]
         _unload_kv.append(manifest)
         _trim_unload_kv(stale, keep_newest = True)
     for old in stale:
         _delete_resume_files(old)
 
 
-def _take_unload_kv(gguf):
-    if not gguf:
+def _take_unload_kv(key):
+    if key is None or not key[1]:
         return None
     with _lock:
         for index, manifest in enumerate(_unload_kv):
-            if manifest.get("gguf") == str(gguf):
+            if _unload_key(manifest) == key:
                 return _unload_kv.pop(index)
     return None
 
 
 def purge_kv_resume(*, origin: Optional[str] = None) -> None:
-    """Drop the stash; with ``origin``, only one of that origin (an untagged stash is "idle")."""
     global _kv_resume
     with _lock:
         resume = _kv_resume
@@ -701,9 +728,8 @@ def purge_kv_resume(*, origin: Optional[str] = None) -> None:
             _kv_resume = None
         else:
             resume = None
-        unloaded = [] if origin is not None else _unload_kv[:]
-        if origin is None:
-            _unload_kv.clear()
+        unloaded = [m for m in _unload_kv if origin in (None, m.get("origin"))]
+        _unload_kv[:] = [m for m in _unload_kv if origin not in (None, m.get("origin"))]
     if resume:
         _delete_resume_files(resume)
     for manifest in unloaded:
@@ -996,6 +1022,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
             if ttl <= 0:
                 continue
             from core.inference import model_slots
+            from core.inference.chat_swap_kv import kept_kv_saver
             from routes.inference import (
                 _peek_inference_backend,
                 get_llama_cpp_backend,
@@ -1013,7 +1040,12 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         )
                         for slot in list(model_slots.slots)
                     }
-                    if await asyncio.to_thread(model_slots.unload_extra_models, _user_pinned, True):
+                    if await asyncio.to_thread(
+                        model_slots.unload_extra_models,
+                        _user_pinned,
+                        True,
+                        save_kv = kept_kv_saver(cancelled = lambda: not _is_idle(ttl), origin = "idle"),
+                    ):
                         await asyncio.to_thread(release_chat_gpu_claim)
                         for slot, (identity, account) in kept.items():
                             if slot not in model_slots.slots and slot not in model_slots.stuck:
