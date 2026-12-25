@@ -1689,7 +1689,7 @@ def _attested_within_cap(dataset, cap):
 
 
 def _arrow_within_cap(dataset, cap):
-    """True when Arrow list lengths prove every ``input_ids`` fits ``cap``, else None (the row scan decides). Only plain python-format splits with nothing to decode, where a row's ``input_ids`` is its stored list."""
+    """Whether every ``input_ids`` fits ``cap``, from the Arrow list lengths, else None (the row scan decides). Only plain python-format splits with nothing to decode, where a row's ``input_ids`` is its stored list."""
     try:
         import datasets
         import pyarrow
@@ -1714,7 +1714,10 @@ def _arrow_within_cap(dataset, cap):
         if lengths.null_count:
             return None
         longest = pc.max(lengths).as_py()
-        return True if longest is None or longest <= cap else None
+        if longest is None or longest <= cap:
+            return True
+        # Hidden columns: the rows carry no input_ids to be too long.
+        return False if dataset._format_columns is None else None
     except Exception:
         return None
 
@@ -1726,8 +1729,9 @@ def pretokenized_within_cap(dataset, cap):
     attested = _attested_within_cap(dataset, cap)
     if attested is not None:
         return attested
-    if _arrow_within_cap(dataset, cap):
-        return True
+    fits = _arrow_within_cap(dataset, cap)
+    if fits is not None:
+        return fits
     try:
         try:
             n = len(dataset)
@@ -2240,7 +2244,12 @@ def _wrap_sft_evaluate_cap(trainer_cls):
             overlength = not media
             if not media and not _is_stream(dataset):
                 try:
-                    overlength = max(len(r) for r in dataset["input_ids"]) > cap
+                    from ..utils.token_budget import _stored_lengths
+
+                    lengths = _stored_lengths(dataset)
+                    if lengths is None:
+                        lengths = [len(r) for r in dataset["input_ids"]]
+                    overlength = max(lengths) > cap
                 except Exception:
                     # The scan only exists to skip a pointless map; a split with no column access cannot answer it, and that is no reason to hand it back uncapped.
                     pass
@@ -3783,6 +3792,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
                     "                    if not _unsloth_lens.null_count:\n"
                     "                        _unsloth_longest = _unsloth_pc.max(_unsloth_lens).as_py()\n"
                     "                        if _unsloth_longest is None or _unsloth_longest <= _unsloth_cap: return True\n"
+                    "                        if _ds._format_columns is None: return False\n"
                     "        except Exception:\n"
                     "            pass\n"
                     "        return None\n"
@@ -5905,8 +5915,45 @@ def _patch_trl_experimental_trainer(name, module):
                 setattr(owner, x, cls)
 
 
+def _build_trl_trainer_when_asked(
+    trainer_file,
+    experimental_name = None,
+    module = None,
+):
+    import trl
+    import trl.trainer
+    from ._lazy_trainers import config_module_of, watch_trainer
+
+    # Loaded before Unsloth: the script may hold TRL's class itself and never ask again.
+    files = (trainer_file, trainer_file.replace("_trainer", "_config"))
+    loaded = getattr(sys.modules.get("unsloth"), "_trl_modules_loaded_before", ())
+    if any(x.rpartition(".")[2] in files for x in loaded):
+        return False
+    if experimental_name is None:
+        module = getattr(trl.trainer, trainer_file)
+        owners = (trl, trl.trainer, config_module_of(module, trainer_file))
+
+        def build():
+            _patch_trl_rl_trainers(trainer_file)
+    else:
+        owners = (
+            sys.modules.get(f"trl.experimental.{experimental_name}"),
+            config_module_of(module, trainer_file),
+        )
+
+        def build():
+            try:
+                _patch_trl_experimental_trainer(experimental_name, module)
+            except Exception as e:
+                logger.warning_once(
+                    f"Unsloth: Could not patch trl.experimental.{experimental_name}: {e}"
+                )
+
+    return watch_trainer(trainer_file, module, _compile_versions_scope(build), owners)
+
+
 @_compile_versions_scope
-def patch_trl_rl_trainers():
+def patch_trl_rl_trainers(when_asked = False):
     import trl.trainer
 
     all_trainers = dir(trl.trainer)
@@ -5923,13 +5970,22 @@ def patch_trl_rl_trainers():
     from .._row_tools import patch_trl_row_tools
 
     patch_trl_row_tools()
+    from ._lazy_trainers import build_all, lazy_trainers_enabled
+
+    lazy = when_asked and lazy_trainers_enabled()
+    if not lazy:
+        build_all()
     for trainer in all_trainers:
         try:
+            if lazy and trainer != "sft_trainer" and _build_trl_trainer_when_asked(trainer):
+                continue
             _patch_trl_rl_trainers(trainer)
         except Exception as e:
             logger.warning_once(f"Unsloth: Could not patch trl.trainer.{trainer}: {e}")
     for name, module in experimental.items():
         try:
+            if lazy and _build_trl_trainer_when_asked(f"{name}_trainer", name, module):
+                continue
             _patch_trl_experimental_trainer(name, module)
         except Exception as e:
             logger.warning_once(f"Unsloth: Could not patch trl.experimental.{name}: {e}")
@@ -8515,7 +8571,11 @@ def patch_trl_async_distillation():
     trainer_class.get_batch_samples = get_batch_samples
 
 
-def PatchFastRL(algorithm = None, FastLanguageModel = None):
+def PatchFastRL(
+    algorithm = None,
+    FastLanguageModel = None,
+    trainers_when_asked = False,
+):
     if FastLanguageModel is not None:
         PatchRL(FastLanguageModel)
     # Under UNSLOTH_ALLOW_CPU=1 (CPU-only CI), skip TRL trainer rewriting so downstream inspect.getsource(trl.SFTTrainer) drift detectors see the pristine upstream class.
@@ -8546,7 +8606,7 @@ def PatchFastRL(algorithm = None, FastLanguageModel = None):
         patch_trl_tool_chat_templates()
     except Exception as e:
         logger.info(f"Unsloth: Could not patch TRL tool-call chat template matching: {e}")
-    patch_trl_rl_trainers()
+    patch_trl_rl_trainers(when_asked = trainers_when_asked)
     patch_trl_openenv()
     patch_trl_vllm_generation()
     try:

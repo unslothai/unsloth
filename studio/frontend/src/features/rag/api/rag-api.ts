@@ -93,6 +93,7 @@ export async function extractDocumentText(
   maxChars?: number,
   boxes?: boolean,
   pageNumbers?: boolean,
+  comments?: boolean,
 ): Promise<{
   text: string;
   truncated: boolean;
@@ -105,6 +106,7 @@ export async function extractDocumentText(
   if (maxChars !== undefined) form.append("max_chars", String(maxChars));
   if (boxes) form.append("boxes", "true");
   if (pageNumbers) form.append("page_numbers", "true");
+  if (comments) form.append("comments", "true");
   const response = await authFetch(
     `${RAG_BASE}/extract-text`,
     { method: "POST", body: form },

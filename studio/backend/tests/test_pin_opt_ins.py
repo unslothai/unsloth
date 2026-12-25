@@ -39,6 +39,7 @@ ALL = (
     "LLAMA_NEMOCHONK_LM_MIX",
     "LLAMA_MTP_DRAFT_HEAD_NEMOCHONK",
     "LLAMA_Q35_ORDER",
+    "GGML_ALLOC_PLANS",
     "LLAMA_MTP_DRAFT_HEAD_VIEW",
     "LLAMA_SERVER_LM_TAIL_MERGE",
     "LLAMA_KV_LEND",
@@ -101,6 +102,12 @@ ALL = (
     "GGML_HIP_FA_512_GROUP",  # Gemma 4
     "LLAMA_SWA_KV_MAX",
     "GGML_HIP_FA_WMMA_512",
+    # Inkling 2 on gfx1201 and gfx1151
+    "GGML_HIP_FA_128_BANDED",
+    "GGML_HIP_MOE_FFN_SITU",
+    "GGML_HIP_PROMPT_GFX11",
+    "GGML_HIP_MM_F32_WMMA",
+    "LLAMA_INKLING_BANDED_CAUSAL_SEQS",
     "LLAMA_MOE_CACHE_EARLY_RESIDENT",
     "GGML_CPU_FA_QUERY_TILES",
     "GGML_CPU_FA_PACK_K8",
@@ -901,6 +908,58 @@ def test_mtp_draft_head_in_place_for_a_dense_qwen(tmp_path, monkeypatch):
     assert _run(binary, mtp, env = {view: "0"}, arch = "qwen35") == ([], {view: "0"})
     monkeypatch.setenv("UNSLOTH_MTP_DRAFT_HEAD_VIEW", "off")
     assert _run(binary, mtp, arch = "qwen35") == ([], {})
+
+
+def test_kept_buffer_plans_on_the_timed_launches(tmp_path, monkeypatch):
+    plans = "GGML_ALLOC_PLANS"
+    binary = _build(tmp_path, {"libggml-base.so": (plans,)})
+    whole = ["--fit", "off", "-ngl", "-1"]
+    shape = {"qwen35.embedding_length": 4096, "qwen35.block_count": 32}
+    monkeypatch.setattr(lc, "_argv_gguf_ints_match", lambda _c, _e, want: want == shape)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    for n_embd, want in (
+        (4096, ([plans], {plans: "1"})),
+        (2560, ([plans], {plans: "1"})),
+        (5120, ([], {})),
+    ):
+        monkeypatch.setitem(shape, "qwen35.embedding_length", n_embd)
+        assert _run(binary, whole, arch = "qwen35") == want
+    monkeypatch.setitem(shape, "qwen35.embedding_length", 4096)
+    assert _run(binary, [*whole, "--spec-default"], arch = "qwen35")[0] == [plans]
+    monkeypatch.setitem(shape, "qwen35.block_count", 33)
+    assert _run(binary, whole, arch = "qwen35")[0] == [plans]
+    assert _run(binary, [*whole, *MTP], arch = "qwen35") == ([], {})
+    monkeypatch.setitem(shape, "qwen35.block_count", 32)
+    for drafter in (MTP, DSPARK, DFLASH, ["--spec-type", "draft-eagle3"], ["-md", "d.gguf"]):
+        assert _run(binary, [*whole, *drafter], arch = "qwen35") == ([], {}), drafter
+    by_env = {"LLAMA_ARG_SPEC_DRAFT_MODEL": "d.gguf"}
+    assert _run(binary, whole, env = by_env, arch = "qwen35")[0] == []
+    assert _run(binary, whole) == ([], {})
+    assert _run(binary, [*whole, *CACHE], arch = "qwen35") == ([], {})
+    assert _run(binary, whole, env = {"LLAMA_ARG_MOE_CACHE_MIB": "auto"}, arch = "qwen35")[0] == []
+    assert _run(binary, ["--fit", "on"], arch = "qwen35") == ([], {})
+    assert _run(binary, ["--fit", "off", "-ngl", "20"], arch = "qwen35") == ([], {})
+    assert _run(binary, whole, arch = "qwen4exp") == ([], {})
+    assert _run(binary, whole, arch = "qwen35", n_gpus = 2) == ([], {})
+    for backend in ("rocm", "vulkan", "metal", "cpu"):
+        assert _run(binary, whole, arch = "qwen35", backend = backend) == ([], {})
+    assert _run(binary, whole, env = {plans: "0"}, arch = "qwen35") == ([], {plans: "0"})
+    monkeypatch.setitem(shape, "qwen35.block_count", 64)
+    assert _run(binary, whole, arch = "qwen35") == ([], {})
+    monkeypatch.setitem(shape, "qwen35.block_count", 32)
+    monkeypatch.setattr(lc, "_is_wsl", lambda: True)
+    assert _run(binary, whole, arch = "qwen35") == ([], {})
+    monkeypatch.setattr(lc, "_is_wsl", lambda: False)
+    monkeypatch.setattr(lc.sys, "platform", "win32")
+    assert _run(binary, whole, arch = "qwen35") == ([], {})
+    monkeypatch.setattr(lc.sys, "platform", "linux")
+    monkeypatch.setenv("UNSLOTH_ALLOC_PLANS", "off")
+    assert _run(binary, whole, arch = "qwen35") == ([], {})
+    monkeypatch.delenv("UNSLOTH_ALLOC_PLANS")
+    old = tmp_path / "old"
+    old.mkdir()
+    assert _run(_build(old, {"libggml-base.so": ()}), whole, arch = "qwen35") == ([], {})
 
 
 def test_nemochonk_draft_head_on_the_measured_plans_for_32gb(tmp_path, monkeypatch):
