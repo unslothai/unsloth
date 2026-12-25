@@ -212,10 +212,29 @@ def test_a_database_from_an_older_version_shrinks(clock, monkeypatch):
     assert len(runs_db.get_run("unsaved")["requestPayload"]["messages"]) == 1
     clock.now += runs_db._PRUNE_AFTER_MS
 
+    # Large: it waits while a chat was used, or Studio started, less than half an hour ago.
     monkeypatch.setattr(runs_db, "_PRUNE_MAX_REWRITE_BYTES", 1_000_000)
     _prune()
     assert runs_db.get_run("old")["requestPayload"] == {"model": "m"}
     assert len(runs_db.get_run("unsaved")["requestPayload"]["messages"]) == 1
     assert path.stat().st_size > 20_000_000
-    studio_db.reclaim_free_space()
+    monkeypatch.setattr(runs_db, "_LOADED_AT", runs_db._LOADED_AT - runs_db._PRUNE_UNUSED_SECONDS)
+    studio_db.upsert_chat_thread(
+        {
+            "id": "thread-new",
+            "title": "Chat",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": clock.now - 60_000,
+        }
+    )
+    _prune()
+    assert path.stat().st_size > 20_000_000
+    clock.now += runs_db._PRUNE_UNUSED_SECONDS * 1000
+    limit = runs_db._PRUNE_MAX_UNUSED_REWRITE_BYTES
+    monkeypatch.setattr(runs_db, "_PRUNE_MAX_UNUSED_REWRITE_BYTES", 1_000_000)
+    _prune()
+    assert path.stat().st_size > 20_000_000
+    monkeypatch.setattr(runs_db, "_PRUNE_MAX_UNUSED_REWRITE_BYTES", limit)
+    _prune()
     assert path.stat().st_size < 15_000_000

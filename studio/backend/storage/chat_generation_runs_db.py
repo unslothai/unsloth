@@ -52,7 +52,12 @@ _PRUNE_AFTER_MS = 60 * 60 * 1000
 _PRUNE_BATCH_EVENTS = 2000
 # Between batches, so a reply being streamed or saved gets the write lock.
 _PRUNE_PAUSE_SECONDS = 0.01
-_PRUNE_MAX_REWRITE_BYTES = 1024 * 1024 * 1024
+# The rewrite that shrinks a database from an older version holds up every write until it ends, and a message
+# sent meanwhile fails after 5 seconds. So a large one waits until nobody has used the chats for a while.
+_PRUNE_MAX_REWRITE_BYTES = 128 * 1024 * 1024
+_PRUNE_MAX_UNUSED_REWRITE_BYTES = 1024 * 1024 * 1024
+_PRUNE_UNUSED_SECONDS = 30 * 60
+_LOADED_AT = time.monotonic()
 
 # Progress lease columns live here rather than in _ensure_schema so the base table stays owned by
 _schema_ready: set[Path] = set()
@@ -1292,6 +1297,20 @@ def _prune_run(conn: sqlite3.Connection, run_id: str, should_stop: Callable[[], 
     return True
 
 
+def _chats_unused() -> bool:
+    # A start counts as use: the first message often follows it.
+    if time.monotonic() - _LOADED_AT < _PRUNE_UNUSED_SECONDS:
+        return False
+    conn = _connect()
+    try:
+        newest = conn.execute(
+            "SELECT MAX(COALESCE(updated_at, created_at)) FROM chat_threads"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    return newest is None or newest < now_ms() - _PRUNE_UNUSED_SECONDS * 1000
+
+
 def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[], bool]) -> None:
     """Drop the chunks and sent messages of finished runs whose reply is saved; other events stay.
     An unsaved reply exists only in its chunks."""
@@ -1329,4 +1348,6 @@ def prune_saved_runs(is_followed: Callable[[str], bool], should_stop: Callable[[
         conn.close()
     # Also with nothing pruned: a rewrite is put off while any work runs.
     if not should_stop():
-        reclaim_free_space(_PRUNE_MAX_REWRITE_BYTES)
+        reclaim_free_space(
+            _PRUNE_MAX_UNUSED_REWRITE_BYTES if _chats_unused() else _PRUNE_MAX_REWRITE_BYTES
+        )
