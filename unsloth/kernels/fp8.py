@@ -2187,7 +2187,7 @@ class FP8BlockQuantLinear(torch.autograd.Function):
             or _fp8_kernel_unsupported(weight, torch.float8_e4m3fn)
             or (weight.is_cuda and _fp8_device_lacks_mma(weight.device))
         ):
-            # Odd hidden dim, a layer on the CPU, pre-sm89 or no fp8 matrix cores: dequant plus matmul, keeping the un-expanded scale
+            # No kernel for these: dequant plus matmul, keeping the un-expanded scale
             W_deq = _blockwise_weight_dequant_any_shape(
                 weight, original_weight_scale, block_size, X.dtype
             )

@@ -140,3 +140,51 @@ def test_a_block_layer_on_the_cpu_runs_without_triton(function):
     grad = torch.randn_like(out)
     out.backward(grad)
     torch.testing.assert_close(x.grad, grad @ weight, rtol = 1e-4, atol = 1e-3)
+
+
+def _hooked_layers(mode, offload):
+    from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+    from torchao.quantization import quantize_
+
+    torch.manual_seed(0)
+    layers = [torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16) for _ in range(4)]
+    model = torch.nn.Sequential(*layers).requires_grad_(False)
+    quantize_(model, loader_utils._get_torchao_fp8_config(mode))
+    dense = [layer.weight.dequantize().to(torch.bfloat16) for layer in model]
+    for layer in model:
+        weights = dict(layer.state_dict()) if offload else None
+        hook = AlignDevicesHook(execution_device = "cpu", offload = offload, weights_map = weights)
+        add_hook_to_module(layer, hook)
+    return model, dense
+
+
+@MODES
+@pytest.mark.parametrize("offload", [False, True], ids = ["split", "offloaded"])
+def test_layers_behind_an_accelerate_hook_keep_it(monkeypatch, no_hardware_check, mode, offload):
+    model, dense = _hooked_layers(mode, offload)
+    loader_utils._enable_float8_tensor_backward(model)
+    taken = []
+    kernel = U.fp8_linear
+    monkeypatch.setattr(U, "fp8_linear", lambda *args: taken.append(1) or kernel(*args))
+    x = torch.randn(3, 256, dtype = torch.bfloat16, requires_grad = True)
+    model(x).sum().backward()
+    assert len(taken) == (len(model) if mode == "block" else 0)
+
+    want = x.detach().clone().requires_grad_(True)
+    out = want
+    for weight in dense:
+        out = out @ weight.t()
+    out.sum().backward()
+    torch.testing.assert_close(x.grad.float(), want.grad.float(), rtol = 0.05, atol = 0.05)
+
+
+@MODES
+def test_a_hooked_layer_converted_to_16bit_leaves_the_fp8_forward(no_hardware_check, mode):
+    from unsloth.models.float8_training import _fp8_linear_to_16bit
+
+    model, dense = _hooked_layers(mode, False)
+    loader_utils._enable_float8_tensor_backward(model)
+    layer = _fp8_linear_to_16bit(model[0], torch.bfloat16)
+    assert layer._old_forward.__func__ is torch.nn.Linear.forward
+    x = torch.randn(3, 256, dtype = torch.bfloat16)
+    torch.testing.assert_close(layer(x), x @ dense[0].t())
