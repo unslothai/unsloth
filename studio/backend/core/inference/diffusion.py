@@ -23555,6 +23555,7 @@ class DiffusionBackend:
         accuracy: bool = True,
         abort: Optional[Callable[[], bool]] = None,
         idle_safe: bool = False,
+        finished: Optional[dict] = None,
     ) -> dict:
         """Race serial against batched on this idle engine and persist the verdicts (an explicit warm-up; never runs
         while a request holds or waits for the slot). ``abort()`` True stops it as a waiting request does."""
@@ -23672,6 +23673,7 @@ class DiffusionBackend:
             held_out = held_out,
             held_out_budget_s = batch_quality.on_device_budget_s(),
             idle_safe = idle_safe,
+            finished = finished,
         )
         from .diffusion_batch_quality import gate
 
@@ -23949,6 +23951,7 @@ class DiffusionBackend:
             accuracy = True,
             abort = abort,
             idle_safe = True,
+            finished = plan.get("finished"),
         )
 
     @contextmanager
