@@ -2025,6 +2025,18 @@ def test_ods_keeps_filtered_rows_hidden_columns_and_hidden_sheets(tmp_path):
     )
 
 
+def test_ods_leaves_out_what_a_merged_cell_covers(tmp_path):
+    path = _odf(
+        tmp_path / "merged.ods",
+        '<office:spreadsheet><table:table table:name="S"><table:table-row>'
+        '<table:table-cell table:number-columns-spanned="2"><text:p>Total 100</text:p></table:table-cell>'
+        "<table:covered-table-cell><text:p>Old total 900</text:p></table:covered-table-cell>"
+        "<table:table-cell><text:p>2026</text:p></table:table-cell>"
+        "</table:table-row></table:table></office:spreadsheet>",
+    )
+    assert _text(path) == "Sheet: S\nTotal 100 |  | 2026"
+
+
 def test_ods_cell_skips_inline_image_data_but_keeps_its_caption(tmp_path):
     path = _odf(
         tmp_path / "status.ods",

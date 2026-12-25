@@ -1034,7 +1034,9 @@ def _odf_row(row: ET.Element, budget: _Budget) -> list[str]:
     for cell in row:
         if cell.tag not in (_q("table", "table-cell"), _q("table", "covered-table-cell")):
             continue
-        text = " ".join(_odf_blocks(cell, budget)) or _odf_cell_value(cell)
+        # A merged range hides what its covered cells still hold.
+        covered = cell.tag == _q("table", "covered-table-cell")
+        text = "" if covered else " ".join(_odf_blocks(cell, budget)) or _odf_cell_value(cell)
         if not text:
             # Empty runs before content keep their width; trailing ones are dropped.
             gap += max(int(cell.get(_q("table", "number-columns-repeated"), "1") or 1), 0)
