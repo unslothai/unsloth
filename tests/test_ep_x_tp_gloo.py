@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""UNSLOTH_PARALLEL="ep=N,tp=M" (gloo, 4 and 8 CPU ranks): attention, dense layers and the router run tensor parallel over
-M ranks, and N data parallel rows of them split the routed experts, so a rank keeps 1 / (N x M) of them. Losses, the
-router auxiliary loss, gradients and the saved adapter match one process, with gradient checkpointing and in 4-bit too;
-the checkpoint resumes on the same layout, on other layouts and on one process."""
+"""UNSLOTH_PARALLEL="ep=N,tp=M" on gloo CPU ranks: losses, gradients and the saved adapter match one process."""
 
 from __future__ import annotations
 
@@ -50,8 +47,7 @@ def work(tmp_path_factory):
         num_key_value_heads = 2,
         head_dim = 32,
         num_experts = 8,
-        # Every expert gets a token in every step: with per-expert modules (Transformers 4.x) expert parallel skips the
-        # step of an expert without one, where one process and FSDP2 step it with a zero gradient.
+        # Every expert gets a token each step: per-expert modules skip an idle expert, one process steps it at zero.
         num_experts_per_tok = 4,
         decoder_sparse_step = 1,
         mlp_only_layers = [],
@@ -73,11 +69,10 @@ def work(tmp_path_factory):
         ("gc", "ep=2,tp=2", 4, 2),
         ("attention", "ep=2,tp=2", 4, 2),
         ("qlora", "ep=2,tp=2", 4, 2),
-        # A CPU load has wrappers of its own: here the ones of the GPU loaders run.
         ("loaded", "ep=2,tp=2", 4, 2),
         ("loaded-qlora", "ep=2,tp=2", 4, 2),
         ("plain", "ep=2,dp=4,tp=2", 8, 4),
-        # Without clipping the replicas of an expert are only summed right before the optimizer step.
+        # Without clipping, expert replicas are summed only right before the optimizer step.
         ("noclip", "ep=2,dp=4,tp=2", 8, 4),
     ],
     ids = [
@@ -95,8 +90,7 @@ def test_matches_one_process(work, mode, layout, world, dp):
     if "qlora" in mode:
         pytest.importorskip("bitsandbytes")
     if "qlora" in mode:
-        # One CPU process keeps the experts of a 4-bit load in 16-bit or 32-bit; the same layout with whole experts
-        # holds the same codes and rounds the other layers the same way.
+        # One process keeps 4-bit experts in 16 or 32 bits: the reference is dp=2,tp=2 with whole experts.
         one = _run(work, "whole-qlora", 4, "dp=2,tp=2", mode = "qlora", family = _FAMILY)[0]
     else:
         whole = mode.replace("loaded", "plain")
@@ -105,7 +99,6 @@ def test_matches_one_process(work, mode, layout, world, dp):
     assert one["aux"] == _router_loss() and all(r["aux"] == one["aux"] for r in ranks)
     if "loaded" in mode and _fused_experts():
         assert all(r["cut"] for r in ranks), "every rank read all the experts"
-    # 8 experts over 4 ranks: 2 each, whatever tensor parallel does with the other layers.
     for r in ranks:
         held = r["frozen"] if mode == "attention" else r["experts"]
         assert held
@@ -124,7 +117,6 @@ def test_matches_one_process(work, mode, layout, world, dp):
 
 
 def test_a_head_split_by_vocabulary_is_saved_whole(work):
-    """save_embedding_layers = True writes the frozen lm_head, which each tensor parallel rank holds a part of."""
     from safetensors.torch import load_file
 
     _run(work, "vocab", 4, "ep=2,tp=2", mode = "plain-vocab", family = _FAMILY)
@@ -164,7 +156,7 @@ def test_multimodal_families_match_one_process(work, family, mode):
         pytest.importorskip("bitsandbytes")
     _wrapper_fixture(work, family, wide = True)
     kwargs = dict(mode = mode, family = family)
-    if "qlora" in mode:  # as above
+    if "qlora" in mode:
         one = _run(work, f"{family}-fsdp-{mode}", 2, "fsdp=1", **kwargs)[0]
     else:
         one = _run(work, f"{family}-one-{mode}", 1, accumulate = 2, **kwargs)[0]
@@ -223,7 +215,6 @@ def test_rows_kept_for_the_recompute_change_nothing(work):
 
 
 def test_rows_are_kept_by_default_after_the_first_step(work):
-    """Every layer keeps its rows once a step has shown the free memory, and the numbers stay the same."""
     _needs_fused_experts()
     sent = _run(work, "ep=2,tp=2-gc", 4, "ep=2,tp=2", mode = "gc", family = _FAMILY)
     auto = _run(work, "ep=2,tp=2-gc-auto", 4, "ep=2,tp=2", mode = "gc-auto", family = _FAMILY)
@@ -240,8 +231,7 @@ def test_a_token_part_and_its_inverse():
 
 
 def test_experts_that_are_the_layers_own_child_are_left_to_expert_parallel(monkeypatch):
-    """Gemma 4: the plan's block is the experts' LoRA wrapper. A GPU load cut its 4-bit stacks for expert parallel
-    already, and tensor parallel refused them."""
+    """Gemma 4's block is the experts' LoRA wrapper: a GPU load cut it for expert parallel, so tensor parallel skips it."""
     torch = pytest.importorskip("torch")
     from unsloth.models import tp_native as tpn
 

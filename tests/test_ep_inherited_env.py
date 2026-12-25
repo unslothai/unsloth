@@ -20,7 +20,6 @@ def test_ep_refuses_an_inherited_pipeline():
 
 @pytest.mark.parametrize("name", ["UNSLOTH_CP_SIZE", "UNSLOTH_TP_SIZE"])
 def test_ep_refuses_an_inherited_axis_the_flag_does_not_give(name):
-    # ep composes with cp and tp, but only as the flag gives them ("ep=2,cp=2"): a disagreeing variable is refused.
     with pytest.raises(ValueError, match = f"{name}=2 asks for something else"):
         pe.translate(pe.parse_parallel_spec("ep=2"), {"WORLD_SIZE": "2", name: "2"})
 

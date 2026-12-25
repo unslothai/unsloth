@@ -291,7 +291,7 @@ class TPConfig:
     # Shard the untied lm_head by vocab rows and compute the loss vocab-parallel (env UNSLOTH_TP_VOCAB_PARALLEL=1
     # also turns it on): (tp - 1) / tp of the head per rank saved, and 1 / tp of its logits / matmuls per rank.
     vocab_parallel_head: bool = False
-    # apply_expert_parallel follows and splits the routed experts over this many ranks (ep x tp): leave them whole.
+    # apply_expert_parallel splits the routed experts over ep x tp ranks: leave them whole.
     expert_parallel: int = 0
 
 
@@ -348,9 +348,7 @@ class TPPlan:
     # MoE blocks: routed experts sharded by index where exact (moe_sharded), else replicated with outputs averaged.
     moe_blocks: list = dataclasses.field(default_factory = list)
     moe_sharded: list = dataclasses.field(default_factory = list)
-    expert_parallel: int = (
-        0  # TPConfig.expert_parallel: the blocks below are apply_expert_parallel's
-    )
+    expert_parallel: int = 0
     moe_expert_parallel: list = dataclasses.field(default_factory = list)
 
     @property
@@ -5935,9 +5933,8 @@ def _expert_parallel_takes(block, ranks):
 
 
 def _left_to_expert_parallel(model, blocks, ranks):
-    """(the plan's blocks whose experts apply_expert_parallel will split, ids of their parameters, ids of the ones in
-    per-expert modules: a rank may hold only its own experts of those). Gemma 4's experts are the decoder layer's
-    child, so its plan block is the experts module itself (or its LoRA wrapper)."""
+    """(Blocks whose experts apply_expert_parallel splits, their parameter ids, and ids of those in per-expert modules,
+    where a rank may hold only its own.) Gemma 4's experts are the layer's child: its block is the experts (or wrapper)."""
     owned, listed = set(), set()
     for owner in moe_blocks_with_experts(model):
         if _expert_parallel_takes(owner, ranks):
@@ -9189,7 +9186,6 @@ def tp_trainer_setup(
 
 
 def tp_plan_expert_parallel(model):
-    """apply_expert_parallel split this tensor parallel model's routed experts over its own mesh."""
     from .ep_native import is_expert_parallel
     return is_expert_parallel(model)
 

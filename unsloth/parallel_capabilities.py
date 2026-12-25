@@ -1196,7 +1196,7 @@ _MOE_PP2_COMPILED = (
 )
 _MOE_PP2_CASES = {"lora": "lora_attention", "lora+experts": "lora_experts", "qlora": "qlora"}
 _MOE_PP2_FAMILIES = ("qwen3_moe", *_MOE_PP_FAMILIES)
-# Expert parallel over data parallel rows of tensor parallel ranks: multimodal families are trained on text.
+# Multimodal families are trained on text.
 _EP_TP = "tests/test_ep_x_tp_gloo.py::test_matches_one_process"
 _EP_TP_CASES = {
     "lora": "ep2_tp2-attention",

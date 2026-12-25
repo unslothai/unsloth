@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Every UNSLOTH_PARALLEL layout, and every pair, through the from_pretrained / get_peft_model wrappers of the GPU loaders.
-A CPU load has wrappers of its own, so the other gloo tests never run these."""
+"""Every layout and pair through the GPU loaders' wrappers; a CPU load has its own, so other gloo tests never run these."""
 
 from __future__ import annotations
 
@@ -92,7 +91,6 @@ def test_matches_one_process(work, layout):
     ranks = _run(work, layout, world, layout, mode = "loaded-noaux", family = family)
     size = {k: int(v) for k, v in (part.split("=") for part in layout.split(","))}
     for r in ranks:
-        # The layout ran, and tensor / expert parallel were set up by the loaders' wrappers.
         assert r["wrapped"] == ["tp" in size and "pp" not in size, "ep" in size]
         assert r["stages"] == size.get("pp", 1) and r["fsdp"] == ("fsdp" in size)
         if "pp" not in size:  # a later stage does not hold the first layer

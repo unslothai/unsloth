@@ -382,8 +382,7 @@ def tensor_parallel_env_load(fn):
 
 
 def _ep_tp_load(fn, args, kwargs, values, layout):
-    """from_pretrained under UNSLOTH_PARALLEL="ep=N,tp=M": each rank reads its 1 / (N x M) of the routed experts;
-    the rest loads whole and get_peft_model shards it over the tp ranks."""
+    """from_pretrained under ep=N,tp=M: each rank reads its 1 / (N x M) of the routed experts; the rest loads whole."""
     from .ep_native import (
         ep_env_load,
         ep_refuse_fast_inference,
@@ -489,7 +488,6 @@ def _apply(model, layout):
             return apply_tensor_parallel(model, layout.tp_mesh)
         from .tp_native import TPConfig
 
-        # UNSLOTH_PARALLEL="ep=N,tp=M": the routed experts stay whole here and split over N x M ranks after.
         apply_tensor_parallel(model, layout.tp_mesh, config = TPConfig(expert_parallel = ep))
         return ep_env_apply(model)
     except (ValueError, RuntimeError, NotImplementedError) as exc:

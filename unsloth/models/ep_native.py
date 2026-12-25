@@ -100,7 +100,6 @@ def _env_size(name):
 
 
 def ep_env_group():
-    """The ranks that share one copy of the experts: ep, times the tensor parallel ranks of a row."""
     return ep_env_size() * _env_size("UNSLOTH_TP_SIZE")
 
 
@@ -180,14 +179,12 @@ def ep_env_apply(model, preflight = None):
 
 
 def _tp_left_experts(model):
-    """apply_tensor_parallel sharded everything but the routed experts (TPConfig.expert_parallel)."""
     return any(
         getattr(m.__dict__.get("_unsloth_tp_plan"), "expert_parallel", 0) for m in _levels(model)
     )
 
 
 def _tp_share(model):
-    """(group, rank, size) of the tensor parallel ranks that hold the same tokens, or None."""
     mesh = _tpn()._tp_meshes(model)[0] if _tpn().is_tensor_parallel(model) else None
     if mesh is None or mesh.size() == 1:
         return None
@@ -559,7 +556,6 @@ class _Exchange(torch.autograd.Function):
 
 
 def _tp_part(rows, share):
-    """The slice of `rows` tokens this tensor parallel rank dispatches."""
     _, rank, tp = share
     per = -(-rows // tp)
     lo = min(rank * per, rows)
@@ -567,7 +563,6 @@ def _tp_part(rows, share):
 
 
 def _join_parts(share, rows, t):
-    """The whole [rows, ...] tensor from the part of it each tensor parallel rank holds."""
     import torch.distributed as dist
 
     group, _, tp = share
@@ -601,8 +596,6 @@ class _TakePart(torch.autograd.Function):
 
 
 class _JoinParts(torch.autograd.Function):
-    """Inverse of _TakePart."""
-
     @staticmethod
     def forward(ctx, share, rows, t):
         ctx.share, ctx.rows = share, rows
@@ -998,7 +991,7 @@ def _ep_experts(shard, prior, hidden, index, weights):
     shard.calls += 1
     share = getattr(shard, "tp_share", None)
     if share is not None:
-        # Every tp rank holds the same tokens: each sends its own part of them, and all get every output back.
+        # Every tp rank holds the same tokens: each sends its own part, and all get every output back.
         part = _tp_part(tokens, share)
         x, weights = _TakePart.apply(share, x, weights)
         index = index[part]
@@ -1467,7 +1460,7 @@ def _apply_expert_parallel(model, mesh, preflight):
     if share is not None:
         for block in sharded + fused_lists:
             block.__dict__["_unsloth_tp_expert_shard"].tp_share = share
-    # The tp ranks of a row carry one batch between them; a per-expert list block still gets it from each of them.
+    # The tp ranks of a row share one batch; a per-expert list block still gets it from each of them.
     repeated = {id(p) for b in listed for p in b.parameters()} if share is not None else ()
     row = 1 if share is None else share[2]
     for _, p in _ep_params(model):
@@ -2170,8 +2163,8 @@ def _tp_full_values(
     adapter,
     dst = None,
 ):
-    """Expert parallel x tensor parallel, collective over each tp group: {name: whole tensor} of the parameters
-    tensor parallel sharded that this save writes, on the CPU of `dst` (on every rank without it)."""
+    """Collective over each tp group: {name: whole tensor} of the tp-sharded params this save writes, on dst's CPU
+    (every rank if dst is None)."""
     import torch.distributed as dist
 
     tpn = _tpn()

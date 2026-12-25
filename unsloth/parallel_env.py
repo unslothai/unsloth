@@ -281,7 +281,7 @@ def translate(spec, environ = None):
         if sizes["cp"] > 1 and (spec.get("fsdp") or _legacy_value("fsdp", environ)):
             others.append(f"both cp={sizes['cp']} and fsdp=1")
         current = None if "pp" in spec else _legacy_value("pp", environ)
-        if current is not None and current != 1:  # a disagreeing spec value is refused below
+        if current is not None and current != 1:
             others.append(f"{_LEGACY['pp']}={environ.get(_LEGACY['pp'])}")
         if others:
             raise ValueError(
@@ -354,7 +354,6 @@ def apply_parallel_env(environ = None):
 
 
 def _ep_tp_extra(spec, sizes, environ):
-    """What a launch with both ep and tp asks for besides them."""
     out = [f"cp={sizes['cp']}"] if sizes["cp"] > 1 else []
     if spec.get("fsdp") or _legacy_value("fsdp", environ):
         out.append("fsdp=1")
@@ -362,9 +361,7 @@ def _ep_tp_extra(spec, sizes, environ):
 
 
 def refuse_ep_composition(environ = None, source = None):
-    """ValueError when UNSLOTH_EP_SIZE (set alone, or inherited beside UNSLOTH_PARALLEL) meets a layout
-    translate refuses in the spec: before any model loads. tp, FSDP2 and cp compose one at a time (the
-    capability registry's cells decide the backend and model); pp does not."""
+    """ValueError when UNSLOTH_EP_SIZE meets a refused layout, before any model loads; pp does not compose with ep."""
     environ = os.environ if environ is None else environ
     ep = _legacy_value("ep", environ)
     if not isinstance(ep, int) or ep <= 1:
