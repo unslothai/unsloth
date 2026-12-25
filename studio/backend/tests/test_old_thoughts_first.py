@@ -247,6 +247,45 @@ def test_a_running_tool_turn_and_a_cut_thought_keep_theirs():
     assert "cut" in kept and "run" in kept and "0" not in kept
 
 
+@pytest.mark.parametrize("can_reset", [True, False])
+@pytest.mark.parametrize("cut", [100, 1000, 8000])
+@pytest.mark.parametrize("window", range(1500, 6000, 500))
+def test_a_cut_thought_of_an_earlier_turn_never_costs_a_message(window, cut, can_reset):
+    chat = _chat(6, thought = 200, answer = 200)
+    stopped = {"role": "assistant", "content": "", "reasoning_content": "c" * cut}
+    chat[7:7] = [{"role": "user", "content": "long question"}, stopped]
+    with_them, without = (
+        _fit(
+            chat,
+            window,
+            lambda shown: _render_switch(shown, keeps),
+            thoughts_first = keeps,
+            can_reset = can_reset,
+        )[0]
+        for keeps in (True, False)
+    )
+    assert [m["content"] for m in with_them] == [m["content"] for m in without]
+    assert len(_render_switch(with_them)) <= window
+
+
+@pytest.mark.parametrize("can_reset", [True, False])
+def test_empty_tags_do_not_pass_the_window_when_the_reply_needs_little(can_reset):
+    chat = _chat(60, thought = 5, answer = 1)
+    for window in range(1000, 5000, 250):
+        fitted, truncation = llama_cpp._fit_context(
+            chat,
+            thoughts_first = True,
+            can_reset = can_reset,
+            archive_health = {"degraded": False},
+            context_length = window,
+            max_tokens = 1,
+            headroom_ratio = 0.0,
+            count_tokens = lambda rows: len(_render_switch(rows)),
+        )
+        size = len(_render_switch(fitted))
+        assert truncation["fits"] and size == truncation["prompt_tokens_after"] < window
+
+
 def test_the_saved_cut_is_read_back(monkeypatch):
     from storage import studio_db
 

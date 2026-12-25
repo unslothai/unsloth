@@ -1131,6 +1131,7 @@ def test_renderer_reasoning_flags_turns_on_what_the_renderer_leaves_off():
     flags = renderer_reasoning_flags(_DropsByDefault())
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is True
+    assert flags["adds_earlier_thoughts"] is True
 
 
 def test_renderer_reasoning_flags_none_without_a_thinking_switch():

@@ -879,7 +879,7 @@ def fit_keeping_requests(fit: Callable, messages: list[dict], **kwargs):
 
 
 def _thought_can_go(message: dict) -> bool:
-    """A thought without an answer or call is one that was cut and has to go on."""
+    """A thought without an answer or call was cut: it goes last, but still before any message."""
     return bool(
         message.get("role") == "assistant"
         and message.get("reasoning_content")
@@ -892,6 +892,7 @@ def fit_old_thoughts_first(
     messages: list[dict],
     *,
     sticky_thoughts: int = 0,
+    cut_ones_too: bool = False,
     **kwargs,
 ):
     """``fit`` drops turns as if the prompt never held the thoughts of earlier questions, so keeping them
@@ -911,7 +912,10 @@ def fit_old_thoughts_first(
             pending = False
         seen += message.get("role") not in ("system", "developer")
         answered = answered or message.get("role") == "assistant"
-        if _thought_can_go(message) and id(message) not in stays:
+        can_go = _thought_can_go(message) or (
+            cut_ones_too and message.get("role") == "assistant" and message.get("reasoning_content")
+        )
+        if can_go and id(message) not in stays:
             bare[index] = WithoutThought(message)
             thoughts[id(bare[index])] = seen, message
             pending = True
@@ -976,16 +980,21 @@ def fit_old_thoughts_first(
                     else:
                         low = middle + 1
     if best is None:
-        # A thought that has to stay is not in the count above.
+        # A thought that has to stay is not in the count above, nor are empty tags, which can fill a
+        # small reply room.
         held = any(
             message.get("reasoning_content") and not isinstance(bare[index], WithoutThought)
             for index, message in enumerate(messages[:asked])
         )
-        if truncation and not held:
+        if truncation and not held and window - target >= window // 4:
             return fitted, truncation
         best = fitted, count_tokens(fitted)
         if best[1] > target + (window - target) // 4:
-            # A cut thought that has to stay; empty tags for the missing ones take less.
+            if held and not cut_ones_too:
+                return fit_old_thoughts_first(
+                    fit, messages, sticky_thoughts = sticky_thoughts, cut_ones_too = True, **kwargs
+                )
+            # Empty tags for the missing ones take less.
             shown, truncation = fit(bare, **kwargs) or (bare, None)
             best = shown, count_tokens(shown)
     shown, tokens = best
