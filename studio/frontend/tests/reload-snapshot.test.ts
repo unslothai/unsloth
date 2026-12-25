@@ -820,7 +820,7 @@ test("mirrors Temporary Chat privacy and lets history completion retire chat she
   );
   assert.match(
     chatPageSource,
-    /if \(\s*!dataLoaded \|\|\s*!runtimeReady \|\|\s*reloadReadySent\.current\s*\) \{\s*return;\s*\}\s*reloadReadySent\.current = true;\s*signalReady\(\)/,
+    /if \(\s*!dataLoaded \|\|\s*!runtimeReady \|\|\s*reloadReadySent\.current\s*\) \{\s*return;\s*\}[^}]*return onSidebarRowsDrawn\(\(\) => \{\s*reloadReadySent\.current = true;\s*signalReady\(\)/,
   );
   assert.match(
     chatPageSource,

@@ -278,6 +278,7 @@ import {
   renameChatItem,
   useChatSidebarItems,
 } from "./hooks/use-chat-sidebar-items";
+import { onSidebarRowsDrawn } from "./hooks/use-sidebar-row-pages";
 import { usePinnedChatsStore } from "./stores/pinned-chats-store";
 import {
   normalizeSectionName,
@@ -2574,8 +2575,11 @@ function ProjectLanding({
     ) {
       return;
     }
-    reloadReadySent.current = true;
-    signalReady();
+    // Else the sidebar's chats pop in after the reload snapshot is gone.
+    return onSidebarRowsDrawn(() => {
+      reloadReadySent.current = true;
+      signalReady();
+    });
   }, [dataLoaded, runtimeReady, signalReady]);
 
   return (
