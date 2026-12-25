@@ -1493,17 +1493,6 @@ function buildReplayContent(
     : [...imageParts];
 }
 
-// Gemma 4 often misses a chat's first picture when the question comes before it, but mixes up later ones when it does not.
-function leadWithFirstPicture(messages: SerializedMessage[]): void {
-  for (const message of messages) {
-    if (message.role !== "user" || !Array.isArray(message.content)) continue;
-    const pictures = message.content.filter((part) => part.type === "image_url");
-    if (pictures.length === 0) continue;
-    message.content = [...pictures, ...message.content.filter((part) => part.type !== "image_url")];
-    return;
-  }
-}
-
 function collectAssistantTextThoughtSignature(
   message: RunMessage,
 ): string | undefined {
@@ -2163,6 +2152,20 @@ function hasImagePart(messages: RunMessages): boolean {
     return message.content.some(image) ||
       ("attachments" in message && message.attachments?.some((a) => a.content?.some(image)));
   });
+}
+
+// Gemma 4 often misses a chat's first picture when the question comes before it, but mixes up later ones when it does
+// not. Only a picture on its own: a document's text would part it from the answer.
+function firstLonePicture(messages: RunMessages, model: string): RunMessage | undefined {
+  if (!/gemma-?4/i.test(model)) return undefined;
+  const first = messages.find(
+    (message) =>
+      hasImagePart([message]) ||
+      message.content.some((part) => part.type === "tool-call" && isMcpImageToolResult(part.result)),
+  );
+  if (first?.role !== "user" || collectImageParts(first).length !== 1) return undefined;
+  const pictureOnly = (first.attachments ?? []).every(({ content }) => content?.some(({ type }) => type === "image"));
+  return pictureOnly ? first : undefined;
 }
 
 function extractAudioPartBase64(
@@ -6019,6 +6022,7 @@ export function createOpenAIStreamAdapter(
         isGgufForCompaction && activeModel?.hasVideoInput
           ? previousVideoTurn(survivingMessages)
           : undefined;
+      const lonePicture = firstLonePicture(survivingMessages, params.checkpoint);
       const { messages: renderedMessages, sandboxAttachments } =
         supportsStudioToolsForThisTurn &&
         studioLocalCodeTools.includes("python")
@@ -6034,6 +6038,9 @@ export function createOpenAIStreamAdapter(
             isGeminiApiProviderType(externalProvider?.providerType),
           );
           const [turn] = serialized;
+          if (lonePicture && message.id === lonePicture.id && Array.isArray(turn?.content)) {
+            turn.content.sort((a, b) => Number(b.type === "image_url") - Number(a.type === "image_url"));
+          }
           if (replayAudio && message.id === replayAudio.id && turn?.role === "user") {
             const parts =
               typeof turn.content === "string"
@@ -6069,7 +6076,6 @@ export function createOpenAIStreamAdapter(
         .filter((message): message is NonNullable<typeof message> =>
           Boolean(message),
         );
-      leadWithFirstPicture(outboundMessages);
       if (sideContext.length > 0) outboundMessages = [...sideContext, ...outboundMessages];
       if (selectedImageEditReference) {
         const referenceMessage = toOpenAIImageEditReferenceMessage(
