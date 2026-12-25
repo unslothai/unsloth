@@ -24,7 +24,7 @@ from ._utils import (
 from ._custom_dtype import register_custom_dtype
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
-from .llama import FastLlamaModel, logger, _vllm_will_load_weights, restore_transformers_family
+from .llama import FastLlamaModel, logger, _vllm_will_load_weights, stock_transformers_family
 from ._rope_scaling import _fold_rope_parameters
 from .mistral import FastMistralModel
 from .qwen2 import FastQwen2Model
@@ -4338,8 +4338,7 @@ class FastModel(FastBaseModel):
         use_gradient_checkpointing = apply_unsloth_gradient_checkpointing(
             use_gradient_checkpointing, max_seq_length, dtype
         )
-        restore_transformers_family(model_types)
-        with redirector:
+        with stock_transformers_family(model_types), redirector:
             patch_loss_functions(torch_compile = False)
             model_types, supports_sdpa = unsloth_compile_transformers(
                 dtype = dtype,

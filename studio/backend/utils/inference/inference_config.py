@@ -6,6 +6,7 @@
 from pathlib import Path
 from typing import Dict, Any, Optional
 from functools import lru_cache
+from urllib.parse import unquote
 import glob
 import json
 import math
@@ -196,6 +197,32 @@ _QWEN3_THINKING_SAMPLING = {
     True: {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
     False: {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0},
 }
+_QWEN_CARD_RE = re.compile(r"(?:^|[^a-z0-9])(qwen3\.[568])(?:[-_:\\/](\d+b))?(?![a-z0-9])")
+# (temperature, presence_penalty) per model card with thinking on; mirrored by QWEN_CARD_THINKING in the UI.
+_QWEN_CARD_THINKING = {
+    "qwen3.5": (1.0, 1.5),
+    "qwen3.5-397b": (0.6, 0.0),
+    "qwen3.6": (1.0, 1.5),
+    "qwen3.6-27b": (1.0, 0.0),
+    "qwen3.8": (1.0, 0.0),
+}
+
+
+@lru_cache(maxsize = 128)
+def qwen3_mode_sampling(model_id: str, thinking: bool) -> Dict[str, Any]:
+    """The Qwen3 family's sampling for one thinking mode, by model card where the card names its own."""
+    if model_id.startswith("ollama-manifest:"):
+        model_id = unquote(model_id)
+    base = _QWEN3_THINKING_SAMPLING[thinking]
+    family = get_inference_family(model_id)
+    cards = [card for card in _QWEN_CARD_RE.findall(model_id.lower()) if card[0] == family]
+    if not thinking or not cards:
+        return base
+    # The last match: a file name outranks its folders.
+    temperature, presence = (
+        _QWEN_CARD_THINKING.get("-".join(cards[-1])) or _QWEN_CARD_THINKING[family]
+    )
+    return {**base, "temperature": temperature, "presence_penalty": presence}
 
 
 def _clean_sampling_value(field: str, val: Any):
@@ -309,7 +336,7 @@ def resolve_effective_sampling(
     )
     family = get_inference_family(model_id or "")
     if thinking is not None and "qwen3" in (family or (model_id or "").lower()):
-        recommended = {**recommended, **_QWEN3_THINKING_SAMPLING[thinking]}
+        recommended = {**recommended, **qwen3_mode_sampling(model_id or "", thinking)}
     elif thinking is False and family == "qwen4":
         recommended = {
             **recommended,
