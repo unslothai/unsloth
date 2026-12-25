@@ -78,7 +78,7 @@ SWITCH_OFF_FOR_ACCOUNT = (
 def _why_refused(kind: str) -> tuple[str, Optional[str]]:
     """No model memory setting lifts the refusal of an inference only key."""
     if current_load_policy() is not LoadPolicy.NEVER:
-        return _why_it_would_unload()
+        return _why_it_would_unload(kind)
     if PAGES.get(kind, "Chat") == "Chat" and not may_switch_chat_model():
         return (
             "This API key is inference only and may not switch models",
@@ -87,14 +87,16 @@ def _why_refused(kind: str) -> tuple[str, Optional[str]]:
     return ("This API key is inference only and may not load it", None)
 
 
-def _why_it_would_unload() -> tuple[str, Optional[str]]:
+def _why_it_would_unload(kind: str) -> tuple[str, Optional[str]]:
     """Why a load would unload the chat model, and the setting that would keep it, by the current mode."""
-    from utils.multi_model_settings import get_multi_model_mode
+    from utils.multi_model_settings import get_multi_model_mode, mode_for_media
 
     try:
         mode = get_multi_model_mode()
     except Exception:  # noqa: BLE001 - unread: no setting to name
         mode = None
+    if kind in ("image", "video") and mode_for_media(mode) != mode:
+        return media_default_reason()
     if mode == "off":
         return (
             f"{MULTI_MODEL_SETTING} is Off, so loading it would unload the model serving this chat",
@@ -107,6 +109,15 @@ def _why_it_would_unload() -> tuple[str, Optional[str]]:
             "set it to Always",
         )
     return ("Loading it here would unload the model serving this chat", None)
+
+
+def media_default_reason() -> tuple[str, Optional[str]]:
+    """Why an image or video load unloads chat while the setting shows When they fit but was never set."""
+    return (
+        f"{MULTI_MODEL_SETTING} covers image and video models only once it is changed, so loading it "
+        "would unload the model serving this chat",
+        "set it to Off and then to When they fit",
+    )
 
 
 def needs_user_load(
@@ -207,12 +218,12 @@ def media_load_keeps_chat(owner: str) -> bool:
     """True only when the image or video load provably leaves the chat model loaded."""
     from core.inference import gpu_arbiter
     from core.inference.media_switch_backends import load_takes_the_gpu
-    from utils.multi_model_settings import get_multi_model_mode
+    from utils.multi_model_settings import get_multi_model_mode, mode_for_media
 
     if not load_takes_the_gpu():
         return True
     # Unpriced (no need_mib), so When they fit counts as evicting: a doubtful case refuses.
-    return not gpu_arbiter.would_evict(owner, policy = get_multi_model_mode())
+    return not gpu_arbiter.would_evict(owner, policy = mode_for_media(get_multi_model_mode()))
 
 
 def media_load_spares_chat(
@@ -236,7 +247,12 @@ def chat_kept_refusal(
     priced: bool = True,
 ) -> Any:
     """The refusal for a load that would unload the chat model, naming only a change that lets it load."""
-    if mode == "off":
+    from utils.multi_model_settings import get_multi_model_mode, mode_for_media
+
+    current = get_multi_model_mode()
+    if mode == "off" and mode_for_media(current) != current:
+        reason = media_default_reason()
+    elif mode == "off":
         reason = (
             f"{MULTI_MODEL_SETTING} is Off, so loading it would unload the model serving this chat",
             "set it to When they fit",

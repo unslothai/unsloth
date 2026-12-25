@@ -22129,9 +22129,9 @@ async def load_model_gated(
                         if not measured:
                             if extra is None and _ran_out_of_memory(exc):
                                 if (impl_kwargs or {}).get("restoring_chat_swap"):
-                                    from core.inference.gpu_residency import current_policy
+                                    from utils.multi_model_settings import get_multi_model_mode
                                     if (
-                                        await asyncio.to_thread(current_policy) == "fit"
+                                        await asyncio.to_thread(get_multi_model_mode) == "fit"
                                         and not _unified_metal_host()
                                     ):
                                         # Retry the layout that already fit; real memory pressure still falls back to Fit.
@@ -27410,7 +27410,7 @@ async def get_status(current_subject: str, model: Optional[str] = None):
         from utils.multi_model_settings import get_multi_model_mode
 
         response.load_in_flight = _other_chat_load_in_flight()
-        response.multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
+        response.multi_model_mode = await asyncio.to_thread(get_multi_model_mode, probe = False)
         active = response.active_model
         response.serving = [active] if active else []
         served = [(response.model_identifier or active, response.gguf_variant)] if active else []
@@ -59847,10 +59847,10 @@ async def load_diffusion_model_gated(
             preflighted = engine_for(pending_name)
             await asyncio.to_thread(_preflight, preflighted)
 
-        from utils.multi_model_settings import get_multi_model_mode
+        from utils.multi_model_settings import get_multi_model_mode, mode_for_media
 
         # Read outside the arbiter lock.
-        multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
+        multi_model_mode = mode_for_media(await asyncio.to_thread(get_multi_model_mode))
         media_names = (request.model_path,)
         # Before the engine switch below: on any device the load replaces the loaded image model.
         replaced_media = await asyncio.to_thread(

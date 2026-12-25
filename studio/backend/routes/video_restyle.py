@@ -23,7 +23,7 @@ from core.inference.video_restyle import RestyleBusy, RestyleError
 from hub.services.models import account_access
 from state import active_generations
 from utils.account_context import account_thread, current_account_id
-from utils.multi_model_settings import get_multi_model_mode
+from utils.multi_model_settings import get_multi_model_mode, mode_for_media
 from utils.upload_limits import VIDEO_RESTYLE_UPLOAD_MAX_BYTES
 
 router = APIRouter()
@@ -227,7 +227,7 @@ def _take_the_gpu(mode: Optional[str] = None) -> None:
     from utils.multi_model_settings import get_multi_model_mode
 
     if mode is None:
-        mode = get_multi_model_mode()
+        mode = mode_for_media(get_multi_model_mode())
     video = get_video_backend()
 
     def admit() -> None:
@@ -292,7 +292,7 @@ async def _start_reserved(upload: tuple, reservation: str, lease: dict):
         if owner is not None and active_generations.fenced(owner):
             raise HTTPException(status_code = 403, detail = "This account is being removed.")
         await asyncio.to_thread(video_restyle.validate_request, prompt, frames)
-        mode = await asyncio.to_thread(get_multi_model_mode)
+        mode = mode_for_media(await asyncio.to_thread(get_multi_model_mode))
         swap = await save_chat_kv_before_swap(gpu_arbiter.VIDEO, "video", policy = mode)
         lease["route"] = False
         job = await acquire_then_close(

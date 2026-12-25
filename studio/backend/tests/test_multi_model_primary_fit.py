@@ -63,6 +63,7 @@ def env(monkeypatch):
         load_options = [],
     )
     monkeypatch.setattr(gpu_residency, "current_policy", lambda: state.policy)
+    monkeypatch.setattr("utils.multi_model_settings.get_multi_model_mode", lambda **_: state.policy)
     monkeypatch.setattr(model_slots, "drop", lambda slot: state.drops.append(slot))
     monkeypatch.setattr(model_slots, "evict", lambda *a: state.evicts.append(a) or [])
     monkeypatch.setattr(inf, "_unload_primary", lambda: state.unloads.append(True))

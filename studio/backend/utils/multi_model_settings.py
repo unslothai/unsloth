@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Off/fit/always multi-model mode in owner's DB; legacy keep_multiple_models_loaded can force off."""
+"""Off/fit/always multi-model mode in owner's DB; legacy keep_multiple_models_loaded can force off.
+
+Never set: "fit" on a host with more than one dedicated GPU, else "off". Image and video loads read
+a never-set mode as "off" on every host (mode_for_media)."""
 
 from __future__ import annotations
 
 import threading
 import time
-from typing import Any
+from typing import Any, Callable, Optional
 
 from utils.account_context import OWNER, run_as
 
@@ -25,26 +28,65 @@ _cache: tuple[float, str] | None = None
 # Bumped on every write, so a read that began before a write never caches the old value.
 _generation = 0
 _MAX_REREADS = 3
+# Dedicated inference GPUs, registered by main.py from the /api/system inventory. provider(False) never probes:
+# None until something else has.
+_gpu_count_provider: Optional[Callable[[bool], Optional[int]]] = None
 
 
-def _mode_from_stored(stored: dict[str, Any]) -> str:
+class _DefaultFit(str):
+    """ "fit" picked from the hardware, not by the user."""
+
+
+def set_gpu_count_provider(provider: Optional[Callable[[bool], Optional[int]]]) -> None:
+    global _gpu_count_provider
+    _gpu_count_provider = provider
+    invalidate_multi_model_cache()
+
+
+def _default_mode(probe: bool) -> Optional[str]:
+    provider = _gpu_count_provider
+    if provider is None:
+        return DEFAULT_MULTI_MODEL_MODE
+    try:
+        count = provider(probe)
+    except Exception:
+        return DEFAULT_MULTI_MODEL_MODE
+    if count is None:
+        return None
+    return _DefaultFit("fit") if count > 1 else DEFAULT_MULTI_MODEL_MODE
+
+
+def default_multi_model_mode(*, probe: bool = True) -> str:
+    """ "fit" with more than one dedicated GPU, so models on different cards stop unloading each other."""
+    return _default_mode(probe) or DEFAULT_MULTI_MODEL_MODE
+
+
+def mode_for_media(mode: str) -> str:
+    """``mode`` as an image or video load uses it. "fit" holds such a load to one GPU, so only a user's own choice applies."""
+    return "off" if isinstance(mode, _DefaultFit) else mode
+
+
+def _mode_from_stored(stored: dict[str, Any], probe: bool = True) -> Optional[str]:
+    if MULTI_MODEL_SETTING_KEY not in stored and MULTI_MODEL_MODE_SETTING_KEY not in stored:
+        return _default_mode(probe)
     if stored.get(MULTI_MODEL_SETTING_KEY) is not True:
         return "off"
     return "always" if stored.get(MULTI_MODEL_MODE_SETTING_KEY) == "always" else "fit"
 
 
-def _read_mode() -> str:
+def _read_mode(probe: bool = True) -> Optional[str]:
     from storage.studio_db import get_app_settings
     stored = run_as(
         OWNER,
         get_app_settings,
         [MULTI_MODEL_SETTING_KEY, MULTI_MODEL_MODE_SETTING_KEY],
     )
-    return _mode_from_stored(stored)
+    return _mode_from_stored(stored, probe)
 
 
-def get_multi_model_mode() -> str:
-    """``"off"``, ``"fit"`` or ``"always"``, read as the owner."""
+def get_multi_model_mode(*, probe: bool = True) -> str:
+    """``"off"``, ``"fit"`` or ``"always"``, read as the owner. Counting GPUs imports torch, so an idle status read
+    passes ``probe=False``: a never-set mode then reads as Off until something else has counted them."""
     global _cache
     mode = DEFAULT_MULTI_MODEL_MODE
     for _attempt in range(_MAX_REREADS):
@@ -53,11 +95,13 @@ def get_multi_model_mode() -> str:
                 return _cache[1]
             generation = _generation
         try:
-            mode = _read_mode()
+            mode = _read_mode(probe)
         except Exception:
             # An unreadable DB must not fail a load: keep the last mode read, else the default.
             with _cache_lock:
                 return _cache[1] if _cache is not None else DEFAULT_MULTI_MODEL_MODE
+        if mode is None:
+            return DEFAULT_MULTI_MODEL_MODE
         with _cache_lock:
             if _generation == generation:
                 _cache = (time.monotonic(), mode)

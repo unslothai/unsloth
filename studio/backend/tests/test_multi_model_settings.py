@@ -172,3 +172,256 @@ def test_an_unreadable_setting_keeps_the_last_mode_read(monkeypatch):
     monkeypatch.setattr(mms, "_cache", (-1e9, "always"))
     assert mms.get_multi_model_mode() == "always"
     mms.invalidate_multi_model_cache()
+
+
+@pytest.fixture
+def gpus(monkeypatch):
+    count = {"n": 1}
+    monkeypatch.setattr(mms, "_gpu_count_provider", lambda _probe: count["n"])
+    mms.invalidate_multi_model_cache()
+    return count
+
+
+@pytest.mark.parametrize(("n", "mode"), [(0, "off"), (1, "off"), (2, "fit"), (3, "fit")])
+def test_a_never_set_mode_defaults_to_fit_only_with_several_gpus(store, gpus, n, mode):
+    gpus["n"] = n
+    assert mms.get_multi_model_mode() == mode
+    assert mms.default_multi_model_mode() == mode
+
+
+def test_no_or_a_failing_gpu_count_keeps_the_off_default(store, monkeypatch):
+    monkeypatch.setattr(mms, "_gpu_count_provider", None)
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+    def broken(_probe):
+        raise RuntimeError("probe failed")
+
+    monkeypatch.setattr(mms, "_gpu_count_provider", broken)
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"keep_multiple_models_loaded": False},
+        {"keep_multiple_models_loaded": False, "multi_model_mode": "off"},
+        {"multi_model_mode": "always"},
+    ],
+)
+def test_a_stored_choice_beats_the_multi_gpu_default(store, gpus, stored):
+    dbs, writes = store
+    gpus["n"] = 2
+    dbs[OWNER.account_id] = dict(stored)
+    assert mms.get_multi_model_mode() == "off"
+    assert writes == [] and dbs[OWNER.account_id] == stored
+
+
+def test_reading_the_multi_gpu_default_writes_nothing(store, gpus):
+    dbs, writes = store
+    gpus["n"] = 2
+    assert mms.get_multi_model_mode() == "fit"
+    assert writes == [] and OWNER.account_id not in dbs
+    assert mms.set_multi_model_mode("off") is True
+    assert mms.get_multi_model_mode() == "off"
+    gpus["n"] = 4
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "off"
+
+
+def test_the_route_reports_the_multi_gpu_default(store, gpus):
+    import routes.settings as settings_routes
+
+    gpus["n"] = 2
+    current = settings_routes.get_multi_model("s")
+    assert (current.mode, current.enabled, current.default_mode, current.default_enabled) == (
+        "fit",
+        True,
+        "fit",
+        True,
+    )
+    gpus["n"] = 1
+    mms.invalidate_multi_model_cache()
+    current = settings_routes.get_multi_model("s")
+    assert (current.mode, current.default_mode, current.default_enabled) == ("off", "off", False)
+
+
+def test_the_gpu_count_skips_shared_memory_gpus(monkeypatch):
+    import main as _main
+
+    devices = [
+        {"index": 0, "name": "RTX 5070"},
+        {"index": 1, "name": "Radeon AI PRO R9700"},
+        {"index": 2, "name": "Radeon 780M", "shared_memory": True},
+    ]
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
+    monkeypatch.setattr(
+        _main, "_get_cached_system_gpu_info", lambda *_a, **_k: ({}, {"devices": devices})
+    )
+    assert _main._dedicated_inference_gpu_count() == 2
+    devices.pop(1)
+    assert _main._dedicated_inference_gpu_count() == 1
+    _main._register_multi_model_gpu_count()
+    assert mms._gpu_count_provider is _main._dedicated_inference_gpu_count
+
+
+def _inventory(backend, *devices):
+    return {"backend": backend, "devices": list(devices)}
+
+
+_CARD = {"name": "card"}
+_IGPU = {"name": "igpu", "shared_memory": True}
+
+
+@pytest.mark.parametrize(
+    ("torch_info", "llama_info", "count"),
+    [
+        # A CUDA and a ROCm list are different cards, whichever side each is on.
+        (_inventory("rocm", _CARD), _inventory("cuda", _CARD), 2),
+        (_inventory("cuda", _CARD), _inventory("rocm", _CARD), 2),
+        (_inventory("rocm", _IGPU), _inventory("cuda", _CARD), 1),
+        (_inventory("rocm", {**_CARD, "no_torch_kernels": True}), _inventory("cuda", _CARD), 1),
+        # One backend on both sides is one list.
+        (_inventory("cuda", _CARD), _inventory("cuda", _CARD), 1),
+        (_inventory("cuda", _CARD, _CARD), _inventory("cuda", _CARD, _CARD), 2),
+        # Vulkan can list torch's card under another name, so only its own list counts.
+        (
+            _inventory("rocm", {"name": "AMD Radeon Graphics"}),
+            _inventory("vulkan", {"name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"}),
+            1,
+        ),
+        (_inventory("cuda", _CARD), _inventory("vulkan", _CARD, _CARD, _IGPU), 2),
+        # A CUDA + Vulkan llama.cpp lists the card only Vulkan reaches beside the CUDA one.
+        (
+            _inventory("cuda", _CARD),
+            _inventory("cuda", _CARD, {**_CARD, "index_kind": "vulkan"}),
+            2,
+        ),
+        # Cards that may be integrated, or that llama.cpp has no kernels for.
+        (_inventory("cuda", _CARD), _inventory("vulkan", _CARD, {**_CARD, "type_known": False}), 1),
+        (_inventory("rocm"), _inventory("rocm", _CARD, {**_CARD, "unified_memory": True}), 1),
+        (_inventory("rocm"), _inventory("rocm", _CARD, {**_CARD, "no_llama_kernels": True}), 1),
+        (_inventory("xpu", _CARD, _CARD), _inventory("xpu", _CARD, _CARD), 0),
+    ],
+)
+def test_the_gpu_count_counts_each_dedicated_card_once(monkeypatch, torch_info, llama_info, count):
+    import main as _main
+    monkeypatch.setattr(_main, "_system_gpu_cache", (0.0, (torch_info, llama_info)))
+    assert _main._dedicated_inference_gpu_count() == count
+
+
+def _probe_stubs(monkeypatch, _main, calls):
+    import utils.hardware as hw
+
+    def visible():
+        calls.append("probe")
+        return {"available": True, "backend": "rocm", "devices": [{"index": 0, "name": "R9700"}]}
+
+    monkeypatch.setattr(hw, "get_backend_visible_gpu_info", visible)
+    monkeypatch.setattr(hw, "get_visible_gpu_utilization", lambda: {"devices": []})
+    monkeypatch.setattr(hw, "get_vulkan_inference_gpu_info", lambda: None)
+    monkeypatch.setattr(
+        hw,
+        "get_cross_vendor_inference_gpu_info",
+        lambda: {"backend": "cuda", "devices": [{"index": 0, "name": "RTX 5070"}]},
+    )
+    monkeypatch.setattr(hw, "get_mixed_vulkan_inference_gpu_info", lambda _info: None)
+    monkeypatch.setattr(hw, "amd_driver_warning_report", lambda: {})
+    monkeypatch.setattr(_main, "_gguf_pin_support", lambda *_a, **_k: (False, False))
+
+
+def test_before_the_first_system_poll_the_default_probes_once(store, monkeypatch):
+    """Cold cache (no /api/system yet): the default still sees both cards, and the probe fills the cache."""
+    import main as _main
+
+    calls = []
+    _probe_stubs(monkeypatch, _main, calls)
+    monkeypatch.setattr(_main, "_system_gpu_cache", None)
+    _main._register_multi_model_gpu_count()
+    mms.invalidate_multi_model_cache()
+    assert mms.get_multi_model_mode() == "fit"
+    assert calls == ["probe"] and _main._system_gpu_cache is not None
+
+
+def test_a_stale_system_cache_is_read_without_probing(monkeypatch):
+    import main as _main
+
+    calls = []
+    _probe_stubs(monkeypatch, _main, calls)
+    two = (
+        {"backend": "rocm", "devices": [{"name": "R9700"}]},
+        {"backend": "cuda", "devices": [{"name": "RTX 5070"}]},
+    )
+    monkeypatch.setattr(_main, "_system_gpu_cache", (-1e9, two))
+    assert _main._dedicated_inference_gpu_count() == 2
+    assert calls == []
+
+
+@pytest.mark.parametrize(("stored", "media"), [(None, "off"), ("fit", "fit"), ("always", "always")])
+def test_image_and_video_loads_follow_only_a_saved_mode(store, gpus, monkeypatch, stored, media):
+    """The multi-GPU default must not hold an image or video load to one card."""
+    from core.inference import diffusion_multigpu as multigpu
+    from core.inference import gpu_residency
+
+    gpus["n"] = 2
+    if stored:
+        mms.set_multi_model_mode(stored)
+    assert mms.get_multi_model_mode() == (stored or "fit")
+    assert mms.mode_for_media(mms.get_multi_model_mode()) == media
+    assert gpu_residency.current_policy() == media
+
+    selection = multigpu.MultiGpuSelection(primary = 0, secondaries = (1,))
+    monkeypatch.setattr(multigpu, "make_selection", lambda *_a, **_k: selection)
+    chosen, note = multigpu.one_card_note(0, [0, 1])
+    assert (chosen, note is None) == ((selection, True) if media == "off" else (None, False))
+
+
+def test_status_reads_never_count_the_gpus(store, monkeypatch):
+    """Counting them imports torch, which an idle Studio must not do."""
+    import routes.settings as settings_routes
+
+    dbs, _writes = store
+    counted = {"n": None}
+
+    def provider(probe):
+        if counted["n"] is None and probe:
+            counted["n"] = 2
+        return counted["n"]
+
+    monkeypatch.setattr(mms, "_gpu_count_provider", provider)
+    mms.invalidate_multi_model_cache()
+    cold = settings_routes.get_multi_model("s")
+    assert (cold.mode, cold.default_mode, counted["n"]) == ("off", "off", None)
+    dbs[OWNER.account_id] = {"keep_multiple_models_loaded": True, "multi_model_mode": "always"}
+    assert mms.get_multi_model_mode(probe = False) == "always" and counted["n"] is None
+    del dbs[OWNER.account_id]
+    mms.invalidate_multi_model_cache()
+    # The settings page asks for the count, and a load reads the mode directly.
+    shown = settings_routes.get_multi_model("s", detect_gpus = True)
+    assert (shown.mode, shown.default_mode) == ("fit", "fit")
+    assert (
+        settings_routes.get_multi_model("s").mode == mms.get_multi_model_mode(probe = False) == "fit"
+    )
+
+
+def test_the_chat_tools_refusal_names_the_unset_mode(store, gpus, monkeypatch):
+    from core.inference import ensure_model
+
+    gpus["n"] = 2
+    assert "only once it is changed" in ensure_model.chat_kept_refusal("image", "m", "off").detail
+    mms.set_multi_model_mode("off")
+    assert "is Off" in ensure_model.chat_kept_refusal("image", "m", "off").detail
+
+
+def test_the_default_mode_serializes_as_plain_fit(store, gpus):
+    import routes.settings as settings_routes
+    from models.inference import InferenceStatusResponse
+
+    gpus["n"] = 2
+    body = settings_routes.get_multi_model("s").model_dump_json()
+    assert '"mode":"fit"' in body and '"default_mode":"fit"' in body
+    field = InferenceStatusResponse.model_fields["multi_model_mode"].annotation
+    from pydantic import TypeAdapter
+
+    assert TypeAdapter(field).validate_python(mms.get_multi_model_mode()) == "fit"

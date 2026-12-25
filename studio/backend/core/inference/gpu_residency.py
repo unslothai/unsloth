@@ -57,10 +57,11 @@ class ChatNeed(dict):
 
 
 def current_policy() -> str:
-    """Keep multiple models loaded, read as the owner. Never call this under the arbiter lock (it reads a database)."""
+    """Keep multiple models loaded as an image or video load follows it (mode_for_media), read as the owner. A chat load
+    reads get_multi_model_mode. Never call this under the arbiter lock (it reads a database)."""
     try:
-        from utils.multi_model_settings import get_multi_model_mode
-        return get_multi_model_mode()
+        from utils.multi_model_settings import get_multi_model_mode, mode_for_media
+        return mode_for_media(get_multi_model_mode())
     except Exception as exc:  # noqa: BLE001 - an unreadable setting keeps today's behaviour
         logger.warning("gpu_residency: could not read Keep multiple models loaded: %s", exc)
         return "off"
@@ -1840,7 +1841,8 @@ def coreside_locked(
         return
     if need_mib is None or evict_first:
         return evict_or_refuse(list(kept))
-    if isinstance(need_mib, ChatNeed):
+    if isinstance(need_mib, ChatNeed) or (owner == arb.CHAT and policy == "fit"):
+        # A model with no recorded price (loaded under Off) may still need its generation headroom.
         evict_or_refuse([n for n in kept if n in MEDIA_OWNERS and n not in _media_records()])
         if not kept:
             return

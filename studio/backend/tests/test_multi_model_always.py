@@ -53,7 +53,7 @@ _REAL_ENABLED = multi_model_settings.get_multi_model_enabled
 def _mode(monkeypatch, mode):
     """Pin the setting; get_multi_model_enabled is the real one, derived from the mode."""
     multi_model_settings.invalidate_multi_model_cache()
-    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: mode)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda **_: mode)
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", _REAL_ENABLED)
 
 

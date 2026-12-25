@@ -26,6 +26,8 @@ def test_route_passes_the_age_only_when_asked(monkeypatch):
         return {"available": False}, {"available": False}
 
     monkeypatch.setattr(main, "_get_cached_system_gpu_info", fake)
+    # The real call fills this cache, which the multi-model default then reads instead of probing.
+    monkeypatch.setattr(main, "_system_gpu_cache", (0.0, ({}, {})))
     main.get_system_info(current_subject = "test")
     main.get_system_info(current_subject = "test", gpu_max_age = 1)
     assert "max_age_s" not in seen[0]

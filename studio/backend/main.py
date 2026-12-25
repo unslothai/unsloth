@@ -3201,6 +3201,48 @@ def _get_cached_system_gpu_info(
         return combined_info
 
 
+def _dedicated_inference_gpu_count(probe: bool = True) -> Optional[int]:
+    """Dedicated cards a chat or speech model can load on, for the Keep multiple models loaded default.
+    Without ``probe``, None until the inventory has been read. An uncertain card is not counted: too low keeps Off."""
+    import logging
+
+    # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock.
+    cached = _system_gpu_cache
+    if cached is None and not probe:
+        return None
+    torch_info, llama_info = (
+        cached[1] if cached else _get_cached_system_gpu_info(logging.getLogger(__name__))
+    )
+
+    def dedicated(info: dict, no_kernels: str) -> int:
+        # XPU rows do not say which device is integrated.
+        if info.get("backend") == "xpu":
+            return 0
+        return sum(
+            not (
+                dev.get("shared_memory")
+                or dev.get("unified_memory")
+                or dev.get("type_known") is False
+                or dev.get(no_kernels)
+            )
+            for dev in info.get("devices") or []
+        )
+
+    count = dedicated(llama_info, "no_llama_kernels")
+    # A CUDA and a ROCm list never share a card. Any other pair can, so llama.cpp's list stands alone.
+    if {torch_info.get("backend"), llama_info.get("backend")} == {"cuda", "rocm"}:
+        count += dedicated(torch_info, "no_torch_kernels")
+    return count
+
+
+def _register_multi_model_gpu_count() -> None:
+    from utils.multi_model_settings import set_gpu_count_provider
+    set_gpu_count_provider(_dedicated_inference_gpu_count)
+
+
+_register_multi_model_gpu_count()
+
+
 def _probe_dense_quant_supported() -> bool:
     """Imports the ML stack; callers are the post-warm worker or a request with both modules loaded. Never memoised: the answer sharpens."""
     try:
