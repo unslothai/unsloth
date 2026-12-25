@@ -112,6 +112,21 @@ def test_a_pipeline_stage_swaps_the_layers_it_owns(launch, monkeypatch):
     assert sorted(seen) == sorted(every)  # together: the layers one process swaps
 
 
+def test_a_second_request_keeps_the_swap_of_the_stage_load(launch, monkeypatch):
+    from unsloth.models import _utils
+
+    calls = _installs(monkeypatch)
+    monkeypatch.setattr(_utils, "install_block_swap", lambda *a, **k: calls.append(a))
+    for count in (4, "auto"):
+        model = Model()
+        swapper = types.SimpleNamespace(indices = [1, 3])
+        model._unsloth_block_swap = model.model.layers._unsloth_block_swap = swapper
+        model.__dict__[layout_offload.INSTALLED] = True
+        layout_offload.note(model, (count, 2))
+        assert layout_offload.install(model) is swapper and not calls
+        assert layout_offload.asked(model) is None
+
+
 def test_install_needs_checkpointing(launch, monkeypatch):
     calls = _installs(monkeypatch)
     model = Model()

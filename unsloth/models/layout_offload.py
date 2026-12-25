@@ -207,6 +207,9 @@ def install(model):
             "Unsloth: offload_layers needs use_gradient_checkpointing. Without it every swapped block stays on the "
             "card until backward, so there is nothing to save."
         )
+    existing = _swapper(model)
+    if existing is not None and existing.indices:
+        return existing  # a stage read into host RAM; get_peft_model asking again keeps it, as on one GPU
     if count == "auto":
         # The Trainer grows an automatic plan for its real batch on each rank alone, as under DDP.
         _utils.mark_auto_offload_for_ddp(model, True)
