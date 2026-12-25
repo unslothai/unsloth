@@ -190,8 +190,8 @@ def refusal_fix() -> str:
     """How to get Triton back after Windows refused the file it built here."""
     if importlib.util.find_spec("unsloth_triton_helper") is None:
         return (
-            "To fix it for good, run `unsloth studio update` in a terminal: it installs Unsloth's signed Triton helper, "
-            "which Windows allows"
+            "Run `unsloth studio update` in a terminal: it installs Unsloth's signed Triton helper, which Windows "
+            "allows"
         )
     return "Wait a while (Windows may allow the file later)"
 
