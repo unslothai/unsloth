@@ -121,3 +121,12 @@ def test_layers_that_cannot_be_decoded_stay_quantized(tmp_path, monkeypatch, cap
     assert "vLLM may not read this" in capsys.readouterr().out
     with open(tmp_path / "out" / "config.json") as f:
         assert json.load(f)["quantization_config"]
+
+
+@pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
+def test_gguf_converter_gets_a_16bit_checkpoint(tmp_path, fmt):
+    """llama.cpp's converter refuses both formats, so the loaded folder must not be handed to it as it is."""
+    from unsloth.save import _gguf_reused_checkpoint_dir
+
+    packed._write_checkpoint(str(tmp_path), fmt)
+    assert _gguf_reused_checkpoint_dir(_merged(str(tmp_path), [])) is None
