@@ -40,7 +40,6 @@ from ._optimizer_groups import (
     _trainable_token_row_ids,
 )
 
-# Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from ._packed_rows import (
     _PROCESSOR_TEXT_PACKING_MROPE_MODELS,
     _dpo_padding_free_allowed,  # noqa: F401
@@ -48,6 +47,8 @@ from ._packed_rows import (
     _packed_rows_verdict,
     _uses_multimodal_rope,
 )
+
+# Bypass the partially-initialised unsloth namespace during the _gpu_init load.
 from .models._utils import is_bfloat16_supported
 import unsloth.optimizers.muon  # noqa: F401  (side effect: HfArgumentParser accepts --optim muon)
 from unsloth.optimizers.flash_adamw import (
