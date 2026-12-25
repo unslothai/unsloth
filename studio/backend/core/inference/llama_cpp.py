@@ -16813,7 +16813,7 @@ def _kv_lend_carry_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
 
 
 def _kv_lend_draft_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    """A lending launch of the measured quant with the model's own MTP head. Measured on Linux only."""
+    """A lending launch of the measured quant with the model's own MTP head, on Linux."""
     return (
         sys.platform.startswith("linux")
         and _extra_args_requests_mtp(cmd, env)
@@ -17206,9 +17206,7 @@ _PIN_OPT_INS = (
         free_mib = _KV_LEND_FREE_MIB,
         sets = ((_LM_BATCH_ENV, "4096"), ("LLAMA_MOE_LAYER_MAJOR_GROW_FLOOR_MIB", "288")),
     ),
-    # The MTP context gives its reserved compute buffer (626 MiB) back until it computes. RX 9060 XT, Linux, 4 starts per side,
-    # lowest free memory over 100 ms: 319 -> 803 MiB up to a 16K prompt, 319 -> 503 MiB once a 32K prompt has run. Same text,
-    # speed 0.999 to 1.009x. The reserve stays 1120. CUDA and Windows: not measured.
+    # llama.cpp#904: the MTP context holds no compute buffers until it computes. Measured on an RX 9060 XT under Linux only.
     _PinOptIn(
         "LLAMA_KV_LEND_DRAFT",
         "UNSLOTH_KV_LEND_DRAFT",
