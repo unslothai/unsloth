@@ -1566,7 +1566,9 @@ def _push_with_mtp_head(save_kwargs):
         except HfHubHTTPError as error:
             if not save_kwargs["create_pr"] or error.response.status_code != 403:
                 raise
-    with tempfile.TemporaryDirectory(prefix = "unsloth-mtp-") as directory:
+    with tempfile.TemporaryDirectory(
+        prefix = ".unsloth-mtp-", dir = _temporary_merge_parent()
+    ) as directory:
         unsloth_save_model(
             **{**save_kwargs, "save_directory": directory, "push_to_hub": False, "token": token}
         )
@@ -6983,13 +6985,15 @@ def unsloth_push_to_hub_gguf(
         fix_bos_token = result["fix_bos_token"]
         actual_save_directory = result["save_directory"]
 
-    except Exception as e:
+    except BaseException as e:
         if cleanup_temp:
             for d in [save_directory, f"{save_directory}_gguf"]:
                 try:
                     shutil.rmtree(d)
                 except:
                     pass
+        if not isinstance(e, Exception):
+            raise
         raise RuntimeError(f"Failed to convert model to GGUF: {_describe_exception(e)}") from e
 
     print("Unsloth: Uploading GGUF to Huggingface Hub...")
