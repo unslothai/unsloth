@@ -10,7 +10,7 @@
 # limitations under the License.
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
-from .._fp8_adapter import ADAPTER_FP8_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
+from .._fp8_adapter import ADAPTER_BASE_RECORD, FP8_SOURCE_FILE, resolve_adapter_fp8_base
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
 import hashlib
@@ -3527,7 +3527,7 @@ def _adapter_fp8_source(
     from .._gguf_load import _adapter_config
 
     record, _ = _adapter_config(
-        adapter_name, token, revision, cache_dir, local_files_only, filename = ADAPTER_FP8_RECORD
+        adapter_name, token, revision, cache_dir, local_files_only, filename = ADAPTER_BASE_RECORD
     )
     # An older record can lie in a folder that another adapter was saved to since.
     if (

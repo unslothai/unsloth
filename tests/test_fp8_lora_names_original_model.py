@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """`load_in_fp8` trains a LoRA on a temporary FP8 copy of the model. The saved adapter must name the original model, or
-it loads on no other machine and not after the temp folder is emptied; unsloth_fp8.json beside it says how the base was
+it loads on no other machine and not after the temp folder is emptied; unsloth_base_precision.json beside it says how the base was
 converted. Adapters saved before that load through the copy's record, or stop with the fix. The copies here are plain
 tiny checkpoints: no FP8 hardware, no download."""
 
@@ -64,7 +64,7 @@ def _check(
 ):
     config = json.loads((folder / "adapter_config.json").read_text())
     assert (config["base_model_name_or_path"], config["revision"]) == ("org/tiny", revision)
-    note = json.loads((folder / fp8.ADAPTER_FP8_RECORD).read_text())
+    note = json.loads((folder / fp8.ADAPTER_BASE_RECORD).read_text())
     assert note == {"load_in_fp8": "block", "model_name": "org/tiny", "revision": revision}
     for path in folder.rglob("*"):
         if path.suffix in (".json", ".md"):
@@ -106,7 +106,7 @@ def test_other_ranks_write_nothing(tmp_path):
     copy = _copy(tmp_path)
     (tmp_path / "rank1").mkdir()
     _lora(copy).save_pretrained(tmp_path / "rank1", is_main_process = False)
-    assert not (tmp_path / "rank1" / fp8.ADAPTER_FP8_RECORD).exists()
+    assert not (tmp_path / "rank1" / fp8.ADAPTER_BASE_RECORD).exists()
 
 
 def _train(
@@ -166,7 +166,7 @@ def test_push_to_hub_uploads_the_original_name_and_the_note(tmp_path, monkeypatc
     model = _lora(copy)
     monkeypatch.setattr(type(model), "_upload_modified_files", upload)
     model.push_to_hub("some-org/lora")
-    assert fp8.ADAPTER_FP8_RECORD in sent
+    assert fp8.ADAPTER_BASE_RECORD in sent
     assert json.loads(sent["adapter_config.json"])["base_model_name_or_path"] == "org/tiny"
     assert not [name for name, text in sent.items() if copy in text]
 
@@ -234,7 +234,7 @@ def test_a_plain_adapter_is_untouched_and_replaces_an_old_note(tmp_path):
     )
     saved = json.loads((tmp_path / "lora" / "adapter_config.json").read_text())
     assert saved["base_model_name_or_path"] == plain
-    assert not (tmp_path / "lora" / fp8.ADAPTER_FP8_RECORD).exists()
+    assert not (tmp_path / "lora" / fp8.ADAPTER_BASE_RECORD).exists()
 
 
 @pytest.mark.parametrize(
@@ -251,6 +251,21 @@ def test_a_copy_that_is_gone_names_the_fix(base):
         fp8.resolve_adapter_fp8_base("me/lora", base)
     for text in ("base_model_name_or_path", "unsloth/tiny", "load_in_fp8 = True", "me/lora"):
         assert text in str(error.value)
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_the_message_names_the_model_when_the_copy_tells(monkeypatch, tmp_path, cached):
+    import hashlib
+
+    model = "some-org/my--model" if cached else "Qwen/Qwen3-1.7B-Base"
+    if cached:
+        monkeypatch.setattr("huggingface_hub.constants.HF_HUB_CACHE", str(tmp_path))
+        (tmp_path / "models--some-org--my--model").mkdir()
+        (tmp_path / "models--other--my--model").mkdir()
+    digest = hashlib.sha256(model.encode()).hexdigest()[:12]
+    base = f"/tmp/unsloth-fp8-1000/{model.split('/')[1]}-fp8-row-{digest}"
+    with pytest.raises(ValueError, match = f'to "{model}", the model it was trained on'):
+        fp8.resolve_adapter_fp8_base("me/lora", base)
 
 
 @pytest.mark.parametrize(
@@ -279,7 +294,7 @@ def _saved(
     }
     (folder / "adapter_config.json").write_text(json.dumps(config))
     if note is not None:
-        (folder / fp8.ADAPTER_FP8_RECORD).write_text(json.dumps(note))
+        (folder / fp8.ADAPTER_BASE_RECORD).write_text(json.dumps(note))
     return str(folder)
 
 

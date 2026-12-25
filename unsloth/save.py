@@ -6430,14 +6430,14 @@ def _move_aside_lora_adapter(save_directory):
         suffix += 1
         target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
     os.makedirs(target)
-    from ._fp8_adapter import ADAPTER_FP8_RECORD
+    from ._fp8_adapter import ADAPTER_BASE_RECORD
     from ._gguf_load import ADAPTER_GGUF_RECORD
 
     moved = []
     # Sidecars a reload of the adapter reads: the GGUF or FP8 base record and a trained MTP head.
     for name in _LORA_ADAPTER_FILES + (
         ADAPTER_GGUF_RECORD,
-        ADAPTER_FP8_RECORD,
+        ADAPTER_BASE_RECORD,
         "mtp_head.safetensors",
     ):
         source = os.path.join(directory, name)

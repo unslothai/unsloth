@@ -85,7 +85,7 @@ def test_an_fsdp2_save_names_the_original(tmp_path):
     assert results == {0: "ok", 1: "ok"}, results
     saved = json.loads((folder / "adapter_config.json").read_text())
     assert (saved["base_model_name_or_path"], saved["revision"]) == ("org/tiny", "v1.0")
-    assert json.loads((folder / "unsloth_fp8.json").read_text()) == {
+    assert json.loads((folder / "unsloth_base_precision.json").read_text()) == {
         "load_in_fp8": "block",
         **source,
     }
