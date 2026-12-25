@@ -5223,6 +5223,8 @@ export const tr = {
         dockerCopyData: "Bunları korumak için en yeni imaja geçmeden önce yeni bir birime kopyalayın. Komut önce Unsloth'u durdurur. Kapsayıcının başka klasörlerine kaydedilen dosyalar kopyalanmaz. Windows'ta komutu Komut İstemi'nde (cmd) çalıştırın, çünkü PowerShell kopyayı bozabilir:",
         dockerCopyDataCommand: "Docker kopyalama komutu",
         dockerPullThenAddVolume: "Ardından en yeni imajı çekin, kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutuyla yeniden başlatın:",
+        dockerModelsNotKept: "İndirilen modeller adlandırılmış bir birimde veya ana makinedeki bir klasörde değil; bu nedenle bu kapsayıcı silindiğinde kaybolurlar. Aşağıdaki birim seçeneği, bundan sonra indirdiğiniz modelleri korur. Birim boş başlar ve şu anki modellerinizi geri getirmez.",
+        dockerPullAndAddVolume: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aşağıdaki birim seçeneğini ekleyerek aynı docker run komutu ve aynı birimlerle yeniden başlatın:",
         dockerVolumeOption: "docker run birim seçeneği",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:

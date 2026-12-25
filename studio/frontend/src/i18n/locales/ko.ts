@@ -4895,6 +4895,8 @@ export const ko = {
         dockerCopyData: "보관하려면 최신 이미지로 옮기기 전에 새 볼륨으로 복사하세요. 이 명령은 먼저 Unsloth를 중지합니다. 컨테이너의 다른 폴더에 저장한 파일은 복사되지 않습니다. Windows에서는 PowerShell이 복사본을 손상시킬 수 있으므로 명령 프롬프트(cmd)에서 실행하세요:",
         dockerCopyDataCommand: "Docker 복사 명령",
         dockerPullThenAddVolume: "그런 다음 최신 이미지를 pull하고 컨테이너를 삭제한 뒤, 같은 docker run 명령에 아래 볼륨 옵션을 추가해 다시 시작하세요:",
+        dockerModelsNotKept: "다운로드한 모델이 이름 있는 볼륨이나 호스트 폴더에 있지 않으므로, 이 컨테이너를 삭제하면 사라집니다. 아래 볼륨 옵션을 추가하면 그 이후에 다운로드하는 모델이 유지됩니다. 이 볼륨은 빈 상태로 시작하며 지금 있는 모델을 되돌려 주지 않습니다.",
+        dockerPullAndAddVolume: "최신 이미지로 옮기려면 이미지를 pull한 다음 컨테이너를 삭제하고, 같은 docker run 명령과 같은 볼륨에 아래 볼륨 옵션을 추가해 다시 시작하세요:",
         dockerVolumeOption: "docker run 볼륨 옵션",
         desktopReady: "데스크톱 앱 업데이트",
         desktopReadyDescription:

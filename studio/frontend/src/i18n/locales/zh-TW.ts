@@ -5009,6 +5009,8 @@ export const zhTW = {
         dockerCopyData: "若要保留這些資料，請在換到最新映像檔之前先複製到新的磁碟區。此指令會先停止 Unsloth。儲存在容器內其他資料夾的檔案不會被複製。在 Windows 上，請在命令提示字元 (cmd) 中執行，因為 PowerShell 可能會損壞副本：",
         dockerCopyDataCommand: "Docker 複製指令",
         dockerPullThenAddVolume: "接著拉取最新映像檔、刪除容器，並以相同的 docker run 指令加上下方的磁碟區選項重新啟動：",
+        dockerModelsNotKept: "下載的模型既不在具名磁碟區上，也不在主機資料夾中，因此刪除此容器後會遺失。下方的磁碟區選項會保留您之後下載的模型。該磁碟區一開始是空的，不會還原您現在的模型。",
+        dockerPullAndAddVolume: "若要換到最新映像檔，請先拉取，再刪除容器，並以相同的 docker run 指令和相同的磁碟區，加上下方的磁碟區選項重新啟動：",
         dockerVolumeOption: "docker run 磁碟區選項",
         desktopReady: "桌面應用程式更新",
         desktopReadyDescription: "檢查是否有較新的桌面應用程式版本。",

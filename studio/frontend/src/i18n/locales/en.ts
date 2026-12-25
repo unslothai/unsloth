@@ -4954,6 +4954,10 @@ export const en = {
         dockerCopyDataCommand: "Docker copy command",
         dockerPullThenAddVolume:
           "Then pull the newest image, remove the container and start it again with the same docker run command, adding the volume option below:",
+        dockerModelsNotKept:
+          "Downloaded models are not on a named volume or a host folder, so they are lost when this container is removed. The volume option below keeps the models you download from then on. It starts empty and does not bring back the ones you have now.",
+        dockerPullAndAddVolume:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes, adding the volume option below:",
         dockerVolumeOption: "docker run volume option",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:

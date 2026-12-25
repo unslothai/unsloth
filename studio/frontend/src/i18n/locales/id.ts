@@ -5226,6 +5226,8 @@ export const id = {
         dockerCopyData: "Untuk menyimpannya, salin ke volume baru sebelum pindah ke image terbaru. Perintah ini menghentikan Unsloth terlebih dahulu. File yang disimpan di folder lain dalam container tidak disalin. Di Windows, jalankan di Prompt Perintah (cmd), karena PowerShell dapat merusak salinannya:",
         dockerCopyDataCommand: "Perintah salin Docker",
         dockerPullThenAddVolume: "Lalu tarik image terbaru, hapus container dan jalankan lagi dengan perintah docker run yang sama, ditambah opsi volume di bawah ini:",
+        dockerModelsNotKept: "Model yang diunduh tidak berada di volume bernama atau folder host, sehingga akan hilang saat container ini dihapus. Opsi volume di bawah ini menyimpan model yang Anda unduh setelahnya. Volume tersebut awalnya kosong dan tidak mengembalikan model yang Anda miliki sekarang.",
+        dockerPullAndAddVolume: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama, ditambah opsi volume di bawah ini:",
         dockerVolumeOption: "Opsi volume docker run",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:

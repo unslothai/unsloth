@@ -4927,6 +4927,8 @@ export const ar = {
         dockerCopyData: "للاحتفاظ بها، انسخها إلى volume جديد قبل الانتقال إلى أحدث صورة. يوقف الأمر Unsloth أولًا. لا تُنسخ الملفات المحفوظة في مجلدات أخرى داخل الحاوية. على Windows، شغّله في موجه الأوامر (cmd)، لأن PowerShell قد يُتلف النسخة:",
         dockerCopyDataCommand: "أمر النسخ في Docker",
         dockerPullThenAddVolume: "ثم اسحب أحدث صورة، واحذف الحاوية وشغّلها مجددًا بأمر docker run نفسه، مع إضافة خيار الـ volume أدناه:",
+        dockerModelsNotKept: "النماذج التي نزّلتها ليست على volume له اسم ولا في مجلد على المضيف، لذلك ستفقدها عند حذف هذه الحاوية. يحتفظ خيار الـ volume أدناه بالنماذج التي تنزّلها بعد ذلك. يبدأ الـ volume فارغًا ولا يعيد النماذج الموجودة لديك الآن.",
+        dockerPullAndAddVolume: "للانتقال إلى أحدث صورة، اسحبها، ثم احذف الحاوية وشغّلها مجددًا بأمر docker run نفسه والمجلدات (volumes) نفسها، مع إضافة خيار الـ volume أدناه:",
         dockerVolumeOption: "خيار الـ volume لأمر docker run",
         desktopReady: "تحديثات تطبيق سطح المكتب",
         desktopReadyDescription:

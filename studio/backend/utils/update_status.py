@@ -15,12 +15,13 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, distribution
+from itertools import count
 from pathlib import Path
 from typing import Any
 
 from packaging.version import InvalidVersion, Version
 
-from utils.docker_data import lost_with_container
+from utils.docker_data import lost_with_container, volume_is_mounted
 
 PACKAGE_NAME = "unsloth"
 PYPI_JSON_URL = "https://pypi.org/pypi/unsloth/json"
@@ -188,7 +189,28 @@ def _docker_ephemeral_data() -> dict[str, Any]:
         # A container of an image from before these moved into the home still has them outside.
         "docker_ephemeral_projects": list(filter(None, map(outside, _project_folders()))),
         "docker_ephemeral_skills": outside(Path.home() / ".agents" / "skills"),
+        "docker_model_volumes": docker_model_volumes(),
     }
+
+
+def docker_model_volumes() -> list[str]:
+    from utils.account_context import is_owner_context
+    from utils.hf_cache_settings import get_hf_cache_paths, known_hf_hub_caches
+    from utils.paths import studio_root
+
+    home = studio_root().resolve()
+    home_lost = lost_with_container(str(home))
+    hubs = [get_hf_cache_paths().hub_cache]
+    if is_owner_context():
+        hubs += [hub for hub in known_hf_hub_caches() if any(hub.glob("models--*"))]
+    lost = [
+        hub
+        for hub in dict.fromkeys(hubs)
+        if lost_with_container(str(hub)) and not (home_lost and hub.resolve().is_relative_to(home))
+    ]
+    names = (f"unsloth-models-{n}" if n > 1 else "unsloth-models" for n in count(1))
+    free = (name for name in names if not volume_is_mounted(name))
+    return [f"{name}:{hub}" for hub, name in zip(lost, free)]
 
 
 def _docker_image() -> str | None:

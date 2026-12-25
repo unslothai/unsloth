@@ -5275,6 +5275,8 @@ export const pl = {
         dockerCopyData: "Aby je zachować, skopiuj je do nowego wolumenu przed przejściem na najnowszy obraz. Polecenie najpierw zatrzymuje Unsloth. Pliki zapisane w innych folderach kontenera nie są kopiowane. W systemie Windows uruchom je w Wierszu polecenia (cmd), ponieważ PowerShell może uszkodzić kopię:",
         dockerCopyDataCommand: "Polecenie kopiowania Dockera",
         dockerPullThenAddVolume: "Następnie pobierz najnowszy obraz, usuń kontener i uruchom go ponownie tym samym poleceniem docker run, dodając poniższą opcję wolumenu:",
+        dockerModelsNotKept: "Pobrane modele nie znajdują się na nazwanym wolumenie ani w folderze hosta, więc znikną po usunięciu tego kontenera. Poniższa opcja wolumenu zachowuje modele pobrane od tego momentu. Wolumen jest na początku pusty i nie przywraca modeli, które masz teraz.",
+        dockerPullAndAddVolume: "Aby przejść na najnowszy obraz, pobierz go, a następnie usuń kontener i uruchom go ponownie tym samym poleceniem docker run z tymi samymi wolumenami, dodając poniższą opcję wolumenu:",
         dockerVolumeOption: "Opcja wolumenu docker run",
         desktopReady: "Aktualizacje aplikacji komputerowej",
         desktopReadyDescription:

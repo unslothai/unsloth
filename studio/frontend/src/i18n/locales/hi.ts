@@ -4940,6 +4940,8 @@ export const hi = {
         dockerCopyData: "इन्हें बचाने के लिए, सबसे नई इमेज पर जाने से पहले इन्हें एक नए volume में कॉपी करें। यह कमांड पहले Unsloth को रोकता है। कंटेनर के दूसरे फ़ोल्डरों में सहेजी गई फ़ाइलें कॉपी नहीं होतीं। Windows पर इसे कमांड प्रॉम्प्ट (cmd) में चलाएँ, क्योंकि PowerShell कॉपी को खराब कर सकता है:",
         dockerCopyDataCommand: "Docker कॉपी कमांड",
         dockerPullThenAddVolume: "फिर सबसे नई इमेज pull करें, कंटेनर हटाएँ और उसी docker run कमांड में नीचे दिया गया volume विकल्प जोड़कर उसे फिर से शुरू करें:",
+        dockerModelsNotKept: "डाउनलोड किए गए मॉडल किसी नाम वाले volume या होस्ट के फ़ोल्डर पर नहीं हैं, इसलिए यह कंटेनर हटाने पर वे खो जाएँगे। नीचे दिया गया volume विकल्प उन मॉडलों को रखता है जिन्हें आप उसके बाद डाउनलोड करेंगे। यह volume खाली शुरू होता है और अभी मौजूद मॉडल वापस नहीं लाता।",
+        dockerPullAndAddVolume: "सबसे नई इमेज पर जाने के लिए उसे pull करें, फिर कंटेनर हटाएँ और उसी docker run कमांड और उन्हीं volumes में नीचे दिया गया volume विकल्प जोड़कर उसे फिर से शुरू करें:",
         dockerVolumeOption: "docker run का volume विकल्प",
         desktopReady: "डेस्कटॉप ऐप अपडेट",
         desktopReadyDescription:

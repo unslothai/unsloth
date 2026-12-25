@@ -4876,6 +4876,8 @@ export const ja = {
         dockerCopyData: "残しておくには、最新のイメージに移行する前に新しいボリュームへコピーしてください。このコマンドは最初に Unsloth を停止します。コンテナ内のほかのフォルダーに保存したファイルはコピーされません。Windows では、PowerShell だとコピーが壊れることがあるため、コマンド プロンプト (cmd) で実行してください:",
         dockerCopyDataCommand: "Docker コピーコマンド",
         dockerPullThenAddVolume: "次に、最新のイメージを pull してからコンテナを削除し、同じ docker run コマンドに下のボリュームオプションを加えて起動し直してください:",
+        dockerModelsNotKept: "ダウンロードしたモデルは名前付きボリュームにもホストのフォルダーにもないため、このコンテナを削除すると失われます。下のボリュームオプションを加えると、それ以降にダウンロードしたモデルは残ります。このボリュームは空の状態で始まり、今あるモデルは戻りません。",
+        dockerPullAndAddVolume: "最新のイメージに移行するには、イメージを pull してからコンテナを削除し、同じ docker run コマンドと同じボリュームに下のボリュームオプションを加えて起動し直してください:",
         dockerVolumeOption: "docker run のボリュームオプション",
         desktopReady: "デスクトップアプリのアップデート",
         desktopReadyDescription:

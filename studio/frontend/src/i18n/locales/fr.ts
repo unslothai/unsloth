@@ -4988,6 +4988,8 @@ export const fr = {
         dockerCopyData: "Pour les conserver, copiez-les dans un nouveau volume avant de passer à l'image la plus récente. La commande arrête d'abord Unsloth. Les fichiers enregistrés dans d'autres dossiers du conteneur ne sont pas copiés. Sous Windows, exécutez-la dans l'Invite de commandes (cmd), car PowerShell peut corrompre la copie :",
         dockerCopyDataCommand: "Commande de copie Docker",
         dockerPullThenAddVolume: "Téléchargez ensuite l'image la plus récente, supprimez le conteneur et relancez-le avec la même commande docker run, en ajoutant l'option de volume ci-dessous :",
+        dockerModelsNotKept: "Les modèles téléchargés ne sont ni sur un volume nommé ni dans un dossier de l'hôte : ils seront perdus à la suppression de ce conteneur. L'option de volume ci-dessous conserve les modèles que vous téléchargerez ensuite. Le volume est vide au départ et ne ramène pas ceux que vous avez maintenant.",
+        dockerPullAndAddVolume: "Pour passer à l'image la plus récente, téléchargez-la, puis supprimez le conteneur et relancez-le avec la même commande docker run et les mêmes volumes, en ajoutant l'option de volume ci-dessous :",
         dockerVolumeOption: "Option de volume de docker run",
         desktopReady: "Mises à jour de l’application de bureau",
         desktopReadyDescription:

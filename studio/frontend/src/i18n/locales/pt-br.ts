@@ -4950,6 +4950,8 @@ export const ptBR = {
         dockerCopyData: "Para mantê-los, copie-os para um novo volume antes de passar para a imagem mais recente. O comando para o Unsloth primeiro. Os arquivos salvos em outras pastas do contêiner não são copiados. No Windows, execute-o no Prompt de Comando (cmd), porque o PowerShell pode corromper a cópia:",
         dockerCopyDataCommand: "Comando de cópia do Docker",
         dockerPullThenAddVolume: "Depois baixe a imagem mais recente, remova o contêiner e inicie-o novamente com o mesmo comando docker run, adicionando a opção de volume abaixo:",
+        dockerModelsNotKept: "Os modelos baixados não estão em um volume nomeado nem em uma pasta do host, então serão perdidos quando este contêiner for removido. A opção de volume abaixo mantém os modelos que você baixar a partir de então. O volume começa vazio e não traz de volta os que você tem agora.",
+        dockerPullAndAddVolume: "Para passar para a imagem mais recente, baixe-a, depois remova o contêiner e inicie-o novamente com o mesmo comando docker run e os mesmos volumes, adicionando a opção de volume abaixo:",
         dockerVolumeOption: "Opção de volume do docker run",
         desktopReady: "Atualizações do aplicativo de desktop",
         desktopReadyDescription:
