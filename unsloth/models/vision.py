@@ -2303,15 +2303,13 @@ class _NonFlexGenerate:
                     _config_set(c, field, value)
 
 
-# Flash attention builds no mask for a static cache's empty slots, so its models decode on a growing cache, without
-# CUDA graphs. "1" keeps them there.
+# Flash attention builds no mask for static-cache empty slots: with "1", these models decode on a growing cache, no CUDA graphs.
 _FLASH_GENERATE_ENV_VAR = "UNSLOTH_FLASH_ATTENTION_GENERATE"
 _FLASH_GENERATE_TURNS = {}
 
 
 class _FlashGenerateTurn:
-    """One thread at a time generates on a config _SdpaGenerate may switch: a switch under another thread's call would
-    put flash attention on its static cache, or SDPA on its unmasked steps."""
+    """One thread at a time per config: a switch under another thread's call would break its cache or mask."""
 
     def __init__(self, config):
         self.config = config
@@ -2344,7 +2342,6 @@ class _FlashGenerateTurn:
 
 
 def _flash_generate_turn(model):
-    """The turn this generate call has to take first, or None."""
     config = getattr(model, "config", None)
     with _FLEX_GENERATE_LOCK:
         # Under the lock: a config is only switched while its turn is listed, so an unlisted one reads true.
@@ -2360,8 +2357,6 @@ def _flash_generate_turn(model):
 
 
 class _SdpaGenerate:
-    """The text decoder of a flash attention model on SDPA for one generate call; vision towers keep theirs."""
-
     def __init__(self, model, configs):
         self.model, self.configs, self.saved = model, configs, None
 
@@ -2392,7 +2387,6 @@ class _SdpaGenerate:
 
 
 def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
-    """_SdpaGenerate where this call of a flash attention model would then replay CUDA graphs, else None."""
     if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
         return None
     if os.environ.get("UNSLOTH_DISABLE_STATIC_GENERATION", "0") != "0":

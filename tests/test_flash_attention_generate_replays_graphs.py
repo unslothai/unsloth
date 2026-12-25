@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""generate() of a model that loaded on flash attention runs its text decoder on SDPA where CUDA graphs then replay the
-decode steps, and leaves the model as it found it. No flash attention or GPU needed: the attention is only a name here."""
-
 import threading
 import types
 
