@@ -332,6 +332,14 @@ jobs:
             studio/backend/tests/test_dataset_map_num_proc.py \
             studio/backend/tests/test_compressed_tensors_signature_drift.py
 
+      - name: Studio prices a training run as Core does, without importing it (HARD GATE)
+        # Studio backend CI has no TRL, so Core does not import there and the comparison skips.
+        env:
+          UNSLOTH_REQUIRE_CORE: '1'
+        run: |
+          python -m pytest -v --tb=short \
+            studio/backend/tests/test_gpu_estimate_without_core.py
+
       - name: unsloth Bucket-A — CPU tests not in Repo tests (CPU)
         run: |
           python -m pytest -q --tb=short \

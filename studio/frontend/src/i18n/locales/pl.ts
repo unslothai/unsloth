@@ -2589,6 +2589,7 @@ export const pl = {
       levelHigh: "Wysoki",
       levelLow: "Niski",
       levelHighShort: "Dodaje izolację systemową do Python i Terminal",
+      levelHighFolderShort: "Wyłączone w folderze tego projektu. Włącz w ustawieniach projektu",
       editorMcpWarning: "{name} MCP uruchamia kod z uprawnieniami tej aplikacji poza piaskownicą Unsloth, nawet przy wysokim poziomie izolacji. Kod może uzyskać dostęp do plików spoza projektu.",
       levelLowShort: "Tylko programowa. Ryzykowny kod najpierw pyta o zgodę",
       levelFullAccessNote:
@@ -10293,7 +10294,7 @@ export const pl = {
       instructionsHint: "Wysyłane z każdym czatem w tym projekcie, przed rozmową.",
       instructionsPlaceholder: "Jak model ma odpowiadać w tym projekcie?",
       sandboxLabel: "Utrzymuj piaskownicę włączoną w tym folderze",
-      sandboxHint: "Gdy piaskownica ma poziom Wysoki, Python i Terminal mogą zmieniać pliki tylko w tym folderze i nie mogą odczytywać innych Twoich plików. Kompilacje wymagające folderów spoza niego mogą się nie powieść.",
+      sandboxHint: "Gdy piaskownica ma poziom Wysoki, Python i Terminal mogą zmieniać pliki tylko w tym folderze i nie mogą odczytywać innych Twoich plików. Kompilacje wymagające folderów spoza niego mogą się nie powieść. Gdy to jest wyłączone, działają poza piaskownicą systemu, tylko z zabezpieczeniami programowymi.",
       mcpLoadFailed: "Nie udało się wczytać serwerów MCP.",
       saveFailed: "Nie udało się zapisać projektu",
     },

@@ -6753,7 +6753,8 @@ def _mark_unsloth_model(model):
 def _mark_trainer_models(trainer):
     seen = set()
     for value in list(vars(trainer).values()):
-        for item in value if isinstance(value, (list, tuple)) else (value,):
+        # Plain lists only: a list-like dataset decodes its pictures when it is walked.
+        for item in value if type(value) in (list, tuple) else (value,):
             if isinstance(item, torch.nn.Module) and id(item) not in seen:
                 seen.add(id(item))
                 _mark_unsloth_model(item)
@@ -8233,15 +8234,25 @@ def patch_gradient_accumulation_fix(Trainer):
                 self.__dict__["_unsloth_int8_lora_auto_settled"] = True
                 inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
                 try:
+                    from . import int8_lora_ddp
                     from .float8_training import note_longest_int8_batch, settle_int8_lora_auto
-                    note_longest_int8_batch(self)
-                    settle_int8_lora_auto(getattr(self, "model", None), inputs)
+
+                    wrapped = args[0] if args else kwargs.get("model")
+                    ddp = int8_lora_ddp.ddp_module(wrapped, self)
+                    if ddp is not None:
+                        int8_lora_ddp.settle(self, ddp, inputs)
+                    else:
+                        note_longest_int8_batch(self)
+                        settle_int8_lora_auto(getattr(self, "model", None), inputs)
                 except torch.cuda.OutOfMemoryError:
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
                 except Exception as error:
                     if type(error).__name__ == "Int8LoRAConversionError":
                         raise
+            if "_unsloth_int8_lora_ddp_layers" in self.__dict__:
+                from .int8_lora_ddp import keep_record
+                keep_record(self)
             return _training_step_before_int8_auto(self, *args, **kwargs)
 
         Trainer.training_step = _unsloth_training_step_settling_int8_auto
@@ -8555,13 +8566,17 @@ def patch_gradient_accumulation_fix(Trainer):
                 )
             except Exception:
                 pass
+            if _inside_layer_major_window(self):
+                return _training_step_before_host_promotion(self, *args, **kwargs)
             _dequant_cache.KEEPING[0] = _kept_outputs_step(
                 self, args[1] if len(args) > 1 else kwargs.get("inputs")
             )
             try:
-                return _training_step_before_host_promotion(self, *args, **kwargs)
+                loss = _training_step_before_host_promotion(self, *args, **kwargs)
             finally:
                 _dequant_cache.KEEPING[0] = False
+            _kept_outputs_step_ran(self)
+            return loss
 
         Trainer.training_step = _unsloth_training_step_promoting_host_layers
         Trainer._unsloth_host_promotion_wrapped = True
@@ -8626,6 +8641,50 @@ def _read_tables_ahead(loader, model):
 
 
 _KEPT_OUTPUTS_SWAP = [lambda: None]
+# The trial times layer-major windows or single micro-batches; others: optimizer steps in a row that ran the other way.
+_KEPT_OUTPUTS_KIND = {"windows": False, "others": []}
+_KEPT_OUTPUTS_BEFORE = [None]
+_KEPT_OUTPUTS_NEW_KIND = 3
+
+
+def _inside_layer_major_window(trainer):
+    """A micro-batch a layer-major window runs, or one whose loss it stored: training_step's first call began that step."""
+    from ._layer_major_ga import _TLS
+
+    if getattr(_TLS, "passthrough", False):
+        return True
+    return trainer.__dict__.get("_unsloth_layer_major_window") is not None
+
+
+def _kept_outputs_step_ran(trainer):
+    """The trial compares steps of one kind: one that ran the other way is left out, a few in a row start it again."""
+    kept, kind = _dequant_cache._KEPT, _KEPT_OUTPUTS_KIND
+    if kept is None or _KEPT_OUTPUTS_SWAP[0]() is None:
+        return
+    windows = trainer.__dict__.get("_unsloth_layer_major_window") is not None
+    if windows == kind["windows"]:
+        kind["others"].clear()
+        return
+    state, before = _KEPT_OUTPUTS_BEFORE[0] or (None, None)
+    if state is kept._STATE:
+        # Its N micro-batches would use up the trial's steps, and their bytes would limit the next step's.
+        vars(state).update(before)
+    kept._STATE.last = None
+    step = getattr(getattr(trainer, "state", None), "global_step", None)
+    if step not in kind["others"]:
+        kind["others"].append(step)
+    if len(kind["others"]) >= _KEPT_OUTPUTS_NEW_KIND:
+        kind["windows"] = windows
+        kind["others"].clear()
+        kept.reset_kept_outputs()
+
+
+def _kept_outputs_tokens(trainer, inputs):
+    batch = [inputs]
+    if _KEPT_OUTPUTS_KIND["windows"]:
+        batch = (trainer.__dict__.get("_unsloth_layer_major_batch") or (batch,))[0]
+    ids = [x.get("input_ids") if hasattr(x, "get") else None for x in batch]
+    return sum(i.numel() for i in ids) if all(isinstance(i, torch.Tensor) for i in ids) else None
 
 
 def _kept_outputs_step(trainer, inputs):
@@ -8639,11 +8698,22 @@ def _kept_outputs_step(trainer, inputs):
         swap = swap if getattr(swap, "blocks", None) else None
         if swap is not _KEPT_OUTPUTS_SWAP[0]():
             kept.reset_kept_outputs()
+            _KEPT_OUTPUTS_KIND.update(windows = False, others = [])
             _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
         if swap is None:
             return False
-        ids = inputs.get("input_ids") if hasattr(inputs, "get") else None
-        kept.step_begin(ids.numel() if isinstance(ids, torch.Tensor) else None)
+        state = kept._STATE
+        steps = state.steps
+        kept.step_begin(_kept_outputs_tokens(trainer, inputs))
+        _KEPT_OUTPUTS_BEFORE[0] = (
+            state,
+            {
+                "steps": steps,
+                "used": state.used,
+                "limit": state.limit,
+                "sized_for": state.sized_for,
+            },
+        )
         return kept.LINEARS[0]
     except Exception:
         return False

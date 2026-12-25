@@ -433,7 +433,30 @@ def _attachment_items() -> list[dict]:
                 (attachment.get("sizeBytes") or 0) if first else 0
             )
             counted.add(sha256)
-    return items
+    return _merge_attachment_versions(items)
+
+
+def _merge_attachment_versions(items: list[dict]) -> list[dict]:
+    """One item per file and question; newest first in, so the kept id is the oldest and outlives a rewording."""
+    from storage.studio_db import chat_attachment_version_keys
+
+    versions = chat_attachment_version_keys()
+    merged: dict[object, dict] = {}
+    for item in items:
+        ref = _attachment_ref(item["id"].partition(":")[2])
+        key = versions.get(ref, ref)
+        newer = merged.get(key)
+        if newer:
+            item["_copies"] = [*newer.pop("_copies", ()), (newer["id"], None)]
+            item["versions"] = [newer["id"], *newer.pop("versions", ())]
+            item["storageBytes"] = sum(
+                version.get("storageBytes", version["sizeBytes"]) or 0 for version in (item, newer)
+            )
+            if item["textOnly"] and not newer["textOnly"]:
+                for field in ("fileUrl", "textOnly", "contentType", "sizeBytes"):
+                    item[field] = newer[field]
+        merged[key] = item
+    return list(merged.values())
 
 
 _NAME_BREAK_RE = re.compile(f"[{UNSAFE_NAME_CHARS}\\s]+")
@@ -781,6 +804,7 @@ class _SandboxSession(NamedTuple):
 
 
 def _sandbox_sessions() -> list[_SandboxSession]:
+    from core.inference import temporary_media
     from storage.studio_db import get_connection
     from utils.paths.storage_roots import project_workspaces_roots
 
@@ -793,9 +817,11 @@ def _sandbox_sessions() -> list[_SandboxSession]:
     thread_ids = {row["id"] for row in threads}
     # A saved owner location lives in the DB; read it once, not once per project.
     project_roots = project_workspaces_roots() if projects else ()
+    unsaved = temporary_media.unsaved_chats() if threads else ()
     return [
         _SandboxSession(row["id"], row["id"], row["title"], pair_id = row["pair_id"])
         for row in threads
+        if row["id"] not in unsaved
     ] + [
         _SandboxSession(
             f"{_PROJECT_SESSION_PREFIX}{row['id']}", None, row["name"], project_id = row["id"]
@@ -824,12 +850,16 @@ def _studio_project_root(
 
 def _sandbox_session_eligible(session_id: str) -> bool:
     """Whether one session id is among ``_sandbox_sessions``, asked of that row alone."""
-    from storage.studio_db import get_connection
+    from core.inference import temporary_media
+    from storage.studio_db import chat_thread_has_messages, get_connection
 
     conn = get_connection()
     try:
         if conn.execute("SELECT 1 FROM chat_threads WHERE id = ?", (session_id,)).fetchone():
-            return True
+            return (
+                chat_thread_has_messages(session_id)
+                or session_id not in temporary_media.unsaved_chats()
+            )
         if not session_id.startswith(_PROJECT_SESSION_PREFIX):
             return False
         row = conn.execute(
@@ -1439,10 +1469,23 @@ def list_items() -> list[dict]:
     return items
 
 
+def attachment_versions(item_id: str) -> list[str]:
+    from storage.studio_db import chat_attachment_versions
+
+    kind, _, ref = item_id.partition(":")
+    if kind != "attachment":
+        return []
+    message_id, attachment_id = _attachment_ref(ref)
+    return [
+        _attachment_id(held_by, attachment_id)
+        for held_by in chat_attachment_versions(message_id, attachment_id)
+    ]
+
+
 def overlay_ids(item_id: str) -> list[str]:
     kind, _, ref = item_id.partition(":")
     if kind not in _CHAT_COPY_NAMES:
-        return [item_id]
+        return attachment_versions(item_id) or [item_id]
     return [
         item_id,
         *(copy_id for copy in _chat_copies(kind, ref, cached = True) for copy_id in copy.ids),
@@ -2445,12 +2488,18 @@ def mark_opened(item_id: str) -> bool:
         return True
 
 
-def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
-    """False if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
+def delete_item(item_id: str, fingerprint: Optional[str] = None) -> list[str]:
+    """The ids it removed, none if gone; a path-derived item needs its listed fingerprint to still match, else ItemChanged."""
     kind, _, ref = item_id.partition(":")
     if kind == "attachment":
-        from storage.studio_db import chat_attachment_files, chat_message_thread_id
-        threads = [chat_message_thread_id(_attachment_ref(ref)[0])]
+        from storage.studio_db import (
+            chat_attachment_files,
+            chat_attachment_versions,
+            chat_message_thread_id,
+        )
+
+        messages = chat_attachment_versions(*_attachment_ref(ref))
+        threads = list({chat_message_thread_id(message) for message in messages} - {None})
         files = chat_attachment_files(threads)
     with _overlay_lock:
         deleted = _delete_item(item_id, fingerprint)
@@ -2466,8 +2515,9 @@ def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
     return deleted
 
 
-def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
+def _delete_item(item_id: str, fingerprint: Optional[str]) -> list[str]:
     kind, _, ref = item_id.partition(":")
+    removed = [item_id]
     deleted = False
     try:
         copies = _chat_copies(kind, ref) if kind in _CHAT_COPY_NAMES else []
@@ -2480,9 +2530,12 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
             if path is not None:
                 deleted = _delete_upload(ref, path)
     elif kind == "attachment":
-        from storage.studio_db import delete_chat_attachment
+        from storage.studio_db import delete_chat_attachment_versions
+
         message_id, attachment_id = _attachment_ref(ref)
-        deleted = delete_chat_attachment(message_id, attachment_id)
+        messages = delete_chat_attachment_versions(message_id, attachment_id)
+        removed = [_attachment_id(held_by, attachment_id) for held_by in messages]
+        deleted = bool(removed)
     elif kind == "video":
         from core.inference import video_gallery
         from routes.video import _forget_openai_job, _forget_terminal_video
@@ -2507,10 +2560,11 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     invalidate_listing()
     if not deleted and kind in _GALLERIES and item_exists(item_id):
         raise DeleteIncomplete("Could not delete the file. Close any app using it and try again.")
-    library_db.delete_entry(item_id)
+    for removed_id in {item_id, *removed}:
+        library_db.delete_entry(removed_id)
     if deleted and copies:
         try:
             _delete_chat_copies(copies)
         finally:
             invalidate_listing()
-    return deleted
+    return removed if deleted else []
