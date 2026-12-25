@@ -121,8 +121,8 @@ def test_a_4bit_layer_can_be_fully_trained(base_dir, dtype, name, tmp_path):
     )
 
 
-@pytest.mark.parametrize("bits", [4, 8])
-def test_plain_peft_on_a_quantized_decoder(bits):
+@pytest.mark.parametrize("bits, storage", [(4, torch.uint8), (4, torch.bfloat16), (8, None)])
+def test_plain_peft_on_a_quantized_decoder(bits, storage):
     from peft import LoraConfig, get_peft_model
     from transformers import BitsAndBytesConfig, LlamaConfig, LlamaForCausalLM
     import tempfile
@@ -137,7 +137,9 @@ def test_plain_peft_on_a_quantized_decoder(bits):
         num_key_value_heads = 2,
     )
     quantize = (
-        dict(load_in_4bit = True, bnb_4bit_quant_type = "nf4") if bits == 4 else dict(load_in_8bit = True)
+        dict(load_in_4bit = True, bnb_4bit_quant_type = "nf4", bnb_4bit_quant_storage = storage)
+        if bits == 4
+        else dict(load_in_8bit = True)
     )
     with tempfile.TemporaryDirectory() as folder:
         LlamaForCausalLM(small).save_pretrained(folder)

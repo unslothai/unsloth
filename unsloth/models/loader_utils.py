@@ -4608,7 +4608,9 @@ def _dequantize_bnb_linear_(module):
 
     weight, bias = module.weight, module.bias
     dtype = bias.dtype if bias is not None else getattr(module, "compute_dtype", None)
-    dense = weight.data if weight.is_floating_point() else dequantize_module_weight(module).data
+    # bnb_4bit_quant_storage can hold the packed codes in a float dtype.
+    unpacked = weight.is_floating_point() and getattr(weight, "quant_state", None) is None
+    dense = weight.data if unpacked else dequantize_module_weight(module).data
     # The int8 `state` holds the packed weight, and PEFT would copy it along.
     for name in ("state", "quant_state"):
         module.__dict__.pop(name, None)
