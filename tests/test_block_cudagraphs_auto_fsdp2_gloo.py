@@ -274,7 +274,6 @@ def _run_main(rank, res, bc):
 
     res["late_packed"] = _scenario(bc, rank, "late_packed", steps = 12, before = packed)
 
-    # The int8 / FP8 LoRA base came back after a generate() and compiled the blocks again, on every rank or on one.
     def again(where):
         def patch(i, stack, layer_cls):
             if i != 6 or rank not in where:

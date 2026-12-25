@@ -526,7 +526,6 @@ def _run_main(rank, res, bc):
     if probes is not None:
         bc._AUTO_DDP_MAX_PROBES = probes
 
-    # The int8 / FP8 LoRA base came back after a generate() and compiled the blocks again, on every rank or on one.
     def again(where):
         def patch(i, stack, layer_cls):
             if i != 6 or rank not in where:

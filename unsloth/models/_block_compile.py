@@ -7771,8 +7771,7 @@ def pin_compile_on_one_rank():
 
 
 def _in_distributed_session(state, layers):
-    """Whether these layers train under DDP / FSDP2 / DeepSpeed already: compiled again because their int8 / FP8 base
-    came back after a generate(), maybe on one rank only. What the ranks agreed on stays: nobody would vote again."""
+    """Whether these layers already train under DDP / FSDP2 / DeepSpeed; a re-patch then keeps the earlier vote."""
     session = state["auto"]["ddp"]
     off = state["off"] is not None or state["auto"]["phase"] == "off"
     owner = session["owner"]() if session and not off else None
