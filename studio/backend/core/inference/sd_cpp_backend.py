@@ -3723,7 +3723,8 @@ def _cpu_vae_tile_size(
     return size
 
 
-# Card classes whose free VRAM Studio can read without torch (nvidia-smi; amdgpu sysfs for a sole AMD Vulkan card).
+# Card classes whose free VRAM Studio can read without torch (nvidia-smi; amdgpu sysfs for a sole AMD Vulkan card,
+# else the Vulkan build's own device list).
 _GPU_VAE_CLASSES = ("cuda", "vulkan")
 
 
@@ -3737,8 +3738,44 @@ def _offload_on_apple_metal(klass: Optional[str]) -> bool:
         return False
 
 
+VULKAN_CARD_READING_ENV = "UNSLOTH_SD_CPP_VULKAN_CARD_READING"
+
+
+def _vulkan_card_free_mib(
+    binary: Optional[str], ordinal: Optional[int], files: Any
+) -> "tuple[Optional[int], Optional[int]]":
+    """Free/total MiB of the Vulkan card this build renders on, asked from its own ggml-vulkan library in a short
+    child process: Windows, Intel and several-card hosts have no other reading. An integrated GPU shares system RAM,
+    so its room is what the offloaded weights leave there. (None, None) when unread."""
+    if not binary or (os.environ.get(VULKAN_CARD_READING_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return None, None
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    rows = [r for r in LlamaCppBackend._run_vulkan_probe(binary) or () if r.get("type_known")]
+    if ordinal is not None:
+        row = next((r for r in rows if r.get("index") == int(ordinal)), None)
+    else:
+        # Unpinned, sd.cpp takes the first discrete GPU, else the first integrated one.
+        row = next((r for r in rows if not r.get("is_igpu")), rows[0] if rows else None)
+    if row is None or not row.get("free_mib"):
+        return None, None
+    if not row.get("is_igpu"):
+        return int(row["free_mib"]), int(row.get("total_mib") or 0) or None
+    spare = _offload_host_spare_mib(files)
+    return (None, None) if spare is None else (min(int(row["free_mib"]), max(0, spare)), None)
+
+
 def _offload_card_limit_mib(
-    klass: Optional[str], description: Optional[str], ordinal: Optional[int]
+    klass: Optional[str],
+    description: Optional[str],
+    ordinal: Optional[int],
+    binary: Optional[str] = None,
+    files: Any = None,
 ) -> Optional[int]:
     """Free VRAM of the card the offload load renders on, less the card reserve (or a larger VRAM Budget reserve),
     read without a device context; None when unread."""
@@ -3749,6 +3786,8 @@ def _offload_card_limit_mib(
         from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB
 
         free, total = _unmeasured_card_free_mib(klass, description, ordinal)
+        if free is None and klass == "vulkan":
+            free, total = _vulkan_card_free_mib(binary, ordinal, files)
         if free is None:
             return None
         reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total or free) or 0))
@@ -3787,7 +3826,7 @@ def _offload_vae_flags(
         limit = (
             _offload_host_spare_mib(files)
             if metal
-            else _offload_card_limit_mib(klass, description, ordinal)
+            else _offload_card_limit_mib(klass, description, ordinal, binary, files)
         )
         try:
             from core.inference.sd_cpp_multigpu import file_mib
