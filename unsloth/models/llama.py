@@ -31,6 +31,7 @@ from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
+from ._host_inputs import _inputs_to_model_card
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
@@ -634,6 +635,12 @@ def _fast_prepare_inputs_for_generation(
         past_key_values = cache
     if past_key_values is not None:
         kwargs["past_key_values"] = past_key_values
+    input_ids, attention_mask, inputs_embeds = _inputs_to_model_card(
+        self, input_ids, attention_mask, inputs_embeds
+    )
+    for name in ("position_ids", "cache_position"):
+        if kwargs.get(name) is not None:
+            (kwargs[name],) = _inputs_to_model_card(self, kwargs[name])
     original_attention_mask = attention_mask
 
     # Only use inputs_embeds on the first step (no cache); fixes #3798.
