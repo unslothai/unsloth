@@ -156,7 +156,6 @@ def test_ddgs_still_moves_on_at_the_first_failure(fresh_install):
 
 @pytest.mark.parametrize(("platform", "resolver"), [("win32", "system"), ("linux", None)])
 def test_windows_looks_names_up_itself(monkeypatch, platform, resolver):
-    """primp's own lookup opens a socket for the whole network: Windows Firewall then asks the user."""
     monkeypatch.setattr(tools.sys, "platform", platform)
     seen = []
     primp = SimpleNamespace(Client = lambda **kwargs: seen.append(kwargs))
@@ -167,7 +166,6 @@ def test_windows_looks_names_up_itself(monkeypatch, platform, resolver):
 
 
 def test_a_primp_without_dns_resolver_keeps_its_connect_timeout(monkeypatch):
-    """primp 1.2.3, the oldest ddgs 9.14.4 takes, has connect_timeout but no dns_resolver."""
     monkeypatch.setattr(tools.sys, "platform", "win32")
 
     def Client(*, timeout, connect_timeout = None):
@@ -177,7 +175,6 @@ def test_a_primp_without_dns_resolver_keeps_its_connect_timeout(monkeypatch):
 
 
 def test_the_installed_primp_leaves_the_lookup_to_the_system(monkeypatch):
-    """primp takes any string as dns_resolver, so look a name up: only its own lookup says "DNS error:"."""
     primp = pytest.importorskip("primp")
     try:
         primp.Client(dns_resolver = "system")

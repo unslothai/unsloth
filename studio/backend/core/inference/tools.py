@@ -20640,7 +20640,6 @@ def _render_page(
 def _is_ddgs_servfail(exc: BaseException) -> bool:
     # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
     message = str(exc)
-    # The system lookup on Windows says WSATRY_AGAIN (11002) instead; its text is localized.
     return message.startswith("DNSError:") and (
         " > DNS error: error response: Server Failure" in message or "(os error 11002)" in message
     )
@@ -20703,7 +20702,7 @@ class _PrimpWithConnectTimeout:
             except TypeError:
                 if not ours:
                     raise
-                ours.popitem()  # primp 1.2 has no dns_resolver, 0.15 no connect_timeout either
+                ours.popitem()
 
 
 def _ddgs_wait_recording(
