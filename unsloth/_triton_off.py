@@ -17,6 +17,7 @@ import sysconfig
 
 import torch
 
+from ._linux_cc import ensure_linux_c_compiler
 from ._windows_refused_libraries import _try_again, came_from_refusal, is_refusal
 from .torch_native_fallback import _DRIVER, REFUSED_ENV, _driver_ready, logger
 
@@ -156,6 +157,8 @@ def _does_not_work():
             return False
         _say_refused(error)
         return True
+    # No gcc or clang: Triton builds with ziglang where that is installed (Studio's installer adds it).
+    ensure_linux_c_compiler(logger, warn = False)
     if _libcuda_is_linked_later():
         return False
     if _driver_ready():

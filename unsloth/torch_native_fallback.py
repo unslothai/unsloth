@@ -71,7 +71,12 @@ def _what_to_install():
     missing = (
         "Python.h is missing. Install it" if compiler else "no C compiler was found. Install one"
     )
-    return missing, " ".join([install, *names])
+    command = " ".join([install, *names])
+    if header and os.geteuid() != 0:
+        command += (
+            " (without administrator rights: pip install ziglang)"  # _linux_cc.py picks it up
+        )
+    return missing, command
 
 
 def _driver_ready():
