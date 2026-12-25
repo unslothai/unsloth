@@ -354,12 +354,16 @@ def _free_mib(
 ) -> Optional[tuple[float, float]]:
     """(free MiB after the fp32 output accumulator, decoder bytes per param / 2); None off CUDA."""
     import torch
+    from utils.hardware import rocm_windows_apu_own_memory
 
     from .diffusion_memory import cuda_reusable_cache_bytes, user_budget_reserve_bytes
 
     if getattr(z, "device", None) is None or z.device.type != "cuda":
         return None
     free, total = torch.cuda.mem_get_info(z.device)
+    own = rocm_windows_apu_own_memory(z.device)
+    if own is not None:
+        free, total = min(free, own[0]), own[1]
     if cached:
         free += cuda_reusable_cache_bytes(z.device)
     free -= user_budget_reserve_bytes(z.device, total)

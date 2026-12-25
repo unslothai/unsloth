@@ -4168,10 +4168,13 @@ def rocm_windows_apu_free_bytes(device: Any = None) -> Optional[int]:
         return None
 
 
-def rocm_windows_apu_own_free_bytes(device: Any = None) -> Optional[int]:
-    """Free bytes of the memory that the firmware set aside for a shared-memory AMD GPU under Windows (96 of 128 GB on
-    many Ryzen AI Max PCs): apart from the RAM that Windows shows. What spilled into RAM counts as used, so it is never
-    too high. None on every other machine and when a reading is missing."""
+def _rocm_windows_apu_own_bytes(
+    device: Any = None, more_than: int = 0
+) -> Optional[tuple[int, int]]:
+    """(free, size) of the memory that the firmware set aside for a shared-memory AMD GPU under Windows (96 of 128 GB on
+    many Ryzen AI Max PCs), apart from the RAM that Windows shows. What spilled into RAM counts as used, so free is
+    never too high. None on every other machine, when it is not larger than ``more_than`` (the counters are not asked
+    then) and when a reading is missing."""
     if platform.system() != "Windows" or not IS_ROCM:
         return None
     try:
@@ -4188,13 +4191,29 @@ def rocm_windows_apu_own_free_bytes(device: Any = None) -> Optional[int]:
             return None
         luid = identities[0][0]
         record = (_windows_amd_adapter_records_by_luid(distinguish_failure = True) or {}).get(luid)
-        used = _rocm_windows_adapter_memory_bytes(luid)
-        if not record or used is None:
-            return None
-        return max(0, int(record.get("dedicated_memory_bytes") or 0) - used)
+        size = int((record or {}).get("dedicated_memory_bytes") or 0)
+        used = _rocm_windows_adapter_memory_bytes(luid) if size > more_than else None
+        return None if used is None else (max(0, size - used), size)
     except Exception as e:  # noqa: BLE001 - the RAM rule stands
         logger.debug("Windows GPU memory set aside by the firmware unreadable: %s", e)
         return None
+
+
+def rocm_windows_apu_own_free_bytes(device: Any = None) -> Optional[int]:
+    own = _rocm_windows_apu_own_bytes(device)
+    return None if own is None else own[0]
+
+
+def rocm_windows_apu_own_memory(device: Any = None) -> Optional[tuple[int, int]]:
+    """(free, size) in bytes to plan image and video models with, where that own memory is larger than the RAM: they
+    stay inside it. HIP's total adds a part of the RAM, which such a PC has little of, and past what Windows really
+    lends the GPU no allocation fails, the process loses the GPU. None elsewhere."""
+    if platform.system() != "Windows" or not IS_ROCM:
+        return None
+    from utils import host_memory
+
+    ram_mib = host_memory.system_total_mib()
+    return None if ram_mib is None else _rocm_windows_apu_own_bytes(device, int(ram_mib) * 1024**2)
 
 
 def _rocm_windows_pdh_prune(live: set[int]) -> None:

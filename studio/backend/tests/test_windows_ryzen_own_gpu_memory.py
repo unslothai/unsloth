@@ -36,6 +36,7 @@ def pc(device, ring, monkeypatch):  # noqa: F811 - the fixtures above
         record = {7: {"dedicated_memory_bytes": int(set_aside_gib * GIB)}}
         monkeypatch.setattr(hw, "_windows_amd_adapter_records_by_luid", lambda **_k: record)
         used = int(used_gib * GIB) if readable else None
+        monkeypatch.setattr("utils.host_memory.system_total_mib", lambda: int(31.8 * 1024))
         monkeypatch.setattr(hw, "_rocm_windows_adapter_memory_bytes", lambda _luid: used)
         monkeypatch.setattr(
             "core.inference.safetensors_pread.host_memory",
@@ -84,13 +85,11 @@ def test_the_refused_int8_video_model_names_the_gguf_that_runs_there(monkeypatch
     assert "does not fit" in h3.h3_gguf_host_advice(room, False)
 
 
-@pytest.mark.parametrize("set_aside, limit_gib", [(96, 111.0), (0.5, 15.3)])
-def test_an_offloaded_model_may_fill_the_gpus_own_memory(pc, monkeypatch, set_aside, limit_gib):
-    """A memory mode chosen by hand: 19 GB of free RAM less 4 for the system, plus what is free of the GPU's own."""
+def _renders(monkeypatch, policy):
+    """The limit in GiB that PyTorch has during a picture, None without one."""
     from core.inference import diffusion_memory as dm
     from core.inference import rocm_card_room
 
-    pc(set_aside, used_gib = 0.2)
     monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: 19 * 1024)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_a: 0)
     monkeypatch.setattr(
@@ -100,8 +99,59 @@ def test_an_offloaded_model_may_fill_the_gpus_own_memory(pc, monkeypatch, set_as
     monkeypatch.setattr(
         torch.cuda, "set_per_process_memory_fraction", lambda f, *_a: seen.append(f)
     )
-    state = types.SimpleNamespace(offload_policy = "group", device = "cuda")
-    with rocm_card_room.shared_ram_room(state):
+    with rocm_card_room.render_room(types.SimpleNamespace(offload_policy = policy, device = "cuda")):
         pass
-    total_gib = torch.cuda.get_device_properties(0).total_memory / GIB
-    assert seen[0] * total_gib == pytest.approx(limit_gib - (0.2 if set_aside > 1 else 0), abs = 0.05)
+    return seen[0] * torch.cuda.get_device_properties(0).total_memory / GIB if seen else None
+
+
+@pytest.mark.parametrize(
+    "set_aside, policy, limit_gib",
+    [
+        (96, "none", 95.8),  # more than the RAM: a picture stays inside the GPU's own memory
+        (96, "group", 95.8),
+        (16, "group", 30.8),  # less than the RAM: 19 GB of it less 4 for the system, plus its own
+        (16, "none", None),
+    ],
+)
+def test_a_picture_stays_inside_the_gpus_own_memory(pc, monkeypatch, set_aside, policy, limit_gib):
+    pc(set_aside)
+    assert _renders(monkeypatch, policy) == (limit_gib and pytest.approx(limit_gib, abs = 0.05))
+
+
+@pytest.mark.parametrize(
+    "set_aside, used, readable, free_gib, total_gib",
+    [
+        (96, 0.2, True, 95.8, 96),
+        (96, 40, True, 56, 96),
+        (24, 0.2, True, 107.7, 107.9),  # not more than the RAM: HIP's own reading, as before
+        (0.5, 0.2, True, 107.7, 107.9),
+        (96, 0.2, False, 107.7, 107.9),
+    ],
+)
+def test_loads_and_clips_are_planned_inside_it(
+    pc, monkeypatch, set_aside, used, readable, free_gib, total_gib
+):
+    from core.inference import diffusion_memory as dm
+    from core.inference import video, video_vae_untiled
+
+    pc(set_aside, used, readable)
+    hip = (int(107.7 * GIB), int(107.9 * GIB))
+    monkeypatch.setattr(uh, "trusted_mem_get_info", lambda *_a, **_k: hip)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *_a: hip)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_a: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *_a: 0)
+    for name in ("user_budget_reserve_bytes", "_user_budget_reserve_mib"):
+        monkeypatch.setattr(dm, name, lambda *_a: 0)
+    monkeypatch.setattr(video, "_user_reserve_bytes", lambda *_a: 0)
+    target = types.SimpleNamespace(device = "cuda", backend = "rocm", ordinal = None)
+    memory = dm.snapshot_device_memory(target)
+    assert (memory.free_mib / 1024, memory.total_mib / 1024) == pytest.approx(
+        (free_gib, total_gib), abs = 0.05
+    )
+    card = torch.device("cuda:0")
+    for free in (
+        video._request_available_bytes(card, torch.cuda),
+        video._h3_signed_free_device_bytes("cuda"),
+        video_vae_untiled._free_bytes(card),
+    ):
+        assert free / GIB == pytest.approx(free_gib, abs = 0.05)

@@ -1868,9 +1868,12 @@ def _cuda_memory_reading(
         import torch
 
         # Not torch.cuda.mem_get_info: ROCm over-reports free memory on Linux and Windows.
-        from utils.hardware import trusted_mem_get_info
+        from utils.hardware import rocm_windows_apu_own_memory, trusted_mem_get_info
 
         free, total = trusted_mem_get_info() if ordinal is None else trusted_mem_get_info(ordinal)
+        own = rocm_windows_apu_own_memory(None if ordinal is None else f"cuda:{ordinal}")
+        if own is not None:
+            free, total = min(free, own[0]), own[1]
         kind = "discrete_vram"
         try:
             # Current device, not 0: mem_get_info reports the current one.
