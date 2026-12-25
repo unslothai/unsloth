@@ -1484,18 +1484,19 @@ def _docx_keep_written_prompts(body) -> None:
 
 
 def _docx_write_checkboxes(body) -> None:
+    """A checkbox control's state, in place of the glyph and symbol font its author chose to show it with."""
     from docx.oxml import OxmlElement
     for box in list(body.iter(_W14 + "checkbox")):
         props = box.getparent()
-        runs = list(props.getparent().iterfind(f"{_W}sdtContent//{_W}r"))
-        if not runs:
+        run = next(props.getparent().iterfind(f"{_W}sdtContent//{_W}r"), None)
+        # Two for a glyph and its variation selector; anything longer is a label.
+        if run is None or len(_docx_run_text(run).strip()) > 2:
             continue
-        for run in runs:
-            for child in [child for child in run if child.tag != _W + "rPr"]:
-                run.remove(child)
+        for child in [child for child in run if child.tag != _W + "rPr"]:
+            run.remove(child)
         text = OxmlElement("w:t")
         text.text = "☒" if _docx_on(box.find(_W14 + "checked"), _W14) else "☐"
-        runs[0].append(text)
+        run.append(text)
         prompt = props.find(_W + "showingPlcHdr")
         if prompt is not None:
             props.remove(prompt)

@@ -276,6 +276,13 @@ def test_a_checkbox_control_reads_as_its_state_whatever_its_glyph(tmp_path, chec
     assert _text(path) == _chat(path) == f"Smoker {mark} yes"
 
 
+@pytest.mark.parametrize("runs", [_r("\uf0fe") + _r(" yes"), _r("\u2612 yes")])
+def test_a_label_inside_a_checkbox_control_is_kept(tmp_path, runs):
+    props = '<w14:checkbox><w14:checked w14:val="1"/></w14:checkbox>'
+    box = f"<w:sdt><w:sdtPr>{props}</w:sdtPr><w:sdtContent>{runs}</w:sdtContent></w:sdt>"
+    assert _text(_word(tmp_path, f"<w:p>{box}</w:p>")) == "\u2612 yes"
+
+
 _MERGED = "<w:vMerge/>"
 
 
