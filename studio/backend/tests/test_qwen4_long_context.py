@@ -217,13 +217,10 @@ def test_iq3_keeps_its_expert_cache_while_the_kv_cache_grows(tmp_path):
         "LLAMA_KV_LEND_SHRINK_FIRST": "1",
         "LLAMA_KV_LEND_STEP": "8192",
     }
-    # Older builds die at the first growth after a reply with temperature above 0 (RTX 3060, 2 of 2 starts).
     assert not keep(body = b"MoE cache kept (LLAMA_KV_LEND_KEEP)")
-    # Only the measured launch, on a build that has it.
     assert not keep(quant = "UD-Q4_K_XL") and not keep(ctx = 98304) and not keep(body = b"")
     assert not keep(spec = ("--spec-type", "none")) and not keep(more = ("--ubatch-size", "1024"))
     assert not keep(more = ("--ubatch-size", "1536", "--cache-type-k", "q8_0"))
-    # A user's own value wins.
     assert not keep(env = {"LLAMA_KV_LEND_KEEP": "0"})
     assert not keep(env = {"LLAMA_KV_LEND_STEP": "4096"})
 

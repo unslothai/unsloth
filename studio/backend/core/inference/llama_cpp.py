@@ -15472,9 +15472,7 @@ def _qwen4_long_context(
 
 
 def _qwen4_keep_env(cmd: Sequence[str], env: Mapping[str, str], lib_dir: Path) -> dict[str, str]:
-    """What keeps the expert cache while the KV cache grows, and gives the memory back at the first short chat. RTX 3060,
-    UD-IQ3_XXS with its MTP drafter at 128K: short replies after a 120K chat 1.04x, growing takes 0.4 s, not 1.8 s, lowest
-    free 272 MiB. A LLAMA_KV_LEND_* the user set stays as it is."""
+    """Measured on an RTX 3060 only. Builds without unslothai/llama.cpp#929 die at the first growth after a sampled reply."""
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     if (
         not model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
