@@ -343,6 +343,23 @@ def test_a_restored_notebook_is_cleaned_again(tree):
     assert MARK not in (dest / "nb" / "n3.ipynb").read_text()
 
 
+@pytest.mark.parametrize("edited", [False, True])
+def test_a_restored_notebook_with_an_unchanged_record_is_cleaned(tree, edited):
+    """Its record is the raw copy's, so the restore leaves the state as the cleanup last saw it."""
+    dest = tree[1]
+    path = dest / "nb" / "n3.ipynb"
+    _start(tree, UNSLOTH_KEEP_COLAB_INTRO = "1")
+    if edited:
+        path.write_text(_nb("my own"))
+    else:
+        path.unlink()
+    _start(tree, UNSLOTH_KEEP_DELETED_NOTEBOOKS = "1")
+    path.unlink(missing_ok = True)
+    out = _start(tree)
+    assert "restored 1 deleted notebook(s)" in out and "cleaned 1 notebook(s)" in out, out
+    assert MARK not in path.read_text() and _state(dest)["nb/n3.ipynb"] == _sha(path)
+
+
 def test_a_failed_cleanup_is_tried_again_on_the_next_start(strip, tree, monkeypatch):
     dest = tree[1]
     _start(tree, UNSLOTH_KEEP_COLAB_INTRO = "1")

@@ -30,6 +30,7 @@ STATE="$DEST/.unsloth_sync_state"     # "sha256  relpath" of what we last wrote
 SYNCED="$DEST/.unsloth_sync_commit"   # upstream commit we last synced to
 LOCK="$DEST/.unsloth_sync.lock"       # serialises this script against itself
 PARTIAL="$DEST/.unsloth_sync_partial" # set when first-boot populate left files behind
+CLEAN="$DEST/.unsloth_sync_clean"     # written by the strip helper: nothing left to clean
 TIMEOUT="${UNSLOTH_NOTEBOOK_FETCH_TIMEOUT:-60}"
 LOCK_WAIT="${UNSLOTH_NOTEBOOK_LOCK_TIMEOUT:-600}"
 
@@ -238,6 +239,8 @@ if [ -f "$STATE" ] && [ "${UNSLOTH_KEEP_DELETED_NOTEBOOKS:-0}" != "1" ]; then
         if [ -n "$rel" ] && [ "$rel" != "$line" ] \
            && [ ! -e "$DEST/$rel" ] && [ -f "$TEMPLATE/$rel" ]; then
             mkdir_keep_owner "$DEST/$(dirname "$rel")"
+            # The template's copy can match its record and still need the cleanup.
+            [ "$restored" -gt 0 ] || rm -f "$CLEAN" 2>/dev/null || true
             # Renamed into place: half a file after a stop or on a full disk would pass for a user edit.
             new="$(dirname "$DEST/$rel")/.unsloth_nb_new.$$"
             if cp -a "$TEMPLATE/$rel" "$new" 2>/dev/null \
@@ -466,6 +469,7 @@ fi
 rm -rf "$TMP"
 echo "[unsloth-nb] notebooks refreshed from GitHub: $updated updated, $kept kept (your edits), $unchanged kept (only header/footer changed upstream), $removed removed upstream"
 if [ "$updated" -gt 0 ] || [ "$removed" -gt 0 ]; then
+    rm -f "$CLEAN" 2>/dev/null || true
     _FINALIZED=0
     finalize
 fi
