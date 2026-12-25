@@ -22,6 +22,8 @@ __all__ = [
     "_drop_float16_overflowing_attention_dropout",
     "_mark_full_finetuning",
     "_is_full_finetuning",
+    "_mark_new_model_path",
+    "_is_new_model_path",
     "is_vLLM_available",
     "prepare_model_for_kbit_training",
     "xformers",
@@ -6851,6 +6853,23 @@ def _is_full_finetuning(model):
     if full_finetuning is None:
         return os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1"
     return bool(full_finetuning)
+
+
+def _mark_new_model_path(model, new_model_path):
+    """Record which loader built this model. UNSLOTH_USE_NEW_MODEL is process wide and every load rewrites it, so with two models (a DPO / GRPO reference, a teacher) the first one took the second one's LoRA path: its layers then ran Unsloth's fast forwards without the rotary embedding those need."""
+    try:
+        model._unsloth_new_model_path = bool(new_model_path)
+    except Exception:
+        pass
+    return model
+
+
+def _is_new_model_path(model):
+    """The model's own answer when the stamp exists; UNSLOTH_USE_NEW_MODEL describes the last load, so it is only the fallback for a model this process never stamped."""
+    new_model_path = getattr(model, "_unsloth_new_model_path", None)
+    if new_model_path is None:
+        return os.environ.get("UNSLOTH_USE_NEW_MODEL", "0") == "1"
+    return bool(new_model_path)
 
 
 def is_vLLM_available():
