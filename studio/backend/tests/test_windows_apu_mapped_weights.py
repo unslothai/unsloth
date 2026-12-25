@@ -38,74 +38,75 @@ def _clean_env(monkeypatch):
         monkeypatch.delenv(name, raising = False)
 
 
-def _modes(
+def _values(cmd, flag):
+    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == flag]
+
+
+def _start(
     tmp_path,
     monkeypatch,
     *,
     weights_gb = 36,
     avail_gb = 24,
     fixed_gb = 96,
+    used_gb = 2,
     platform = "win32",
     igpu = True,
     name = RADEON,
     vulkan = True,
     **asked,
 ):
-    memory = [(0, 90 * 1024, 0)] if igpu else [(0, 30 * 1024, 32 * 1024)]
-    backend, gguf = _backend(tmp_path, vulkan = vulkan, memory = memory)
+    """The llama-server command. Vulkan reads the free fixed memory plus 8 GB shared with the RAM."""
+    free_gb = fixed_gb - used_gb if fixed_gb else None
+    row = (0, ((free_gb or 0) + 7) * 1024, 0) if igpu else (0, 30 * 1024, 32 * 1024)
+    backend, gguf = _backend(tmp_path, vulkan = vulkan, memory = [row])
     backend._get_gguf_size_bytes = lambda _path: weights_gb * GIB
-    backend._gguf_read_bytes = lambda _path, **_kw: weights_gb * GIB
+    fakes = {
+        "_available_system_memory_mib": lambda: avail_gb * 1024,
+        "_cgroup_available_memory_mib": lambda: None,
+        "_igpu_dedicated_memory_bytes": lambda *a, **k: fixed_gb * GIB or None,
+        "_igpu_dedicated_used_bytes": lambda: used_gb * GIB,
+        "_windows_apu_carve_out_free_mib": lambda: free_gb and free_gb * 1024,
+        "_run_vulkan_probe": lambda *a, **k: [
+            {"index": 0, "name": name, "is_igpu": igpu, "type_known": True}
+        ],
+    }
     with monkeypatch.context() as mp:
         caps = dict(LlamaCppBackend.probe_server_capabilities.__func__(LlamaCppBackend, None))
         caps.update(supports_load_mode = True, supports_load_mode_auto = True)
         mp.setattr(LlamaCppBackend, "probe_server_capabilities", lambda *a, **k: caps)
-        mp.setattr(
-            LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: avail_gb * 1024)
-        )
-        mp.setattr(LlamaCppBackend, "_cgroup_available_memory_mib", staticmethod(lambda: None))
-        mp.setattr(
-            LlamaCppBackend,
-            "_igpu_dedicated_memory_bytes",
-            staticmethod(lambda *a, **k: fixed_gb * GIB if fixed_gb else None),
-        )
-        mp.setattr(
-            LlamaCppBackend,
-            "_run_vulkan_probe",
-            staticmethod(
-                lambda *a, **k: [{"index": 0, "name": name, "is_igpu": igpu, "type_known": True}]
-            ),
-        )
-        mp.setattr(
-            LlamaCppBackend,
-            "_windows_apu_carve_out_free_mib",
-            staticmethod(lambda: fixed_gb * 1024 - 2048 if fixed_gb else None),
-        )
+        for attr, fake in fakes.items():
+            mp.setattr(LlamaCppBackend, attr, staticmethod(fake))
         mp.setattr(llama_cpp_module.sys, "platform", platform)
         # shutil.which needs the real winapi module under a faked win32.
         mp.setattr(shutil, "which", lambda *_a, **_kw: None)
         mp.setattr(llama_cpp_module, "_windows_host_commit_headroom_mib", lambda: 64 * 1024)
         mp.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: None)
-        cmd = _launch(backend, gguf, **asked)["cmd"]
-    return [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--load-mode"], cmd
+        return _launch(backend, gguf, **asked)["cmd"]
 
 
 def test_weights_larger_than_the_free_ram_are_mapped(tmp_path, monkeypatch):
-    modes, cmd = _modes(tmp_path, monkeypatch)
-    assert modes == ["mmap"] and "--lazy-mode" not in cmd, cmd
+    cmd = _start(tmp_path, monkeypatch)
+    assert _values(cmd, "--load-mode") == ["mmap"], cmd
+    assert _values(cmd, "--fit") == ["off"] and "--fit-target" not in cmd, cmd
 
 
-@pytest.mark.parametrize("weights_gb, avail_gb", [(17, 24), (36, 60)])
-def test_weights_that_fit_the_free_ram_keep_their_mode(tmp_path, monkeypatch, weights_gb, avail_gb):
-    modes, cmd = _modes(tmp_path, monkeypatch, weights_gb = weights_gb, avail_gb = avail_gb)
-    assert "mmap" not in modes, cmd
+def test_a_mapped_load_the_fitter_places_stays_in_the_fixed_memory(tmp_path, monkeypatch):
+    cmd = _start(tmp_path, monkeypatch, weights_gb = 90, gpu_memory_mode = "manual")
+    assert _values(cmd, "--load-mode") == ["mmap"], cmd
+    # 8 of the 102 GB llama.cpp reads as free are RAM; it keeps 1 GB more.
+    assert _values(cmd, "--fit-target")[-1:] == [str(9 * 1024)], cmd
 
 
 @pytest.mark.parametrize(
     "change",
     [
+        {"weights_gb": 17},
+        {"avail_gb": 60},
         {"fixed_gb": 0},
-        {"fixed_gb": 8},
+        {"weights_gb": 7, "avail_gb": 5, "fixed_gb": 12},
         {"weights_gb": 40, "fixed_gb": 32},
+        {"used_gb": 70},
         {"igpu": False},
         {"name": "Intel(R) Arc(TM) 140V GPU"},
         {"vulkan": False},
@@ -115,9 +116,12 @@ def test_weights_that_fit_the_free_ram_keep_their_mode(tmp_path, monkeypatch, we
         ),
     ],
     ids = [
+        "fits-the-free-ram",
+        "more-free-ram",
         "size-unread",
-        "small-default-block",
+        "small-fixed-memory",
         "part-stays-on-the-cpu",
+        "another-model-holds-the-memory",
         "card",
         "intel",
         "not-vulkan",
@@ -125,28 +129,25 @@ def test_weights_that_fit_the_free_ram_keep_their_mode(tmp_path, monkeypatch, we
     ],
 )
 def test_other_loads_keep_their_mode(tmp_path, monkeypatch, change):
-    modes, cmd = _modes(tmp_path, monkeypatch, **change)
-    monkeypatch.setenv("UNSLOTH_WINDOWS_APU_MMAP", "0")
-    again = tmp_path / "off"
-    again.mkdir()
-    off, _cmd = _modes(again, monkeypatch, **change)
-    assert modes == off, cmd
+    cmd = _start(tmp_path, monkeypatch, **change)
+    assert "mmap" not in _values(cmd, "--load-mode"), cmd
 
 
 def test_the_switch_turns_it_off(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_WINDOWS_APU_MMAP", "0")
-    assert "mmap" not in _modes(tmp_path, monkeypatch)[0]
+    assert "--load-mode" not in _start(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("mode", ["none", "dio", "mlock"])
 def test_a_mode_the_user_chose_stays(tmp_path, monkeypatch, mode):
-    assert _modes(tmp_path, monkeypatch, load_mode = mode)[0] == [mode]
+    assert _values(_start(tmp_path, monkeypatch, load_mode = mode), "--load-mode") == [mode]
 
 
-def test_a_typed_flag_and_the_environment_stay(tmp_path, monkeypatch):
-    first = tmp_path / "flag"
-    first.mkdir()
-    modes, cmd = _modes(first, monkeypatch, extra_args = ["--no-mmap"])
-    assert "mmap" not in modes and "--no-mmap" in cmd
+def test_a_typed_flag_stays(tmp_path, monkeypatch):
+    cmd = _start(tmp_path, monkeypatch, extra_args = ["--no-mmap"])
+    assert "--load-mode" not in cmd and "--no-mmap" in cmd
+
+
+def test_a_mode_from_the_environment_stays(tmp_path, monkeypatch):
     monkeypatch.setenv("LLAMA_ARG_LOAD_MODE", "none")
-    assert "mmap" not in _modes(tmp_path, monkeypatch)[0]
+    assert "--load-mode" not in _start(tmp_path, monkeypatch)

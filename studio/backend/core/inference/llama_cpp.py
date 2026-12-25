@@ -11275,8 +11275,8 @@ def _windows_igpu_spill_maps_enabled() -> bool:
 
 
 _WINDOWS_APU_MAPPED_WEIGHTS_ENV = "UNSLOTH_WINDOWS_APU_MMAP"
-# Below this an APU has no fixed graphics memory worth the name, only the small default block.
-_WINDOWS_APU_FIXED_MEMORY_MIN_BYTES = 16 * 1024**3
+# Less free fixed graphics memory than this was not measured.
+_WINDOWS_APU_FIXED_MEMORY_MIN_MIB = 16 * 1024
 
 
 def _fitter_caps_unified_free(binary: Optional[str]) -> bool:
@@ -31389,61 +31389,44 @@ class LlamaCppBackend:
             logger.debug("Host lock pricing skipped.", exc_info = True)
             return False
 
-    def _map_weights_on_a_windows_apu(
+    def _windows_apu_stages_past_ram(
         self,
         cmd: list,
         env: Optional[Mapping[str, str]],
         *,
         model_path: Optional[str],
         binary: Optional[str],
-        is_vulkan_backend: bool,
-        auto_unmapped: bool,
         avail_mib: Optional[int],
-        reachable_gpus: Iterable[tuple],
-        igpu_ids: Iterable[int],
-    ) -> list:
-        """``cmd`` with ``--load-mode mmap`` for a Vulkan load that fits the fixed graphics memory of
-        an AMD APU on Windows but not the free RAM; a mode the user set stays.
+    ) -> bool:
+        """Whether an unmapped Vulkan load pages through the RAM on its way into the fixed graphics
+        memory of an AMD APU on Windows: the weights fit what is free there, not the free RAM.
 
-        Windows keeps what the CPU writes into that memory in RAM first and pages it out, so
-        Qwen4-35B-A3B (36 GB) took 266 to 304 s to start with 32 GB of RAM (Strix Halo) and 46 to
-        52 s mapped, with equal speed after it. A 17 GB model starts faster unmapped."""
+        Windows keeps what the CPU writes there in RAM first: Qwen4-35B-A3B (36 GB) took 266 to
+        304 s to start with 32 GB of RAM (Strix Halo) and 46 to 52 s mapped, with equal speed after
+        it. A 17 GB model starts faster unmapped."""
         if (
             sys.platform != "win32"
-            or not is_vulkan_backend
-            or not auto_unmapped
-            or not avail_mib
+            or not (model_path and avail_mib)
             or _env_switch_off(_WINDOWS_APU_MAPPED_WEIGHTS_ENV)
+            or not load_mode_left_auto(cmd, env)
         ):
-            return cmd
+            return False
         try:
-            planned = list(getattr(self, "_fit_load_mode_flags", None) or ())
-            bare = _without_subsequence(cmd, planned) if planned else list(cmd)
-            weights = self._gguf_read_bytes(model_path) if model_path else 0
-            ids = {int(row[0]) for row in reachable_gpus or ()}
-            if (
-                weights <= avail_mib * 1024**2
-                or not load_mode_left_auto(bare, env)
-                or not ids
-                or not ids <= set(igpu_ids or ())
-                or not self._vulkan_targets_are_amd_igpus(binary)
-            ):
-                return cmd
-            fixed = self._igpu_dedicated_memory_bytes(ordinals_are_vulkan = True)
-            if not fixed or fixed < max(weights, _WINDOWS_APU_FIXED_MEMORY_MIN_BYTES):
-                return cmd  # part of the weights stays on the CPU: the host checks decide how
+            weights_mib = self._gguf_read_bytes(model_path) / 1024**2
+            if weights_mib <= avail_mib or not self._vulkan_targets_are_amd_igpus(binary):
+                return False
+            free_mib = self._windows_apu_carve_out_free_mib() or 0
         except Exception as e:  # noqa: BLE001 -- unread hardware keeps the launch as it is
             logger.debug("Could not tell whether to map the weights on this APU: %s", e)
-            return cmd
-        if planned:
-            self._fit_load_mode_flags = []
+            return False
+        if free_mib < max(weights_mib, _WINDOWS_APU_FIXED_MEMORY_MIN_MIB):
+            return False
         logger.info(
-            "Load mode: mapping the weights from the file (--load-mode mmap). The model is larger "
-            "than the free RAM, and Windows would page it through the RAM otherwise (%s=0 turns "
-            "this off).",
+            "Load mode: the model is larger than the free RAM, and Windows would page it through "
+            "the RAM on its way to the graphics memory, so it is mapped (%s=0 turns this off).",
             _WINDOWS_APU_MAPPED_WEIGHTS_ENV,
         )
-        return [*bare, "--load-mode", "mmap"]
+        return True
 
     def _page_an_oversized_unmapped_load(
         self,
@@ -59112,6 +59095,14 @@ class LlamaCppBackend:
                     """Oversized by APU preflight, the warning just raised, or pricing with the opt-out ignored; the opt-out hides a message and must not withdraw the rewrite."""
                     if _apu_ram_oversized or _offload_msg or _commit_bound_spill:
                         return True
+                    if is_vulkan_backend and self._windows_apu_stages_past_ram(
+                        cmd,
+                        env,
+                        model_path = model_path,
+                        binary = binary,
+                        avail_mib = self._launch_host_reading[0],
+                    ):
+                        return True
                     if not _detected_gpus and self._metal_load_oversized(
                         model_path, caps = server_caps, extra_args = cmd, env = env
                     ):
@@ -59232,23 +59223,6 @@ class LlamaCppBackend:
                     # reload comparator judges this child against a mode it no longer
                     # runs. The snapshot too: the arch-crash retry restores it over
                     # `cmd`, which now carries the override.
-                    self._record_memory_state(cmd, env)
-                    _mem_policy_for_cmd = _snapshot_policy_for_cmd()
-                _mapped_cmd = self._map_weights_on_a_windows_apu(
-                    cmd,
-                    env,
-                    model_path = model_path,
-                    binary = binary,
-                    is_vulkan_backend = is_vulkan_backend,
-                    auto_unmapped = _launch_auto_unmapped,
-                    avail_mib = self._available_system_memory_mib()
-                    if _preflight_avail_mib is None
-                    else _preflight_avail_mib,
-                    reachable_gpus = _reachable_gpus,
-                    igpu_ids = _vulkan_igpu_ids,
-                )
-                if _mapped_cmd is not cmd:
-                    cmd = _mapped_cmd
                     self._record_memory_state(cmd, env)
                     _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                 self._record_load_warning(_offload_msg)
