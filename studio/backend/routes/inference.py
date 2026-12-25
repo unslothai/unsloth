@@ -22805,21 +22805,17 @@ def _require_resolved_base_access(config) -> None:
 def _refuse_missing_adapter_base(config) -> None:
     """An adapter opens the base folder its config names, so refuse before the running model is unloaded."""
     from utils.models.model_config import local_model_label
-    from utils.paths import is_local_path, local_path_is_missing
+    from utils.paths import local_path_is_missing
 
     base = getattr(config, "base_model", None)
     if not getattr(config, "is_lora", False) or not isinstance(base, str):
         return
     base = base.strip()
-    if not base or not is_local_path(base) or not local_path_is_missing(base):
+    if not base or not local_path_is_missing(base):
         return
     # An Apple host may load an MLX repo in place of the base it names.
     if _mlx_base_for_config(config):
         return
-    try:
-        _require_resolved_base_access(config)
-    except HTTPException:
-        return  # /load answers this one: a managed account must not learn which paths exist.
     raise HTTPException(
         status_code = 400,
         detail = (
@@ -23827,8 +23823,8 @@ async def _load_model_impl(
 
         # Effective quantization (LoRA can flip 4-bit -> 16-bit); guard + load reuse it.
         preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
-        effective_load_in_4bit = _effective_load_in_4bit(
-            config, request.load_in_4bit and not preserve_mlx_dtype
+        effective_load_in_4bit = await asyncio.to_thread(
+            _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
         if not preserve_mlx_dtype and effective_load_in_4bit != request.load_in_4bit:
             logger.info(
@@ -24874,6 +24870,7 @@ async def validate_model(
         LlamaServerNotFoundError,
         _hf_offline_if_unreachable_for,
     )
+    from utils.models.model_config import LocalModelMissingError
 
     native_grant_backed = False
     model_log_label = request.model_path
@@ -24925,6 +24922,8 @@ async def validate_model(
                 status_code = 400,
                 detail = f"Invalid model identifier: {model_log_label}",
             )
+        # Access first, as in /load: a managed account must not learn which paths exist.
+        await asyncio.to_thread(_require_resolved_base_access, config)
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
         if request.engine != "auto":
             # The picker unloads the resident once this passes, so /load's engine checks run here too.
@@ -25030,16 +25029,19 @@ async def validate_model(
                 ):
                     raise HTTPException(status_code = 400, detail = str(exc)) from exc
         preserve_mlx_dtype = await _preserves_local_mlx_dtype(config, request)
-        effective_load_in_4bit = _effective_load_in_4bit(
-            config, request.load_in_4bit and not preserve_mlx_dtype
+        effective_load_in_4bit = await asyncio.to_thread(
+            _effective_load_in_4bit, config, request.load_in_4bit and not preserve_mlx_dtype
         )
         placement = await _preflight_native_audio_placement(config, request, placement)
 
         # Cover [adapter, base]: either repo can ship auto_map code or a poisoned pickle.
         from core.inference.native_audio import native_audio_security_targets
 
-        security_targets = native_audio_security_targets(
-            config.identifier, getattr(config, "audio_type", None), request.hf_token
+        security_targets = await asyncio.to_thread(
+            native_audio_security_targets,
+            config.identifier,
+            getattr(config, "audio_type", None),
+            request.hf_token,
         )
         try:
             from utils.models.model_config import get_base_model_from_lora_identifier
@@ -25246,6 +25248,9 @@ async def validate_model(
     except HTTPException as http_error:
         # The `model_log_label` in the detail is the RESOLVED path.
         raise _handle_restored_http_exception(http_error) from http_error
+    except LocalModelMissingError as e:
+        logger.warning("Refused a missing local model: %s", e)
+        raise HTTPException(status_code = 400, detail = str(e))
     except LlamaServerNotFoundError as e:
         # Missing GGUF runtime: 400 with the install message, not a generic "Invalid model".
         logger.warning("GGUF runtime missing while validating '%s': %s", request.model_path, e)

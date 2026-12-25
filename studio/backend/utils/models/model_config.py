@@ -4954,7 +4954,7 @@ class ModelConfig:
         is_local = is_local_path(identifier)
         path = normalize_path(identifier) if is_local else identifier
         if is_local:
-            _refuse_missing_local_model(path)
+            _refuse_missing_local_model(identifier)
 
         if not is_local and "/" not in identifier:
             identifier = f"unsloth/{identifier}"

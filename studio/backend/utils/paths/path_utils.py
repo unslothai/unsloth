@@ -245,14 +245,19 @@ def is_local_path(path: str) -> bool:
 
 
 def local_path_is_missing(path: str) -> bool:
-    """Whether nothing exists at this local path. False when the system cannot tell (no permission, a stalled network share), so only a certain answer refuses a load."""
-    try:
-        os.stat(Path(normalize_path(path)).expanduser())
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except (OSError, RuntimeError, ValueError):
+    """Whether nothing exists at this local path. False unless certain: no permission, a stalled network share, or an id with a colon (``llama3:8b``, ``lemonade:...``) that names no path."""
+    if not (path.startswith(("/", ".", "~")) or "\\" in path or _looks_windows_shaped(path)):
         return False
-    return False
+    # A POSIX folder name may hold a backslash, so the given spelling counts too.
+    for spelling in dict.fromkeys((path, normalize_path(path))):
+        try:
+            os.stat(Path(spelling).expanduser())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return False
+    return True
 
 
 def get_cache_path(model_name: str) -> Optional[Path]:
