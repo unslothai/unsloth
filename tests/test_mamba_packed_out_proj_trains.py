@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Training a Mamba model whose out_proj is stored packed (Nemotron-3-Nano NVFP4 / FP8), with LoRA elsewhere: the fused
-training kernel reads `out_proj.weight` as a matrix, so it got packed codes and the first step crashed (PEFT refuses LoRA on out_proj for these models, so no adapter routed it away)."""
+"""A Mamba layer whose projection is stored packed must train without the fused kernel, which reads `.weight` as a matrix."""
 
 import importlib
 
@@ -66,7 +65,6 @@ def _model(monkeypatch):
 
     slot = getattr(modeling, KERNEL)
     if isinstance(slot, torch.nn.Module):
-        # newer kernels package: a module whose copies sit in each mixer
         for module in [slot, *model.modules()]:
             if type(module) is type(slot):
                 monkeypatch.setattr(module, "forward", kernel, raising = False)
@@ -107,3 +105,50 @@ def test_dense_out_proj_keeps_the_fused_kernel(monkeypatch):
     model, seen = _model(monkeypatch)
     _train_step(model, ["in_proj"])
     assert len(seen) == 2 and all(w.is_floating_point() for w in seen)
+
+
+@pytest.mark.parametrize("leaf", ["x_proj", "out_proj"])
+def test_only_the_packed_mamba_layer_leaves_the_fused_kernel(monkeypatch, leaf):
+    # Also covers transformers 4.x, which has no Nemotron-H.
+    transformers = pytest.importorskip("transformers")
+    modeling = importlib.import_module("transformers.models.mamba.modeling_mamba")
+    mixer_cls = modeling.MambaMixer
+    seen = []
+
+    def kernel(xz, conv, conv_bias, x_proj, dt_proj, out_proj, *args, **kwargs):
+        seen.append((x_proj, out_proj))
+        x = xz.chunk(2, dim = 1)[0].transpose(1, 2)
+        return F.linear(x, out_proj) + 1e-3 * F.linear(x, x_proj).sum()
+
+    slot = modeling.mamba_inner_fn
+    if isinstance(slot, torch.nn.Module):
+        monkeypatch.setattr(slot, "forward", kernel)
+    else:
+        monkeypatch.setattr(modeling, "mamba_inner_fn", kernel)
+    monkeypatch.setattr(mixer_cls, "__setattr__", mixer_cls.__setattr__)
+    forward = mixer_cls.forward
+    if hasattr(mixer_cls, "cuda_kernels_forward"):
+        # 4.x picks this path only on CUDA with mamba_ssm.
+        def forward(
+            self,
+            hidden_states,
+            cache_params = None,
+            cache_position = None,
+            attention_mask = None,
+        ):
+            return self.cuda_kernels_forward(
+                hidden_states, cache_params, cache_position, attention_mask
+            )
+
+    monkeypatch.setattr(mixer_cls, "forward", forward)
+    config = transformers.MambaConfig(
+        vocab_size = 64, hidden_size = 16, state_size = 4, num_hidden_layers = 3
+    )
+    torch.manual_seed(0)
+    model = transformers.MambaForCausalLM(config)
+    mixers = [layer.mixer for layer in model.backbone.layers]
+    setattr(mixers[1], leaf, PackedLinear(getattr(mixers[1], leaf)))
+    _train_step(model, ["in_proj"])
+    assert len(seen) == 2
+    for mixer, (x_proj, out_proj) in zip((mixers[0], mixers[2]), seen):
+        assert x_proj is mixer.x_proj.weight and out_proj is mixer.out_proj.weight

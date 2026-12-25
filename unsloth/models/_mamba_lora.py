@@ -12,9 +12,9 @@ When every such adapter is plain LoRA (one active adapter, no dropout, no DoRA /
 bias, dense ``nn.Linear`` base) the fused kernel is kept and receives ``W + delta`` instead of ``W``,
 with ``delta`` from PEFT's own ``get_delta_weight`` built inside autograd, so lora_A / lora_B get
 exact gradients at fused-kernel memory and speed. Otherwise the call routes to the mixer's own
-non-fused path when that path calls more of the adapted modules. A projection stored packed (NVFP4, FP8,
-bitsandbytes) has no matrix to hand over, so its mixer trains on the non-fused path, adapted or not. An adapter neither path applies
-warns once. Mixers without raw-weight adapters are unchanged.
+non-fused path when that path calls more of the adapted modules. A mixer with a packed projection
+(NVFP4, FP8, bitsandbytes) always trains on the non-fused path. An adapter neither path applies
+warns once. Dense mixers without raw-weight adapters are unchanged.
 
 The torch path (transformers 5 always, 4.x ``cuda_kernels_forward`` outside fused training) also
 reads ``self.dt_proj.weight @ time_step`` raw, in eval and cached decode too. Adapted leaves therefore
