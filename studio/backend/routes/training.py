@@ -2503,7 +2503,7 @@ def _grpo_refusal(detail: str) -> HTTPException:
 
 
 def _validate_grpo_request(request: TrainingStartRequest) -> None:
-    """GRPO phase 1: text LoRA on one GPU process with built-in rewards; everything else is a clear 400."""
+    """GRPO: LoRA of a text or vision model from text prompts, on one GPU process; everything else is a clear 400."""
     if request.rl_method != "grpo":
         return
     from core.training import grpo as _grpo
@@ -2616,7 +2616,7 @@ def _validate_grpo_admitted(request: TrainingStartRequest, training_kwargs: dict
 
 
 def _validate_preference_request(request: TrainingStartRequest) -> None:
-    """DPO / ORPO / KTO: text LoRA in one GPU process, no eval yet; everything else is a clear 400."""
+    """DPO / ORPO / KTO: LoRA of a text or vision model from text pairs, in one GPU process, no eval yet; else a 400."""
     from models.training import PREFERENCE_METHODS
 
     if request.rl_method not in PREFERENCE_METHODS:
@@ -2637,8 +2637,7 @@ def _validate_preference_request(request: TrainingStartRequest) -> None:
         )
     if request.is_dataset_image or request.is_dataset_audio:
         raise _grpo_refusal(
-            f"{label} in Studio trains on text pairs only; image and audio datasets (and vision models) are "
-            "not supported yet."
+            f"{label} in Studio trains on text pairs only; image and audio datasets are not supported yet."
         )
     if request.dataset_streaming:
         raise _grpo_refusal(
