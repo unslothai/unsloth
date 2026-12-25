@@ -519,7 +519,15 @@ def test_push_to_hub_gguf_preserves_positional_max_shard_size():
     assert "is_main_process" not in bound.arguments
 
 
-def test_torchao_ptq_routes_to_given_config(monkeypatch, tmp_path):
+@pytest.fixture
+def torchao_counts_as_installed(monkeypatch):
+    """These tests stop before torchao is used, so they also run without it. The check itself:
+    test_torchao_missing_message.py."""
+    from unsloth import import_fixes
+    monkeypatch.setattr(import_fixes, "require_torchao", lambda feature: None)
+
+
+def test_torchao_ptq_routes_to_given_config(monkeypatch, tmp_path, torchao_counts_as_installed):
     seen = {}
     monkeypatch.setattr(
         save_mod, "_unsloth_save_torchao_with_given_config", lambda **kw: seen.update(given = True)
@@ -538,7 +546,7 @@ def test_torchao_ptq_routes_to_given_config(monkeypatch, tmp_path):
     assert seen.get("given") and not seen.get("attached")
 
 
-def test_torchao_qat_routes_to_attached_config(monkeypatch, tmp_path):
+def test_torchao_qat_routes_to_attached_config(monkeypatch, tmp_path, torchao_counts_as_installed):
     seen = {}
     monkeypatch.setattr(
         save_mod, "_unsloth_save_torchao_with_given_config", lambda **kw: seen.update(given = True)
@@ -559,7 +567,7 @@ def test_torchao_qat_routes_to_attached_config(monkeypatch, tmp_path):
     assert seen.get("attached") and not seen.get("given")
 
 
-def test_torchao_requires_config_or_qat(tmp_path):
+def test_torchao_requires_config_or_qat(tmp_path, torchao_counts_as_installed):
     with pytest.raises(AssertionError):
         save_mod.unsloth_save_pretrained_torchao(
             _FakeModel(),
