@@ -5,6 +5,7 @@
 
 name: Dependency snapshot
 
+# An install that a .py file names is found by the daily run: nearly every merge changes a .py file.
 on:
   push:
     branches: [main, pip]
@@ -12,7 +13,7 @@ on:
       - 'pyproject.toml'
       - 'install.sh'
       - 'install.ps1'
-      - '**.py'
+      - 'scripts/dependency_snapshot.py'
       - 'studio/setup.sh'
       - 'studio/setup.ps1'
       - 'studio/hnsw_prebuilt.txt'
