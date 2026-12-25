@@ -108,7 +108,11 @@ memory, compiled = caps._memory(model, trainer.args), caps._compile_mode(model)
 trainer.model.register_forward_pre_hook(lambda *_: cp_sizes.append(getattr(get_cp_manager(), "size", 1)))
 from unsloth.utils import compile_counters
 before = compile_counters.snapshot()
-trainer.train()
+if os.environ.get("TEST_OFFLOAD_HOOKS") == "1":  # what the default checkpointing does on a GPU: a recompute gets new tensors
+    with torch.autograd.graph.saved_tensors_hooks(lambda x: x.detach(), lambda x: x):
+        trainer.train()
+else:
+    trainer.train()
 from unsloth.models._block_compile import get_block_compile_stats
 log = [x for x in trainer.state.log_history if "loss" in x]
 torch.save(
@@ -324,6 +328,49 @@ def test_pp2_moe_trainer_matches_one_process(family, case, tmp_path):
         _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], limit)
 
 
+@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize("family", ("qwen3", *FAMILIES))
+def test_pp2_block_compiled_trainer_matches_one_process(family, case, tmp_path):
+    """A first micro-batch without padding, so without a mask, then padded ones: a stage runs them all forward before
+    the first one's recompute, which then got a later batch's mask (CheckpointError). And router logits recorded inside
+    the compiled block: the trial call counted as extra routers, and a recompute compiled a graph of its own."""
+    pytest.importorskip("torch.distributed.pipelining")
+    trl = pytest.importorskip("trl")
+    from packaging.version import Version
+
+    if Version(Version(torch.__version__).base_version) < Version("2.13"):
+        pytest.skip("block compile over pipeline stages needs torch 2.13")
+    four = CASES[case].get("four", 0)
+    if four:
+        pytest.importorskip("bitsandbytes")
+    path = str(tmp_path / "model")
+    _checkpoint(family, path)
+    limit = 2e-3 if four else 2e-5
+    old = Version(pytest.importorskip("transformers").__version__) < Version("5.0")
+    # Transformers 4 does not record the router logits of OLMoE and Qwen2-MoE: the split refuses their router loss.
+    no_aux = family == "qwen3" or (old and family in ("olmoe", "qwen2_moe"))
+    # An older TRL checkpoints reentrantly, where the split refuses the router loss: those families train without it.
+    no_aux |= "router_aux_loss_coef" not in getattr(trl.SFTConfig, "__dataclass_fields__", {})
+    for aux in (True, False) if family == "qwen3_moe" and not no_aux else (not no_aux,):
+        extra = {"TEST_LONGEST_FIRST": "1"}
+        [one] = _train(str(tmp_path), f"one{int(aux)}", 1, path, CASES[case], aux, **extra)
+        extra.update(TEST_BLOCK_COMPILE = "1", TEST_OFFLOAD_HOOKS = "1")
+        two = _train(str(tmp_path), f"two{int(aux)}", 2, path, CASES[case], aux, **extra)
+        for res in two:
+            assert res["memory"] == "gc" and res["compiled"] == "block"
+            assert (res["packed"] > 0) == (bool(four) and family != "qwen3")  # really 4-bit experts
+            [blocks] = res["blocks"].values()
+            assert blocks["compiled"] == 2 and not blocks["fallback"], blocks
+            assert not blocks["recompile_limit"] + blocks["compile_error"], blocks
+            # A stage's list of router logits must not become one graph per layer and micro-batch.
+            reasons = " ".join(res["used"]["recompile_reasons"])
+            assert "router_logits" not in reasons, reasons
+            assert res["loss"] == pytest.approx(one["loss"], abs = 1e-3 if four else 1e-5)
+        for step, want in one["grads"].items():
+            _close({**two[0]["grads"][step], **two[1]["grads"][step]}, want, limit)
+        _close({**two[0]["weights"], **two[1]["weights"]}, one["weights"], limit)
+
+
 def _query(**kw):
     from unsloth import parallel_capabilities as caps
     base = dict(
@@ -340,10 +387,34 @@ def _query(**kw):
     return caps, caps.Query(**{**base, **kw})
 
 
+@pytest.mark.parametrize("stages, failing_graph", [(1, 3), (2, 2)])
+def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_path):
+    """The failed attempt has recorded its router logits by then: they must not count as another router's (one process
+    trains without checkpointing, so without the trial call that hides them)."""
+    trl = pytest.importorskip("trl")
+    if tuple(int(x) for x in torch.__version__.split(".")[:2]) < (2, 13):
+        pytest.skip("block compile over pipeline stages needs torch 2.13")
+    aux = "router_aux_loss_coef" in getattr(trl.SFTConfig, "__dataclass_fields__", {})
+    path = str(tmp_path / "model")
+    _checkpoint("mixtral", path)
+    case, extra = CASES["lora_attention"], {"TEST_NO_GC": "1"} if stages == 1 else {}
+    [want] = _train(str(tmp_path), "want", 1, path, case, aux, **extra)
+    extra.update(TEST_BLOCK_COMPILE = "1", TEST_COMPILE_FAILS = str(failing_graph))
+    got = _train(str(tmp_path), "got", stages, path, case, aux, **extra)
+    for res in got:
+        [blocks] = res["blocks"].values()
+        assert blocks["fallback"], blocks
+        assert res["memory"] == ("none" if stages == 1 else "gc"), res["memory"]
+        assert res["loss"] == pytest.approx(want["loss"], abs = 1e-5)
+    _close({n: w for res in got for n, w in res["weights"].items()}, want["weights"], 2e-5)
+
+
 @pytest.mark.parametrize("mode", ["lora", "qlora"])
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_gc", "unsloth_offload"])
-def test_the_default_run_is_supported(mode, memory):
+@pytest.mark.parametrize("compile", ["eager", "block"])
+def test_the_default_run_is_supported(mode, memory, compile):
     for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}):
+        kw = {**kw, "compile": compile}
         caps, query = _query(mode = mode, memory = memory, **kw)
         status, cell = caps.cell_status(query)
         assert status == "supported" and "test_pp_moe_checkpoint_gloo" in cell.parity, (kw, cell)
@@ -352,10 +423,10 @@ def test_the_default_run_is_supported(mode, memory):
 def test_what_no_run_covers_stays_refused():
     for kw in (
         {"pp": 4},
-        {"compile": "block"},
+        {"compile": "block", "torch": (2, 12)},
+        {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
-        {"block_swap": True},
         {"packing": True},
         {"tp": 2},
     ):
@@ -395,6 +466,9 @@ def test_block_compile_left_on_by_default_runs_eager_where_only_eager_is_proven(
     monkeypatch, capsys
 ):
     caps, _ = _query()
+    monkeypatch.setattr(
+        caps, "_torch_version", lambda: (2, 12)
+    )  # block compile is proven from 2.13 on
     monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
     monkeypatch.setenv("RANK", "0")
     model = _compiled_model("qwen3_moe")
@@ -412,12 +486,37 @@ def test_block_compile_left_on_by_default_runs_eager_where_only_eager_is_proven(
 
 def test_block_compile_the_user_asked_for_keeps_the_refusal(monkeypatch):
     caps, _ = _query()
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 12))
     monkeypatch.setenv("UNSLOTH_BLOCK_COMPILE", "1")
     monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
     model = _compiled_model("qwen3_moe")
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
-    with pytest.raises(NotImplementedError, match = "compile='block'"):
+    with pytest.raises(NotImplementedError, match = "torch >= 2.13 only"):
         caps.check(caps.query_from(_Layout(), object, model, None))
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_block_compile_stays_on_where_it_is_proven(family, monkeypatch, capsys):
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 13))
+    model = _compiled_model(family)
+    assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is False
+    assert caps._compile_mode(model) == "block" and "without" not in capsys.readouterr().out
+    caps.check(caps.query_from(_Layout(), object, model, None))
+
+
+def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
+    """Qwen3.5-MoE ran over stages without checkpointing and without compiled blocks only: no refusal for its default run."""
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 14))
+    model = _compiled_model("qwen3_5_moe")
+    assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is True
+    assert caps._compile_mode(model) == "eager"
+    caps.check(caps.query_from(_Layout(), object, model, None))
 
 
 def test_layers_another_layout_keeps_eager_still_count_as_block_compiled():
