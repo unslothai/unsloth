@@ -4,14 +4,8 @@
 
 """Finds Python installs in code, and submits them with the `pip` branch to Dependabot.
 
-Dependabot alerts read only the manifests of the default branch. This makes one dependency
-snapshot of what they miss: the `pip` branch (PyPI releases come from it) and packages our own
-code installs. The scanned trees are only parsed, never imported or run.
-
-    python3 scripts/dependency_snapshot.py find [--tree DIR]           # list installs, exit 1 on unreadable ones
-    python3 scripts/dependency_snapshot.py build --pip-tree DIR --output snapshot.json
-    python3 scripts/dependency_snapshot.py submit snapshot.json        # needs GITHUB_TOKEN
-"""
+Dependabot alerts read only the default branch's manifests, so this also reads the `pip` branch
+and the installs in our code. The scanned trees are only parsed, never imported or run."""
 
 from __future__ import annotations
 
@@ -38,10 +32,8 @@ SKIP_DIRS = {
     ".git", ".github", "node_modules", "tests", "test", "__pycache__", "images",
     "frontend", "src-tauri",
 }  # fmt: skip
-# Build and CI helpers run on our machines with their own pins; users never run them.
 SKIP_FILES = {"scripts/dependency_snapshot.py", "docker/test_locally-rocm.sh"}
 
-# Options of pip / uv followed by a value that is not a package.
 VALUE_FLAGS = {
     "--python", "-p", "--index-url", "-i", "--default-index", "--extra-index-url", "--index",
     "--find-links", "-f", "--target", "-t", "--prefix", "--root", "--overrides", "--override",
@@ -67,7 +59,6 @@ MAX_DEPTH = 25
 MAX_CHOICES = 128
 
 
-# Words in an expression that make a path, an address or a log text, never a package.
 NOT_A_PACKAGE = re.compile(
     r"os\.environ|os\.path|shutil\.which|tempfile|Path\(|Path\.home|\bparent\b|\.txt'"
     r"|_WHL_BASE|^str\(|^bool\(|rstrip\('/'\)|_DIR / '|^f?[\"']unsloth(-zoo)?\b|^unsloth(\[|$)"
@@ -79,7 +70,6 @@ NO_WORD = re.compile(r"'-r', |^\*retry$")
 
 
 def without_flag_values(nodes: list) -> list:
-    """Drops the value after `--index-url` and the like, whatever expression it is."""
     out, skip = [], False
     for node in nodes:
         if skip:
@@ -98,22 +88,16 @@ def canonical(name: str) -> str:
 
 @dataclass(frozen = True)
 class Unread:
-    """A part of an install command that is known only when the code runs."""
-
     text: str
 
 
 @dataclass(frozen = True)
 class Param:
-    """A parameter of the enclosing function: its callers decide."""
-
     name: str
 
 
 @dataclass
 class Site:
-    """One place that installs packages."""
-
     file: str
     line: int
     where: str
@@ -133,14 +117,12 @@ _reviewed: dict = {}
 
 
 def reviewed() -> dict:
-    """The reviewed list: installs only a human can read, and names without a version."""
     if not _reviewed:
         _reviewed.update(json.loads(REVIEWED_FILE.read_text(encoding = "utf-8")))
     return _reviewed
 
 
 def read_tokens(tokens: list) -> tuple[list, list, list, bool]:
-    """Splits the words after `install` into (specs, unread, params, no_deps)."""
     specs, unread, params, no_deps = [], [], [], False
     dropped = []
     skip = False
@@ -176,7 +158,7 @@ def read_tokens(tokens: list) -> tuple[list, list, list, bool]:
         elif REQUIREMENT.match(word) and (re.search("[=<>~]", word) or base_name(word) in names):
             specs.append(word)
         elif word.startswith((".", "/", "~", "http")) or word.endswith((".txt", ".in")):
-            continue  # a local path, a requirement file or an index
+            continue
         else:
             unread.append(word)
     if not (specs or unread or params):
@@ -185,12 +167,7 @@ def read_tokens(tokens: list) -> tuple[list, list, list, bool]:
     return list(dict.fromkeys(specs)), list(dict.fromkeys(unread)), params, no_deps
 
 
-# ---------------------------------------------------------------- Python
-
-
 class Scope:
-    """Names of one function (or the module) and how to reach the module below it."""
-
     def __init__(
         self,
         module: "Module",
@@ -218,8 +195,6 @@ class Scope:
 
 
 class Module:
-    """One parsed Python file."""
-
     def __init__(self, tree: "Tree", rel: str, source: str):
         self.tree, self.rel = tree, rel
         self.ast = ast.parse(source)
@@ -254,7 +229,6 @@ class Module:
             self._walk(child, inner)
 
     def assigned(self, owner) -> dict:
-        """name -> value expressions given to it in this function (or at module level)."""
         if owner in self._assigned:
             return self._assigned[owner]
         out: dict = {}
@@ -287,7 +261,6 @@ class Module:
                     out.setdefault(item.id, []).append(("item", i, value))
 
     def imported_module(self, name: str):
-        """The scanned module a name stands for after `import a.b as name` or `from . import name`."""
         if name not in self.imports:
             return None
         dotted, original = self.imports[name]
@@ -303,8 +276,6 @@ class Module:
 
 
 class Reader:
-    """Reads the strings an expression can produce, without running it."""
-
     def __init__(self):
         self.stack: list = []
 
@@ -392,7 +363,6 @@ class Reader:
             words = [t for t in got if isinstance(t, str)]
             if not words:
                 params = [t for t in got if isinstance(t, Param)]
-                # A callers' value inside a longer string: only the callers can complete it.
                 if params and len(parts) == 1:
                     return params
                 return [Unread(self._text(node))]
@@ -423,7 +393,6 @@ class Reader:
         scope: Scope,
         depth: int = 0,
     ):
-        """The literal tuples an expression can be (or contain), for `a, b = ...` and loops."""
         if depth > 6:
             return None
         if isinstance(node, (ast.Tuple, ast.List)):
@@ -472,7 +441,6 @@ class Reader:
             return local, scope
         if name in scope.params:
             return [], scope
-        # An enclosing function, then the module, then the module it was imported from.
         owner = scope.module.owner.get(scope.node) if scope.node is not None else None
         while owner is not None:
             values = scope.module.assigned(owner).get(name)
@@ -531,7 +499,6 @@ class Reader:
         ]
 
     def _function(self, node: ast.Call, scope: Scope):
-        """(definition, scope with the arguments bound) of a call to a function we can read."""
         if not isinstance(node.func, ast.Name):
             return None
         module, name = scope.module, node.func.id
@@ -566,7 +533,6 @@ class Reader:
 
 
 def bind_call(node: ast.Call, fn_scope: Scope) -> dict:
-    """parameter -> argument expressions of one call (defaults included)."""
     bound: dict = {}
     names = [n for n in fn_scope.positional if n not in ("self", "cls")]
     starred = False
@@ -589,8 +555,6 @@ def bind_call(node: ast.Call, fn_scope: Scope) -> dict:
 
 
 class Tree:
-    """All Python files below one directory; a file is parsed when something needs it."""
-
     def __init__(self, root: Path):
         self.sources = {
             rel: (root / rel).read_text(encoding = "utf-8") for rel in list_files(root, (".py",))
@@ -607,7 +571,6 @@ class Tree:
         return self._modules[rel]
 
     def modules_that_install(self) -> list:
-        """Every file that names an installer and `install`, parsed."""
         tool = re.compile(r"\b(pip3?|pipx|uv)\b")
         return [
             self.module(rel)
@@ -616,7 +579,6 @@ class Tree:
         ]
 
     def modules_with(self, *words: str) -> list:
-        """Every file whose text has all the words, parsed."""
         found = [re.compile(rf"\b{re.escape(w)}\b") for w in words]
         return [
             self.module(rel)
@@ -651,7 +613,6 @@ def list_files(root: Path, suffixes: tuple) -> list:
 
 
 def _install_index(elts: list):
-    """Position after `install` when a list literal is a pip / uv install command, else None."""
     words = [e.value if isinstance(e, ast.Constant) else None for e in elts]
     if "install" not in words:
         return None
@@ -666,7 +627,6 @@ SHELL_CALLS = {"system", "popen", "run", "Popen", "call", "check_call", "check_o
 def python_sites(tree: Tree) -> list:
     reader = Reader()
     sites: list = []
-    # Work list of (module, install expression, tokens read from it).
     pending: list = []
     for module in tree.modules_that_install():
         for node in module.owner:
@@ -706,7 +666,6 @@ def python_sites(tree: Tree) -> list:
             sites.append(site)
         if owner is None or not (params or returned):
             continue
-        # The callers choose the packages: read each call of this function.
         wrapped = wrappers.setdefault((module.rel, owner.name), set())
         new = set(params) - wrapped
         if wrapped and not new:
@@ -742,7 +701,6 @@ def _calls(tree: Tree, home: Module, name: str):
 
 
 def _follow(reader: Reader, module: Module, node, scope: Scope) -> tuple[list, bool]:
-    """Words added to an install command after its first list: `cmd + pkgs`, `cmd += pkgs`."""
     top = node
     returned = False
     while isinstance(
@@ -784,7 +742,6 @@ def _follow(reader: Reader, module: Module, node, scope: Scope) -> tuple[list, b
 
 
 def _without(reader: Reader, top, node, scope: Scope) -> list:
-    """Reads the list parts of an expression except the command itself."""
     if top is node:
         return []
     if isinstance(top, ast.BinOp):
@@ -814,8 +771,6 @@ def _site(module: Module, node, tokens: list) -> tuple[Site, list]:
     return Site(module.rel, node.lineno, where, specs, unread, no_deps), list(dict.fromkeys(params))
 
 
-# ---------------------------------------------------------------- shell, PowerShell, Dockerfile
-
 SHELL_INSTALL = re.compile(
     r"(?:\bpip3?|\buv|\bpipx|\}|UvExe|_xfUv)[\"']?((?:\s+-\S+)*)\s+(?:(?:pip|tool)\s+)?install\b"
 )
@@ -831,7 +786,6 @@ ALL_ARGUMENTS = {"$@", "${@}", "@Args_", "@args", "@pipArgs", "$*"}
 
 
 def logical_lines(text: str) -> list:
-    """(line number, text) with continuations joined and comment lines dropped."""
     out, buffer, start, block = [], "", 0, False
     for number, line in enumerate(text.splitlines(), 1):
         if "<#" in line:
@@ -853,7 +807,6 @@ def logical_lines(text: str) -> list:
 
 
 def _quoted(text: str, end: int) -> bool:
-    """Whether position `end` of a line is inside a quoted string (a message, not a command)."""
     quote = None
     i = 0
     while i < end:
@@ -870,7 +823,6 @@ def _quoted(text: str, end: int) -> bool:
 
 
 def shell_words(text: str) -> list:
-    """Words of one command, up to the first operator outside quotes."""
     words, word, quote, depth, braces, started = [], "", None, 0, 0, False
     i = 0
     while i < len(text):
@@ -942,7 +894,6 @@ def _expand(
     names: dict,
     depth: int = 0,
 ) -> list:
-    """Every value a shell word can have; Unread when one is known only at run time."""
     if word in ALL_ARGUMENTS:
         return [Param("@")]
     helper = re.fullmatch(r"\$\(\s*_\w*spec_with_extra\s+\"?([^\")]+)\"?\s*\)", word)
@@ -1014,7 +965,6 @@ def _plausible(text: str) -> bool:
 
 
 def _is_place(values: list) -> bool:
-    """A variable that only ever holds paths or index addresses."""
     texts = [v for v in values if isinstance(v, str)]
     return bool(texts) and all(
         re.match(r"(https?:|[./~])", t) and not WHEEL.search(t) for t in texts
@@ -1086,7 +1036,6 @@ def shell_sites(root: Path) -> list:
 
 
 def _merge(sites: list) -> list:
-    """One entry per (file, function, line)."""
     out: dict = {}
     for site in sites:
         key = (site.file, site.where, site.line)
@@ -1110,7 +1059,6 @@ def same_quotes(text: str) -> str:
 
 
 def apply_review(sites: list, root: Path) -> tuple[list, list, list]:
-    """(sites with the reviewed packages filled in, unreadable installs, unused review entries)."""
     entries = {(e["file"], same_quotes(e["code"])): e for e in reviewed()["installs"]}
     used, unknown = set(), []
     for site in sites:
@@ -1122,7 +1070,6 @@ def apply_review(sites: list, root: Path) -> tuple[list, list, list]:
                 continue
             used.add(key)
             site.specs = list(dict.fromkeys([*site.specs, *entry.get("packages", [])]))
-    # Tools a script downloads as a pinned file, without pip.
     for entry in reviewed()["downloads"]:
         if (root / entry["file"]).exists():
             sites.append(Site(entry["file"], 1, "download", list(entry["packages"]), [], True))
@@ -1130,7 +1077,6 @@ def apply_review(sites: list, root: Path) -> tuple[list, list, list]:
 
 
 def stale_versions(root: Path) -> list:
-    """Reviewed versions that their source file no longer has: the pin moved, so move the entry."""
     out = []
     for entry in [*reviewed()["installs"], *reviewed()["downloads"]]:
         path = root / entry.get("versions_from", entry["file"])
@@ -1144,14 +1090,11 @@ def stale_versions(root: Path) -> list:
     return out
 
 
-# ---------------------------------------------------------------- resolution
-
 PLATFORMS = {
     "linux": "x86_64-unknown-linux-gnu",
     "windows": "x86_64-pc-windows-msvc",
     "macos": "aarch64-apple-darwin",
 }
-# What install.sh and install.ps1 create first; the others only for pins without a 3.13 wheel.
 PYTHONS = ("3.13", "3.12", "3.10")
 NO_WHEEL = re.compile(rf"({NAME})(?:\{{[^}}]*\}})?(?:[=<>!~][^\s]*)? (?:has|have) no usable wheels")
 
@@ -1171,7 +1114,6 @@ def platforms_of(file: str) -> list:
 
 
 def normalize(spec: str) -> str | None:
-    """One requirement as PyPI knows it; None for a source checkout, which has no version there."""
     if "@" in spec or spec.startswith("git+"):
         return None
     spec = re.sub(r"\[device-[^\]]*\]", "", spec.strip().rstrip(","))
@@ -1180,32 +1122,26 @@ def normalize(spec: str) -> str | None:
 
 
 def pin_pairs(text: str) -> set:
-    """(name, version) of every `name==version` line; a local part (+cu130) names no release. A name
-    can have several versions, one per Python version."""
+    """(name, version) of each `name==version` line, without its +local part. A name can have several versions."""
     found = re.findall(rf"^({NAME})(?:\[[^\]]*\])?==([^\s;\\]+)", text, re.M)
     return {(canonical(name), version.split("+")[0]) for name, version in found}
 
 
 def parse_pins(text: str) -> dict:
-    """name -> version, for the output of one resolution."""
     return dict(pin_pairs(text))
 
 
 class Resolver:
-    """`uv pip compile` without building or installing anything."""
-
     def __init__(self):
         self.failed: list = []
 
     def compile(self, specs: list, platform: str, python: str, no_deps: bool, constraints) -> dict:
-        """name -> version for one platform. A package without wheels is taken as itself: reading
-        its dependencies would run its setup.py."""
+        """name -> version for one platform; a package without wheels is not built, since its setup.py would run."""
         no_wheel: list = []
         while True:
             with tempfile.TemporaryDirectory() as tmp:
                 source = Path(tmp) / "requirements.in"
                 source.write_text("\n".join(specs) + "\n", encoding = "utf-8")
-                # uv never builds a package whose metadata it is given.
                 config = Path(tmp) / "uv.toml"
                 config.write_text(
                     "".join(
@@ -1248,7 +1184,6 @@ class Resolver:
         no_deps: bool,
         constraints = None,
     ) -> set:
-        """Every (name, version) a user of one of the platforms gets."""
         found: set = set()
         for python in PYTHONS:
             problems = []
@@ -1266,7 +1201,7 @@ class Resolver:
                             problems.append(f"{platform}: {problem[-600:]}")
                             break
                 else:
-                    # Never found by the others: without this the platform would just be missing.
+                    # Recorded, so the build fails rather than passing without this platform.
                     self.failed.append(f"{specs}: {platform}: {problem[-600:]}")
                     return found
             if (
@@ -1275,13 +1210,12 @@ class Resolver:
                 return found
         exact = parse_pins("\n".join(specs))
         if len(exact) == len(specs):
-            return set(exact.items())  # a pin that is not on PyPI
+            return set(exact.items())
         self.failed.append(f"{specs}: {problems[0]}")
         return found
 
 
 def resolve_sites(sites: list, resolver: Resolver) -> dict:
-    """file -> {(name, version): (direct, [places])}"""
     jobs: dict = {}
     for site in sites:
         for spec in site.specs:
@@ -1302,10 +1236,7 @@ def resolve_sites(sites: list, resolver: Resolver) -> dict:
     return out
 
 
-# ---------------------------------------------------------------- the pip branch
-
-# Extras users install by name. The cuXXX rows only repeat torch pins, which main's own
-# pyproject.toml has too.
+# cuXXX extras are left out: they only repeat torch pins that main's pyproject.toml has too.
 PIP_BRANCH_EXTRAS = (
     "studio", "s3", "gguf", "triton", "huggingface", "huggingfacenotorch", "base", "eval",
     "windows", "amd", "intel-gpu-torch",
@@ -1313,7 +1244,6 @@ PIP_BRANCH_EXTRAS = (
 
 
 def pyproject_groups(text: str) -> dict:
-    """group name -> requirements: the core list alone, and with each extra people install."""
     import tomllib
 
     project = tomllib.loads(text)["project"]
@@ -1347,7 +1277,6 @@ def canonical_name_only(item: str) -> str:
 
 
 def requirement_lines(text: str) -> list:
-    """The PyPI requirements of a file; options, links and source checkouts are left out."""
     lines = [
         re.sub(r"(^|\s)#.*", "", line).strip() for line in text.replace("\\\n", " ").splitlines()
     ]
@@ -1358,7 +1287,6 @@ def requirement_lines(text: str) -> list:
 
 
 def pip_branch_files(tree: Path) -> tuple[dict, dict]:
-    """(files to resolve, exact lock files) of the branch's Studio requirements."""
     folder = tree / "studio" / "backend" / "requirements"
     resolve, locks = {}, {}
     for path in sorted(folder.rglob("*.txt")):
@@ -1372,7 +1300,6 @@ def pip_branch_files(tree: Path) -> tuple[dict, dict]:
 
 
 def is_no_deps(rel: str) -> bool:
-    """Files the installer passes with --no-deps or as overrides."""
     return any(
         w in rel
         for w in ("no-deps", "no-torch", "overrides", "triton-kernels", "data-designer.txt")
@@ -1380,14 +1307,10 @@ def is_no_deps(rel: str) -> bool:
 
 
 def main_requirement_pins(root: Path) -> set:
-    """Exact pins of main's own requirement files, which Dependabot reads itself."""
     pins: set = set()
     for path in [*(root / "studio" / "backend" / "requirements").rglob("*.txt")]:
         pins |= pin_pairs(path.read_text(encoding = "utf-8"))
     return pins
-
-
-# ---------------------------------------------------------------- the snapshot
 
 
 def manifest(name: str, source: str, rows: dict, note: dict) -> dict:
@@ -1436,13 +1359,11 @@ def build_manifests(
     sites, unknown = tree_installs(main_tree)
     unknown_all += [f"main: {u}" for u in unknown]
     covered = main_requirement_pins(main_tree)
-    # What an alert on main already names. The same version on `pip` needs no second alert: once
-    # main moves on, the version is `pip`'s alone and is listed there.
+    # Versions main's alerts already name are left out of the pip lists.
     on_main = set(covered)
     listed: set = set()
     for file, rows in resolve_sites(sites, resolver).items():
         on_main |= set(rows)
-        # One entry per version on main: a package only pulled in by others is listed once.
         skip = {k for k, v in rows.items() if k in covered or (not v[0] and k in listed)}
         listed |= set(rows)
         add(f"{file} (packages this file installs)", file, rows, "main", skip)
@@ -1517,7 +1438,7 @@ def snapshot(manifests: dict, sha: str, ref: str, repository: str) -> dict:
         "version": 0,
         "sha": sha,
         "ref": ref,
-        # The newest snapshot of one correlator and detector replaces the older one: keep both fixed.
+        # Snapshots with the same correlator and detector replace each other: keep both fixed.
         "job": {
             "correlator": "dependency-snapshot",
             "id": run,

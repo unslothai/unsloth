@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 #
-# Dependabot alerts read only main's manifests. This submits what they miss: the `pip` branch
-# (PyPI releases come from it) and the packages our installers and Studio install themselves.
-# Never on pull_request: it has contents: write. The branches are parsed, no code of them runs.
+# Never on pull_request: the submit job has contents: write.
 
 name: Dependency snapshot
 
@@ -23,7 +21,7 @@ on:
       - 'scripts/dependency_snapshot_reviewed.json'
       - '.github/workflows/dependency-snapshot.yml'
   schedule:
-    - cron: '27 6 * * *'   # 06:27 UTC daily, off the cron rush: new releases move the ranges
+    - cron: '27 6 * * *'
   workflow_dispatch:
 
 concurrency:

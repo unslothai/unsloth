@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""scripts/dependency_snapshot.py: every install in the code is read, and a bad snapshot is never sent."""
-
 from __future__ import annotations
 
 import io
@@ -26,7 +24,6 @@ def _specs(root: Path, file: str) -> set:
 
 
 def test_every_install_in_the_code_is_read():
-    """One test, because reading the whole tree takes a while."""
     sites, unknown, unused = ds.apply_review(ds.find_installs(REPO_ROOT), REPO_ROOT)
     assert not unknown, (
         "scripts/dependency_snapshot.py cannot tell which package these lines install, so "
@@ -153,8 +150,6 @@ def test_normalize(spec, expected):
 
 
 class FakeResolver(ds.Resolver):
-    """Answers without uv or the network: each package at version 1.0 with one dependency."""
-
     def compile(self, specs, platform, python, no_deps, constraints):
         found = {ds.base_name(s): "1.0" for s in specs}
         return found if no_deps else {**found, "shared-dependency": "2.0"}
@@ -191,7 +186,6 @@ def test_snapshot_format(tmp_path):
 
     by_name = {name: set(m["resolved"]) for name, m in data["manifests"].items()}
     pyproject = by_name["pip branch (PyPI releases): pyproject.toml"]
-    # The studio extra, also through unsloth[studio]; no unsloth itself, and no cuXXX rows.
     assert pyproject == {"numpy@1.0", "fastapi@1.0", "shared-dependency@2.0"}
     assert "uvicorn@1.0" in by_name["pip branch: Studio requirements"]
     assert by_name["pip branch: Studio engine locks"] == {"vllm@0.9"}
@@ -224,7 +218,6 @@ def test_pip_lists_a_pin_only_while_main_does_not_have_it(tmp_path):
     (main / lock).write_text((pip / lock).read_text(encoding = "utf-8"), encoding = "utf-8")
     same, _ = ds.build_manifests(main, pip, FakeResolver())
     assert same[engines]["resolved"] == {} and same[engines]["metadata"]["packages_read"] == 1
-    # Main moved to a fixed release, `pip` did not: this is the alert the user must get.
     (main / lock).write_text("vllm==1.0 \\\n    --hash=sha256:00\n")
     behind, _ = ds.build_manifests(main, pip, FakeResolver())
     assert set(behind[engines]["resolved"]) == {"vllm@0.9"}
@@ -298,7 +291,6 @@ def test_one_platform_that_could_not_be_read_fails_the_build():
     resolver = WindowsOffline()
     resolver.resolve(["boto3>=1.34.0"], ["linux", "windows"], False)
     assert len(resolver.failed) == 1 and "windows" in resolver.failed[0]
-    # A package that has nothing for Windows is an answer, not a hole.
     resolver = WindowsOffline()
     resolver.problem = "error: No solution found when resolving dependencies"
     assert resolver.resolve(["boto3>=1.34.0"], ["linux", "windows"], False)
@@ -306,7 +298,6 @@ def test_one_platform_that_could_not_be_read_fails_the_build():
 
 
 def test_a_package_without_wheels_is_never_built(monkeypatch):
-    """uv picks its version, so a parent's `==4.9.*` holds, and gets its metadata from us."""
     calls = []
 
     def run(command, **_):
@@ -331,7 +322,6 @@ def test_a_package_without_wheels_is_never_built(monkeypatch):
     "result, sent", [("SUCCESS", True), ("ACCEPTED", True), ("INVALID", False)]
 )
 def test_a_snapshot_github_calls_invalid_fails_the_job(monkeypatch, result, sent):
-    """GitHub answers 201 to a malformed snapshot too."""
     answer = io.BytesIO(json.dumps({"id": 1, "result": result, "message": "why"}).encode())
     monkeypatch.setattr(ds.urllib.request, "urlopen", lambda *_, **__: answer)
     if sent:
