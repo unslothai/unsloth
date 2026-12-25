@@ -20,6 +20,7 @@ import core.inference.diffusion as diffusion_module  # noqa: E402
 import core.inference.image_gallery as gallery_module  # noqa: E402
 from core.inference import finished_images as fi  # noqa: E402
 from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG  # noqa: E402
+from core.inference.sd_cpp_engine import SdCppCancelled  # noqa: E402
 from test_diffusion_backend import (  # noqa: E402,F401  (fixture)
     _CountingPipe,
     _load_zimage_backend,
@@ -27,6 +28,7 @@ from test_diffusion_backend import (  # noqa: E402,F401  (fixture)
 )
 from test_diffusion_routes import _post_load, client  # noqa: E402,F401  (fixture)
 from test_mlx_diffusion_backend import _load, env  # noqa: E402,F401  (fixture)
+from test_sd_cpp_backend import _run_server_load  # noqa: E402
 
 GENERATE = "/api/inference/images/generate"
 PROGRESS = "/api/inference/images/generate-progress"
@@ -243,7 +245,7 @@ def test_a_pair_whose_second_save_fails_is_not_saved_twice(client, monkeypatch):
                 "repo_id": "x/flux.3-klein",
             }
 
-        fi.current().offer([None, None], lambda: result(2))
+        fi.current().offer([object(), object()], lambda: result(2))
         return result(batch_size)
 
     monkeypatch.setattr(gallery_module, "save", _second_fails_once)
@@ -325,7 +327,7 @@ def _collect(render):
     offers, engines = [], []
 
     def save(result, indices, _seconds):
-        assert len(result["images"]) == len(result["seeds"]) == indices.stop
+        assert len(result["images"]) == len(result["seeds"]) == indices[-1] + 1
         offers.append((list(indices), result["seeds"]))
         engines.append(result.get("engine"))
         return [{"id": str(i)} for i in indices]
@@ -370,3 +372,231 @@ def test_the_mlx_engine_offers_every_image_but_the_last(env):  # noqa: F811
     )
     assert seen == [([0], [7]), ([1], [7, 8])]
     assert result["seeds"] == [7, 8, 9]
+
+
+def _native_backend(monkeypatch):
+    """The native engine after its real load, with a stand-in for the sd-server process. -> (backend, server)"""
+    import core.inference.sd_cpp_backend as native
+
+    backend, servers = native.SdCppDiffusionBackend(), []
+    _run_server_load(monkeypatch, backend, servers)
+    return backend, servers[0]
+
+
+def _generate_native(backend, finished, **kwargs):
+    with fi.collecting(finished):
+        result = backend.generate(prompt = "a fox", width = 256, height = 256, steps = 4, seed = 7, **kwargs)
+    return result
+
+
+def _saver(saved):
+    def save(result, indices, seconds):
+        for index in indices:
+            saved.append((index, result["seeds"][index], result["gguf_filename"]))
+            yield {"id": f"image-{index}"}
+
+    return save
+
+
+def test_the_native_engine_hands_over_each_image_while_the_rest_still_render(monkeypatch):
+    backend, server = _native_backend(monkeypatch)
+    saved, saved_before = [], []
+    finished = fi.FinishedImages(_saver(saved), None)
+    render = server.img_gen
+
+    def img_gen(payload, **kwargs):
+        finished.wait()
+        saved_before.append(len(saved))
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    result = _generate_native(backend, finished, batch_size = 4)
+    finished.wait()
+    assert saved_before == [0, 1, 2, 3]
+    assert [seed for _, seed, _ in saved] == [7, 8, 9]  # the request itself saves the last one
+    assert result["seeds"] == [7, 8, 9, 10] and len(result["images"]) == 4
+    assert [(p["seed"], p["batch_count"]) for p in server.payloads] == [
+        (7, 1),
+        (8, 1),
+        (9, 1),
+        (10, 1),
+    ]
+    assert {name for _, _, name in saved} == {result["gguf_filename"]}
+
+
+def test_a_stop_on_the_native_engine_keeps_the_images_that_were_done(monkeypatch):
+    backend, server = _native_backend(monkeypatch)
+    saved = []
+    finished = fi.FinishedImages(_saver(saved), None)
+    render = server.img_gen
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 2:  # Stop during the third image: the real client raises this
+            backend.cancel_generate()
+            raise SdCppCancelled("sd-server generation was cancelled.")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    with pytest.raises(RuntimeError, match = DIFFUSION_CANCELLED_MSG):
+        _generate_native(backend, finished, batch_size = 4)
+    finished.wait()
+    assert [seed for _, seed, _ in saved] == [7, 8]
+
+
+def test_an_engine_that_dies_in_the_third_image_leaves_the_first_two(monkeypatch):
+    backend, server = _native_backend(monkeypatch)
+    saved = []
+    finished = fi.FinishedImages(_saver(saved), None)
+    render = server.img_gen
+
+    def img_gen(payload, **kwargs):
+        if len(server.payloads) == 2:
+            raise RuntimeError("sd-server exited unexpectedly")
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    with pytest.raises(RuntimeError, match = "exited unexpectedly"):
+        _generate_native(backend, finished, batch_size = 4)
+    finished.wait()
+    assert [seed for _, seed, _ in saved] == [7, 8]
+    assert not backend.generate_progress()["active"]
+
+
+def test_progress_runs_once_from_start_to_end_over_the_single_requests(monkeypatch):
+    backend, server = _native_backend(monkeypatch)
+    render, seen = server.img_gen, []
+
+    def img_gen(payload, **kwargs):
+        for step in range(1, 5):
+            kwargs["on_step"](f"  |====>     | {step}/4 - 1.00s/it")
+            progress = backend.generate_progress()
+            seen.append((progress["step"], progress["total_steps"]))
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 3)
+    assert seen == [(step, 12) for step in range(1, 13)]
+
+
+def test_an_edit_keeps_one_request_so_its_input_images_are_encoded_once(monkeypatch):
+    import core.inference.sd_cpp_backend as native
+
+    backend, server = _native_backend(monkeypatch)
+    monkeypatch.setattr(native, "native_variant_reference_refusal", lambda _state: None)
+    monkeypatch.setattr(backend, "_native_edit_ready", lambda _state: True)
+    monkeypatch.setattr(
+        native, "_native_condition_images", lambda *_a, **_k: (256, 256, [b"a picture"])
+    )
+    monkeypatch.setattr(
+        "core.inference.diffusion_conditioning.check_conditioned_fields", lambda *_a, **_k: None
+    )
+    finished = fi.FinishedImages(_saver([]), None)
+    _generate_native(backend, finished, batch_size = 4, workflow = "edit", init_image = "a picture")
+    assert [p["batch_count"] for p in server.payloads] == [4]
+
+
+def test_a_mac_that_keeps_the_weights_in_memory_gets_one_request_per_image(monkeypatch):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    backend._state = dataclasses.replace(backend._state, device = "mps")
+    server.weights_on_device = True
+    _generate_native(backend, fi.FinishedImages(_saver([]), None), batch_size = 3)
+    assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
+
+
+def test_a_batch_with_a_lora_hands_over_each_image_and_stages_the_file_once(monkeypatch, tmp_path):
+    import types
+
+    from core.inference import diffusion_lora
+
+    backend, server = _native_backend(monkeypatch)
+    server.lora_dir, stages, saved = str(tmp_path), [], []
+
+    def stage(_resolved, dest, **_kwargs):
+        stages.append(dest)
+        return [types.SimpleNamespace(path = str(dest / "a.safetensors"), weight = 0.8)]
+
+    monkeypatch.setattr(diffusion_lora, "supports_lora", lambda **_k: True)
+    monkeypatch.setattr(diffusion_lora, "resolve_specs", lambda *_a, **_k: ["an adapter"])
+    monkeypatch.setattr(diffusion_lora, "materialize_native_dir", stage)
+    finished = fi.FinishedImages(_saver(saved), None)
+    result = _generate_native(backend, finished, batch_size = 3, loras = [("an adapter", 0.8)])
+    finished.wait()
+    assert [p["batch_count"] for p in server.payloads] == [1, 1, 1]
+    assert result["seeds"] == [7, 8, 9] and [seed for _, seed, _ in saved] == [7, 8]
+    # The same path each time: the server keeps the LoRA and the encoded prompt.
+    paths = [p["lora"][0]["path"] for p in server.payloads]
+    assert len(stages) == 1 and set(paths) == {f"{stages[0].name}/a.safetensors"}
+
+
+@pytest.mark.parametrize(
+    "change", ["offload", "budget", "card", "small mac", "switch", "one image"]
+)
+def test_the_native_engine_keeps_one_request_where_a_split_costs_or_brings_nothing(
+    monkeypatch, change
+):
+    import dataclasses
+
+    backend, server = _native_backend(monkeypatch)
+    if change == "offload":
+        backend._state = dataclasses.replace(backend._state, offload_flags = ("--offload-to-cpu",))
+    elif change == "card":
+        backend._state = dataclasses.replace(backend._state, device = "cuda")
+    elif change == "small mac":
+        backend._state = dataclasses.replace(backend._state, device = "mps")
+        server.weights_on_device = False
+    elif change == "budget":
+        backend._state = dataclasses.replace(backend._state, vram_budget = "4")
+    elif change == "switch":
+        monkeypatch.setenv("UNSLOTH_SD_CPP_BATCH_ONE_BY_ONE", "0")
+    count = 1 if change == "one image" else 4
+    saved = []
+    finished = fi.FinishedImages(_saver(saved), None)
+    result = _generate_native(backend, finished, batch_size = count)
+    finished.wait()
+    assert not saved and len(result["images"]) == count
+    assert [p["batch_count"] for p in server.payloads] == [count]
+
+
+@pytest.mark.parametrize(
+    ("dropped_before", "requests", "early"), [(False, [1, 3], [7]), (True, [4], [])]
+)
+def test_a_pc_short_of_memory_reads_the_model_again_once_and_not_per_image(
+    monkeypatch, dropped_before, requests, early
+):
+    backend, server = _native_backend(monkeypatch)
+    saved, render = [], server.img_gen
+    server.model_dropped = dropped_before
+
+    def img_gen(payload, **kwargs):
+        server.model_dropped = True
+        return render(payload, **kwargs)
+
+    server.img_gen = img_gen
+    finished = fi.FinishedImages(_saver(saved), None)
+    result = _generate_native(backend, finished, batch_size = 4)
+    finished.wait()
+    assert [p["batch_count"] for p in server.payloads] == requests
+    assert result["seeds"] == [7, 8, 9, 10] and len(result["images"]) == 4
+    assert [seed for _, seed, _ in saved] == early
+
+
+def test_the_one_picture_program_hands_over_what_it_has(monkeypatch):
+    """Without sd-server, sd-cli runs once per picture on every device: each is there when its run ends."""
+    from test_sd_cpp_backend import _loaded_backend
+
+    backend, saved, saved_before = _loaded_backend(), [], []
+    finished = fi.FinishedImages(_saver(saved), None)
+    render = backend._engine.generate
+
+    def generate(*args, **kwargs):
+        finished.wait()
+        saved_before.append(len(saved))
+        return render(*args, **kwargs)
+
+    monkeypatch.setattr(backend._engine, "generate", generate)
+    result = _generate_native(backend, finished, batch_size = 3)
+    finished.wait()
+    assert saved_before == [0, 1, 2]
+    assert [seed for _, seed, _ in saved] == [7, 8] and result["seeds"] == [7, 8, 9]

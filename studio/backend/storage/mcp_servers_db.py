@@ -92,6 +92,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         "pending_setup",
         "slack_permissions",
         "tool_permissions_json",
+        "sign_in_unchecked",
     ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
@@ -161,6 +162,7 @@ def create_server(
     pending_setup: Optional[str] = None,
     oauth_scopes_json: Optional[str] = None,
     oauth_resource: Optional[str] = None,
+    sign_in_unchecked: bool = False,
 ) -> None:
     from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
@@ -177,8 +179,9 @@ def create_server(
                  is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
                  image_input_mappings_json, oauth_client_id, oauth_client_secret,
                  oauth_callback_host, connector_id, oauth_flow, slack_permissions,
-                 disabled_tools_json, allowed_tools_json, pending_setup, oauth_scopes_json, oauth_resource)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 disabled_tools_json, allowed_tools_json, pending_setup, oauth_scopes_json, oauth_resource,
+                 sign_in_unchecked)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -203,6 +206,7 @@ def create_server(
                 pending_setup,
                 oauth_scopes_json,
                 oauth_resource,
+                "1" if sign_in_unchecked else None,
             ),
         )
         conn.commit()

@@ -262,7 +262,8 @@ class TestADenseResultIsSizedByWhatItCosts:
 
         out = tools._truncate_page_text(self._CJK_PAGE, tools._page_char_budget())
 
-        assert len(out) >= tools._MIN_PAGE_CHARS
+        # Less at most the line or sentence that did not fit whole.
+        assert len(out) >= tools._MIN_PAGE_CHARS * 7 // 8
 
     def test_an_unknown_window_leaves_a_dense_page_alone(self):
         """Same rule as the char budget: not knowing must never shrink a fetch."""

@@ -13,11 +13,11 @@ import os
 import re
 import stat
 import sqlite3
-import sys
 from pathlib import Path
 from typing import Optional
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
@@ -27,6 +27,7 @@ from core.external_import import (
     linear_transcript,
     project_root,
     read_only_db,
+    respelled,
     stable_id,
     table_names,
     title_from,
@@ -65,11 +66,10 @@ _MODEL_IMAGE_TYPES = ("image/png", "image/jpeg", "image/gif", "image/webp")
 _SCREENSHOT = re.compile(r"\[screenshot(?: detail=(?:low|high|auto))?\]")
 
 
-def _locate() -> Path:
-    if sys.platform == "win32":
-        local = (os.environ.get("LOCALAPPDATA") or "").strip()
-        return (Path(local) if local else Path.home() / "AppData" / "Local") / "hermes"
-    return Path.home() / ".hermes"
+def _locate(machine: Machine) -> Path:
+    if machine.os == "windows":
+        return machine.local_app_data / "hermes"
+    return machine.home / ".hermes"
 
 
 def _databases(home: Path) -> list[Path]:
@@ -238,6 +238,8 @@ def list_projects(home: Path) -> list[SourceProject]:
         if folder not in projects:
             projects[folder] = SourceProject(folder, folder_name(folder) if folder else "", [])
         projects[folder].sessions.append(db / session_id)
+        if earlier := respelled(str(row["cwd"] or ""), folder):
+            projects[folder].moved_from[db / session_id] = earlier
     return list(projects.values())
 
 
