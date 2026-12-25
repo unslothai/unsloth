@@ -111,6 +111,8 @@ def _load(
     model = AutoModelForCausalLM.from_pretrained(
         base, dtype = torch.bfloat16, quantization_config = config
     )
+    # Older transformers record {"": "cpu"} for a 4-bit load here, which the sharding reads as offloading.
+    model.__dict__.pop("hf_device_map", None)
     tokenizer = AutoTokenizer.from_pretrained(base)
     if qat is not None:
         from unsloth.models._utils import _prepare_model_for_qat
