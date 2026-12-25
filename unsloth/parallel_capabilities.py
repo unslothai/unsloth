@@ -252,13 +252,6 @@ RULES = (
         "drop pp (tp, cp or FSDP2 run the RL trainers' whole model per rank)",
     ),
     Rule(
-        "pp x packing",
-        "pipeline parallel with packed / padding-free rows",
-        lambda q: q.pp > 1 and q.packing,
-        "packed rows are not carried between pipeline stages yet",
-        "packing = False, or drop pp",
-    ),
-    Rule(
         "pp x mode",
         "pipeline parallel full finetuning",
         lambda q: q.pp > 1 and q.mode == "full",
@@ -399,12 +392,26 @@ RULES = (
     ),
     # Repeats parallel_env.parse_parallel_spec and ep_native.apply_expert_parallel, for the variables set alone.
     Rule(
-        "ep x tp / pp / fsdp2",
-        "expert parallel with tensor / pipeline parallel or native FSDP2",
-        lambda q: q.ep > 1 and (q.tp > 1 or q.pp > 1 or q.fsdp2),
-        "expert parallel shards the experts over data / context parallel ranks that each hold the rest of the "
-        "model whole (models/ep_native.py refuses the composition)",
-        "ep alone or with cp, or drop ep (tp / pp / UNSLOTH_FSDP2=1)",
+        "ep x tp / pp",
+        "expert parallel with tensor / pipeline parallel",
+        lambda q: q.ep > 1 and (q.tp > 1 or q.pp > 1),
+        "expert parallel shards the experts over data / context parallel ranks that each run the whole rest of the "
+        "model (models/ep_native.py refuses the composition)",
+        "ep alone, with cp or with UNSLOTH_FSDP2=1 (fsdp=1), or drop ep (tp / pp)",
+    ),
+    Rule(
+        "ep x fsdp2 x memory",
+        "offload_layers under expert parallel with native FSDP2",
+        lambda q: q.ep > 1 and q.fsdp2 and q.block_swap,
+        "no run compares the three together with one card yet",
+        "offload_layers = 0, or offload_layers with ep alone or fsdp=1 alone",
+    ),
+    Rule(
+        "ep x cp x fsdp2",
+        "expert parallel with context parallel and native FSDP2 together",
+        lambda q: q.ep > 1 and q.cp > 1 and q.fsdp2,
+        "no run compares the three together with one process yet",
+        "ep with cp, or ep with fsdp=1",
     ),
     Rule(
         "ep x model",
@@ -1074,6 +1081,14 @@ _MOE_MODES = {
     },
     "tp": {"tp": (2, 4, 8), "ep": _ONE},
     "ep": {"ep": (2, 4, 8), "dp": (2, 4, 8), "fsdp2": (False,), "cp": _ONE, "tp": _ONE, "pp": _ONE},
+    "ep_fsdp2": {
+        "ep": (2, 4, 8),
+        "dp": (2, 4, 8),
+        "fsdp2": (True,),
+        "cp": _ONE,
+        "tp": _ONE,
+        "pp": _ONE,
+    },
     # Experts are token-local: a cp shard's tokens dispatch like a data parallel row's (ep over the dp x cp ranks).
     "ep_cp": {
         "ep": (2, 4, 8),
@@ -1163,6 +1178,11 @@ _MOE_PP_BLOCK_COMPILE = {
     ),
 }
 _MOE_PP2 = "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_moe_trainer_matches_one_process"
+_MOE_CP2 = "tests/test_cp_moe_trainer_gloo.py::test_cp2_moe_trainer_matches_one_process"
+_MOE_CP2_GC = (
+    "tests/test_cp_moe_trainer_gloo.py::"
+    "test_cp2_moe_with_unsloth_checkpointing_matches_one_process"
+)
 _MOE_PP2_COMPILED = (
     "tests/test_pp_moe_checkpoint_gloo.py::test_pp2_block_compiled_trainer_matches_one_process"
 )
@@ -1391,6 +1411,11 @@ _MOE_EVIDENCE = {
         + ("eager: no compiled region",)
         for family in ("qwen3_moe", "olmoe", "glm4_moe", "gpt_oss", "llama4", "qwen3_vl_moe")
     },
+    ("qwen3_moe", "lora+experts", False, "ep_fsdp2"): (
+        "tests/test_ep_x_fsdp2_gloo.py::test_matches_one_process",
+    )
+    * 2
+    + ("eager: no compiled region",),
     ("gpt_oss", "qlora", False, "ep"): (
         "tests/test_ep_expert_lists_gloo.py::test_ep_gpt_oss_linear_lists_match_one_process"
         " + 2x T4 gpt-oss-20b bnb-4bit ep2 vs one T4",
@@ -1441,6 +1466,13 @@ def _moe_note(family, precision, aux, mode):
         if family in _EP_BLOCKED_FAMILIES:
             return f"refused by the ep x model rule (models/tp_native.py: {_EP_BLOCKED_FAMILIES[family]})"
         return "expert parallel x Ulysses context parallel runs; no gloo parity run covers this cell yet"
+    if mode == "ep_fsdp2":
+        blocker = _family_ep_blocker(family, precision == "qlora")
+        if blocker:
+            return f"refused by the ep x model rule (models/tp_native.py: {blocker})"
+        return (
+            "expert parallel with FSDP2 for the rest runs; no gloo parity run covers this cell yet"
+        )
     if mode == "ep":
         blocker = _family_ep_blocker(family, precision == "qlora")
         if blocker:
@@ -1520,6 +1552,7 @@ def _moe_cells():
                             "pp": (2,),
                             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
                             "block_swap": (False,),
+                            "packing": (False, True),
                         }
                         proof = f"{_MOE_PP2}[{family}-{_MOE_PP2_CASES[precision]}]"
                         cells.append(
@@ -1536,7 +1569,7 @@ def _moe_cells():
                         cells.append(
                             Cell(
                                 name + ", two stages, checkpointing, block compile",
-                                {**two, "compile": ("block",)},
+                                {**two, "compile": ("block",), "packing": (False,)},
                                 proof,
                                 proof,
                                 proof,
@@ -1544,6 +1577,33 @@ def _moe_cells():
                                 min_torch = BLOCK_COMPILE_TORCH,
                             )
                         )
+                    if (
+                        mode == "cp"
+                        and precision != "full"
+                        and family in _MOE_PP2_FAMILIES
+                        and not (aux and family not in CP_ROUTER_AUX_FAMILIES)
+                    ):
+                        two = {
+                            **match,
+                            "cp": (2,),
+                            "dp": (1,),
+                            "cp_backend": ("ulysses",),
+                            "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
+                            "block_swap": (False,),
+                        }
+                        for how in ("eager", "block"):
+                            proof = f"{_MOE_CP2}[{family}-{_MOE_PP2_CASES[precision]}-{how}]"
+                            cells.append(
+                                Cell(
+                                    f"{name}, two ranks, {how}",
+                                    {**two, "compile": (how,)},
+                                    proof,
+                                    proof,
+                                    proof if how == "block" else "eager: no compiled region",
+                                    note = f"Unsloth's checkpoint: {_MOE_CP2_GC}[{family}]",
+                                    min_torch = BLOCK_COMPILE_TORCH if how == "block" else None,
+                                )
+                            )
                     if evidence:
                         if family in _MOE_ATTENTION:
                             match = {**match, "attention": _MOE_ATTENTION[family]}
@@ -1866,6 +1926,35 @@ def settle_pipeline_moe_defaults(
             "family it was tested on). Gradient checkpointing stays as you set it."
         )
     return True
+
+
+def pipeline_packs_rows(
+    trainer_cls = None,
+    model = None,
+    args = None,
+    peft_config = None,
+    asked = False,
+) -> bool:
+    """Whether SFT may drop padding under UNSLOTH_PP_SIZE. A mixture-of-experts model keeps padded rows where only
+    those have a supported cell and, unless packing was `asked` for, where packed rows would cost it block compile."""
+    import os
+
+    if model is None or isinstance(model, str) or not _moe(model)[0]:
+        return True
+    from .models.tp_env import env_layout
+
+    query = query_from(env_layout(), trainer_cls, model, args, peft_config = peft_config)
+
+    def supported(**kw):
+        return cell_status(dataclasses.replace(query, **kw))[0] == "supported"
+
+    if supported(packing = True):
+        return True
+    if query.compile != "block" or os.environ.get("UNSLOTH_BLOCK_COMPILE"):
+        return False
+    if not asked and supported(packing = False):
+        return False
+    return supported(packing = True, compile = "eager")  # settle_pipeline_moe_defaults
 
 
 def _strict() -> bool:

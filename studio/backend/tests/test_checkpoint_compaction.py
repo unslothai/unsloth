@@ -2974,18 +2974,33 @@ def test_the_reachability_probe_encodes_rather_than_only_tokenizing(monkeypatch)
         raise RuntimeError("CUDA error: out of memory")
 
     monkeypatch.setattr(embeddings, "encode", _broken_encode)
+    assert conversation_archive.known_degraded() is False
     assert conversation_archive.reachable() is False
+    assert conversation_archive.known_degraded() is True
 
     calls = []
     monkeypatch.setattr(
         embeddings, "encode", lambda texts, **kwargs: calls.append(texts) or [[0.0]]
     )
     assert conversation_archive.reachable() is True
+    assert conversation_archive.known_degraded() is False
     # Not the empty string: an empty input is documented to upset the llama embed server.
     assert calls == [["x"]]
 
     assert conversation_archive.reachable() is True
     assert len(calls) == 2
+
+
+def test_a_result_is_priced_with_what_the_archive_learned_outside_a_probe(monkeypatch):
+    from core.rag import conversation_archive
+
+    monkeypatch.setattr(conversation_archive, "_rest_s", 0.0)
+    monkeypatch.setattr(conversation_archive, "_UNREACHABLE", True)
+    conversation_archive._remember_vectors("identity", [], [])
+    assert conversation_archive.known_degraded() is False
+
+    monkeypatch.setattr(conversation_archive, "_resting", lambda: True)
+    assert conversation_archive.known_degraded() is True
 
 
 def test_the_reachability_probe_requires_a_writable_database(monkeypatch, tmp_path):
@@ -5141,6 +5156,10 @@ SANDBOX_NOTE = (
         "<attachment name=contract.txt>\n" + CONTRACT + "\n</attachment>",
         "<pasted_text name=contract.txt bytes=60300>\n" + CONTRACT + "\n</pasted_text>",
         SANDBOX_NOTE + "\n[PDF: contract.pdf]\n" + CONTRACT,
+        SANDBOX_NOTE[:-1].replace(".unsloth_attachments/0123456789ab", "legal")
+        + '; to change the file, edit "legal/contract.pdf" in the project]\n[PDF: contract.pdf]\n'
+        + CONTRACT,
+        "[t.parquet is saved at data/t.parquet in the python tool's working directory]",
         "[PDF: a.pdf]\n" + CONTRACT + "\n<attachment name=b.txt>\n" + CONTRACT + "\n</attachment>",
     ],
 )
