@@ -2475,8 +2475,8 @@ def _packed_base(module):
 
 def _graphs_unsafe_dora(layer, note = True):
     """An active DoRA adapter on packed weights. With graphs the loss became NaN for bitsandbytes 4-bit (RTX 4060 Ti, in
-    pipeline and FSDP2 runs), while 16-bit DoRA and 4-bit LoRA were right. The other packed formats have not run: their
-    weights are unpacked for the DoRA norm inside the block in the same way, so they stay plain too."""
+    pipeline and FSDP2 runs), while 16-bit DoRA and 4-bit LoRA were right. The other packed formats, whose
+    weights DoRA has to unpack as well, have not run with graphs: plain until the cause is known."""
     modules = layer.__dict__.get("_unsloth_block_lora_modules")
     if modules is None:
         modules = [m for m in layer.modules() if "lora_magnitude_vector" in m._modules]
