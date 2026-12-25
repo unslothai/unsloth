@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Qwen4 with one indexer key per KV cell: only the measured 24 GB launch turns the saving into context."""
-
 from __future__ import annotations
 
 import sys
@@ -28,8 +26,6 @@ _Q4 = "/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
 
 @pytest.fixture
 def _card24(monkeypatch):
-    """A build that reads every switch but ``unread``, on x86-64 Linux with CUDA."""
-
     def ask(
         unread = None,
         linux = True,
@@ -74,7 +70,6 @@ def test_the_measured_card_and_build_may_keep_one_key(_card24):
         dict(LLAMA_ARG_FIT_TARGET = "512"),
         dict(UNSLOTH_DFLASH_CACHE_FIT_TARGET_MIB = "1024"),
         dict(unread = _ENV),
-        # Without this fix writing slows down in a long chat.
         dict(unread = _FIX),
         dict(unread = "LLAMA_QSA_COMPACT_ALLFIT"),
         dict(unread = _FLOOR),
@@ -86,15 +81,13 @@ def test_every_other_card_build_or_switch_keeps_two_keys(_card24, case):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_only_the_measured_launch_gets_more_context(tmp_path):
-    """Each launch against the same one with the change turned off."""
-
     def card(free, **more):
         return dict(free_mib = free, **more)
 
     longer = {
         "desktop": card(23851),
         "headless": card(24163),
-        # The longer context, priced without the compact indexer, once cost these the 2048 micro-batch and its reserve.
+        # Without the compact indexer, this longer context once cost the 2048 micro-batch its reserve.
         "free24228": card(24228),
         "one_slot": card(23576, n_parallel = 1),
     }
@@ -104,7 +97,6 @@ def test_only_the_measured_launch_gets_more_context(tmp_path):
         # f16 holds 131,072 tokens here: the saving must not step it to a q8_0 cache.
         "four_slots": card(23576, n_parallel = 4),
         "six_slots": card(23576, n_parallel = 6),
-        # Without the drafter Auto plans four slots here: compared at today's price, as before.
         "drafter_edge": card(24244),
         "weak_link": card(23576, width = 2),
         "batch": card(24163, n_batch = 2048),
@@ -160,7 +152,6 @@ def test_the_price_halves_only_for_qwen4_blocks_llama_cpp_packs():
 
 @pytest.mark.parametrize("once", [False, True])
 def test_one_key_shrinks_the_cache_and_not_the_compute_buffer(monkeypatch, once):
-    """llama.cpp, 197,376 cells, two slots: cache 512 -> 256 MiB."""
     monkeypatch.setattr(lc, "_qsa_pool_reserve_unshared", lambda *a: once)
     pair, one = _backend(False), _backend(True)
     cache = pair._indexer_kv_bytes_per_cell(10, 1.0625)

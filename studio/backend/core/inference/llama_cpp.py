@@ -13082,9 +13082,8 @@ def _lazy_table_read_env(
     return {**env, **new} if new else None
 
 
-# One indexer key per KV cell instead of a raw | pooled pair: half the Qwen4 indexer cache, the same logits.
 _QSA_POOL_INPLACE_ENV = "LLAMA_QSA_POOL_INPLACE"
-# Earlier builds know the switch too, but search the used cells again for every token (writing 3% slower after 32K).
+# Earlier builds know the switch too but re-search used cells for every token (writing 3% slower after 32K).
 _QSA_POOL_PAD_RESUME_ENV = "LLAMA_QSA_POOL_PAD_RESUME"
 _QWEN4_QSA_POOL_INPLACE_ENV = "UNSLOTH_QWEN4_QSA_POOL_INPLACE"
 # llama.cpp keeps the pair above this block size (qwen4exp load_arch_hparams).
@@ -15832,8 +15831,7 @@ _CARD24_DFLASH_UBATCH = "2048"
 _CARD24_DFLASH_MIN_CTX = 65536
 
 
-# The launch with one index key per token and the compact indexer. RTX 3090 at 167K: 320 left 321 MiB free and refused no
-# prompt group, 352 refused 10 and 29. More than two slots, Windows, Radeon and Vulkan are not measured.
+# RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
 _CARD24_ONE_KEY_GROW_FLOOR_MIB = 320
 _CARD24_ONE_KEY_MAX_SLOTS = 2
 
@@ -15845,7 +15843,6 @@ def _card24_one_key(
     gpus: Sequence[tuple[int, int]],
     env: Optional[Mapping[str, str]] = None,
 ) -> bool:
-    """Whether Qwen4 UD-Q4_K_XL on this card and build may keep one index key per token; a switch the user set keeps today's plan."""
     env = os.environ if env is None else env
     reads = (_QSA_POOL_INPLACE_ENV, _QSA_POOL_PAD_RESUME_ENV, _LM_GROW_FLOOR_ENV)
     if (
@@ -15866,7 +15863,7 @@ def _card24_one_key(
     try:
         libs = _llama_lib_dir(binary)
         return all(_lib_reads_env(libs, _LLAMA_LIB_GLOBS, name) for name in reads)
-    except Exception:  # noqa: BLE001 -- an unread build keeps today's plan
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -34575,9 +34572,7 @@ class LlamaCppBackend:
         )
 
     def _indexer_kv_bytes_per_cell(self, n_attn_layers: int, bpe_k: float) -> float:
-        """Per-cell indexer key bytes as llama-memory-hybrid-idx.cpp sizes them: K only, one head per
-        attention layer, row doubled (raw | pooled) when any compress ratio is nonzero, unless the build
-        keeps the pooled key in the raw key's place. 0 off _INDEXER_KV_ARCHS."""
+        """Indexer key bytes per cell, as llama-memory-hybrid-idx.cpp sizes them."""
         if getattr(self, "_architecture", None) not in _INDEXER_KV_ARCHS:
             return 0.0
         key_len = getattr(self, "_indexer_key_length", None)
@@ -43427,7 +43422,6 @@ class LlamaCppBackend:
             # Context the spilled-MoE search started from (None: it did not raise the context).
             _spilled_ctx_floor: Optional[int] = None
             _spilled_moe_ctx_at: Optional[Callable[[], int]] = None
-            # The spilled Auto context at today's price, and with one index key per token (_card24_one_key).
             _one_key_ctx: tuple[int, int] = (0, 0)
             _spill_mtp_share: Optional[float] = None
             # Set when Auto context stopped early to keep the expert cache share (_QWEN4_SPILL_MIN_CACHE_SHARE).
@@ -49482,7 +49476,6 @@ class LlamaCppBackend:
                                                 _one_key_ok
                                                 and not quiet
                                                 and (cache_type_kv or "f16") == "f16"
-                                                # A slow PCIe link was not measured.
                                                 and _cache_share
                                                 <= _QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
                                             ):
@@ -52643,7 +52636,6 @@ class LlamaCppBackend:
                         if _host_ram_slots_asked is None:
                             _host_ram_slots_asked = _floor_slots_asked
 
-                    # KV type, slots and micro-batch are chosen at today's price; only the measured launch turns the saving into context.
                     if (
                         0 < _one_key_ctx[0] == effective_ctx < _one_key_ctx[1]
                         and _mtp_will_engage

@@ -355,7 +355,6 @@ def test_the_longer_qwen4_context_on_24gb_groups_prompts_with_its_own_floor(monk
     monkeypatch.setattr(L, "_lib_reads_env", lambda *a: True)
     env = b._pin_opt_in_spawn_env(_card24(ctx = "167168"), {}, (0,))
     assert (env.get(FLOOR), env.get("LLAMA_QSA_COMPACT_INDEXER")) == ("320", "1")
-    # A retry without the drafter is another launch: neither switch.
     assert not b._pin_opt_in_spawn_env(_card24(ctx = "167168", spec = ()), {}, (0,))
 
 
