@@ -37,12 +37,14 @@ def _load_import_fixes():
 
 def _template(name):
     path = REPO / "unsloth" / "chat_templates.py"
+    # gemma4_thinking_template is built from gemma4_template.
+    namespace = {}
     for node in ast.parse(path.read_text(encoding = "utf-8")).body:
         if isinstance(node, ast.Assign) and any(
-            getattr(t, "id", None) == name for t in node.targets
+            getattr(t, "id", None) in ("gemma4_template", name) for t in node.targets
         ):
-            return ast.literal_eval(node.value)
-    raise AssertionError(name)
+            exec(compile(ast.Module([node], []), str(path), "exec"), namespace)
+    return namespace[name]
 
 
 @pytest.fixture

@@ -1097,11 +1097,15 @@ def _reasoning_tokenizer(name):
     from ._chat_template_fixtures import byte_level_tokenizer
 
     source = (_BACKEND.parent.parent / "unsloth" / "chat_templates.py").read_text(encoding = "utf-8")
-    template = next(
-        ast.literal_eval(node.value)
-        for node in ast.parse(source).body
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) == name
-    )
+    # gemma4_thinking_template is built from gemma4_template.
+    namespace = {}
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in (
+            "gemma4_template",
+            name,
+        ):
+            exec(compile(ast.Module([node], []), "chat_templates.py", "exec"), namespace)
+    template = namespace[name]
     return byte_level_tokenizer(template, [], eos_token = "</s>")
 
 
