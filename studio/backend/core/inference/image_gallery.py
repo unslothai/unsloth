@@ -253,8 +253,6 @@ def _publish(image_id: str, meta: dict[str, Any], data: bytes) -> dict[str, Any]
         except OSError:
             pass
         raise
-    if meta.get("sources"):
-        image_sources.saved(directory, meta["sources"])
     if getattr(_ahead, "pending", None) is not None:
         _keep_after_previous(final_path)
     written = getattr(_written, "bytes", None)
