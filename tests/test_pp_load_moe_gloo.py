@@ -136,11 +136,13 @@ def _case_load_nemochonk(rank, world, tmp, ckpt):
         )
         models[name] = pp
     packed = torch.arange(12).repeat(4, 2)  # two texts per row
-    try:
-        models["full"].step(ids, ids.clone(), position_ids = packed)
-        out["packed"] = None
-    except Exception as exc:
-        out["packed"] = f"{exc} {exc.__cause__}"
+    out["packed"] = {}
+    for call in ("step", "eval_loss"):
+        try:
+            getattr(models["full"], call)(ids, ids.clone(), position_ids = packed)
+            out["packed"][call] = ""
+        except Exception as exc:
+            out["packed"][call] = f"{exc} {exc.__cause__}"
     return out
 
 
@@ -276,6 +278,7 @@ def test_nemochonk_stages_load_their_own_layers(tmp_path):
         want, got = res["full"]["grads"], res["sharded"]["grads"]
         assert set(got) == set(want) and want
         assert all(torch.equal(got[k], want[k]) for k in want)
-        assert "one right-padded sequence per row" in (res["packed"] or ""), res["packed"]
+        for call, error in res["packed"].items():
+            assert "one right-padded sequence per row" in error, (call, error)
     # The last stage scores its two micro-batches without the logits of the whole vocabulary.
     assert last["full"]["fused"] == {"fused": 2, "logits": 0}, last["full"]["fused"]

@@ -3500,6 +3500,7 @@ class PipelineParallel:
         if num_items_in_batch is None:
             num_items_in_batch = int((labels[:, 1:] != -100).sum())
         step_kwargs = _batch_kwargs(kwargs, bsz, device, "eval_loss")
+        self._refuse_packed_rows(kwargs.get("position_ids"), kwargs.get("attention_mask"))
         step_kwargs["labels"] = labels.to(device)
         if self._needs_stage_ids():
             step_kwargs[_STAGE_IDS] = input_ids.to(device)
