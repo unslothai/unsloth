@@ -270,12 +270,33 @@ _STANDING_PROMISE = re.compile(
 )
 
 
+_SPEAKER = re.compile(r"(?i)\W*(?:(?:first\W+)?i\b|let me|allow me|now i|next i)")
+# Under an announcement, a shell command or a list of steps is what is still to do; "Read speed: 125 MB/s" is a value.
+_STILL_TO_DO = re.compile(
+    r"(?im)^(?:[^\S\n]*```(?:bash|sh|shell|console|powershell)\b|(?:[^\S\n]|[\d.)*+#>-]|\[ \])*"
+    + _ACTION_VERB
+    + r"\b(?!(?: \w+)?[^\w\n]*:[^\w\n]*\d))"
+)
+
+
+def _acted_on(text: str) -> bool:
+    """The last announcement has its answer under it: "Let me list them:" and the list."""
+    *_, last = INTENT_SIGNAL.finditer(text)
+    below = text[last.end() :].partition("\n")[2].strip()
+    return bool(
+        _SPEAKER.match(last[0])
+        and len(below) >= 40
+        and not has_tool_signal(below)
+        and not _STILL_TO_DO.search(below)
+    )
+
+
 def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
     if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
         return False
     stripped = _STANDING_PROMISE.sub("", stripped).strip()
-    if INTENT_SIGNAL.search(stripped) is None:
+    if INTENT_SIGNAL.search(stripped) is None or (shown and _acted_on(stripped)):
         return False
     # A nudge would answer a shown request as yes, even with "(yes/no)" after it (#21660); reasoning-only is still nudged.
     tail = stripped if shown else ""
@@ -406,7 +427,7 @@ def thinking_exhausted_message(context_length: Optional[int] = None) -> str:
     window = f"{context_length}-token " if context_length else ""
     return (
         f"The model spent the whole of its {window}window on reasoning and had none "
-        "left for an answer, twice in a row.\n\n"
+        "left for an answer.\n\n"
         "To get past this:\n"
         "- Lower the reasoning effort, or turn thinking off\n"
         "- Or raise the context length, so a thought and an answer both fit\n"

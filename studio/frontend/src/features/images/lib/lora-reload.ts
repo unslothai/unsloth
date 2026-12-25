@@ -62,6 +62,13 @@ function activePicks(loras: readonly LoraPick[]): LoraPick[] {
     .filter((l) => l.id && l.weight !== 0);
 }
 
+/** Names the kept selection for a page without a loaded model; null when nothing is selected. */
+export function waitingLorasNote(loras: readonly LoraPick[]): string | null {
+  const names = activePicks(loras).map((l) => l.id.split(/[\\/]/).pop());
+  if (names.length === 0) return null;
+  return `${names.length === 1 ? "LoRA" : "LoRAs"} still selected: ${names.join(", ")}`;
+}
+
 /** Why Generate must reload first, or null for no adapters or a subset of the baked set (backend re-scales). */
 export function loraReloadReason(
   status: LoraBakeStatus | null | undefined,
