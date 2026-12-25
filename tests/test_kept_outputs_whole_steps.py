@@ -3,11 +3,13 @@
 """The trial that decides whether offloaded training keeps layer outputs in RAM times whole steps: a layer-major window
 over N micro-batches is one timed step, not 2N, and windows are never compared with single micro-batches."""
 
+import collections
 import os
 import sys
 import types
 
 import pytest
+import torch
 
 transformers = pytest.importorskip("transformers")
 KO = pytest.importorskip("unsloth_zoo.kept_outputs")
@@ -22,7 +24,6 @@ GA = 4
 
 @pytest.fixture
 def run(tmp_path, monkeypatch):
-    # The patch below also wraps __init__, compute_loss and more: later test files must get the class back as it was.
     before = dict(vars(transformers.Trainer))
     monkeypatch.setattr(
         transformers.Trainer, "_unsloth_host_promotion_wrapped", False, raising = False
@@ -33,6 +34,7 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
     monkeypatch.setattr(_layer_major_ga, "_usable_cuda_bytes", lambda device: 1 << 40)
     monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setattr(KO, "LINEARS", [True])
     monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
     fresh = {"windows": False, "others": []}
@@ -56,6 +58,9 @@ def run(tmp_path, monkeypatch):
             out = window(layers, fns, **kwargs)
             if out[0] is not None:
                 windows.append(step[0])
+                assert _utils._dequant_cache.KEEPING == [
+                    True
+                ]  # the window's own backward still reads
             return out
 
         monkeypatch.setattr(KO, "step_begin", step_begin)
@@ -94,7 +99,6 @@ def test_a_window_is_one_timed_step_with_all_its_tokens(run):
     calls, windows = run("1", 9)
     assert len(windows) >= 6
     assert all(len(calls[s]) == 1 for s in windows)
-    # The trial starts again after three windows in a row; from then on a window is timed with every micro-batch's tokens.
     assert _utils._KEPT_OUTPUTS_KIND["windows"]
     single, whole = calls[windows[0]][0], calls[windows[-1]][0]
     assert whole > (GA - 1) * single / 2
@@ -127,6 +131,46 @@ def test_a_single_step_of_the_other_kind_is_left_out_and_the_trial_goes_on(monke
     for step in (7, 8, 9):
         _utils._kept_outputs_step_ran(_trainer(False, step))
     assert KO._STATE is not state and not _utils._KEPT_OUTPUTS_KIND["windows"]
+
+
+@pytest.mark.parametrize("ga", [4, 16])
+@pytest.mark.parametrize("windows_first", [0, 2, 5])
+def test_control_steps_do_not_use_up_the_trial(monkeypatch, ga, windows_first):
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setattr(KO, "_swap_used", lambda: 0)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    swap = types.SimpleNamespace(blocks = [object()])
+    monkeypatch.setattr(_decode_promote, "_live_swap", lambda model: swap)
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: swap])
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": True, "others": []})
+    now = [0.0]
+    begin = KO.step_begin
+    monkeypatch.setattr(KO, "step_begin", lambda tokens: begin(tokens, clock = lambda: now[0]))
+    KO.reset_kept_outputs()
+    inputs = {"input_ids": torch.zeros(2, 8)}
+
+    def call(step, window, seconds, nbytes):
+        trainer = _trainer(False, step)
+        trainer.model = None
+        _utils._kept_outputs_step(trainer, inputs)
+        state = KO._STATE
+        state.sized_for, state.limit = max(state.sized_for, state.tokens), {"linear": nbytes}
+        state.used = collections.Counter(linear = nbytes)
+        now[0] += seconds
+        _utils._kept_outputs_step_ran(_trainer(window, step))
+
+    for step in range(windows_first):
+        call(step, True, 1.0, 100 * ga)
+    before = KO._STATE.steps, dict(KO._STATE.used), KO._STATE.limit
+    for step in (100, 101):
+        for _ in range(ga):
+            call(step, False, 0.4, 100)
+    assert (KO._STATE.steps, dict(KO._STATE.used), KO._STATE.limit) == before
+    for step in range(200, 206):
+        call(step, True, 1.0, 100 * ga)
+    assert KO._STATE.plain_s == pytest.approx([1.0 / 16] * 3)
+    assert KO._STATE.phase in ("fill", "kept")
+    KO.reset_kept_outputs()
 
 
 def test_a_micro_batch_inside_a_window_begins_no_step(monkeypatch):

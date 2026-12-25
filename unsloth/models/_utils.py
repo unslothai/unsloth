@@ -8648,9 +8648,9 @@ def _read_tables_ahead(loader, model):
 
 
 _KEPT_OUTPUTS_SWAP = [lambda: None]
-# What the trial of kept outputs times: whole layer-major windows (True) or single micro-batches, and the optimizer steps
-# in a row that ran the other way.
+# The trial times layer-major windows or single micro-batches; others: optimizer steps in a row that ran the other way.
 _KEPT_OUTPUTS_KIND = {"windows": False, "others": []}
+_KEPT_OUTPUTS_BEFORE = [None]
 _KEPT_OUTPUTS_NEW_KIND = 3
 
 
@@ -8664,8 +8664,7 @@ def _inside_layer_major_window(trainer):
 
 
 def _kept_outputs_step_ran(trainer):
-    """The trial compares steps of one kind. A step that ran the other way is not timed, and after a few of them in a row
-    (windows start after two probe steps) the trial starts again for the new kind."""
+    """The trial compares steps of one kind: one that ran the other way is left out, a few in a row start it again."""
     kept, kind = _dequant_cache._KEPT, _KEPT_OUTPUTS_KIND
     if kept is None or _KEPT_OUTPUTS_SWAP[0]() is None:
         return
@@ -8673,6 +8672,10 @@ def _kept_outputs_step_ran(trainer):
     if windows == kind["windows"]:
         kind["others"].clear()
         return
+    state, before = _KEPT_OUTPUTS_BEFORE[0] or (None, None)
+    if state is kept._STATE:
+        # Its N micro-batches would use up the trial's steps, and their bytes would limit the next step's.
+        vars(state).update(before)
     kept._STATE.last = None
     step = getattr(getattr(trainer, "state", None), "global_step", None)
     if step not in kind["others"]:
@@ -8706,7 +8709,18 @@ def _kept_outputs_step(trainer, inputs):
             _KEPT_OUTPUTS_SWAP[0] = (lambda: None) if swap is None else weakref.ref(swap)
         if swap is None:
             return False
+        state = kept._STATE
+        steps = state.steps
         kept.step_begin(_kept_outputs_tokens(trainer, inputs))
+        _KEPT_OUTPUTS_BEFORE[0] = (
+            state,
+            {
+                "steps": steps,
+                "used": state.used,
+                "limit": state.limit,
+                "sized_for": state.sized_for,
+            },
+        )
         return kept.LINEARS[0]
     except Exception:
         return False
