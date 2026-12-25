@@ -208,7 +208,7 @@ function DocxView({
         {header ? <header className={cn(DOCX_MARGIN, "mb-8")}>{header}</header> : null}
         <div
           ref={setPage}
-          className={numbered ? "[&_ol>li:not([id])]:list-none" : undefined}
+          className={numbered ? "[&_ol>li:not([id],li[id]_li)]:list-none" : undefined}
           dangerouslySetInnerHTML={markup}
         />
         {footer ? <footer className={cn(DOCX_MARGIN, "mt-10 border-t border-neutral-200 pt-3")}>{footer}</footer> : null}
