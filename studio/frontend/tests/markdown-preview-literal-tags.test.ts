@@ -81,6 +81,7 @@ const typedMarkdownModule = loadWithStubs<typeof TypedMarkdownModule>(
     "@/lib/latex": latex,
     "@/lib/open-link": { openLink: () => false },
     "@/lib/typed-markdown": typedMarkdown,
+    "@/lib/utils": utils,
     "./markdown-table": markdownTable,
   },
 );
@@ -268,6 +269,30 @@ test("HTML between a price and a formula does not join them once sent", () => {
     assert.equal(html.match(/class="katex"/g)?.length, 1, tag);
     assert.match(html, /Price \$5 for &lt;/, tag);
     assert.match(html, /<annotation encoding="application\/x-tex">x<\/annotation>/, tag);
+  }
+});
+
+test("a footnote in a sent message links both ways, inside that message", () => {
+  for (const name of ["1", "caf\u00e9"]) {
+    const html = SURFACES.sentMessage(`Claim[^${name}]\n\n[^${name}]: Source`);
+    assert.doesNotMatch(html, /node="/);
+    const hrefs = [...html.matchAll(/href="(#[^"]+)"/g)].map((match) => match[1]);
+    assert.equal(hrefs.length, 2, html);
+    const scrolled: string[] = [];
+    const elements = [...html.matchAll(/ id="([^"]+)"/g)].map(([, id]) => ({
+      id, scrollIntoView: () => { scrolled.push(id); },
+    }));
+    const root = html.match(/^<div class="([^"]+)"/)?.[1].split(" ") ?? [];
+    const link = {
+      closest: (selector: string) =>
+        root.includes(selector.slice(1)) ? { querySelectorAll: () => elements } : null,
+    } as unknown as Element;
+    for (const href of hrefs) assert.equal(typedMarkdown.scrollToFootnote(link, href), true, `${href} in ${html}`);
+    assert.match(scrolled[0], /-fn-/);
+    assert.match(scrolled[1], /-fnref-/);
+    // Anything else opens as a link.
+    assert.equal(typedMarkdown.scrollToFootnote(link, "#elsewhere"), false);
+    assert.equal(typedMarkdown.scrollToFootnote(link, "https://example.com/#user-content-fn-1"), false);
   }
 });
 

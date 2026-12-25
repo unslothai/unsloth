@@ -10,7 +10,14 @@ import { normalizeEscapedInlineMath } from "@/lib/escaped-inline-math";
 import { preprocessLaTeX } from "@/lib/latex";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import { openLink } from "@/lib/open-link";
-import { holdTypedHtml, remarkLiteralHtml, remarkTypedLineBreaks } from "@/lib/typed-markdown";
+import {
+  holdTypedHtml,
+  remarkLiteralHtml,
+  remarkTypedLineBreaks,
+  scrollToFootnote,
+  TYPED_MARKDOWN_CLASS,
+} from "@/lib/typed-markdown";
+import { cn } from "@/lib/utils";
 import { StaticMarkdownTable } from "./markdown-table";
 
 type StreamdownProps = ComponentProps<typeof Streamdown>;
@@ -36,14 +43,18 @@ const DRAFT_COMPONENTS: Components = {
 };
 const SENT_COMPONENTS: Components = {
   ...DRAFT_COMPONENTS,
-  a: ({ href, children }) => (
+  // The rest carries the ids and labels of a footnote's links.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  a: ({ href, children, node: _node, className, ...props }) => (
     <a
       href={href}
+      {...props}
       target="_blank"
       rel="noopener noreferrer"
-      className="cursor-pointer text-primary underline"
+      className={cn("cursor-pointer text-primary underline", className)}
       onClick={(event) => {
-        if (href && openLink(href)) event.preventDefault();
+        if (!href) return;
+        if (scrollToFootnote(event.currentTarget, href) || openLink(href)) event.preventDefault();
       }}
     >
       {children}
@@ -71,7 +82,10 @@ export const TypedMarkdown = memo(function TypedMarkdown({
       plugins={PLUGINS}
       remarkPlugins={sent ? SENT_REMARK_PLUGINS : DRAFT_REMARK_PLUGINS}
       rehypePlugins={REHYPE_PLUGINS}
-      className="min-w-0 space-y-2 [overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap"
+      className={cn(
+        TYPED_MARKDOWN_CLASS,
+        "min-w-0 space-y-2 [overflow-wrap:anywhere] [&_pre]:whitespace-pre-wrap",
+      )}
     >
       {rendered}
     </Streamdown>

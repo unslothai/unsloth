@@ -125,3 +125,16 @@ export function remarkLiteralHtml() {
       return [{ type: "paragraph", children: [{ type: "text", value }] }];
     });
 }
+
+export const TYPED_MARKDOWN_CLASS = "typed-markdown";
+
+/** Follows a footnote's link, or its link back, inside its own message: another message can have a footnote of the
+ *  same name, and the sanitizer prefixes the ids once more than the links that point at them. */
+export function scrollToFootnote(link: Element, href: string): boolean {
+  if (!/^#user-content-fn(?:ref)?-/.test(href)) return false;
+  const id = href.slice(1);
+  const message = link.closest(`.${TYPED_MARKDOWN_CLASS}`);
+  const target = [...(message?.querySelectorAll("[id]") ?? [])].find((element) => element.id === `user-content-${id}`);
+  target?.scrollIntoView({ block: "nearest" });
+  return target !== undefined;
+}
