@@ -319,6 +319,7 @@ def test_only_the_language_prompt_takes_room_from_the_evidence(tmp_path, monkeyp
             "Which are the best universities in Mexico for studying medicine?",
         ),
         ("Почему дорожает сливочное масло?", "Explain the reasons for the rise in butter prices."),
+        ("Сравни цены на жильё в Казани и Самаре", "Цены на жильё: сравнение"),
         ("在上海买房还是租房更划算？", "Compare the cost of buying and renting in Shanghai."),
         (
             "Prüfe diesen Artikel: https://example.com/what-are-the-best-heat-pumps-for-old-houses",

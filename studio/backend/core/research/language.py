@@ -79,7 +79,7 @@ def _plain(word: str) -> str:
 def _is_foreign(words: list[str], known: set[str]) -> bool | None:
     """None when only an accent hints at it: "naïve" is English too."""
     # A question may spell "São Paulo" without its accent.
-    known = known | {_plain(word) for word in known}
+    known = (known | {_plain(word) for word in known}) - {""}
     new = {word for word in words if word not in known and _plain(word) not in known}
     accents = {word for word in new if not word.isascii()}
     plain = {_plain(word) for word in new}
