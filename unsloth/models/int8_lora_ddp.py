@@ -48,10 +48,12 @@ def plain_ddp_launch():
         return False
 
 
-def ddp_module(wrapped):
+def ddp_module(wrapped, trainer = None):
     """The DistributedDataParallel around the model the trainer steps, else None."""
     from torch.nn.parallel import DistributedDataParallel
 
+    if getattr(trainer, "_context_parallel_manager", None) is not None:
+        return None  # each rank computes a part of a row: the floors below count whole rows
     wrapped = getattr(wrapped, "_orig_mod", wrapped)
     if not isinstance(wrapped, DistributedDataParallel):
         return None

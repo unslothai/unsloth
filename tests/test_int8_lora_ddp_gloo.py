@@ -236,6 +236,20 @@ def test_a_backend_other_than_ddp_keeps_the_loaded_base(packed):
     assert f8t.settle_int8_lora_auto(packed.model, inputs) is None
 
 
+def test_context_parallel_from_the_config_keeps_the_loaded_base(monkeypatch):
+    from unsloth.models import int8_lora_ddp
+
+    class Wrapped:
+        process_group = None
+
+    monkeypatch.setattr("torch.nn.parallel.DistributedDataParallel", Wrapped)
+    monkeypatch.setattr("torch.distributed.get_world_size", lambda group = None: 2)
+    ddp, trainer = Wrapped(), types.SimpleNamespace(_context_parallel_manager = None)
+    assert int8_lora_ddp.ddp_module(ddp, trainer) is ddp
+    trainer._context_parallel_manager = object()
+    assert int8_lora_ddp.ddp_module(ddp, trainer) is None
+
+
 def test_frozen_weights_that_ddp_reads_stay_as_loaded(packed):
     packed.ddp.parameters_to_ignore = set()
     assert packed.settle() == "off"

@@ -8254,7 +8254,8 @@ def patch_gradient_accumulation_fix(Trainer):
                     from . import int8_lora_ddp
                     from .float8_training import note_longest_int8_batch, settle_int8_lora_auto
 
-                    ddp = int8_lora_ddp.ddp_module(args[0] if args else kwargs.get("model"))
+                    wrapped = args[0] if args else kwargs.get("model")
+                    ddp = int8_lora_ddp.ddp_module(wrapped, self)
                     if ddp is not None:
                         int8_lora_ddp.settle(self, ddp, inputs)
                     else:
