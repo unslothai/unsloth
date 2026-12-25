@@ -155,7 +155,7 @@ def files_follow(thread_id: str, project_id: Optional[str]) -> Iterator[Optional
 
 def bring_edits(project_id: str, folder: Optional[str]) -> None:
     from core.inference import tools
-    from storage.studio_db import project_attachments
+    from storage.studio_db import chat_attachment_files
     try:
         session = tools.project_session_id(project_id)
         left = os.path.realpath(tools.resolve_sandbox_workdir(session))
@@ -163,7 +163,7 @@ def bring_edits(project_id: str, folder: Optional[str]) -> None:
         if left == target or _tool_in(left):
             return
         room = MAX_BYTES
-        for sha256, name in project_attachments(project_id):
+        for sha256, name in sorted(chat_attachment_files([session])):
             rel = tools.sandbox_attachment_path(sha256, name)
             path = os.path.join(left, *rel.split("/"))
             stamp = tools._spill_stamp(path)

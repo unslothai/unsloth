@@ -13,6 +13,7 @@ import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   type ComponentProps,
+  type MouseEvent,
   type ReactNode,
   useContext,
   useLayoutEffect,
@@ -28,6 +29,7 @@ import {
   defaultTranslations,
 } from "streamdown";
 import { ExpandArrowsIcon } from "@/lib/expand-icons";
+import { copyableTable } from "./markdown-table-copy";
 
 // Streamdown's table glyphs are swapped for ours so icons match elsewhere; `strokeWidth` is
 // dropped, as SVG types it string or number while HugeiconsIcon wants a number.
@@ -49,6 +51,11 @@ export const MARKDOWN_TABLE_ICONS = {
 
 // Streamdown's copy and download find the table through this attribute, so the wrapper keeps it.
 const TABLE_WRAPPER = "table-wrapper";
+
+const LINE_BREAKS: Record<string, string> = {
+  [defaultTranslations.tableFormatCsv]: "\n",
+  [defaultTranslations.tableFormatMarkdown]: "<br>",
+};
 
 // Flags the edges hiding columns (CSS fades them) and the scrollbar height the fade stops above.
 function TableScroll({
@@ -139,6 +146,16 @@ export function MarkdownTable({
   const [expanded, setExpanded] = useState(false);
   const label = defaultTranslations.viewFullscreen;
   const wrapper = useRef<HTMLDivElement>(null);
+  const copy = useRef<HTMLTableElement>(null);
+  // Streamdown takes the wrapper's first table, so a readable copy stands there during the click.
+  const placeCopy = ({ target }: MouseEvent<HTMLDivElement>) => {
+    const table = wrapper.current?.querySelector("table");
+    if (table) {
+      const format = (target as Element).textContent ?? "";
+      copy.current = copyableTable(table, LINE_BREAKS[format] ?? " ");
+      wrapper.current?.prepend(copy.current);
+    }
+  };
   useLayoutEffect(() => {
     if (wrapper.current) {
       paintSurface(wrapper.current);
@@ -158,7 +175,11 @@ export function MarkdownTable({
       <TableScroll className={className} props={props}>
         {children}
       </TableScroll>
-      <div className="aui-md-table-actions">
+      <div
+        className="aui-md-table-actions"
+        onClickCapture={placeCopy}
+        onClick={() => copy.current?.remove()}
+      >
         <TableCopyDropdown />
         <TableDownloadDropdown />
         <button

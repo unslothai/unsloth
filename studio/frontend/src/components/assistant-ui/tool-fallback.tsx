@@ -42,6 +42,8 @@ import {
 } from "@/components/assistant-ui/sandbox-files";
 import { withoutRagSources } from "@/components/assistant-ui/citation-utils";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
+import { viewsPictureBelowCard } from "@/components/assistant-ui/tool-pictures";
+import { useMessageMemo } from "@/components/assistant-ui/use-message-memo";
 import { openImageViewer } from "@/components/image-viewer";
 // eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
 import { withTypeExtension } from "@/features/browser/download-safety";
@@ -251,7 +253,9 @@ function ToolFallbackTrigger({
   const isRunning = isToolCallRunning(status);
   const approvalOutcome = useAuiState(({ part }) => approvalOutcomeOf(part));
   const isCancelled =
-    isToolCallCancelled(status) || approvalOutcome === "cancelled";
+    isToolCallCancelled(status) ||
+    approvalOutcome === "cancelled" ||
+    approvalOutcome === "connection_changed";
   const label = autoMatched ? "Unsloth found tools" : toolFallbackLabel(status, approvalOutcome);
   const name = toolArgText(toolName);
   const StatusIcon =
@@ -643,8 +647,13 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
             : (widget?.text ?? result);
   const computerSteps = toolName === COMPUTER_USE_TOOL ? describeComputerCall(argsText) : [];
 
+  const originalShown = useMessageMemo(
+    (message) => toolName === "view_image" && viewsPictureBelowCard(message.parts, toolCallId),
+    [toolName, toolCallId],
+  );
   const picture =
     !isCancelled &&
+    !originalShown &&
     !widget &&
     (toolName === "view_image" || toolName.startsWith("mcp__")) &&
     isMcpImageResult(shown)

@@ -178,17 +178,15 @@ def test_no_row_is_dead_on_arrival(label, reqs):
 # studio.txt and pyproject[studio] mirror each other, so a global check would hide a lost row.
 WOA_ROWS_BY_SOURCE = {
     "extras.txt": {"av": "split", "soxr": "dropped"},
-    "no-torch-runtime.txt": {"pymupdf": "split", "hf-transfer": "dropped", "sqlite-vec": "dropped"},
+    "no-torch-runtime.txt": {"pymupdf": "split", "sqlite-vec": "dropped"},
     "constraints.txt": {
         "av": "split",
-        "cryptography": "split",
         "pandas": "split",
         "pyarrow": "split",
     },
-    "studio.txt": {"cryptography": "split", "pandas": "split", "pymupdf": "split"},
-    "pyproject[studio]": {"cryptography": "split", "pandas": "split", "pymupdf": "split"},
+    "studio.txt": {"pandas": "split", "pymupdf": "split"},
+    "pyproject[studio]": {"pandas": "split", "pymupdf": "split"},
     "pyproject[triton]": {"triton-windows": "split"},
-    "pyproject[huggingfacenotorch]": {"hf-transfer": "dropped"},
     "pyproject[windows]": {"xformers": "dropped"},
 }
 

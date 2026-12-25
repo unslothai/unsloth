@@ -19,6 +19,8 @@ import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
 import { SandboxFiles } from "./sandbox-files-view";
 import { folderSession, isSandboxToolResult, type SandboxFile } from "./sandbox-files";
+import { MAX_PICTURES_BELOW_CARD } from "./tool-pictures";
+import { PicturesBelowCard, ToolPictures } from "./tool-ui-python";
 import { BackgroundTaskPanel } from "./background-task-panel";
 
 import {
@@ -45,9 +47,15 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
   const isWritingCommand = isRunning && propStatus.command === "streaming";
   // Same test the adapter applies; a foreign result with only text would otherwise render alone.
   const structured = isSandboxToolResult(result)
-    ? (result as unknown as { text: string; sessionId: string; files?: SandboxFile[] })
+    ? (result as unknown as {
+        text: string;
+        sessionId: string;
+        images: string[];
+        files?: SandboxFile[];
+      })
     : null;
   const files = structured?.files ?? [];
+  const images = structured?.images ?? [];
   const sessionId = structured ? folderSession(structured) : "";
   const output =
     structured !== null
@@ -123,8 +131,17 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
               <ToolResultOutput text={displayOutput} />
             </div>
           ) : null}
+          {images.length > MAX_PICTURES_BELOW_CARD && (
+            <ToolPictures sessionId={sessionId} images={images} />
+          )}
         </div>
       </ToolFallbackContent>
+      <PicturesBelowCard
+        toolCallId={toolCallId}
+        sessionId={sessionId}
+        images={images}
+        files={files}
+      />
       {/* Files stay outside even when the card is collapsed (#10425) */}
       <SandboxFiles className="ml-5" sessionId={sessionId} files={files} />
     </ToolFallbackRoot>

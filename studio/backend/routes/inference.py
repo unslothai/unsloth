@@ -7890,7 +7890,7 @@ _TOOL_XML_RE = _re.compile(
     # Truncated [TOOL_CALLS] array (lost ']' to EOS): strip its tail.
     r"|\[TOOL_CALLS\]\s*\[.*\Z"
     # Named / v11 forms and bare rehearsal; arms aligned with the parser regexes.
-    r"|\[TOOL_CALLS\]\s*[\w-]+(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
+    r"|\[TOOL_CALLS\]\s*[\w-]+(?=\[(?:CALL_ID|ARGS)|(?:\.[\w-]+)*\s*(?:\[ARGS\]\s*)?(?:\{|(?:\[[A-Z_]*)?\Z))(?:\[CALL_ID\][\w-]+)?(?:\[ARGS\])?\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|.*?\Z)"
     # Rehearsal: match only at EOS so prose like foo[ARGS] survives; NAME captured as reh.
     r"|(?<!\[CALL_ID\])\b(?P<reh>[\w-]+)\[ARGS\]\s*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|\{.*\Z|\Z)"
     # DeepSeek envelopes, Kimi blocks and bare Kimi calls; a call-shaped lookahead keeps prose safe.
@@ -8163,11 +8163,46 @@ _PENDING_REHEARSAL_RE = _re.compile(r"\b([\w-]+)\[ARGS\]\s*\{")
 _PENDING_REHEARSAL_TAIL_RE = _re.compile(r"\b([\w-]+)(\[(?:A(?:R(?:G(?:S(?:\]\s*)?)?)?)?)?)?\Z")
 
 
+_CALL_OPENERS = (
+    "[TOOL_CALLS]",
+    "<tool_call",
+    "<function",
+    "<|tool_call",
+    "<|python_tag|>",
+    "<｜tool",
+    "<minimax:tool_call>",
+    "<seed:tool_call>",
+)
+_CALL_OPENER_PREFIXES = frozenset(o[:n] for o in _CALL_OPENERS for n in range(1, len(o) + 1))
+_PENDING_OPENER_RE = _re.compile(
+    r"(?:\[TOOL_CALLS\]\s*(?:[\w.-]+\s*)?(?:\[[A-Z_]*\]?\s*)?|<function(?:[=\s][^<>`\n]{0,64})?|<tool_call|(?:<[|｜]tool[^<>`\n]{0,40}(?:>\s*)?)+)\Z"
+)
+_PENDING_OPENER_MAX_CHARS = 128
+
+
+def _pending_opener_cut(text: str, end: int) -> int:
+    lo = max(0, end - _PENDING_OPENER_MAX_CHARS)
+    last = max(text.rfind("<", lo, end), text.rfind("[", lo, end))
+    if last < 0:
+        return -1
+    partial = text[last:end] in _CALL_OPENER_PREFIXES
+    # A whole opener right before a partial one stays held with it, else its text would be taken back.
+    if any(text.find(word, lo, end) >= 0 for word in ("tool", "TOOL_CALLS]", "<function")):
+        whole = _PENDING_OPENER_RE.search(text, lo, last if partial else end)
+        if whole is not None:
+            return whole.start()
+    return last if partial else -1
+
+
 def _pending_mention_cut(text: str, enabled_tool_names = None) -> int:
-    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal is held back, else -1. The
-    cut keeps the backticks, so for a tag the strip would remove anyway the held display equals the full strip."""
+    """Where to cut a cumulative stream so a still-open backticked tool tag or rehearsal, or a call opener with nothing
+    behind it yet, is held back, else -1. The cut keeps the backticks, so for a tag the strip would remove anyway the
+    held display equals the full strip."""
     cut = _pending_tag_cut(text)
-    return cut if cut >= 0 else _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    if cut < 0:
+        cut = _pending_inline_rehearsal_cut(text, enabled_tool_names)
+    opener = _pending_opener_cut(text, cut if cut >= 0 else len(text))
+    return opener if opener >= 0 else cut
 
 
 def _pending_tag_cut(text: str) -> int:
@@ -39071,6 +39106,11 @@ async def produce_openai_chat_completions(
             payload._scheduled_reasoning_effort, False, _flags
         ).items():
             setattr(payload, _field, _value)
+    if payload._scheduled_pictures:
+        from core.scheduled_tasks.scheduler import serving_model_reads_pictures, show_pictures
+        if serving_model_reads_pictures():
+            show_pictures(payload)
+            _pre_parsed = None
 
     from core.inference.npu_backend import peek_npu_backend
 

@@ -210,7 +210,7 @@ export async function deleteChatProject(
 }
 
 export async function moveChatItemToProject(
-  item: SidebarItem,
+  item: Pick<SidebarItem, "type" | "id">,
   projectId: string | null,
 ): Promise<void> {
   reportMovedFiles(await moveStoredChatItemToProject(item, projectId));

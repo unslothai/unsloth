@@ -7,6 +7,7 @@ import {
   prepareCharacterCountRun,
   prepareCharacterRun,
   resolveCharacterTurn,
+  type CharacterRun,
 } from "@/features/characters/chat-runtime";
 import { restoreDisplacedChatModel, speakerModelRun } from "@/features/characters/speaker-model-run";
 import { assistantMcpServerIds } from "@/features/characters/assistant-mcp";
@@ -125,6 +126,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
+import { noteUnansweredApproval } from "@/components/assistant-ui/tool-arg-text";
 import { apiUrl } from "@/lib/api-base";
 import {
   type McpUiToolResult,
@@ -5009,6 +5011,7 @@ async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal): Promise<{
 async function deepResearchRunSettings(
   runtime: ChatRuntimeState,
   threadId: string,
+  characterRun: Pick<CharacterRun, "assistant" | "researchSystem"> | null,
   readThreadRecord?: ThreadRecordReader,
 ): Promise<
   Omit<
@@ -5087,13 +5090,15 @@ async function deepResearchRunSettings(
   const projectRagEnabled = researchProjectId
     ? await projectHasSources(researchProjectId)
     : false;
-  const researchInstructions = await resolveChatInstructions(
-    threadId,
-    params.systemPrompt,
-    params.systemVariables,
-    readThreadRecord,
-    { agentsMd: true },
-  );
+  const researchInstructions = characterRun?.assistant
+    ? await withProjectInstructions(threadId, characterRun.researchSystem, readThreadRecord, { agentsMd: true })
+    : await resolveChatInstructions(
+        threadId,
+        params.systemPrompt,
+        params.systemVariables,
+        readThreadRecord,
+        { agentsMd: true },
+      );
   const ragScope =
     runtime.ragEnabled || projectRagEnabled
       ? {
@@ -5378,6 +5383,7 @@ export function createOpenAIStreamAdapter(
         const researchSettings = await deepResearchRunSettings(
           runtime,
           resolvedThreadId,
+          characterRun,
           readThreadRecord,
         );
         if (transitionSignal.aborted) return;
@@ -7358,6 +7364,10 @@ export function createOpenAIStreamAdapter(
         // Override the provisional reason so a deliberate Stop persists as cancelled.
         incompleteReason = "cancelled";
         noteStoppedByUser(unstable_assistantMessageId);
+        const { toolConfirmations } = useChatRuntimeStore.getState();
+        for (const { toolCallId, toolApprovalId } of toolCallParts) {
+          if (toolConfirmations[toolCallId]) noteUnansweredApproval(toolApprovalId);
+        }
         const stopPlan = chatGenerationStopPlan(
           generationDecision,
           generationRunId,
@@ -8054,7 +8064,7 @@ export function createOpenAIStreamAdapter(
                         requestPayload,
                         ...(deepResearchArmed
                           ? { researchSettings: await deepResearchRunSettings(
-                              runtime, resolvedThreadId!, readThreadRecord,
+                              runtime, resolvedThreadId!, characterRun, readThreadRecord,
                             ) }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),

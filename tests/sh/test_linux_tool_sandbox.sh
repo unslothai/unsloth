@@ -28,7 +28,9 @@ assert_not_contains() {
 
 _FN_FILE=$(mktemp)
 grep '^_BWRAP_APPARMOR_FIX=' "$INSTALL_SH"                  >  "$_FN_FILE"
+sed -n '/^_pacman_lists_missing()/,/^}/p'    "$INSTALL_SH" >> "$_FN_FILE"
 sed -n '/^_bwrap_install_command()/,/^}/p'   "$INSTALL_SH" >> "$_FN_FILE"
+sed -n '/^_bwrap_install_as_root()/,/^}/p'   "$INSTALL_SH" >> "$_FN_FILE"
 sed -n '/^_check_linux_tool_sandbox()/,/^}/p' "$INSTALL_SH" >> "$_FN_FILE"
 if ! grep -q '_check_linux_tool_sandbox()' "$_FN_FILE"; then
     echo "FAIL: could not extract _check_linux_tool_sandbox from install.sh"
@@ -37,6 +39,7 @@ fi
 
 _BIN=$(mktemp -d)
 _SYSCTL=$(mktemp)
+_PACMAN=$(mktemp -d); mkdir "$_PACMAN/sync"; : > "$_PACMAN/sync/core.db"
 _HARNESS=$(mktemp)
 cat > "$_HARNESS" <<HARNESS
 C_WARN=''; C_ERR=''; C_OK=''; C_DIM=''; C_RST=''
@@ -55,7 +58,7 @@ _SH="${BASH:-/bin/bash}"
 
 _run() {
     ( PATH="$_BIN"; export PATH
-      "$_SH" -c "_BW_USERNS_SYSCTL='$_SYSCTL'; APT_WORKS=${1:-0}; . '$_HARNESS'; . '$_FN_FILE'; _check_linux_tool_sandbox; echo \"RC=\$?\"" 2>&1 )
+      "$_SH" -c "_BW_USERNS_SYSCTL='$_SYSCTL'; _BW_PACMAN_ROOT='$_PACMAN'; APT_WORKS=${1:-0}; . '$_HARNESS'; . '$_FN_FILE'; _check_linux_tool_sandbox; echo \"RC=\$?\"" 2>&1 )
 }
 
 echo "=== apt host, installer already root: bubblewrap is installed, optionally ==="
@@ -96,6 +99,34 @@ _mk pacman 'exit 0'
 _out="$(_run 0)"
 assert_contains "names the pacman command"          "$_out" "sudo pacman -S --needed bubblewrap"
 
+echo "=== pacman without databases (Arch's own image): they are fetched first ==="
+rm -f "$_PACMAN/sync/core.db"
+_out="$(_run 0)"
+assert_contains "the printed command fetches them"  "$_out" "sudo pacman -Sy --needed bubblewrap"
+_mk id 'echo 0'
+_mk pacman "[ \"\$1\" = -Sy ] || exit 1; printf '#!/bin/sh\\nexit 0\\n' > '$_BIN/bwrap'; /bin/chmod +x '$_BIN/bwrap'"
+_out="$(_run 0)"
+assert_contains "root installs it"                  "$_out" "bubblewrap works"
+: > "$_PACMAN/sync/core.db"
+
+echo "=== not apt, installer already root: bubblewrap is installed, no prompt ==="
+for _manager in dnf pacman zypper apk; do
+    rm -f "$_BIN"/*
+    _mk id 'echo 0'
+    _mk "$_manager" "printf '#!/bin/sh\\nexit 0\\n' > '$_BIN/bwrap'; /bin/chmod +x '$_BIN/bwrap'; echo NOISE"
+    _out="$(_run 0)"
+    assert_contains "$_manager installs it"          "$_out" "bubblewrap works"
+    assert_not_contains "$_manager output is hidden" "$_out" "NOISE"
+done
+
+echo "=== not apt, root, but the package manager fails: the command is printed ==="
+rm -f "$_BIN"/*
+_mk id 'echo 0'
+_mk dnf 'exit 1'
+_out="$(_run 0)"
+assert_contains "names the dnf command"             "$_out" "dnf install -y bubblewrap"
+assert_contains "never fails the install"           "$_out" "RC=0"
+
 echo "=== unknown package manager ==="
 rm -f "$_BIN"/*
 _out="$(_run 0)"
@@ -119,12 +150,20 @@ assert_contains "reports it works"                  "$_out" "bubblewrap works"
 echo "=== bubblewrap present, AppArmor restricts user namespaces ==="
 rm -f "$_BIN"/*
 _mk bwrap 'echo "bwrap: setting up uid map: Permission denied" >&2; exit 1'
+_mk apt-get 'exit 0'
 echo 1 > "$_SYSCTL"
 _out="$(_run 0)"
 assert_contains "names AppArmor"                    "$_out" "AppArmor blocks bubblewrap"
+assert_contains "refreshes the package lists first" "$_out" "sudo apt-get update; sudo apt-get install -y apparmor-profiles"
 assert_contains "gives Ubuntu's own profile"        "$_out" "extra-profiles/bwrap-userns-restrict /etc/apparmor.d/"
 assert_contains "and loads it"                      "$_out" "apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict"
 assert_contains "never fails the install"           "$_out" "RC=0"
+
+echo "=== the same without apt-get (another distribution on an Ubuntu host): no Ubuntu command ==="
+rm -f "$_BIN/apt-get"
+_out="$(_run 0)"
+assert_contains "says why"                          "$_out" "cannot create a sandbox here"
+assert_not_contains "names no apt command"          "$_out" "apt-get"
 
 echo "=== bubblewrap present, blocked without AppArmor (a container) ==="
 : > "$_SYSCTL"
@@ -136,7 +175,7 @@ echo "=== the Linux branch runs the step without letting it fail the install ===
 _case="$(sed -n '/^case "\$OS" in/,/^esac/p' "$INSTALL_SH")"
 assert_contains "called after the deps gate"        "$_case" "_check_linux_tool_sandbox || true"
 
-rm -rf "$_BIN" "$_FN_FILE" "$_HARNESS" "$_SYSCTL"
+rm -rf "$_BIN" "$_FN_FILE" "$_HARNESS" "$_SYSCTL" "$_PACMAN"
 echo ""
 echo "=== $PASS passed, $FAIL failed ==="
 [ "$FAIL" -eq 0 ]

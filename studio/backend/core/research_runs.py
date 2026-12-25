@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator, Callable, NamedTuple
 import httpx
 
 from auth import storage as auth_storage
+from core.characters.cards import assistant_config
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
 from core.inference.marco_reasoning import is_marco_deepresearch
@@ -78,6 +79,7 @@ from core.research.prompts import (
     _ATTACHMENTS_PROMPT,
     _MARCO_REPORT_GRAMMAR,
     _MARCO_REPORT_INSTRUCTION,
+    _NO_REPLY_PROMPT,
     _PAGE_PART_LABEL,
     _READ_ON_MARK,
     _READ_ON_PROMPT,
@@ -90,7 +92,7 @@ from core.research.prompts import (
 )
 from loggers import get_logger
 from state.tool_policy import get_tool_policy, tools_off_message
-from storage import credential_secrets, providers_db
+from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.studio_db import (
     get_chat_message,
@@ -142,6 +144,7 @@ _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
+_MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
 # Nothing between here and the provider bounds what is sent, and published caps reach 384_000.
@@ -241,6 +244,21 @@ def _select_synthesis_report(content: str, reasoning: str) -> str:
 
 def _synthesis_needs_recovery(report: str, finish_reason: str | None) -> bool:
     return finish_reason == "length" or not report
+
+
+def _asks_back(content: str) -> bool:
+    return (
+        _REPORT_BOUNDARY_MARKER not in content
+        and re.search(r"[?？؟]", content) is not None
+        and re.search(r"\[(?:Source|Document|MCP)\b|\]\(https?://", content) is None
+        and len(re.findall(r"(?m)^#{1,6} ", content)) < 2
+    )
+
+
+def _is_assistant_chat(thread_id: str) -> bool:
+    cast = (characters_db.get_chat_scene(thread_id) or {}).get("cast") or ()
+    character = characters_db.get_character(cast[0]["characterId"]) if len(cast) == 1 else None
+    return assistant_config((character or {}).get("extensions")) is not None
 
 
 # Missing/unknown finish reasons may be a bare EOF, so only 'stop' counts as natural.
@@ -980,6 +998,22 @@ def _prompt_char_budget(reserve_tokens: int, inference: dict[str, Any] | None = 
         return None
     reserve = min(reserve_tokens, max(1, ctx // 2))
     return int(max(0, ctx - reserve) * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+
+
+def _phase_system_prompt(base: str, run: dict) -> str:
+    config = run["config"]
+    instructions = str(config.get("instructions") or "")
+    total = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run))
+    whole = _trimmable_budget(
+        total,
+        len(base) + _MIN_QUESTION_CHARS + _MIN_SYNTHESIS_EVIDENCE_CHARS,
+        _MAX_WHOLE_INSTRUCTIONS_CHARS,
+    )
+    room = whole if total is None else max(0, total - len(base)) // 2
+    if len(instructions) > max(whole, room):
+        start, end = instructions[: room // 2], instructions[len(instructions) - room // 2 :]
+        config = {**config, "instructions": f"{start}\n[Instructions truncated]\n{end}"}
+    return _system_prompt_with_instructions(base, config)
 
 
 def _trimmable_budget(total: int | None, fixed_chars: int, hard_cap: int) -> int:
@@ -2559,11 +2593,10 @@ class ResearchSupervisor:
         if not question:
             raise ValueError("User message has no text to research")
         max_steps = int(run["config"]["budgets"]["maxSteps"])
-        planner_system = _system_prompt_with_instructions(
-            _planner_system_prompt(max_steps, run["config"].get("websitePolicy")),
-            run["config"],
-        )
         await _refresh_served_context_length(run)
+        planner_system = _phase_system_prompt(
+            _planner_system_prompt(max_steps, run["config"].get("websitePolicy")), run
+        )
         # The question needs its own budget: a pasted document arrives verbatim and would overflow planning.
         planning_total = _prompt_char_budget(
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
@@ -2850,13 +2883,13 @@ class ResearchSupervisor:
                     for source in sources
                 )
                 evidence = "\n\n".join(decision_notes)
-                decision_system = _system_prompt_with_instructions(
+                await _refresh_served_context_length(run)
+                decision_system = _phase_system_prompt(
                     _AGENT_SYSTEM_PROMPT
                     + (_READ_ON_PROMPT if unread else "")
                     + (f"\n\n{policy_prompt}" if policy_prompt else ""),
-                    run["config"],
+                    run,
                 )
-                await _refresh_served_context_length(run)
                 # A fixed 60k tail dwarfs small contexts and runs every step; overflow kills the run pre-synthesis.
                 decision_total = _prompt_char_budget(
                     _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
@@ -2978,12 +3011,11 @@ class ResearchSupervisor:
             start = min(start, read_to)
             # A repeated fetch reads on only while every planned search still has a step.
             planned = len(_unused_seed_actions(run["plan"], used_queries))
-            if (argument, start) in fetched and max_steps - position > planned:
+            seen = action["action"] == "fetch" and (start < read_to or (argument, start) in fetched)
+            if seen and max_steps - position > planned:
                 start = read_to
-            duplicate = (action["action"] == "search" and argument in used_queries) or (
-                action["action"] == "fetch" and (argument, start) in fetched
-            )
-            if duplicate:
+                seen = (argument, start) in fetched
+            if seen or (action["action"] == "search" and argument in used_queries):
                 action = _next_unused_seed_action(run["plan"], used_queries)
                 if action is None:
                     break
@@ -3306,12 +3338,15 @@ class ResearchSupervisor:
         )
         plan_json = json.dumps(run["plan"], ensure_ascii = False)
         attachments_prompt = _ATTACHMENTS_PROMPT if attachments else ""
-        audit_system = _system_prompt_with_instructions(
-            _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt,
-            run["config"],
+        audit_system = _phase_system_prompt(
+            _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt, run
         )
-        report_system = _system_prompt_with_instructions(
-            _REPORT_SYSTEM_PROMPT + attachments_prompt, run["config"]
+        follows_assistant = bool(run["config"].get("instructions")) and await asyncio.to_thread(
+            _is_assistant_chat, run["threadId"]
+        )
+        no_reply_prompt = _NO_REPLY_PROMPT if follows_assistant else ""
+        report_system = _phase_system_prompt(
+            _REPORT_SYSTEM_PROMPT + attachments_prompt + no_reply_prompt, run
         )
         catalog_chars = len("\n".join(web_entries)) + len("\n".join(document_entries))
         source_catalog, document_source_catalog = _fit_synthesis_catalogs(
@@ -3575,12 +3610,15 @@ class ResearchSupervisor:
                 max_tokens = synthesis_max_tokens,
                 on_partial = _keep_partial,
             )
+        asked_back = (
+            follows_assistant and synthesis_finish_reason != "length" and _asks_back(report)
+        )
         report = _select_synthesis_report(report, synthesis_reasoning)
         # Before the checks below, which can fail once the report already exists.
         _keep_draft(report, synthesis_finish_reason)
         await self._check_active(run["id"])
         truncation_notice = ""
-        if _synthesis_needs_recovery(report, synthesis_finish_reason):
+        if asked_back or _synthesis_needs_recovery(report, synthesis_finish_reason):
             recovery_reason = (
                 "exhausted its output budget"
                 if synthesis_finish_reason == "length"
@@ -3633,11 +3671,13 @@ class ResearchSupervisor:
                 recovery_finish_reason, recovery_usage = None, None
             synthesis_reasoning += recovery_reasoning
             recovered = _select_synthesis_report(recovered_report, recovery_reasoning)
-            # A recovery reaching a natural stop wins; else the longer draft, measured post-validation.
+            # An asked-back draft may be a whole report that ends in a question, so only a longer retry replaces it.
             comparable_recovered = _delivered(recovered)
             comparable_report = _delivered(report)
             recovered_whole = (
-                bool(comparable_recovered) and recovery_finish_reason in _NATURAL_FINISH_REASONS
+                bool(comparable_recovered)
+                and recovery_finish_reason in _NATURAL_FINISH_REASONS
+                and not asked_back
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
             requested_max_tokens = recovery_max_tokens
