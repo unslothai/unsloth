@@ -456,6 +456,10 @@ function LibraryView({
     () => (previewItem ? runSiblings(items, previewItem) : []),
     [items, previewItem],
   );
+  const pictures = useMemo(
+    () => visibleItems.filter((item) => ["image", "video"].includes(fileKind(item))),
+    [visibleItems],
+  );
   const closePreview = () => {
     if (!search.item) return;
     setClosingPreview(search.item);
@@ -1243,9 +1247,11 @@ function LibraryView({
         onChat={chatAbout}
         onDownload={(item) => void downloadLibraryItem(item)}
         onToggleFavorite={actions.toggleFavorite}
+        onEdit={actions.editImage}
         onDelete={(item) => actions.remove({ kind: "item", item })}
         onSaved={() => void refresh()}
         run={previewRun}
+        pictures={pictures}
         onOpenItem={switchPreview}
         onDownloadRun={(run) => void downloadLibraryItems(run)}
       />

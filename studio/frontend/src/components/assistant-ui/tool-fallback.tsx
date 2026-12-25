@@ -41,7 +41,7 @@ import {
 } from "@/components/assistant-ui/sandbox-files";
 import { withoutRagSources } from "@/components/assistant-ui/citation-utils";
 import { SandboxFiles } from "@/components/assistant-ui/sandbox-files-view";
-import { openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
 // eslint-disable-next-line no-restricted-imports -- not exported by the feature barrel
 import { withTypeExtension } from "@/features/browser/download-safety";
 import { useChatProjectScope } from "@/features/chat/chat-project-scope";
@@ -72,6 +72,7 @@ import {
   type ElementType,
   memo,
   useCallback,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -493,19 +494,19 @@ function ToolFallbackImages({
   className?: string;
 }) {
   const t = useT();
-  const open = (index: number) =>
-    openImageViewer(
-      images.map((img, i) => ({
-        key: String(i),
+  const id = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const pictures = images.map((img, i) => ({
+        key: `${id}:${i}`,
         title: `Tool result ${i + 1}`,
         fileName: withTypeExtension(`tool-result-${i + 1}`, img.mimeType, true),
         load: () => urlToBlob(toolImageSrc(img)),
-      })),
-      index,
-    );
+      }));
+  useSessionImages(root, pictures);
+  const open = (index: number) => root.current && openSessionImage(root.current, pictures, index);
   return (
     // items-start: a stretched flex child is enlarged to the full chat width.
-    <div className={cn("flex flex-col items-start gap-2", className)}>
+    <div ref={root} className={cn("flex flex-col items-start gap-2", className)}>
       {images.map((img, i) => (
         <button
           key={i}
